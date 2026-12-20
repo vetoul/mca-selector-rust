@@ -8,6 +8,7 @@ param(
     [string]$ExportSelection,
     [string]$JavaFxModulePath,
     [int]$Threads = 1,
+    [int]$WriteThreads = 4,
     [int]$Runs = 5
 )
 $ErrorActionPreference='Stop'
@@ -62,7 +63,7 @@ function Measure-SelectorRun([string]$program,[string]$output) {
     }
     $outputFlag='--output'
     if ($ExportSelection) {
-        $mode=@('--mode','export','--selection',$selectionPath)
+        $mode=@('--mode','export','--selection',$selectionPath,'--write-threads',"$WriteThreads")
         $outputFlag='--output-world'
     } elseif ($ImageSelection) {
         # Isolate any application caches from earlier measurements.

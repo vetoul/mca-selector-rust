@@ -9,7 +9,7 @@ mod jobs;
 mod viewport;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, ValueEnum};
-use mca_selector::operations::{Changes, Edit, apply};
+use mca_selector::operations::{Changes, Edit, apply_with_writers};
 use mca_selector::{fixture, query::Query, selection::Selection, world::World};
 use std::path::PathBuf;
 
@@ -56,6 +56,9 @@ struct Args {
     terrain: bool,
     #[arg(long)]
     process_threads: Option<usize>,
+    /// Maximum number of staged region files to sync concurrently.
+    #[arg(long, default_value_t = 4)]
+    write_threads: usize,
     #[arg(long,default_value_t=true,action=clap::ArgAction::Set)]
     render_shade: bool,
     #[arg(long, allow_hyphen_values = true)]
@@ -246,6 +249,9 @@ fn main() -> Result<()> {
             selected.clip(mask);
         }
     }
+    let apply = |world: &World, selection: &Selection, edit: Edit<'_>, output: &std::path::Path| {
+        apply_with_writers(world, selection, edit, output, args.write_threads)
+    };
     match args.mode {
         Some(Mode::Cache) if args.output.is_some() => {
             let count = mca_selector::cache_export::export_cache(

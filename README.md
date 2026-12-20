@@ -59,6 +59,7 @@ Use `mca-selector-cli.exe` from the Windows package. Run `--help` for options. T
 ./mca-selector-cli.exe -m cache -w WorldCopy -o TileImages --zoom-level 4
 ```
 
+* `--process-threads` controls Rayon workers. `--write-threads` limits concurrent region file syncs to 1–128 (default 4). Output publication waits for the write queue to drain. Use `--output-world` as an alias for `--output` when exporting chunks.
 * Filters include coordinates, DataVersion, InhabitedTime, LastUpdate, Timestamp (epoch seconds or local `YYYY-MM-DD HH:MM:SS`), Compression, LightPopulated, Border, Circle, Selection, PlayerLocation, PlayerSpawn, Status, Palette, Biome, Structures, Entities, #Entities, #ProtoEntities and #TileEntities. Use parentheses, AND, OR, !, numeric comparisons, contains, !contains and intersects. Some filters only cover modern storage layouts.
 * Player filters read UUID-named files, for example `PlayerLocation contains "WorldCopy/playerdata;minecraft:overworld"`. Numeric dimensions such as `-1` are supported.
 * CSV uses the original semicolon-separated format with optional `inverted` header. `--radius` expands a finite selection by up to 128 chunks.

@@ -120,7 +120,7 @@ impl Reader {
     }
     /// Copy untouched regions in disk order, including unused sectors, and
     /// validate the record prefixes while the bytes pass through the buffer.
-    pub(crate) fn copy_intact(mut self, dst: &Path) -> Result<()> {
+    pub(crate) fn copy_intact(mut self, dst: &Path) -> Result<File> {
         let meta = self.file.get_ref().metadata()?;
         let mut order = self.mask.indices().collect::<Vec<_>>();
         order.sort_unstable_by_key(|&i| self.slots[i].sector);
@@ -169,8 +169,7 @@ impl Reader {
                 && after.modified()? == meta.modified()?,
             "Region changed during copy"
         );
-        target.sync_all()?;
-        Ok(())
+        Ok(target)
     }
     pub fn decode(&mut self, i: usize, buf: &mut Vec<u8>, out: &mut Vec<u8>) -> Result<u8> {
         let (method, bytes) = self.decode_view(i, buf, out)?;
@@ -307,12 +306,17 @@ impl Writer {
         self.next += count as u32;
         Ok(())
     }
-    pub fn finish(mut self) -> Result<()> {
+    pub fn finish(self) -> Result<()> {
+        self.seal()?.sync_all()?;
+        Ok(())
+    }
+
+    /// Complete all writes, handing responsibility for the final sync to the caller.
+    pub(crate) fn seal(mut self) -> Result<File> {
         self.file.rewind()?;
         self.file.write_all(self.header.as_ref())?;
         self.file.flush()?;
-        self.file.get_ref().sync_all()?;
-        Ok(())
+        Ok(self.file.into_inner().map_err(|e| e.into_error())?)
     }
 }
 

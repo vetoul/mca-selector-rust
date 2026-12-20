@@ -11,8 +11,10 @@ use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
 use std::{
     collections::{BTreeSet, HashMap, hash_map::Entry},
-    fs,
+    fs::{self, File},
     path::Path,
+    sync::{Arc, Mutex, mpsc::sync_channel},
+    thread,
 };
 
 pub enum Edit<'a> {
@@ -115,10 +117,10 @@ fn rewrite(
     selection: &Selection,
     edit: &Edit,
     transfer: Option<&Transfer>,
-) -> Result<()> {
+) -> Result<Option<File>> {
     let selected = selection.mask(r);
     if matches!(edit, Edit::Export) && selected.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let mut base = maybe_open(&world.root, layer, r)?;
     let untouched = match edit {
@@ -138,10 +140,7 @@ fn rewrite(
         }
     };
     if untouched {
-        if let Some(file) = base {
-            file.copy_intact(dst)?;
-        }
-        return Ok(());
+        return base.map(|file| file.copy_intact(dst)).transpose();
     }
     let mut incoming: HashMap<Region, Option<Reader>> = HashMap::new();
     let mut slots = Box::new([None; 1024]);
@@ -182,7 +181,7 @@ fn rewrite(
         }
     }
     if keep.is_empty() && add.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let mut writer = Writer::create(&dst.join(r.name()))?;
     let (mut buf, mut nbt) = (Vec::new(), Vec::new());
@@ -284,7 +283,7 @@ fn rewrite(
         }
         writer.push(i, stamp, &buf)?;
     }
-    writer.finish()?;
+    let file = writer.seal()?;
     let check = Reader::open(dst, r)?;
     ensure!(
         check.mask.len() == keep.len() + add.len()
@@ -292,10 +291,78 @@ fn rewrite(
             && check.mask.intersect(add) == add,
         "region output failed verification"
     );
-    Ok(())
+    Ok(Some(file))
+}
+
+/// Keep a bounded number of finished files in flight. A slow disk applies
+/// backpressure to the Rayon pool without blocking every decoder at each I/O.
+/// All handles close and all sync errors propagate before the stage is published.
+fn write_regions(
+    regions: &BTreeSet<Region>,
+    workers: usize,
+    prepare: impl Fn(Region) -> Result<Option<File>> + Sync,
+) -> Result<()> {
+    if regions.len() <= 1 {
+        for &r in regions {
+            if let Some(file) = prepare(r)? {
+                file.sync_all()?;
+            }
+        }
+        return Ok(());
+    }
+    let workers = workers.min(regions.len());
+    thread::scope(|scope| {
+        let (send, receive) = sync_channel::<(Region, File)>(2 * workers);
+        let receive = Arc::new(Mutex::new(receive));
+        let mut threads = Vec::new();
+        for _ in 0..workers {
+            let queue = receive.clone();
+            threads.push(
+                thread::Builder::new().spawn_scoped(scope, move || -> Result<()> {
+                    loop {
+                        let item = queue
+                            .lock()
+                            .map_err(|_| anyhow::anyhow!("Writer queue poisoned"))?
+                            .recv();
+                        let Ok((r, file)) = item else { return Ok(()) };
+                        file.sync_all()
+                            .with_context(|| format!("Flushing {}", r.name()))?;
+                    }
+                })?,
+            );
+        }
+        drop(receive);
+        let prepared = regions.par_iter().try_for_each(|&r| -> Result<()> {
+            if let Some(file) = prepare(r)? {
+                send.send((r, file)).context("File sync workers stopped")?;
+            }
+            Ok(())
+        });
+        drop(send);
+        for handle in threads {
+            handle
+                .join()
+                .map_err(|_| anyhow::anyhow!("File sync worker failed"))??;
+        }
+        prepared
+    })
 }
 
 pub fn apply(world: &World, selection: &Selection, edit: Edit, output: &Path) -> Result<()> {
+    apply_with_writers(world, selection, edit, output, 4)
+}
+
+pub fn apply_with_writers(
+    world: &World,
+    selection: &Selection,
+    edit: Edit,
+    output: &Path,
+    writers: usize,
+) -> Result<()> {
+    ensure!(
+        (1..=128).contains(&writers),
+        "write thread count out of range"
+    );
     ensure!(!output.try_exists()?, "destination must be a new directory");
     let parent = output
         .parent()
@@ -362,7 +429,7 @@ pub fn apply(world: &World, selection: &Selection, edit: Edit, output: &Path) ->
             continue;
         }
         fs::create_dir(&dst)?;
-        regions.par_iter().try_for_each(|&r| {
+        write_regions(&regions, writers, |r| {
             rewrite(world, r, layer, &dst, selection, &edit, transfer.as_ref())
                 .with_context(|| format!("{layer}/{}", r.name()))
         })?;

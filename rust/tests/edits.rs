@@ -1,7 +1,7 @@
 use anyhow::Result;
 use mca_selector::{
     fixture,
-    operations::{Changes, Edit, apply},
+    operations::{Changes, Edit, apply, apply_with_writers},
     query::Query,
     region::{LAYERS, Reader, Writer},
     selection::{Region, Selection},
@@ -138,10 +138,23 @@ fn compaction_and_local_edits_preserve_unaffected_files_exactly() -> Result<()> 
     let w = World::open(&source)?;
     let mut select = Selection::default();
     select.set(0, 0, true);
+    for invalid in [0, 129] {
+        let out = temp.path().join(format!("invalid-{invalid}"));
+        assert!(apply_with_writers(&w, &select, Edit::Compact, &out, invalid).is_err());
+        assert!(!out.exists());
+    }
     let out = temp.path().join("compact");
     apply(&w, &select, Edit::Compact, &out)?;
     assert_eq!(World::open(&out)?.count, 4);
     assert_eq!(fs::metadata(out.join("region/r.0.0.mca"))?.len(), 4 * 4096);
+    let serial = temp.path().join("single-writer");
+    apply_with_writers(&w, &select, Edit::Compact, &serial, 1)?;
+    for r in ["r.0.0.mca", "r.1.0.mca"] {
+        assert_eq!(
+            fs::read(serial.join("region").join(r))?,
+            fs::read(out.join("region").join(r))?
+        );
+    }
     let trimmed = temp.path().join("trimmed");
     apply(&w, &select, Edit::Delete, &trimmed)?;
     assert_eq!(World::open(&trimmed)?.count, 3);
