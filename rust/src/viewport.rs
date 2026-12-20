@@ -1,0 +1,268 @@
+use gpui::{Bounds, Pixels, Point, RenderImage, Window, fill, point, px, rgba, size};
+use mca_selector::{
+    selection::{Mask, Region, Selection},
+    world::World,
+};
+use std::sync::Arc;
+
+#[derive(Clone, Copy)]
+pub struct Camera {
+    pub x: f64,
+    pub z: f64,
+    pub scale: f64,
+    pub width: f64,
+    pub height: f64,
+}
+impl Default for Camera {
+    fn default() -> Self {
+        Self {
+            x: 0.,
+            z: 0.,
+            scale: 10.,
+            width: 900.,
+            height: 700.,
+        }
+    }
+}
+impl Camera {
+    pub fn fit(&mut self, world: &World) {
+        if let Some((a, b)) = world.bounds() {
+            self.x = (a.0 + b.0 + 1) as f64 * 16.;
+            self.z = (a.1 + b.1 + 1) as f64 * 16.;
+            self.scale = (self.width / ((b.0 - a.0 + 1) as f64 * 32.))
+                .min(self.height / ((b.1 - a.1 + 1) as f64 * 32.))
+                * 0.94;
+            self.scale = self.scale.clamp(0.4, 40.);
+        }
+    }
+    pub fn at(&self, p: (f64, f64)) -> (f64, f64) {
+        (
+            self.x + (p.0 - self.width * 0.5) / self.scale,
+            self.z + (p.1 - self.height * 0.5) / self.scale,
+        )
+    }
+    pub fn zoom(&mut self, p: (f64, f64), factor: f64) {
+        let (x, z) = self.at(p);
+        self.scale = (self.scale * factor).clamp(0.4, 160.);
+        let (a, b) = self.at(p);
+        self.x += x - a;
+        self.z += z - b;
+    }
+    pub fn visible(&self, world: &World) -> Vec<Region> {
+        let (x0, z0) = self.at((0., 0.));
+        let (x1, z1) = self.at((self.width, self.height));
+        let mut out = Vec::new();
+        for x in (x0 / 32.).floor() as i32..=(x1 / 32.).floor() as i32 {
+            for (&r, _) in world
+                .regions
+                .range(Region(x, (z0 / 32.).floor() as i32)..=Region(x, (z1 / 32.).floor() as i32))
+            {
+                out.push(r);
+            }
+        }
+        out.sort_unstable_by_key(|r| {
+            let dx = r.0 as f64 * 32. + 16. - self.x;
+            let dz = r.1 as f64 * 32. + 16. - self.z;
+            (dx * dx + dz * dz) as i64
+        });
+        out
+    }
+}
+
+pub fn local(p: Point<Pixels>, bounds: Bounds<Pixels>) -> (f64, f64) {
+    (
+        f32::from(p.x - bounds.origin.x) as f64,
+        f32::from(p.y - bounds.origin.y) as f64,
+    )
+}
+
+pub struct Tile {
+    pub region: Region,
+    pub present: Mask,
+    pub image: Option<Arc<RenderImage>>,
+}
+#[derive(Clone, Copy)]
+pub struct Rect {
+    pub start: (i32, i32),
+    pub end: (i32, i32),
+    pub add: bool,
+    pub whole: bool,
+}
+impl Rect {
+    pub fn bounds(self) -> (i32, i32, i32, i32) {
+        let (a, b) = self.start;
+        let (c, d) = self.end;
+        let mask = if self.whole { 31 } else { 0 };
+        (
+            a.min(c) & !mask,
+            b.min(d) & !mask,
+            a.max(c) | mask,
+            b.max(d) | mask,
+        )
+    }
+    pub fn apply(self, selection: &mut Selection, world: &World) {
+        let (x0, z0, x1, z1) = self.bounds();
+        for (&r, present) in world
+            .regions
+            .range(Region(x0 >> 5, i32::MIN)..=Region(x1 >> 5, i32::MAX))
+        {
+            if r.1 < z0 >> 5 || r.1 > z1 >> 5 {
+                continue;
+            }
+            if self.whole {
+                selection.set_mask(
+                    r,
+                    if self.add {
+                        Mask::FULL
+                    } else {
+                        Mask::default()
+                    },
+                );
+                continue;
+            }
+            let mut mask = selection.mask(r);
+            for i in present.indices() {
+                let (x, z) = r.chunk(i);
+                if x >= x0 && x <= x1 && z >= z0 && z <= z1 {
+                    mask.set(i, self.add);
+                }
+            }
+            selection.set_mask(r, mask);
+        }
+    }
+}
+
+pub struct Scene {
+    pub camera: Camera,
+    pub tiles: Vec<Tile>,
+    pub selected: Arc<Selection>,
+    pub preview: Option<Rect>,
+    pub grid: bool,
+    pub hover: Option<(i32, i32)>,
+}
+fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+    Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
+}
+fn quad(win: &mut Window, x: f32, y: f32, w: f32, h: f32, c: u32) {
+    win.paint_quad(fill(rect(x, y, w, h), rgba(c)));
+}
+impl Scene {
+    pub fn paint(self, b: Bounds<Pixels>, win: &mut Window) {
+        let cam = self.camera;
+        let s = cam.scale as f32;
+        let width = f32::from(b.size.width);
+        let height = f32::from(b.size.height);
+        let left = f32::from(b.origin.x);
+        let top = f32::from(b.origin.y);
+        let pos = |x: i32, z: i32| {
+            (
+                left + width / 2. + ((x as f64 - cam.x) * cam.scale) as f32,
+                top + height / 2. + ((z as f64 - cam.z) * cam.scale) as f32,
+            )
+        };
+        let edge = s * 32.;
+        let outline = |win: &mut Window, x: f32, y: f32, w: f32, h: f32, color: u32| {
+            quad(win, x, y, w, 1., color);
+            quad(win, x, y, 1., h, color);
+            quad(win, x + w - 1., y, 1., h, color);
+            quad(win, x, y + h - 1., w, 1., color);
+        };
+        for tile in self.tiles {
+            let r = tile.region;
+            let (x, y) = pos(r.0 * 32, r.1 * 32);
+            let bounds = rect(
+                x.round(),
+                y.round(),
+                (x + edge).round() - x.round(),
+                (y + edge).round() - y.round(),
+            );
+            if let Some(image) = tile.image {
+                let _ = win.paint_image(bounds, bounds, Default::default(), image, 0, false);
+            } else {
+                let alpha = 54 + tile.present.len() * 160 / 1024;
+                quad(win, x, y, edge, edge, 0x376f74_00 | alpha);
+            }
+            if self.grid && s >= 10. {
+                for n in 1..32 {
+                    quad(win, (x + s * n as f32).round(), y, 1., edge, 0x06141e36);
+                    quad(win, x, (y + s * n as f32).round(), edge, 1., 0x06141e36);
+                }
+            }
+            if self.grid {
+                outline(win, x, y, edge, edge, 0xc3ebe956);
+            }
+            let mask = self.selected.mask(r);
+            if mask.is_empty() {
+                continue;
+            }
+            if mask == Mask::FULL || s < 1.5 {
+                quad(win, x, y, edge, edge, 0x3ce9cf70);
+                outline(win, x, y, edge, edge, 0x70ffecda);
+            } else {
+                for dz in 0..32 {
+                    let mut col = 0;
+                    while col < 32 {
+                        if !mask.contains(dz * 32 + col) {
+                            col += 1;
+                            continue;
+                        }
+                        let start = col;
+                        while col < 32 && mask.contains(dz * 32 + col) {
+                            col += 1;
+                        }
+                        let a = x + start as f32 * s;
+                        let t = y + dz as f32 * s;
+                        let w = (col - start) as f32 * s;
+                        quad(win, a, t, w, s, 0x27f8d584);
+                        if s > 6. {
+                            outline(win, a, t, w, s, 0x79fff173);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(preview) = self.preview {
+            let (x, z, a, c) = preview.bounds();
+            let (l, t) = pos(x, z);
+            let (w, h) = ((a - x + 1) as f32 * s, (c - z + 1) as f32 * s);
+            quad(
+                win,
+                l,
+                t,
+                w,
+                h,
+                if preview.add { 0x3cf2cf65 } else { 0xff6f6f80 },
+            );
+            outline(win, l, t, w, h, 0xffffffff);
+        } else if let Some((x, z)) = self.hover {
+            let whole = s < 4.;
+            let (l, t) = if whole {
+                pos(x & !31, z & !31)
+            } else {
+                pos(x, z)
+            };
+            let len = if whole { edge } else { s };
+            outline(win, l, t, len, len, 0xfffffff0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn anchored_zoom_and_region_drag() {
+        let mut cam = Camera::default();
+        let p = (97., 80.);
+        let before = cam.at(p);
+        cam.zoom(p, 3.7);
+        assert!((cam.at(p).0 - before.0).abs() < 1e-9 && (cam.at(p).1 - before.1).abs() < 1e-9);
+        let r = Rect {
+            start: (-1, -1),
+            end: (0, 1),
+            add: true,
+            whole: true,
+        };
+        assert_eq!(r.bounds(), (-32, -32, 31, 31));
+    }
+}

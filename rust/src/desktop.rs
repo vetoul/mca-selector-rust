@@ -1,0 +1,841 @@
+use crate::{
+    jobs::{self, Command, Message, Update},
+    viewport::{self, Camera, Rect, Scene, Tile},
+};
+use gpui::{prelude::*, *};
+use mca_selector::{
+    selection::{Region, Selection},
+    world::World,
+};
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet, VecDeque},
+    path::PathBuf,
+    rc::Rc,
+    sync::{Arc, mpsc},
+};
+
+const BASE: u32 = 0x10171f;
+const PANEL: u32 = 0x18212b;
+const EDGE: u32 = 0x2d3945;
+const FG: u32 = 0xe7eef6;
+const MUTED: u32 = 0x9eafbe;
+const ACCENT: u32 = 0x63e2c3;
+const MAX_IMAGES: usize = 64;
+
+pub fn launch(path: Option<PathBuf>) {
+    gpui_platform::application().run(move |cx| {
+        let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(880.), px(680.))),
+            titlebar: Some(TitlebarOptions {
+                title: Some("MCA Selector".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let task = cx.open_window(options, move |window, cx| {
+            cx.new(|cx| Studio::new(path, window, cx))
+        });
+        cx.spawn(async move |cx| {
+            if let Err(err) = task.await {
+                eprintln!("Could not create the MCA Selector window: {err:#}");
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit()
+            }
+        })
+        .detach();
+        cx.activate(true);
+    });
+}
+
+#[derive(Clone, Copy)]
+enum Action {
+    Job(Command),
+    Pan,
+    Box,
+    Grid,
+    Heat,
+    Undo,
+    Clear,
+    Invert,
+    Fit,
+    Zoom(f64),
+    Edit,
+}
+
+struct Studio {
+    focus: FocusHandle,
+    world: Option<Arc<World>>,
+    camera: Camera,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+    selected: Arc<Selection>,
+    count: u64,
+    undo: VecDeque<Arc<Selection>>,
+    grid: bool,
+    heat: bool,
+    pan: bool,
+    drag: Option<Rect>,
+    last: Option<(f64, f64)>,
+    hover: Option<(i32, i32)>,
+    query: String,
+    editing: bool,
+    replace: bool,
+    status: String,
+    error: bool,
+    tx: mpsc::Sender<Message>,
+    rx: mpsc::Receiver<Message>,
+    busy: bool,
+    epoch: u64,
+    pending: HashSet<Region>,
+    images: HashMap<Region, Arc<RenderImage>>,
+    failed: HashSet<Region>,
+    missing_level: bool,
+}
+
+impl Studio {
+    fn new(path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        let mut studio = Self {
+            focus,
+            tx,
+            rx,
+            world: None,
+            camera: Camera::default(),
+            bounds: Default::default(),
+            selected: Arc::default(),
+            count: 0,
+            undo: Default::default(),
+            grid: true,
+            heat: false,
+            pan: false,
+            drag: None,
+            last: None,
+            hover: None,
+            query: "InhabitedTime < 1200".into(),
+            editing: false,
+            replace: false,
+            status: "Choose a Java Edition save to begin".into(),
+            error: false,
+            busy: false,
+            epoch: 0,
+            pending: Default::default(),
+            images: Default::default(),
+            failed: Default::default(),
+            missing_level: false,
+        };
+        if let Some(p) = path {
+            studio.start("Opening world", move || jobs::open(p));
+        }
+        studio
+    }
+
+    fn start(&mut self, label: &str, f: impl FnOnce() -> anyhow::Result<Update> + Send + 'static) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.status = label.to_owned();
+        self.error = false;
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("Background task failed")));
+            let _ = tx.send(Message::Job(result));
+        });
+    }
+    fn reset_tiles(&mut self, window: &mut Window) {
+        self.epoch += 1;
+        for (_, image) in self.images.drain() {
+            let _ = window.drop_image(image);
+        }
+        self.pending.clear();
+        self.failed.clear();
+    }
+    fn apply(&mut self, selection: Arc<Selection>) {
+        self.count = self
+            .world
+            .as_ref()
+            .map_or(0, |w| w.count_selected(&selection));
+        self.selected = selection;
+    }
+    fn change(&mut self, s: Selection) {
+        self.undo.push_back(self.selected.clone());
+        if self.undo.len() > 20 {
+            self.undo.pop_front();
+        }
+        self.apply(Arc::new(s));
+    }
+    fn poll(&mut self, win: &mut Window) {
+        while let Ok(msg) = self.rx.try_recv() {
+            match msg {
+                Message::Job(result) => {
+                    self.busy = false;
+                    self.error = false;
+                    match result {
+                        Ok(Update::Opened(world)) => {
+                            self.reset_tiles(win);
+                            self.camera.fit(&world);
+                            self.missing_level = !world.root.join("level.dat").is_file();
+                            self.status = if self.missing_level {
+                                "No level.dat   /   Showing region coverage"
+                            } else {
+                                "World ready"
+                            }
+                            .into();
+                            self.world = Some(world);
+                            self.apply(Arc::default());
+                            self.undo.clear();
+                            self.hover = None;
+                            self.drag = None;
+                            self.last = None;
+                        }
+                        Ok(Update::Selection(s)) => {
+                            self.change(s);
+                            self.status = "Selection updated".into();
+                        }
+                        Ok(Update::Done(msg)) => self.status = msg,
+                        Ok(Update::Cancelled) => self.status = "Ready".into(),
+                        Err(e) => {
+                            self.error = true;
+                            self.status = format!("{e:#}");
+                        }
+                    }
+                }
+                Message::Tile(epoch, r, result) => {
+                    if self.epoch != epoch {
+                        continue;
+                    }
+                    self.pending.remove(&r);
+                    match result {
+                        Ok(image) => {
+                            self.images.insert(r, image);
+                        }
+                        Err(e) => {
+                            self.failed.insert(r);
+                            self.error = true;
+                            self.status = format!("Tile {}, {}   /   {e:#}", r.0, r.1);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn scene(&mut self, win: &mut Window) -> Scene {
+        let mut tiles = Vec::new();
+        if let Some(w) = &self.world {
+            let visible = self.camera.visible(w);
+            let detail = visible.len() <= MAX_IMAGES && !self.missing_level;
+            let keep: HashSet<_> = visible.iter().copied().collect();
+            if self.images.len() + self.pending.len() >= MAX_IMAGES {
+                self.images.retain(|r, img| {
+                    if keep.contains(r) {
+                        true
+                    } else {
+                        let _ = win.drop_image(img.clone());
+                        false
+                    }
+                });
+            }
+            for r in visible {
+                let image = self.images.get(&r).cloned();
+                if detail
+                    && image.is_none()
+                    && self.pending.len() < 3
+                    && self.images.len() + self.pending.len() < MAX_IMAGES
+                    && !self.failed.contains(&r)
+                    && self.pending.insert(r)
+                {
+                    let (tx, root, epoch, heat) =
+                        (self.tx.clone(), w.root.clone(), self.epoch, self.heat);
+                    rayon::spawn(move || {
+                        let result = std::panic::catch_unwind(|| jobs::render(&root, r, heat))
+                            .unwrap_or_else(|_| Err(anyhow::anyhow!("Renderer failed")));
+                        let _ = tx.send(Message::Tile(epoch, r, result));
+                    });
+                }
+                tiles.push(Tile {
+                    region: r,
+                    present: w.regions[&r],
+                    image: if detail { image } else { None },
+                });
+            }
+        }
+        Scene {
+            camera: self.camera,
+            tiles,
+            selected: self.selected.clone(),
+            preview: self.drag,
+            grid: self.grid,
+            hover: self.hover,
+        }
+    }
+
+    fn act(&mut self, action: Action, win: &mut Window, cx: &mut Context<Self>) {
+        self.editing = false;
+        self.focus.focus(win, cx);
+        match action {
+            Action::Job(cmd) => {
+                let label = match cmd {
+                    Command::Demo => "Preparing generated terrain…",
+                    Command::Open => "Opening world…",
+                    Command::Filter => "Filtering chunks…",
+                    Command::Load => "Loading selection…",
+                    Command::Save => "Saving selection…",
+                    Command::Image => "Writing image…",
+                    Command::Delete => "Creating trimmed copy…",
+                    Command::Export => "Copying selected chunks…",
+                };
+                let (world, selection, query) = (
+                    self.world.clone(),
+                    self.selected.clone(),
+                    self.query.clone(),
+                );
+                self.start(label, move || jobs::run(cmd, world, selection, query));
+            }
+            Action::Edit => {
+                self.editing = true;
+                self.replace = true;
+            }
+            Action::Fit => {
+                if let Some(w) = &self.world {
+                    self.camera.fit(w)
+                }
+            }
+            Action::Zoom(f) => self
+                .camera
+                .zoom((self.camera.width / 2., self.camera.height / 2.), f),
+            Action::Undo => {
+                if let Some(prev) = self.undo.pop_back() {
+                    self.apply(prev);
+                }
+            }
+            Action::Clear => self.change(Selection::default()),
+            Action::Invert => {
+                let mut sel = (*self.selected).clone();
+                sel.inverted = !sel.inverted;
+                self.change(sel);
+            }
+            Action::Grid => self.grid = !self.grid,
+            Action::Heat => {
+                self.heat = !self.heat;
+                self.reset_tiles(win);
+            }
+            Action::Box => self.pan = false,
+            Action::Pan => self.pan = true,
+        }
+        cx.notify();
+    }
+    fn down(&mut self, e: &MouseDownEvent, win: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(win, cx);
+        self.editing = false;
+        let p = viewport::local(e.position, self.bounds.get());
+        if self.pan || e.button == MouseButton::Middle {
+            self.last = Some(p);
+        } else {
+            let (x, z) = self.camera.at(p);
+            let cell = (x.floor() as i32, z.floor() as i32);
+            self.drag = Some(Rect {
+                start: cell,
+                end: cell,
+                add: e.button == MouseButton::Left,
+                whole: self.camera.scale < 4.,
+            });
+        }
+        cx.notify();
+    }
+    fn motion(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let p = viewport::local(e.position, self.bounds.get());
+        let (x, z) = self.camera.at(p);
+        let cell = (x.floor() as i32, z.floor() as i32);
+        if e.pressed_button.is_none() {
+            self.last = None;
+            self.drag = None;
+        }
+        if let Some((a, b)) = self.last {
+            self.camera.x -= (p.0 - a) / self.camera.scale;
+            self.camera.z -= (p.1 - b) / self.camera.scale;
+            self.last = Some(p);
+        } else if let Some(d) = &mut self.drag {
+            d.end = cell;
+        } else if self.hover == Some(cell) {
+            return;
+        }
+        self.hover = Some(cell);
+        cx.notify();
+    }
+    fn up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.last = None;
+        if let Some(rect) = self.drag.take()
+            && let Some(w) = &self.world
+        {
+            let mut sel = (*self.selected).clone();
+            rect.apply(&mut sel, w);
+            self.change(sel);
+        }
+        cx.notify();
+    }
+    fn key(&mut self, e: &KeyDownEvent, win: &mut Window, cx: &mut Context<Self>) {
+        let k = &e.keystroke;
+        if self.editing {
+            match k.key.as_str() {
+                "escape" => self.editing = false,
+                "enter" => self.act(Action::Job(Command::Filter), win, cx),
+                "a" if k.modifiers.control => self.replace = true,
+                "backspace" => {
+                    if self.replace {
+                        self.query.clear()
+                    } else {
+                        self.query.pop();
+                    }
+                    self.replace = false;
+                }
+                _ => {
+                    let text = if k.modifiers.control && k.key == "v" {
+                        cx.read_from_clipboard().and_then(|i| i.text())
+                    } else if k.key == "space" {
+                        Some(" ".into())
+                    } else {
+                        k.key_char.clone()
+                    };
+                    if let Some(text) = text {
+                        if self.replace {
+                            self.query.clear();
+                            self.replace = false;
+                        }
+                        self.query.extend(
+                            text.chars()
+                                .filter(|c| !c.is_control())
+                                .take(1024usize.saturating_sub(self.query.len())),
+                        );
+                    }
+                }
+            }
+        } else {
+            let action = match k.key.as_str() {
+                "escape" => {
+                    self.drag = None;
+                    self.last = None;
+                    None
+                }
+                "g" => Some(Action::Grid),
+                "h" => Some(Action::Heat),
+                "f" => Some(Action::Fit),
+                "z" if k.modifiers.control => Some(Action::Undo),
+                "o" if k.modifiers.control => Some(Action::Job(Command::Open)),
+                "a" if k.modifiers.control => {
+                    self.change(Selection {
+                        inverted: true,
+                        ..Default::default()
+                    });
+                    None
+                }
+                "i" => Some(Action::Invert),
+                "c" => Some(Action::Clear),
+                "+" | "=" => Some(Action::Zoom(1.4)),
+                "-" => Some(Action::Zoom(1. / 1.4)),
+                _ => None,
+            };
+            if let Some(action) = action {
+                self.act(action, win, cx);
+            }
+        }
+        cx.notify();
+    }
+}
+
+fn row() -> Div {
+    div().flex().flex_row().items_center().gap_2()
+}
+fn label(s: &'static str) -> Div {
+    div()
+        .text_size(px(11.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(MUTED))
+        .child(s)
+}
+fn button(
+    cx: &mut Context<Studio>,
+    name: &'static str,
+    action: Action,
+    active: bool,
+) -> impl IntoElement {
+    div()
+        .id(name)
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(32.))
+        .px(px(12.))
+        .rounded(px(6.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_size(px(13.))
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .bg(rgb(if active { ACCENT } else { 0x273443 }))
+        .text_color(rgb(if active { 0x092a24 } else { FG }))
+        .hover(move |s| s.bg(rgb(if active { 0x93f2da } else { 0x35475b })))
+        .on_click(cx.listener(move |this, _, win, cx| this.act(action, win, cx)))
+        .child(name)
+}
+fn formatted(n: u64) -> String {
+    let text = n.to_string();
+    let mut out = String::new();
+    for (i, c) in text.chars().enumerate() {
+        if i > 0 && (text.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+fn mark() -> Div {
+    let block = |c| div().size(px(12.)).rounded(px(2.)).bg(rgb(c));
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(3.))
+        .child(
+            row()
+                .gap(px(3.))
+                .child(block(0x2d987d))
+                .child(block(ACCENT)),
+        )
+        .child(
+            row()
+                .gap(px(3.))
+                .child(block(0x438a85))
+                .child(block(0xa2f7d0)),
+        )
+}
+impl Render for Studio {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let sz = window.viewport_size();
+        self.camera.width = (f32::from(sz.width) - 272.).max(1.) as f64;
+        self.camera.height = (f32::from(sz.height) - 96.).max(1.) as f64;
+        self.poll(window);
+        let scene = self.scene(window);
+        let overview = scene.tiles.len() > MAX_IMAGES;
+        let loaded = self.world.is_some();
+        if self.busy || !self.pending.is_empty() {
+            window.request_animation_frame();
+        }
+        let world_name = self
+            .world
+            .as_ref()
+            .and_then(|w| w.root.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "No world open".into());
+        let (regions, total) = self
+            .world
+            .as_ref()
+            .map(|w| (w.regions.len(), w.count))
+            .unwrap_or_default();
+        let coverage = if total == 0 {
+            0.
+        } else {
+            self.count as f32 / total as f32
+        };
+        let info = self
+            .hover
+            .map(|(x, z)| format!("Chunk  {x}, {z}       Region  {}, {}", x >> 5, z >> 5))
+            .unwrap_or_else(|| "Scroll to zoom   ·   Middle drag to pan".into());
+        let status = if !self.pending.is_empty() && !self.error && !self.busy {
+            "Rendering terrain…".to_string()
+        } else if overview && !self.busy && !self.error {
+            "Region coverage   /   Zoom in for terrain".into()
+        } else {
+            self.status.clone()
+        };
+        let b = self.bounds.clone();
+        let mut map = div()
+            .relative()
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .overflow_hidden()
+            .bg(rgb(0x0d141c))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::down))
+            .on_mouse_move(cx.listener(Self::motion))
+            .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
+                let p = viewport::local(e.position, this.bounds.get());
+                let delta = f32::from(e.delta.pixel_delta(px(24.)).y) as f64;
+                this.camera.zoom(p, (delta * 0.006).clamp(-1., 1.).exp());
+                cx.notify();
+            }))
+            .child(
+                canvas(
+                    move |bounds, _, _| b.set(bounds),
+                    move |bounds, _, win, _| scene.paint(bounds, win),
+                )
+                .size_full(),
+            );
+        if !loaded {
+            map = map.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_4()
+                    .child(mark())
+                    .child(
+                        div()
+                            .text_size(px(30.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Explore a Minecraft world"),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(MUTED))
+                            .child("Choose a Java Edition save or try the generated island map."),
+                    )
+                    .child(
+                        row()
+                            .child(button(
+                                cx,
+                                "Choose folder",
+                                Action::Job(Command::Open),
+                                true,
+                            ))
+                            .child(button(
+                                cx,
+                                "Try sample world",
+                                Action::Job(Command::Demo),
+                                false,
+                            )),
+                    ),
+            );
+        }
+        let top = row()
+            .flex_none()
+            .h(px(62.))
+            .px_5()
+            .gap_4()
+            .border_b_1()
+            .border_color(rgb(EDGE))
+            .bg(rgb(PANEL))
+            .child(mark())
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(18.))
+                    .child("MCA Selector"),
+            )
+            .child(button(cx, "Open world", Action::Job(Command::Open), true))
+            .child(div().flex_1())
+            .child(button(cx, "Select", Action::Box, !self.pan))
+            .child(button(cx, "Pan", Action::Pan, self.pan))
+            .child(button(cx, "Grid", Action::Grid, self.grid))
+            .child(button(cx, "−", Action::Zoom(1. / 1.4), false))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .w(px(46.))
+                    .text_center()
+                    .child(format!("{:.0}%", self.camera.scale * 100. / 16.)),
+            )
+            .child(button(cx, "+", Action::Zoom(1.4), false))
+            .child(button(cx, "Fit", Action::Fit, false));
+        let divider = || div().h(px(1.)).bg(rgb(EDGE)).my_1();
+        let text = if self.editing {
+            if self.replace {
+                format!("{}  ", self.query)
+            } else {
+                format!("{}│", self.query)
+            }
+        } else {
+            self.query.clone()
+        };
+        let side = div()
+            .h_full()
+            .w(px(272.))
+            .flex_none()
+            .bg(rgb(PANEL))
+            .border_r_1()
+            .border_color(rgb(EDGE))
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(label("WORLD"))
+            .child(
+                div()
+                    .truncate()
+                    .text_size(px(19.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(world_name),
+            )
+            .child(
+                div()
+                    .text_color(rgb(MUTED))
+                    .text_size(px(13.))
+                    .child(format!(
+                        "{} regions   ·   {} chunks",
+                        formatted(regions as u64),
+                        formatted(total)
+                    )),
+            )
+            .child(divider())
+            .child(
+                row().child(label("SELECTION")).child(div().flex_1()).child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(ACCENT))
+                        .child(format!("{:.1}%", coverage * 100.)),
+                ),
+            )
+            .child(
+                row()
+                    .child(
+                        div()
+                            .text_size(px(28.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(formatted(self.count)),
+                    )
+                    .child(div().text_color(rgb(MUTED)).child("chunks")),
+            )
+            .child(
+                div().w_full().h(px(5.)).rounded_full().bg(rgb(EDGE)).child(
+                    div()
+                        .h_full()
+                        .rounded_full()
+                        .bg(rgb(ACCENT))
+                        .w(relative(coverage)),
+                ),
+            )
+            .child(
+                row()
+                    .child(button(cx, "Invert", Action::Invert, false))
+                    .child(button(cx, "Clear", Action::Clear, false))
+                    .child(button(cx, "Undo", Action::Undo, false)),
+            )
+            .child(
+                row()
+                    .child(button(cx, "Load CSV", Action::Job(Command::Load), false))
+                    .child(button(cx, "Save CSV", Action::Job(Command::Save), false)),
+            )
+            .child(divider())
+            .child(label("CHUNK FILTER"))
+            .child(
+                div()
+                    .id("query")
+                    .on_click(cx.listener(|this, _, win, cx| this.act(Action::Edit, win, cx)))
+                    .cursor_text()
+                    .px_2()
+                    .py_2()
+                    .rounded_md()
+                    .bg(rgb(BASE))
+                    .border_1()
+                    .border_color(rgb(if self.editing { ACCENT } else { EDGE }))
+                    .font_family("Consolas")
+                    .text_size(px(13.))
+                    .child(
+                        div()
+                            .truncate()
+                            .when(self.editing && self.replace, |d| d.bg(rgb(0x265f69)))
+                            .child(text),
+                    ),
+            )
+            .child(button(
+                cx,
+                "Select matching chunks",
+                Action::Job(Command::Filter),
+                false,
+            ))
+            .child(divider())
+            .child(label("MAP LAYER"))
+            .child(
+                row()
+                    .child(button(cx, "Terrain", Action::Heat, !self.heat))
+                    .child(button(cx, "Activity", Action::Heat, self.heat)),
+            )
+            .when(self.heat, |d| {
+                d.child(
+                    row()
+                        .text_size(px(12.))
+                        .child(div().text_color(rgb(0x84bcff)).child("0 ticks"))
+                        .child(div().flex_1())
+                        .child(div().text_color(rgb(0xffbe65)).child("12,000+ ticks")),
+                )
+            })
+            .child(div().flex_1())
+            .child(
+                row()
+                    .child(button(
+                        cx,
+                        "Export chunks",
+                        Action::Job(Command::Export),
+                        false,
+                    ))
+                    .child(button(cx, "Save PNG", Action::Job(Command::Image), false)),
+            )
+            .child(button(
+                cx,
+                "Save copy without selection",
+                Action::Job(Command::Delete),
+                false,
+            ));
+        let bottom = row()
+            .h(px(34.))
+            .flex_none()
+            .px_4()
+            .border_t_1()
+            .border_color(rgb(EDGE))
+            .bg(rgb(BASE))
+            .text_size(px(12.))
+            .text_color(rgb(MUTED))
+            .child(div().size(px(7.)).rounded_full().bg(rgb(if self.error {
+                0xfd8787
+            } else {
+                ACCENT
+            })))
+            .child(
+                div()
+                    .flex_1()
+                    .truncate()
+                    .when(self.error, |d| d.text_color(rgb(0xffaaaa)))
+                    .child(status),
+            )
+            .child(div().child(info))
+            .child(
+                div()
+                    .ml_4()
+                    .text_color(rgb(ACCENT))
+                    .child(if self.camera.scale < 4. {
+                        "Region mode"
+                    } else {
+                        "Chunk mode"
+                    }),
+            );
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(BASE))
+            .text_color(rgb(FG))
+            .text_size(px(14.))
+            .font_family("Segoe UI")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::up))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::up))
+            .on_mouse_up(MouseButton::Right, cx.listener(Self::up))
+            .child(top)
+            .child(row().flex_1().gap_0().min_h_0().child(side).child(map))
+            .child(bottom)
+    }
+}

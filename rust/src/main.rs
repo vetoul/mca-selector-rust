@@ -1,3 +1,9 @@
+#[cfg(feature = "desktop")]
+mod desktop;
+#[cfg(feature = "desktop")]
+mod jobs;
+#[cfg(feature = "desktop")]
+mod viewport;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, ValueEnum};
 use mca_selector::operations::{Changes, Edit, apply};
@@ -9,6 +15,8 @@ enum Mode {
     Fixture,
     Scan,
     Select,
+    Image,
+    Cache,
     Export,
     Delete,
     Import,
@@ -37,6 +45,8 @@ struct Args {
     terrain: bool,
     #[arg(long)]
     process_threads: Option<usize>,
+    #[arg(long,default_value_t=true,action=clap::ArgAction::Set)]
+    render_shade: bool,
     #[arg(long)]
     fields: Option<String>,
     #[arg(long)]
@@ -55,6 +65,11 @@ fn main() -> Result<()> {
             .num_threads(n)
             .build_global()?;
     }
+    #[cfg(feature = "desktop")]
+    if args.mode.is_none() {
+        desktop::launch(args.world);
+        return Ok(());
+    }
     let output = || args.output.as_deref().context("--output required");
     if args.mode == Some(Mode::Fixture) {
         return fixture::generate(output()?, args.side, args.terrain);
@@ -62,6 +77,17 @@ fn main() -> Result<()> {
     let world = World::open(args.world.as_deref().context("--world required")?)?;
     if args.mode == Some(Mode::Scan) {
         println!("{} regions | {} chunks", world.regions.len(), world.count);
+        return Ok(());
+    }
+    if args.mode == Some(Mode::Cache) {
+        let tiles = mca_selector::tiles::Tiles::open(
+            &world.root,
+            &mca_selector::tiles::cache_path()?,
+            args.render_shade,
+        )?;
+        for &pos in world.regions.keys() {
+            tiles.tile(pos)?;
+        }
         return Ok(());
     }
     let limit = args.selection.as_deref().map(Selection::load).transpose()?;
@@ -74,7 +100,10 @@ fn main() -> Result<()> {
     let selected = match args.query {
         Some(ref q) => Query::parse(q)?.run(filter_world, limit.as_ref())?,
         None if limit.is_none()
-            && matches!(args.mode, Some(Mode::Compact | Mode::Import | Mode::Change)) =>
+            && matches!(
+                args.mode,
+                Some(Mode::Compact | Mode::Import | Mode::Change | Mode::Image)
+            ) =>
         {
             Selection {
                 inverted: true,
@@ -85,6 +114,13 @@ fn main() -> Result<()> {
     }
     .expand(args.radius)?;
     match args.mode {
+        Some(Mode::Image) => mca_selector::tiles::export_image(
+            &world,
+            &selected,
+            output()?,
+            &mca_selector::tiles::cache_path()?,
+            args.render_shade,
+        )?,
         Some(Mode::Select) => {
             let path = output()?;
             let mut tmp = tempfile::NamedTempFile::new_in(

@@ -1,6 +1,9 @@
 pub mod fixture;
+#[cfg(feature = "desktop")]
+pub mod gpu;
 pub mod operations;
 pub mod query;
 pub mod region;
 pub mod selection;
+pub mod tiles;
 pub mod world;
