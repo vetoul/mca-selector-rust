@@ -106,14 +106,14 @@ All 78 pairs, including warmups, agreed on the checked outputs. For the largest 
 
 ## Large selection and field edits
 
-A separate Windows run compared the packaged CLI from [`c7d6d65`](https://github.com/vetoul/mca-selector-rust/commit/c7d6d65001328bf0f78ac7fbeb087ed573c82bc3) with Java 2.9. Each test used one processing worker, four writers where applicable, one warmup pair and five timed pairs with alternating launch order. The table reports median elapsed times and median peak working sets. Both tools took longer on the large selection than in the earlier session above. Compare them within the same run.
+A separate Windows run compared the packaged CLI from [`fcc5f8c`](https://github.com/vetoul/mca-selector-rust/commit/fcc5f8c90a40a8db487ce98c9b6e255ccb7f2375) with Java 2.9. Each test used one processing worker, four writers where applicable, one warmup pair and five timed pairs with alternating launch order. The table reports median elapsed times and median peak working sets. Both tools took longer on the large selection than in the earlier session above. Compare them within the same run.
 
 | Workload | Rust ms | Java ms | Java / Rust | Rust peak MiB | Java peak MiB |
 |---|---:|---:|---:|---:|---:|
-| Select from 4,194,304 generated chunks | 16,695.68 | 56,195.90 | 3.37× | 15.05 | 739.91 |
-| Set two fields in 16,384 shuffled chunks | 193.53 | 987.29 | 5.10× | 13.99 | 573.98 |
+| Select from 4,194,304 generated chunks | 16,549.11 | 59,190.70 | 3.58× | 15.78 | 739.55 |
+| Set two fields in 16,384 shuffled chunks | 201.17 | 963.04 | 4.79× | 14.04 | 573.91 |
 
-Each selection yielded the same 419,428 CSV rows. All six edit pairs passed the timestamp and typed NBT checks. Use the [reproduction commands](#reproduce-the-cli-benchmarks) with `--side 64` for selection and `-ChangeFixture Counters -Side 4` for edits. The tested CLI had SHA-256 `c05601c217b9ae6f8de07f0750b2662970fc1d8526ef22cecf342e43569d40a8`.
+Each selection yielded the same 419,428 CSV rows. All six edit pairs passed the timestamp and typed NBT checks. Use the [reproduction commands](#reproduce-the-cli-benchmarks) with `--side 64` for selection and `-ChangeFixture Counters -Side 4` for edits. The tested CLI had SHA-256 `0c222129fdef561ed394ff0b40a8584749a42debb5d1bdeca8abe4d7611cf968`.
 
 ## Six-region map exports
 

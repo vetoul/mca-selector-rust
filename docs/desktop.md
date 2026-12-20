@@ -82,7 +82,7 @@ Click a field to select its contents. Click again to place the caret, double-cli
 
 ## Select and filter chunks
 
-The selection count includes only generated chunks. In a large world, **<0.1%** means at least one chunk is selected and **>99.9%** means some chunks are still unselected. Only a complete selection shows **100.0%**.
+The world name and selection count stay visible as you scroll the filter controls. Use the mouse wheel, drag the scrollbar or click the track to jump. The selection count includes only generated chunks. In a large world, **<0.1%** means at least one chunk is selected and **>99.9%** means some chunks are still unselected. Only a complete selection shows **100.0%**.
 
 **Ctrl+Shift+U** flips all 1,024 positions in each region of a non-inverted selection. This includes empty positions and regions outside the open world. A fully selected region drops out. The status bar counts only generated chunks in this world. Save a CSV to keep the complete set of positions.
 

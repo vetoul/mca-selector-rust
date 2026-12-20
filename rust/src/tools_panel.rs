@@ -22,18 +22,8 @@ impl Studio {
             .child(hint(
                 "Java 2.9 copies include the source path. Choose the source folder when pasting.",
             ));
-        div()
-            .id("tools")
-            .track_scroll(&self.scroll[1])
-            .overflow_y_scroll()
-            .h_full()
-            .w(px(panel_width()))
-            .flex_none()
-            .bg(rgb(PANEL))
-            .border_r_1()
-            .border_color(rgb(EDGE))
-            .p_4()
-            .child(
+        let body =
+            div().p_4().child(
                 div()
                     .flex()
                     .flex_col()
@@ -196,6 +186,16 @@ impl Studio {
                         Action::Job(Command::Compact),
                         false,
                     )),
-            )
+            );
+        div()
+            .flex()
+            .flex_col()
+            .h_full()
+            .w(px(panel_width()))
+            .flex_none()
+            .bg(rgb(PANEL))
+            .border_r_1()
+            .border_color(rgb(EDGE))
+            .child(self.scroll_panel(ScrollPanel::Tools, body, cx))
     }
 }

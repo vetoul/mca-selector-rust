@@ -352,7 +352,8 @@ impl Studio {
         self.tools_open = false;
         self.tools.offset = None;
         self.grab = None;
-        self.scroll[2].set_offset(Default::default());
+        self.panel_scroll(ScrollPanel::View)
+            .set_offset(Default::default());
     }
 
     fn section_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -609,31 +610,24 @@ impl Studio {
             .bg(rgb(PANEL))
             .border_r_1()
             .border_color(rgb(EDGE))
-            .p_4()
+            .py_4()
             .child(
                 row()
+                    .px_4()
                     .flex_none()
                     .child(label("MAP VIEW"))
                     .child(div().flex_1())
                     .child(button(cx, "Back", Action::Map(Control::Panel), false)),
             )
-            .child(self.section_tabs(cx))
-            .child(
-                div()
-                    .id("view-settings")
-                    .track_scroll(&self.scroll[2])
-                    .overflow_y_scroll()
-                    .flex_1()
-                    .min_h_0()
-                    .child(body),
-            )
+            .child(div().px_4().flex_none().child(self.section_tabs(cx)))
+            .child(self.scroll_panel(ScrollPanel::View, body.px_4(), cx))
             .when(self.map.section != Section::World, |panel| {
-                panel.child(button(
+                panel.child(div().px_4().flex_none().child(button(
                     cx,
                     "Save view defaults",
                     Action::Map(Control::Save),
                     false,
-                ))
+                )))
             })
     }
 }

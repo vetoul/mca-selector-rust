@@ -26,13 +26,13 @@ impl Studio {
             return;
         }
         self.edit(field);
-        let index = match field {
-            Field::Query => 0,
-            Field::Changes => 1,
-            Field::Low => 2,
+        let panel = match field {
+            Field::Query => ScrollPanel::Selection,
+            Field::Changes => ScrollPanel::Tools,
+            Field::Low => ScrollPanel::View,
             _ => return,
         };
-        let anchor = ScrollAnchor::for_handle(self.scroll[index].clone());
+        let anchor = ScrollAnchor::for_handle(self.panel_scroll(panel).clone());
         self.jump_anchor = Some(anchor.clone());
         // The new panel needs one layout to record the anchor. GPUI applies
         // its offset on the following frame, which needs a redraw when idle.

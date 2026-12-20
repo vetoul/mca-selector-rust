@@ -42,6 +42,9 @@ mod markers;
 mod overlay_controls;
 #[path = "overlay_presets.rs"]
 mod overlay_presets;
+#[path = "panel_scroll.rs"]
+mod panel_scroll;
+use panel_scroll::Panel as ScrollPanel;
 #[path = "preferences.rs"]
 mod preferences;
 #[path = "processing.rs"]
@@ -235,6 +238,7 @@ enum PointerMode {
 struct Studio {
     focus: FocusHandle,
     scroll: [ScrollHandle; 3],
+    scroll_drag: Option<panel_scroll::Drag>,
     jump_anchor: Option<ScrollAnchor>,
     tools: jobs::Tools,
     inspector: Option<Editor>,
@@ -382,6 +386,7 @@ impl Studio {
             stroke: None,
             grid: Grid::both(true),
             scroll: Default::default(),
+            scroll_drag: None,
             jump_anchor: None,
             map: Default::default(),
             processing: processing::Panel::new(Limits::default()),
@@ -1153,6 +1158,7 @@ impl Studio {
         cx.notify();
     }
     fn up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.scroll_drag = None;
         self.last = None;
         self.grab = None;
         if let Some(stroke) = self.stroke.take()
@@ -1638,6 +1644,9 @@ impl Render for Studio {
             .font_family("Segoe UI")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
+            .when(self.scroll_drag.is_some(), |root| {
+                root.on_mouse_move(cx.listener(Self::move_scrollbar))
+            })
             .on_mouse_up(MouseButton::Left, cx.listener(Self::up))
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::up))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::up))

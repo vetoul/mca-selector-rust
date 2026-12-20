@@ -28,13 +28,15 @@ impl Studio {
                 .text_size(px(12.))
                 .child(world.dimensions[world.dimension].0.clone())
         };
-        let settings = div()
+        let gap = px(if compact { 6. } else { 8. });
+        let summary = div()
             .flex()
             .flex_col()
             .flex_none()
             .px_4()
-            .py_2()
-            .gap(px(if compact { 6. } else { 8. }))
+            .pt_2()
+            .pb(gap)
+            .gap(gap)
             .child(row().child(label("WORLD")).child(div().flex_1()).when_some(
                 self.world.as_ref(),
                 |d, w| {
@@ -145,7 +147,13 @@ impl Studio {
                             .bg(rgb(ACCENT))
                             .w(relative(coverage)),
                     ),
-            )
+            );
+        let settings = div()
+            .flex()
+            .flex_col()
+            .px_4()
+            .pb_2()
+            .gap(gap)
             .child(
                 row()
                     .gap(px(4.))
@@ -282,15 +290,8 @@ impl Studio {
             .bg(rgb(PANEL))
             .border_r_1()
             .border_color(rgb(EDGE))
-            .child(
-                div()
-                    .id("sidebar")
-                    .flex_1()
-                    .min_h_0()
-                    .track_scroll(&self.scroll[0])
-                    .overflow_y_scroll()
-                    .child(settings),
-            )
+            .child(summary)
+            .child(self.scroll_panel(ScrollPanel::Selection, settings, cx))
             .child(output)
     }
 }
