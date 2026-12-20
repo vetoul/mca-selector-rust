@@ -1,5 +1,100 @@
 # Windows performance checks
 
+## Windows preview 11
+
+The packaged Windows x64 binaries were built from `5c29622`. The edit benchmark extension is in `3934b81`. Each comparison uses unmodified Java 2.9 and the extracted CLI, one processing worker and four writers for file operations. After a warmup, five timed pairs alternated launch order. The table reports medians of process wall time and peak working set, including startup and output. Peak working set was sampled at 5 ms intervals. Each image had a fresh application cache. The OS file cache was not reset between processes. In particular, the 16 GiB fixture need not stay in memory.
+
+| Workload | Rust ms | Java ms | Java / Rust | Rust peak MiB | Java peak MiB |
+|---|---:|---:|---:|---:|---:|
+| Selection, 147,456 generated chunks | 354.08 | 1614.31 | 4.56× | 12.91 | 699.88 |
+| Surface PNG, 16,384 generated chunks | 705.83 | 2883.00 | 4.08× | 26.27 | 700.49 |
+| Surface PNG, 225 full 1.19.4 chunks | 338.85 | 2493.11 | 7.36× | 20.59 | 312.94 |
+| Chunk export, 14,758 selected chunks | 264.46 | 999.82 | 3.78× | 13.46 | 240.90 |
+| Selection, 1,048,576 generated chunks | 2119.95 | 8939.78 | 4.22× | 13.32 | 1183.23 |
+| Selection, 4,194,304 generated chunks | 15925.21 | 62808.28 | 3.94× | 15.37 | 943.25 |
+| Selection, 147,456 shuffled chunks | 368.32 | 1614.18 | 4.38× | 12.94 | 701.27 |
+| Surface PNG, 16,384 shuffled chunks | 687.71 | 2811.33 | 4.09× | 26.19 | 683.89 |
+| Set timestamps, 16,384 shuffled chunks | 170.87 | 943.86 | 5.52× | 13.54 | 566.19 |
+| Increment InhabitedTime by script, 16,384 shuffled chunks | 493.37 | 1523.82 | 3.09× | 16.00 | 449.19 |
+
+All 60 pairs including warmups agreed on their checked outputs. Selections had identical sorted CSV rows, including the 419,428-row result on the largest generated world. Every PNG had the same dimensions and decoded RGBA pixels. All 144 exported files matched by path and SHA-256. The small FastAnvil image includes substantial launch time. Generated worlds have one section per chunk. These measurements describe the listed CLI workloads on this machine.
+
+### Change benchmarks
+
+Both editors started with identical new copies of a generated 16-region fixture with shuffled sectors. Initial copying and independent verification were outside the timer. Java edits its temporary copy in place. Rust writes a new world and leaves its input unchanged. One task sets every timestamp to 1710000000. The other runs the same standalone script, adding one tick to each InhabitedTime. An independent nbtlib reader compared every timestamp and typed NBT tree against the expected edit. It also checked level.dat and the Rust input files. The Rust timestamp operation retained the original compressed bytes.
+
+With Python, nbtlib and NumPy available, run the following in PowerShell 7. These modes generate their own files and do not accept a world path.
+
+```powershell
+$rust = "target/package/MCA Selector/mca-selector-cli.exe"
+./scripts/benchmark.ps1 -Jar $jar -Rust $rust -ChangeFixture Timestamp -Side 4 -Threads 1 -WriteThreads 4
+./scripts/benchmark.ps1 -Jar $jar -Rust $rust -ChangeFixture Script -Side 4 -Threads 1 -WriteThreads 4
+```
+
+### Desktop and validation
+
+In one run of the extracted desktop application on 4,194,304 chunks, indexing ended at 348 ms using 32 workers, first terrain appeared at 448 ms, and all 4,096 tiles were ready at 4.57 s. There were zero failed tiles. Peak working set through readiness was 126.42 MiB. A rectangular selection of 691,200 chunks in the distant overview retained its boundaries through Ctrl+0 and Fit. Those actions took 2.17 ms and 4.34 ms to reach the next GPUI callback. This excludes subsequent tile loading and screen presentation. Other correctness checks were running during this desktop test.
+
+The release build passed 115 desktop-feature tests and 80 in the overlapping CLI-only suite. The GPU test and Windows Java clipboard tests passed separately. Independent checks included the same three-layer script on Java and Rust, 27 lighting cases, 21 translation catalogs and reports, and 26 expected filter selections. The documented Java 2.9 xPos, uniform-palette and custom-height discrepancies remain outside the timed tasks.
+
+<details>
+<summary>Paired measurements in milliseconds and MiB</summary>
+
+| Workload | Pair | Rust ms / MiB | Java ms / MiB |
+|---|---:|---:|---:|
+| Selection | 1 | 346.19 / 12.92 | 1644.77 / 703.18 |
+| Selection | 2 | 355.79 / 12.91 | 1634.01 / 699.88 |
+| Selection | 3 | 348.15 / 12.93 | 1598.59 / 697.63 |
+| Selection | 4 | 354.08 / 12.89 | 1614.31 / 709.85 |
+| Selection | 5 | 355.36 / 12.89 | 1578.58 / 694.91 |
+| Generated PNG | 1 | 711.53 / 26.27 | 2852.40 / 675.78 |
+| Generated PNG | 2 | 705.83 / 26.43 | 2823.13 / 684.45 |
+| Generated PNG | 3 | 706.79 / 26.52 | 2883.00 / 700.49 |
+| Generated PNG | 4 | 703.02 / 26.17 | 2965.45 / 706.36 |
+| Generated PNG | 5 | 689.10 / 26.16 | 3187.41 / 704.99 |
+| FastAnvil PNG | 1 | 336.96 / 20.55 | 2530.58 / 314.47 |
+| FastAnvil PNG | 2 | 374.47 / 20.55 | 2492.77 / 312.94 |
+| FastAnvil PNG | 3 | 338.85 / 20.96 | 2493.11 / 312.76 |
+| FastAnvil PNG | 4 | 335.82 / 21.96 | 2575.56 / 297.29 |
+| FastAnvil PNG | 5 | 349.64 / 20.59 | 2484.16 / 314.63 |
+| Export | 1 | 255.19 / 13.46 | 912.96 / 240.90 |
+| Export | 2 | 264.46 / 13.45 | 1044.47 / 246.77 |
+| Export | 3 | 487.77 / 13.47 | 1097.11 / 231.52 |
+| Export | 4 | 293.37 / 13.45 | 999.82 / 232.23 |
+| Export | 5 | 263.74 / 13.49 | 958.62 / 244.17 |
+| Million-chunk selection | 1 | 2119.95 / 13.52 | 8939.78 / 1183.23 |
+| Million-chunk selection | 2 | 2093.54 / 13.37 | 8943.00 / 1184.88 |
+| Million-chunk selection | 3 | 2105.53 / 13.32 | 8839.03 / 1183.28 |
+| Million-chunk selection | 4 | 2165.40 / 13.31 | 9261.93 / 936.31 |
+| Million-chunk selection | 5 | 2162.13 / 13.30 | 8741.85 / 942.15 |
+| Four-million-chunk selection | 1 | 16155.72 / 15.41 | 60963.82 / 738.21 |
+| Four-million-chunk selection | 2 | 15925.21 / 15.36 | 59775.66 / 943.31 |
+| Four-million-chunk selection | 3 | 16428.54 / 15.36 | 62808.28 / 943.25 |
+| Four-million-chunk selection | 4 | 13223.17 / 15.48 | 65461.50 / 739.23 |
+| Four-million-chunk selection | 5 | 12697.13 / 15.37 | 65197.34 / 944.93 |
+| Shuffled selection | 1 | 353.57 / 12.94 | 1567.85 / 703.55 |
+| Shuffled selection | 2 | 368.32 / 12.94 | 1614.18 / 701.27 |
+| Shuffled selection | 3 | 348.97 / 12.94 | 1578.90 / 695.52 |
+| Shuffled selection | 4 | 387.77 / 12.93 | 1627.51 / 705.19 |
+| Shuffled selection | 5 | 376.47 / 12.93 | 1635.76 / 693.91 |
+| Shuffled PNG | 1 | 687.71 / 26.42 | 2803.71 / 682.19 |
+| Shuffled PNG | 2 | 690.54 / 26.08 | 2796.17 / 683.89 |
+| Shuffled PNG | 3 | 722.75 / 26.43 | 2827.07 / 673.36 |
+| Shuffled PNG | 4 | 685.51 / 26.19 | 2824.22 / 692.86 |
+| Shuffled PNG | 5 | 682.92 / 26.13 | 2811.33 / 686.94 |
+| Timestamp | 1 | 200.53 / 13.54 | 965.39 / 570.61 |
+| Timestamp | 2 | 166.52 / 13.54 | 976.84 / 566.19 |
+| Timestamp | 3 | 161.38 / 13.54 | 943.86 / 569.71 |
+| Timestamp | 4 | 180.64 / 13.53 | 938.32 / 564.59 |
+| Timestamp | 5 | 170.87 / 13.54 | 938.78 / 562.88 |
+| Script | 1 | 493.37 / 15.99 | 1524.20 / 431.41 |
+| Script | 2 | 501.23 / 16.00 | 1551.07 / 459.61 |
+| Script | 3 | 460.29 / 15.99 | 1485.71 / 449.19 |
+| Script | 4 | 485.79 / 16.00 | 1523.82 / 448.42 |
+| Script | 5 | 517.87 / 16.00 | 1476.35 / 482.93 |
+
+</details>
+
 ## Preview 11 development checks
 
 The edit benchmark compares the Rust writer in `33836c0` against the same writer reading from the original region in sector order. Both are Windows release builds without desktop features. The source was the same generated 144-region Shuffled fixture described below, with 147,456 ZLIB chunks. Each process wrote a fresh full copy with one processing worker and four writer threads. One warmup pair preceded five timed pairs with alternating launch order. This is a comparison between Rust builds.
