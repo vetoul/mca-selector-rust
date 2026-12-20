@@ -4,7 +4,7 @@
 //! by this overwrite. Keep unselected destinations outside the transfer intact.
 use crate::{
     query::get, region::Reader, relocate::Transfer, sections::Sections, selection::Selection,
-    world::World,
+    structures::packed, world::World,
 };
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::{IntArray, LongArray, Value};
@@ -22,10 +22,6 @@ enum Side {
 pub(crate) struct Plan {
     import: Starts,
     remove: Starts,
-}
-
-fn packed((x, z): (i32, i32)) -> i64 {
-    (i64::from(z) << 32) | i64::from(x as u32)
 }
 
 impl Plan {

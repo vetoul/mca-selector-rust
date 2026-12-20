@@ -14,6 +14,7 @@ pub struct Changes {
     force: bool,
     pub(crate) replacements: Option<Replacements>,
     fix_status: bool,
+    fix_references: bool,
     fix_heights: bool,
     pub(crate) timestamp: Option<u32>,
     pub(crate) codec: Option<u8>,
@@ -36,7 +37,7 @@ fn remove_structures(tags: &mut Tags, names: &[String]) -> bool {
     let mut changed = false;
     for key in ["structures", "Structures"] {
         if let Some(Value::Compound(metadata)) = tags.get_mut(key) {
-            for field in ["References", "starts", "Starts"] {
+            for field in ["References", "references", "starts", "Starts"] {
                 if let Some(Value::Compound(records)) = metadata.get_mut(field) {
                     let old = records.len();
                     records.retain(|id, _| {
@@ -122,6 +123,7 @@ impl Changes {
                     out.replacements = Some(Replacements::parse(&v.replace("\\\"", "\""))?);
                 }
                 "fixheightmaps" => out.fix_heights = flag(v)?,
+                "fixstructurereferences" => out.fix_references = flag(v)?,
                 "fixstatus" => out.fix_status = flag(v)?,
                 "forceblend" => out.blend = flag(v)?,
                 "preventretrogen" => out.retrogen = flag(v)?,
@@ -134,7 +136,7 @@ impl Changes {
         self.scripts.contains_key(layer)
             || self.codec.is_some()
             || (layer != "entities" && self.replacements.is_some())
-            || (layer == "region" && (self.fix_status || self.fix_heights))
+            || (layer == "region" && (self.fix_status || self.fix_heights || self.fix_references))
             || self.clear.is_some()
             || (layer == "entities" && self.entities)
             || (layer == "region"
@@ -162,6 +164,7 @@ impl Changes {
         }
         if script.is_none()
             && !self.fix_status
+            && !self.fix_references
             && !self.fix_heights
             && self.replacements.is_none()
             && self.fields.is_empty()
@@ -251,7 +254,12 @@ impl Changes {
                 changed |= crate::heights::repair(body, version, self.fix_heights)?;
             }
             changed |= self.sections(body, legacy, version)?;
-            changed |= remove_structures(body, &self.structures);
+            if !self.structures.is_empty() {
+                changed |= remove_structures(body, &self.structures);
+            }
+            if self.fix_references {
+                changed |= crate::structures::repair_references(body);
+            }
             if self.retrogen {
                 ensure!(!legacy, "PreventRetrogen requires modern chunk data");
                 body.remove("below_zero_retrogen");

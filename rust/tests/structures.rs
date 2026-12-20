@@ -74,3 +74,64 @@ fn reference_footprints_and_start_points_are_distinct_across_versions() -> Resul
     assert!(!circle.run(&world, None)?.contains(-16, 16));
     Ok(())
 }
+
+#[test]
+fn repair_only_repoints_out_of_range_references_on_selected_records() -> Result<()> {
+    use fastnbt::LongArray;
+    use mca_selector::{
+        operations::{Changes, Edit, apply},
+        region::Reader,
+    };
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("src");
+    let dir = src.join("region");
+    std::fs::create_dir_all(&dir)?;
+    let r = Region(-1, -1);
+    let packed = |x: i32, z: i32| ((z as i64) << 32) | (x as u32 as i64);
+    let slot = |x| Region::at(x, -1).1;
+    let mut file = Writer::create(&dir.join(r.name()))?;
+    let make = |x: i32, fix: bool| {
+        let here = packed(x, -1);
+        let mut ids = vec![
+            packed(x - 8, -9),
+            packed(x + 8, 7),
+            here,
+            packed(x + 9, -1),
+            packed(x, -10),
+            packed(i32::MAX, i32::MIN),
+        ];
+        if fix {
+            ids[3..].fill(here);
+        }
+        let refs = nbt!({"Mineshaft": LongArray::new(ids), "empty":LongArray::new(vec![]), "mod:opaque":45i16});
+        if x == -2 {
+            nbt!({"DataVersion":2230,"Level":{"xPos":x,"zPos":-1,"Structures":{"References":refs}}})
+        } else {
+            nbt!({"DataVersion":3465,"xPos":x,"zPos":-1,"structures":{"References":refs,
+                 "starts":{"keep":{"id":"Mineshaft","ChunkX":99,"ChunkZ":-90}}}})
+        }
+    };
+    for x in -3..0 {
+        file.push(slot(x), 345, &encode(&fastnbt::to_bytes(&make(x, false))?)?)?;
+    }
+    file.finish()?;
+    let world = World::open(&src)?;
+    let sel = Query::parse("xPos >= -2")?.run(&world, None)?;
+    let change = Changes::parse("FixStructureReferences=true", false)?;
+    let out = tmp.path().join("out");
+    apply(&world, &sel, Edit::Change(&change), &out)?;
+    for (dir, changed) in [(&src, false), (&out, true)] {
+        let mut reader = Reader::open(&dir.join("region"), r)?;
+        for x in -3..0 {
+            let i = slot(x);
+            let mut data = vec![];
+            reader.decode(i, &mut vec![], &mut data)?;
+            assert_eq!(
+                fastnbt::from_bytes::<Value>(&data)?,
+                make(x, changed && x != -3)
+            );
+            assert_eq!(reader.slots[i].timestamp, 345);
+        }
+    }
+    Ok(())
+}

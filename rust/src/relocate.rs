@@ -254,7 +254,7 @@ impl Offset {
                         let (mut x, mut z) = (*coord as i32, (*coord >> 32) as i32);
                         add(&mut x, self.chunks.0)?;
                         add(&mut z, self.chunks.1)?;
-                        *coord = ((z as i64) << 32) | x as u32 as i64;
+                        *coord = crate::structures::packed((x, z));
                     }
                 }
             }

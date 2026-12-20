@@ -36,6 +36,47 @@ struct Start {
     id: Option<String>,
 }
 
+pub(crate) fn packed((x, z): (i32, i32)) -> i64 {
+    (i64::from(z) << 32) | i64::from(x as u32)
+}
+
+/// Match the legacy command-line repair. This is the chunk-local distance
+/// heuristic, independent of the start graph used for partial transfers.
+pub(crate) fn repair_references(
+    body: &mut std::collections::HashMap<String, fastnbt::Value>,
+) -> bool {
+    use fastnbt::Value;
+    let (Some(Value::Int(x)), Some(Value::Int(z))) = (body.get("xPos"), body.get("zPos")) else {
+        return false;
+    };
+    let (x, z) = (*x, *z);
+    let here = packed((x, z));
+    let mut changed = false;
+    for name in ["structures", "Structures"] {
+        let Some(Value::Compound(tags)) = body.get_mut(name) else {
+            continue;
+        };
+        for key in ["References", "references"] {
+            let Some(Value::Compound(refs)) = tags.get_mut(key) else {
+                continue;
+            };
+            for value in refs.values_mut() {
+                let Value::LongArray(ids) = value else {
+                    continue;
+                };
+                for id in ids.iter_mut() {
+                    let (a, b) = (*id as i32, (*id >> 32) as i32);
+                    if x.abs_diff(a) > 8 || z.abs_diff(b) > 8 {
+                        *id = here;
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    changed
+}
+
 pub(crate) fn canonical(name: &str) -> String {
     let name = name.strip_prefix("minecraft:").unwrap_or(name);
     if name.contains(':') {
