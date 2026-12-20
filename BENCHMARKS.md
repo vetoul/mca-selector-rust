@@ -1,4 +1,34 @@
-# Selection benchmark
+# Windows performance checks
+
+## Preview 2
+
+The extracted CLI at `d1b56e9` and the unmodified Java 2.9 JAR used the same machine, input, command options and one processing worker per run. The timings include a fresh process through completion. Each workload had a warmup pair and five alternating measured pairs. The results below are medians. These generated fixtures are simple, and the measurements do not predict game-save times, GUI latency or performance on every Minecraft version.
+
+| Workload | Rust | Java | Java / Rust | Rust peak MiB | Java peak MiB |
+|---|---:|---:|---:|---:|---:|
+| InhabitedTime < 1200, 147,456 chunks | 373.15 ms | 1,668.88 ms | 4.47× | 12.82 | 698.07 |
+| Surface PNG, 16,384 chunks | 724.93 ms | 2,839.54 ms | 3.92× | 25.90 | 681.90 |
+
+All twelve selection CSVs matched after sorting the 14,758 rows. For the second workload, JavaFX 21 supplied Java's UI runtime. The programs rendered all 16 generated terrain regions with default shading and fresh application cache directories. The filesystem cache was warm. FFmpeg checked both dimensions and decoded 8-bit RGBA data outside the timed interval. All twelve 2,048 × 2,048 PNGs matched at every pixel, SHA-256 `b9802fd175099db4456e21af1607121d245941fa049cdf2c214ee144a92c600a`. The compressed files differ.
+
+| Run | Selection Rust ms / MiB | Selection Java ms / MiB | PNG Rust ms / MiB | PNG Java ms / MiB |
+|---|---:|---:|---:|---:|
+| 1 | 387.84 / 12.82 | 1668.88 / 697.63 | 729.32 / 25.84 | 2835.43 / 673.89 |
+| 2 | 390.66 / 12.85 | 1828.01 / 698.07 | 723.92 / 26.36 | 2890.36 / 675.97 |
+| 3 | 357.30 / 12.82 | 1679.56 / 700.03 | 699.53 / 25.91 | 2815.20 / 683.43 |
+| 4 | 373.15 / 12.82 | 1666.04 / 697.02 | 725.58 / 25.90 | 2839.54 / 681.90 |
+| 5 | 372.70 / 12.82 | 1629.70 / 701.57 | 724.93 / 25.89 | 2917.94 / 702.68 |
+
+For the image workload, put FFmpeg and ffprobe on PATH and set `$javaFx` to the JavaFX SDK lib directory or the semicolon-separated module JAR paths. The example assumes a packaged build.
+
+```powershell
+$rust = "target/package/MCA Selector/mca-selector-cli.exe"
+& $rust -m fixture --terrain --side 4 -o target/isles
+& $rust -m select -w target/isles -q 'Status = full' -o target/isles.csv
+./scripts/benchmark.ps1 -Jar path/to/mcaselector-2.9.jar -Rust $rust -World target/isles -Threads 1 -ImageSelection target/isles.csv -JavaFxModulePath $javaFx
+```
+
+## Earlier selection benchmarks
 
 This measures a fresh CLI process through CSV completion with a warm filesystem cache. It includes process startup, world discovery, NBT filtering and writing. It does not measure interactive rendering, startup with a cold disk, or typical modded saves.
 

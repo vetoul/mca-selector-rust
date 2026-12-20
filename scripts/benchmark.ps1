@@ -4,6 +4,8 @@ param(
     [Parameter(Mandatory)][string]$World,
     [string]$Rust = "$PSScriptRoot/../target/release/mca-selector.exe",
     [string]$Query = 'InhabitedTime < 1200',
+    [string]$ImageSelection,
+    [string]$JavaFxModulePath,
     [int]$Threads = 1,
     [int]$Runs = 5
 )
@@ -12,6 +14,20 @@ $work=New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) (
 $worldPath=(Resolve-Path -LiteralPath $World).Path
 $jarPath=(Resolve-Path -LiteralPath $Jar).Path
 $rustPath=(Resolve-Path -LiteralPath $Rust).Path
+if ($ImageSelection) {
+    $selectionPath=(Resolve-Path -LiteralPath $ImageSelection).Path
+    $null=Get-Command ffmpeg,ffprobe -ErrorAction Stop
+    $extension='png'
+} else {
+    $extension='csv'
+}
+function Get-MapDigest([string]$file) {
+    $metadata=ffprobe -v error -show_entries stream=width,height -of csv $file
+    if ($LASTEXITCODE) {throw "Invalid PNG $file"}
+    $digest=ffmpeg -v error -i $file -pix_fmt rgba -f hash -hash sha256 -
+    if ($LASTEXITCODE) {throw "Failed to decode $file"}
+    "$metadata $digest"
+}
 $javaHome=(java -XshowSettings:properties -version 2>&1 | Select-String "java.home = " | Select-Object -First 1).Line.Split("=",2)[1].Trim()
 $javaPath=(Resolve-Path -LiteralPath (Join-Path $javaHome "bin/java.exe")).Path
 Write-Host "Using $javaPath"
@@ -24,10 +40,24 @@ function Measure-SelectorRun([string]$program,[string]$output) {
     $info.RedirectStandardError=$true
     $info.FileName=if ($program -eq 'Java') {$javaPath} else {$rustPath}
     if ($program -eq 'Java') {
+        if ($ImageSelection -and $JavaFxModulePath) {
+            foreach ($param in @('--module-path',$JavaFxModulePath,'--add-modules','javafx.controls,javafx.swing')) {
+                $info.ArgumentList.Add($param)
+            }
+        }
         $info.ArgumentList.Add('-jar')
         $info.ArgumentList.Add($jarPath)
     }
-    foreach ($param in @('--mode','select','--world',$worldPath,'--query',$Query,'--output',$output,'--process-threads',"$Threads")) {
+    if ($ImageSelection) {
+        # Isolate any application caches from earlier measurements.
+        $cache=New-Item -ItemType Directory -Path "$output-cache"
+        $info.Environment['LOCALAPPDATA']=$cache.FullName
+        $info.Environment['APPDATA']=$cache.FullName
+        $mode=@('--mode','image','--selection',$selectionPath)
+    } else {
+        $mode=@('--mode','select','--query',$Query)
+    }
+    foreach ($param in ($mode+@('--world',$worldPath,'--output',$output,'--process-threads',"$Threads"))) {
         $info.ArgumentList.Add($param)
     }
     $timer=[Diagnostics.Stopwatch]::StartNew()
@@ -52,8 +82,15 @@ function Measure-SelectorRun([string]$program,[string]$output) {
 $rows=foreach ($i in 0..$Runs) {
     $order=if ($i%2) {@('Rust','Java')}else{@('Java','Rust')}
     foreach ($program in $order) {
-        $result=Measure-SelectorRun $program "$work/$program-$i.csv"
+        $result=Measure-SelectorRun $program "$work/$program-$i.$extension"
         if ($i) { $result }
+    }
+    if ($ImageSelection) {
+        $a=Get-MapDigest "$work/Java-$i.png"
+        $b=Get-MapDigest "$work/Rust-$i.png"
+        if ($a -cne $b) { throw "Pixel mismatch on run $i. Java $a vs Rust $b" }
+        Write-Host "Run $i matched $a"
+        continue
     }
     $a=[IO.File]::ReadAllLines("$work/Java-$i.csv")
     $b=[IO.File]::ReadAllLines("$work/Rust-$i.csv")
