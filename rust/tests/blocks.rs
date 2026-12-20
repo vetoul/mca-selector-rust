@@ -473,6 +473,161 @@ fn heightmaps_pack_all_columns_and_distinguish_fluids_and_leaves() -> Result<()>
 }
 
 #[test]
+fn repair_skips_early_chunks_until_they_have_runtime_maps() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    for (i, status) in [
+        "minecraft:structure_starts",
+        "biomes",
+        "minecraft:noise",
+        "carvers",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let src = tmp.path().join(format!("source-{i}"));
+        let dst = tmp.path().join(format!("repaired-{i}"));
+        let maps = if i == 0 {
+            nbt!({})
+        } else {
+            nbt!({"WORLD_SURFACE_WG":[L;1,2],"OCEAN_FLOOR_WG":[L;3,4]})
+        };
+        let terrain = nbt!({"DataVersion":3465,"Status":status,"yPos":-4,
+            "sections":[{"Y":0i8,"block_states":{"palette":[{"Name":"minecraft:stone"}]}}],
+            "Heightmaps":maps});
+        store(&src, "region", terrain)?;
+        edit(&src, &dst, "FixHeightmaps=1")?;
+        let file = "region/r.-1.0.mca";
+        assert!(
+            fs::read(src.join(file))? == fs::read(dst.join(file))?,
+            "{status}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn replacement_preserves_worldgen_snapshots_and_rebuilds_live_heights() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    for (i, (status, live)) in [
+        ("minecraft:terrain", true),
+        ("liquid_carvers", true),
+        ("biomes", false),
+        ("minecraft:full", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let src = tmp.path().join(format!("source-{i}"));
+        let dst = tmp.path().join(format!("edited-{i}"));
+        let mut maps = nbt!({"WORLD_SURFACE_WG":[L;1,2],"OCEAN_FLOOR_WG":[L;3,4]});
+        if live && let Value::Compound(ref mut tags) = maps {
+            tags.insert("WORLD_SURFACE".into(), nbt!([L; 123]));
+        }
+        let terrain = nbt!({"DataVersion":3465,"Status":status,"yPos":-4,
+            "sections":[{"Y":0i8,"block_states":{"palette":[{"Name":"minecraft:stone"}]}}],
+            "Heightmaps":maps});
+        store(&src, "region", terrain)?;
+        edit(&src, &dst, "ReplaceBlocks=stone=water")?;
+        let result = read(&dst, "region")?;
+        let heights = get(&result, "Heightmaps").unwrap();
+        assert_eq!(get(heights, "WORLD_SURFACE_WG"), Some(&nbt!([L;1,2])));
+        assert_eq!(get(heights, "OCEAN_FLOOR_WG"), Some(&nbt!([L;3,4])));
+        if live || status == "minecraft:full" {
+            assert_eq!(column(heights, "WORLD_SURFACE", 40, true), 80);
+            assert_eq!(column(heights, "OCEAN_FLOOR", 40, true), 0);
+        } else {
+            assert!(get(heights, "WORLD_SURFACE").is_none());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn dry_and_waterlogged_states_have_distinct_motion_heights() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    for version in [2730, 3465, 5023] {
+        let src = tmp.path().join(format!("source-{version}"));
+        let dst = tmp.path().join(format!("repaired-{version}"));
+        let state = |id: &str, wet: &str| {
+            if version >= 5009 {
+                nbt!({"id":id,"properties":{"waterlogged":wet}})
+            } else {
+                nbt!({"Name":id,"Properties":{"waterlogged":wet}})
+            }
+        };
+        let palette = [
+            state("minecraft:ladder", "false"),
+            state("minecraft:ladder", "true"),
+            state("minecraft:glow_lichen", "false"),
+            state("minecraft:glow_lichen", "true"),
+            state("minecraft:oak_leaves", "false"),
+            state("minecraft:oak_leaves", "true"),
+        ];
+        let data = LongArray::new(vec![0x0123450123450123; 256]);
+        let terrain = if version < 2834 {
+            nbt!({"DataVersion":version,"Level":{"Status":"full","Sections":[
+                {"Y":4i8,"Palette":Value::List(palette.into()),"BlockStates":data}]}})
+        } else {
+            nbt!({"DataVersion":version,"yPos":-4,"Status":"minecraft:full","sections":[
+                {"Y":0i8,"block_states":{"palette":Value::List(palette.into()),"data":data}}]})
+        };
+        store(&src, "region", terrain)?;
+        edit(&src, &dst, "FixHeightmaps=1")?;
+        let result = read(&dst, "region")?;
+        let maps = get(get(&result, "Level").unwrap_or(&result), "Heightmaps").unwrap();
+        for i in 0..256 {
+            let id = ((0x0123450123450123u64 >> (i % 16 * 4)) & 15) as usize;
+            assert_eq!(column(maps, "WORLD_SURFACE", i, true), 80);
+            assert_eq!(
+                column(maps, "OCEAN_FLOOR", i, true),
+                [0, 0, 0, 0, 80, 80][id]
+            );
+            assert_eq!(
+                column(maps, "MOTION_BLOCKING", i, true),
+                [0, 80, 0, 80, 80, 80][id]
+            );
+            assert_eq!(
+                column(maps, "MOTION_BLOCKING_NO_LEAVES", i, true),
+                [0, 80, 0, 80, 0, 0][id]
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn upgraded_palettes_keep_the_single_light_height_array() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let src = root.path().join("source");
+    let repaired = root.path().join("repaired");
+    let repeated = root.path().join("again");
+    let replaced = root.path().join("replaced");
+    let section = |y: i8, id: &str| nbt!({"Y":y,"Palette":[{"Name":id}]});
+    let terrain = nbt!({"DataVersion":2567,"Level":{"Status":"spawn","Sections":[
+        section(2,"minecraft:stone"), section(3,"minecraft:water"), section(4,"minecraft:glass")
+    ],"HeightMap":fastnbt::IntArray::new(vec![0;256])}});
+    store(&src, "region", terrain)?;
+    edit(&src, &repaired, "FixHeightmaps=1")?;
+    let verify = |world: &Path, height: i32| -> Result<()> {
+        let result = read(world, "region")?;
+        let level = get(&result, "Level").unwrap();
+        assert_eq!(
+            get(level, "HeightMap"),
+            Some(&Value::IntArray(fastnbt::IntArray::new(vec![height; 256])))
+        );
+        assert!(get(level, "Heightmaps").is_none());
+        Ok(())
+    };
+    verify(&repaired, 64)?;
+    edit(&repaired, &repeated, "FixHeightmaps=1")?;
+    let file = "region/r.-1.0.mca";
+    assert!(fs::read(repaired.join(file))? == fs::read(repeated.join(file))?);
+    edit(&repaired, &replaced, "ReplaceBlocks=water=air")?;
+    verify(&replaced, 48)?;
+    verify(&src, 0)
+}
+
+#[test]
 fn prior_grass_name_in_1194_contributes_to_surface_only() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let src = temp.path().join("src");

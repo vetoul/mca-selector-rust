@@ -79,7 +79,7 @@ def verify(base, heights, gold):
                 changed += int(np.count_nonzero(original == stone))
                 assert np.array_equal(expected, states(new)), (src[0], old["Y"])
     assert (total, selected, changed) == (676, 225, 1546603)
-    print(f"Verified {total} records, {selected} selected chunks, {changed:,} replacements")
+    print(f"Verified {total} unchanged records after repair, {selected} selected chunks, {changed:,} replacements")
 
 
 def verify_block_sum(exe, src, work):
@@ -241,9 +241,10 @@ def main():
         src = work / "fixture"
         (src / REGION).parent.mkdir(parents=True)
         (src / REGION).write_bytes(payload)
-        for dest, fields in [("heights", "FixHeightmaps=1"), ("gold", "ReplaceBlocks=stone=gold_block")]:
-            subprocess.run([args.exe.resolve(), "-m", "change", "-w", src, "-q", "Status = full",
-                            "--fields", fields, "-o", work / dest], check=True)
+        change = [args.exe.resolve(), "-m", "change", "-w", src]
+        subprocess.run([*change, "--fields", "FixHeightmaps=1", "-o", work / "heights"], check=True)
+        subprocess.run([*change, "-q", "Status = full", "--fields", "ReplaceBlocks=stone=gold_block",
+                        "-o", work / "gold"], check=True)
         verify_structures(args.exe, src, work)
         verify_connected(args.exe, src, work)
         verify_block_sum(args.exe, src, work)

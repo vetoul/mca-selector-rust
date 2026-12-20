@@ -418,16 +418,30 @@ fn heights(body: &Tags, average: bool) -> Result<Option<[i32; 256]>> {
 pub fn average(body: &Tags) -> Result<Option<i64>> {
     Ok(heights(body, true)?.map(|v| i64::from(v.iter().sum::<i32>()) / 256))
 }
+// A flattened name can map to multiple numeric states. Only use it for
+// legacy light heights if every possible ID has the same opacity.
+pub(crate) fn opaque(name: &str) -> Option<bool> {
+    let mut states = variants(name)
+        .iter()
+        .map(|id| REGISTRY.transparent[usize::from(id >> 4)]);
+    let transparent = states.next()?;
+    states.all(|v| v == transparent).then_some(!transparent)
+}
+
 pub fn repair(body: &mut Tags) -> Result<Option<bool>> {
     let Some(values) = heights(body, false)? else {
         return Ok(None);
     };
+    Ok(Some(store_heights(body, values)))
+}
+
+pub(crate) fn store_heights(body: &mut Tags, values: [i32; 256]) -> bool {
     let map = Value::IntArray(IntArray::new(values.to_vec()));
     let changed = body.get("HeightMap") != Some(&map);
     if changed {
         body.insert("HeightMap".to_owned(), map);
     }
-    Ok(Some(changed))
+    changed
 }
 
 #[cfg(test)]

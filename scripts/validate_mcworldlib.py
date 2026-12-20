@@ -261,6 +261,12 @@ def main():
         compare_filter([args.exe.resolve()], src, root / "rust.csv")
         if args.jar:
             compare_filter(["java", "-jar", args.jar.resolve()], src, root / "java.csv")
+        repaired = root / "heights"
+        run(args.exe.resolve(), "-m", "change", "-w", src, "-o", repaired, "--fields", "FixHeightmaps=1")
+        for layer, count in [("region", 1967), ("entities", 201)]:
+            before = slots(src, layer)
+            assert len(before) == count and slots(repaired, layer) == before, layer
+        print("Height repair preserved 1,967 terrain and 201 entity records")
         compare_replacements(args.exe.resolve(), src, root)
         if args.javafx:
             compare_maps(args.exe.resolve(), args.jar.resolve(), args.javafx, src, root)

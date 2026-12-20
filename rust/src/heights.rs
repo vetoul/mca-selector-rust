@@ -1,7 +1,7 @@
 //! Build all requested maps in one top-down scan. Versioned classification
 //! data is generated from Querz/MCA Selector by scripts/heightmaps.py (MIT).
 use crate::{
-    blocks::{States, name, pack},
+    blocks::{States, name, pack, properties},
     query::get,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -153,6 +153,58 @@ pub(crate) fn average(data: &[u8]) -> Result<i64> {
     Ok(i64::from(heights.into_iter().flatten().sum::<i32>()) / 256)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum StoredMaps {
+    #[default]
+    Uninitialized,
+    Runtime,
+    LegacyArray,
+}
+
+impl StoredMaps {
+    // Capture the layout before replacement invalidates live heights. A
+    // partially upgraded world can have palettes and the old integer array.
+    fn read(tags: &Tags, version: i64) -> Self {
+        match tags.get("Heightmaps") {
+            Some(Value::Compound(maps))
+                if maps.keys().any(|name| NAMES.contains(&name.as_str())) =>
+            {
+                Self::Runtime
+            }
+            None if (1484..2834).contains(&version)
+                && matches!(tags.get("HeightMap"), Some(Value::IntArray(_)))
+                && tags.contains_key("Sections") =>
+            {
+                Self::LegacyArray
+            }
+            _ => Self::Uninitialized,
+        }
+    }
+
+    // Status alone is insufficient across versions. Some early chunks
+    // have live heights, others only have the original generation snapshots.
+    fn awaiting_generation(self, tags: &Tags) -> bool {
+        if self != Self::Uninitialized {
+            return false;
+        }
+        let Some(status) = tags.get("Status").and_then(Value::as_str) else {
+            return false;
+        };
+        matches!(
+            status.strip_prefix("minecraft:").unwrap_or(status),
+            "empty"
+                | "structure_starts"
+                | "structure_references"
+                | "biomes"
+                | "noise"
+                | "surface"
+                | "carvers"
+                | "liquid_carvers"
+                | "terrain"
+        )
+    }
+}
+
 /// Capture the dimension before an edit discards the old surface map.
 /// In 1.17 a custom dimension can have sparse terrain and no Level.yPos.
 /// Its biome grid still has 64 entries for every section, including air.
@@ -162,6 +214,7 @@ pub(crate) struct Span {
     pub grid: Option<usize>,
     pub version: i64,
     inferred: bool,
+    stored: StoredMaps,
 }
 
 impl Span {
@@ -222,6 +275,7 @@ impl Span {
             );
         }
         Ok(Self {
+            stored: StoredMaps::read(tags, version),
             min,
             grid,
             version,
@@ -239,9 +293,43 @@ impl Span {
     }
 }
 
+fn classify(state: &Value, column: usize) -> Result<u8> {
+    let id = name(state).context("missing block ID")?;
+    if !id.starts_with("minecraft:") {
+        return Ok(UNKNOWN);
+    }
+    let mut flags = TABLE.flags.get(id).map_or(0, |v| v[column] - b'A');
+    // The table combines all states of a block. For a non-solid surface
+    // (e.g. ladder), the fluid determines both motion heights. Solids
+    // including leaves must retain their separate no-leaves rule.
+    const SURFACE: u8 = 1;
+    const FLOOR: u8 = 1 << 1;
+    const MOTION: u8 = (1 << 2) | (1 << 3);
+    if flags & (SURFACE | FLOOR) == SURFACE {
+        match properties(state)
+            .and_then(|p| get(p, "waterlogged"))
+            .and_then(Value::as_str)
+        {
+            Some("false") => flags &= !MOTION,
+            Some("true") => flags |= MOTION,
+            _ => {}
+        }
+    }
+    Ok(flags)
+}
+
 pub(crate) fn repair(tags: &mut Tags, span: Span, explicit: bool) -> Result<bool> {
-    let version = span.version;
     let explicit = explicit || span.inferred;
+    match rebuild(tags, span, explicit) {
+        // Block replacement has already invalidated live heights. Leave
+        // them absent for the modded game if a block's behavior is unknown.
+        Err(err) if !explicit && err.is::<UnknownBlock>() => Ok(false),
+        result => result,
+    }
+}
+
+fn rebuild(tags: &mut Tags, span: Span, explicit: bool) -> Result<bool> {
+    let version = span.version;
     if let Some(changed) = crate::legacy::repair(tags)? {
         return Ok(changed);
     }
@@ -256,9 +344,30 @@ pub(crate) fn repair(tags: &mut Tags, span: Span, explicit: bool) -> Result<bool
         );
         return Ok(false);
     };
+    if span.stored.awaiting_generation(tags) {
+        ensure!(
+            matches!(tags.get("Heightmaps"), None | Some(Value::Compound(_))),
+            "invalid Heightmaps"
+        );
+        return Ok(false);
+    }
     let sections = sections(tags)?;
     if sections.is_empty() && !tags.contains_key("Heightmaps") && !span.inferred {
         return Ok(false);
+    }
+    if span.stored == StoredMaps::LegacyArray && !span.inferred {
+        ensure!(
+            sections.iter().all(|(y, _)| (0..16).contains(y)),
+            "invalid legacy section height"
+        );
+        let [tops] = scan::<1>(&sections, 1, |state| {
+            let id = name(state).context("missing block ID")?;
+            Ok(crate::legacy::opaque(id).map_or(UNKNOWN, u8::from))
+        })?;
+        return Ok(crate::legacy::store_heights(
+            tags,
+            tops.map(|top| top.map_or(0, |y| y + 1)),
+        ));
     }
     let min = span.min;
     // PostProcessing in a modern chunk covers even missing upper air
@@ -287,18 +396,7 @@ pub(crate) fn repair(tags: &mut Tags, span: Span, explicit: bool) -> Result<bool
     if version >= 1503 {
         enabled |= 1;
     }
-    let maps = match scan::<5>(&sections, enabled, |state| {
-        let id = name(state).context("missing block ID")?;
-        if !id.starts_with("minecraft:") {
-            return Ok(UNKNOWN);
-        }
-        Ok(TABLE.flags.get(id).map_or(0, |v| v[column] - b'A'))
-    }) {
-        // Automatic repairs follow invalidation. Leave missing maps for
-        // the game to rebuild when a modded block could determine a height.
-        Err(err) if !explicit && err.is::<UnknownBlock>() => return Ok(false),
-        result => result?,
-    };
+    let maps = scan::<5>(&sections, enabled, |state| classify(state, column))?;
     ensure!(
         !span.inferred || maps[0].iter().any(Option::is_some),
         "edit would remove the last surface used to locate this custom biome grid"

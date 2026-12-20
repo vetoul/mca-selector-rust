@@ -75,7 +75,10 @@ def check(root, version, count, rust, jar, java):
         assert result[1:] == original[1:] and result[0][:2] == original[0][:2]
         return result[0][2]
 
-    assert edit("heights", "FixHeightmaps=1") == original[0][2]
+    # Repair all stages, including the two partially generated LZ4 records.
+    heights = root / "heights"
+    run(*rust, "-m", "change", "-w", src, "-o", heights, "--fields", "FixHeightmaps=1")
+    assert list(records(heights / REGION, codec)) == original
     updated = decode(edit("time", "InhabitedTime=424242"), jar)
     expected = nbt.File(before)
     expected["InhabitedTime"] = nbt.Long(424242)
@@ -88,8 +91,24 @@ def check(root, version, count, rust, jar, java):
                                      "--overlay-type", "#Blocks", "--overlay-data", "stone,deepslate"],
                                     text=True, timeout=60)
     assert int(value) == count, value
-    gold = edit("gold", 'ReplaceBlocks="stone=gold_block,deepslate=gold_block"')
-    verify_blocks(before, decode(gold, jar), count)
+    replace = 'ReplaceBlocks="stone=gold_block,deepslate=gold_block"'
+    verify_blocks(before, decode(edit("gold", replace), jar), count)
+    if codec == 4:
+        # The original terrain has two generation snapshots that differ
+        # from the live heights. Solid-to-solid edits must preserve all six.
+        scope2 = root / "terrain.csv"
+        scope2.write_text("0;0;2;0\n", encoding="ascii")
+        dest = root / "terrain"
+        run(*rust, "-m", "change", "-w", src, "-s", scope2, "-o", dest, "--fields", replace)
+        first, edited, last = records(dest / REGION, codec)
+        assert first == original[0] and last == original[2] and edited[:2] == original[1][:2]
+        prior = decode(original[1][2], jar)
+        after = decode(edited[2], jar)
+        assert prior["Status"] == after["Status"] == "minecraft:terrain"
+        assert len(prior["Heightmaps"]) == 6
+        assert canonical(prior["Heightmaps"]) == canonical(after["Heightmaps"])
+        verify_blocks(prior, after, 36732)
+        print("Verified six terrain heightmaps after 36,732 additional replacements")
     image = render(rust, "rust", src, scope)
     if java:
         assert np.array_equal(image, render(java, "java", src, scope)), "Java pixels differ"

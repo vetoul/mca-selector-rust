@@ -79,8 +79,16 @@ pub(crate) fn body(root: &mut Value) -> Result<&mut Tags> {
         Ok(t)
     }
 }
-pub(crate) fn invalidate(t: &mut Tags) {
-    for name in ["Heightmaps", "HeightMap", "isLightOn", "LightPopulated"] {
+// A block replacement keeps the dimension and generation history intact.
+// A vertical cut or transfer can change both, so it discards all maps.
+pub(crate) fn invalidate_blocks(t: &mut Tags) {
+    if let Some(Value::Compound(maps)) = t.get_mut("Heightmaps") {
+        maps.retain(|name, _| matches!(name.as_str(), "WORLD_SURFACE_WG" | "OCEAN_FLOOR_WG"));
+        if maps.is_empty() {
+            t.remove("Heightmaps");
+        }
+    }
+    for name in ["HeightMap", "isLightOn", "LightPopulated"] {
         t.remove(name);
     }
     for name in ["sections", "Sections"] {
@@ -343,7 +351,8 @@ impl Sections {
                 }
             }
             if role != Role::Clear || changed {
-                invalidate(t);
+                t.remove("Heightmaps");
+                invalidate_blocks(t);
             }
         }
         Ok((changed, span))

@@ -63,6 +63,11 @@ def check_writes(root, src, relative, rust, slots):
         "--fields", "InhabitedTime=424242", "-o", edited)
     old = list(records(src / relative))
     assert len(old) == 1024 and list(records(compact / relative)) == old
+    # The older region still stores a single HeightMap in 700 palette
+    # chunks. The newer region has dry ladders above its motion surfaces.
+    repaired = root / "heights"
+    run(*rust, "-m", "change", "-w", src, "--fields", "FixHeightmaps=1", "-o", repaired)
+    assert list(records(repaired / relative)) == old
     for before, after in zip(old, records(edited / relative), strict=True):
         i, _, raw = before
         if i not in slots:
@@ -93,7 +98,7 @@ def verify(args, root, rust, java, rx, rz, threshold, count, digest):
         assert reference == pixels, f"{relative} differs from Java"
     check_writes(root, src, relative, rust, slots)
     assert original.read_bytes() == (src / relative).read_bytes() == data
-    print(relative.name, count, "edits,", 1024 - count, "untouched, 1024 compacted,",
+    print(relative.name, count, "edits,", 1024 - count, "untouched, 1024 verified after compaction and repair,",
           "262144 matching RGBA pixels" if java else "rendered without Java comparison")
 
 

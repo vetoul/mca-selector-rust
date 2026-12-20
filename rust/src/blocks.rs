@@ -20,6 +20,10 @@ pub(crate) fn name(entry: &Value) -> Option<&str> {
     })
 }
 
+pub(crate) fn properties(entry: &Value) -> Option<&Value> {
+    get(entry, "Properties").or_else(|| get(entry, "properties"))
+}
+
 pub(crate) fn id(text: &str) -> Result<String> {
     let text = text.trim().trim_matches('\'');
     let (ns, path) = text.split_once(':').unwrap_or(("minecraft", text));
@@ -91,7 +95,7 @@ impl Replacements {
             let (to, props) = if parts[0].starts_with('{') {
                 let state = tags::parse(parts[0])?;
                 let to = id(name(&state).context("block state requires Name")?)?;
-                let props = get(&state, "Properties").or_else(|| get(&state, "properties"));
+                let props = properties(&state);
                 if let Some(v) = props {
                     ensure!(
                         matches!(v, Value::Compound(t) if t.values().all(|p| p.as_str().is_some())),
@@ -292,7 +296,7 @@ impl Replacements {
             .iter()
             .map(|entry| {
                 let block = name(entry).context("missing block ID")?;
-                let props = get(entry, "Properties").or_else(|| get(entry, "properties"));
+                let props = properties(entry);
                 Ok(self.named.get(block).filter(|rule| {
                     rule.tile.is_some() || block != rule.name || props != rule.props.as_ref()
                 }))
@@ -438,7 +442,7 @@ impl Replacements {
             };
             tiles.extend(work.new_tiles);
         }
-        sections::invalidate(t);
+        sections::invalidate_blocks(t);
         Ok(true)
     }
 
