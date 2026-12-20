@@ -1,5 +1,121 @@
 # Windows performance checks
 
+## Windows preview 13
+
+The final package was built from `b496c93`. After the first candidate, I changed how the reader checks final record padding, added entity-copy and nested position handling, and added a session index for desktop filters. I reran all 13 CLI comparisons on the extracted executables with the same Windows host, one processing worker, four writers, Java 2.9 JAR, JavaFX modules, fixtures, alternating run order and verification procedure described under **Windows preview 13 candidate**. Times include startup and writing the result. Working sets were sampled every 5 ms. Each row shows the median of five timed pairs after a warmup.
+
+| Workload | Rust ms | Java ms | Java / Rust | Rust peak MiB | Java peak MiB |
+|---|---:|---:|---:|---:|---:|
+| Selection, 147,456 generated chunks | 373.46 | 1610.68 | 4.31× | 12.95 | 701.25 |
+| Surface PNG, 16,384 generated chunks | 714.40 | 2859.89 | 4.00× | 26.54 | 683.80 |
+| Surface PNG, 225 full 1.19.4 chunks | 339.39 | 2567.17 | 7.56× | 22.14 | 298.78 |
+| Chunk export, 14,758 selected chunks | 277.01 | 879.70 | 3.18× | 13.58 | 234.02 |
+| Selection, 1,048,576 generated chunks | 2172.86 | 8842.86 | 4.07× | 13.44 | 1184.72 |
+| Selection, 4,194,304 generated chunks | 16366.01 | 63096.14 | 3.86× | 15.70 | 943.09 |
+| Selection, 147,456 shuffled chunks | 356.87 | 1726.91 | 4.84× | 12.96 | 702.89 |
+| Surface PNG, 16,384 shuffled chunks | 709.26 | 2941.29 | 4.15× | 26.44 | 678.72 |
+| Set timestamps, 16,384 shuffled chunks | 159.90 | 966.66 | 6.05× | 13.63 | 570.32 |
+| Increment InhabitedTime by script, 16,384 shuffled chunks | 475.60 | 1552.97 | 3.27× | 16.04 | 440.47 |
+| Smooth activity PNG, 16,384 generated chunks | 786.41 | 3088.36 | 3.93× | 26.64 | 701.95 |
+| Surface PNG, rust-anvil r.11.-5 | 197.40 | 1643.77 | 8.33× | 21.05 | 357.02 |
+| Surface PNG, rust-anvil r.8.-9 | 427.05 | 2965.03 | 6.94× | 23.55 | 462.48 |
+
+All 78 pairs including warmups agreed on the checked outputs. The table covers specific CLI workloads. It does not measure all Minecraft versions, modded saves or interactive features.
+
+### Repeated filters in the desktop engine
+
+A separate test opened the 4,194,304-chunk generated fixture once, using 32 Rayon workers. It compared two ways of changing an InhabitedTime threshold. One rescanned the files. The other reused the numeric values captured by the previous query. After a warmup at 1,200 ticks, ten pairs alternated order. The timer included the index's file metadata check. The test excluded window drawing, selection history and saving a CSV. Both outputs also had to match a calculation from the generator's coordinate formula in every slot, a total of 46,137,344 checks including warmup.
+
+| Filter path | Median ms | Range ms |
+|---|---:|---:|
+| Read chunks again | 1,105.94 | 782.78–1,216.30 |
+| Reuse column | 5.98 | 4.07–6.91 |
+
+The first indexed scan took 794.55 ms after the first fresh scan took 1,127.52 ms. The column retained 8,519,680 bytes (8.125 MiB) for its vector and packed values, excluding allocator overhead. The editor limits column storage to 32 MiB, skips partial indexes and drops the index on reload. Direct trim and export commands rescan the files. To reproduce with an existing `--side 64` fixture, set `MCA_SELECTOR_SCALE_FIXTURE` to the generated directory and run `cargo test --release --locked --test filter_index time_threshold_edits -- --ignored --nocapture`.
+
+### Reader changes
+
+In a separate single-worker comparison of `c6ea851` and `d3b6661`, four timed pairs after a warmup alternated build order. The million-chunk selection went from 2.27 s to 2.08 s and the four-million-chunk selection from 18.80 s to 17.50 s. The latter ranges overlapped (16.52–19.18 and 15.49–18.44 seconds). Every CSV was byte-identical. An eight-pair header-only scan showed little difference (169 and 171 ms).
+
+### Desktop and validation
+
+Using a fresh application profile and 32 workers, the packaged desktop indexed 4,194,304 generated chunks in 369 ms. The overview showed all 4,096 headers in 375 ms, with 85.85 MiB peak working set through readiness. The first filter, InhabitedTime below 1,200 ticks, selected 419,428 chunks in 1,656 ms. Changing the threshold to 6,000 ticks selected 2,097,148 chunks in 4.08 ms of background work. After F5 the same filter took 840 ms, returned the same selection count and logged a fresh scan. Peak working set reached 111.09 MiB. These single-run diagnostics exclude screen presentation and are separate from the paired tests.
+
+The release suite passed 158 desktop-enabled tests and 114 overlapping headless tests. The three GPU cases, three Java clipboard checks and the scale test ran separately. The entity tests cover overlapping pastes, cross-region references, older UUID fields, vertical slices, another dimension at the same coordinates, swaps and failed edits. A separate nbtlib script verified five entities and a passenger in Java and Rust, including equipment, targets and a compass in a nested container. Earlier documented discrepancies with Java remain outside the paired tasks.
+
+<details>
+<summary>Paired measurements in milliseconds and MiB</summary>
+
+| Workload | Pair | Rust ms / MiB | Java ms / MiB |
+|---|---:|---:|---:|
+| Selection | 1 | 357.75 / 12.95 | 1631.04 / 693.20 |
+| Selection | 2 | 389.48 / 12.94 | 1605.32 / 695.82 |
+| Selection | 3 | 401.61 / 12.95 | 1608.09 / 701.42 |
+| Selection | 4 | 373.46 / 12.96 | 1619.32 / 706.70 |
+| Selection | 5 | 356.52 / 12.95 | 1610.68 / 701.25 |
+| Generated PNG | 1 | 714.40 / 26.55 | 2789.71 / 683.80 |
+| Generated PNG | 2 | 716.35 / 26.55 | 2932.71 / 707.24 |
+| Generated PNG | 3 | 762.91 / 26.54 | 2859.89 / 675.62 |
+| Generated PNG | 4 | 701.30 / 26.54 | 2767.99 / 674.17 |
+| Generated PNG | 5 | 695.91 / 26.21 | 3028.96 / 706.34 |
+| FastAnvil PNG | 1 | 330.86 / 22.18 | 2678.13 / 298.78 |
+| FastAnvil PNG | 2 | 359.12 / 20.57 | 2558.01 / 310.54 |
+| FastAnvil PNG | 3 | 339.39 / 22.14 | 2433.38 / 293.60 |
+| FastAnvil PNG | 4 | 337.11 / 22.14 | 2567.17 / 309.38 |
+| FastAnvil PNG | 5 | 353.61 / 20.62 | 2593.23 / 292.44 |
+| Export | 1 | 258.69 / 13.58 | 908.98 / 234.02 |
+| Export | 2 | 278.71 / 13.55 | 845.12 / 244.96 |
+| Export | 3 | 296.86 / 13.59 | 1008.41 / 250.40 |
+| Export | 4 | 277.01 / 13.55 | 879.70 / 222.22 |
+| Export | 5 | 251.01 / 13.59 | 850.00 / 230.86 |
+| Million-chunk selection | 1 | 2172.86 / 13.63 | 8842.86 / 1184.72 |
+| Million-chunk selection | 2 | 2169.74 / 13.34 | 8760.25 / 1185.02 |
+| Million-chunk selection | 3 | 2165.35 / 13.34 | 8814.38 / 1185.08 |
+| Million-chunk selection | 4 | 2215.26 / 13.64 | 9147.33 / 941.96 |
+| Million-chunk selection | 5 | 2261.16 / 13.44 | 8907.52 / 1181.92 |
+| Four-million-chunk selection | 1 | 16995.76 / 15.66 | 62732.74 / 739.64 |
+| Four-million-chunk selection | 2 | 16373.85 / 15.70 | 64123.07 / 943.57 |
+| Four-million-chunk selection | 3 | 16129.76 / 16.89 | 64683.17 / 943.19 |
+| Four-million-chunk selection | 4 | 16366.01 / 15.46 | 59074.87 / 943.09 |
+| Four-million-chunk selection | 5 | 15262.02 / 15.83 | 63096.14 / 942.38 |
+| Shuffled selection | 1 | 379.29 / 12.96 | 1810.33 / 704.77 |
+| Shuffled selection | 2 | 349.02 / 12.96 | 1563.35 / 693.62 |
+| Shuffled selection | 3 | 356.87 / 12.96 | 1665.52 / 704.13 |
+| Shuffled selection | 4 | 354.18 / 12.96 | 1726.91 / 695.50 |
+| Shuffled selection | 5 | 388.12 / 12.95 | 1779.32 / 702.89 |
+| Shuffled PNG | 1 | 713.85 / 26.44 | 2941.29 / 707.71 |
+| Shuffled PNG | 2 | 682.10 / 26.44 | 2792.88 / 676.12 |
+| Shuffled PNG | 3 | 709.26 / 26.32 | 3165.11 / 678.72 |
+| Shuffled PNG | 4 | 713.05 / 26.31 | 3179.50 / 688.06 |
+| Shuffled PNG | 5 | 703.18 / 26.59 | 2805.63 / 675.29 |
+| Timestamp | 1 | 159.55 / 12.34 | 984.74 / 572.75 |
+| Timestamp | 2 | 159.32 / 14.24 | 966.66 / 566.93 |
+| Timestamp | 3 | 161.56 / 13.63 | 991.89 / 570.32 |
+| Timestamp | 4 | 159.90 / 13.61 | 947.60 / 564.63 |
+| Timestamp | 5 | 172.95 / 13.66 | 928.65 / 573.69 |
+| Script | 1 | 475.60 / 16.06 | 1552.97 / 444.93 |
+| Script | 2 | 476.50 / 16.05 | 1517.49 / 424.41 |
+| Script | 3 | 467.70 / 16.04 | 1571.39 / 440.47 |
+| Script | 4 | 454.95 / 16.04 | 1480.80 / 443.05 |
+| Script | 5 | 488.32 / 16.04 | 1558.14 / 429.39 |
+| Smooth activity PNG | 1 | 777.90 / 26.48 | 3101.28 / 701.95 |
+| Smooth activity PNG | 2 | 798.68 / 26.68 | 2995.32 / 704.41 |
+| Smooth activity PNG | 3 | 789.81 / 26.36 | 3088.36 / 692.93 |
+| Smooth activity PNG | 4 | 786.41 / 26.64 | 3107.96 / 697.77 |
+| Smooth activity PNG | 5 | 776.32 / 26.66 | 3006.00 / 718.11 |
+| Unpadded PNG | 1 | 197.39 / 20.98 | 1630.33 / 364.57 |
+| Unpadded PNG | 2 | 182.36 / 21.12 | 1697.83 / 342.22 |
+| Unpadded PNG | 3 | 203.83 / 21.05 | 1643.77 / 330.52 |
+| Unpadded PNG | 4 | 197.40 / 20.99 | 1945.11 / 357.02 |
+| Unpadded PNG | 5 | 198.03 / 21.06 | 1626.36 / 361.06 |
+| Modern PNG | 1 | 436.10 / 22.52 | 3013.95 / 462.48 |
+| Modern PNG | 2 | 427.05 / 24.87 | 3005.81 / 421.38 |
+| Modern PNG | 3 | 429.46 / 22.41 | 2965.03 / 460.76 |
+| Modern PNG | 4 | 416.98 / 26.46 | 2829.28 / 468.00 |
+| Modern PNG | 5 | 419.11 / 23.55 | 2807.69 / 469.18 |
+
+</details>
+
 ## Windows preview 13 candidate
 
 This candidate predates the nested entity and item transfer changes. The Windows x64 executables and benchmark script came from `03249ed`. Tests ran on Windows 11 Pro build 26300, Intel Core i9-14900K (24 cores, 32 logical processors), 64 GiB RAM and an RTX 4090. Each workload used unmodified Java 2.9 on JDK 24 and the extracted Rust CLI with one processing worker and four writers for file operations. A warmup preceded five timed pairs, alternating launch order. Medians include process startup and output. Peak working sets were sampled every 5 ms. Image runs used fresh application caches. The OS file cache was shared across runs and could evict portions of the 16 GiB fixture.
