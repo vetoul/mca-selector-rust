@@ -132,11 +132,24 @@ fn rewrite(
             raw: Vec::new(),
         });
     }
-    if layers.iter().all(Option::is_none) {
+    // Stay sequential on the most populated layer. Other layers may have
+    // additional slots, including entity records with no matching terrain.
+    let Some(primary) = layers.iter().flatten().max_by_key(|l| l.reader.mask.len()) else {
         return Ok(outputs);
+    };
+    let mut additional = Mask::default();
+    for layer in layers.iter().flatten() {
+        for (word, bits) in additional.0.iter_mut().zip(layer.reader.mask.0) {
+            *word |= bits;
+        }
     }
+    additional = additional.intersect(primary.reader.mask.inverted());
+    let order = primary
+        .reader
+        .scan_order(Mask::FULL)
+        .chain(additional.indices());
     let mut scratch = Vec::new();
-    for i in 0..1024 {
+    for i in order {
         let mut inputs = [None, None, None];
         if selected.contains(i) {
             for (layer, value) in layers.iter_mut().zip(&mut inputs) {

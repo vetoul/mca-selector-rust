@@ -224,7 +224,15 @@ fn rewrite(
             None
         };
     let mut terrain_buf = Vec::new();
-    for i in 0..1024 {
+    // These edits only rewrite slots from a single source, so the header
+    // can retain the logical coordinates while we read sequentially.
+    let order = match (&base, edit) {
+        (Some(file), Edit::Change(_) | Edit::Tags(_) | Edit::Delete) => {
+            rayon::iter::Either::Left(file.scan_order(keep))
+        }
+        _ => rayon::iter::Either::Right(0..1024),
+    };
+    for i in order {
         let existing = if slots[i].is_some()
             && partial
             && let Some(dst) = base.as_mut().filter(|b| b.mask.contains(i))

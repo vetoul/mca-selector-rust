@@ -337,3 +337,69 @@ fn standalone_edits_reject_invalid_sidecar_changes_and_rollback() -> Result<()> 
     }
     Ok(())
 }
+
+#[test]
+fn sparse_sidecars_keep_external_codecs_and_records_outside_terrain() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("src");
+    let out = tmp.path().join("out");
+    let files = [
+        ("region", &[14, 7, 1, 5][..], 4),
+        ("entities", &[2, 5, 14][..], 0x82),
+        ("poi", &[5, 3, 7][..], 0x81),
+    ];
+    let r = Region(-1, 1);
+    for (name, slots, codec) in files {
+        let dir = src.join(name);
+        fs::create_dir_all(&dir)?;
+        let mut writer = Writer::create(&dir.join(r.name()))?;
+        for &i in slots {
+            let (x, z) = r.chunk(i);
+            let tag = nbt!({"DataVersion":3465, "xPos":x, "zPos":z, "slot":i as i32});
+            let bytes = mca_selector::region::encode_as(&fastnbt::to_bytes(&tag)?, codec)?;
+            if codec & 128 == 0 {
+                writer.push(i, 500 + i as u32, &bytes)?;
+            } else {
+                fs::write(dir.join(format!("c.{x}.{z}.mcc")), &bytes[5..])?;
+                writer.push(i, 500 + i as u32, &[0, 0, 0, 1, codec])?;
+            }
+        }
+        writer.finish()?;
+    }
+    let change = Changes::parse(
+        r#"Script:
+        data.region()?.getData()?.putInt("written", x);
+        data.entities()?.getData()?.putInt("written", x);
+        data.poi()?.getData()?.putInt("written", x);
+    "#,
+        false,
+    )?;
+    let mut scope = Selection::default();
+    for i in [1, 2, 3, 5, 7] {
+        let (x, z) = r.chunk(i);
+        scope.set(x, z, true);
+    }
+    apply(&World::open(&src)?, &scope, Edit::Change(&change), &out)?;
+    for (name, slots, codec) in files {
+        let mut reader = Reader::open(&out.join(name), r)?;
+        assert_eq!(reader.mask.len() as usize, slots.len());
+        for &i in slots {
+            let mut decoded = Vec::new();
+            let stored = reader.decode(i, &mut Vec::new(), &mut decoded)?;
+            assert_eq!(codec, stored);
+            assert_eq!(reader.slots[i].timestamp, 500 + i as u32);
+            let value: Value = fastnbt::from_bytes(&decoded)?;
+            let (x, z) = r.chunk(i);
+            assert_eq!(get(&value, "slot"), Some(&Value::Int(i as i32)));
+            assert_eq!(
+                get(&value, "written").and_then(Value::as_i64),
+                scope.contains(x, z).then_some(i64::from(x))
+            );
+            if codec & 128 != 0 && !scope.contains(x, z) {
+                let path = format!("{name}/c.{x}.{z}.mcc");
+                assert_eq!(fs::read(src.join(&path))?, fs::read(out.join(&path))?);
+            }
+        }
+    }
+    Ok(())
+}

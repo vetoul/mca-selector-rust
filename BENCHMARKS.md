@@ -1,5 +1,20 @@
 # Windows performance checks
 
+## Preview 11 development checks
+
+The edit benchmark compares the Rust writer in `33836c0` against the same writer reading from the original region in sector order. Both are Windows release builds without desktop features. The source was the same generated 144-region Shuffled fixture described below, with 147,456 ZLIB chunks. Each process wrote a fresh full copy with one processing worker and four writer threads. One warmup pair preceded five timed pairs with alternating launch order. This is a comparison between Rust builds.
+
+| Change | Before, ms | After, ms | Median ratio |
+|---|---:|---:|---:|
+| Set every timestamp | 2733.58 | 350.53 | 7.80× |
+| Run a script on every chunk, edit one | 3862.87 | 897.81 | 4.30× |
+
+The timestamp pairs in milliseconds were 3018.55 / 531.32, 2724.89 / 388.05, 2733.58 / 339.00, 2736.12 / 350.53 and 2711.28 / 343.99. The script pairs were 3901.10 / 897.81, 3931.45 / 885.02, 3805.68 / 923.69, 3862.87 / 977.58 and 3844.36 / 890.22.
+
+All 24 copies passed checks for record locations by logical slot, timestamps, unchanged compressed payloads and the scripted chunk's full typed NBT. Validation and temporary-directory cleanup ran outside each timed interval. The benchmark targets physically fragmented regions. Results depend on storage, file cache residency, compression and script cost.
+
+Build both commits with `cargo build --release --locked --no-default-features`, retaining a separate executable for each. Generate and shuffle the Bench fixture as described below. With NumPy and nbtlib installed, run `python scripts/benchmark_edits.py BEFORE_EXE AFTER_EXE Shuffled`.
+
 ## Windows preview 10
 
 The published x64 executables were built from `0038f26`. The table shows medians over five timed process pairs after a warmup pair. Launch order alternated. The Rust CLI and unmodified Java 2.9 used the same inputs on this PC, one processing worker and four file writers for chunk export. Times include startup and writing output. Peak working set was sampled at 5 ms intervals. Each image used a fresh application cache. Windows managed the filesystem cache, including the 16 GiB world.
