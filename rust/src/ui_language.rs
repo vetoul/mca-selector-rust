@@ -6,6 +6,7 @@ use std::cell::RefCell;
 
 const LABELS: &[(&str, &str)] = &[
     ("Entities", "dialog.settings.world.paths.entities"),
+    ("Paths", "dialog.settings.world.paths"),
     ("POI", "dialog.settings.world.paths.poi"),
     ("Script", "dialog.edit_overlays.tab_script"),
     ("Reading chunk data…", "dialog.edit_nbt.placeholder.loading"),
@@ -15,11 +16,22 @@ const LABELS: &[(&str, &str)] = &[
     ("Open world", "menu.file.open_world"),
     ("Tools", "menu.tools"),
     ("View", "menu.view"),
+    ("PROCESSING", "dialog.settings.tab_processing"),
+    (
+        "Process threads",
+        "dialog.settings.processing.process.process_threads",
+    ),
+    (
+        "Write threads",
+        "dialog.settings.processing.process.write_threads",
+    ),
+    ("Save", "menu.file.save"),
     ("Language", "dialog.settings.global.language"),
     ("Select", "dialog.filter_chunks.select"),
     ("Dynamic", "menu.view.coordinate_style.dynamic"),
     ("Edge", "menu.view.coordinate_style.edge"),
     ("Grid", "menu.view.coordinate_style.grid"),
+    ("World", "dialog.settings.tab_world"),
     ("WORLD", "dialog.settings.tab_world"),
     ("SELECTION", "menu.selection"),
     ("Switch dimension", "menu.file.open_dimension"),
@@ -59,6 +71,25 @@ const LABELS: &[(&str, &str)] = &[
         "dialog.settings.rendering.background.background_pattern",
     ),
     ("Reset", "dialog.settings.reset"),
+    ("Icon size", "dialog.settings.rendering.structure_icon_size"),
+    (
+        "Border size",
+        "dialog.settings.rendering.structure_icon_border_size",
+    ),
+    ("Reset markers", "dialog.settings.reset"),
+    ("Reset colors", "dialog.settings.reset"),
+    (
+        "Chunk color",
+        "dialog.settings.global.selection.chunk_color",
+    ),
+    (
+        "Region color",
+        "dialog.settings.global.selection.region_color",
+    ),
+    (
+        "Pasted chunks color",
+        "dialog.settings.global.selection.pasted_chunks_color",
+    ),
     ("Reset zoom", "menu.view.reset_zoom"),
     ("Chunk grid", "menu.view.chunk_grid"),
     ("Region grid", "menu.view.region_grid"),
@@ -204,6 +235,10 @@ mod tests {
             (
                 mca_selector::changes::fields::BLEND_NOTICE,
                 &["ForceBlend", "DataVersion", "4317", "4323", "4189"][..],
+            ),
+            (
+                "Use #RRGGBB or add two digits for opacity, from 00 to FF.",
+                &["#RRGGBB", "00", "FF"][..],
             ),
             ("VALUE IN SNBT", &["SNBT"][..]),
         ] {

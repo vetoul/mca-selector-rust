@@ -2,7 +2,7 @@
 //! chunk, whereas the original zoom levels count blocks per logical pixel.
 use super::*;
 use serde::{Deserialize, Serialize};
-use viewport::Backdrop;
+use viewport::{Backdrop, Highlights};
 
 const LEVELS: [u8; 8] = [1, 2, 4, 8, 16, 32, 64, 0];
 const DEFAULT_COLOR: u32 = 0x367287;
@@ -12,6 +12,32 @@ pub(super) struct Style {
     pub level: u8,
     pub color: String,
     pub background: Backdrop,
+    #[serde(default = "default_highlights")]
+    pub tints: [String; 3],
+    #[serde(default)]
+    pub marker: markers::MarkerStyle,
+}
+
+fn values(colors: Highlights) -> [u32; 3] {
+    [colors.chunk, colors.region, colors.paste]
+}
+
+fn default_highlights() -> [String; 3] {
+    values(Highlights::default()).map(|v| format!("#{v:08X}"))
+}
+
+fn highlight(input: &str, default: u32) -> Option<u32> {
+    let input = input.trim();
+    let hex = input.strip_prefix('#').unwrap_or(input);
+    if !matches!(hex.len(), 6 | 8) || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let n = u32::from_str_radix(hex, 16).ok()?;
+    Some(if hex.len() == 6 {
+        (n << 8) | (default & 255)
+    } else {
+        n
+    })
 }
 
 impl Default for Style {
@@ -20,19 +46,45 @@ impl Default for Style {
             level: 16,
             color: format!("#{DEFAULT_COLOR:06X}"),
             background: Backdrop::Slate,
+            tints: default_highlights(),
+            marker: Default::default(),
         }
     }
 }
 
 impl Style {
     pub fn validate(&self) -> anyhow::Result<()> {
+        self.marker.validate()?;
         anyhow::ensure!(
             LEVELS.contains(&self.level),
             "Unknown low detail zoom level"
         );
         anyhow::ensure!(self.rgb().is_some(), "Enter a color such as #00A300");
+        anyhow::ensure!(
+            self.tints.iter().all(|t| highlight(t, 0).is_some()),
+            "Enter a selection color as #RRGGBB or #RRGGBBAA"
+        );
         Ok(())
     }
+
+    pub fn tint_rgb(&mut self, index: usize, rgb: u32) {
+        let opacity = values(self.highlights())[index] & 255;
+        self.tints[index] = format!("#{rgb:06X}{opacity:02X}");
+    }
+
+    pub fn highlights(&self) -> Highlights {
+        let mut slots = values(Highlights::default());
+        for (slot, input) in slots.iter_mut().zip(&self.tints) {
+            *slot = highlight(input, *slot).unwrap_or(*slot);
+        }
+        let [chunk, region, paste] = slots;
+        Highlights {
+            chunk,
+            region,
+            paste,
+        }
+    }
+
     fn rgb(&self) -> Option<u32> {
         let value = self.color.trim();
         let value = value.strip_prefix('#').unwrap_or(value);
@@ -120,6 +172,79 @@ impl Studio {
             .when(style.rgb().is_none(), |d| d.child(div().text_size(px(12.)).text_color(rgb(0xff998c)).child("#RRGGBB")))
             .child(label("BACKGROUND PATTERN"))
             .child(patterns)
+            .child(div().h(px(1.)).my_1().bg(rgb(EDGE)))
+            .child(row().flex_wrap()
+                .child(label("SELECTION"))
+                .child(div().flex_1())
+                .child(button(cx,"Reset colors",Action::Map(Control::HighlightReset),false)))
+            .children(["Chunk color", "Region color", "Pasted chunks color"]
+                .into_iter().enumerate().map(|(i,title)| self.tint_control(cx, i, title)))
+            .child(div().text_size(px(12.)).text_color(rgb(MUTED))
+                .child(tr("Use #RRGGBB or add two digits for opacity, from 00 to FF.")))
+    }
+
+    fn tint_control(&self, cx: &mut Context<Self>, index: usize, title: &'static str) -> Div {
+        let style = &self.map.style;
+        let valid = highlight(&style.tints[index], 0).is_some();
+        let color = values(style.highlights())[index];
+        let swatch = |bg| {
+            div()
+                .flex_1()
+                .h_full()
+                .bg(rgb(bg))
+                .child(div().size_full().bg(rgba(color)))
+        };
+        let palette = [
+            0x27f8d5, 0x69baff, 0xc49bff, 0xf87daf, 0xff805c, 0xffb537, 0xc5ea64, 0xffffff,
+        ];
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .py_1()
+            .child(div().text_size(px(12.)).child(tr(title)))
+            .child(
+                row()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.entry(cx, Field::Highlight(index))),
+                    )
+                    .child(
+                        div()
+                            .w(px(48.))
+                            .h(px(30.))
+                            .flex()
+                            .overflow_hidden()
+                            .rounded(px(5.))
+                            .border_1()
+                            .border_color(rgb(if valid { EDGE } else { 0xff998c }))
+                            .child(swatch(0x192431))
+                            .child(swatch(0xd2dbe1)),
+                    ),
+            )
+            .child(
+                row()
+                    .gap_1()
+                    .children(palette.into_iter().enumerate().map(|(n, tint)| {
+                        let active = valid && color >> 8 == tint;
+                        div()
+                            .id(("selection-tint", index * palette.len() + n))
+                            .flex_1()
+                            .h(px(23.))
+                            .rounded(px(5.))
+                            .cursor_pointer()
+                            .border_1()
+                            .border_color(rgb(if active { FG } else { PANEL }))
+                            .hover(|d| d.border_color(rgb(FG)))
+                            .p(px(3.))
+                            .child(div().size_full().rounded(px(3.)).bg(rgb(tint)))
+                            .on_click(cx.listener(move |studio, _, win, cx| {
+                                studio.act(Action::Map(Control::Tint(index, tint)), win, cx)
+                            }))
+                    })),
+            )
     }
 }
 
@@ -147,6 +272,31 @@ mod tests {
         }
         style.level = 3;
         assert!(style.validate().is_err());
+    }
+
+    #[test]
+    fn older_styles_load_defaults_and_swatches_preserve_alpha() {
+        let mut old = serde_json::to_value(Style::default()).unwrap();
+        old.as_object_mut().unwrap().remove("tints");
+        let mut style: Style = serde_json::from_value(old).unwrap();
+        assert_eq!(style, Style::default());
+        assert_eq!(style.highlights(), super::Highlights::default());
+        style.tints = ["#11223300".into(), "dECade".into(), "#FF0000FF".into()];
+        assert!(style.validate().is_ok());
+        let colors = style.highlights();
+        assert_eq!(colors.chunk, 0x11223300);
+        assert_eq!(colors.region, 0xdecade70);
+        assert_eq!(colors.paste, 0xff0000ff);
+        style.tint_rgb(0, 0x5a80ed);
+        assert_eq!(style.tints[0], "#5A80ED00");
+        for value in ["", "aabbccd", "aaabbccdde", "#++FFFF", "##ff0000", "漢字"] {
+            style.tints[1] = value.into();
+            assert!(style.validate().is_err(), "{value}");
+            assert_eq!(
+                style.highlights().region,
+                super::Highlights::default().region
+            );
+        }
     }
 
     #[test]

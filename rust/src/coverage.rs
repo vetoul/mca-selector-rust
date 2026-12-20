@@ -1,6 +1,6 @@
 //! Draw a screen-sized overview when a whole region fits under eight
 //! pixels or the viewport would require too many individual textures.
-use super::{Camera, Region, RenderImage, Selection, Stroke, World};
+use super::{Camera, Highlights, Region, RenderImage, Selection, Stroke, World};
 use image::{Rgba, RgbaImage};
 use std::sync::{Arc, Weak};
 
@@ -15,6 +15,7 @@ struct Entry {
     world: Weak<World>,
     selected: Weak<Selection>,
     frame: Coverage,
+    colors: [u32; 2],
 }
 
 #[derive(Default)]
@@ -27,18 +28,21 @@ impl CoverageCache {
         world: &Arc<World>,
         selected: &Arc<Selection>,
         stroke: Option<&Stroke>,
+        highlights: Highlights,
     ) -> Coverage {
+        let colors = [highlights.chunk >> 8, highlights.region >> 8];
         // Pointer motion without a camera or selection change needs no
         // new map walk. A live stroke is transient and never cached.
         if stroke.is_none()
             && let Some(old) = &self.0
             && old.camera == camera
+            && old.colors == colors
             && old.world.as_ptr() == Arc::as_ptr(world)
             && old.selected.as_ptr() == Arc::as_ptr(selected)
         {
             return old.frame.clone();
         }
-        let (pixels, regions) = raster(camera, world, selected, stroke);
+        let (pixels, regions) = raster(camera, world, selected, stroke, colors);
         let frame = Coverage {
             image: Arc::new(RenderImage::new([image::Frame::new(pixels)])),
             regions,
@@ -49,6 +53,7 @@ impl CoverageCache {
                 world: Arc::downgrade(world),
                 selected: Arc::downgrade(selected),
                 frame: frame.clone(),
+                colors,
             });
         }
         frame
@@ -64,6 +69,7 @@ fn raster(
     world: &World,
     selection: &Selection,
     stroke: Option<&Stroke>,
+    colors: [u32; 2],
 ) -> (RgbaImage, usize) {
     // At most 4 MiB of BGRA regardless of the world size or display DPI.
     let ratio = (1024. / c.width.max(c.height)).min(1.);
@@ -119,7 +125,10 @@ fn raster(
         // When several regions fall into the same pixel, selection wins
         // over terrain, then the denser coverage wins within each class.
         let color = if selected > 0 {
-            Rgba([203, 239, 62, 242 + (13 * selected / density) as u8])
+            // At sub-pixel zoom these are occupancy markers, not fills.
+            // Their alpha encodes density, independent of fill opacity.
+            let [b, g, r, _] = colors[usize::from(selected == density)].to_le_bytes();
+            Rgba([b, g, r, 242 + (13 * selected / density) as u8])
         } else if world.regions.len() <= 128 {
             Rgba([252, 184, 108, 240])
         } else {
@@ -187,13 +196,13 @@ mod tests {
         for _ in 0..51 {
             c.x += 1.;
             let start = Instant::now();
-            let image = black_box(cache.get(c, &w, &sel, None));
+            let image = black_box(cache.get(c, &w, &sel, None, Highlights::default()));
             timings.push(start.elapsed().as_secs_f64() * 1000.);
             assert_eq!(image.regions, 65536);
         }
         let start = Instant::now();
         for _ in 0..10000 {
-            black_box(cache.get(black_box(c), &w, &sel, None));
+            black_box(cache.get(black_box(c), &w, &sel, None, Highlights::default()));
         }
         let reuse = start.elapsed().as_secs_f64() * 100_000.;
         timings.sort_unstable_by(f64::total_cmp);
@@ -220,7 +229,7 @@ mod tests {
             selection.set_mask(r, Mask::default());
         }
         let highlight = |stroke: Option<&Stroke>| {
-            let (image, count) = raster(c, &w, &selection, stroke);
+            let (image, count) = raster(c, &w, &selection, stroke, [0x123456, 0x654321]);
             assert_eq!(count, 3);
             image.pixels().any(|p| p[3] >= 242)
         };
@@ -229,7 +238,7 @@ mod tests {
         assert!(highlight(Some(&stroke)));
         assert!(!highlight(None));
         let selected = stroke.finish(&selection).unwrap();
-        let (image, _) = raster(c, &w, &selected, None);
+        let (image, _) = raster(c, &w, &selected, None, [0x123456, 0x654321]);
         assert!(image.pixels().any(|p| p[3] >= 242));
     }
 
@@ -248,7 +257,7 @@ mod tests {
         assert_eq!(small.percentage(), "<0.01%");
         let mut selected = Selection::default();
         selected.set(-58000 * 32, -30000 * 32, true);
-        let (frame, count) = raster(camera, &w, &selected, None);
+        let (frame, count) = raster(camera, &w, &selected, None, [0x123456, 0x654321]);
         assert_eq!(count, 3);
         assert!(frame.len() <= 4 * 1024 * 1024);
         assert!(frame.pixels().any(|p| p[3] >= 242));
@@ -262,10 +271,33 @@ mod tests {
         assert_eq!(Region::at(hit.0, hit.1).0, Region(58000, 30000));
         let mut cache = CoverageCache::default();
         let sel = Arc::new(selected);
-        let a = cache.get(camera, &w, &sel, None);
-        let b = cache.get(camera, &w, &sel, None);
+        let a = cache.get(camera, &w, &sel, None, Highlights::default());
+        let b = cache.get(camera, &w, &sel, None, Highlights::default());
         assert!(Arc::ptr_eq(&a.image, &b.image));
-        let c = cache.get(camera, &w, &Arc::new(Selection::default()), None);
+        let next = Highlights {
+            chunk: 0x12345680,
+            region: 0x12345680,
+            ..Default::default()
+        };
+        let different = cache.get(camera, &w, &sel, None, next);
+        assert!(!Arc::ptr_eq(&different.image, &a.image));
+        assert!(
+            different
+                .image
+                .as_bytes(0)
+                .unwrap()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[..3] == [0x56, 0x34, 0x12])
+        );
+        let c = cache.get(
+            camera,
+            &w,
+            &Arc::new(Selection::default()),
+            None,
+            Highlights::default(),
+        );
         assert!(!Arc::ptr_eq(&a.image, &c.image));
     }
 }

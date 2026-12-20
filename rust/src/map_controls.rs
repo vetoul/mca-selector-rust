@@ -1,9 +1,19 @@
 use super::{coordinates::Coordinates, preferences::Defaults, *};
 use mca_selector::overlay::{Metric, Overlay};
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Section {
+    #[default]
+    Map,
+    Overlay,
+    Style,
+    World,
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Control {
     Panel,
+    Section(Section),
     Go,
     Focus,
     Move(i32, i32, bool),
@@ -25,14 +35,20 @@ pub(super) enum Control {
     Detail(u8),
     Backdrop(viewport::Backdrop),
     ColorReset,
+    HighlightReset,
+    Tint(usize, u32),
     Refresh,
     Coordinates,
     Markers,
     AllMarkers,
+    MarkerStyle(markers::MarkerStyle),
     Save,
+    SaveThreads,
+    Path(world_paths::Layer, bool),
 }
 pub(super) struct Settings {
     pub open: bool,
+    pub section: Section,
     pub style: map_style::Style,
     pub java_keys: bool,
     pub coordinates: Coordinates,
@@ -52,6 +68,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             open: false,
+            section: Section::Map,
             style: Default::default(),
             java_keys: false,
             coordinates: Coordinates::Off,
@@ -116,13 +133,17 @@ impl Studio {
     pub(super) fn control(&mut self, control: Control) {
         self.error = false;
         match control {
+            Control::Section(section) => {
+                self.section(section);
+                return;
+            }
             Control::Panel | Control::Focus => {
                 self.map.open = !self.map.open || matches!(control, Control::Focus);
                 self.tools_open = false;
                 self.tools.offset = None;
                 self.grab = None;
                 if matches!(control, Control::Focus) {
-                    self.scroll[2].set_offset(Default::default());
+                    self.section(Section::Map);
                     self.edit(Field::Jump);
                 }
                 return;
@@ -260,6 +281,14 @@ impl Studio {
                 );
                 return;
             }
+            Control::Path(layer, reset) => {
+                self.change_path(layer, reset);
+                return;
+            }
+            Control::SaveThreads => {
+                self.save_threads();
+                return;
+            }
             Control::Save => {
                 match Defaults::capture(&self.map, self.display, self.height, self.grid) {
                     Ok(defaults) => self.start("Saving view defaults…", move || {
@@ -281,6 +310,18 @@ impl Studio {
                 self.map.style.background = background;
                 return;
             }
+            Control::Tint(i, rgb) => {
+                self.map.style.tint_rgb(i, rgb);
+                return;
+            }
+            Control::MarkerStyle(style) => {
+                self.map.style.marker = style;
+                return;
+            }
+            Control::HighlightReset => {
+                self.map.style.tints = map_style::Style::default().tints;
+                return;
+            }
             Control::ColorReset => {
                 self.map.style.color = map_style::Style::default().color;
                 return;
@@ -294,6 +335,61 @@ impl Studio {
         }
         self.reset_tiles();
     }
+
+    fn section(&mut self, page: Section) {
+        self.map.section = page;
+        self.map.open = true;
+        self.tools_open = false;
+        self.tools.offset = None;
+        self.grab = None;
+        self.scroll[2].set_offset(Default::default());
+    }
+
+    fn section_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let mut tabs = row()
+            .gap(px(3.))
+            .flex_none()
+            .rounded_md()
+            .bg(rgb(BASE))
+            .p(px(3.));
+        for (i, (section, title)) in [
+            (Section::Map, "Map"),
+            (Section::Overlay, "Overlay"),
+            (Section::Style, "Style"),
+            (Section::World, "World"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let active = self.map.section == section;
+            tabs = tabs.child(
+                div()
+                    .id(("view-section", i))
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(29.))
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .rounded(px(5.))
+                    .bg(rgb(if active { 0x204944 } else { BASE }))
+                    .text_color(rgb(if active { ACCENT } else { MUTED }))
+                    .hover(move |s| {
+                        s.bg(rgb(if active { 0x25564f } else { 0x263443 }))
+                            .text_color(rgb(FG))
+                    })
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(div().truncate().child(tr(title)))
+                    .on_click(cx.listener(move |this, _, win, cx| {
+                        this.act(Action::Map(Control::Section(section)), win, cx)
+                    })),
+            );
+        }
+        tabs
+    }
+
     pub(super) fn map_panel(
         &self,
         counts: std::collections::BTreeMap<String, usize>,
@@ -301,29 +397,11 @@ impl Studio {
     ) -> impl IntoElement + use<> {
         let divider = || div().h(px(1.)).bg(rgb(EDGE)).my_1();
         let hint = |s: &'static str| div().text_size(px(12.)).text_color(rgb(MUTED)).child(tr(s));
-        div()
-            .id("view-settings")
-            .track_scroll(&self.scroll[2])
-            .overflow_y_scroll()
-            .h_full()
-            .w(px(panel_width()))
-            .flex_none()
-            .bg(rgb(PANEL))
-            .border_r_1()
-            .border_color(rgb(EDGE))
-            .p_4()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        row()
-                            .child(label("MAP VIEW"))
-                            .child(div().flex_1())
-                            .child(button(cx, "Back", Action::Map(Control::Panel), false)),
-                    )
-                    .child(button(cx, "Reload", Action::Job(Command::Reload), false))
+        // Keep asynchronously changing marker counts at the bottom of their
+        // own page. They must never displace settings under the pointer.
+        let content = div().flex().flex_col().gap_3();
+        let body = match self.map.section {
+            Section::Map => content.child(button(cx, "Reload", Action::Job(Command::Reload), false))
                     .child(button(cx, "Save screenshot", Action::Screenshot, false))
                     .child(label("GO TO"))
                     .child(self.entry(cx, Field::Jump))
@@ -384,9 +462,8 @@ impl Studio {
                             ),
                     )
                     .child(divider())
-                    .child(self.structure_controls(counts, cx))
-                    .child(divider())
-                    .child(label("CHUNK OVERLAY").id("overlay-top").anchor_scroll(self.jump_anchor.clone()))
+                    .child(self.structure_controls(counts, cx)),
+            Section::Overlay => content.child(label("CHUNK OVERLAY").id("overlay-top").anchor_scroll(self.jump_anchor.clone()))
                     .child(
                         row()
                             .child(
@@ -460,9 +537,8 @@ impl Studio {
                             .child(button(cx, "Turn off", Action::Heat(false), false)),
                     )
                     .child(self.preset_panel(cx))
-                    .when(self.map.active, |d| d.child(self.sum_panel(cx)))
-                    .child(divider())
-                    .child(label("TERRAIN SHADING"))
+                    .when(self.map.active, |d| d.child(self.sum_panel(cx))),
+            Section::Style => content.child(label("TERRAIN SHADING"))
                     .child(
                         row()
                             .child(button(
@@ -491,17 +567,10 @@ impl Studio {
                         false,
                     ))
                     .child(divider())
-                    .child(self.style_panel(cx))
+                    .child(self.style_panel(cx)),
+            Section::World => content.child(self.paths_panel(cx))
                     .child(divider())
-                    .child(button(
-                        cx,
-                        "Save view defaults",
-                        Action::Map(Control::Save),
-                        false,
-                    ))
-                    .child(hint(
-                        "Remember shading, height, grid, coordinates and overlay at startup.",
-                    ))
+                    .child(self.thread_panel(cx))
                     .child(divider())
                     .child(label("TERRAIN CACHE"))
                     .child(hint(if self.count == 0 {
@@ -515,7 +584,43 @@ impl Studio {
                             .child(button(cx, "Clear cache", Action::ClearCache(if self.count == 0 { Scope::Dimension } else { Scope::Selected }), false)),
                     )
                     .child(button(cx, "Clear visible cache", Action::ClearCache(Scope::Visible), false)),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .h_full()
+            .w(px(panel_width()))
+            .flex_none()
+            .bg(rgb(PANEL))
+            .border_r_1()
+            .border_color(rgb(EDGE))
+            .p_4()
+            .child(
+                row()
+                    .flex_none()
+                    .child(label("MAP VIEW"))
+                    .child(div().flex_1())
+                    .child(button(cx, "Back", Action::Map(Control::Panel), false)),
             )
+            .child(self.section_tabs(cx))
+            .child(
+                div()
+                    .id("view-settings")
+                    .track_scroll(&self.scroll[2])
+                    .overflow_y_scroll()
+                    .flex_1()
+                    .min_h_0()
+                    .child(body),
+            )
+            .when(self.map.section != Section::World, |panel| {
+                panel.child(button(
+                    cx,
+                    "Save view defaults",
+                    Action::Map(Control::Save),
+                    false,
+                ))
+            })
     }
 }
 #[cfg(test)]

@@ -56,6 +56,9 @@ impl Studio {
         }
         self.tools_open = field == Field::Changes;
         self.map.open = field == Field::Low;
+        if self.map.open {
+            self.control(Control::Section(map_controls::Section::Overlay));
+        }
         self.tools.offset = None;
         self.grab = None;
         if field == Field::Changes

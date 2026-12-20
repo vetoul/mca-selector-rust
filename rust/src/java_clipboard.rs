@@ -4,6 +4,8 @@
 use anyhow::{Context, Result, ensure};
 use clipboard_win::{Clipboard as Guard, raw};
 use mca_selector::selection::{Mask, Region, Selection};
+use mca_selector::world::Layers;
+#[cfg(test)]
 use std::path::Path;
 
 const FLAVOR: &str = "JAVA_DATAFLAVOR:application/x-java-serialized-object; class=net.querz.mcaselector.selection.SelectionData";
@@ -115,7 +117,7 @@ fn reference(out: &mut Vec<u8>, index: u32) {
     out.extend_from_slice(&(0x7e_0000 + index).to_be_bytes());
 }
 
-fn encode(selection: &Selection, root: &Path) -> Result<Vec<u8>> {
+fn encode(selection: &Selection, layers: &Layers) -> Result<Vec<u8>> {
     ensure!(
         selection.regions.len() <= MAX_REGIONS,
         "Too many regions for the Java clipboard"
@@ -153,14 +155,17 @@ fn encode(selection: &Selection, root: &Path) -> Result<Vec<u8>> {
     out.extend_from_slice(b"L\0\x06region");
     reference(&mut out, world + 1);
     out.extend_from_slice(b"xp");
-    for layer in ["entities", "poi", "region"] {
-        if layer == "entities" {
+    for (index, layer) in [&layers.entities, &layers.poi, &layers.region]
+        .into_iter()
+        .enumerate()
+    {
+        if index == 0 {
             out.extend_from_slice(FILE);
         } else {
             out.push(b's');
             reference(&mut out, world + 3);
         }
-        let path = dunce::simplified(root).join(layer);
+        let path = dunce::simplified(layer);
         let text = cesu8::to_java_cesu8(path.to_str().context("Path is not Unicode")?);
         out.push(b't');
         out.extend_from_slice(
@@ -181,8 +186,8 @@ fn format() -> Result<u32> {
         .get())
 }
 
-pub fn put(selection: &Selection, root: &Path) -> Result<()> {
-    let bytes = encode(selection, root)?;
+pub fn put(selection: &Selection, layers: &Layers) -> Result<()> {
+    let bytes = encode(selection, layers)?;
     let format = format()?;
     let _guard = Guard::new_attempts(10).context("Clipboard is busy")?;
     // Java 2.9 requires exactly one flavor, so this explicit command
@@ -235,7 +240,7 @@ mod tests {
     #[test]
     fn reference_handles_and_masks_round_trip() -> Result<()> {
         for selection in samples()? {
-            let bytes = encode(&selection, Path::new(r"C:\Test World"))?;
+            let bytes = encode(&selection, &Layers::standard(Path::new(r"C:\Test World")))?;
             assert_eq!(decode(&bytes)?, selection);
             let start = bytes
                 .windows(WORLD.len())
@@ -251,7 +256,7 @@ mod tests {
 
     #[test]
     fn reject_malformed_masks_truncation_and_repeated_regions() -> Result<()> {
-        let world = Path::new(r"C:\Test");
+        let world = &Layers::standard(Path::new(r"C:\Test"));
         let input = Selection::read(&b"0;0;1;1\n"[..])?;
         let bytes = encode(&input, world)?;
         let size_at = ROOT.len() + 1 + MAP.len();
@@ -282,7 +287,18 @@ mod tests {
             selection.write(fs::File::create(path.join(format!("{i}.csv")))?)?;
             fs::write(
                 path.join(format!("{i}.rust.bin")),
-                encode(selection, &root)?,
+                encode(
+                    selection,
+                    &if i == 0 {
+                        Layers {
+                            region: root.join("external terrain"),
+                            poi: path.join("POI data"),
+                            entities: path.join("extra mobs"),
+                        }
+                    } else {
+                        Layers::standard(&root)
+                    },
+                )?,
             )?;
         }
         // The Windows JDK launcher can transcode command-line arguments.

@@ -61,9 +61,13 @@ impl Studio {
         };
         let Some(visible) = visible.filter(|v| v.len() <= MAX_TERRAIN) else {
             self.ready_tiles = 0;
-            let coverage =
-                self.coverage_cache
-                    .get(self.camera, w, &self.selected, self.stroke.as_ref());
+            let coverage = self.coverage_cache.get(
+                self.camera,
+                w,
+                &self.selected,
+                self.stroke.as_ref(),
+                self.map.style.highlights(),
+            );
             return (vec![], Some(coverage));
         };
         // Header masks were indexed on open. Do not queue cache reads,
@@ -135,9 +139,9 @@ impl Studio {
                 mca_selector::gpu::warm_overlay_pipeline();
             }
             for group in queue.chunks(p.batch) {
-                let (tx, root, epoch, overlay, display, regions) = (
+                let (tx, world, epoch, overlay, display, regions) = (
                     self.tx.clone(),
-                    w.root.clone(),
+                    w.clone(),
                     self.epoch,
                     self.map.current(),
                     self.display,
@@ -145,7 +149,7 @@ impl Studio {
                 );
                 self.batches += 1;
                 rayon::spawn(move || {
-                    let result = jobs::render_batch(&root, &regions, overlay, display, p.stride);
+                    let result = jobs::render_batch(&world, &regions, overlay, display, p.stride);
                     let _ = tx.try_send(Message::Tiles(epoch, result));
                 });
             }

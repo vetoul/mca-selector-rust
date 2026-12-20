@@ -4,7 +4,7 @@
 
 ## Native scripts
 
-The native [Rhai](https://github.com/rhaiscript/rhai) engine runs a fresh scope for each generated chunk. Use reviewed local scripts only. Choose **Options → Load filter script**, **Tools → Load change script** or **View → Script → Load overlay script**. Review the file in your text editor before choosing the run, save or apply button. Script overlays last for the session.
+The native [Rhai](https://github.com/rhaiscript/rhai) engine runs a fresh scope for each generated chunk. Use reviewed local scripts only. Choose **Options → Load filter script**, **Tools → Load change script** or **View → Overlay → Script → Load overlay script**. Review the file in your text editor before choosing the run, save or apply button. Script overlays last for the session.
 
 ```powershell
 ./mca-selector-cli.exe -m select -w WorldCopy --filter-script visits.rhai -o visits.csv

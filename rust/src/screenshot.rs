@@ -67,7 +67,7 @@ impl Studio {
         let bounds = self.bounds.get();
         let scale = win.scale_factor();
         let frame = win.render_to_image();
-        self.prepare_output();
+        self.prepare_output(true);
         self.start("Saving map screenshot…", move || {
             let image = frame.context("Could not render the map screenshot")?;
             let crop = Crop::new(bounds, scale, image.dimensions())?;

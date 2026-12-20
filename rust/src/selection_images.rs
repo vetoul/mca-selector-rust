@@ -9,8 +9,7 @@ const MAX_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Copy, Clone, PartialEq, Eq, Hash)]
 pub(super) enum Layer {
-    Selection,
-    Paste,
+    Highlight(u32),
     Presence(u32),
 }
 
@@ -31,13 +30,11 @@ impl Key {
         // GPUI uses BGRA. Keep the hue even on transparent texels so
         // linear filtering does not darken the edge of a selection.
         let mut bgra = match self.layer {
-            Layer::Selection => [0xd5, 0xf8, 0x27, 0],
-            Layer::Paste => [0x37, 0xb5, 0xff, 0],
+            Layer::Highlight(color) => (color >> 8).to_le_bytes(),
             Layer::Presence(rgb) => rgb.to_le_bytes(),
         };
         let alpha = match self.layer {
-            Layer::Selection => 148u8,
-            Layer::Paste => 172,
+            Layer::Highlight(color) => color as u8,
             Layer::Presence(_) => 255,
         };
         let mut data = image::RgbaImage::from_pixel(side as u32, side as u32, image::Rgba(bgra));
@@ -119,14 +116,13 @@ impl MaskCache {
         }
         // On an exceptionally wide viewport, preserve relative coverage
         // even when the texture budget is exhausted.
-        let color = match layer {
-            Layer::Selection => 0x27f8d500,
-            Layer::Paste => 0xffb53700,
-            Layer::Presence(rgb) => rgb << 8,
+        let (color, alpha) = match layer {
+            Layer::Highlight(color) => (color & !255, color & 255),
+            Layer::Presence(rgb) => (rgb << 8, 160),
         };
         win.paint_quad(gpui::fill(
             bounds,
-            gpui::rgba(color | (mask.len() * 160 / 1024).max(3)),
+            gpui::rgba(color | (mask.len() * alpha / 1024).max(alpha.min(3))),
         ));
     }
 
@@ -150,7 +146,10 @@ mod tests {
         for i in [0, 1, 32, 33, 62, 1023] {
             mask.set(i, true);
         }
-        for (layer, alpha) in [(Layer::Selection, 148), (Layer::Paste, 172)] {
+        for (layer, alpha) in [
+            (Layer::Highlight(0x27f8d594), 148),
+            (Layer::Highlight(0xffb537ac), 172),
+        ] {
             let key = Key {
                 mask,
                 layer,
@@ -232,17 +231,51 @@ mod tests {
     }
 
     #[test]
+    fn changing_only_alpha_invalidates_the_cached_texture() {
+        let mut cache = MaskCache::default();
+        let mut key = Key {
+            mask: Mask::FULL,
+            layer: Layer::Highlight(0x12345600),
+            shift: 0,
+        };
+        let clear = cache.texture(key).unwrap();
+        assert!(
+            clear
+                .as_bytes(0)
+                .unwrap()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .copied()
+                .all(|p| p == [0x56, 0x34, 0x12, 0])
+        );
+        key.layer = Layer::Highlight(0x123456ff);
+        let opaque = cache.texture(key).unwrap();
+        assert!(!Arc::ptr_eq(&clear, &opaque));
+        assert!(
+            opaque
+                .as_bytes(0)
+                .unwrap()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .copied()
+                .all(|p| p == [0x56, 0x34, 0x12, 255])
+        );
+    }
+
+    #[test]
     fn repeated_masks_share_images_and_obey_budget() {
         let mut cache = MaskCache::default();
         let mut key = Key {
             mask: Mask::FULL,
-            layer: Layer::Selection,
+            layer: Layer::Highlight(0x27f8d594),
             shift: 0,
         };
         let a = cache.texture(key).unwrap();
         assert!(Arc::ptr_eq(&a, &cache.texture(key).unwrap()));
         assert_eq!(cache.bytes, 4096);
-        key.layer = Layer::Paste;
+        key.layer = Layer::Highlight(0xffb537ac);
         assert!(!Arc::ptr_eq(&a, &cache.texture(key).unwrap()));
         cache.bytes = MAX_BYTES;
         key.mask.set(3, false);

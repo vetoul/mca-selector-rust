@@ -257,3 +257,57 @@ fn conflicting_outputs_and_late_read_failure_publish_nothing() -> Result<()> {
     }));
     Ok(())
 }
+
+#[test]
+fn split_inputs_cannot_consume_a_world_or_another_dimension() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    setup(path)?;
+    let base = path.join("base");
+    let nether = base.join("DIM-1");
+    fs::create_dir_all(nether.join("region"))?;
+    fs::create_dir_all(nether.join("poi"))?;
+    fs::create_dir_all(base.join("custom/places"))?;
+    let check = |poi: &Path| {
+        World::open_layers(
+            &base,
+            Some("overworld"),
+            Overrides {
+                region: Some(&path.join("terrain")),
+                poi: Some(poi),
+                entities: Some(&path.join("mobs")),
+            },
+        )
+    };
+    for poi in [
+        path,
+        &base,
+        &nether,
+        &nether.join("poi"),
+        &path.join("terrain"),
+        &path.join("mobs"),
+    ] {
+        assert!(check(poi).is_err(), "{}", poi.display());
+    }
+    let chosen = base.join("custom/places");
+    fs::copy(path.join("places").join(FILE), chosen.join(FILE))?;
+    let world = check(&chosen)?;
+    fs::write(nether.join("note"), "other dimension")?;
+    let out = path.join("copy");
+    mca_selector::operations::apply(
+        &world,
+        &Default::default(),
+        mca_selector::operations::Edit::Compact,
+        &out,
+    )?;
+    assert_eq!(
+        fs::read(out.join("poi").join(FILE))?,
+        fs::read(chosen.join(FILE))?
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("DIM-1/note"))?,
+        "other dimension"
+    );
+    assert!(!out.join("custom/places").exists());
+    Ok(())
+}

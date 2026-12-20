@@ -55,12 +55,46 @@ impl Studio {
                 |d, w| d.child(dimension(w)),
             )
             .child(
-                div()
-                    .truncate()
-                    .text_size(px(19.))
-                    .font_weight(FontWeight::SEMIBOLD)
+                row()
                     .flex_none()
-                    .child(world_name),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(19.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(world_name),
+                    )
+                    .when(
+                        self.world
+                            .as_deref()
+                            .is_some_and(crate::input_paths::InputPaths::custom),
+                        |row| {
+                            row.child(
+                                div()
+                                    .id("custom-inputs")
+                                    .cursor_pointer()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(ACCENT))
+                                    .rounded(px(4.))
+                                    .bg(rgb(0x1a3a3b))
+                                    .px_1()
+                                    .py(px(3.))
+                                    .hover(|item| item.bg(rgb(0x245258)))
+                                    .on_click(cx.listener(|this, _, win, cx| {
+                                        this.act(
+                                            Action::Map(Control::Section(
+                                                map_controls::Section::World,
+                                            )),
+                                            win,
+                                            cx,
+                                        )
+                                    }))
+                                    .child(tr("Custom paths")),
+                            )
+                        },
+                    ),
             )
             .child(
                 div()

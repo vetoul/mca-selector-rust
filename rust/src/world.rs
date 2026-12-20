@@ -16,7 +16,7 @@ pub use revision::Revision;
 pub(crate) use revision::external_coords;
 
 /// Minecraft normally keeps all three layers below the dimension folder.
-/// CLI callers can instead point each layer at its own directory.
+/// A split save can point each layer at its own directory.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Layers {
     pub region: PathBuf,
@@ -72,6 +72,37 @@ impl Layers {
             poi: dir("poi")?,
             entities: dir("entities")?,
         })
+    }
+
+    /// A staged copy moves custom input layers into the standard folders.
+    /// Never consume another dimension or an enclosing directory as a layer.
+    fn validate(&self, base: &Path, root: &Path, dimensions: &[(String, PathBuf)]) -> Result<()> {
+        use crate::region::LAYERS;
+        let overlaps = |a: &Path, b: &Path| a.starts_with(b) || b.starts_with(a);
+        for (i, name) in LAYERS.iter().enumerate() {
+            let dir = self.dir(name);
+            for other in &LAYERS[..i] {
+                ensure!(
+                    !overlaps(dir, self.dir(other)),
+                    "Overlapping {name} and {other} directories"
+                );
+            }
+            if dir == root.join(name) {
+                continue;
+            }
+            ensure!(
+                !base.starts_with(dir),
+                "The {name} directory contains the world"
+            );
+            for (_, dim) in dimensions {
+                ensure!(
+                    !dim.starts_with(dir)
+                        && !LAYERS.iter().any(|layer| overlaps(dir, &dim.join(layer))),
+                    "The {name} directory overlaps a standard world layer or dimension"
+                );
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn dir(&self, name: &str) -> &Path {
@@ -190,6 +221,9 @@ impl World {
         };
         let root = dimensions[dimension].1.clone();
         let layers = Layers::resolve(&root, paths)?;
+        if paths.any() {
+            layers.validate(&base, &root, &dimensions)?;
+        }
         let dir = &layers.region;
         ensure!(dir.is_dir(), "No region folder in {}", root.display());
         let revision = Revision::read(&base, &layers)?;

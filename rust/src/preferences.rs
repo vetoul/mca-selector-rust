@@ -1,6 +1,7 @@
 //! Explicit desktop defaults. A preset contains display options only. Never
 //! persist world paths, selections, pasted data, filters or pending changes.
 use super::{Grid, Settings, Studio, VerticalView, coordinates::Coordinates};
+use crate::threads::Limits;
 use anyhow::{Result, bail, ensure};
 use mca_selector::{
     overlay::Metric,
@@ -139,17 +140,41 @@ impl Defaults {
     fn path() -> Result<PathBuf> {
         Ok(cache_path()?.with_file_name("settings.sqlite"))
     }
-    fn read(path: &Path) -> Result<Option<Self>> {
+    fn read_body(path: &Path, key: &str, max_bytes: i64) -> Result<Option<String>> {
         if !path.try_exists()? {
             return Ok(None);
         }
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.busy_timeout(Duration::from_millis(30))?;
-        let text:Option<String>=db.query_row(
-            "SELECT body FROM preferences WHERE key='map-v1' AND length(cast(body as blob)) <= 65536",
-            [], |row|row.get(0)
-        ).optional()?;
-        Ok(text.map(|s| serde_json::from_str(&s)).transpose()?)
+        Ok(db
+            .query_row(
+                "SELECT body FROM preferences WHERE key=?1 AND length(cast(body as blob)) <= ?2",
+                (key, max_bytes),
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+    fn read(path: &Path) -> Result<Option<Self>> {
+        Ok(Self::read_body(path, "map-v1", 65536)?
+            .map(|s| serde_json::from_str(&s))
+            .transpose()?)
+    }
+    fn read_limits(path: &Path) -> Result<Limits> {
+        Self::read_body(path, "threads-v1", 128)?
+            .map(|s| serde_json::from_str::<Limits>(&s))
+            .transpose()?
+            .unwrap_or_default()
+            .validate()
+    }
+    pub fn load_limits() -> Result<Limits> {
+        Self::read_limits(&Self::path()?)
+    }
+    pub fn save_limits(limits: Limits) -> Result<()> {
+        Self::store(
+            &Self::path()?,
+            "threads-v1",
+            &serde_json::to_string(&limits.validate()?)?,
+        )
     }
     fn write(&self, path: &Path) -> Result<()> {
         let body = serde_json::to_string(self)?;
@@ -173,19 +198,10 @@ impl Defaults {
         Self::store(&Self::path()?, "language", code)
     }
     fn read_language(path: &Path) -> Result<Option<usize>> {
-        if !path.try_exists()? {
-            return Ok(None);
-        }
-        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        db.busy_timeout(Duration::from_millis(30))?;
-        let locale: Option<String> = db
-            .query_row(
-                "SELECT body FROM preferences WHERE key='language' AND length(body)<=8",
-                [],
-                |row| row.get(0),
-            )
-            .optional()?;
-        locale.as_deref().map(crate::language::index).transpose()
+        Self::read_body(path, "language", 8)?
+            .as_deref()
+            .map(crate::language::index)
+            .transpose()
     }
     pub fn save(&self) -> Result<()> {
         self.write(&Self::path()?)
@@ -207,6 +223,48 @@ mod tests {
     use super::*;
     use mca_selector::overlay::Overlay;
     #[test]
+    fn thread_overrides_are_independent_of_view_and_language() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("defaults.sqlite");
+        assert_eq!(Defaults::read_limits(&path)?, Limits::default());
+        assert!(!path.exists());
+        Defaults::store(&path, "threads-v1", r#"{"process":3,"write":1}"#)?;
+        Defaults::store(&path, "language", "de_DE")?;
+        assert!(Defaults::read(&path)?.is_none());
+        let saved = Defaults::read_limits(&path)?;
+        let override_process = saved.override_with(Limits {
+            process: Some(8),
+            write: None,
+        });
+        assert_eq!(
+            override_process,
+            Limits {
+                process: Some(8),
+                write: Some(1)
+            }
+        );
+        let override_write = saved.override_with(Limits {
+            process: None,
+            write: Some(6),
+        });
+        assert_eq!(
+            override_write,
+            Limits {
+                process: Some(3),
+                write: Some(6)
+            }
+        );
+        assert_eq!(Defaults::read_limits(&path)?, saved);
+        Defaults::store(&path, "threads-v1", r#"{"process":1024,"write":0}"#)?;
+        assert!(Defaults::read_limits(&path).is_err());
+        assert_eq!(
+            Defaults::read_language(&path)?,
+            Some(crate::language::index("de_DE")?)
+        );
+        Ok(())
+    }
+
+    #[test]
     fn save_reopen_and_replace_view() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let path = tmp.path().join("defaults.sqlite");
@@ -216,13 +274,19 @@ mod tests {
             style: super::super::map_style::Style {
                 level: 8,
                 color: "#123456".into(),
+                tints: ["#DB375688".into(), "000000".into(), "14ADEF".into()],
                 background: crate::viewport::Backdrop::Purple,
+                marker: super::super::markers::MarkerStyle {
+                    size: 48,
+                    border: 3,
+                },
             },
             coordinates: Coordinates::Edge,
             structures: true,
             hidden: ["monument".into()].into(),
             active: true,
             open: true,
+            section: super::super::map_controls::Section::Style,
             java_keys: true,
             overlay: Overlay::preset(Metric::Blocks).with_smoothing(true),
             data: "stone,dirt".into(),

@@ -43,6 +43,9 @@ mod overlay_controls;
 mod overlay_presets;
 #[path = "preferences.rs"]
 mod preferences;
+#[path = "processing.rs"]
+mod processing;
+use crate::threads::Limits;
 #[path = "preview.rs"]
 mod preview;
 #[path = "preview_timing.rs"]
@@ -66,6 +69,8 @@ mod tag_editor;
 mod tools_panel;
 #[path = "ui_language.rs"]
 mod ui_language;
+#[path = "world_paths.rs"]
+mod world_paths;
 use inputs::{Editing, Field};
 use map_controls::{Control, Settings};
 use tag_editor::{Editor, Tool};
@@ -79,10 +84,23 @@ const MUTED: u32 = 0x9eafbe;
 const ACCENT: u32 = 0x63e2c3;
 use preview::MAX_DETAIL;
 
+pub fn load_limits() -> Limits {
+    preferences::Defaults::load_limits().unwrap_or_else(|err| {
+        eprintln!("Ignoring invalid thread preferences: {err:#}");
+        Limits::default()
+    })
+}
+
+pub struct Startup {
+    pub path: PathBuf,
+    pub dimension: Option<String>,
+    pub inputs: crate::input_paths::InputPaths,
+}
+
 pub fn launch(
-    path: Option<PathBuf>,
-    dimension: Option<String>,
+    startup: Option<Startup>,
     language: Option<usize>,
+    limits: Limits,
     trace: Option<crate::trace::Trace>,
 ) {
     gpui_platform::application().run(move |cx| {
@@ -98,7 +116,7 @@ pub fn launch(
             ..Default::default()
         };
         let task = cx.open_window(options, move |window, cx| {
-            cx.new(|cx| Studio::new(path, dimension, language, trace, window, cx))
+            cx.new(|cx| Studio::new(startup, language, limits, trace, window, cx))
         });
         cx.spawn(async move |cx| {
             if let Err(err) = task.await {
@@ -216,6 +234,7 @@ struct Studio {
     stroke: Option<Stroke>,
     grid: Grid,
     map: Settings,
+    processing: processing::Panel,
     display: Display,
     height: i32,
     pointer: PointerMode,
@@ -252,14 +271,15 @@ struct Studio {
 
 impl Studio {
     fn new(
-        path: Option<PathBuf>,
-        dimension: Option<String>,
+        startup: Option<Startup>,
         language: Option<usize>,
+        limits: Limits,
         trace: Option<crate::trace::Trace>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut studio = Self::empty(trace, window, cx);
+        studio.processing = processing::Panel::new(limits);
         studio.recent = crate::recent::list().unwrap_or_default();
         if let Err(err) = preferences::Defaults::load(&mut studio) {
             studio.error = true;
@@ -268,9 +288,9 @@ impl Studio {
         if let Some(i) = language {
             ui_language::set(i);
         }
-        if let Some(p) = path {
+        if let Some(startup) = startup {
             studio.start("Opening world", move || {
-                jobs::open_dimension(&p, dimension.as_deref())
+                jobs::open_layers(&startup.path, startup.dimension.as_deref(), &startup.inputs)
             });
         }
         studio
@@ -334,6 +354,7 @@ impl Studio {
             scroll: Default::default(),
             jump_anchor: None,
             map: Default::default(),
+            processing: processing::Panel::new(Limits::default()),
             display: Display::default(),
             height: 56,
             pointer: PointerMode::Select,
@@ -456,7 +477,7 @@ impl Studio {
                                 self.status = "Overlay changed".into();
                             }
                         }
-                        Ok(Update::Reloaded(world)) => {
+                        Ok(Update::Reloaded(world, history)) => {
                             self.reset_tiles();
                             self.status = format!(
                                 "{}   ·   {} {}",
@@ -464,11 +485,10 @@ impl Studio {
                                 formatted(world.count),
                                 tr("chunks")
                             );
-                            if let Some(t) = &mut self.timing {
-                                t.indexed(&world);
+                            if let Some(history) = history {
+                                self.accept_history(history);
                             }
-                            self.filter.index.clear();
-                            self.world = Some(world);
+                            self.accept_index(world);
                             self.apply(self.selected.clone());
                             self.hover = None;
                         }
@@ -485,23 +505,9 @@ impl Studio {
                             self.filter.mode = Combine::Replace;
                             self.camera.fit(&world);
                             self.history_open = false;
-                            match history {
-                                Ok(items) => {
-                                    self.recent = items;
-                                    self.status = "World ready".into();
-                                }
-                                Err(e) => {
-                                    self.error = true;
-                                    self.status = format!(
-                                        "World ready   ·   Could not update recent worlds   ·   {e}"
-                                    );
-                                }
-                            }
-                            if let Some(t) = &mut self.timing {
-                                t.indexed(&world);
-                            }
-                            self.filter.index.clear();
-                            self.world = Some(world);
+                            self.status = "World ready".into();
+                            self.accept_history(history);
+                            self.accept_index(world);
                             self.apply(Arc::default());
                             self.undo.clear();
                             self.redo.clear();
@@ -611,6 +617,10 @@ impl Studio {
                             };
                             self.status = format!("Loaded {name}  ·  Choose {run} to run it");
                         }
+                        Ok(Update::Limits(saved)) => {
+                            self.processing.writers = saved.writers();
+                            self.status = tr("Thread settings saved").into();
+                        }
                         Ok(Update::Done(msg)) => self.status = msg,
                         Ok(Update::Cancelled) => self.status = "Ready".into(),
                         Err(e) => {
@@ -667,9 +677,27 @@ impl Studio {
             self.busy = false;
             self.start("Clearing cached tiles…", move || {
                 use mca_selector::tiles::{Tiles, cache_path};
-                let mut cache = Tiles::open(&world.root, &cache_path()?, Display::default())?;
+                let mut cache = Tiles::open_world(&world, &cache_path()?, Display::default())?;
                 Ok(Update::Cleared(cache.clear(&selection)?))
             });
+        }
+    }
+
+    fn accept_index(&mut self, world: Arc<World>) {
+        if let Some(t) = &mut self.timing {
+            t.indexed(&world, self.processing.writers);
+        }
+        self.filter.index.clear();
+        self.world = Some(world);
+    }
+
+    fn accept_history(&mut self, history: anyhow::Result<Vec<crate::recent::Recent>>) {
+        match history {
+            Ok(items) => self.recent = items,
+            Err(e) => {
+                self.error = true;
+                self.status = format!("World ready   ·   Could not update recent worlds   ·   {e}");
+            }
         }
     }
 
@@ -682,6 +710,7 @@ impl Studio {
         let (tiles, coverage) = self.preview_tiles(header_color.is_some());
         Scene {
             background: self.map.style.background,
+            highlights: self.map.style.highlights(),
             header_color: header_color.filter(|_| coverage.is_none()),
             mask_cache: self.mask_cache.clone(),
             camera: self.camera,
@@ -725,13 +754,9 @@ impl Studio {
         if self.busy {
             return;
         }
-        let progress = if cmd.writes() {
-            self.prepare_output()
-        } else {
-            Arc::default()
-        };
+        let output = self.prepare_output(cmd.writes());
         self.start(label, move || {
-            jobs::run(cmd, world, selection, display, tools, overlay, &progress)
+            jobs::run(cmd, world, selection, display, tools, overlay, &output)
         });
     }
     fn act(&mut self, action: Action, win: &mut Window, cx: &mut Context<Self>) {
@@ -760,7 +785,7 @@ impl Studio {
             Action::OpenRecent(index) => {
                 if let Some(entry) = self.recent.get(index).cloned() {
                     self.start("Opening world…", move || {
-                        jobs::open_dimension(&entry.path, Some(&entry.dimension))
+                        jobs::open_layers(&entry.path, Some(&entry.dimension), &entry.inputs)
                     });
                 }
             }

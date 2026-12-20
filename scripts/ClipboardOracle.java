@@ -33,7 +33,10 @@ class ClipboardOracle {
         System.out.println("Testing " + transfer.getClass().getName() + " format " + format);
         for (int i = 0; i < Integer.parseInt(args[2]); i++) {
             var input = Selection.readFromFile(dir.resolve(i + ".csv").toFile());
-            var data = new SelectionData(input, folders);
+            var source = i == 0
+                    ? new WorldDirectories(new File(root, "external terrain"), dir.resolve("POI data").toFile(), dir.resolve("extra mobs").toFile())
+                    : folders;
+            var data = new SelectionData(input, source);
             var sender = new ClipboardSelection(data);
             var encoded = transfer.getFormatsForTransferable(sender, map);
             if (encoded.size() != 1 || !flavor.equals(encoded.get(format)))
@@ -42,9 +45,9 @@ class ClipboardOracle {
             var bytes = Files.readAllBytes(dir.resolve(i + ".rust.bin"));
             var decoded = (SelectionData) transfer.translateBytes(bytes, flavor, format, null);
             var world = decoded.getWorld();
-            if (!folders.getRegion().equals(world.getRegion())
-                    || !folders.getPoi().equals(world.getPoi())
-                    || !folders.getEntities().equals(world.getEntities())) {
+            if (!source.getRegion().equals(world.getRegion())
+                    || !source.getPoi().equals(world.getPoi())
+                    || !source.getEntities().equals(world.getEntities())) {
                 throw new AssertionError("Mismatched world folders");
             }
             decoded.getSelection().saveToFile(dir.resolve(i + ".java.csv").toFile());

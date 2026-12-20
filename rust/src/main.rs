@@ -3,6 +3,7 @@
 mod clipboard;
 #[cfg(feature = "desktop")]
 mod desktop;
+mod input_paths;
 #[cfg(all(feature = "desktop", windows))]
 mod java_clipboard;
 #[cfg(feature = "desktop")]
@@ -10,6 +11,7 @@ mod jobs;
 mod language;
 #[cfg(feature = "desktop")]
 mod recent;
+mod threads;
 mod trace;
 #[cfg(feature = "desktop")]
 mod viewport;
@@ -76,15 +78,8 @@ struct Args {
     world: Option<PathBuf>,
     #[arg(long)]
     dimension: Option<String>,
-    /// Override the active dimension's terrain directory.
-    #[arg(long, requires = "mode")]
-    region: Option<PathBuf>,
-    /// Override the active dimension's POI directory.
-    #[arg(long, requires = "mode")]
-    poi: Option<PathBuf>,
-    /// Override the active dimension's entity directory.
-    #[arg(long, requires = "mode")]
-    entities: Option<PathBuf>,
+    #[command(flatten)]
+    inputs: input_paths::InputPaths,
     #[arg(long, short, visible_alias = "output-world")]
     output: Option<PathBuf>,
     /// Export terrain into this new directory.
@@ -128,11 +123,8 @@ struct Args {
     side: i32,
     #[arg(long)]
     terrain: bool,
-    #[arg(long)]
-    process_threads: Option<usize>,
-    /// Maximum number of staged region files to sync concurrently.
-    #[arg(long, default_value_t = 4)]
-    write_threads: usize,
+    #[command(flatten)]
+    threads: threads::Limits,
     #[arg(long,default_value_t=true,action=clap::ArgAction::Set)]
     render_shade: bool,
     #[arg(long, allow_hyphen_values = true)]
@@ -301,19 +293,25 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
         args.mode == Some(Mode::Export) || !output_layers.any(),
         "output layer overrides require export mode"
     );
-    if let Some(n) = args.process_threads {
-        anyhow::ensure!((1..=128).contains(&n), "thread count out of range");
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(n)
-            .build_global()?;
-    }
+    let limits = args.threads;
+    #[cfg(feature = "desktop")]
+    let limits = if args.mode.is_none() {
+        desktop::load_limits().override_with(limits)
+    } else {
+        limits
+    };
+    limits.initialize()?;
     #[cfg(feature = "desktop")]
     if args.mode.is_none() {
         let language = args.locale.as_deref().map(language::index).transpose()?;
         desktop::launch(
-            args.world,
-            args.dimension,
+            args.world.map(|path| desktop::Startup {
+                path,
+                dimension: args.dimension,
+                inputs: args.inputs,
+            }),
             language,
+            limits,
             log.enabled().then(|| log.clone()),
         );
         return Ok(());
@@ -374,11 +372,7 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
         None
     };
     let output = || args.output.as_deref().context("--output required");
-    let layers = Overrides {
-        region: args.region.as_deref(),
-        poi: args.poi.as_deref(),
-        entities: args.entities.as_deref(),
-    };
+    let layers = args.inputs.paths();
     if args.mode == Some(Mode::Fixture) {
         anyhow::ensure!(!layers.any(), "Cannot override fixture input directories");
         return fixture::generate(output()?, args.side, args.terrain);
@@ -393,7 +387,7 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
         world.regions.len(),
         world.count,
         rayon::current_num_threads(),
-        args.write_threads
+        limits.writers()
     ));
     if args.mode == Some(Mode::Scan) {
         println!("{} regions | {} chunks", world.regions.len(), world.count);
@@ -499,7 +493,7 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
         selected.inverted
     ));
     let apply = |world: &World, selection: &Selection, edit: Edit<'_>, output: &std::path::Path| {
-        apply_with_writers(world, selection, edit, output, args.write_threads)
+        apply_with_writers(world, selection, edit, output, limits.writers())
     };
     match args.mode {
         Some(Mode::Cache) if args.output.is_some() => {
@@ -556,7 +550,7 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
             &world,
             &selected,
             output()?,
-            args.write_threads,
+            limits.writers(),
             output_layers,
         )?,
         Some(Mode::Delete) => apply(&world, &selected, Edit::Delete, output()?)?,

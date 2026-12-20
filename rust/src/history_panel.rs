@@ -43,6 +43,7 @@ impl Studio {
                             let current = self.world.as_ref().is_some_and(|w| {
                                 w.base == entry.path
                                     && w.dimensions[w.dimension].0 == entry.dimension
+                                    && crate::input_paths::InputPaths::current(w) == entry.inputs
                             });
                             div()
                                 .id(("recent-world", index))
@@ -65,7 +66,15 @@ impl Studio {
                                         .truncate()
                                         .text_size(px(12.))
                                         .text_color(rgb(ACCENT))
-                                        .child(entry.dimension.clone()),
+                                        .child(if entry.inputs.paths().any() {
+                                            format!(
+                                                "{}  ·  {}",
+                                                entry.dimension,
+                                                tr("Custom paths")
+                                            )
+                                        } else {
+                                            entry.dimension.clone()
+                                        }),
                                 )
                                 .child(
                                     div()

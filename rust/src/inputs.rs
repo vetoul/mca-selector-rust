@@ -24,6 +24,9 @@ pub(super) enum Field {
     TagIndex,
     Jump,
     MapColor,
+    ProcessThreads,
+    WriteThreads,
+    Highlight(usize),
     Hue(usize),
     Low,
     High,
@@ -67,7 +70,10 @@ impl Studio {
             Field::OverlayData => &mut self.map.data,
             Field::Low => &mut self.map.low,
             Field::High => &mut self.map.high,
+            Field::ProcessThreads => &mut self.processing.process,
+            Field::WriteThreads => &mut self.processing.write,
             Field::MapColor => &mut self.map.style.color,
+            Field::Highlight(i) => &mut self.map.style.tints[i],
             Field::Hue(i) => &mut self.map.hues.as_mut().expect("custom hues enabled")[i],
             Field::Jump => &mut self.map.jump,
         }
@@ -109,7 +115,13 @@ impl Studio {
                 if i == 0 { "low-hue" } else { "high-hue" },
                 &self.map.hues.as_ref().expect("custom hues enabled")[i],
             ),
+            Field::ProcessThreads => ("process-threads", &self.processing.process),
+            Field::WriteThreads => ("write-threads", &self.processing.write),
             Field::MapColor => ("low-detail-color", &self.map.style.color),
+            Field::Highlight(i) => (
+                ["chunk-tint", "region-tint", "paste-tint"][i],
+                &self.map.style.tints[i],
+            ),
             Field::Jump => ("jump", &self.map.jump),
         }
     }
@@ -153,6 +165,9 @@ impl Studio {
                 .nth(160)
                 .map_or(value.len(), |(i, _)| i);
             let mut text = value[..end].replace(['\r', '\n', '\t'], " ");
+            if text.is_empty() && kind == Field::ProcessThreads {
+                text = tr("Auto").into();
+            }
             if end < value.len() {
                 text.push('…');
             }
@@ -186,7 +201,14 @@ impl Studio {
                 self.act(Action::Filter(filter_panel::Purpose::Select), win, cx)
             }
             Field::Changes => self.act(Action::Job(Command::Change), win, cx),
-            Field::MapColor | Field::RuleValue | Field::ChangeValue | Field::Sections => {}
+            Field::ProcessThreads | Field::WriteThreads => {
+                self.act(Action::Map(Control::SaveThreads), win, cx)
+            }
+            Field::MapColor
+            | Field::Highlight(_)
+            | Field::RuleValue
+            | Field::ChangeValue
+            | Field::Sections => {}
             Field::Name => {
                 if self
                     .inspector
@@ -284,6 +306,32 @@ mod tests {
     use super::{Field, Studio};
     use gpui::{TestAppContext, VisualTestContext};
     use std::sync::Arc;
+
+    #[gpui::test]
+    fn edit_highlight_and_restore_with_escape(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(temp.path().join("region")).unwrap();
+        let world = super::World::open(temp.path()).unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut studio = Studio::empty(None, window, cx);
+            studio.world = Some(Arc::new(world));
+            studio.map.open = true;
+            studio.map.structures = true;
+            studio.map.section = super::super::map_controls::Section::Style;
+            studio.edit(Field::Highlight(1));
+            studio
+        });
+        let colors =
+            |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.map.style.highlights());
+        let original = colors(cx);
+        cx.simulate_input("#4499CCB0");
+        let updated = colors(cx);
+        assert_eq!(updated.region, 0x4499ccb0);
+        assert_eq!(updated.chunk, original.chunk);
+        assert_eq!(updated.paste, original.paste);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(colors(cx), original);
+    }
 
     #[gpui::test]
     fn process_selection_and_unicode_through_the_window(cx: &mut TestAppContext) {

@@ -35,21 +35,64 @@ fn initials(name: &str) -> String {
         .to_uppercase()
 }
 
-fn badge(text: String, tint: u32) -> Div {
-    div()
-        .size(px(22.))
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct MarkerStyle {
+    pub size: u8,
+    pub border: u8,
+}
+
+impl Default for MarkerStyle {
+    fn default() -> Self {
+        Self {
+            size: 32,
+            border: 1,
+        }
+    }
+}
+impl MarkerStyle {
+    pub fn validate(self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            (16..=64).contains(&self.size) && self.border <= 5,
+            "Invalid structure marker dimensions"
+        );
+        Ok(())
+    }
+    fn diameter(self) -> f32 {
+        f32::from(self.size) + 2. * f32::from(self.border)
+    }
+    fn fit(self, scale: f64) -> Option<Self> {
+        let available = scale.floor() - 2. * f64::from(self.border);
+        (available >= 16.).then(|| Self {
+            size: self.size.min(available as u8),
+            ..self
+        })
+    }
+}
+
+fn badge(text: String, tint: u32, style: MarkerStyle) -> Div {
+    let width = f32::from(style.size);
+    let inner = div()
+        .size(px(width))
         .flex_none()
         .rounded_full()
         .flex()
         .items_center()
         .justify_center()
         .bg(rgb(tint))
-        .border_2()
-        .border_color(rgb(0x0b1d28))
         .text_color(rgb(0x102032))
         .font_weight(FontWeight::BOLD)
-        .text_size(px(10.))
-        .child(text)
+        .text_size(px((width * 0.44).round()))
+        .line_height(px(width))
+        .child(text);
+    div()
+        .size(px(style.diameter()))
+        .flex_none()
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(style.border != 0, |d| d.bg(rgb(0x0b1d28)))
+        .child(inner)
 }
 
 impl Studio {
@@ -62,6 +105,7 @@ impl Studio {
             return legend;
         };
         let c = scene.camera;
+        let style = self.map.style.marker.fit(c.scale);
         for tile in &scene.tiles {
             let r = tile.region;
             let Some(image) = self.images.get(&r) else {
@@ -69,9 +113,10 @@ impl Studio {
             };
             let Some(markers) = &image.markers else {
                 if self.scanning.len() < 2 && self.scanning.insert((self.epoch, r)) {
-                    let (tx, root, epoch) = (self.tx.clone(), world.root.clone(), self.epoch);
+                    let (tx, dir, epoch) =
+                        (self.tx.clone(), world.layers.region.clone(), self.epoch);
                     rayon::spawn(move || {
-                        let result = std::panic::catch_unwind(|| structures::read(&root, r))
+                        let result = std::panic::catch_unwind(|| structures::read_layer(&dir, r))
                             .unwrap_or_else(|_| Err(anyhow::anyhow!("Structure reader failed")));
                         let _ = tx.try_send(Message::Markers(epoch, r, result));
                     });
@@ -85,7 +130,7 @@ impl Studio {
                 if !(0.0..c.width).contains(&left) || !(0.0..c.height).contains(&top) {
                     continue;
                 }
-                if self.map.open {
+                if self.map.open && self.map.section == map_controls::Section::Map {
                     for id in names {
                         if let Some(count) = legend.counts.get_mut(id) {
                             *count += 1;
@@ -97,17 +142,19 @@ impl Studio {
                 let mut active = names.iter().filter(|id| !self.map.hidden.contains(*id));
                 let Some(first) = active.next() else { continue };
                 let tint = color(first);
-                if c.scale >= 21. && legend.labels.len() < 192 {
+                if let Some(style) = style
+                    && legend.labels.len() < 192
+                {
                     let caption = if active.next().is_some() {
                         "+".into()
                     } else {
                         initials(first)
                     };
                     legend.labels.push(
-                        badge(caption, tint)
+                        badge(caption, tint, style)
                             .absolute()
-                            .left(px(left.round() as f32 - 11.))
-                            .top(px(top.round() as f32 - 11.)),
+                            .left(px(left.round() as f32 - style.diameter() / 2.))
+                            .top(px(top.round() as f32 - style.diameter() / 2.)),
                     );
                 } else {
                     scene.points.push((x, z, tint));
@@ -140,6 +187,113 @@ impl Studio {
         }
         format!("{}      ", text.chars().take(48).collect::<String>())
     }
+    fn marker_settings(&self, cx: &mut Context<Self>) -> Div {
+        let style = self.map.style.marker;
+        let mut controls = div().flex().flex_col().gap_2();
+        for (key, title, current, min, max, steps) in [
+            (
+                "marker-width",
+                "Icon size",
+                style.size,
+                16,
+                64,
+                &[16, 24, 32, 48, 64][..],
+            ),
+            (
+                "marker-border",
+                "Border size",
+                style.border,
+                0,
+                5,
+                &[0, 1, 2, 3, 4, 5][..],
+            ),
+        ] {
+            let change = |n| {
+                if key == "marker-width" {
+                    MarkerStyle { size: n, ..style }
+                } else {
+                    MarkerStyle { border: n, ..style }
+                }
+            };
+            let mut sizes = row().gap(px(3.));
+            for &n in steps {
+                let active = n == current;
+                sizes = sizes.child(
+                    div()
+                        .id(("marker-preset", n as usize))
+                        .flex()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .h(px(26.))
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .bg(rgb(if active { ACCENT } else { 0x273443 }))
+                        .text_color(rgb(if active { BASE } else { FG }))
+                        .text_size(px(12.))
+                        .hover(move |s| s.bg(rgb(if active { 0x93f2da } else { 0x35475b })))
+                        .on_click(cx.listener({
+                            let style = change(n);
+                            move |studio, _, win, cx| {
+                                studio.act(Action::Map(Control::MarkerStyle(style)), win, cx)
+                            }
+                        }))
+                        .child(n.to_string()),
+                );
+            }
+            controls = controls.child(
+                div()
+                    .id(key)
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        row()
+                            .flex_wrap()
+                            .child(div().text_size(px(12.)).child(tr(title)))
+                            .child(div().flex_1())
+                            .child(button(
+                                cx,
+                                "−",
+                                Action::Map(Control::MarkerStyle(change(
+                                    current.saturating_sub(1).max(min),
+                                ))),
+                                false,
+                            ))
+                            .child(
+                                div()
+                                    .w(px(24.))
+                                    .text_center()
+                                    .text_size(px(13.))
+                                    .child(current.to_string()),
+                            )
+                            .child(button(
+                                cx,
+                                "+",
+                                Action::Map(Control::MarkerStyle(change((current + 1).min(max)))),
+                                false,
+                            )),
+                    )
+                    .child(sizes),
+            );
+        }
+        controls.child(
+            row()
+                .flex_wrap()
+                .bg(rgb(BASE))
+                .p_2()
+                .rounded_md()
+                .child(badge("VI".into(), color("village"), style))
+                .child(div().flex_1())
+                .child(button(
+                    cx,
+                    "Reset markers",
+                    Action::Map(Control::MarkerStyle(MarkerStyle::default())),
+                    false,
+                )),
+        )
+    }
+
     pub(super) fn structure_controls(
         &self,
         counts: BTreeMap<String, usize>,
@@ -167,7 +321,7 @@ impl Studio {
         if !on {
             return panel;
         }
-        panel = panel.child(
+        panel = panel.child(self.marker_settings(cx)).child(
             div()
                 .text_size(px(12.))
                 .text_color(rgb(MUTED))
@@ -177,7 +331,14 @@ impl Studio {
             let visible = !self.map.hidden.contains(&id);
             let name = id.replace('_', " ");
             let tint = if visible { color(&id) } else { MUTED };
-            let icon = badge(initials(&id), tint);
+            let icon = badge(
+                initials(&id),
+                tint,
+                MarkerStyle {
+                    size: 18,
+                    border: 2,
+                },
+            );
             panel = panel.child(
                 row()
                     .id(("marker-filter", idx))
@@ -225,7 +386,33 @@ impl Studio {
 
 #[cfg(test)]
 mod tests {
-    use super::initials;
+    use super::{MarkerStyle, initials};
+
+    #[test]
+    fn resize_with_zoom_without_covering_adjacent_labels() {
+        for size in 16..=64 {
+            for border in 0..=5 {
+                let style = MarkerStyle { size, border };
+                style.validate().unwrap();
+                for scale in [0.125, 16., 17.99, 20., 31.5, 33., 48., 64., 74., 160.] {
+                    let fit = style.fit(scale);
+                    if let Some(rendered) = fit {
+                        assert!(f64::from(rendered.diameter()) <= scale);
+                        assert!(rendered.size <= size);
+                        assert_eq!(rendered.border, border);
+                        if scale >= f64::from(style.diameter()) {
+                            assert_eq!(rendered, style);
+                        }
+                    } else {
+                        assert!(scale < 16. + 2. * f64::from(border));
+                    }
+                }
+            }
+        }
+        for (size, border) in [(15, 0), (65, 1), (32, 6)] {
+            assert!(MarkerStyle { size, border }.validate().is_err());
+        }
+    }
     #[test]
     fn distinguish_variants_and_mod_names() {
         assert_eq!(initials("ocean_ruin_warm"), "OW");

@@ -381,9 +381,9 @@ impl Studio {
             }
             Tool::Save => {
                 let doc = state.doc.clone();
-                let progress = self.prepare_output();
+                let output = self.prepare_output(true);
                 self.start("Preparing copy…", move || {
-                    jobs::save_document(world, doc, &progress)
+                    jobs::save_document(world, doc, &output)
                 });
             }
             _ => match state.apply(tool, &mut self.tags) {

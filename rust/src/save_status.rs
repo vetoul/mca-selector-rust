@@ -5,11 +5,14 @@ use mca_selector::operations::{Phase, WriteProgress};
 impl Studio {
     /// Install this before opening a file dialog. Even a very fast write
     /// must be protected before a worker can create its first temporary file.
-    pub(super) fn prepare_output(&mut self) -> Arc<WriteProgress> {
+    pub(super) fn prepare_output(&mut self, writes: bool) -> jobs::OutputJob {
         debug_assert!(!self.busy && self.writing.is_none());
         let progress = Arc::new(WriteProgress::default());
-        self.writing = Some(progress.clone());
-        progress
+        self.writing = writes.then(|| progress.clone());
+        jobs::OutputJob {
+            writers: self.processing.writers,
+            progress,
+        }
     }
 
     pub(super) fn guard_close(window: &Window, cx: &Context<Self>) {

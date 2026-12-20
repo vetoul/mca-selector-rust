@@ -1,5 +1,6 @@
 //! Native cross-window copy. Windows receives selection CSV plus an opaque
 //! reference. Paths never come from clipboard text or external metadata.
+use crate::input_paths::InputPaths;
 use crate::jobs::{Clipboard, Update};
 use anyhow::{Context, Result, ensure};
 use mca_selector::{
@@ -11,6 +12,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::{path::Path, sync::Arc, time::Duration};
 
 const PREFIX: &str = "mca-selector/chunks/v1/";
+const SPLIT_PREFIX: &str = "mca-selector/chunks/v2/";
 const MASK_BYTES: usize = 8 + 16 * 8;
 const TEXT_LIMIT: u64 = 1024 * 1024;
 
@@ -28,7 +30,7 @@ pub fn publish(world: Arc<World>, selection: &Selection) -> Result<Update> {
 #[cfg(windows)]
 pub fn publish_java(world: Arc<World>, selection: &Selection) -> Result<Update> {
     let clip = Clipboard::copy(world, selection)?;
-    crate::java_clipboard::put(&clip.chunks, &clip.world.root)?;
+    crate::java_clipboard::put(&clip.chunks, &clip.world.layers)?;
     Ok(Update::Done(format!(
         "Copied {} chunks and source path for Java 2.9",
         clip.count
@@ -55,11 +57,20 @@ fn database() -> Result<Connection> {
     Ok(db)
 }
 
+fn has_inputs(db: &Connection) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('clipboard') WHERE name='inputs')",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
 fn save(db: &Connection, clip: &Clipboard) -> Result<(String, String)> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS clipboard(
             id INTEGER PRIMARY KEY CHECK(id=1), ticket TEXT NOT NULL,
-            world TEXT NOT NULL, dimension TEXT NOT NULL, masks BLOB NOT NULL
+            world TEXT NOT NULL, dimension TEXT NOT NULL, masks BLOB NOT NULL,
+            inputs TEXT NOT NULL DEFAULT ''
         );",
     )?;
     let mut masks = Vec::with_capacity(clip.chunks.regions.len() * MASK_BYTES);
@@ -86,17 +97,37 @@ fn save(db: &Connection, clip: &Clipboard) -> Result<(String, String)> {
         format!("MCA Selector — {} chunks", clip.count)
     };
     let path = clip.world.base.to_str().context("invalid source path")?;
-    let ticket: String = db.query_row(
-        "INSERT OR REPLACE INTO clipboard(id,ticket,world,dimension,masks)
-        VALUES(1,lower(hex(randomblob(16))),?1,?2,?3) RETURNING ticket",
-        params![path, clip.world.dimensions[clip.world.dimension].0, masks],
+    let inputs = InputPaths::current(&clip.world).stored()?;
+    // Earlier builds only understand the default three directories. Keep
+    // their metadata format for those worlds alone.
+    let prefix = if inputs.is_empty() {
+        PREFIX
+    } else {
+        SPLIT_PREFIX
+    };
+    let tx = db.unchecked_transaction()?;
+    if !has_inputs(&tx)? {
+        tx.execute_batch("ALTER TABLE clipboard ADD COLUMN inputs TEXT NOT NULL DEFAULT '';")?;
+    }
+    let ticket: String = tx.query_row(
+        "INSERT OR REPLACE INTO clipboard(id,ticket,world,dimension,masks,inputs)
+        VALUES(1,lower(hex(randomblob(16))),?1,?2,?3,?4) RETURNING ticket",
+        params![
+            path,
+            clip.world.dimensions[clip.world.dimension].0,
+            masks,
+            inputs
+        ],
         |row| row.get(0),
     )?;
-    Ok((text, format!("{PREFIX}{ticket}")))
+    tx.commit()?;
+    Ok((text, format!("{prefix}{ticket}")))
 }
 
 pub fn ticket(metadata: &str) -> Option<String> {
-    let token = metadata.strip_prefix(PREFIX)?;
+    let token = metadata
+        .strip_prefix(PREFIX)
+        .or_else(|| metadata.strip_prefix(SPLIT_PREFIX))?;
     (token.len() == 32 && token.bytes().all(|v| v.is_ascii_hexdigit())).then(|| token.to_owned())
 }
 
@@ -105,12 +136,15 @@ pub fn restore(token: String) -> Result<Update> {
 }
 
 fn load(db: &Connection, token: &str) -> Result<Clipboard> {
-    let (path, dimension, masks): (String, String, Vec<u8>) = db
-        .query_row(
-            "SELECT world,dimension,masks FROM clipboard WHERE id=1 AND ticket=?1",
-            [token],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
+    let query = if has_inputs(db)? {
+        "SELECT world,dimension,masks,inputs FROM clipboard WHERE id=1 AND ticket=?1"
+    } else {
+        "SELECT world,dimension,masks,'' FROM clipboard WHERE id=1 AND ticket=?1"
+    };
+    let (path, dimension, masks, inputs): (String, String, Vec<u8>, String) = db
+        .query_row(query, [token], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
         .optional()?
         .context("Clipboard entry expired. Copy the chunks again.")?;
     let mut chunks = Selection::default();
@@ -130,7 +164,11 @@ fn load(db: &Connection, token: &str) -> Result<Clipboard> {
             "invalid clipboard mask"
         );
     }
-    let world = Arc::new(World::open_dimension(Path::new(&path), Some(&dimension))?);
+    let world = Arc::new(World::open_layers(
+        Path::new(&path),
+        Some(&dimension),
+        InputPaths::parse(&inputs)?.paths(),
+    )?);
     let clip = Clipboard::copy(world, &chunks)?;
     ensure!(
         clip.chunks.as_ref() == &chunks,
@@ -143,6 +181,38 @@ fn load(db: &Connection, token: &str) -> Result<Clipboard> {
 mod tests {
     use super::*;
     use mca_selector::fixture;
+
+    #[test]
+    fn custom_clipboard_uses_exact_sources_and_refuses_missing_overrides() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let base = dir.path().join("save");
+        let other = dir.path().join("other");
+        let mobs = dir.path().join("private mobs");
+        fixture::generate(&base, 1, false)?;
+        fixture::generate(&other, 2, false)?;
+        std::fs::create_dir(&mobs)?;
+        let inputs = InputPaths {
+            region: Some(other.join("region")),
+            entities: Some(mobs.clone()),
+            poi: None,
+        };
+        let world = Arc::new(World::open_layers(&base, None, inputs.paths())?);
+        let mut selected = Selection::default();
+        selected.set(-1, -1, true);
+        let clip = Clipboard::copy(world.clone(), &selected)?;
+        let db = Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE clipboard(id INTEGER PRIMARY KEY CHECK(id=1), ticket TEXT NOT NULL,world TEXT NOT NULL,dimension TEXT NOT NULL, masks BLOB NOT NULL)")?;
+        let (text, metadata) = save(&db, &clip)?;
+        assert!(metadata.starts_with(SPLIT_PREFIX));
+        assert!(!metadata.contains("private") && !text.contains("private"));
+        let token = ticket(&metadata).unwrap();
+        let restored = load(&db, &token)?;
+        assert_eq!(restored.world.layers, world.layers);
+        assert_eq!(restored.chunks, clip.chunks);
+        std::fs::remove_dir(mobs)?;
+        assert!(load(&db, &token).is_err());
+        Ok(())
+    }
 
     #[test]
     fn cross_window_clipboard_only_restores_latest_local_reference() -> Result<()> {

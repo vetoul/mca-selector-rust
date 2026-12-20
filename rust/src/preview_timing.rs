@@ -28,9 +28,9 @@ impl Timing {
     pub fn transition(&mut self, name: &'static str) {
         self.transition = Some((name, Instant::now()));
     }
-    pub fn indexed(&mut self, w: &World) {
+    pub fn indexed(&mut self, w: &World, writers: usize) {
         self.log.event(format_args!(
-            "desktop_index regions={} chunks={} workers={}",
+            "desktop_index regions={} chunks={} workers={} writers={writers}",
             w.regions.len(),
             w.count,
             rayon::current_num_threads()

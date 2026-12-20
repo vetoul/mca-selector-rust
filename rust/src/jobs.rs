@@ -1,3 +1,4 @@
+use crate::input_paths::InputPaths;
 use anyhow::{Context, Result};
 use gpui::RenderImage;
 use mca_selector::{
@@ -62,7 +63,7 @@ pub enum Update {
     Script(ScriptTarget, String, String),
     Opened(Arc<World>, Result<Vec<crate::recent::Recent>>),
     History(Vec<crate::recent::Recent>),
-    Reloaded(Arc<World>),
+    Reloaded(Arc<World>, Option<Result<Vec<crate::recent::Recent>>>),
     Selection(Arc<Selection>, Selection),
     FilteredOutput(Command, Selection),
     Copied(Clipboard),
@@ -71,6 +72,7 @@ pub enum Update {
     Inspected(mca_selector::tags::Document),
     SavedTags(PathBuf),
     Cleared(usize),
+    Limits(crate::threads::Limits),
     Done(String),
     Cancelled,
 }
@@ -81,8 +83,12 @@ pub enum Message {
     Markers(u64, Region, Result<mca_selector::structures::Markers>),
 }
 
-pub fn open_dimension(path: &Path, dimension: Option<&str>) -> Result<Update> {
-    let world = Arc::new(World::open_dimension(path, dimension)?);
+fn open_dimension(path: &Path, dimension: Option<&str>) -> Result<Update> {
+    open_layers(path, dimension, &InputPaths::default())
+}
+
+pub fn open_layers(path: &Path, dimension: Option<&str>, inputs: &InputPaths) -> Result<Update> {
+    let world = Arc::new(World::open_layers(path, dimension, inputs.paths())?);
     let recent = crate::recent::record(&world);
     Ok(Update::Opened(world, recent))
 }
@@ -95,28 +101,40 @@ pub fn open(path: PathBuf) -> Result<Update> {
 /// the requested one has disappeared or moved since the last successful open.
 fn reload(previous: &World) -> Result<Update> {
     let id = &previous.dimensions[previous.dimension].0;
-    let world = World::open_dimension(&previous.base, Some(id))?;
+    let world = World::open_layers(
+        &previous.base,
+        Some(id),
+        InputPaths::current(previous).paths(),
+    )?;
     anyhow::ensure!(
         world.layers == previous.layers,
         "The world paths changed. Reopen this world."
     );
-    Ok(Update::Reloaded(Arc::new(world)))
+    Ok(Update::Reloaded(Arc::new(world), None))
 }
 
-fn save_copy(
-    progress: &operations::WriteProgress,
-    world: &World,
-    selection: &Selection,
-    edit: Edit,
-    path: &Path,
-) -> Result<()> {
-    operations::apply_tracked(world, selection, edit, path, 4, progress)
+/// Each job keeps the writer limit in effect when its save dialog opened.
+pub struct OutputJob {
+    pub writers: usize,
+    pub progress: Arc<operations::WriteProgress>,
+}
+
+impl OutputJob {
+    fn save_copy(
+        &self,
+        world: &World,
+        selection: &Selection,
+        edit: Edit,
+        path: &Path,
+    ) -> Result<()> {
+        operations::apply_tracked(world, selection, edit, path, self.writers, &self.progress)
+    }
 }
 
 pub fn save_document(
     world: Arc<World>,
     document: mca_selector::tags::Document,
-    progress: &operations::WriteProgress,
+    job: &OutputJob,
 ) -> Result<Update> {
     anyhow::ensure!(document.dirty(), "No tag changes to save");
     let Some(path) = rfd::FileDialog::new()
@@ -128,7 +146,7 @@ pub fn save_document(
     };
     let mut selection = Selection::default();
     selection.set(document.x, document.z, true);
-    save_copy(progress, &world, &selection, Edit::Tags(&document), &path)?;
+    job.save_copy(&world, &selection, Edit::Tags(&document), &path)?;
     Ok(Update::SavedTags(path))
 }
 
@@ -250,8 +268,9 @@ pub fn run(
     display: tiles::Display,
     tools: Tools,
     overlay: Option<Overlay>,
-    progress: &operations::WriteProgress,
+    job: &OutputJob,
 ) -> Result<Update> {
+    let progress = job.progress.as_ref();
     let dialog = rfd::FileDialog::new();
     match action {
         Command::Open => {
@@ -395,12 +414,11 @@ pub fn run(
             progress,
         )?,
         Command::Export | Command::ExportMatches => {
-            save_copy(progress, &w, &selection, Edit::Export, &path)?
+            job.save_copy(&w, &selection, Edit::Export, &path)?
         }
         Command::Paste => {
             let source = tools.clipboard.context("Missing source")?;
-            save_copy(
-                progress,
+            job.save_copy(
                 &w,
                 &source.chunks,
                 Edit::Paste {
@@ -413,21 +431,19 @@ pub fn run(
                 &path,
             )?;
         }
-        Command::Change => save_copy(
-            progress,
+        Command::Change => job.save_copy(
             &w,
             &selection,
             Edit::Change(&changes.context("Missing fields")?),
             &path,
         )?,
-        Command::Swap => save_copy(progress, &w, &selection, Edit::Swap, &path)?,
+        Command::Swap => job.save_copy(&w, &selection, Edit::Swap, &path)?,
         Command::Compact => {
             let all = Selection {
                 inverted: true,
                 ..Default::default()
             };
-            save_copy(
-                progress,
+            job.save_copy(
                 &w,
                 if count == 0 { &all } else { &selection },
                 Edit::Compact,
@@ -435,7 +451,7 @@ pub fn run(
             )?;
         }
         Command::Delete | Command::TrimMatches => {
-            save_copy(progress, &w, &selection, Edit::Delete, &path)?
+            job.save_copy(&w, &selection, Edit::Delete, &path)?
         }
         _ => unreachable!(),
     }
@@ -452,7 +468,7 @@ pub struct Image {
 /// Reuse one worker-local connection. Keep a corrupt region from
 /// discarding adjacent successful tiles or stalling the render queue.
 pub fn render_batch(
-    root: &Path,
+    world: &World,
     regions: &[Region],
     overlay: Option<Overlay>,
     display: tiles::Display,
@@ -465,7 +481,7 @@ pub fn render_batch(
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let tiles = match &cache {
                     Some(tiles) => tiles,
-                    None => cache.insert(Tiles::open(root, &tiles::cache_path()?, display)?),
+                    None => cache.insert(Tiles::open_world(world, &tiles::cache_path()?, display)?),
                 };
                 render(tiles, r, overlay.clone(), stride)
             }))
@@ -497,6 +513,30 @@ fn render(cache: &Tiles, r: Region, overlay: Option<Overlay>, stride: usize) -> 
 mod tests {
     use super::*;
     #[test]
+    fn staged_desktop_save_respects_its_writer_limit() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("source");
+        let out = dir.path().join("copy");
+        fixture::generate(&source, 2, false)?;
+        let world = World::open(&source)?;
+        let mut selection = Selection::default();
+        selection.set(0, 0, true);
+        selection.set(-1, -1, true);
+        let job = |writers| OutputJob {
+            writers,
+            progress: Arc::default(),
+        };
+        let err = job(0)
+            .save_copy(&world, &selection, Edit::Export, &out)
+            .unwrap_err();
+        assert!(err.to_string().contains("write thread count"));
+        assert!(!out.exists());
+        job(1).save_copy(&world, &selection, Edit::Export, &out)?;
+        assert_eq!(World::open(&out)?.count, 2);
+        assert_eq!(World::open(&source)?.count, world.count);
+        Ok(())
+    }
+    #[test]
     fn reload_tracks_region_and_dimension_changes_without_replacing_a_good_index_on_error()
     -> Result<()> {
         let temp = tempfile::tempdir()?;
@@ -508,14 +548,14 @@ mod tests {
         let region = nether.join("region/r.0.0.mca");
         let held = nether.join("held.mca");
         std::fs::rename(&region, &held)?;
-        let Update::Reloaded(empty) = reload(&old)? else {
+        let Update::Reloaded(empty, None) = reload(&old)? else {
             panic!()
         };
         assert_eq!(empty.count, 0);
         assert_eq!(empty.root, old.root);
         assert_eq!(old.count, 1024);
         std::fs::rename(&held, &region)?;
-        let Update::Reloaded(restored) = reload(&empty)? else {
+        let Update::Reloaded(restored, None) = reload(&empty)? else {
             panic!()
         };
         assert_eq!(restored.regions, old.regions);

@@ -367,7 +367,32 @@ mod selection_images;
 use selection_images::Layer;
 pub use selection_images::MaskCache;
 
+/// Selection colors in GPUI's packed RRGGBBAA representation.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Highlights {
+    pub chunk: u32,
+    pub region: u32,
+    pub paste: u32,
+}
+
+impl Default for Highlights {
+    fn default() -> Self {
+        Self {
+            chunk: 0x27f8d594,
+            region: 0x3ce9cf70,
+            paste: 0xffb537ac,
+        }
+    }
+}
+
+fn border_color(fill: u32) -> u32 {
+    let [r, g, b, a] = fill.to_be_bytes();
+    let lighten = |c: u8| c + (255 - c) / 3;
+    u32::from_be_bytes([lighten(r), lighten(g), lighten(b), a.saturating_mul(2)])
+}
+
 pub struct Scene {
+    pub highlights: Highlights,
     pub background: Backdrop,
     pub header_color: Option<u32>,
     pub mask_cache: std::rc::Rc<std::cell::RefCell<MaskCache>>,
@@ -405,6 +430,7 @@ impl Scene {
         self.background.paint(b, win);
         let mut masks = self.mask_cache.borrow_mut();
         let cam = self.camera;
+        let colors = self.highlights;
         let s = cam.scale as f32;
         let width = f32::from(b.size.width);
         let height = f32::from(b.size.height);
@@ -443,7 +469,7 @@ impl Scene {
                     let h = (y + (row + 1) as f32 * s).round() - t;
                     quad(win, a, t, w, h, tint);
                     if border {
-                        outline(win, a, t, w, h, 0x79fff173);
+                        outline(win, a, t, w, h, border_color(tint));
                     }
                 });
             };
@@ -466,12 +492,12 @@ impl Scene {
                 continue;
             }
             if mask == Mask::FULL {
-                quad(win, x, y, edge, edge, 0x3ce9cf70);
-                outline(win, x, y, edge, edge, 0x70ffecda);
+                quad(win, x, y, edge, edge, colors.region);
+                outline(win, x, y, edge, edge, border_color(colors.region));
             } else if s < 4. {
-                masks.paint(win, bounds, mask, Layer::Selection, s);
+                masks.paint(win, bounds, mask, Layer::Highlight(colors.chunk), s);
             } else {
-                runs(win, mask, 0x27f8d584, s > 6.);
+                runs(win, mask, colors.chunk, s > 6.);
             }
         }
         self.grid.paint(win, cam, (left, top), (width, height));
@@ -510,11 +536,11 @@ impl Scene {
                         y + (edge - side) / 2.,
                         side,
                         side,
-                        0xffb537bb,
+                        colors.paste,
                     );
                 } else if *mask == Mask::FULL {
-                    quad(win, x, y, edge, edge, 0xffb53784);
-                    outline(win, x, y, edge, edge, 0xffd386ff);
+                    quad(win, x, y, edge, edge, colors.paste);
+                    outline(win, x, y, edge, edge, border_color(colors.paste));
                 } else if s < 4. {
                     masks.paint(
                         win,
@@ -525,16 +551,16 @@ impl Scene {
                             (y + edge).round() - y.round(),
                         ),
                         *mask,
-                        Layer::Paste,
+                        Layer::Highlight(colors.paste),
                         s,
                     );
                 } else {
                     for i in mask.indices() {
                         let (a, b) = r.chunk(i);
                         let (l, t) = pos(a + dx, b + dz);
-                        quad(win, l, t, s, s, 0xffb537ab);
+                        quad(win, l, t, s, s, colors.paste);
                         if s >= 6. {
-                            outline(win, l, t, s, s, 0xffda8aff);
+                            outline(win, l, t, s, s, border_color(colors.paste));
                         }
                     }
                 }
@@ -549,7 +575,11 @@ impl Scene {
                 t,
                 w,
                 h,
-                if preview.add { 0x3cf2cf65 } else { 0xff6f6f80 },
+                if preview.add {
+                    colors.chunk
+                } else {
+                    0xff6f6f80
+                },
             );
             outline(win, l, t, w, h, 0xffffffff);
         } else if let Some((x, z)) = self.hover {

@@ -148,7 +148,11 @@ pub(crate) fn raw_starts(data: &[u8]) -> Result<BTreeMap<String, fastnbt::Value>
 pub type Markers = BTreeMap<usize, Vec<String>>;
 
 pub fn read(root: &Path, region: Region) -> Result<Markers> {
-    let mut file = Reader::open(&root.join("region"), region)?;
+    read_layer(&root.join("region"), region)
+}
+
+pub fn read_layer(dir: &Path, region: Region) -> Result<Markers> {
+    let mut file = Reader::open(dir, region)?;
     let mut markers = Markers::new();
     let (mut buf, mut data) = (Vec::new(), Vec::new());
     let mut count = 0;

@@ -12,7 +12,13 @@ Open **MCA Selector.exe**, then choose **Open world** or **Try sample world**. T
 
 Choose **Language** in the toolbar to switch between 19 locales. Narrow windows show the current two-letter code in its place. This preference is saved separately from the map view. Use `"MCA Selector.exe" --locale de_DE` to override it for one launch. Translations cover the main map, selection, transfers, structure markers and NBT editor controls. Some advanced settings, dialogs and diagnostics still use English. Query syntax and NBT identifiers do not change with the interface language.
 
-Use **View → Save view defaults** to remember the two grids, coordinates, structure visibility, terrain height and mode, shading and overlay across restarts. The local settings database is separate from the terrain cache. It excludes world paths, selections and editing commands.
+The **View** panel has four tabs. Use **Map** for navigation and markers, **Overlay** for data, **Style** for colors and shading, and **World** for folders, processing and cache settings. On the first three tabs, choose **Save view defaults** to remember the two grids, coordinates, structure visibility, terrain height and mode, shading and overlay across restarts. The local settings database is separate from the terrain cache. It excludes world paths, selections and editing commands.
+
+For a save with separate folders, open **View → World → Paths** and choose **Region** (terrain), **POI** or **Entities**. The **Custom paths** badge takes you back to those folders. Changing terrain clears the selection and undo history. Changing only POI or entities keeps them. **Reset** restores the standard folder for that layer. Full world copies place the chosen data in standard folders in the output. Check each layer before saving.
+
+You can also launch `"MCA Selector.exe" --world WorldCopy --region Terrain --poi Places --entities Mobs`. Each override must exist. **Reload** and **Open recent** use the chosen paths for that dimension. Opening a world normally or switching dimensions uses standard folders. Native cross-window copy stores the layer paths locally. **Copy for Java** includes all three paths on the clipboard.
+
+**View → World → Processing** controls parallel work. Clear **Process threads** for automatic sizing or enter 1–128. Set **Write threads** to limit concurrent region file syncs during a world copy (default 4). Choose **Save** beside **Processing**. The write limit takes effect on the next copy. Restart for a new process limit. `--process-threads` and `--write-threads` override either value for one launch unless you explicitly save the processing settings.
 
 ## Protect your saves
 
@@ -35,7 +41,7 @@ When copying large files such as other dimensions or mod data, the status bar sh
 | E | Open or close view settings |
 | F5 | Reindex the open dimension and refresh the map. Retains the camera, selection masks and undo history. Counts adjust to the new terrain. |
 | K | Cycle block coordinates through Dynamic, Edge, Grid and Off. Dynamic puts labels on the edges when zoomed out. |
-| M | Show structure starts. The View panel lists visible types and counts. Toggle individual types or restore all of them. |
+| M | Show structure starts. **View → Map** lists visible types and counts. Toggle individual types or restore all of them. |
 | N | Cycle enabled preset types and terrain. Without presets, cycle the built-in metrics. |
 | O | Cycle the enabled presets for the current metric |
 | F, G, H | Fit the world, toggle both grids, toggle the activity overlay |
@@ -58,7 +64,7 @@ When copying large files such as other dimensions or mod data, the status bar sh
 | Filter options | Expand matches by 0 to 128 chunks, or search inside the current selection. With both options enabled, expansion stays inside the selection. |
 | Grow current selection | Expand the selected area by the chosen radius. Works with inverted selections. |
 
-**View → Java shortcuts** assigns Ctrl+Z to coordinates, Ctrl+Y to structure markers and Ctrl+E to CSV export. Use the sidebar for selection undo and redo in this mode. Text fields and NBT editing keep their own shortcuts. Save view defaults to retain the choice.
+**View → Map → Java shortcuts** assigns Ctrl+Z to coordinates, Ctrl+Y to structure markers and Ctrl+E to CSV export. Use the sidebar for selection undo and redo in this mode. Text fields and NBT editing keep their own shortcuts. Save view defaults to retain the choice.
 
 ## Edit text
 
@@ -76,21 +82,25 @@ To adjust a numeric threshold, run a single condition on the whole dimension, th
 
 ## Navigate and style the map
 
-**View** accepts block coordinates such as `120, -40`, chunk addresses such as `c 9 -8` and region addresses such as `r -1 0`. The default activity range is 0 to 12,000 inhabited ticks. Switch metrics with **Next** and choose custom minimum and maximum values. **Smooth overlay** switches to a continuous blue-to-red heatmap at half opacity. **Save view defaults** remembers the choice. Hover over terrain for the underlying value.
+**View → Map** accepts block coordinates such as `120, -40`, chunk addresses such as `c 9 -8` and region addresses such as `r -1 0`. Under **View → Overlay**, the default activity range is 0 to 12,000 inhabited ticks. Switch metrics with **Next** and choose custom minimum and maximum values. **Smooth overlay** switches to a continuous blue-to-red heatmap at half opacity. **Save view defaults** remembers the choice. Hover over terrain for the underlying value.
 
-**Overlay presets** let you compare different ranges or block lists. Under **View**, choose **Next** to browse every metric. Choose **Hues** to set custom gradient endpoints from 0 to 1. Use **Apply overlay** to preview changes or **Add preset** to keep the range in your list. Pick a saved range to apply it. Use the square on its left to include or exclude it from keyboard rotation and × to remove it. The current range stays on screen when you remove a preset. **Save view defaults** stores the list for the next session. The list holds up to 64 presets within the 64 KiB settings limit. Scripts stay out of saved settings.
+**Overlay presets** let you compare different ranges or block lists. Under **View → Overlay**, choose **Next** to browse every metric. Choose **Hues** to set custom gradient endpoints from 0 to 1. Use **Apply overlay** to preview changes or **Add preset** to keep the range in your list. Pick a saved range to apply it. Use the square on its left to include or exclude it from keyboard rotation and × to remove it. The current range stays on screen when you remove a preset. **Save view defaults** stores the list for the next session. The list holds up to 64 presets within the 64 KiB settings limit. Scripts stay out of saved settings.
 
-**View → Low detail zoom level** chooses when to show occupied chunks directly from the region headers. The default is 16 blocks per pixel, or one pixel per chunk. At 1, occupied chunks are shown even at close range. Choose × to keep rendering terrain. An active overlay uses terrain so you can inspect its values. Enter a six-digit RGB color such as `#367287` and choose a solid or checkered background. **Save view defaults** remembers your display choices.
+**View → Style → Low detail zoom level** chooses when to show occupied chunks directly from the region headers. The default is 16 blocks per pixel, or one pixel per chunk. At 1, occupied chunks are shown even at close range. Choose × to keep rendering terrain. An active overlay uses terrain so you can inspect its values. Enter a six-digit RGB color such as `#367287` and choose a solid or checkered background. **Save view defaults** remembers your display choices.
 
 At distant zoom levels, partial selections and paste previews use transparent masks. Below 0.75 pixels per chunk, each sample represents a 2 × 2 area. Below 0.375 it represents a 4 × 4 area. The desktop reuses identical masks within a 16 MiB pixel budget. At the limit, additional regions use average coverage.
 
-**View → Save screenshot** captures the current frame at display resolution. It can include partial previews during loading. The app reads only its own GPU scene and crops away the toolbar and sidebar. **Save PNG** exports the selected terrain at full block resolution instead. This PNG export includes the active data overlay, height and shading settings. It omits the grid and selection outlines and leaves gaps between selected chunks transparent. The background pattern and low-detail view only affect the desktop and screenshots.
+Under **View → Map → Structure starts**, turn on the markers and set their size from 16 to 64 pixels. Choose a border from 0 to 5 pixels. Badges shrink to fit the available space and switch to points as you zoom out. The preview shows the requested size. **Reset markers** restores 32 pixels with a one-pixel border.
+
+Under **View → Style → Selection**, choose separate highlight colors for chunks, full regions and pasted chunks. Click a swatch or enter `#RRGGBB` for the default opacity. Add two digits to set opacity yourself, from `00` (transparent) to `FF` (opaque). A swatch keeps the current opacity. **Reset colors** restores all three defaults. At overview scale, markers use the chosen colors with opacity based on chunk density. Use **Save view defaults** to keep the colors.
+
+**View → Map → Save screenshot** captures the current frame at display resolution. It can include partial previews during loading. The app reads only its own GPU scene and crops away the toolbar and sidebar. **Save PNG** exports the selected terrain at full block resolution instead. This PNG export includes the active data overlay, height and shading settings. It omits the grid and selection outlines and leaves gaps between selected chunks transparent. The background pattern and low-detail view only affect the desktop and screenshots.
 
 The map samples terrain and activity at up to 16 blocks per pixel across as many as 8,192 visible regions. Above this limit or below eight pixels per region, the map switches to a coverage image capped at 4 MiB. Fit includes even widely separated outposts. On sparse maps, blue marks occupied regions and green marks selected regions. In region mode, Ctrl+click a location or hover over it and press Ctrl+0 to jump to 100% zoom. Zoom in to 64 visible regions or fewer for full detail and structure markers.
 
-**View** also lets you build or clear the terrain cache for selected regions, or for the active dimension if there is no selection. Clearing evicts all stored terrain views of the affected regions. Visible tiles render again immediately. The SQLite cache holds up to 2,048 detail tiles and 8,192 small previews independently. Cached terrain and the sample live under `%LOCALAPPDATA%\MCA Selector`.
+**View → World** also lets you build or clear the terrain cache for selected regions, or for the active dimension if there is no selection. Clearing evicts all stored terrain views of the affected regions. Visible tiles render again immediately. The SQLite cache holds up to 2,048 detail tiles and 8,192 small previews independently. Cached terrain and the sample live under `%LOCALAPPDATA%\MCA Selector`.
 
-For **Sum selection**, select chunks, enable **Activity**, then open **View**. Choose an overlay and apply any changes. The sum uses raw values before the gradient is applied and shows the minimum, maximum and number of generated chunks. **Copy total** copies the decimal integer. Press **Esc** to cancel a scan. Changing the selection discards the result. The CLI prints only the total. Omit both the query and CSV to cover the whole dimension. Negative values and totals beyond 64 bits are supported. Errors decoding selected data stop the scan.
+For **Sum selection**, select chunks, enable **Activity**, then open **View → Overlay**. Choose an overlay and apply any changes. The sum uses raw values before the gradient is applied and shows the minimum, maximum and number of generated chunks. **Copy total** copies the decimal integer. Press **Esc** to cancel a scan. Changing the selection discards the result. The CLI prints only the total. Omit both the query and CSV to cover the whole dimension. Negative values and totals beyond 64 bits are supported. Errors decoding selected data stop the scan.
 
 ## Copy and import chunks
 

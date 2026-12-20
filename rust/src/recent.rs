@@ -1,5 +1,6 @@
 //! Recently opened dimensions. Only paths selected as main worlds are recorded.
 //! Never inspect a saved location until its row is explicitly activated.
+use crate::input_paths::InputPaths;
 use anyhow::{Context, Result, ensure};
 use mca_selector::{tiles::cache_path, world::World};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
@@ -14,28 +15,45 @@ const LIMIT: usize = 10;
 pub struct Recent {
     pub path: PathBuf,
     pub dimension: String,
+    pub inputs: InputPaths,
 }
 
 fn file() -> Result<PathBuf> {
     Ok(cache_path()?.with_file_name("recent.sqlite"))
 }
 
+fn has_inputs(db: &Connection) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('recent') WHERE name='inputs')",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
 fn entries(db: &Connection) -> Result<Vec<Recent>> {
-    let mut q = db.prepare(
-        "SELECT root, dimension FROM recent
+    // Old databases must stay read-only until an explicit open or clear.
+    let inputs = if has_inputs(db)? { "inputs" } else { "''" };
+    let mut q = db.prepare(&format!(
+        "SELECT root, dimension, {inputs} FROM recent
          WHERE length(CAST(root AS BLOB)) BETWEEN 1 AND 131072
          AND length(CAST(dimension AS BLOB)) BETWEEN 1 AND 4096
          ORDER BY id DESC LIMIT ?1",
-    )?;
-    let items = q
-        .query_map([LIMIT as i64], |row| {
-            Ok(Recent {
-                path: PathBuf::from(row.get::<_, String>(0)?),
+    ))?;
+    let mut rows = q.query([LIMIT as i64])?;
+    let mut items = Vec::new();
+    while let Some(row) = rows.next()? {
+        let path = PathBuf::from(row.get::<_, String>(0)?);
+        if path.is_absolute()
+            && let Ok(inputs) = InputPaths::parse(&row.get::<_, String>(2)?)
+        {
+            items.push(Recent {
+                path,
                 dimension: row.get(1)?,
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(items.into_iter().filter(|r| r.path.is_absolute()).collect())
+                inputs,
+            });
+        }
+    }
+    Ok(items)
 }
 
 fn load(path: &Path) -> Result<Vec<Recent>> {
@@ -54,14 +72,17 @@ fn update(file: &Path, item: Option<&Recent>) -> Result<Vec<Recent>> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS recent(
         id INTEGER PRIMARY KEY,root TEXT NOT NULL,dimension TEXT NOT NULL,
-        UNIQUE(root, dimension)) STRICT;",
+        inputs TEXT NOT NULL DEFAULT '', UNIQUE(root, dimension)) STRICT;",
     )?;
+    if !has_inputs(&tx)? {
+        tx.execute_batch("ALTER TABLE recent ADD COLUMN inputs TEXT NOT NULL DEFAULT '';")?;
+    }
     if let Some(item) = item {
         ensure!(item.path.is_absolute(), "Expected an absolute world path");
         let root = item.path.to_str().context("World path is not Unicode")?;
         tx.execute(
-            "INSERT OR REPLACE INTO recent(root,dimension) VALUES(?1,?2)",
-            (root, &item.dimension),
+            "INSERT OR REPLACE INTO recent(root,dimension,inputs) VALUES(?1,?2,?3)",
+            (root, &item.dimension, item.inputs.stored()?),
         )?;
         tx.execute(
             "DELETE FROM recent WHERE id NOT IN (SELECT id FROM recent ORDER BY id DESC LIMIT ?1)",
@@ -83,6 +104,7 @@ pub fn record(world: &World) -> Result<Vec<Recent>> {
         &file()?,
         Some(&Recent {
             path: world.base.clone(),
+            inputs: InputPaths::current(world),
             dimension: world.dimensions[world.dimension].0.clone(),
         }),
     )
@@ -95,6 +117,28 @@ pub fn clear() -> Result<Vec<Recent>> {
 mod tests {
     use super::*;
     #[test]
+    fn legacy_history_upgrades_on_write_and_retains_custom_inputs() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("history.sqlite");
+        let db = Connection::open(&file)?;
+        db.execute_batch("CREATE TABLE recent(id INTEGER PRIMARY KEY, root TEXT NOT NULL,dimension TEXT NOT NULL,UNIQUE(root,dimension)) STRICT;")?;
+        db.execute(
+            "INSERT INTO recent(root,dimension) VALUES(?1,'minecraft:overworld')",
+            [dir.path().to_str().unwrap()],
+        )?;
+        let mut item = load(&file)?.pop().unwrap();
+        assert_eq!(item.inputs, InputPaths::default());
+        assert!(!has_inputs(&db)?);
+        item.inputs.poi = Some(dir.path().join("points of interest"));
+        update(&file, Some(&item))?;
+        assert!(has_inputs(&db)?);
+        assert_eq!(load(&file)?, [item]);
+        db.execute("UPDATE recent SET inputs=?1", [r#"{"region":"local"}"#])?;
+        assert!(load(&file)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn history_is_bounded_deduplicated_and_dimension_specific() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let file = temp.path().join("recent.sqlite");
@@ -102,6 +146,7 @@ mod tests {
         assert!(!file.exists());
         let item = |n: usize| Recent {
             path: temp.path().join(format!("地図 {n}")),
+            inputs: InputPaths::default(),
             dimension: "minecraft:overworld".into(),
         };
         for n in 0..LIMIT + 2 {
