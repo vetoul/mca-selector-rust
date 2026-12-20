@@ -6,6 +6,9 @@ use anyhow::{Context, Result, bail, ensure};
 use fastnbt::Value;
 use std::collections::HashMap;
 
+#[path = "biome_edit.rs"]
+mod biome_edit;
+
 #[path = "change_fields.rs"]
 pub mod fields;
 
@@ -319,8 +322,12 @@ impl Changes {
         Ok(Some(encoded))
     }
     fn sections(&self, body: &mut Tags, legacy: bool, version: i64) -> Result<bool> {
-        if !self.lighting && !self.blend && self.biome.is_none() {
-            return Ok(false);
+        let edited = match &self.biome {
+            Some(name) => biome_edit::apply(body, legacy, version, name, self.force)?,
+            None => false,
+        };
+        if !self.lighting && !self.blend {
+            return Ok(edited);
         }
         if self.lighting {
             match LightFlag::for_version(version) {
@@ -333,39 +340,7 @@ impl Changes {
                 }
             }
         }
-        // Early 1.18 snapshots kept Level.Sections while already storing
-        // biome palettes inside each section. Look at both layouts.
         let key = if legacy { "Sections" } else { "sections" };
-        let numeric = legacy && (version < 2832 || body.contains_key("Biomes"));
-        if let Some(name) = &self.biome
-            && numeric
-        {
-            ensure!(
-                !matches!(body.get(key),Some(Value::List(list)) if list.iter().any(|s|crate::query::get(s,"biomes").is_some())),
-                "Ambiguous biome layout"
-            );
-            let id = crate::legacy::biome_id(name).context("unknown numeric biome ID")?;
-            match body.get_mut("Biomes") {
-                Some(Value::IntArray(ids)) => ids.fill(id),
-                Some(Value::ByteArray(ids)) => ids.fill(u8::try_from(id)? as i8),
-                _ => bail!("missing legacy biome array"),
-            }
-        }
-        let palette_biome = self
-            .biome
-            .as_deref()
-            .filter(|_| !numeric)
-            .map(|input| {
-                let name = crate::legacy::palette_biome(input, version).with_context(|| {
-                    format!("No biome name for ID {input} at DataVersion {version}")
-                })?;
-                Ok::<_, anyhow::Error>(if name.contains(':') {
-                    name.to_owned()
-                } else {
-                    format!("minecraft:{name}")
-                })
-            })
-            .transpose()?;
         let mut min = -4;
         let mut max = 20;
         if let Some(Value::List(sections)) = body.get_mut(key) {
@@ -376,11 +351,6 @@ impl Changes {
                 if self.lighting {
                     tags.remove("BlockLight");
                     tags.remove("SkyLight");
-                }
-                if let Some(name) = &palette_biome
-                    && (self.force || tags.contains_key("biomes"))
-                {
-                    tags.insert("biomes".into(), fastnbt::nbt!({"palette":[name.clone()]}));
                 }
                 if let Some(y) = tags.get("Y").and_then(Value::as_i64) {
                     min = min.min(y as i32);

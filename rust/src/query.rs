@@ -460,15 +460,27 @@ impl Test {
                 if field == "biome"
                     && let Some(found) = &r.legacy_biomes
                 {
+                    let resolve = |s: &str| {
+                        match crate::legacy::biome_id(s) {
+                            // In byte columns the invalid sentinel occupies 0xff.
+                            Some(-1)
+                                if matches!(
+                                    r.body().and_then(|v| get(v, "Biomes")),
+                                    Some(Value::ByteArray(_))
+                                ) =>
+                            {
+                                Some(255)
+                            }
+                            id => id,
+                        }
+                    };
                     return op.names(
                         wanted,
-                        |s| crate::legacy::biome_id(s).is_some_and(|id| found.contains(&id)),
+                        |s| resolve(s).is_some_and(|id| found.contains(&id)),
                         || {
-                            found.iter().all(|&id| {
-                                wanted
-                                    .iter()
-                                    .any(|s| crate::legacy::biome_id(s) == Some(id))
-                            })
+                            found
+                                .iter()
+                                .all(|&id| wanted.iter().any(|s| resolve(s) == Some(id)))
                         },
                     );
                 }

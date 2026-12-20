@@ -124,3 +124,119 @@ fn unknown_numeric_biomes_cannot_publish_but_custom_palettes_stay_literal() -> R
     );
     Ok(())
 }
+
+#[test]
+fn force_creates_only_missing_versioned_arrays_and_keeps_existing_grid_sizes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut records = Vec::new();
+    let mut expected = Vec::new();
+    for (version, len) in [
+        (1343, 256),
+        (1465, 256),
+        (1466, 256),
+        (2202, 256),
+        (2203, 1024),
+        (2693, 1024),
+        (2694, 1536),
+        (2708, 1536),
+        (2709, 1024),
+        (2833, 1024),
+    ] {
+        let mut level =
+            nbt!({"yPos":-4,"Sections":[{"Y":-3i8,"other":1},{"Y":19i8,"other":2},{"Y":21i8}]});
+        records.push(nbt!({"DataVersion":version,"Level":level.clone()}));
+        let array = if version < 1466 {
+            Value::ByteArray(ByteArray::new(vec![165u8 as i8; len]))
+        } else {
+            Value::IntArray(IntArray::new(vec![165; len]))
+        };
+        let Value::Compound(tags) = &mut level else {
+            unreachable!()
+        };
+        tags.insert("Biomes".into(), array);
+        expected.push(nbt!({"DataVersion":version,"Level":level}));
+    }
+    let missing = records.len();
+    records.push(nbt!({"DataVersion":2730,"Level":{"Biomes":IntArray::new(vec![1;2560])}}));
+    expected.push(nbt!({"DataVersion":2730,"Level":{"Biomes":IntArray::new(vec![165;2560])}}));
+    let original = write(&dir.path().join("src"), &records)?;
+    let all = Selection {
+        inverted: true,
+        ..Default::default()
+    };
+    for force in [false, true] {
+        let target = dir.path().join(force.to_string());
+        let edit = Changes::parse("Biome=eroded_badlands", force)?;
+        apply(&original, &all, Edit::Change(&edit), &target)?;
+        let saved = World::open(&target)?;
+        for (i, want) in expected.iter().enumerate() {
+            assert_eq!(
+                &read(&saved, i)?,
+                if force || i >= missing {
+                    want
+                } else {
+                    &records[i]
+                }
+            );
+        }
+        assert_eq!(
+            saved.count_selected(&Query::parse("Biome contains 165")?.run(&saved, None)?),
+            if force { 11 } else { 1 }
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn section_biome_change_drops_old_indices_and_preserves_extension_tags() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let before = nbt!({"DataVersion":3465,"sections":[
+        {"Y":1i8,"biomes":{"palette":["minecraft:plains","minecraft:taiga"],"data":[L;13i64],"extra":42}},
+        {"Y":2i8}
+    ]});
+    let world = write(&dir.path().join("src"), &[before])?;
+    for force in [false, true] {
+        let target = dir.path().join(force.to_string());
+        let edit = Changes::parse("Biome=plains", force)?;
+        apply(
+            &world,
+            &Selection {
+                inverted: true,
+                ..Default::default()
+            },
+            Edit::Change(&edit),
+            &target,
+        )?;
+        let second = if force {
+            nbt!({"Y":2i8,"biomes":{"palette":["minecraft:plains"]}})
+        } else {
+            nbt!({"Y":2i8})
+        };
+        let expected = nbt!({"DataVersion":3465,"sections":[{"Y":1i8,"biomes":{"palette":["minecraft:plains"],"extra":42}},second]});
+        assert_eq!(read(&World::open(&target)?, 0)?, expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn invalid_biome_sentinel_does_not_turn_unsigned_ids_negative() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut values = numeric(-1).to_vec();
+    values.extend(numeric(165));
+    values.push(numeric(255)[1].clone());
+    let world = write(dir.path(), &values)?;
+    for (name, slots) in [
+        ("-1", vec![0, 1]),
+        ("invalid", vec![0, 1]),
+        ("165", vec![2, 3]),
+        ("255", vec![0, 4]),
+        ("-91", vec![]),
+    ] {
+        let result = Query::parse(&format!("Biome = {name}"))?.run(&world, None)?;
+        assert_eq!(
+            result.mask(Region(0, 0)).indices().collect::<Vec<_>>(),
+            slots
+        );
+    }
+    Ok(())
+}
