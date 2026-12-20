@@ -127,7 +127,10 @@ fn rewrite(
     let untouched = match edit {
         Edit::Export => false,
         Edit::Compact => selected.is_empty(),
-        Edit::Change(_) | Edit::Delete => mask(&base).intersect(selected).is_empty(),
+        Edit::Change(changes) => {
+            mask(&base).intersect(selected).is_empty() || !changes.applies_to(layer, r)?
+        }
+        Edit::Delete => mask(&base).intersect(selected).is_empty(),
         Edit::Import { .. } | Edit::Paste { .. } | Edit::Swap => transfer
             .context("Missing transfer plan")?
             .targets

@@ -60,8 +60,10 @@ impl Changes {
             ..Default::default()
         };
         if let Some(text) = s.trim_start().strip_prefix("Script:") {
-            out.scripts
-                .insert("region", crate::script::Program::compile(text)?);
+            out.scripts.insert(
+                "region",
+                crate::script::Program::standalone(text, crate::script::Purpose::Change)?,
+            );
             return Ok(out);
         }
         for clause in split(s, ',')? {
@@ -132,6 +134,15 @@ impl Changes {
             }
         }
         Ok(out)
+    }
+    pub(crate) fn applies_to(&self, layer: &str, region: crate::selection::Region) -> Result<bool> {
+        if !self.needs_nbt(layer) && self.timestamp.is_none() {
+            return Ok(false);
+        }
+        match self.scripts.get(layer) {
+            Some(script) => script.matches_region(region),
+            None => Ok(true),
+        }
     }
     pub(crate) fn needs_nbt(&self, layer: &str) -> bool {
         self.scripts.contains_key(layer)

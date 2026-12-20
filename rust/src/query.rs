@@ -566,7 +566,10 @@ impl Query {
         if let Some(text) = s.trim_start().strip_prefix("Script:") {
             let expr = Expr::Test(
                 Phase::Full,
-                Test::Custom(true, Box::new(Program::compile(text)?)),
+                Test::Custom(
+                    true,
+                    Box::new(Program::standalone(text, script::Purpose::Filter)?),
+                ),
             );
             let mut needs = Needs::default();
             expr.needs(&mut needs);
@@ -616,6 +619,14 @@ impl Query {
                 check()?;
                 let within = limit.map_or(Mask::FULL, |l| l.mask(pos));
                 let mut selected = Mask::default();
+                // Only standalone scripts can declare this callback. An inline
+                // Custom clause is never allowed to suppress other OR branches.
+                if let Expr::Test(_, Test::Custom(true, program)) = &self.expr
+                    && !mask.intersect(within).is_empty()
+                    && !program.matches_region(pos)?
+                {
+                    return Ok((pos, selected));
+                }
                 if include_vacant && mask != Mask::FULL {
                     let vacant = within.intersect(mask.inverted());
                     if self.needs.positions {

@@ -10,6 +10,10 @@ use std::{
     sync::{Arc, LazyLock, Mutex},
 };
 
+#[path = "script_template.rs"]
+mod template;
+pub(crate) use template::Purpose;
+
 type Outcome<T> = std::result::Result<T, Box<EvalAltResult>>;
 
 #[derive(Clone)]
@@ -246,6 +250,7 @@ struct Chunk([Dynamic; 3]);
 pub(crate) struct Program {
     source: String,
     ast: AST,
+    region: Option<AST>,
 }
 impl PartialEq for Program {
     fn eq(&self, other: &Self) -> bool {
@@ -255,15 +260,44 @@ impl PartialEq for Program {
 
 impl Program {
     pub fn compile(text: &str) -> Result<Self> {
+        Self::build(text, None)
+    }
+
+    pub fn standalone(text: &str, purpose: Purpose) -> Result<Self> {
+        Self::build(text, Some(purpose))
+    }
+
+    fn build(text: &str, purpose: Option<Purpose>) -> Result<Self> {
         ensure!(
             !text.trim().is_empty() && text.len() <= 65536,
             "expected an expression up to 64 KiB"
         );
-        let source = normalize(text)?;
-        let ast = ENGINE
-            .compile(&source)
-            .map_err(|err| anyhow::anyhow!("Invalid script: {err}"))?;
-        Ok(Self { source, ast })
+        let template = template::parse(text, purpose)?;
+        let compile = |body: &str| {
+            ENGINE
+                .compile(body)
+                .map_err(|err| anyhow::anyhow!("Invalid script: {err}"))
+        };
+        Ok(Self {
+            source: text.to_owned(),
+            ast: compile(template.body)?,
+            region: template
+                .region
+                .map(compile)
+                .transpose()
+                .context("matchesRegion")?,
+        })
+    }
+
+    pub fn matches_region(&self, Region(x, z): Region) -> Result<bool> {
+        let Some(predicate) = &self.region else {
+            return Ok(true);
+        };
+        let mut scope = Scope::new();
+        scope.push("x", i64::from(x)).push("z", i64::from(z));
+        ENGINE
+            .eval_ast_with_scope::<bool>(&mut scope, predicate)
+            .map_err(|err| anyhow::anyhow!("matchesRegion({x}, {z}): {err}"))
     }
     pub fn mentions(&self, layer: &str) -> bool {
         self.source.contains(layer)
@@ -367,59 +401,4 @@ pub(crate) fn sidecar(
     } else {
         Ok(None)
     }
-}
-
-// Accept simple MCA script entry points. Reject extra methods and imports
-// instead of silently ignoring arbitrary Groovy initialization or callbacks.
-fn normalize(text: &str) -> Result<String> {
-    let mut body = text.trim();
-    while body.starts_with("import ") {
-        let (line, tail) = body
-            .split_once([';', '\n'])
-            .context("Expected a terminated import")?;
-        ensure!(
-            matches!(
-                line.trim(),
-                "import net.querz.nbt.*" | "import net.querz.mcaselector.io.mca.ChunkData"
-            ),
-            "Unsupported script import"
-        );
-        body = tail.trim();
-    }
-    // Java's editor creates these two empty callbacks by default.
-    // Never discard a nonempty lifecycle hook.
-    if let Some(tail) = body.strip_prefix("void before()") {
-        body = tail
-            .trim_start()
-            .strip_prefix('{')
-            .and_then(|s| s.trim_start().strip_prefix('}'))
-            .context("Only empty before() hooks are supported")?
-            .trim_start();
-    }
-    if let Some((content, tail)) = body.rsplit_once("void after()")
-        && tail.trim_start().starts_with('{')
-    {
-        ensure!(
-            tail.trim_start()[1..].trim() == "}",
-            "Only empty after() hooks are supported"
-        );
-        body = content.trim_end();
-    }
-    for header in [
-        "boolean filter(ChunkData data)",
-        "int get(ChunkData data)",
-        "void apply(ChunkData data)",
-    ] {
-        if let Some(content) = body.strip_prefix(header) {
-            body = content
-                .trim()
-                .strip_prefix('{')
-                .and_then(|s| s.strip_suffix('}'))
-                .context("Expected one script function body")?
-                .trim();
-            break;
-        }
-    }
-    ensure!(!body.is_empty(), "Empty script body");
-    Ok(body.to_owned())
 }

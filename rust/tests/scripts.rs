@@ -178,3 +178,105 @@ fn script_files_preserve_precision_and_reject_invalid_inputs() -> Result<()> {
     )?);
     Ok(())
 }
+
+#[test]
+fn region_predicate_skips_decoding_and_preserves_excluded_files() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("src");
+    create(&src)?;
+    // A real region header and compressed payload, but no decodable NBT.
+    // Reading the skipped chunk would fail the entire operation.
+    let name = "region/r.-2.3.mca";
+    let mut writer = Writer::create(&src.join(name))?;
+    writer.push(11, 9, &encode(b"not NBT")?)?;
+    writer.finish()?;
+    let w = World::open(&src)?;
+    let predicate = r#"
+        void before() { /* optional */ }
+        boolean matchesRegion(int x, int z) {
+            if x == -2 && z == 3 { return false; }
+            return true;
+        }
+        void after() { }
+    "#;
+    let filter = r#"Script:
+        // Braces and declarations inside strings and comments are data.
+        boolean filter(ChunkData data) {
+            let text = "void after() { // }";
+            /* } */ return data.region().getData().getLong("InhabitedTime") == 245;
+        }
+    "#;
+    assert!(Query::parse(filter)?.select(&w, None).is_err());
+    let mask = Query::parse(&format!("{filter}{predicate}"))?.select(&w, None)?;
+    assert!(mask.contains(0, 0));
+    assert_eq!(w.count_selected(&mask), 1);
+
+    let change = Changes::parse(
+        &format!(
+            r#"Script: {predicate}
+        void apply(ChunkData data) {{
+            data.region().getData().putLong("InhabitedTime", 8);
+        }}"#
+        ),
+        false,
+    )?;
+    let all = Selection {
+        inverted: true,
+        ..Default::default()
+    };
+    let out = tmp.path().join("out");
+    apply(&w, &all, Edit::Change(&change), &out)?;
+    assert_eq!(
+        get(&load(&out, "region")?, "InhabitedTime"),
+        Some(&Value::Long(8))
+    );
+    assert_eq!(
+        get(&load(&src, "region")?, "InhabitedTime"),
+        Some(&Value::Long(245))
+    );
+    for relative in [name, "entities/r.0.0.mca", "poi/r.0.0.mca"] {
+        assert_eq!(fs::read(src.join(relative))?, fs::read(out.join(relative))?);
+    }
+    Ok(())
+}
+
+#[test]
+fn invalid_region_callbacks_fail_without_publishing_a_copy() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let w = create(&tmp.path().join("source"))?;
+    let hook = "boolean matchesRegion(int x, int z) { return true; }";
+    let start = "boolean filter(ChunkData data) { return true; }";
+    for tail in [
+        format!("{hook}{hook}"),
+        "void after() { run(); }".to_owned(),
+        "void before() {} void before() {}".to_owned(),
+        "boolean matchesRegion(int x, int z) { /* empty */ }".to_owned(),
+        "boolean matchesRegion(int x, int z) { return true;".to_owned(),
+        "void apply(ChunkData data) { true }".to_owned(),
+        "other();".to_owned(),
+    ] {
+        assert!(
+            Query::parse(&format!("Script: {start} {tail}")).is_err(),
+            "{tail}"
+        );
+    }
+    assert!(Query::parse(&format!(r#"Custom = "{start}{hook}" OR xPos = 0"#)).is_err());
+    assert!(Changes::parse(&format!("Script: {start}"), false).is_err());
+    for body in ["return 1;", "loop {}", "return region.size() > 0;"] {
+        let invalid = format!("boolean matchesRegion(int x, int z) {{ {body} }}");
+        let query = Query::parse(&format!("Script: {start} {invalid}"))?;
+        assert!(query.select(&w, None).is_err());
+        let change = Changes::parse(
+            &format!(r#"Script: void apply(ChunkData data) {{ region.remove("old"); }} {invalid}"#),
+            false,
+        )?;
+        let out = tmp.path().join("out");
+        let all = Selection {
+            inverted: true,
+            ..Default::default()
+        };
+        assert!(apply(&w, &all, Edit::Change(&change), &out).is_err());
+        assert!(!out.exists());
+    }
+    Ok(())
+}

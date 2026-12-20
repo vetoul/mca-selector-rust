@@ -137,6 +137,20 @@ Filters return booleans and overlays return integers. Both have read-only access
 
 For Java command lines, `--script` aliases the change script in change mode and the filter script elsewhere. The loader accepts the original editor's imports, empty before/after hooks and a single `boolean filter(ChunkData data)`, `void apply(ChunkData data)` or `int get(ChunkData data)` wrapper around a compatible expression. For example, `return data.region().getData().getInt("DataVersion") > 3000;` works in a filter. General Groovy, JVM libraries, shared state and nonempty lifecycle hooks are unsupported. Scripts are limited to 64 KiB of UTF-8, 50,000 engine operations per chunk and 1 MiB of edits per layer per chunk.
 
+The standalone filter and change templates support the [region callback](https://github.com/Querz/mcaselector/wiki/Chunk-Filter#boolean-matchesregionint-x-int-z) documented after Java 2.9. The callback receives signed **region** coordinates. Each region spans 32 × 32 chunks. In this example it runs the chunk filter only west of region X zero.
+
+```groovy
+boolean matchesRegion(int x, int z) {
+    return x < 0;
+}
+
+boolean filter(ChunkData data) {
+    return data.region().getData().getLong("InhabitedTime") < 1200;
+}
+```
+
+A false result skips decoding the region. A change operation copies the excluded region file intact. A callback error stops the operation and discards the staged output. The callback runs in its own scope with only `x` and `z` and the normal engine limits. It cannot access chunk data. Inline Custom clauses and overlays do not accept this callback.
+
 ## Development and verification
 
 Use stable Rust with the MSVC x64 toolchain, Visual Studio C++ build tools and a Windows SDK. Run the following in PowerShell 7.
@@ -174,7 +188,7 @@ Run `python scripts/validate_lighting.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.ja
 
 For the generated 1.12.2 fixture, run `python scripts/validate_legacy.py "target/package/MCA Selector/mca-selector-cli.exe" PATH_TO_MCA_SELECTOR_2.9.jar` with the same Python dependencies. It checks 65,536 block states, all timestamps, unselected payloads, numeric biome changes and four selection queries against the Java CLI. Omit the JAR for a Rust-only check.
 
-Run `python scripts/validate_scripts.py "target/package/MCA Selector/mca-selector-cli.exe" PATH_TO_MCA_SELECTOR_2.9.jar` for six inline filters, file-based filtering, typed NBT edits, unselected payload checks and a scripted image comparison on generated data. Only temporary copies receive edits.
+Run `python scripts/validate_scripts.py "target/package/MCA Selector/mca-selector-cli.exe" PATH_TO_MCA_SELECTOR_2.9.jar` for six inline filters, file-based filtering, typed NBT edits, unselected payload checks and a scripted image comparison on generated data. A four-region fixture also verifies 512 selected chunks, 1,024 changed chunks and three untouched files for the region callback. Only temporary copies receive edits.
 
 For seven additional public chunks, run `python scripts/validate_versions.py PATH_TO_CLI PATH_TO_FASTNBT --jar PATH_TO_MCA_SELECTOR_2.9.jar --javafx MODULE_PATH` with Pillow and the same Python dependencies. Supply a [pinned FastNBT checkout](https://github.com/owengage/fastnbt/tree/60c7ee0de70c7ce6bfffc553fe372f834c3b32e9) or a folder containing the files listed in that script. It verifies each Git blob, constructs temporary regions at the stored coordinates, changes InhabitedTime, verifies every other tag, queries the results and compares rendered pixels. It checks byte-for-byte preservation of pristine chunk records, repairs one deliberately cleared heightmap per copy, compares every tag, rejects a conflicting grid origin and checks a generated 1.14.4 chunk with alternating column tints.
 

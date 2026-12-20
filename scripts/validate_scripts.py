@@ -43,6 +43,53 @@ def rows(path):
     return result
 
 
+def check_region_hook(rust, root, imports):
+    # matchesRegion is documented by upstream after 2.9. Use nbtlib to
+    # check this case separately from that release's script comparisons.
+    src, dst = root / "four", root / "gated"
+    run(*rust, "-m", "fixture", "--side", "2", "-o", src)
+    originals = {p.relative_to(src): p.read_bytes() for p in (src / "region").glob("*.mca")}
+    assert len(originals) == 4
+    chosen = Path("region/r.-1.0.mca")
+    hook = """
+void before() {}
+void after() {}
+boolean matchesRegion(int x, int z) {
+    return x < 0 && z >= 0;
+}
+"""
+    pick = root / "by region.groovy"
+    pick.write_text(imports + """boolean filter(ChunkData data) {
+    return data.region().getData().getInt("xPos") % 2 == 0;
+}
+""" + hook, encoding="utf-8")
+    csv = root / "by-region.csv"
+    run(*rust, "-m", "select", "-w", src, "--filter-script", pick, "-o", csv)
+    lines = csv.read_text(encoding="utf-8").splitlines()
+    assert sorted(lines) == sorted(f"-1;0;{x};{z}" for x in range(-32, 0, 2) for z in range(32))
+
+    change = root / "change by region.groovy"
+    change.write_text(imports + """void apply(ChunkData data) {
+    data.region().getData().putLong("InhabitedTime", 18000);
+}
+""" + hook, encoding="utf-8")
+    run(*rust, "-m", "change", "-w", src, "--change-script", change, "-o", dst)
+    assert {p.relative_to(dst) for p in (dst / "region").glob("*.mca")} == originals.keys()
+    for name, original in originals.items():
+        assert (src / name).read_bytes() == original
+        if name != chosen:
+            assert (dst / name).read_bytes() == original, name
+    seen = set()
+    for old, new in zip(records(src / chosen), records(dst / chosen), strict=True):
+        assert old[:2] == new[:2]
+        seen.add(new[0])
+        expected = parse(old[2])
+        expected["InhabitedTime"] = nbtlib.Long(18000)
+        assert canonical(parse(new[2])) == canonical(expected)
+    assert seen == set(range(1024))
+    print("Region hooks selected 512 chunks, changed 1,024 and preserved three whole files")
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Run with assertions enabled")
@@ -72,6 +119,7 @@ def main():
             ('region.getList("sections").get(0).getCompound("biomes").getList("palette").size() > 0', all_),
         ]
         imports = "import net.querz.mcaselector.io.mca.ChunkData;\nimport net.querz.nbt.*;\n"
+        check_region_hook(rust, root, imports)
         script = root / "short visits.groovy"
         script.write_text(imports + """void before() {}
 boolean filter(ChunkData data) {
