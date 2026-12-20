@@ -427,3 +427,38 @@ fn unresolved_mod_blocks_abort_only_if_they_can_change_a_height() -> Result<()> 
     }
     Ok(())
 }
+
+#[test]
+fn numeric_tiles_keep_high_ids_distinct_and_accept_java_text() -> Result<()> {
+    use mca_selector::tiles::{Display, Tiles};
+    let tmp = tempfile::tempdir()?;
+    let render = |name: &str, value: Value| -> Result<Vec<u8>> {
+        let src = tmp.path().join(name);
+        store(&src, "region", value)?;
+        let display = Display {
+            shading: false,
+            altitude: false,
+            ..Display::default()
+        };
+        let cache = Tiles::open(&src, &tmp.path().join("cache.sqlite"), display)?;
+        let pixels = cache.tile(Region(-1, 0))?;
+        assert_eq!(pixels, cache.tile(Region(-1, 0))?);
+        Ok(pixels)
+    };
+    let vanilla = render("vanilla", numeric_chunk(false, false))?;
+    let modded = render("extended", numeric_chunk(true, false))?;
+    // Section coordinates (2, 15, 0) at the top of chunk (-1, 0).
+    let at = (31 * 16 + 2) * 4;
+    assert_eq!(vanilla[at + 3], 255);
+    assert_ne!(vanilla[at..at + 4], modded[at..at + 4]);
+    assert_eq!(vanilla[..at], modded[..at]);
+    assert_eq!(vanilla[at + 4..], modded[at + 4..]);
+
+    let mut text = numeric_chunk(true, false);
+    let Value::Compound(root) = &mut text else {
+        unreachable!()
+    };
+    root.insert("note\u{1f600}".into(), Value::String("a\0\u{1f600}".into()));
+    assert_eq!(modded, render("text", text)?);
+    Ok(())
+}
