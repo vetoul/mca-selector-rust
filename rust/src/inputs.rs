@@ -10,6 +10,7 @@ pub(super) enum Field {
     Jump,
     Low,
     High,
+    OverlayData,
 }
 
 pub(super) struct Editing {
@@ -27,6 +28,7 @@ impl Studio {
             Field::Sections => &mut self.tools.sections,
             Field::Name => &mut self.tag_name,
             Field::Value => &mut self.tag_value,
+            Field::OverlayData => &mut self.map.data,
             Field::Low => &mut self.map.low,
             Field::High => &mut self.map.high,
             Field::Jump => &mut self.map.jump,
@@ -48,6 +50,7 @@ impl Studio {
             Field::Sections => ("sections", &self.tools.sections),
             Field::Name => ("tag-name", &self.tag_name),
             Field::Value => ("tag-value", &self.tag_value),
+            Field::OverlayData => ("overlay-data", &self.map.data),
             Field::Low => ("low", &self.map.low),
             Field::High => ("high", &self.map.high),
             Field::Jump => ("jump", &self.map.jump),
@@ -115,7 +118,9 @@ impl Studio {
                     Field::Query => self.act(Action::Job(Command::Filter), win, cx),
                     Field::Changes => self.act(Action::Job(Command::Change), win, cx),
                     Field::Sections | Field::Name | Field::Value => {}
-                    Field::Low | Field::High => self.act(Action::Map(Control::Apply), win, cx),
+                    Field::Low | Field::High | Field::OverlayData => {
+                        self.act(Action::Map(Control::Apply), win, cx)
+                    }
                     Field::Jump => self.act(Action::Map(Control::Go), win, cx),
                 }
                 return;

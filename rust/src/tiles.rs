@@ -103,7 +103,7 @@ impl Tiles {
             ) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS oldest_tile ON tiles(saved);",
         )?;
-        let key = format!("v3:{}:{display:?}", root.canonicalize()?.display());
+        let key = format!("v4:{}:{display:?}", root.canonicalize()?.display());
         Ok(Self {
             db,
             root: root.to_owned(),
@@ -114,7 +114,7 @@ impl Tiles {
     pub fn render(&self, r: Region, overlay: Option<Overlay>) -> Result<Rendered> {
         let mut pixels = self.tile(r)?;
         let values = if let Some(overlay) = overlay {
-            let values = overlay.metric.read(&self.root, r)?;
+            let values = overlay.read(&self.root, r)?;
             overlay.paint(&mut pixels, &values)?;
             Some(values)
         } else {

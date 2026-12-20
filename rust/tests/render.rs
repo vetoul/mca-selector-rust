@@ -185,3 +185,87 @@ fn standalone_region_layers_caves_and_changed_files() -> Result<()> {
     assert_eq!(sample(VerticalView::Surface)?, vec![0; 4]);
     Ok(())
 }
+#[test]
+fn custom_overlay_data_reads_paths_counts_and_export_pixels() -> Result<()> {
+    use fastnbt::{LongArray, nbt};
+    use mca_selector::{
+        overlay::{Metric, Overlay},
+        tiles::export_with_overlay,
+    };
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("map");
+    for layer in ["region", "poi", "entities"] {
+        let dir = root.join(layer);
+        fs::create_dir_all(&dir)?;
+        let mut w = Writer::create(&dir.join("r.0.0.mca"))?;
+        match layer {
+            "region" => {
+                w.push(0, 1, &fixture::chunk(0, 0, false)?)?;
+                w.push(1, 1, &fixture::chunk(1, 0, false)?)?;
+                let data = nbt!({"DataVersion":3465,"xPos":2,"zPos":0,"yPos":-4,"Status":"minecraft:full",
+                    "sections":[{"Y":3i8,"block_states":{"palette":[{"Name":"minecraft:stone"},{"Name":"minecraft:water"}],
+                    "data":LongArray::new(vec![17;256])},"biomes":{"palette":["minecraft:plains"]}}]});
+                w.push(2, 1, &encode(&fastnbt::to_bytes(&data)?)?)?;
+            }
+            "poi" => w.push(
+                1,
+                1,
+                &encode(&fastnbt::to_bytes(
+                    &nbt!({"Sections":{"1":{"Records":[{"pos":[I;1,-23,4]}]}}}),
+                )?)?,
+            )?,
+            _ => w.push(
+                0,
+                1,
+                &encode(&fastnbt::to_bytes(
+                    &nbt!({"Entities":[{"custom/name":15i64,"Damage":-2.25}]}),
+                )?)?,
+            )?,
+        }
+        w.finish()?;
+    }
+    let r = Region(0, 0);
+    for (path, expected) in [
+        ("region/sections/[0]/Y", [3, 3, 3]),
+        ("region/sections/[0]/block_states/palette.size", [1, 1, 2]),
+        ("poi/Sections/1/Records/[0]/pos/[1]", [0, -23, 0]),
+        ("entities/Entities/[0]/Damage", [-2, 0, 0]),
+        (r"entities/Entities/[0]/custom\/name", [15, 0, 0]),
+        ("entities/Entities/[2]/Health", [0, 0, 0]),
+    ] {
+        let overlay = Overlay::preset(Metric::Path).with_data(path)?;
+        assert_eq!(&overlay.read(&root, r)?[..3], expected, "{path}");
+    }
+    for path in ["foo/root", "poi/", "region/sections/[x]", "entities//id"] {
+        assert!(Overlay::preset(Metric::Path).with_data(path).is_err());
+    }
+    assert_eq!(Metric::parse("Custom")?, Metric::Path);
+    let blocks = Overlay::preset(Metric::Blocks).with_data("sand, minecraft:water,water")?;
+    assert_eq!(&blocks.read(&root, r)?[..3], [4096, 0, 512]);
+    let db = temp.path().join("tiles");
+    let display = Display::default();
+    let image = Tiles::open(&root, &db, display)?.render(r, Some(blocks.clone()))?;
+    assert_eq!(&image.values.unwrap()[..3], [4096, 0, 512]);
+    let output = temp.path().join("blocks.png");
+    let mut s = Selection::default();
+    for x in 0..3 {
+        s.set(x, 0, true);
+    }
+    export_with_overlay(
+        &World::open(&root)?,
+        &s,
+        &output,
+        &db,
+        display,
+        Some(blocks),
+    )?;
+    let png = image::open(output)?.to_rgba8();
+    assert_eq!(png.dimensions(), (48, 16));
+    for row in 0..16 {
+        assert_eq!(
+            &png.as_raw()[row * 192..(row + 1) * 192],
+            &image.pixels[row * 2048..row * 2048 + 192]
+        );
+    }
+    Ok(())
+}

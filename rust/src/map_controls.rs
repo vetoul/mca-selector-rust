@@ -19,6 +19,7 @@ pub(super) struct Settings {
     pub open: bool,
     pub active: bool,
     pub overlay: Overlay,
+    pub data: String,
     pub low: String,
     pub high: String,
     pub jump: String,
@@ -29,6 +30,7 @@ impl Default for Settings {
             open: false,
             active: false,
             overlay: Overlay::preset(Metric::InhabitedTime),
+            data: String::new(),
             low: "0".into(),
             high: "12000".into(),
             jump: "0, 0".into(),
@@ -37,7 +39,7 @@ impl Default for Settings {
 }
 impl Settings {
     pub fn current(&self) -> Option<Overlay> {
-        self.active.then_some(self.overlay)
+        self.active.then(|| self.overlay.clone())
     }
 }
 fn location(text: &str) -> anyhow::Result<(f64, f64)> {
@@ -101,18 +103,26 @@ impl Studio {
             }
             Control::Cycle => {
                 let overlay = Overlay::preset(self.map.overlay.metric.next());
-                self.map.overlay = overlay;
+                self.map.data = overlay.metric.default_data().unwrap_or_default().into();
                 self.map.low = overlay.low.to_string();
                 self.map.high = overlay.high.to_string();
                 self.map.active = true;
                 self.status = format!("Overlay   ·   {}", overlay.metric.name());
+                self.map.overlay = overlay;
             }
             Control::Apply => {
-                match Overlay::parse(self.map.overlay.metric, &self.map.low, &self.map.high, None) {
+                match Overlay::parse(self.map.overlay.metric, &self.map.low, &self.map.high, None)
+                    .and_then(|overlay| {
+                        if overlay.metric.default_data().is_some() {
+                            overlay.with_data(&self.map.data)
+                        } else {
+                            Ok(overlay)
+                        }
+                    }) {
                     Ok(overlay) => {
                         self.map.overlay = overlay;
                         self.map.active = true;
-                        self.status = "Overlay range applied".into();
+                        self.status = "Overlay updated".into();
                     }
                     Err(e) => {
                         self.status = e.to_string();
@@ -192,7 +202,7 @@ impl Studio {
                             .rounded_md()
                             .overflow_hidden()
                             .children((0..32).map(|i| {
-                                let overlay = self.map.overlay;
+                                let overlay = &self.map.overlay;
                                 let value = (i128::from(overlay.low)
                                     + (i128::from(overlay.high) - i128::from(overlay.low)) * i / 31)
                                     as i64;
@@ -200,13 +210,29 @@ impl Studio {
                                 div().flex_1().bg(rgb(u32::from_be_bytes([0, r, g, b])))
                             })),
                     )
+                    .when(self.map.overlay.metric.default_data().is_some(), |panel| {
+                        let blocks = self.map.overlay.metric == Metric::Blocks;
+                        panel
+                            .child(label(if blocks { "BLOCK IDS" } else { "NBT PATH" }))
+                            .child(self.entry(cx, Field::OverlayData))
+                            .child(hint(if blocks {
+                                "Separate block IDs with commas."
+                            } else {
+                                "Use region, entities or poi. Add .size to count entries."
+                            }))
+                    })
                     .child(label("MINIMUM"))
                     .child(self.entry(cx, Field::Low))
                     .child(label("MAXIMUM"))
                     .child(self.entry(cx, Field::High))
                     .child(
                         row()
-                            .child(button(cx, "Apply range", Action::Map(Control::Apply), true))
+                            .child(button(
+                                cx,
+                                "Apply overlay",
+                                Action::Map(Control::Apply),
+                                true,
+                            ))
                             .child(button(cx, "Turn off", Action::Heat(false), false)),
                     )
                     .child(divider())

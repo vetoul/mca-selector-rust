@@ -7,6 +7,7 @@ mod heights;
 mod map_export;
 pub mod operations;
 pub mod overlay;
+mod overlay_data;
 mod players;
 pub mod query;
 pub mod region;

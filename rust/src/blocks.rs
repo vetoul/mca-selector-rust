@@ -16,7 +16,7 @@ pub(crate) fn name(entry: &Value) -> Option<&str> {
     })
 }
 
-fn id(text: &str) -> Result<String> {
+pub(crate) fn id(text: &str) -> Result<String> {
     let text = text.trim().trim_matches('\'');
     let (ns, path) = text.split_once(':').unwrap_or(("minecraft", text));
     let valid = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b);

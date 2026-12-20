@@ -1,13 +1,14 @@
 //! Numeric per-chunk overlays. Decode just the requested metadata and store raw
 //! values for the status bar, independent of the chosen display range.
 use crate::{
+    overlay_data::Data,
     query::{duration, timestamp},
     region::Reader,
     selection::Region,
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, de::IgnoredAny};
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Metric {
@@ -19,9 +20,11 @@ pub enum Metric {
     Entities,
     BlockEntities,
     AverageHeight,
+    Blocks,
+    Path,
 }
 impl Metric {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::InhabitedTime,
         Self::LastUpdate,
         Self::Timestamp,
@@ -29,6 +32,8 @@ impl Metric {
         Self::Entities,
         Self::BlockEntities,
         Self::AverageHeight,
+        Self::Blocks,
+        Self::Path,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -39,9 +44,14 @@ impl Metric {
             Self::Entities => "#Entities",
             Self::BlockEntities => "#TileEntities",
             Self::AverageHeight => "AverageHeight",
+            Self::Blocks => "#Blocks",
+            Self::Path => "Path",
         }
     }
     pub fn parse(name: &str) -> Result<Self> {
+        if name.eq_ignore_ascii_case("Custom") {
+            return Ok(Self::Path);
+        }
         Self::ALL
             .into_iter()
             .find(|m| m.name().eq_ignore_ascii_case(name))
@@ -59,6 +69,15 @@ impl Metric {
             Self::DataVersion => (0, 5000),
             Self::Entities | Self::BlockEntities => (0, 64),
             Self::AverageHeight => (-64, 320),
+            Self::Blocks => (0, 4096),
+            Self::Path => (0, 24),
+        }
+    }
+    pub fn default_data(self) -> Option<&'static str> {
+        match self {
+            Self::Blocks => Some("stone"),
+            Self::Path => Some("region/sections.size"),
+            _ => None,
         }
     }
     fn value(self, s: &str) -> Result<i64> {
@@ -69,6 +88,9 @@ impl Metric {
         }
     }
     pub fn read(self, root: &Path, r: Region) -> Result<Box<[i64; 1024]>> {
+        if let Some(text) = self.default_data() {
+            return Data::parse(self, text)?.read(root, r);
+        }
         let mut region = Reader::open(&root.join("region"), r)?;
         let dir = root.join("entities");
         let mut entities = if self == Self::Entities && dir.join(r.name()).try_exists()? {
@@ -136,12 +158,13 @@ struct Times {
     level: Option<Box<Times>>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Overlay {
     pub metric: Metric,
     pub low: i64,
     pub high: i64,
     hues: Option<(f32, f32)>,
+    data: Option<Arc<Data>>,
 }
 impl Overlay {
     pub fn preset(metric: Metric) -> Self {
@@ -151,6 +174,7 @@ impl Overlay {
             low,
             high,
             hues: None,
+            data: None,
         }
     }
     pub fn parse(metric: Metric, min: &str, max: &str, hues: Option<(f32, f32)>) -> Result<Self> {
@@ -167,7 +191,18 @@ impl Overlay {
             low,
             high,
             hues,
+            data: None,
         })
+    }
+    pub fn with_data(mut self, text: &str) -> Result<Self> {
+        self.data = Some(Arc::new(Data::parse(self.metric, text)?));
+        Ok(self)
+    }
+    pub fn read(&self, root: &Path, r: Region) -> Result<Box<[i64; 1024]>> {
+        match &self.data {
+            Some(data) => data.read(root, r),
+            None => self.metric.read(root, r),
+        }
     }
     pub fn color(&self, value: i64) -> u32 {
         let span = i128::from(self.high) - i128::from(self.low);

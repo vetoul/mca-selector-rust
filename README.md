@@ -63,7 +63,7 @@ Use `mca-selector-cli.exe` from the Windows package. Run `--help` for options. T
 * `--fields 'ReplaceBlocks="grass_block=stone,sand=gold_block",FixStatus=true'` replaces blocks simultaneously in stored palette sections and repairs empty statuses on chunks with sections. A target may include a block-state compound and optional block entity, for example `barrel={Name:"minecraft:chest",Properties:{facing:"east"}};{id:"minecraft:chest"}`. Changed coordinates lose stale ticks, block entities and POI records. The editor rejects numeric pre-flattening sections. It does not create missing air sections or validate custom IDs against your modpack.
 * `--fields 'DeleteSections="-4:-1,3"'` clears blocks and associated records while retaining modern section biomes. `DeleteStructureReference` removes matching references and starts. Quote comma-separated field values.
 * Compact repacks all region files into a fresh copy. Unmodified chunk payloads retain their encoded bytes and timestamps.
-* Image overlays support InhabitedTime, Timestamp, LastUpdate, DataVersion, AverageHeight, #Entities and #TileEntities. Set both endpoints. CLI hue options `--overlay-min-hue` and `--overlay-max-hue` use the range 0 to 1.
+* Image overlays support InhabitedTime, Timestamp, LastUpdate, DataVersion, AverageHeight, #Entities, #TileEntities, #Blocks and Path. Set both endpoints. For #Blocks enter a comma-separated list such as `stone,deepslate`. Path reads a number, an array element or a collection count, for example `region/sections/[0]/Y`, `entities/Entities.size` or `poi/Sections/0/Records.size`. Missing values read as zero. Use `--overlay-data` on the CLI. CLI hue options `--overlay-min-hue` and `--overlay-max-hue` use the range 0 to 1.
 * Image supports `--render-height`, `--render-layer-only`, `--render-caves` and shading flags. PNG output is streamed in strips of at most 16 MiB. The limits are 262,144 pixels wide and 4,294,967,296 pixels total. Large images may exceed the limits of other viewers.
 
 ## Development and verification
@@ -82,7 +82,7 @@ The ignored test needs a Direct3D 12 adapter. The package is written to `target/
 
 ## Coverage and limitations
 
-The automated suite uses synthetic fixtures. Independent checks include Java 2.9 CSV comparisons, cross-codec reads, renderer pixel comparisons, malformed regions, external records, staged outputs and cross-dimension preservation. The executable is a preview. Known gaps include partial imports with structures and legacy 3D biome arrays, system clipboard interchange, drag-and-drop tag moves and packed-bit array views, scripted filters, some older block and biome mappings, advanced overlays, preferences, translations and broad real-save testing. Do not use it as the only copy of a world.
+The automated suite uses synthetic fixtures. Independent checks include Java 2.9 CSV comparisons, cross-codec reads, renderer pixel comparisons, malformed regions, external records, staged outputs and cross-dimension preservation. The executable is a preview. Known gaps include partial imports with structures and legacy 3D biome arrays, system clipboard interchange, drag-and-drop tag moves and packed-bit array views, scripted filters, some older block and biome mappings, scripted overlays, preferences, translations and broad real-save testing. Do not use it as the only copy of a world.
 
 ## Attribution
 

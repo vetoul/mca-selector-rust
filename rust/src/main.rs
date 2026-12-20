@@ -64,6 +64,9 @@ struct Args {
     render_height_shade: bool,
     #[arg(long,requires_all=["overlay_min_value","overlay_max_value"])]
     overlay_type: Option<String>,
+    /// Comma-separated block IDs for #Blocks or an NBT path for Path.
+    #[arg(long, requires = "overlay_type")]
+    overlay_data: Option<String>,
     #[arg(long, requires = "overlay_type", allow_negative_numbers = true)]
     overlay_min_value: Option<String>,
     #[arg(long, requires = "overlay_type", allow_negative_numbers = true)]
@@ -132,7 +135,7 @@ fn main() -> Result<()> {
             args.mode == Some(Mode::Image),
             "overlay options require image mode"
         );
-        Some(Overlay::parse(
+        let overlay = Overlay::parse(
             Metric::parse(metric)?,
             args.overlay_min_value
                 .as_deref()
@@ -141,7 +144,14 @@ fn main() -> Result<()> {
                 .as_deref()
                 .context("missing maximum")?,
             Some((args.overlay_min_hue, args.overlay_max_hue)),
-        )?)
+        )?;
+        Some(match args.overlay_data.as_deref() {
+            Some(data) => overlay.with_data(data)?,
+            None if overlay.metric.default_data().is_some() => {
+                anyhow::bail!("{} requires --overlay-data", overlay.metric.name())
+            }
+            None => overlay,
+        })
     } else {
         None
     };

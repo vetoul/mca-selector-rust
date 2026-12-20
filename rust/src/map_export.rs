@@ -95,7 +95,7 @@ impl Layout {
                         .zip(batch.par_iter())
                         .map(|(tiles, (r, _))| {
                             if overlay.is_some() {
-                                Ok(tiles.render(*r, overlay)?.pixels)
+                                Ok(tiles.render(*r, overlay.clone())?.pixels)
                             } else {
                                 tiles.tile(*r)
                             }
