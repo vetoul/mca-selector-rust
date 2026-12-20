@@ -1,0 +1,204 @@
+//! Typed choices for the native field editor. Keep the text command as the
+//! interchange format and validate it with the same parser as CLI changes.
+use super::Changes;
+use crate::blocks::split;
+use anyhow::{Context, Result, ensure};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Input {
+    Text,
+    Flag,
+    Compression,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Field {
+    pub name: &'static str,
+    pub input: Input,
+    pub example: &'static str,
+}
+
+const fn text(name: &'static str, example: &'static str) -> Field {
+    Field {
+        name,
+        input: Input::Text,
+        example,
+    }
+}
+
+const fn flag(name: &'static str) -> Field {
+    Field {
+        name,
+        input: Input::Flag,
+        example: "1",
+    }
+}
+
+pub const FIELDS: &[Field] = &[
+    text("InhabitedTime", "1200"),
+    text("LastUpdate", "72000"),
+    text("Status", "minecraft:full"),
+    text("Biome", "plains"),
+    text("ReplaceBlocks", "stone=gold_block"),
+    text("DeleteSections", "-4:-2,6"),
+    text("DeleteStructureReference", "mineshaft,village"),
+    flag("LightPopulated"),
+    flag("RemoveLightingInfo"),
+    flag("DeleteEntities"),
+    flag("FixStatus"),
+    flag("FixHeightmaps"),
+    flag("FixStructureReferences"),
+    flag("PreventRetrogen"),
+    flag("ForceBlend"),
+    flag("TerrainPopulated"),
+    flag("isLightOn"),
+    text("DataVersion", "3465"),
+    text("Timestamp", "1700000000"),
+    Field {
+        name: "Compression",
+        input: Input::Compression,
+        example: "ZLIB",
+    },
+    text("Custom", r#"region.putLong("InhabitedTime", 1200)"#),
+    text("CustomEntities", r#"entities.remove("extra")"#),
+    text("CustomPOI", r#"poi.remove("extra")"#),
+];
+
+impl Field {
+    fn quoted_code(self) -> bool {
+        self.name == "ReplaceBlocks" || self.name.starts_with("Custom")
+    }
+}
+
+/// Split only the first '='. ReplaceBlocks and scripts can contain more.
+pub(super) fn assignment(clause: &str) -> Result<(&str, &str)> {
+    let (name, value) = clause.split_once('=').context("Expected field=value")?;
+    let value = value.trim();
+    let inner = value
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(value);
+    Ok((name.trim(), inner))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    pub field: Field,
+    pub value: String,
+}
+
+impl Row {
+    pub fn parse(input: &str) -> Result<Vec<Row>> {
+        if input.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        ensure!(
+            !input.trim_start().starts_with("Script:"),
+            "Use the text editor for a standalone script"
+        );
+        let parts = split(input, ',')?;
+        ensure!(
+            parts.len() <= 128,
+            "Use the text editor for more than 128 fields"
+        );
+        parts
+            .into_iter()
+            .map(|clause| {
+                let (name, value) = assignment(clause)?;
+                let field = *FIELDS
+                    .iter()
+                    .find(|f| f.name.eq_ignore_ascii_case(name))
+                    .with_context(|| format!("Unknown field {name}"))?;
+                let value = if field.quoted_code() {
+                    value.replace("\\\"", "\"")
+                } else {
+                    value.to_owned()
+                };
+                Ok(Self { field, value })
+            })
+            .collect()
+    }
+
+    pub fn command(rows: &[Self], force: bool) -> Result<String> {
+        ensure!(!rows.is_empty(), "Add a field first");
+        let mut out = String::new();
+        for row in rows {
+            let name = row.field.name;
+            ensure!(!row.value.trim().is_empty(), "Enter a value for {name}");
+            if !out.is_empty() {
+                out.push(',');
+            }
+            out.push_str(name);
+            out.push('=');
+            // Quoting a complete value keeps embedded commas in a single
+            // assignment. The CLI unescapes quotes only in these four fields.
+            if row.field.quoted_code() {
+                out.push('"');
+                out.push_str(&row.value.replace('"', "\\\""));
+                out.push('"');
+            } else if row.value.contains(',') || row.value.trim() != row.value {
+                out.push('"');
+                out.push_str(&row.value);
+                out.push('"');
+            } else {
+                out.push_str(&row.value);
+            }
+        }
+        ensure!(out.len() <= 65536, "Field command exceeds 64 KiB");
+        ensure!(
+            Self::parse(&out)? == rows,
+            "Cannot preserve the entered quoting. Use the text editor."
+        );
+        Changes::parse(&out, force)?;
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_field_example_round_trips_through_the_change_parser() -> Result<()> {
+        for &field in FIELDS {
+            let row = Row {
+                field,
+                value: field.example.to_string(),
+            };
+            let source =
+                Row::command(std::slice::from_ref(&row), false).with_context(|| field.name)?;
+            assert_eq!(Row::parse(&source)?, [row]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn preserves_quoted_commas_compounds_and_embedded_equals() -> Result<()> {
+        let input = r#"inhabitedtime=1 hour,ReplaceBlocks="barrel={Name:\"minecraft:chest\",Properties:{facing:\"east\"}};{id:\"minecraft:chest\"},sand=gold_block",DeleteStructureReference="village,mineshaft",Custom="region.putString(\"key\", \"a=b,c\");""#;
+        let rows = Row::parse(input)?;
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].field.name, "InhabitedTime");
+        assert_eq!(rows[3].value, r#"region.putString("key", "a=b,c");"#);
+        let text = Row::command(&rows, true)?;
+        assert_eq!(Row::parse(&text)?, rows);
+        Ok(())
+    }
+
+    #[test]
+    fn aborts_invalid_commands_and_never_splits_a_value_into_extra_fields() -> Result<()> {
+        assert!(Row::parse("Script: region.remove(\"extra\")").is_err());
+        assert!(Row::parse("Other=value").is_err());
+        for raw in [
+            "Compression=99",
+            "InhabitedTime=",
+            "FixStatus=2",
+            "DeleteSections=xyz",
+        ] {
+            assert!(Row::command(&Row::parse(raw)?, true).is_err(), "{raw}");
+        }
+        let mut rows = Row::parse("InhabitedTime=1200")?;
+        rows[0].value = "1200,DeleteEntities=1".into();
+        assert!(Row::command(&rows, true).is_err());
+        Ok(())
+    }
+}

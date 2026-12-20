@@ -6,6 +6,9 @@ use anyhow::{Context, Result, bail, ensure};
 use fastnbt::Value;
 use std::collections::HashMap;
 
+#[path = "change_fields.rs"]
+pub mod fields;
+
 type Tags = HashMap<String, Value>;
 
 #[derive(Default)]
@@ -67,13 +70,8 @@ impl Changes {
             return Ok(out);
         }
         for clause in split(s, ',')? {
-            let (field, value) = clause.split_once('=').context("expected field=value")?;
-            let v = value.trim();
-            let v = v
-                .strip_prefix('"')
-                .and_then(|s| s.strip_suffix('"'))
-                .unwrap_or(v);
-            match field.trim().to_ascii_lowercase().as_str() {
+            let (field, v) = fields::assignment(clause)?;
+            match field.to_ascii_lowercase().as_str() {
                 "inhabitedtime" => out
                     .fields
                     .push(("InhabitedTime", Value::Long(duration(v)?))),
