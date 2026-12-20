@@ -64,6 +64,20 @@ impl Mask {
     pub fn intersect(self, other: Self) -> Self {
         Self(std::array::from_fn(|i| self.0[i] & other.0[i]))
     }
+    /// The two bounding slots may themselves be empty. Each word covers two
+    /// adjacent rows, so folding the halves gives the occupied X coordinates.
+    pub fn bounds(&self) -> Option<(usize, usize)> {
+        let first = self.0.iter().position(|&w| w != 0)?;
+        let last = self.0.iter().rposition(|&w| w != 0)?;
+        let rows = self.0.iter().fold(0u64, |a, w| a | w);
+        let columns = (rows | (rows >> 32)) as u32;
+        let top = first * 2 + usize::from(self.0[first] as u32 == 0);
+        let bottom = last * 2 + usize::from(self.0[last] >> 32 != 0);
+        Some((
+            top * 32 + columns.trailing_zeros() as usize,
+            bottom * 32 + 31 - columns.leading_zeros() as usize,
+        ))
+    }
     pub fn indices(self) -> impl Iterator<Item = usize> {
         self.0.into_iter().enumerate().flat_map(|(word, mut n)| {
             std::iter::from_fn(move || {

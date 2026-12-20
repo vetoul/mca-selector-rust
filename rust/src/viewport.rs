@@ -26,11 +26,11 @@ impl Default for Camera {
 }
 impl Camera {
     pub fn fit(&mut self, world: &World) {
-        if let Some((a, b)) = world.bounds() {
-            self.x = (a.0 + b.0 + 1) as f64 * 16.;
-            self.z = (a.1 + b.1 + 1) as f64 * 16.;
-            self.scale = (self.width / ((b.0 - a.0 + 1) as f64 * 32.))
-                .min(self.height / ((b.1 - a.1 + 1) as f64 * 32.))
+        if let Some((a, b)) = world.chunk_bounds() {
+            self.x = (a.0 + b.0 + 1) as f64 * 0.5;
+            self.z = (a.1 + b.1 + 1) as f64 * 0.5;
+            self.scale = (self.width / ((b.0 - a.0 + 1) as f64))
+                .min(self.height / ((b.1 - a.1 + 1) as f64))
                 * 0.94;
             self.scale = self.scale.clamp(0.4, 40.);
         }

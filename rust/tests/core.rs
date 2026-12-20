@@ -191,3 +191,25 @@ fn rejects_overlapping_and_out_of_bounds_sectors() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn mask_bounds_match_naive_extrema() {
+    assert_eq!(Mask::default().bounds(), None);
+    assert_eq!(Mask::FULL.bounds(), Some((0, 1023)));
+    for i in 0..1024 {
+        let mut mask = Mask::default();
+        mask.set(i, true);
+        assert_eq!(mask.bounds(), Some((i, i)));
+        for j in [0, 31, 32, 63, 64, 992, 1023, 1023 - i] {
+            mask.set(j, true);
+            let min_x = mask.indices().map(|x| x % 32).min().unwrap();
+            let max_x = mask.indices().map(|x| x % 32).max().unwrap();
+            let min_z = mask.indices().map(|x| x / 32).min().unwrap();
+            let max_z = mask.indices().map(|x| x / 32).max().unwrap();
+            assert_eq!(
+                mask.bounds(),
+                Some((min_z * 32 + min_x, max_z * 32 + max_x))
+            );
+        }
+    }
+}

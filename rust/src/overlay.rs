@@ -69,7 +69,7 @@ impl Metric {
             Self::DataVersion => (0, 5000),
             Self::Entities | Self::BlockEntities => (0, 64),
             Self::AverageHeight => (-64, 320),
-            Self::Blocks => (0, 4096),
+            Self::Blocks => (0, 16384),
             Self::Path => (0, 24),
         }
     }

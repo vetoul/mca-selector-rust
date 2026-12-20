@@ -31,11 +31,9 @@ impl Layout {
                 lo = (lo.0.min(x), lo.1.min(z));
                 hi = (hi.0.max(x), hi.1.max(z));
             };
-            if m == Mask::FULL {
-                include(0);
-                include(1023)
-            } else {
-                m.indices().for_each(include);
+            if let Some((first, last)) = m.bounds() {
+                include(first);
+                include(last);
             }
         }
         ensure!(hi.0 >= lo.0, "no terrain chunks selected");

@@ -933,9 +933,11 @@ impl Render for Studio {
                         .text_color(rgb(MUTED))
                         .text_size(px(13.))
                         .child(format!(
-                            "{} regions   ·   {} chunks",
+                            "{} {}   ·   {} {}",
                             formatted(regions as u64),
-                            formatted(total)
+                            if regions == 1 { "region" } else { "regions" },
+                            formatted(total),
+                            if total == 1 { "chunk" } else { "chunks" }
                         )),
                 )
                 .child(divider())

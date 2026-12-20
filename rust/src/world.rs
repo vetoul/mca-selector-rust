@@ -146,6 +146,20 @@ impl World {
             n
         }
     }
+    /// Inclusive chunk bounds, excluding unused space in the outer regions.
+    pub fn chunk_bounds(&self) -> Option<((i32, i32), (i32, i32))> {
+        let mut lo = (i32::MAX, i32::MAX);
+        let mut hi = (i32::MIN, i32::MIN);
+        for (&region, mask) in &self.regions {
+            if let Some((first, last)) = mask.bounds() {
+                let a = region.chunk(first);
+                let b = region.chunk(last);
+                lo = (lo.0.min(a.0), lo.1.min(a.1));
+                hi = (hi.0.max(b.0), hi.1.max(b.1));
+            }
+        }
+        (lo.0 <= hi.0).then_some((lo, hi))
+    }
     pub fn bounds(&self) -> Option<(Region, Region)> {
         let mut min = *self.regions.keys().next()?;
         let mut max = min;
