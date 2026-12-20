@@ -69,7 +69,7 @@ pub enum Update {
 }
 pub enum Message {
     Job(Result<Update>),
-    Tile(u64, Region, Result<Image>),
+    Tiles(u64, Vec<(Region, Result<Image>)>),
     Markers(u64, Region, Result<mca_selector::structures::Markers>),
 }
 
@@ -366,27 +366,50 @@ pub fn run(
 }
 
 pub struct Image {
+    pub stride: usize,
     pub markers: Option<mca_selector::structures::Markers>,
     pub image: Arc<RenderImage>,
     pub values: Option<Box<[i64; 1024]>>,
 }
 
-pub fn render(
+/// Reuse one worker-local connection. Keep a corrupt region from
+/// discarding adjacent successful tiles or stalling the render queue.
+pub fn render_batch(
     root: &Path,
-    r: Region,
+    regions: &[Region],
     overlay: Option<Overlay>,
     display: tiles::Display,
-) -> Result<Image> {
-    let cache = Tiles::open(root, &tiles::cache_path()?, display)?;
+    stride: usize,
+) -> Vec<(Region, Result<Image>)> {
+    let mut cache = None;
+    regions
+        .iter()
+        .map(|&r| {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let tiles = match &cache {
+                    Some(tiles) => tiles,
+                    None => cache.insert(Tiles::open(root, &tiles::cache_path()?, display)?),
+                };
+                render(tiles, r, overlay.clone(), stride)
+            }))
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("Renderer failed")));
+            (r, result)
+        })
+        .collect()
+}
+
+fn render(cache: &Tiles, r: Region, overlay: Option<Overlay>, stride: usize) -> Result<Image> {
+    let size = (tiles::WIDTH / stride) as u32;
     let tiles::Rendered {
         pixels: mut rgba,
         values,
-    } = cache.render(r, overlay)?;
+    } = cache.render_at(r, overlay, stride)?;
     for pixel in rgba.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2)
     }
-    let bitmap = image::RgbaImage::from_raw(512, 512, rgba).context("invalid map pixels")?;
+    let bitmap = image::RgbaImage::from_raw(size, size, rgba).context("invalid map pixels")?;
     Ok(Image {
+        stride,
         markers: None,
         image: Arc::new(RenderImage::new([image::Frame::new(bitmap)])),
         values,

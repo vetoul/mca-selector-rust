@@ -210,10 +210,20 @@ impl Tiles {
     }
 
     pub fn render(&self, r: Region, overlay: Option<Overlay>) -> Result<Rendered> {
-        let mut pixels = self.tile(r)?;
+        self.render_at(r, overlay, 1)
+    }
+    /// Render directly at a power-of-two stride in blocks per output pixel.
+    /// PNG exports always use stride 1, independent of the current viewport.
+    pub fn render_at(
+        &self,
+        r: Region,
+        overlay: Option<Overlay>,
+        stride: usize,
+    ) -> Result<Rendered> {
+        let mut pixels = self.tile_at(r, stride)?;
         let values = if let Some(overlay) = overlay {
             let values = overlay.read(&self.root, r)?;
-            overlay.paint(&mut pixels, &values)?;
+            overlay.paint_at(&mut pixels, &values, stride)?;
             Some(values)
         } else {
             None
@@ -221,25 +231,40 @@ impl Tiles {
         Ok(Rendered { pixels, values })
     }
     pub fn tile(&self, r: Region) -> Result<Vec<u8>> {
+        self.tile_at(r, 1)
+    }
+    fn tile_at(&self, r: Region, stride: usize) -> Result<Vec<u8>> {
+        ensure!(
+            stride.is_power_of_two() && stride <= 16,
+            "invalid preview stride"
+        );
+        let bytes = BYTES / stride / stride;
+        let variant;
+        let key = if stride == 1 {
+            &self.key
+        } else {
+            variant = format!("{}:stride={stride}", self.key);
+            &variant
+        };
         let path = self.root.join("region").join(r.name());
         let stamp = fingerprint(&path)?;
         let row: Option<(String, Vec<u8>)> = self
             .db
             .query_row(
                 "SELECT stamp,data FROM tiles WHERE world=?1 AND x=?2 AND z=?3",
-                params![self.key, r.0, r.1],
+                params![key, r.0, r.1],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
         if let Some((saved, data)) = row
             && matches_stamp(&saved, &stamp, &path, r)?
-            && let Ok(pixels) = lz4_flex::block::decompress(&data, BYTES)
-            && pixels.len() == BYTES
+            && let Ok(pixels) = lz4_flex::block::decompress(&data, bytes)
+            && pixels.len() == bytes
         {
             return Ok(pixels);
         }
         let mut stamp = stamp;
-        let pixels = render_levels(&self.root, r, self.display, &mut stamp, &[1])?.remove(0);
+        let pixels = render_levels(&self.root, r, self.display, &mut stamp, &[stride])?.remove(0);
         ensure!(
             matches_stamp(&stamp, &fingerprint(&path)?, &path, r)?,
             "region changed while rendering"
@@ -248,7 +273,7 @@ impl Tiles {
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64;
         self.db.execute(
             "INSERT OR REPLACE INTO tiles(world,x,z,stamp,saved,data) VALUES(?,?,?,?,?,?)",
-            params![self.key, r.0, r.1, stamp, now, packed],
+            params![key, r.0, r.1, stamp, now, packed],
         )?;
         // Limit stored tile count independently of the visible texture budget.
         if self

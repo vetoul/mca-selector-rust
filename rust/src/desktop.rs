@@ -28,6 +28,8 @@ mod map_controls;
 mod markers;
 #[path = "preferences.rs"]
 mod preferences;
+#[path = "preview.rs"]
+mod preview;
 #[path = "tag_editor.rs"]
 mod tag_editor;
 #[path = "tools_panel.rs"]
@@ -42,7 +44,7 @@ const EDGE: u32 = 0x2d3945;
 const FG: u32 = 0xe7eef6;
 const MUTED: u32 = 0x9eafbe;
 const ACCENT: u32 = 0x63e2c3;
-const MAX_IMAGES: usize = 64;
+use preview::{MAX_DETAIL, MAX_TERRAIN};
 
 pub fn launch(path: Option<PathBuf>, dimension: Option<String>) {
     gpui_platform::application().run(move |cx| {
@@ -164,6 +166,8 @@ struct Studio {
     cache_clear: CacheClear,
     epoch: u64,
     pending: HashSet<(u64, Region)>,
+    batches: usize,
+    ready_tiles: usize,
     scanning: HashSet<(u64, Region)>,
     images: HashMap<Region, jobs::Image>,
     failed: HashSet<Region>,
@@ -213,6 +217,8 @@ impl Studio {
             cache_clear: CacheClear::Idle,
             epoch: 0,
             pending: Default::default(),
+            batches: 0,
+            ready_tiles: 0,
             scanning: Default::default(),
             images: Default::default(),
             failed: Default::default(),
@@ -435,19 +441,27 @@ impl Studio {
                         }));
                     }
                 }
-                Message::Tile(epoch, r, result) => {
-                    self.pending.remove(&(epoch, r));
-                    if self.epoch != epoch {
-                        continue;
-                    }
-                    match result {
-                        Ok(image) => {
-                            self.images.insert(r, image);
+                Message::Tiles(epoch, group) => {
+                    self.batches -= 1;
+                    for (r, result) in group {
+                        self.pending.remove(&(epoch, r));
+                        if self.epoch != epoch {
+                            continue;
                         }
-                        Err(e) => {
-                            self.failed.insert(r);
-                            self.error = true;
-                            self.status = format!("Tile {}, {}   /   {e:#}", r.0, r.1);
+                        match result {
+                            Ok(image) => {
+                                if let Some(old) = self.images.insert(r, image) {
+                                    let _ = win.drop_image(old.image);
+                                    if let Some(new) = self.images.get_mut(&r) {
+                                        new.markers = old.markers;
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                self.failed.insert(r);
+                                self.error = true;
+                                self.status = format!("Tile {}, {}   /   {e:#}", r.0, r.1);
+                            }
                         }
                     }
                 }
@@ -470,58 +484,7 @@ impl Studio {
     }
 
     fn scene(&mut self, win: &mut Window) -> Scene {
-        let mut tiles = Vec::new();
-        if let Some(w) = &self.world {
-            let visible = self.camera.visible(w);
-            let detail = visible.len() <= MAX_IMAGES;
-            let keep: HashSet<_> = visible.iter().copied().collect();
-            if self.images.len() + self.pending.len() >= MAX_IMAGES {
-                self.images.retain(|r, img| {
-                    if keep.contains(r) {
-                        true
-                    } else {
-                        let _ = win.drop_image(img.image.clone());
-                        false
-                    }
-                });
-            }
-            for r in visible {
-                let image = self.images.get(&r).map(|img| img.image.clone());
-                if detail
-                    && matches!(self.cache_clear, CacheClear::Idle)
-                    && image.is_none()
-                    && self.pending.len() < 3
-                    && self.images.len() + self.pending.len() < MAX_IMAGES
-                    && !self.failed.contains(&r)
-                    && self.pending.insert((self.epoch, r))
-                {
-                    let display = self.display;
-                    let (tx, root, epoch, overlay) = (
-                        self.tx.clone(),
-                        w.root.clone(),
-                        self.epoch,
-                        self.map.current(),
-                    );
-                    rayon::spawn(move || {
-                        let result =
-                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-                                jobs::render(&root, r, overlay, display)
-                            }))
-                            .unwrap_or_else(|_| Err(anyhow::anyhow!("Renderer failed")));
-                        let _ = tx.send(Message::Tile(epoch, r, result));
-                    });
-                }
-                tiles.push(Tile {
-                    region: r,
-                    present: w.regions[&r],
-                    selected: {
-                        let mask = self.selected.mask(r);
-                        self.stroke.as_ref().map_or(mask, |s| s.preview(r, mask))
-                    },
-                    image: if detail { image } else { None },
-                });
-            }
-        }
+        let tiles = self.preview_tiles(win);
         Scene {
             camera: self.camera,
             tiles,
@@ -637,12 +600,15 @@ impl Studio {
             }
             Action::Fit => {
                 if let Some(w) = &self.world {
-                    self.camera.fit(w)
+                    self.camera.fit(w);
+                    self.hover = None;
                 }
             }
-            Action::Zoom(f) => self
-                .camera
-                .zoom((self.camera.width / 2., self.camera.height / 2.), f),
+            Action::Zoom(f) => {
+                self.camera
+                    .zoom((self.camera.width / 2., self.camera.height / 2.), f);
+                self.hover = None;
+            }
             Action::Undo => {
                 if let Some(prev) = self.undo.pop_back() {
                     self.redo.push(self.selected.clone());
@@ -786,7 +752,7 @@ impl Studio {
         } else if self.hover == Some(cell) {
             return;
         }
-        self.hover = Some(cell);
+        self.hover = Some(self.camera.chunk_at(p));
         cx.notify();
     }
     fn up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -970,7 +936,7 @@ impl Render for Studio {
         }
         let mut scene = self.scene(window);
         let legend = self.marker_layer(&mut scene);
-        let overview = scene.tiles.len() > MAX_IMAGES;
+        let overview = scene.tiles.len() > MAX_TERRAIN;
         let loaded = self.world.is_some();
         if self.busy || !self.pending.is_empty() || !self.scanning.is_empty() {
             window.request_animation_frame();
@@ -1033,8 +999,12 @@ impl Render for Studio {
             } else {
                 format!("Filtering   ·   {} / {regions} regions", scan.completed())
             }
-        } else if !self.pending.is_empty() && !self.error && !self.busy {
-            "Rendering terrain…".to_string()
+        } else if !overview && !self.pending.is_empty() && !self.error && !self.busy {
+            let ready = self.ready_tiles;
+            format!(
+                "Rendering terrain   ·   {ready} / {} regions",
+                scene.tiles.len()
+            )
         } else if overview && !self.busy && !self.error && self.status == "World ready" {
             "Region coverage   /   Zoom in for terrain".into()
         } else {
@@ -1056,6 +1026,7 @@ impl Render for Studio {
                 let p = viewport::local(e.position, this.bounds.get());
                 let delta = f32::from(e.delta.pixel_delta(px(24.)).y) as f64;
                 this.camera.zoom(p, (delta * 0.006).clamp(-1., 1.).exp());
+                this.hover = Some(this.camera.chunk_at(p));
                 cx.notify();
             }))
             .child(

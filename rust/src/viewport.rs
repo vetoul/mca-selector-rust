@@ -41,6 +41,10 @@ impl Camera {
             self.z + (p.1 - self.height * 0.5) / self.scale,
         )
     }
+    pub fn chunk_at(&self, p: (f64, f64)) -> (i32, i32) {
+        let (x, z) = self.at(p);
+        (x.floor() as i32, z.floor() as i32)
+    }
     pub fn zoom(&mut self, p: (f64, f64), factor: f64) {
         let (x, z) = self.at(p);
         self.scale = (self.scale * factor).clamp(0.4, 160.);

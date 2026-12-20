@@ -232,13 +232,31 @@ impl Overlay {
         ])
     }
     pub fn paint(&self, pixels: &mut [u8], values: &[i64; 1024]) -> Result<()> {
-        ensure!(pixels.len() == 512 * 512 * 4, "invalid overlay dimensions");
+        self.paint_at(pixels, values, 1)
+    }
+    pub(crate) fn paint_at(
+        &self,
+        pixels: &mut [u8],
+        values: &[i64; 1024],
+        stride: usize,
+    ) -> Result<()> {
+        ensure!(
+            stride.is_power_of_two() && stride <= 16,
+            "invalid overlay stride"
+        );
+        let width = 512 / stride;
+        let per_chunk = 16 / stride;
+        ensure!(
+            pixels.len() == width * width * 4,
+            "invalid overlay dimensions"
+        );
         let colors = values.map(|v| self.color(v));
         #[cfg(feature = "desktop")]
         {
             use crate::gpu::Heat;
             static GPU: std::sync::OnceLock<Option<Heat>> = std::sync::OnceLock::new();
-            if let Some(gpu) = GPU.get_or_init(|| Heat::new().ok())
+            if stride == 1
+                && let Some(gpu) = GPU.get_or_init(|| Heat::new().ok())
                 && let Ok(output) = gpu.blend(pixels, &colors)
             {
                 pixels.copy_from_slice(&output);
@@ -246,7 +264,8 @@ impl Overlay {
             }
         }
         for (i, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let color = colors[(i / 8192) * 32 + (i % 512) / 16].to_le_bytes();
+            let color =
+                colors[(i / (width * per_chunk)) * 32 + (i % width) / per_chunk].to_le_bytes();
             for c in 0..3 {
                 pixel[c] = ((pixel[c] as f32 * 0.32 + color[c] as f32 * 0.68) * pixel[3] as f32
                     / 255.)

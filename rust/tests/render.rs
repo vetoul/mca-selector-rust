@@ -155,11 +155,46 @@ fn exported_png_cache_preserves_coverage_at_every_zoom() -> Result<()> {
     assert!(export_cache(&world, &all, &cache, view, None).is_err());
     let namespace = fs::read_dir(&cache)?.next().unwrap()?.file_name();
     assert_eq!(namespace.len(), 32);
+    let mut preview = Tiles::open(&root, &temp.path().join("preview.sqlite"), view)?;
+    let layer =
+        mca_selector::overlay::Overlay::preset(mca_selector::overlay::Metric::InhabitedTime);
+    let region = Region(0, 0);
+    for invalid in [0, 3, 32, usize::MAX] {
+        assert!(preview.render_at(region, None, invalid).is_err());
+    }
     for zoom in [1, 2, 4, 8, 16, 32] {
         let name = format!("{zoom}/r.0.0.png");
         let tiled = image::open(cache.join(&namespace).join(&name))?.into_rgba8();
         assert_eq!(tiled.dimensions(), (512 / zoom, 512 / zoom));
         assert!(tiled.pixels().all(|p| p[3] == 255));
+        if zoom <= 16 {
+            let stride = zoom as usize;
+            let rendered = preview.render_at(region, None, stride)?;
+            assert!(
+                rendered.pixels == *tiled.as_raw(),
+                "preview mismatch at zoom {zoom}"
+            );
+            let painted = preview.render_at(region, Some(layer.clone()), stride)?;
+            let values = painted.values.unwrap();
+            let width = 512 / stride;
+            for (i, p) in painted.pixels.as_chunks::<4>().0.iter().enumerate() {
+                let (x, z) = (i % width / (16 / stride), i / width / (16 / stride));
+                let value = (x * 193 + z * 317) % 12000;
+                assert_eq!(values[z * 32 + x], value as i64);
+                let color = layer.color(value as i64).to_le_bytes();
+                for c in 0..3 {
+                    let expected = (rendered.pixels[i * 4 + c] as f32 * 0.32
+                        + color[c] as f32 * 0.68)
+                        .round() as u8;
+                    assert!(
+                        p[c].abs_diff(expected) <= 1,
+                        "different tint at {x},{z} zoom {zoom}"
+                    );
+                }
+                assert_eq!(p[3], 255);
+            }
+            assert!(preview.render_at(region, None, stride)?.pixels == rendered.pixels);
+        }
         if zoom >= 4 {
             let single = temp.path().join(format!("single-{zoom}"));
             assert_eq!(
@@ -170,6 +205,7 @@ fn exported_png_cache_preserves_coverage_at_every_zoom() -> Result<()> {
             assert!(tiled == second, "inconsistent at zoom {zoom}");
         }
     }
+    assert_eq!(preview.clear(&all)?, 5);
     Ok(())
 }
 

@@ -100,6 +100,7 @@ impl Studio {
                 return;
             }
             Control::ResetZoom => {
+                self.hover = None;
                 self.camera.scale = 16.;
                 return;
             }
