@@ -1,9 +1,29 @@
+use crate::region::Reader;
 use crate::{
     selection::{Region, Selection},
     world::World,
 };
 use anyhow::{Context, Result, ensure};
-use conic_worldmap::{RenderOptions, RenderRequest, WorldMap};
+pub use conic_worldmap::VerticalView;
+use conic_worldmap::{RenderOptions, RenderRequest, WorldError, render_streamed};
+
+#[derive(Debug, Clone, Copy)]
+pub struct Display {
+    pub view: VerticalView,
+    pub shading: bool,
+    pub water: bool,
+    pub altitude: bool,
+}
+impl Default for Display {
+    fn default() -> Self {
+        Self {
+            view: VerticalView::Surface,
+            shading: true,
+            water: true,
+            altitude: true,
+        }
+    }
+}
 use image::RgbaImage;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
@@ -29,7 +49,7 @@ pub struct Tiles {
     db: Connection,
     root: PathBuf,
     key: String,
-    options: RenderOptions,
+    display: Display,
 }
 
 fn fingerprint(path: &Path) -> Result<String> {
@@ -42,7 +62,7 @@ fn fingerprint(path: &Path) -> Result<String> {
 }
 
 impl Tiles {
-    pub fn open(root: &Path, db: &Path, shading: bool) -> Result<Self> {
+    pub fn open(root: &Path, db: &Path, display: Display) -> Result<Self> {
         let db = Connection::open(db)?;
         db.busy_timeout(Duration::from_secs(4))?;
         db.execute_batch(
@@ -56,20 +76,12 @@ impl Tiles {
             ) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS oldest_tile ON tiles(saved);",
         )?;
-        let key = format!(
-            "v1:{}:{}:{}",
-            root.canonicalize()?.display(),
-            fingerprint(&root.join("level.dat"))?,
-            shading
-        );
+        let key = format!("v2:{}:{display:?}", root.canonicalize()?.display());
         Ok(Self {
             db,
             root: root.to_owned(),
             key,
-            options: RenderOptions {
-                shading,
-                ..Default::default()
-            },
+            display,
         })
     }
     pub fn tile(&self, r: Region) -> Result<Vec<u8>> {
@@ -89,7 +101,7 @@ impl Tiles {
         {
             return Ok(pixels);
         }
-        let pixels = render(&self.root, r, &self.options)?;
+        let pixels = render(&self.root, r, self.display)?;
         ensure!(
             stamp == fingerprint(&path)?,
             "region changed while rendering"
@@ -112,10 +124,46 @@ impl Tiles {
     }
 }
 
-fn render(root: &Path, r: Region, options: &RenderOptions) -> Result<Vec<u8>> {
-    let world = WorldMap::open(root)?;
+fn render(root: &Path, r: Region, display: Display) -> Result<Vec<u8>> {
+    #[derive(serde::Deserialize)]
+    struct Version {
+        #[serde(rename = "DataVersion", default)]
+        version: i32,
+    }
+    let mut reader = Reader::open(&root.join("region"), r)?;
+    let Some(first) = reader.mask.indices().next() else {
+        return Ok(vec![0; BYTES]);
+    };
+    let mut buf = Vec::new();
+    let mut initial = Vec::new();
+    reader.decode(first, &mut buf, &mut initial)?;
+    let version = fastnbt::from_bytes::<Version>(&initial)?.version;
+    let options = RenderOptions {
+        shading: display.shading
+            && !matches!(
+                display.view,
+                VerticalView::Layer(_) | VerticalView::Caves(_)
+            ),
+        water: display.water,
+        altitude_shading: display.altitude,
+        columns: false,
+    };
     let request = RenderRequest::new(r.0 * 512 + 256, r.1 * 512 + 256, 512, 512);
-    Ok(world.render(&request, options)?.pixels)
+    let result = render_streamed(version, &request, &options, display.view, |x, z, out| {
+        let (_, i) = Region::at(x, z);
+        if !reader.mask.contains(i) {
+            return Ok(false);
+        }
+        if i == first {
+            std::mem::swap(out, &mut initial);
+        } else {
+            reader
+                .decode(i, &mut buf, out)
+                .map_err(|err| WorldError::Region(format!("chunk {x},{z}: {err:#}")))?;
+        }
+        Ok(true)
+    })?;
+    Ok(result.pixels)
 }
 
 pub fn export_image(
@@ -123,7 +171,7 @@ pub fn export_image(
     selection: &Selection,
     output: &Path,
     db: &Path,
-    shading: bool,
+    display: Display,
 ) -> Result<()> {
     ensure!(!output.try_exists()?, "output already exists");
     let chosen = world.selected(selection);
@@ -145,7 +193,7 @@ pub fn export_image(
     );
     let mut output_image = RgbaImage::new(w as u32, h as u32);
     let pixels: &mut [u8] = output_image.as_mut();
-    let tiles = Tiles::open(&world.root, db, shading)?;
+    let tiles = Tiles::open(&world.root, db, display)?;
     for (&r, m) in &chosen.regions {
         let tile = tiles.tile(r)?;
         for i in m.indices() {

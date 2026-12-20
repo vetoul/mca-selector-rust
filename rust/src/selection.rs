@@ -153,11 +153,11 @@ impl Selection {
                 .map(|n| n.trim().parse::<i32>())
                 .collect::<Result<Vec<_>, _>>()
                 .with_context(|| format!("invalid coordinate on CSV line {}", line_no + 1))?;
-            match numbers.as_slice() {
-                &[rx, rz] => {
+            match *numbers.as_slice() {
+                [rx, rz] => {
                     selection.regions.insert(Region::new(rx, rz)?, Mask::FULL);
                 }
-                &[rx, rz, x, z] => {
+                [rx, rz, x, z] => {
                     let (r, i) = Region::at(x, z);
                     ensure!(
                         r == Region::new(rx, rz)?,

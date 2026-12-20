@@ -180,7 +180,7 @@ impl Scene {
                 let _ = win.paint_image(bounds, bounds, Default::default(), image, 0, false);
             } else {
                 let alpha = 54 + tile.present.len() * 160 / 1024;
-                quad(win, x, y, edge, edge, 0x376f74_00 | alpha);
+                quad(win, x, y, edge, edge, 0x376f_7400 | alpha);
             }
             if self.grid && s >= 10. {
                 for n in 1..32 {

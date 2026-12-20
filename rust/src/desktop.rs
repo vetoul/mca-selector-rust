@@ -3,6 +3,7 @@ use crate::{
     viewport::{self, Camera, Rect, Scene, Tile},
 };
 use gpui::{prelude::*, *};
+use mca_selector::tiles::{Display, VerticalView};
 use mca_selector::{
     selection::{Region, Selection},
     world::World,
@@ -61,7 +62,9 @@ enum Action {
     Pan,
     Box,
     Grid,
-    Heat,
+    Heat(bool),
+    View(VerticalView),
+    Height(i32),
     Undo,
     Clear,
     Invert,
@@ -80,6 +83,8 @@ struct Studio {
     undo: VecDeque<Arc<Selection>>,
     grid: bool,
     heat: bool,
+    display: Display,
+    height: i32,
     pan: bool,
     drag: Option<Rect>,
     last: Option<(f64, f64)>,
@@ -96,7 +101,6 @@ struct Studio {
     pending: HashSet<Region>,
     images: HashMap<Region, Arc<RenderImage>>,
     failed: HashSet<Region>,
-    missing_level: bool,
 }
 
 impl Studio {
@@ -116,6 +120,8 @@ impl Studio {
             undo: Default::default(),
             grid: true,
             heat: false,
+            display: Display::default(),
+            height: 56,
             pan: false,
             drag: None,
             last: None,
@@ -130,7 +136,6 @@ impl Studio {
             pending: Default::default(),
             images: Default::default(),
             failed: Default::default(),
-            missing_level: false,
         };
         if let Some(p) = path {
             studio.start("Opening world", move || jobs::open(p));
@@ -184,13 +189,7 @@ impl Studio {
                         Ok(Update::Opened(world)) => {
                             self.reset_tiles(win);
                             self.camera.fit(&world);
-                            self.missing_level = !world.root.join("level.dat").is_file();
-                            self.status = if self.missing_level {
-                                "No level.dat   /   Showing region coverage"
-                            } else {
-                                "World ready"
-                            }
-                            .into();
+                            self.status = "World ready".into();
                             self.world = Some(world);
                             self.apply(Arc::default());
                             self.undo.clear();
@@ -234,7 +233,7 @@ impl Studio {
         let mut tiles = Vec::new();
         if let Some(w) = &self.world {
             let visible = self.camera.visible(w);
-            let detail = visible.len() <= MAX_IMAGES && !self.missing_level;
+            let detail = visible.len() <= MAX_IMAGES;
             let keep: HashSet<_> = visible.iter().copied().collect();
             if self.images.len() + self.pending.len() >= MAX_IMAGES {
                 self.images.retain(|r, img| {
@@ -255,11 +254,13 @@ impl Studio {
                     && !self.failed.contains(&r)
                     && self.pending.insert(r)
                 {
+                    let display = self.display;
                     let (tx, root, epoch, heat) =
                         (self.tx.clone(), w.root.clone(), self.epoch, self.heat);
                     rayon::spawn(move || {
-                        let result = std::panic::catch_unwind(|| jobs::render(&root, r, heat))
-                            .unwrap_or_else(|_| Err(anyhow::anyhow!("Renderer failed")));
+                        let result =
+                            std::panic::catch_unwind(|| jobs::render(&root, r, heat, display))
+                                .unwrap_or_else(|_| Err(anyhow::anyhow!("Renderer failed")));
                         let _ = tx.send(Message::Tile(epoch, r, result));
                     });
                 }
@@ -300,7 +301,10 @@ impl Studio {
                     self.selected.clone(),
                     self.query.clone(),
                 );
-                self.start(label, move || jobs::run(cmd, world, selection, query));
+                let display = self.display;
+                self.start(label, move || {
+                    jobs::run(cmd, world, selection, query, display)
+                });
             }
             Action::Edit => {
                 self.editing = true;
@@ -326,8 +330,24 @@ impl Studio {
                 self.change(sel);
             }
             Action::Grid => self.grid = !self.grid,
-            Action::Heat => {
-                self.heat = !self.heat;
+            Action::Heat(on) if self.heat != on => {
+                self.heat = on;
+                self.reset_tiles(win);
+            }
+            Action::Heat(_) => {}
+            Action::View(view) => {
+                if self.display.view != view {
+                    self.display.view = view;
+                    self.reset_tiles(win);
+                }
+            }
+            Action::Height(step) => {
+                self.height = (self.height + step).clamp(-2048, 2047);
+                self.display.view = match self.display.view {
+                    VerticalView::Layer(_) => VerticalView::Layer(self.height),
+                    VerticalView::Caves(_) => VerticalView::Caves(self.height),
+                    _ => VerticalView::Below(self.height),
+                };
                 self.reset_tiles(win);
             }
             Action::Box => self.pan = false,
@@ -428,7 +448,9 @@ impl Studio {
                     None
                 }
                 "g" => Some(Action::Grid),
-                "h" => Some(Action::Heat),
+                "pageup" => Some(Action::Height(1)),
+                "pagedown" => Some(Action::Height(-1)),
+                "h" => Some(Action::Heat(!self.heat)),
                 "f" => Some(Action::Fit),
                 "z" if k.modifiers.control => Some(Action::Undo),
                 "o" if k.modifiers.control => Some(Action::Job(Command::Open)),
@@ -661,6 +683,8 @@ impl Render for Studio {
             self.query.clone()
         };
         let side = div()
+            .id("sidebar")
+            .overflow_y_scroll()
             .h_full()
             .w(px(272.))
             .flex_none()
@@ -670,7 +694,7 @@ impl Render for Studio {
             .p_4()
             .flex()
             .flex_col()
-            .gap(px(10.))
+            .gap(px(8.))
             .child(label("WORLD"))
             .child(
                 div()
@@ -760,8 +784,42 @@ impl Render for Studio {
             .child(label("MAP LAYER"))
             .child(
                 row()
-                    .child(button(cx, "Terrain", Action::Heat, !self.heat))
-                    .child(button(cx, "Activity", Action::Heat, self.heat)),
+                    .child(button(cx, "Terrain", Action::Heat(false), !self.heat))
+                    .child(button(cx, "Activity", Action::Heat(true), self.heat)),
+            )
+            .child(
+                row()
+                    .child(button(
+                        cx,
+                        "Top",
+                        Action::View(VerticalView::Surface),
+                        matches!(self.display.view, VerticalView::Surface),
+                    ))
+                    .child(button(
+                        cx,
+                        "Layer",
+                        Action::View(VerticalView::Layer(self.height)),
+                        matches!(self.display.view, VerticalView::Layer(_)),
+                    ))
+                    .child(button(
+                        cx,
+                        "Caves",
+                        Action::View(VerticalView::Caves(self.height)),
+                        matches!(self.display.view, VerticalView::Caves(_)),
+                    )),
+            )
+            .child(
+                row()
+                    .child(button(cx, "−16", Action::Height(-16), false))
+                    .child(button(cx, "−1", Action::Height(-1), false))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_center()
+                            .child(format!("Y {}", self.height)),
+                    )
+                    .child(button(cx, "+1", Action::Height(1), false))
+                    .child(button(cx, "+16", Action::Height(16), false)),
             )
             .when(self.heat, |d| {
                 d.child(

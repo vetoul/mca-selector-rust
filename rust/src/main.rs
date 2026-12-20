@@ -47,6 +47,16 @@ struct Args {
     process_threads: Option<usize>,
     #[arg(long,default_value_t=true,action=clap::ArgAction::Set)]
     render_shade: bool,
+    #[arg(long, allow_hyphen_values = true)]
+    render_height: Option<i32>,
+    #[arg(long, conflicts_with = "render_layer_only")]
+    render_caves: bool,
+    #[arg(long)]
+    render_layer_only: bool,
+    #[arg(long,default_value_t=true,action=clap::ArgAction::Set)]
+    render_water_shade: bool,
+    #[arg(long,default_value_t=true,action=clap::ArgAction::Set)]
+    render_height_shade: bool,
     #[arg(long)]
     fields: Option<String>,
     #[arg(long)]
@@ -79,11 +89,28 @@ fn main() -> Result<()> {
         println!("{} regions | {} chunks", world.regions.len(), world.count);
         return Ok(());
     }
+    use mca_selector::tiles::{Display, VerticalView};
+    let y = args.render_height.unwrap_or(319);
+    let view = if args.render_caves {
+        VerticalView::Caves(y)
+    } else if args.render_layer_only {
+        VerticalView::Layer(y)
+    } else if args.render_height.is_some() {
+        VerticalView::Below(y)
+    } else {
+        VerticalView::Surface
+    };
+    let display = Display {
+        view,
+        shading: args.render_shade,
+        water: args.render_water_shade,
+        altitude: args.render_height_shade,
+    };
     if args.mode == Some(Mode::Cache) {
         let tiles = mca_selector::tiles::Tiles::open(
             &world.root,
             &mca_selector::tiles::cache_path()?,
-            args.render_shade,
+            display,
         )?;
         for &pos in world.regions.keys() {
             tiles.tile(pos)?;
@@ -119,7 +146,7 @@ fn main() -> Result<()> {
             &selected,
             output()?,
             &mca_selector::tiles::cache_path()?,
-            args.render_shade,
+            display,
         )?,
         Some(Mode::Select) => {
             let path = output()?;

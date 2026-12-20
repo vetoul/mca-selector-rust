@@ -59,6 +59,7 @@ pub fn run(
     world: Option<Arc<World>>,
     selection: Arc<Selection>,
     query: String,
+    display: tiles::Display,
 ) -> Result<Update> {
     let dialog = rfd::FileDialog::new();
     match action {
@@ -113,7 +114,9 @@ pub fn run(
             selection.write(std::io::BufWriter::new(&mut tmp))?;
             tmp.persist_noclobber(&path)?;
         }
-        Command::Image => tiles::export_image(&w, &selection, &path, &tiles::cache_path()?, true)?,
+        Command::Image => {
+            tiles::export_image(&w, &selection, &path, &tiles::cache_path()?, display)?
+        }
         Command::Export => operations::apply(&w, &selection, Edit::Export, &path)?,
         Command::Delete => operations::apply(&w, &selection, Edit::Delete, &path)?,
         _ => unreachable!(),
@@ -129,8 +132,13 @@ struct Time {
     level: Option<Box<Time>>,
 }
 static HEAT: OnceLock<Result<Heat, String>> = OnceLock::new();
-pub fn render(root: &Path, r: Region, heat: bool) -> Result<Arc<RenderImage>> {
-    let cache = Tiles::open(root, &tiles::cache_path()?, true)?;
+pub fn render(
+    root: &Path,
+    r: Region,
+    heat: bool,
+    display: tiles::Display,
+) -> Result<Arc<RenderImage>> {
+    let cache = Tiles::open(root, &tiles::cache_path()?, display)?;
     let mut rgba = cache.tile(r)?;
     if heat {
         let gpu = HEAT
@@ -147,7 +155,7 @@ pub fn render(root: &Path, r: Region, heat: bool) -> Result<Arc<RenderImage>> {
         }
         rgba = gpu.blend(&rgba, &values)?;
     }
-    for pixel in rgba.chunks_exact_mut(4) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2)
     }
     let bitmap = image::RgbaImage::from_raw(512, 512, rgba).context("invalid map pixels")?;
