@@ -59,6 +59,44 @@ fn hot_numeric_filters_match_fresh_scans_and_restricted_results() -> Result<()> 
 }
 
 #[test]
+fn sparse_index_keeps_original_slots_when_filtering_inside_a_selection() -> Result<()> {
+    use mca_selector::region::Writer;
+    let temp = tempfile::tempdir()?;
+    let region = temp.path().join("region");
+    fs::create_dir(&region)?;
+    let mut subset = Selection::default();
+    for (i, stride) in [2, 3, 16, 63, 128, 1023].into_iter().enumerate() {
+        let pos = Region(-3, i as i32 - 2);
+        let mut writer = Writer::create(&region.join(pos.name()))?;
+        // Descending physical order, with holes crossing 64-slot boundaries.
+        for slot in (0..1024).rev().step_by(stride) {
+            let (x, z) = pos.chunk(slot);
+            writer.push(slot, 42, &fixture::chunk(x, z, false)?)?;
+            if slot % 5 == 3 || slot == 0 {
+                subset.set(x, z, true);
+            }
+        }
+        writer.finish()?;
+    }
+    let world = Arc::new(World::open(temp.path())?);
+    let cache = FilterIndex::default();
+    let first = Query::parse("InhabitedTime < 3000")?;
+    cache.select(&first, &world, None, &Progress::default())?;
+    assert!(cache.bytes() <= world.count as usize * 2 + world.regions.len() * 64);
+    for term in ["= 0", "!= 128", "> 4901", "<= 6000", "< 11000", ">= 3000"] {
+        let query = Query::parse(&format!("InhabitedTime {term}"))?;
+        for inverted in [false, true] {
+            subset.inverted = inverted;
+            let p = Progress::default();
+            let cached = cache.select(&query, &world, Some(&subset), &p)?;
+            assert!(p.used_index());
+            assert_eq!(cached, query.run(&world, Some(&subset))?);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn edits_reloads_and_cancellation_never_return_stale_selection() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("sample");

@@ -64,6 +64,73 @@ fn numeric_chunk(mod_id: bool, truncated: bool) -> Value {
 }
 
 #[test]
+fn double_slabs_respect_seamless_variants_and_default_single_targets() -> Result<()> {
+    use fastnbt::ByteArray;
+    use mca_selector::overlay::{Metric, Overlay};
+
+    let root = tempfile::tempdir()?;
+    let src = root.path().join("source");
+    let dst = root.path().join("result");
+    let mut ids = vec![0i8; 4096];
+    let mut meta = vec![0i8; 2048];
+    // Stone/smooth stone, quartz/smooth quartz, spruce/dark oak,
+    // red/smooth red sandstone, purpur/stone top, petrified oak top/double.
+    ids[..12].copy_from_slice(&[43, 43, 43, 43, 125, 125, -75, -75, -52, 44, 44, 43]);
+    meta[..6].copy_from_slice(&[
+        0x80u8 as i8,
+        0xf7u8 as i8,
+        0x51,
+        0x80u8 as i8,
+        0x80u8 as i8,
+        0xaau8 as i8,
+    ]);
+    let old = nbt!({"DataVersion":1343,"Level":{"xPos":-1,"zPos":0,
+        "Sections":[{"Y":3i8,"Blocks":ByteArray::new(ids),"Data":ByteArray::new(meta)}]}});
+    store(&src, "region", old.clone())?;
+    let count = |name: &str| -> Result<i64> {
+        Ok(Overlay::preset(Metric::Blocks)
+            .with_data(name)?
+            .read(&src, Region(-1, 0))?[31])
+    };
+    for name in [
+        "stone_slab",
+        "stone_slab_top",
+        "smooth_stone",
+        "quartz_slab",
+        "smooth_quartz",
+        "spruce_slab",
+        "dark_oak_slab",
+        "red_sandstone_slab",
+        "smooth_red_sandstone",
+        "purpur_slab",
+        "petrified_oak_slab_top",
+        "petrified_oak_slab",
+    ] {
+        assert_eq!(count(name)?, 1, "{name}");
+    }
+    edit(
+        &src,
+        &dst,
+        r#"ReplaceBlocks="stone_slab=smooth_quartz,smooth_quartz=quartz_slab,spruce_slab=oak_slab,smooth_red_sandstone=purpur_slab,petrified_oak_slab=stone_slab""#,
+    )?;
+    let result = read(&dst, "region")?;
+    let section = &list(get(&result, "Level").unwrap(), "Sections")[0];
+    let Some(Value::ByteArray(ids)) = get(section, "Blocks") else {
+        panic!()
+    };
+    let Some(Value::ByteArray(meta)) = get(section, "Data") else {
+        panic!()
+    };
+    assert_eq!(
+        &ids[..12],
+        &[43, 43, 43, 44, 126, 125, -75, -51, -52, 44, 44, 44]
+    );
+    assert_eq!(&meta[..6], &[0x8fu8 as i8, 0x77, 0x50, 0, 0x80u8 as i8, 10]);
+    assert_eq!(read(&src, "region")?, old);
+    Ok(())
+}
+
+#[test]
 fn numeric_ids_biomes_filter_overlay_and_edit_roundtrip() -> Result<()> {
     use mca_selector::{
         overlay::{Metric, Overlay},

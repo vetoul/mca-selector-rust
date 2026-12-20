@@ -6,6 +6,7 @@ use std::time::Instant;
 pub(super) struct Timing {
     log: crate::trace::Trace,
     transition: Option<(&'static str, Instant)>,
+    settling: Option<(&'static str, Instant)>,
     last: Option<Instant>,
     frames: Vec<f64>,
     first: bool,
@@ -16,6 +17,7 @@ impl Timing {
         Self {
             log,
             transition: None,
+            settling: None,
             last: None,
             frames: vec![],
             first: true,
@@ -35,6 +37,8 @@ impl Timing {
             w.count,
             rayon::current_num_threads()
         ));
+        self.transition = None;
+        self.settling = None;
         self.last = None;
         self.frames.clear();
         self.first = true;
@@ -51,12 +55,27 @@ impl Timing {
         view: &'static str,
     ) {
         if let Some((name, start)) = self.transition.take() {
+            self.settling = Some((name, start));
             let prep_ms = start.elapsed().as_secs_f64() * 1000.;
             let log = self.log.clone();
             window.on_next_frame(move |_, _| {
                 let next_ms = start.elapsed().as_secs_f64() * 1000.;
                 log.event(format_args!(
                     "view_change action={name} visible={visible} prep_ms={prep_ms:.2} next_ms={next_ms:.2}"
+                ));
+            });
+        }
+        // The first callback may show coarse placeholders. Record a second
+        // sample when the requested terrain has finished. A later transition
+        // supersedes the previous request.
+        if (pending == 0 || view != "terrain")
+            && let Some((name, start)) = self.settling.take()
+        {
+            let log = self.log.clone();
+            window.on_next_frame(move |_, _| {
+                let elapsed_ms = start.elapsed().as_secs_f64() * 1000.;
+                log.event(format_args!(
+                    "view_ready action={name} visible={visible} ready={ready} failed={failed} elapsed_ms={elapsed_ms:.2} view={view}"
                 ));
             });
         }

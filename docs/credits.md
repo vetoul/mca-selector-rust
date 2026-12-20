@@ -8,7 +8,7 @@ This project is licensed under the [MIT license](../LICENSE). It is independent 
 
 [Querz/MCA Selector](https://github.com/Querz/mcaselector) supplies the reference behavior, formats and color mapping data, numeric block and biome registries, versioned heightmap tables and the [19 language files](https://github.com/Querz/mcaselector/tree/88884a9b41dc834189eb90a872388fb226d77985/src/main/resources/lang) in `rust/data/lang`. Thanks to the [upstream translation contributors](https://github.com/Querz/mcaselector/wiki/Translation).
 
-Rebuild the generated tables with `python scripts/legacy.py PATH_TO_JAVA_CHECKOUT` and `python scripts/heightmaps.py PATH_TO_JAVA_CHECKOUT` from tag 2.9.
+Rebuild the generated tables with `python scripts/legacy.py PATH_TO_JAVA_CHECKOUT` and `python scripts/heightmaps.py PATH_TO_JAVA_CHECKOUT` from tag 2.9. [PrismarineJS’s legacy block registry](https://github.com/PrismarineJS/minecraft-data/blob/0472b895985a7be903a86dfd8ce814c1edb8d8d2/data/pc/common/legacy.json) provides an independent reference for the additional numeric states, including double slabs.
 
 ## conic-worldmap
 

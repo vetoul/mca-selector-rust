@@ -49,6 +49,39 @@ impl Plan {
     }
 }
 
+/// Revisit the camera between regions. Holding this lock across decoding
+/// or SQLite access would block input while a worker is reading a region.
+#[derive(Default, Clone)]
+pub(super) struct Demand(Arc<std::sync::Mutex<Option<View>>>);
+
+#[derive(Clone, Copy)]
+struct View {
+    epoch: u64,
+    stride: usize,
+    bounds: [i32; 4],
+}
+
+impl Demand {
+    pub(super) fn cancel(&self) {
+        self.set(None);
+    }
+
+    fn set(&self, view: Option<View>) {
+        *self.0.lock().unwrap() = view;
+    }
+
+    fn wants(&self, epoch: u64, stride: usize, Region(x, z): Region) -> bool {
+        let Some(view) = *self.0.lock().unwrap() else {
+            return false;
+        };
+        let [left, top, right, bottom] = view.bounds;
+        view.epoch == epoch
+            && view.stride == stride
+            && (left..=right).contains(&x)
+            && (top..=bottom).contains(&z)
+    }
+}
+
 impl Studio {
     pub(super) fn preview_tiles(&mut self, headers: bool) -> (Vec<Tile>, Option<Coverage>) {
         let Some(w) = &self.world else {
@@ -60,6 +93,7 @@ impl Studio {
             Some(self.visible.get(self.camera, w))
         };
         let Some(visible) = visible.filter(|v| v.len() <= MAX_TERRAIN) else {
+            self.demand.cancel();
             self.ready_tiles = 0;
             let coverage = self.coverage_cache.get(
                 self.camera,
@@ -83,6 +117,12 @@ impl Studio {
         self.ready_tiles = if headers { visible.len() } else { 0 };
         let mut tiles = Vec::with_capacity(visible.len());
         let can_queue = matches!(self.cache_clear, CacheClear::Idle);
+        let bounds = self.camera.region_bounds();
+        self.demand.set(plan.filter(|_| can_queue).map(|p| View {
+            epoch: self.epoch,
+            stride: p.stride,
+            bounds,
+        }));
         let mut queue = Vec::new();
         let mut extra = plan.map_or(0, |p| BUDGET - visible.len() * p.pixels());
         // Keep offscreen textures only while there is room for the entire
@@ -91,7 +131,7 @@ impl Studio {
             let capacity = (BUDGET / p.pixels()).min(MAX_TERRAIN);
             let other_lod = self.images.values().any(|img| img.stride != p.stride);
             if other_lod || self.images.len() + self.pending.len() + visible.len() > capacity {
-                let [left, top, right, bottom] = self.camera.region_bounds();
+                let [left, top, right, bottom] = bounds;
                 self.images
                     .retain(|r, _| (left..=right).contains(&r.0) && (top..=bottom).contains(&r.1));
             }
@@ -147,10 +187,18 @@ impl Studio {
                     self.display,
                     group.to_vec(),
                 );
+                let demand = self.demand.clone();
                 self.batches += 1;
                 rayon::spawn(move || {
-                    let result = jobs::render_batch(&world, &regions, overlay, display, p.stride);
-                    let _ = tx.try_send(Message::Tiles(epoch, result));
+                    let rendered =
+                        jobs::render_batch(&world, &regions, overlay, display, p.stride, |r| {
+                            demand.wants(epoch, p.stride, r)
+                        });
+                    let _ = tx.try_send(Message::Tiles {
+                        epoch,
+                        requested: regions,
+                        rendered,
+                    });
                 });
             }
         }
@@ -161,6 +209,33 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::{BUDGET, MAX_TERRAIN, Plan};
+    #[test]
+    fn batches_follow_the_latest_bounds_resolution_and_world() {
+        use super::{Demand, Region, View};
+        let demand = Demand::default();
+        let worker = demand.clone();
+        let view = View {
+            epoch: 7,
+            stride: 16,
+            bounds: [-1, -2, 2, 0],
+        };
+        demand.set(Some(view));
+        let first = Region(-1, -2);
+        let last = Region(2, 0);
+        assert!(worker.wants(7, 16, first) && worker.wants(7, 16, last));
+        assert!(!worker.wants(7, 16, Region(3, 0)));
+        demand.set(Some(View {
+            bounds: [0, 0, 4, 4],
+            ..view
+        }));
+        assert!(!worker.wants(7, 16, first) && worker.wants(7, 16, last));
+        demand.set(Some(View { stride: 1, ..view }));
+        assert!(!worker.wants(7, 16, last) && worker.wants(7, 1, last));
+        demand.set(Some(View { epoch: 8, ..view }));
+        assert!(!worker.wants(7, 16, last));
+        demand.cancel();
+        assert!(!worker.wants(8, 16, last));
+    }
     #[test]
     fn bound_texture_residency() {
         for n in 1..=MAX_TERRAIN {

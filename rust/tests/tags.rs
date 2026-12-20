@@ -206,3 +206,92 @@ fn invalid_mutations_and_stale_inputs_do_not_publish() -> Result<()> {
     assert!(!out.exists());
     Ok(())
 }
+
+/// fastnbt::Value does not expose the element type of empty lists. Compare
+/// named, single-key compounds on the wire so a lost type cannot pass.
+fn check_raw_edit(
+    input: &[u8],
+    expected: &[u8],
+    change: impl FnOnce(&mut Document) -> Result<()>,
+) -> Result<()> {
+    use mca_selector::{region::Reader, selection::Region};
+    let temp = tempfile::tempdir()?;
+    let src = temp.path().join("source");
+    let out = temp.path().join("copy");
+    fs::create_dir_all(src.join("region"))?;
+    let file = src.join("region/r.0.0.mca");
+    let mut writer = Writer::create(&file)?;
+    writer.push(0, 900, &encode_as(input, 2)?)?;
+    writer.finish()?;
+    let original = fs::read(&file)?;
+    let world = World::open(&src)?;
+    let mut doc = Document::open(&world, &selection())?;
+    change(&mut doc)?;
+    apply(&world, &selection(), Edit::Tags(&doc), &out)?;
+    assert_eq!(fs::read(file)?, original);
+    let mut data = Vec::new();
+    Reader::open(&out.join("region"), Region(0, 0))?.decode(0, &mut Vec::new(), &mut data)?;
+    assert_eq!(data, expected);
+    Ok(())
+}
+
+#[test]
+fn renamed_typed_empty_list_keeps_its_declared_type() -> Result<()> {
+    check_raw_edit(
+        b"\x0a\0\x01R\x09\0\x01a\x03\0\0\0\0\0",
+        b"\x0a\0\x01R\x09\0\x06\xed\xa0\xbd\xed\xb8\x80\x03\0\0\0\0\0",
+        |doc| doc.change("region", &path("a"), Mutation::Rename("😀")),
+    )
+}
+
+#[test]
+fn empty_list_types_follow_drag_swap_and_delete() -> Result<()> {
+    fn root(types: &[u8]) -> Vec<u8> {
+        let mut wire = b"\x0a\0\x01R\x09\0\x01a\x0a".to_vec();
+        wire.extend((types.len() as u32).to_be_bytes());
+        for &ty in types {
+            wire.extend([9, 0, 1, b'x', ty, 0, 0, 0, 0, 0]);
+        }
+        wire.push(0);
+        wire
+    }
+    let src = root(&[3, 10, 1]);
+    check_raw_edit(&src, &root(&[1, 3, 10]), |doc| {
+        doc.move_row("region", &path("a"), 2, Some(0))
+    })?;
+    check_raw_edit(&src, &root(&[1, 10, 3]), |doc| {
+        doc.change("region", &path("a/0"), Mutation::Shift(2))
+    })?;
+    check_raw_edit(&src, &root(&[10, 1]), |doc| {
+        doc.change("region", &path("a/0"), Mutation::Remove)
+    })
+}
+
+#[test]
+fn removing_last_list_item_keeps_the_list_type() -> Result<()> {
+    check_raw_edit(
+        b"\x0a\0\x01R\x09\0\x01a\x03\0\0\0\x01\0\0\0\x08\0",
+        b"\x0a\0\x01R\x09\0\x01a\x03\0\0\0\0\0",
+        |doc| doc.change("region", &path("a/0"), Mutation::Remove),
+    )
+}
+
+#[test]
+fn empty_list_type_follows_compound_drop_and_lift() -> Result<()> {
+    let start = b"\x0a\0\x01R\x09\0\x01a\x03\0\0\0\0\x0a\0\x01b\0\0";
+    let nested = b"\x0a\0\x01R\x0a\0\x01b\x09\0\x01a\x03\0\0\0\0\0\0";
+    check_raw_edit(start, nested, |doc| doc.move_row("region", &[], 0, Some(1)))?;
+    check_raw_edit(nested, b"\x0a\0\x01R\x09\0\x01a\x03\0\0\0\0\0", |doc| {
+        doc.move_row("region", &path("b"), 0, None)?;
+        doc.change("region", &path("b"), Mutation::Remove)
+    })
+}
+
+#[test]
+fn empty_lists_nested_directly_in_a_list_follow_forward_drag() -> Result<()> {
+    check_raw_edit(
+        b"\x0a\0\x01R\x09\0\x01a\x09\0\0\0\x03\x03\0\0\0\0\x02\0\0\0\0\x06\0\0\0\0\0",
+        b"\x0a\0\x01R\x09\0\x01a\x09\0\0\0\x03\x02\0\0\0\0\x06\0\0\0\0\x03\0\0\0\0\0",
+        |doc| doc.move_row("region", &path("a"), 0, Some(2)),
+    )
+}

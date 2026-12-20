@@ -3,6 +3,7 @@
 use super::{Expr, Mask, Op, Phase, Progress, Query, Region, Selection, Test, World};
 use anyhow::{Result, ensure};
 use rayon::prelude::*;
+use std::mem::size_of_val;
 use std::sync::{Arc, Mutex, Weak};
 
 const LIMIT: usize = 32 * 1024 * 1024;
@@ -28,63 +29,130 @@ struct Data {
 // is lossless, even for the full signed i64 range and negative positions.
 enum Column {
     Constant(i64),
-    Bytes(i64, Box<[u8; 1024]>),
-    Shorts(i64, Box<[u16; 1024]>),
-    Ints(i64, Box<[u32; 1024]>),
-    Full(Box<Row>),
+    Bytes(i64, Box<[u8]>),
+    Shorts(i64, Box<[u16]>),
+    Ints(i64, Box<[u32]>),
+    Full(Box<[i64]>),
 }
 
 impl Column {
+    // Values follow the world's immutable occupancy mask in ascending slot
+    // order. A restricted search uses the same mask to map offsets back to
+    // slots. Never use the restricted mask to compute those offsets.
     fn pack(mask: Mask, row: Box<Row>) -> Self {
         let (mut low, mut high) = (i64::MAX, i64::MIN);
         for i in mask.indices() {
             low = low.min(row[i]);
             high = high.max(row[i]);
         }
-        // Unoccupied entries may wrap and are never read. The mask is
-        // immutable within one open World.
+        if mask.is_empty() || low == high {
+            return Self::Constant(low);
+        }
+        fn packed<T>(mask: Mask, value: impl Fn(usize) -> T) -> Box<[T]> {
+            if mask == Mask::FULL {
+                return Box::new(std::array::from_fn::<_, 1024, _>(value));
+            }
+            let mut entries = Vec::with_capacity(mask.len() as usize);
+            entries.extend(mask.indices().map(value));
+            entries.into_boxed_slice()
+        }
         let delta = |i: usize| row[i].wrapping_sub(low);
         match high.abs_diff(low) {
-            0 => Self::Constant(low),
-            1..=255 => Self::Bytes(low, Box::new(std::array::from_fn(|i| delta(i) as u8))),
-            256..=65535 => Self::Shorts(low, Box::new(std::array::from_fn(|i| delta(i) as u16))),
-            65536..=4294967295 => {
-                Self::Ints(low, Box::new(std::array::from_fn(|i| delta(i) as u32)))
-            }
-            _ => Self::Full(row),
+            ..=255 => Self::Bytes(low, packed(mask, |i| delta(i) as u8)),
+            256..=65535 => Self::Shorts(low, packed(mask, |i| delta(i) as u16)),
+            65536..=4294967295 => Self::Ints(low, packed(mask, |i| delta(i) as u32)),
+            _ if mask == Mask::FULL => Self::Full(row),
+            _ => Self::Full(packed(mask, |i| row[i])),
         }
     }
 
     fn heap_bytes(&self) -> usize {
         match self {
             Self::Constant(_) => 0,
-            Self::Bytes(..) => 1024,
-            Self::Shorts(..) => 2048,
-            Self::Ints(..) => 4096,
-            Self::Full(_) => 8192,
+            Self::Bytes(_, row) => size_of_val(row.as_ref()),
+            Self::Shorts(_, row) => size_of_val(row.as_ref()),
+            Self::Ints(_, row) => size_of_val(row.as_ref()),
+            Self::Full(row) => size_of_val(row.as_ref()),
         }
     }
 
-    fn select(&self, mask: Mask, op: Op, threshold: i64) -> Mask {
-        fn collect(mask: Mask, op: Op, threshold: i64, value: impl Fn(usize) -> i64) -> Mask {
+    fn select(&self, occupied: Mask, active: Mask, op: Op, threshold: i64) -> Mask {
+        debug_assert_eq!(active.intersect(occupied), active);
+        if active.is_empty() {
+            return active;
+        }
+        fn collect(
+            occupied: Mask,
+            active: Mask,
+            op: Op,
+            threshold: i64,
+            value: impl Fn(usize) -> i64,
+        ) -> Mask {
             let mut result = Mask::default();
-            for i in mask.indices() {
-                result.set(i, op.compare(value(i), threshold));
+            if active == Mask::FULL {
+                // Each word is independent. Accumulate it in a register
+                // instead of updating the result array 1,024 times.
+                for (i, word) in result.0.iter_mut().enumerate() {
+                    let mut hits = 0;
+                    for bit in 0..64 {
+                        hits |= u64::from(op.compare(value(i * 64 + bit), threshold)) << bit;
+                    }
+                    *word = hits;
+                }
+            } else if occupied == Mask::FULL {
+                for i in active.indices() {
+                    result.set(i, op.compare(value(i), threshold));
+                }
+            } else if active == occupied {
+                let mut offset = 0;
+                for (word, mut bits) in result.0.iter_mut().zip(occupied.0) {
+                    let mut hits = 0;
+                    while bits != 0 {
+                        let bit = bits.isolate_lowest_one();
+                        if op.compare(value(offset), threshold) {
+                            hits |= bit;
+                        }
+                        offset += 1;
+                        bits &= bits - 1;
+                    }
+                    *word = hits;
+                }
+            } else {
+                // Rank within a 64-slot word lets small selections skip
+                // unrelated values while retaining the original offsets.
+                let mut base = 0;
+                for (word, (&all, mut bits)) in occupied.0.iter().zip(active.0).enumerate() {
+                    while bits != 0 {
+                        let bit = bits.isolate_lowest_one();
+                        let offset = base + (all & (bit - 1)).count_ones() as usize;
+                        if op.compare(value(offset), threshold) {
+                            result.0[word] |= bit;
+                        }
+                        bits &= bits - 1;
+                    }
+                    base += all.count_ones() as usize;
+                }
             }
             result
         }
         match self {
             Self::Constant(v) => {
                 if op.compare(*v, threshold) {
-                    mask
+                    active
                 } else {
                     Mask::default()
                 }
             }
-            Self::Bytes(base, row) => collect(mask, op, threshold, |i| *base + i64::from(row[i])),
-            Self::Shorts(base, row) => collect(mask, op, threshold, |i| *base + i64::from(row[i])),
-            Self::Ints(base, row) => collect(mask, op, threshold, |i| *base + i64::from(row[i])),
-            Self::Full(row) => collect(mask, op, threshold, |i| row[i]),
+            Self::Bytes(base, row) => collect(occupied, active, op, threshold, |i| {
+                *base + i64::from(row[i])
+            }),
+            Self::Shorts(base, row) => collect(occupied, active, op, threshold, |i| {
+                *base + i64::from(row[i])
+            }),
+            Self::Ints(base, row) => collect(occupied, active, op, threshold, |i| {
+                *base + i64::from(row[i])
+            }),
+            Self::Full(row) => collect(occupied, active, op, threshold, |i| row[i]),
         }
     }
 }
@@ -155,11 +223,12 @@ impl FilterIndex {
                 .par_iter()
                 .map(|(region, column)| -> Result<_> {
                     check()?;
-                    let mut mask = world.regions[region];
+                    let occupied = world.regions[region];
+                    let mut mask = occupied;
                     if let Some(only) = limit {
                         mask = mask.intersect(only.mask(*region));
                     }
-                    let selected = column.select(mask, *op, *threshold);
+                    let selected = column.select(occupied, mask, *op, *threshold);
                     progress.finish_region();
                     Ok((*region, selected))
                 })
@@ -219,12 +288,12 @@ mod tests {
     fn packed_columns_preserve_signed_extremes_and_holes() {
         for (low, high, bytes) in [
             (i64::MIN, i64::MIN, 0),
-            (i64::MAX - 255, i64::MAX, 1024),
-            (-129, 127, 2048),
-            (i64::MIN, i64::MIN + 65535, 2048),
-            (-32768, 32768, 4096),
-            (-2147483648, 2147483647, 4096),
-            (i64::MIN, i64::MAX, 8192),
+            (i64::MAX - 255, i64::MAX, 2),
+            (-129, 127, 4),
+            (i64::MIN, i64::MIN + 65535, 4),
+            (-32768, 32768, 8),
+            (-2147483648, 2147483647, 8),
+            (i64::MIN, i64::MAX, 16),
         ] {
             let mut row = Box::new([0; 1024]);
             let mut mask = Mask::default();
@@ -239,9 +308,74 @@ mod tests {
                     let mut expected = Mask::default();
                     expected.set(0, op.compare(low, threshold));
                     expected.set(1023, op.compare(high, threshold));
-                    assert_eq!(column.select(mask, op, threshold), expected);
+                    assert_eq!(column.select(mask, mask, op, threshold), expected);
+                    for slot in [0, 1023] {
+                        let mut subset = Mask::default();
+                        subset.set(slot, true);
+                        assert_eq!(
+                            column.select(mask, subset, op, threshold),
+                            expected.intersect(subset)
+                        );
+                    }
                 }
             }
+        }
+    }
+
+    /// Exercise only column storage and evaluation. Region reads, metadata
+    /// checks and allocation of the output selection are outside this timing.
+    #[test]
+    #[ignore = "In-memory numeric index benchmark"]
+    fn measure_column_layout() {
+        use std::{hint::black_box, time::Instant};
+        for stride in [1usize, 4, 16, 64] {
+            let mut mask = Mask::default();
+            for slot in (stride - 1..1024).step_by(stride) {
+                mask.set(slot, true);
+            }
+            let count = 1024 * stride;
+            let rows: Vec<_> = (0..count)
+                .map(|n| {
+                    let r = Region(n as i32, 0);
+                    let row = Box::new(std::array::from_fn(|slot| {
+                        ((n * 193 + slot * 317) % 12000) as i64
+                    }));
+                    (r, Column::pack(mask, row))
+                })
+                .collect();
+            let bytes = std::mem::size_of_val(rows.as_slice())
+                + rows.iter().map(|(_, c)| c.heap_bytes()).sum::<usize>();
+            let mut times = Vec::new();
+            let mut checks = 0;
+            for k in 0..13 {
+                let threshold = 700 + k * 830;
+                let start = Instant::now();
+                let hits: u32 = black_box(&rows)
+                    .iter()
+                    .map(|(_, column)| column.select(mask, mask, Op::Lt, threshold).len())
+                    .sum();
+                let ms = start.elapsed().as_secs_f64() * 1000.;
+                if k >= 2 {
+                    times.push(ms);
+                }
+                let expected: u32 = (0..count)
+                    .map(|n| {
+                        (stride - 1..1024)
+                            .step_by(stride)
+                            .filter(|slot| ((n * 193 + slot * 317) % 12000) < threshold as usize)
+                            .count() as u32
+                    })
+                    .sum();
+                assert_eq!(hits, expected);
+                checks += hits;
+            }
+            times.sort_by(f64::total_cmp);
+            eprintln!(
+                "occupied={} regions={count} bytes={bytes} fits={} matches={checks} median_ms={:.3}",
+                mask.len(),
+                bytes <= LIMIT,
+                times[times.len() / 2]
+            );
         }
     }
 

@@ -102,17 +102,15 @@ impl Studio {
         let filter = self.filter.clone();
         let trace = self.timing.as_ref().map(|t| t.trace());
         let selection = self.selected.clone();
-        let progress = Arc::new(Progress::default());
-        self.filtering = Some(progress.clone());
-        self.start(
+        self.start_scan(
             if purpose == Purpose::Grow {
-                "Growing selection…"
+                ScanKind::Grow
             } else {
-                "Filtering chunks…"
+                ScanKind::Filter
             },
-            move || {
+            move |progress| {
                 let start = std::time::Instant::now();
-                let found = filter.execute(&world, &selection, &progress, purpose)?;
+                let found = filter.execute(&world, &selection, progress, purpose)?;
                 if purpose == Purpose::Select
                     && let Some(trace) = trace
                 {
@@ -144,10 +142,8 @@ impl Studio {
             return;
         }
         let seed = self.selected.clone();
-        let progress = Arc::new(Progress::default());
-        self.filtering = Some(progress.clone());
-        self.start("Reading structure references…", move || {
-            let found = mca_selector::structures::include_connected(&world, &seed, &progress)?;
+        self.start_scan(ScanKind::Structures, move |progress| {
+            let found = mca_selector::structures::include_connected(&world, &seed, progress)?;
             Ok(Update::Selection(seed, found))
         });
     }

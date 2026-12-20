@@ -81,7 +81,11 @@ pub enum Update {
 pub enum Message {
     Fields(Result<mca_selector::changes::fields::Current>),
     Job(Result<Update>),
-    Tiles(u64, Vec<(Region, Result<Image>)>),
+    Tiles {
+        epoch: u64,
+        requested: Vec<Region>,
+        rendered: Vec<(Region, Result<Image>)>,
+    },
     Markers(u64, Region, Result<mca_selector::structures::Markers>),
 }
 
@@ -500,10 +504,12 @@ pub fn render_batch(
     overlay: Option<Overlay>,
     display: tiles::Display,
     stride: usize,
+    wanted: impl Fn(Region) -> bool,
 ) -> Vec<(Region, Result<Image>)> {
     let mut cache = None;
     regions
         .iter()
+        .filter(|&&r| wanted(r))
         .map(|&r| {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let tiles = match &cache {

@@ -5,6 +5,22 @@ use crate::language::LANGUAGES;
 use std::cell::RefCell;
 
 const LABELS: &[(&str, &str)] = &[
+    ("Summing selection…", "dialog.progress.title.summing"),
+    ("Opening world…", "dialog.progress.title.loading_world"),
+    ("Reloading world…", "dialog.progress.title.loading_world"),
+    ("Writing image…", "dialog.progress.title.saving_image"),
+    (
+        "Saving map screenshot…",
+        "dialog.progress.title.saving_image",
+    ),
+    (
+        "Copying selected chunks…",
+        "dialog.progress.title.exporting_selection",
+    ),
+    (
+        "Copying matching chunks…",
+        "dialog.progress.title.exporting_filtered_chunks",
+    ),
     ("Entities", "dialog.settings.world.paths.entities"),
     ("Paths", "dialog.settings.world.paths"),
     ("Saves folder", "dialog.settings.global.misc.mc_saves_dir"),

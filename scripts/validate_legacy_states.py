@@ -53,7 +53,14 @@ def additions(checkout, mapping):
             if name.endswith("_top"):
                 assert "type=top" in external
             changes.setdefault(name, set()).add(state)
-    assert sum(map(len, changes.values())) == 193
+    # Every vanilla double-slab state should now have a name, including
+    # the seamless variants that flatten to distinct full blocks.
+    known = set.union(*changes.values())
+    for key in registry:
+        block, meta = map(int, key.split(":"))
+        if block in {43, 125, 181, 204}:
+            assert block * 16 + meta in known, key
+    assert sum(map(len, changes.values())) == 220
     return changes, baseline
 
 
@@ -91,7 +98,7 @@ def main():
     args = parser.parse_args()
     changes, baseline = additions(args.checkout, args.mapping)
     states = sorted(set.union(*changes.values()))
-    assert len(states) == 191
+    assert len(states) == 218
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         world = root / "generated"
@@ -117,9 +124,13 @@ def main():
                                timeout=60, capture_output=True)
         assert error.returncode and b"overlapping numeric" in error.stderr and not dst.exists()
         first = root / "single targets"
-        rules = ",".join(name + "=gold_block" for name in names if name != "mushroom_stem")
+        # Petrified oak overlaps the reference's historical oak names.
+        # Apply its more specific rule separately, as for mushroom stems.
+        separate = {"mushroom_stem", "petrified_oak_slab"}
+        rules = ",".join(name + "=gold_block" for name in names if name not in separate)
         run(*cmd, "-m", "change", "--fields", f'ReplaceBlocks="{rules}"', "-o", first)
-        run(args.exe, "-w", first, "-m", "change", "--fields", "ReplaceBlocks=mushroom_stem=gold_block",
+        finish = ",".join(name + "=gold_block" for name in sorted(separate))
+        run(args.exe, "-w", first, "-m", "change", "--fields", f'ReplaceBlocks="{finish}"',
             "-o", dst)
         count = 0
         for old, new in zip(records(world / REGION), records(dst / REGION), strict=True):

@@ -148,6 +148,50 @@ $env:MCA_SELECTOR_TILE_REGION = (Resolve-Path "path/to/1.19.4.mca").Path
 cargo test --release --locked --test preview -- --ignored --nocapture
 ```
 
+## Zooming during a scan
+
+A hidden GPUI window fits the generated world, turns on Activity and requests 48 coarse tiles. After a 20 ms timer it resets zoom to 100%. Timing starts with the zoom command and ends when a draw has all four center tiles at full resolution with no pending work. It includes map rendering and scheduling. It excludes monitor presentation and Java.
+
+| Generated world | Earlier median | Current median | Earlier p95 | Current p95 |
+|---|---:|---:|---:|---:|
+| 4,194,304 single-state chunks | 22.36 ms | 19.71 ms | 36.69 ms | 36.33 ms |
+| 2,166,784 terrain chunks | 38.34 ms | 20.98 ms | 53.29 ms | 37.77 ms |
+
+Both builds ran the same GPUI test on Windows with 12 Rayon threads. The earlier scheduler finished every assigned region. The revised scheduler checks the camera between regions and skips obsolete requests. Eight pairs of launches alternated order, each with an empty SQLite cache. Each launch ran two warmups and seven timed jumps. The table pools 56 samples per build and fixture. The p95 is the 54th fastest sample. Results for the simpler fixture overlap substantially.
+
+To run the current implementation, use a fresh PowerShell session and an unused output directory. Allow 9 GiB for the terrain fixture. To repeat on the larger fixture, omit `--terrain`, change `--side` to 64 and allow 17 GiB.
+
+```powershell
+cargo run --release --locked -- -m fixture --side 46 --terrain -o target/jump-world
+$env:MCA_SELECTOR_BENCH_WORLD = (Resolve-Path target/jump-world).Path
+$env:RAYON_NUM_THREADS = '12'
+$env:LOCALAPPDATA = (New-Item -ItemType Directory -Path "target/jump-$([guid]::NewGuid())").FullName
+cargo test --release --locked --bin mca-selector zoom_during_activity -- --ignored --nocapture
+```
+
+## Repeated numeric filters
+
+These measurements compare two Rust index layouts. The desktop keeps the most recent eligible field for adjusting filter thresholds. The old layout stored a value for every slot in a nonconstant region. The new layout stores values only for generated chunks, using the world’s existing occupancy mask to recover coordinates.
+
+| Chunks per region | Regions | Previous MiB | Current MiB | Previous ms | Current ms |
+|---:|---:|---:|---:|---:|---:|
+| 1,024 | 1,024 | 2.031 | 2.039 | 1.482 | 0.853 |
+| 256 | 4,096 | 8.125 | 2.156 | 1.475 | 1.349 |
+| 64 | 16,384 | 32.500 | 2.625 | 2.406 | 1.249 |
+| 16 | 65,536 | 130.000 | 4.500 | 6.768 | 2.430 |
+
+Each row covers 1,048,576 generated values stored as 16-bit offsets. Sizes include the vector and its payloads, excluding allocator overhead. Dense regions need eight more bytes per region for the length of the array. The benchmark bypasses the 32 MiB limit to measure both layouts. In the editor, the previous layout would discard the index in the last two cases and read the regions again.
+
+The timings cover a single worker evaluating a threshold and counting the matches in memory. Eight pairs alternated launch order. The table reports the median of each build’s eight medians, each based on 11 thresholds after two warmups. Each run checked its counts against the input formula. To repeat the current measurements run `cargo test --release --locked --no-default-features --lib measure_column_layout -- --ignored --nocapture`.
+
+A separate 12-worker test used 4,194,304 generated chunks on disk. After building an 8.156 MiB index, changing the InhabitedTime threshold took a median 5.50 ms including file metadata checks. Reading the regions again took 1,609.31 ms. Ten pairs alternated order after a warmup. Both selections matched the generator’s coordinate formula for every chunk in all 11 runs. This test excludes drawing, selection history and CSV output.
+
+```powershell
+$env:MCA_SELECTOR_SCALE_FIXTURE = (Resolve-Path target/scale-world).Path # generated with --side 64
+$env:RAYON_NUM_THREADS = '12'
+cargo test --release --locked --no-default-features --test filter_index time_threshold_edits -- --ignored --nocapture
+```
+
 ## Reproduce the CLI benchmarks
 
 Use new output paths. Run from the repository root in PowerShell 7 with the reference JAR available locally. The import check needs Python, NumPy and nbtlib.

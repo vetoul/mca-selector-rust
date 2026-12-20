@@ -1,10 +1,7 @@
 //! Sum the active overlay on generated chunks in the current selection.
 //! Results are tied to both the selection and the configured metric.
 use super::*;
-use mca_selector::{
-    overlay::{Overlay, Statistics},
-    query::Progress,
-};
+use mca_selector::overlay::{Overlay, Statistics};
 
 impl Studio {
     pub(super) fn sum_selection(&mut self) {
@@ -30,12 +27,9 @@ impl Studio {
             return;
         }
         let selection = self.selected.clone();
-        let progress = Arc::new(Progress::default());
         self.statistics = None;
-        self.filtering = Some(progress.clone());
-        self.summing = true;
-        self.start("Summing selection…", move || {
-            let stats = overlay.statistics(&world, &selection, Some(&progress))?;
+        self.start_scan(ScanKind::Sum, move |progress| {
+            let stats = overlay.statistics(&world, &selection, Some(progress))?;
             Ok(Update::Statistics(overlay, stats))
         });
     }

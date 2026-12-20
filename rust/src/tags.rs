@@ -1,5 +1,6 @@
 //! Typed single-chunk edits. Keep original bytes for an optimistic concurrency check.
 use crate::{
+    nbt_wire::{IndexEdit, ListEdit},
     packing::Packing,
     region::{LAYERS, Reader},
     selection::{Region, Selection},
@@ -185,7 +186,7 @@ fn shifted(i: usize, by: isize, len: usize) -> Result<usize> {
         .filter(|&n| n < len)
         .context("cannot move past the end")
 }
-fn update(root: &mut Value, path: &[String], change: Mutation<'_>) -> Result<()> {
+fn update<'p>(root: &mut Value, path: &'p [String], change: Mutation<'_>) -> Result<ListEdit<'p>> {
     let (node, key) = if matches!(change, Mutation::Insert(..)) {
         (container_mut(root, path)?, "")
     } else {
@@ -212,6 +213,7 @@ fn update(root: &mut Value, path: &[String], change: Mutation<'_>) -> Result<()>
                 );
                 let value = map.remove(key).context("missing tag")?;
                 map.insert(name.into(), value);
+                return Ok(ListEdit::keys(&path[..path.len() - 1], &[key], &[name]));
             }
             Mutation::Remove => {
                 map.remove(key).context("missing tag")?;
@@ -225,12 +227,23 @@ fn update(root: &mut Value, path: &[String], change: Mutation<'_>) -> Result<()>
                 items[i] = parse(text)?;
             }
             Mutation::Remove => {
-                items.remove(at(key, items.len())?);
+                let i = at(key, items.len())?;
+                items.remove(i);
+                return Ok(ListEdit::Entries {
+                    parent: &path[..path.len() - 1],
+                    from: i,
+                    edit: IndexEdit::Remove,
+                });
             }
             Mutation::Shift(by) => {
                 let i = at(key, items.len())?;
                 let j = shifted(i, by, items.len())?;
                 items.swap(i, j);
+                return Ok(ListEdit::Entries {
+                    parent: &path[..path.len() - 1],
+                    from: i,
+                    edit: IndexEdit::Swap(j),
+                });
             }
             Mutation::Rename(_) => bail!("list entries cannot be renamed"),
         },
@@ -254,7 +267,7 @@ fn update(root: &mut Value, path: &[String], change: Mutation<'_>) -> Result<()>
         }
         _ => bail!("this tag cannot hold child entries"),
     }
-    Ok(())
+    Ok(ListEdit::Unchanged)
 }
 
 /// Move the item to its new index, preserving the order of all other items.
@@ -271,15 +284,33 @@ fn reorder<T>(values: &mut [T], from: usize, to: usize) -> Result<()> {
     Ok(())
 }
 
-fn relocate_row(root: &mut Value, path: &[String], from: usize, to: Option<usize>) -> Result<()> {
+fn relocate_row<'p>(
+    root: &mut Value,
+    path: &'p [String],
+    from: usize,
+    to: Option<usize>,
+) -> Result<ListEdit<'p>> {
     ensure!(to != Some(from), "Choose a different row");
     let source = container_mut(root, path)?;
     if let Some(index) = to {
         match source {
-            Value::List(items) => return reorder(items, from, index),
-            Value::ByteArray(items) => return reorder(items, from, index),
-            Value::IntArray(items) => return reorder(items, from, index),
-            Value::LongArray(items) => return reorder(items, from, index),
+            Value::List(items) => {
+                reorder(items, from, index)?;
+                return Ok(ListEdit::Entries {
+                    parent: path,
+                    from,
+                    edit: IndexEdit::Move(index),
+                });
+            }
+            Value::ByteArray(items) => {
+                return reorder(items, from, index).map(|_| ListEdit::Unchanged);
+            }
+            Value::IntArray(items) => {
+                return reorder(items, from, index).map(|_| ListEdit::Unchanged);
+            }
+            Value::LongArray(items) => {
+                return reorder(items, from, index).map(|_| ListEdit::Unchanged);
+            }
             _ => {}
         }
     }
@@ -306,8 +337,21 @@ fn relocate_row(root: &mut Value, path: &[String], from: usize, to: Option<usize
         !dest.contains_key(&key),
         "A tag named {key} already exists there"
     );
+    let edit = if to.is_some() {
+        ListEdit::keys(
+            path,
+            &[&key],
+            &[target.last().context("Missing destination")?, &key],
+        )
+    } else {
+        ListEdit::keys(
+            &path[..target.len()],
+            &[path.last().context("Already at the root")?, &key],
+            &[&key],
+        )
+    };
     dest.insert(key, value);
-    Ok(())
+    Ok(edit)
 }
 
 impl Document {
@@ -394,21 +438,26 @@ impl Document {
             let Value::LongArray(words) = container_mut(root, path)? else {
                 bail!("Bit fields require a long array")
             };
-            packing.set(words, index, value)
+            packing.set(words, index, value)?;
+            Ok(ListEdit::Unchanged)
         })
     }
 
-    fn modify(&mut self, layer: &str, change: impl FnOnce(&mut Value) -> Result<()>) -> Result<()> {
+    fn modify<'p>(
+        &mut self,
+        layer: &str,
+        change: impl FnOnce(&mut Value) -> Result<ListEdit<'p>>,
+    ) -> Result<()> {
         let layer = self
             .layers
             .iter_mut()
             .find(|l| l.name == layer)
             .context("layer absent")?;
         let mut value = layer.value.as_ref().clone();
-        change(&mut value)?;
+        let edit = change(&mut value)?;
         validate(&value, 0)?;
         let input = layer.edited.as_deref().unwrap_or(&layer.original);
-        let encoded = crate::nbt_wire::encode(&value, input)?;
+        let encoded = crate::nbt_wire::encode_edit(&value, input, &edit)?;
         layer.value = Arc::new(value);
         layer.edited = Some(encoded.into());
         Ok(())

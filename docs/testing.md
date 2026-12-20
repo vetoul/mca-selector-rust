@@ -12,6 +12,8 @@ To verify both filter outputs, generate a fixture with `-m fixture --side 4 --te
 
 To check the field editor, generate a new fixture with `-m fixture --side 1 --terrain -o GuiFields`. Run the default filter with radius zero on the entire fixture, then open **Tools → Edit fields**. Set InhabitedTime to 1200 and add LastUpdate with value 56789. Choose **Use fields**, then **Save edited copy** to a new folder. Run `python scripts/validate_field_output.py GuiFields EDITED_PATH` with nbtlib and NumPy. It checks both long values on 85 selected chunks, the other tags, all 939 untouched payloads, timestamps and level.dat.
 
+Run `cargo test --release --locked --test tags` to exercise the single-chunk editor. The tests read the serialized bytes back from an edited copy and check the original region byte for byte. They cover named roots, Unicode renames, moving tags between compounds, dragging or swapping list entries and deleting the last element of a typed list.
+
 ## Terrain and overlays
 
 The Cargo suite checks malformed compression, invalid NBT and missing external payloads at all five terrain resolutions. It verifies that only unreadable slots get a red cross, that SQLite receives no partial tiles and that PNG export fails without publishing a file. Run `cargo test --release --locked --test render` to repeat these checks.
@@ -47,7 +49,7 @@ Run `python scripts/validate_lighting.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.ja
 
 For the generated 1.12.2 fixture, run `python scripts/validate_legacy.py "target/package/MCA Selector/mca-selector-cli.exe" PATH_TO_MCA_SELECTOR_2.9.jar` with the same Python dependencies. It checks 65,536 block states, all timestamps, unselected payloads, numeric biome changes and four selection queries against the Java CLI. Omit the JAR for a Rust-only check.
 
-Run `python scripts/validate_legacy_states.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_SOURCE PATH_TO_LEGACY_JSON --jar PATH_TO_MCA_SELECTOR_2.9.jar` with the [2.9 checkout](https://github.com/Querz/mcaselector/tree/88884a9b41dc834189eb90a872388fb226d77985) and [PrismarineJS's MIT-licensed legacy registry](https://github.com/PrismarineJS/minecraft-data/blob/0472b895985a7be903a86dfd8ce814c1edb8d8d2/data/pc/common/legacy.json). The independent registry is a test input. Its JSON is not bundled. The test checks both Git blob IDs and 193 additional mappings, counts and replaces 782,336 blocks and compares 191 controls with the same low ID bytes and nonzero `Add` nibbles. It also checks that overlapping rules leave no output.
+Run `python scripts/validate_legacy_states.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_SOURCE PATH_TO_LEGACY_JSON --jar PATH_TO_MCA_SELECTOR_2.9.jar` with the [2.9 checkout](https://github.com/Querz/mcaselector/tree/88884a9b41dc834189eb90a872388fb226d77985) and [PrismarineJS's MIT-licensed legacy registry](https://github.com/PrismarineJS/minecraft-data/blob/0472b895985a7be903a86dfd8ce814c1edb8d8d2/data/pc/common/legacy.json). The independent registry is a test input. Its JSON is not bundled. The test checks both Git blob IDs and 220 additional mappings, counts and replaces 892,928 blocks and compares 218 controls with the same low ID bytes and nonzero `Add` nibbles. The check includes every double slab in the registry. It also checks that overlapping rules leave no output.
 
 ## Images and scripts
 

@@ -7,6 +7,9 @@ use anyhow::{Context, Result, bail, ensure};
 use fastnbt::{Tag, Value};
 use std::collections::HashMap;
 
+#[path = "list_types.rs"]
+mod list_types;
+pub(crate) use list_types::{IndexEdit, ListEdit};
 #[path = "counters.rs"]
 mod counters;
 pub(crate) use counters::{CounterEdit, edit_counters};
@@ -72,7 +75,7 @@ impl<'a> Walk<'a> {
         &mut self,
         kind: Tag,
         count: usize,
-        found: &mut impl FnMut(&[Step<'a>], Tag, usize) -> Result<()>,
+        found: &mut impl FnMut(&[Step<'a>], Tag, usize, usize) -> Result<()>,
     ) -> Result<()> {
         ensure!(self.path.len() <= 256, "NBT nesting limit exceeded");
         match kind {
@@ -113,9 +116,13 @@ impl<'a> Walk<'a> {
                     let remaining = self.bytes.len();
                     let item = self.tag()?;
                     let n = self.len()?;
-                    if n == 0 {
-                        found(&self.path, item, remaining)?;
-                    } else if matches!(item, Tag::Compound | Tag::List) {
+                    if n <= 1 {
+                        found(&self.path, item, n, remaining)?;
+                        if n == 0 {
+                            continue;
+                        }
+                    }
+                    if matches!(item, Tag::Compound | Tag::List) {
                         for index in 0..n {
                             self.path.push(Step::Index(index));
                             self.visit(item, 1, found)?;
@@ -133,6 +140,10 @@ impl<'a> Walk<'a> {
 }
 
 pub(crate) fn encode(value: &Value, original: &[u8]) -> Result<Vec<u8>> {
+    encode_edit(value, original, &ListEdit::Unchanged)
+}
+
+pub(crate) fn encode_edit(value: &Value, original: &[u8], edit: &ListEdit<'_>) -> Result<Vec<u8>> {
     let (mut input, name) = Walk::new(original)?;
     let mut out = fastnbt::to_bytes(value)?;
     ensure!(out.len() + name.len() <= LIMIT, "edited NBT exceeds 32 MiB");
@@ -142,20 +153,25 @@ pub(crate) fn encode(value: &Value, original: &[u8]) -> Result<Vec<u8>> {
 
     let mut lists = HashMap::new();
     let mut budget = LIMIT;
-    input.visit(Tag::Compound, 1, &mut |path, item, _| {
-        if item != Tag::End {
+    input.visit(Tag::Compound, 1, &mut |path, item, len, _| {
+        if item != Tag::End && (len == 0 || edit.empties(path)) {
+            let mut path = path.to_vec();
+            if !edit.remap(&mut path) {
+                return Ok(());
+            }
             budget = budget
-                .checked_sub(64 + std::mem::size_of_val(path))
+                .checked_sub(64 + std::mem::size_of_val(path.as_slice()))
                 .context("too many typed empty NBT lists")?;
-            lists.insert(path.to_vec(), u8::from(item));
+            lists.insert(path, u8::from(item));
         }
         Ok(())
     })?;
     if !lists.is_empty() {
         let mut patches = Vec::new();
         let (mut output, _) = Walk::new(&out)?;
-        output.visit(Tag::Compound, 1, &mut |path, item, remaining| {
-            if item == Tag::End
+        output.visit(Tag::Compound, 1, &mut |path, item, len, remaining| {
+            if len == 0
+                && item == Tag::End
                 && let Some(&old) = lists.get(path)
             {
                 patches.push((out.len() - remaining, old));

@@ -32,7 +32,7 @@ fn locate(cursor: &mut Walk<'_>, size: usize, root: bool) -> Result<Locations> {
             ensure!(fields[i].is_none(), "duplicate counter {}", NAMES[i]);
             fields[i] = Some((tag, size - cursor.bytes.len()));
         }
-        cursor.visit(tag, 1, &mut |_, _, _| Ok(()))?;
+        cursor.visit(tag, 1, &mut |_, _, _, _| Ok(()))?;
     }
 }
 

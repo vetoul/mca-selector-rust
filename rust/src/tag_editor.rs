@@ -44,6 +44,7 @@ pub(super) enum Tool {
     Up,
     Down,
     Undo,
+    Redo,
 }
 
 #[derive(Clone)]
@@ -98,10 +99,56 @@ struct Snapshot {
     page: usize,
 }
 
+/// Snapshots before the cursor are undo targets. Those at and after
+/// it are redo targets. Both directions share a single memory budget.
+#[derive(Default)]
+struct History {
+    entries: VecDeque<Snapshot>,
+    cursor: usize,
+}
+
+impl History {
+    fn record(&mut self, before: Snapshot) {
+        self.entries.truncate(self.cursor);
+        self.entries.push_back(before);
+        self.cursor += 1;
+        self.trim();
+    }
+
+    fn step(&mut self, current: Snapshot, forward: bool) -> Result<Snapshot> {
+        let index = if forward {
+            ensure!(self.cursor < self.entries.len(), "No tag changes to redo");
+            self.cursor
+        } else {
+            self.cursor
+                .checked_sub(1)
+                .context("No tag changes to undo")?
+        };
+        let next = std::mem::replace(&mut self.entries[index], current);
+        self.cursor = index + usize::from(forward);
+        self.trim();
+        Ok(next)
+    }
+
+    fn trim(&mut self) {
+        // Keep the nearest revisions when restoring a larger document.
+        let mut bytes: usize = self.entries.iter().map(|s| s.doc.edit_bytes()).sum();
+        while self.entries.len() > 12 || bytes > 16 * 1024 * 1024 {
+            let removed = if self.cursor > self.entries.len() - self.cursor {
+                self.cursor -= 1;
+                self.entries.pop_front()
+            } else {
+                self.entries.pop_back()
+            };
+            bytes -= removed.unwrap().doc.edit_bytes();
+        }
+    }
+}
+
 pub(super) struct Editor {
     packing: Option<Packing>,
     doc: Document,
-    history: VecDeque<Snapshot>,
+    history: History,
     layer: &'static str,
     path: Vec<String>,
     page: usize,
@@ -118,9 +165,19 @@ impl Editor {
             page: 0,
             selected: None,
             confirm: false,
-            history: VecDeque::new(),
+            history: History::default(),
         }
     }
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            doc: self.doc.clone(),
+            layer: self.layer,
+            path: self.path.clone(),
+            packing: self.packing,
+            page: self.page,
+        }
+    }
+
     fn count(&self, root: &Value) -> usize {
         if let (Some(layout), Value::LongArray(words)) = (self.packing, root) {
             layout.count(words)
@@ -249,8 +306,10 @@ impl Editor {
                 self.selected = Some(key);
                 return Ok(());
             }
-            Tool::Undo => {
-                let previous = self.history.pop_back().context("No tag changes to undo")?;
+            Tool::Undo | Tool::Redo => {
+                let previous = self
+                    .history
+                    .step(self.snapshot(), matches!(tool, Tool::Redo))?;
                 self.doc = previous.doc;
                 self.path = previous.path;
                 self.layer = previous.layer;
@@ -262,13 +321,7 @@ impl Editor {
                 self.selected = None;
             }
             _ => {
-                let previous = Snapshot {
-                    doc: self.doc.clone(),
-                    layer: self.layer,
-                    path: self.path.clone(),
-                    packing: self.packing,
-                    page: self.page,
-                };
+                let previous = self.snapshot();
                 if let Tool::Move(from, to) = tool {
                     ensure!(
                         self.packing.is_none(),
@@ -308,17 +361,7 @@ impl Editor {
                     };
                     self.doc.change(self.layer, &path, change)?;
                 }
-                self.history.push_back(previous);
-                while self.history.len() > 12
-                    || self
-                        .history
-                        .iter()
-                        .map(|snapshot| snapshot.doc.edit_bytes())
-                        .sum::<usize>()
-                        > 16 * 1024 * 1024
-                {
-                    self.history.pop_front();
-                }
+                self.history.record(previous);
                 self.selected = None;
                 let count = self.count(self.doc.get(self.layer, &self.path)?.as_ref());
                 self.page = self.page.min(count.saturating_sub(1) / PAGE);
@@ -631,9 +674,11 @@ impl Studio {
         );
         let mut controls = div().flex().flex_col().gap_3().child(
             row()
+                .flex_wrap()
                 .child(label("EDIT TAG"))
                 .child(div().flex_1())
-                .child(button(cx, "Undo", Action::Tag(Tool::Undo), false)),
+                .child(button(cx, "Undo", Action::Tag(Tool::Undo), false))
+                .child(button(cx, "Redo", Action::Tag(Tool::Redo), false)),
         );
         if matches!(root.as_ref(), Value::LongArray(_)) {
             controls = controls
@@ -803,13 +848,13 @@ impl Studio {
 
 #[cfg(test)]
 mod tests {
-    use super::{Editor, Studio};
+    use super::{Editor, Inputs, Studio, Tool};
     use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext, point, px};
     use mca_selector::{fixture, selection::Selection, tags::Document, world::World};
     use std::sync::Arc;
 
     #[gpui::test]
-    fn double_click_name_then_enter_and_undo(cx: &mut TestAppContext) {
+    fn double_click_name_then_enter_undo_and_redo(cx: &mut TestAppContext) {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("test");
         fixture::generate(&path, 1, false).unwrap();
@@ -857,5 +902,97 @@ mod tests {
             assert!(!doc.dirty());
             assert!(doc.get("region", &["InhabitedTime".into()]).is_ok());
         });
+        for key in ["ctrl-shift-z", "ctrl-y"] {
+            cx.simulate_keystrokes(key);
+            view.read_with(cx, |v, _| {
+                let doc = &v.inspector.as_ref().unwrap().doc;
+                assert!(doc.dirty(), "{}: {}", key, v.status);
+                assert!(doc.get("region", &["Visited".into()]).is_ok());
+            });
+            cx.simulate_keystrokes("ctrl-z");
+        }
+    }
+
+    #[test]
+    fn packed_history_restores_layout_and_the_saved_copy() -> anyhow::Result<()> {
+        use mca_selector::operations::{Edit, apply};
+        let temp = tempfile::tempdir()?;
+        let source = temp.path().join("sample");
+        let output = temp.path().join("edited");
+        fixture::generate(&source, 1, true)?;
+        let world = World::open(&source)?;
+        let mut selection = Selection::default();
+        selection.set(0, 0, true);
+        let mut editor = Editor::new(Document::open(&world, &selection)?);
+        editor.path = ["sections", "0", "block_states", "data"]
+            .map(String::from)
+            .to_vec();
+        let mut input = Inputs {
+            bits: "4".into(),
+            ..Inputs::default()
+        };
+        editor.apply(Tool::Split(false), &mut input)?;
+        input.index = "37".into();
+        editor.apply(Tool::Jump, &mut input)?;
+        let old = input.value.clone();
+        let new = if old == "1" { "2" } else { "1" };
+        input.value = new.into();
+        editor.apply(Tool::Set, &mut input)?;
+        input.bits = "7".into();
+        editor.apply(Tool::Undo, &mut input)?;
+        assert!(!editor.doc.dirty());
+        assert_eq!((editor.page, input.bits.as_str()), (3, "4"));
+        editor.apply(Tool::Row(37), &mut input)?;
+        assert_eq!(input.value, old);
+        editor.apply(Tool::Raw, &mut input)?;
+        editor.apply(Tool::Redo, &mut input)?;
+        assert_eq!(editor.page, 3);
+        assert_eq!(editor.packing, Some(super::Packing::new(4, false)?));
+        editor.apply(Tool::Row(37), &mut input)?;
+        assert_eq!(input.value, new);
+        apply(&world, &selection, Edit::Tags(&editor.doc), &output)?;
+        for (dir, expected) in [(&output, new), (&source, old.as_str())] {
+            editor.doc = Document::open(&World::open(dir)?, &selection)?;
+            editor.apply(Tool::Row(37), &mut input)?;
+            assert_eq!(input.value, expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn staged_edits_branch_only_on_success_and_limit_the_combined_history() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("test");
+        fixture::generate(&path, 1, false)?;
+        let world = World::open(&path)?;
+        let mut selection = Selection::default();
+        selection.set(0, 0, true);
+        let mut editor = Editor::new(Document::open(&world, &selection)?);
+        let mut inputs = Inputs::default();
+        for i in 0..14 {
+            inputs.name = format!("counter{i}");
+            inputs.value = format!("{i}L");
+            editor.apply(Tool::Insert, &mut inputs)?;
+        }
+        assert_eq!(editor.history.entries.len(), 12);
+        for _ in 0..12 {
+            editor.apply(Tool::Undo, &mut inputs)?;
+        }
+        assert!(editor.apply(Tool::Undo, &mut inputs).is_err());
+        assert!(editor.doc.get("region", &["counter1".into()]).is_ok());
+        assert!(editor.doc.get("region", &["counter2".into()]).is_err());
+        inputs.name = "counter1".into();
+        inputs.value = "13L".into();
+        assert!(editor.apply(Tool::Insert, &mut inputs).is_err());
+        editor.apply(Tool::Redo, &mut inputs)?;
+        assert!(editor.doc.get("region", &["counter2".into()]).is_ok());
+        inputs.name = "branch".into();
+        inputs.value = "45".into();
+        editor.apply(Tool::Insert, &mut inputs)?;
+        assert!(editor.apply(Tool::Redo, &mut inputs).is_err());
+        assert!(editor.doc.get("region", &["branch".into()]).is_ok());
+        assert!(editor.doc.get("region", &["counter3".into()]).is_err());
+        assert_eq!(editor.history.entries.len(), 2);
+        Ok(())
     }
 }

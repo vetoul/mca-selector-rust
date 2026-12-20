@@ -45,6 +45,23 @@ def legacy_states(blocks):
     for name in ("purpur_slab_top", "red_sandstone_slab_top"):
         blocks[name].insert(0, (blocks[name][0] & ~15) | 8)
 
+    # Double slabs have their own block IDs. A seamless stone slab uses
+    # bit 3 and can flatten to a separate smooth block. Append new matches
+    # so existing replacement commands keep their default metadata.
+    for meta, wood in enumerate(("oak", "spruce", "birch", "jungle", "acacia", "dark_oak")):
+        add(wood + "_slab", 125, [meta])
+    for name, block in (("red_sandstone_slab", 181), ("purpur_slab", 204)):
+        add(name, block, [0])
+    add("smooth_red_sandstone", 181, [8])
+    add("petrified_oak_slab", 44, [2])
+    add("petrified_oak_slab_top", 44, [10])
+    seamless = {0: "smooth_stone", 1: "smooth_sandstone", 7: "smooth_quartz"}
+    for meta, material in enumerate(("stone", "sandstone", "petrified_oak", "cobblestone",
+                                     "brick", "stone_brick", "nether_brick", "quartz")):
+        name = material + "_slab"
+        add(name, 43, [meta])
+        add(seamless.get(meta, name), 43, [meta | 8])
+
     # Unambiguous names for legacy blocks. Keep the historical aliases too.
     for new, old in {
         "redstone_wire": "redstone_dust", "spawner": "mob_spawner",

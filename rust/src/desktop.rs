@@ -48,12 +48,18 @@ mod processing;
 use crate::threads::Limits;
 #[path = "preview.rs"]
 mod preview;
+#[cfg(all(test, windows))]
+#[path = "preview_jump.rs"]
+mod preview_jump;
 #[path = "preview_timing.rs"]
 mod preview_timing;
 #[path = "rule_builder.rs"]
 mod rule_builder;
 #[path = "save_status.rs"]
 mod save_status;
+#[path = "scan_status.rs"]
+mod scan_status;
+use scan_status::{Scan, ScanKind};
 #[path = "screenshot.rs"]
 mod screenshot;
 #[path = "shortcuts.rs"]
@@ -255,8 +261,7 @@ struct Studio {
         mca_selector::overlay::Overlay,
         mca_selector::overlay::Statistics,
     )>,
-    summing: bool,
-    filtering: Option<Arc<mca_selector::query::Progress>>,
+    scan: Option<Scan>,
     editing: Option<Editing>,
     status: String,
     error: bool,
@@ -267,6 +272,7 @@ struct Studio {
     busy: bool,
     cache_clear: CacheClear,
     epoch: u64,
+    demand: preview::Demand,
     pending: HashSet<(u64, Region)>,
     batches: usize,
     ready_tiles: usize,
@@ -373,14 +379,14 @@ impl Studio {
             changes: None,
             field_preview: Default::default(),
             statistics: None,
-            summing: false,
-            filtering: None,
+            scan: None,
             editing: None,
             status: "Choose a Java Edition save to begin".into(),
             error: false,
             busy: false,
             cache_clear: CacheClear::Idle,
             epoch: 0,
+            demand: Default::default(),
             pending: Default::default(),
             batches: 0,
             ready_tiles: 0,
@@ -410,12 +416,12 @@ impl Studio {
         // entries together at frame end. Explicit per-image drops repeatedly
         // scan all resident tiles, stalling jumps from large overviews.
         self.images.clear();
-        // Older requests occupy their worker slots until they return.
+        self.demand.cancel();
         self.failed.clear();
     }
     fn apply(&mut self, selection: Arc<Selection>) {
-        if let Some(scan) = &self.filtering {
-            scan.cancel();
+        if let Some(scan) = &self.scan {
+            scan.progress.cancel();
         }
         self.count = self
             .world
@@ -465,14 +471,10 @@ impl Studio {
                         self.status = "Save cancelled".into();
                         continue;
                     }
-                    let summing = std::mem::take(&mut self.summing);
-                    if self.filtering.take().is_some_and(|p| p.cancelled()) {
-                        self.status = if summing {
-                            "Sum cancelled"
-                        } else {
-                            "Filter cancelled"
-                        }
-                        .into();
+                    if let Some(scan) = self.scan.take()
+                        && scan.progress.cancelled()
+                    {
+                        self.status = scan.kind.cancelled().into();
                         continue;
                     }
                     match result {
@@ -657,13 +659,21 @@ impl Studio {
                         }));
                     }
                 }
-                Message::Tiles(epoch, group) => {
+                Message::Tiles {
+                    epoch,
+                    requested,
+                    rendered,
+                } => {
                     self.batches -= 1;
-                    for (r, result) in group {
+                    // Skipped tiles release their reservations too. Until this
+                    // acknowledgment, cache clearing waits for active writers.
+                    for r in requested {
                         self.pending.remove(&(epoch, r));
-                        if self.epoch != epoch {
-                            continue;
-                        }
+                    }
+                    if self.epoch != epoch {
+                        continue;
+                    }
+                    for (r, result) in rendered {
                         match result {
                             Ok(image) => {
                                 if let Some(errors) = &image.unreadable {
@@ -857,8 +867,8 @@ impl Studio {
                 if let Some(p) = &self.writing {
                     p.cancel();
                 }
-                if let Some(scan) = &self.filtering {
-                    scan.cancel();
+                if let Some(scan) = &self.scan {
+                    scan.progress.cancel();
                 }
             }
             Action::Combine(mode) => self.filter.mode = mode,
@@ -1140,6 +1150,10 @@ impl Studio {
                 "escape" => self.act(Action::Tag(Tool::Close), win, cx),
                 "pageup" => self.act(Action::Tag(Tool::Page(-1)), win, cx),
                 "pagedown" => self.act(Action::Tag(Tool::Page(1)), win, cx),
+                "z" if k.modifiers.control && k.modifiers.shift => {
+                    self.act(Action::Tag(Tool::Redo), win, cx)
+                }
+                "y" if k.modifiers.control => self.act(Action::Tag(Tool::Redo), win, cx),
                 "z" if k.modifiers.control => self.act(Action::Tag(Tool::Undo), win, cx),
                 "s" if k.modifiers.control => self.act(Action::Tag(Tool::Save), win, cx),
                 _ => {}
@@ -1149,7 +1163,7 @@ impl Studio {
                 "f5" if self.world.is_some() => Some(Action::Job(Command::Reload)),
                 "escape" if self.history_open => Some(Action::History),
                 "escape" if self.languages_open => Some(Action::Languages),
-                "escape" if self.filtering.is_some() => Some(Action::CancelJob),
+                "escape" if self.scan.is_some() => Some(Action::CancelJob),
                 "escape"
                     if self.tools_open && self.tools.offset.is_none() && self.changes.is_some() =>
                 {
@@ -1294,7 +1308,7 @@ impl Render for Studio {
         self.poll(cx);
         // Scans and writes update an atomic counter between completion messages.
         // Redraw their status at most ten times per second when otherwise idle.
-        if (self.filtering.is_some() || self.writing.is_some()) && !self.progress_timer {
+        if (self.scan.is_some() || self.writing.is_some()) && !self.progress_timer {
             self.progress_timer = true;
             cx.spawn(async move |this, cx| {
                 cx.background_executor()
@@ -1302,7 +1316,7 @@ impl Render for Studio {
                     .await;
                 let _ = this.update(cx, |studio, cx| {
                     studio.progress_timer = false;
-                    if studio.filtering.is_some() || studio.writing.is_some() {
+                    if studio.scan.is_some() || studio.writing.is_some() {
                         cx.notify();
                     }
                 });
@@ -1393,24 +1407,15 @@ impl Render for Studio {
             .unwrap_or_else(|| tr("Scroll to zoom   ·   Shift-drag to paint").into());
         let status = if let Some(status) = self.save_status() {
             status
-        } else if let Some(scan) = &self.filtering {
-            if scan.cancelled() {
-                "Cancelling…".into()
-            } else if scan.completed() == 0 {
-                self.status.clone()
-            } else if self.summing {
-                format!("Summing   ·   {} / {regions} regions", scan.completed())
-            } else if scan.completed() == regions {
-                "Finishing selection…".into()
-            } else {
-                format!("Filtering   ·   {} / {regions} regions", scan.completed())
-            }
-        } else if !overview && !self.pending.is_empty() && !self.error && !self.busy {
-            let ready = self.ready_tiles;
-            format!(
-                "Rendering terrain   ·   {ready} / {} regions",
-                scene.tiles.len()
-            )
+        } else if let Some(scan) = &self.scan {
+            scan.status(regions)
+        } else if !overview
+            && self.ready_tiles < scene.tiles.len()
+            && !self.pending.is_empty()
+            && !self.error
+            && !self.busy
+        {
+            scan_status::region_progress("Rendering terrain", self.ready_tiles, scene.tiles.len())
         } else if self.status == "Ready"
             && let Some((overlay, stats)) = &self.statistics
             && self.map.current().as_ref() == Some(overlay)
@@ -1596,7 +1601,7 @@ impl Render for Studio {
                     .when(self.error, |d| d.text_color(rgb(0xffaaaa)))
                     .child(tr(&status).to_owned()),
             )
-            .when(self.filtering.is_some() || self.can_cancel_save(), |bar| {
+            .when(self.scan.is_some() || self.can_cancel_save(), |bar| {
                 bar.child(button(cx, "Cancel  ·  Esc", Action::CancelJob, false))
             })
             .when(loaded, |d| {
