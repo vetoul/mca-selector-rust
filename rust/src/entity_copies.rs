@@ -1,21 +1,29 @@
-//! Track only entities whose originals survive a paste into the same save.
+//! Give incoming entities fresh identities, except when a move removes
+//! the original entity from the same data file.
 //! Index before starting parallel region writes so that links to passengers
 //! and to entities in later regions can be resolved in a single write pass.
 use super::{Mapping, Tags, Transfer};
 use crate::{
     operations::{WriteProgress, maybe_open},
     sections::{self, Sections},
+    selection::{Mask, Region, Selection},
     world::World,
 };
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::Value;
 use rayon::prelude::*;
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Mutex};
 use uuid::Uuid;
 
 #[derive(Default)]
-pub(super) struct Plan(HashMap<Uuid, Uuid>);
+pub(super) struct Plan {
+    replacements: HashMap<Uuid, Uuid>,
+    // At zero offset, keep the original compressed bytes for every slot
+    // without actors. A link can change even in an actor with no UUID.
+    embedded: Selection,
+    standalone: Selection,
+}
 
 // Skip terrain palettes and other unrelated payloads in the planning pass.
 #[derive(Deserialize, Default)]
@@ -42,27 +50,28 @@ impl Transfer<'_> {
             return Ok(());
         };
         let src = self.source;
-        let same_save = src.base == dst.base
-            || src.layers.region == dst.layers.region
-            || src.layers.entities == dst.layers.entities;
-        let same_dimension = src.layers.region == dst.layers.region;
-        if !same_save
-            || (same_dimension && offset == (0, 0) && sections.is_none_or(|s| s.shift == 0))
-        {
+        let same_files =
+            src.layers.region == dst.layers.region && src.layers.entities == dst.layers.entities;
+        if same_files && offset == (0, 0) && sections.is_none_or(|s| s.shift == 0) {
             return Ok(());
         }
-
+        let identity_only = offset == (0, 0) && sections.is_none() && !self.cross_dimension();
         let from = self.origins(progress)?;
         progress.layer("entity IDs", from.regions.len())?;
-        let ids = from
-            .regions
+        // Fold results into the final index a region at a time. The total
+        // scratch storage depends on the worker count, not the world size.
+        let targets = &self.targets;
+        let output = Mutex::new(&mut self.copies);
+        from.regions
             .par_iter()
-            .map(|(&r, mask)| -> Result<Vec<Uuid>> {
+            .try_for_each(|(&r, mask)| -> Result<()> {
                 progress.check()?;
                 let mut ids = Vec::new();
                 let mut raw = Vec::new();
                 let mut data = Vec::new();
-                let overwritten = self.targets.mask(r);
+                let overwritten = targets.mask(r);
+                let mut embedded = Mask::default();
+                let mut standalone = Mask::default();
                 for layer in ["region", "entities"] {
                     let retained = src.layers.dir(layer) != dst.layers.dir(layer);
                     let mut eligible = *mask;
@@ -80,6 +89,13 @@ impl Transfer<'_> {
                         let (_, bytes) = reader.decode_view(i, &mut raw, &mut data)?;
                         let chunk: Chunk = fastnbt::from_bytes(bytes)?;
                         let entities = chunk.level.map_or(chunk.entities, |v| v.entities);
+                        if identity_only && !entities.is_empty() {
+                            if layer == "region" {
+                                embedded.set(i, true);
+                            } else {
+                                standalone.set(i, true);
+                            }
+                        }
                         for actor in &entities {
                             if let Some(slice) = sections {
                                 let y = sections::index(actor, "Entities")?;
@@ -95,22 +111,51 @@ impl Transfer<'_> {
                         }
                     }
                 }
+                if !ids.is_empty() || !embedded.is_empty() || !standalone.is_empty() {
+                    progress.check()?;
+                    let pairs = ids
+                        .into_iter()
+                        .map(|id| (id, Uuid::new_v4()))
+                        .collect::<Vec<_>>();
+                    let mut plan = output
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("entity index interrupted"))?;
+                    if !embedded.is_empty() {
+                        plan.embedded.set_mask(r, embedded);
+                    }
+                    if !standalone.is_empty() {
+                        plan.standalone.set_mask(r, standalone);
+                    }
+                    plan.replacements.try_reserve(pairs.len())?;
+                    for (id, new) in pairs {
+                        ensure!(
+                            plan.replacements.insert(id, new).is_none(),
+                            "Ambiguous duplicate entity UUID in paste source: {id}"
+                        );
+                    }
+                }
                 progress.prepared();
-                Ok(ids)
+                Ok(())
             })
-            .collect::<Result<Vec<_>>>()?;
-        self.copies.0.try_reserve(ids.iter().map(Vec::len).sum())?;
-        for region in ids {
-            progress.check()?;
-            for id in region {
-                progress.check()?;
-                ensure!(
-                    self.copies.0.insert(id, Uuid::new_v4()).is_none(),
-                    "Ambiguous duplicate entity UUID in paste source: {id}"
-                );
-            }
+    }
+
+    pub(crate) fn identity_edits(&self, layer: &str, r: Region) -> Mask {
+        if self.copies.replacements.is_empty() {
+            return Mask::default();
         }
-        Ok(())
+        match layer {
+            "region" => self.copies.embedded.mask(r),
+            "entities" => self.copies.standalone.mask(r),
+            _ => Mask::default(),
+        }
+    }
+
+    pub(crate) fn remap_identities(&self, payload: &[u8]) -> Result<Option<Vec<u8>>> {
+        let mut root: Value = fastnbt::from_bytes(payload)?;
+        if self.copies.update(sections::body(&mut root)?)? {
+            return Ok(Some(super::verified(root)?));
+        }
+        Ok(None)
     }
 }
 
@@ -171,16 +216,27 @@ fn collect(value: &Value, ids: &mut Vec<Uuid>, depth: usize) -> Result<()> {
 }
 
 impl Plan {
-    pub(super) fn update(&self, t: &mut Tags) -> Result<()> {
-        if !self.0.is_empty() {
+    pub(super) fn update(&self, t: &mut Tags) -> Result<bool> {
+        let mut remap = Remap {
+            ids: &self.replacements,
+            changed: false,
+        };
+        if !self.replacements.is_empty() {
             for key in ["Entities", "entities"] {
-                super::each(t, key, |entity| self.actor(entity, 0))?;
+                super::each(t, key, |entity| remap.actor(entity, 0))?;
             }
         }
-        Ok(())
+        Ok(remap.changed)
     }
+}
 
-    fn actor(&self, t: &mut Tags, depth: usize) -> Result<()> {
+struct Remap<'a> {
+    ids: &'a HashMap<Uuid, Uuid>,
+    changed: bool,
+}
+
+impl Remap<'_> {
+    fn actor(&mut self, t: &mut Tags, depth: usize) -> Result<()> {
         ensure!(
             depth < super::entities::MAX_DEPTH,
             "passenger nesting too deep"
@@ -221,17 +277,18 @@ impl Plan {
         Ok(())
     }
 
-    fn pair(&self, t: &mut Tags, high: &str, low: &str) {
+    fn pair(&mut self, t: &mut Tags, high: &str, low: &str) {
         if let Some(id) = halves(t, high, low)
-            && let Some(new) = self.0.get(&id)
+            && let Some(new) = self.ids.get(&id)
         {
+            self.changed = true;
             let (a, b) = new.as_u64_pair();
             t.insert(high.into(), Value::Long(a as i64));
             t.insert(low.into(), Value::Long(b as i64));
         }
     }
 
-    fn reference(&self, value: &mut Value) {
+    fn reference(&mut self, value: &mut Value) {
         if let Value::Compound(tag) = value {
             self.pair(tag, "UUIDMost", "UUIDLeast");
             self.pair(tag, "M", "L");
@@ -243,10 +300,11 @@ impl Plan {
         }
     }
 
-    fn replace(&self, value: &mut Value) {
-        let Some(new) = parse(value).and_then(|id| self.0.get(&id)) else {
+    fn replace(&mut self, value: &mut Value) {
+        let Some(new) = parse(value).and_then(|id| self.ids.get(&id)) else {
             return;
         };
+        self.changed = true;
         match value {
             Value::IntArray(words) => {
                 for (word, bytes) in words.iter_mut().zip(new.as_bytes().as_chunks::<4>().0) {

@@ -222,6 +222,9 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
     if keep.is_empty() && add.is_empty() {
         return Ok(None);
     }
+    let identities = transfer
+        .map(|plan| plan.identity_edits(layer, r))
+        .unwrap_or_default();
     let mut writer = Writer::create(&dst.join(r.name()))?;
     let (mut buf, mut nbt) = (Vec::new(), Vec::new());
     let mut old_record = Vec::new();
@@ -312,6 +315,13 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
                 codec,
             )?;
             new_record = true;
+        } else if slots[i].is_some() && identities.contains(i) {
+            let codec = reader.decode(j, &mut buf, &mut nbt)?;
+            let plan = transfer.context("missing entity identity plan")?;
+            if let Some(rewritten) = plan.remap_identities(&nbt)? {
+                buf = encode_as(&rewritten, codec)?;
+                new_record = true;
+            }
         } else if let Some(changes) = change.filter(|c| c.needs_nbt(layer)) {
             let old = reader.decode(j, &mut buf, &mut nbt)?;
             let source =

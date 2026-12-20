@@ -231,3 +231,85 @@ fn copy_into_another_dimension_at_the_same_coordinates() -> Result<()> {
     assert_eq!(actors(&out, 32)?, actors(&base, 32)?);
     Ok(())
 }
+
+#[test]
+fn importing_from_a_clone_remaps_the_copy_graph_but_preserves_unmoved_terrain() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (world, selection) = linked(&temp.path().join("base"))?;
+    let (snapshot, _) = linked(&temp.path().join("snapshot"))?;
+    let before = actors(&snapshot.base, 0)?;
+    let right = actors(&snapshot.base, 32)?;
+    for offset in [0, -64] {
+        let out = temp.path().join(format!("out{offset}"));
+        apply(&world, &selection, paste(&snapshot, offset), &out)?;
+        let a = &actors(&out, offset)?[0];
+        let b = &actors(&out, offset + 32)?[0];
+        let child = &list(a, "Passengers")[0];
+        assert_ne!(key(a), key(&before[0]));
+        assert_ne!(key(b), key(&right[0]));
+        assert_ne!(key(child), key(&list(&before[0], "Passengers")[0]));
+        assert_eq!(get(child, "leash"), Some(key(b)));
+        assert_eq!(key(get(b, "Leash").unwrap()), key(a));
+        assert_eq!(get(b, "Owner"), get(&right[0], "Owner"));
+        assert_eq!(get(a, "mod:custom"), get(&before[0], "mod:custom"));
+        if offset == 0 {
+            for file in ["region/r.0.0.mca", "region/r.1.0.mca"] {
+                assert_eq!(
+                    fs::read(out.join(file))?,
+                    fs::read(snapshot.base.join(file))?
+                );
+            }
+        } else {
+            assert_eq!(actors(&out, 0)?, before);
+            assert_eq!(actors(&out, 32)?, right);
+        }
+    }
+    assert_eq!(actors(&world.base, 0)?, before);
+    assert_eq!(actors(&snapshot.base, 0)?, before);
+    Ok(())
+}
+
+#[test]
+fn zero_offset_legacy_import_changes_only_entity_links() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let src = temp.path().join("source");
+    let base = temp.path().join("destination");
+    let a = nbt!({"UUIDMost":-1i64,"UUIDLeast":2i64,"Pos":[2.0,5.0,1.0]});
+    let b = nbt!({"Pos":[3.0,7.0,1.0],"Leash":{"UUIDMost":-1i64,"UUIDLeast":2i64}});
+    let old = nbt!({"DataVersion":1343,"Level":{"xPos":0,"zPos":0,"Entities":[a],"extra":{"UUIDMost":-1i64,"UUIDLeast":2i64}}});
+    let other = nbt!({"DataVersion":1343,"Level":{"xPos":32,"zPos":0,"Entities":[b]}});
+    put(&src, "region", 0, old.clone())?;
+    put(&src, "region", 32, other.clone())?;
+    put(&base, "region", 64, nbt!({"xPos":64,"zPos":0}))?;
+    let mut selection = Selection::default();
+    selection.set(0, 0, true);
+    selection.set(32, 0, true);
+    let out = temp.path().join("out");
+    apply(
+        &World::open(&base)?,
+        &selection,
+        paste(&World::open(&src)?, 0),
+        &out,
+    )?;
+    let read = |r| -> Result<Value> {
+        let mut reader = Reader::open(&out.join("region"), Region(r, 0))?;
+        let mut data = vec![];
+        reader.decode(0, &mut vec![], &mut data)?;
+        Ok(fastnbt::from_bytes(&data)?)
+    };
+    let origin = read(0)?;
+    let dest = read(1)?;
+    let level = get(&origin, "Level").unwrap();
+    let mob = &list(level, "Entities")[0];
+    let linked = get(&list(get(&dest, "Level").unwrap(), "Entities")[0], "Leash").unwrap();
+    for key in ["UUIDMost", "UUIDLeast"] {
+        assert_eq!(get(mob, key), get(linked, key));
+    }
+    let old_level = get(&old, "Level").unwrap();
+    assert_ne!(
+        get(mob, "UUIDMost"),
+        get(&list(old_level, "Entities")[0], "UUIDMost")
+    );
+    assert_eq!(get(level, "extra"), get(old_level, "extra"));
+    Ok(())
+}

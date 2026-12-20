@@ -94,6 +94,45 @@ def validate(root, name, cmd):
     print(name, "verified 5 entities and a passenger, targets, equipment and nested compasses")
 
 
+def validate_identities(root, name, cmd, dx):
+    """A live entity and its passenger are copied, a player is external."""
+    src, dst = root / "source", root / "destination"
+    doc = actors(*START)
+    leader, *_, mob = doc["Entities"]
+    vehicle = [1, 2, 3, 4]
+    passenger = [5, 6, 7, 8]
+    player = [13, 14, 15, 16]
+    leader["UUID"] = nbt.IntArray(vehicle)
+    leader["Passengers"][0]["UUID"] = nbt.IntArray(passenger)
+    mob["Leash"] = nbt.Compound({"UUID": nbt.IntArray(vehicle)})
+    mob["Owner"] = nbt.IntArray(player)
+    before = [put(src, "region", terrain(*START), START), put(src, "entities", doc, START)]
+    base, original = put(dst, "region", terrain(1, 1), (1, 1))
+    (dst / "entities").mkdir()
+    out = root / "out" if name == "rust" else dst
+    scope = root / "source.csv"
+    scope.write_text("0;0;3;7\n", encoding="ascii")
+    output = ["-o", out] if name == "rust" else []
+    run(*cmd, "-m", "import", "-w", dst, "--source-world", src, "--source-selection", scope,
+        "--x-offset", str(dx), "--process-threads", "1", "--write-threads", "1", *output)
+    for file, contents in before:
+        assert file.read_bytes() == contents
+    if name == "rust":
+        assert base.read_bytes() == original
+    (slot, _, record), = records(out / "entities/r.0.0.mca")
+    assert slot == START[0] + dx + 32 * START[1]
+    copy, *_, linked = parse(record)["Entities"]
+    current = list(copy["UUID"])
+    child = list(copy["Passengers"][0]["UUID"])
+    assert current not in [vehicle, passenger, player]
+    assert child not in [vehicle, passenger, player, current]
+    assert list(linked["Owner"]) == player
+    target = list(linked["Leash"]["UUID"])
+    assert target == (current if name == "rust" else vehicle)
+    print(name, f"offset={dx} verified fresh entity IDs and external owner,",
+          "leash followed copy" if target == current else "leash still targets source")
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Run with assertions enabled")
@@ -104,6 +143,9 @@ def main():
     for name, cmd in [("rust", [args.exe.resolve()]), ("java", ["java", "-jar", args.jar.resolve()])]:
         with tempfile.TemporaryDirectory() as tmp:
             validate(Path(tmp), name, cmd)
+        for dx in (0, 2):
+            with tempfile.TemporaryDirectory() as tmp:
+                validate_identities(Path(tmp), name, cmd, dx)
 
 
 if __name__ == "__main__":
