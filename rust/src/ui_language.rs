@@ -7,6 +7,8 @@ use std::cell::RefCell;
 const LABELS: &[(&str, &str)] = &[
     ("Entities", "dialog.settings.world.paths.entities"),
     ("Paths", "dialog.settings.world.paths"),
+    ("Saves folder", "dialog.settings.global.misc.mc_saves_dir"),
+    ("Show log file", "dialog.settings.global.misc.show_log_file"),
     ("POI", "dialog.settings.world.paths.poi"),
     ("Script", "dialog.edit_overlays.tab_script"),
     ("Reading chunk data…", "dialog.edit_nbt.placeholder.loading"),

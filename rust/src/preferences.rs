@@ -1,5 +1,6 @@
 //! Explicit desktop defaults. A preset contains display options only. Never
-//! persist world paths, selections, pasted data, filters or pending changes.
+//! put world paths, selections, pasted data or pending changes into a preset.
+//! The optional starting directory is an independent preference.
 use super::{Grid, Settings, Studio, VerticalView, coordinates::Coordinates};
 use crate::threads::Limits;
 use anyhow::{Result, bail, ensure};
@@ -194,6 +195,41 @@ impl Defaults {
         txn.commit()?;
         Ok(())
     }
+    pub fn set_saves_folder(folder: Option<&Path>) -> Result<()> {
+        Self::write_folder(&Self::path()?, folder)
+    }
+    pub fn save_timing(enabled: bool) -> Result<()> {
+        Self::store(
+            &Self::path()?,
+            "desktop-timing",
+            if enabled { "1" } else { "0" },
+        )
+    }
+    fn read_timing(db: &Path) -> Result<bool> {
+        Ok(Self::read_body(db, "desktop-timing", 1)?.as_deref() == Some("1"))
+    }
+    fn write_folder(db: &Path, folder: Option<&Path>) -> Result<()> {
+        let text = match folder {
+            Some(dir) => {
+                ensure!(
+                    dir.is_absolute() && dir.is_dir(),
+                    "Choose an existing saves folder"
+                );
+                dir.to_str()
+                    .ok_or_else(|| anyhow::anyhow!("Saves folder is not valid Unicode"))?
+            }
+            None => "",
+        };
+        ensure!(text.len() <= 131072, "Saves folder path too long");
+        Self::store(db, "saves-folder", text)
+    }
+    fn read_folder(db: &Path) -> Result<Option<PathBuf>> {
+        // Keep disconnected paths available for display and reset. No filesystem
+        // probes here, since this runs on the UI thread during startup.
+        Ok(Self::read_body(db, "saves-folder", 131072)?
+            .filter(|s| !s.contains('\0') && Path::new(s).is_absolute())
+            .map(PathBuf::from))
+    }
     pub fn save_language(code: &str) -> Result<()> {
         Self::store(&Self::path()?, "language", code)
     }
@@ -211,6 +247,10 @@ impl Defaults {
         if let Some(index) = Self::read_language(&path)? {
             super::ui_language::set(index);
         }
+        studio.tools.saves_folder = Self::read_folder(&path)?;
+        if studio.timing.is_none() && Self::read_timing(&path)? {
+            studio.set_timing(Some(crate::trace::Trace::open(true)?));
+        }
         if let Some(saved) = Self::read(&path)? {
             (studio.map, studio.display, studio.height, studio.grid) = saved.restore()?;
         }
@@ -222,6 +262,46 @@ impl Defaults {
 mod tests {
     use super::*;
     use mca_selector::overlay::Overlay;
+    #[test]
+    fn timing_requires_an_explicit_desktop_opt_in() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let db = tmp.path().join("settings.sqlite");
+        assert!(!Defaults::read_timing(&db)?);
+        assert!(!db.exists());
+        for (value, expected) in [("1", true), ("0", false), ("2", false), ("10", false)] {
+            Defaults::store(&db, "desktop-timing", value)?;
+            assert_eq!(Defaults::read_timing(&db)?, expected);
+            assert!(Defaults::read(&db)?.is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn picker_preference_survives_missing_drives_and_resets_independently() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let db = tmp.path().join("settings.sqlite");
+        let dir = tmp.path().join("保存したワールド 1");
+        assert_eq!(Defaults::read_folder(&db)?, None);
+        assert!(!db.exists());
+        std::fs::create_dir(&dir)?;
+        Defaults::write_folder(&db, Some(&dir))?;
+        Defaults::store(&db, "language", "de_DE")?;
+        assert_eq!(Defaults::read_folder(&db)?.as_deref(), Some(dir.as_path()));
+        std::fs::rename(&dir, tmp.path().join("away"))?;
+        assert!(Defaults::write_folder(&db, Some(&dir)).is_err());
+        assert_eq!(Defaults::read_folder(&db)?, Some(dir));
+        Defaults::write_folder(&db, None)?;
+        assert_eq!(Defaults::read_folder(&db)?, None);
+        assert_eq!(
+            Defaults::read_language(&db)?,
+            Some(crate::language::index("de_DE")?)
+        );
+        Defaults::store(&db, "saves-folder", "relative/path")?;
+        assert_eq!(Defaults::read_folder(&db)?, None);
+        assert!(Defaults::read(&db)?.is_none());
+        Ok(())
+    }
+
     #[test]
     fn thread_overrides_are_independent_of_view_and_language() -> Result<()> {
         let tmp = tempfile::tempdir()?;

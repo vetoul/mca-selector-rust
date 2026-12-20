@@ -55,6 +55,63 @@ fn updated(
 }
 
 impl Studio {
+    pub(super) fn change_saves_folder(&mut self, reset: bool) {
+        let current = self.tools.saves_folder.clone();
+        let title = tr("Saves folder");
+        self.start(title, move || {
+            let folder = if reset {
+                None
+            } else {
+                let Some(path) = jobs::world_dialog(current.as_deref())
+                    .set_title(title)
+                    .pick_folder()
+                else {
+                    return Ok(Update::Cancelled);
+                };
+                Some(path)
+            };
+            preferences::Defaults::set_saves_folder(folder.as_deref())?;
+            Ok(Update::SavesFolder(folder))
+        });
+    }
+
+    pub(super) fn saves_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let custom = self.tools.saves_folder.as_deref();
+        let welcome = self.world.is_none();
+        let mut panel = div()
+            .id("saves-folder")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .when(welcome, |d| d.items_center())
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(button(
+                        cx,
+                        "Saves folder",
+                        Action::SavesFolder(false),
+                        false,
+                    ))
+                    .when(custom.is_none(), |d| d.child(label("Auto")))
+                    .when(custom.is_some(), |d| {
+                        d.child(button(cx, "Reset", Action::SavesFolder(true), false))
+                    }),
+            );
+        if let Some(path) = custom {
+            panel = panel.child(
+                div()
+                    .truncate()
+                    .text_ellipsis_middle()
+                    .text_size(px(11.))
+                    .text_color(rgb(MUTED))
+                    .when(welcome, |d| d.max_w(px(350.)))
+                    .child(dunce::simplified(path).to_string_lossy().into_owned()),
+            );
+        }
+        panel
+    }
+
     pub(super) fn change_path(&mut self, layer: Layer, reset: bool) {
         let Some(world) = self.world.clone() else {
             return;

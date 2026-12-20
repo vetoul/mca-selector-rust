@@ -8,17 +8,21 @@ This guide follows the source tree. If you downloaded a preview, use the guide t
 
 Open **MCA Selector.exe**, then choose **Open world** or **Try sample world**. The sample is generated locally. Choose a folder containing a Java save, a dimension directory or a standalone region directory. Use **Switch dimension** when multiple dimensions are present.
 
+**Saves folder** on the welcome screen or under **View → World** sets the starting folder for opening worlds, importing chunks and locating the source of a Java clipboard selection. Choose **Reset** for automatic detection. If your folder is unavailable, the dialog tries `%APPDATA%\.minecraft\saves` and then the Windows default. This preference only changes where input dialogs start. It never opens a save or sets an output folder.
+
 **Open recent** (Ctrl+Shift+O or the arrow beside **Open world**) remembers the last ten opened world paths and dimensions in `%LOCALAPPDATA%\MCA Selector\recent.sqlite`. Choose **Clear** in that panel to forget the list. Entries stay local and are accessed only when you open one. The app never automatically reopens the last world.
 
 Choose **Language** in the toolbar to switch between 19 locales. Narrow windows show the current two-letter code in its place. This preference is saved separately from the map view. Use `"MCA Selector.exe" --locale de_DE` to override it for one launch. Translations cover the main map, selection, transfers, structure markers and NBT editor controls. Some advanced settings, dialogs and diagnostics still use English. Query syntax and NBT identifiers do not change with the interface language.
 
-The **View** panel has four tabs. Use **Map** for navigation and markers, **Overlay** for data, **Style** for colors and shading, and **World** for folders, processing and cache settings. On the first three tabs, choose **Save view defaults** to remember the two grids, coordinates, structure visibility, terrain height and mode, shading and overlay across restarts. The local settings database is separate from the terrain cache. It excludes world paths, selections and editing commands.
+The **View** panel has four tabs. Use **Map** for navigation and markers, **Overlay** for data, **Style** for colors and shading, and **World** for folders, processing and cache settings. On the first three tabs, choose **Save view defaults** to remember the two grids, coordinates, structure visibility, terrain height and mode, shading and overlay across restarts. The local settings database is separate from the terrain cache. Map defaults exclude world paths, selections and editing commands. The optional saves folder is stored separately in the same database.
 
 For a save with separate folders, open **View → World → Paths** and choose **Region** (terrain), **POI** or **Entities**. The **Custom paths** badge takes you back to those folders. Changing terrain clears the selection and undo history. Changing only POI or entities keeps them. **Reset** restores the standard folder for that layer. Full world copies place the chosen data in standard folders in the output. Check each layer before saving.
 
 You can also launch `"MCA Selector.exe" --world WorldCopy --region Terrain --poi Places --entities Mobs`. Each override must exist. **Reload** and **Open recent** use the chosen paths for that dimension. Opening a world normally or switching dimensions uses standard folders. Native cross-window copy stores the layer paths locally. **Copy for Java** includes all three paths on the clipboard.
 
 **View → World → Processing** controls parallel work. Clear **Process threads** for automatic sizing or enter 1–128. Set **Write threads** to limit concurrent region file syncs during a world copy (default 4). Choose **Save** beside **Processing**. The write limit takes effect on the next copy. Restart for a new process limit. `--process-threads` and `--write-threads` override either value for one launch unless you explicitly save the processing settings.
+
+**View → World → Record timings** saves a desktop preference and starts a local timing log. **Show log file** selects `cli.log` in Explorer or opens its folder if no log exists yet. Reopen a world to measure loading from the start. Switch recording off to stop future entries. The file stays on disk. The [CLI guide](cli.md) lists the recorded measurements and the temporary `--debug` option.
 
 ## Protect your saves
 

@@ -340,7 +340,13 @@ impl Reader {
         match method & 127 {
             1 | 2 => {
                 let decoder = decoder.get_or_insert_with(Decompressor::new);
-                let mut size = out.len().clamp(1024, LIMIT);
+                // The streaming renderer clears its buffer between chunks.
+                // Reuse the allocation to avoid repeated partial inflates, but
+                // bound zero-filling after an unusually large external record.
+                let mut size = out
+                    .len()
+                    .max(out.capacity().min(128 * 1024))
+                    .clamp(1024, LIMIT);
                 loop {
                     out.resize(size, 0);
                     let result = if method & 127 == 1 {
@@ -583,6 +589,26 @@ mod tests {
         }
         Ok(())
     }
+    #[test]
+    fn cleared_decode_buffers_bound_reinitialization_after_large_chunks() -> Result<()> {
+        let mut decoder = None;
+        let mut out = Vec::new();
+        for method in [1, 2] {
+            for len in [1024 * 1024, 13, 90_000, 180_000, 7] {
+                let expected = vec![len as u8; len];
+                let raw = encode_as(&expected, method)?;
+                out.clear();
+                let (_, decoded) =
+                    Reader::decode_body(&mut decoder, 0, method, &raw[5..], &mut out)?;
+                assert_eq!(decoded, expected);
+                if len <= 128 * 1024 {
+                    assert_eq!(out.len(), 128 * 1024);
+                }
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn scans_borrow_without_changing_original_record_edits() -> Result<()> {
         let temp = tempfile::tempdir()?;

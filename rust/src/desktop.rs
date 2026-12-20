@@ -69,6 +69,8 @@ mod tag_editor;
 mod tools_panel;
 #[path = "ui_language.rs"]
 mod ui_language;
+#[path = "welcome.rs"]
+mod welcome;
 #[path = "world_paths.rs"]
 mod world_paths;
 use inputs::{Editing, Field};
@@ -145,6 +147,9 @@ enum Action {
     Sum,
     CopySum,
     Screenshot,
+    SavesFolder(bool),
+    ToggleTiming,
+    ShowLog,
     Rules(rule_builder::Edit),
     Fields(field_editor::Edit),
     Filter(filter_panel::Purpose),
@@ -221,6 +226,7 @@ struct Studio {
     languages_open: bool,
     grab: Option<(i32, i32)>,
     world: Option<Arc<World>>,
+    welcome_image: Option<Arc<RenderImage>>,
     mask_cache: Rc<std::cell::RefCell<viewport::MaskCache>>,
     timing: Option<preview_timing::Timing>,
     visible: viewport::Visible,
@@ -331,6 +337,7 @@ impl Studio {
             tags: Default::default(),
             tools_open: false,
             recent: Default::default(),
+            welcome_image: None,
             mask_cache: Default::default(),
             timing: trace.map(preview_timing::Timing::new),
             visible: Default::default(),
@@ -621,6 +628,14 @@ impl Studio {
                             self.processing.writers = saved.writers();
                             self.status = tr("Thread settings saved").into();
                         }
+                        Ok(Update::Timing(log)) => {
+                            self.set_timing(log);
+                            self.status = "Ready".into();
+                        }
+                        Ok(Update::SavesFolder(dir)) => {
+                            self.tools.saves_folder = dir;
+                            self.status = "Ready".into();
+                        }
                         Ok(Update::Done(msg)) => self.status = msg,
                         Ok(Update::Cancelled) => self.status = "Ready".into(),
                         Err(e) => {
@@ -697,6 +712,7 @@ impl Studio {
             t.indexed(&world, self.processing.writers);
         }
         self.filter.index.clear();
+        self.welcome_image = None;
         self.world = Some(world);
     }
 
@@ -820,6 +836,9 @@ impl Studio {
                 self.start("Loading script…", move || jobs::load_script(target))
             }
             Action::Screenshot => self.screenshot(win),
+            Action::SavesFolder(reset) => self.change_saves_folder(reset),
+            Action::ToggleTiming => self.toggle_timing(),
+            Action::ShowLog => self.show_log(cx),
             Action::Sum => self.sum_selection(),
             Action::CopySum => {
                 if let Some((overlay, stats)) = &self.statistics
@@ -873,7 +892,10 @@ impl Studio {
             #[cfg(windows)]
             Action::PasteJava => {
                 if self.world.is_some() {
-                    self.start("Reading the Java selection…", crate::clipboard::paste_java);
+                    let folder = self.tools.saves_folder.clone();
+                    self.start("Reading the Java selection…", move || {
+                        crate::clipboard::paste_java(folder.as_deref())
+                    });
                 } else {
                     self.status = "Open a destination world before pasting".into();
                     self.error = true;
@@ -1412,78 +1434,44 @@ impl Render for Studio {
             self.status.clone()
         };
         let b = self.bounds.clone();
-        let mut map = div()
-            .id("map-viewport")
-            .on_hover(cx.listener(|this, inside: &bool, _, cx| {
-                if !inside && this.hover.take().is_some() {
+        let map = if loaded {
+            div()
+                .id("map-viewport")
+                .on_hover(cx.listener(|this, inside: &bool, _, cx| {
+                    if !inside && this.hover.take().is_some() {
+                        cx.notify();
+                    }
+                }))
+                .relative()
+                .flex_1()
+                .h_full()
+                .min_w_0()
+                .overflow_hidden()
+                .bg(rgb(self.map.style.background.colors()[0]))
+                .on_mouse_down(MouseButton::Left, cx.listener(Self::down))
+                .on_mouse_down(MouseButton::Right, cx.listener(Self::down))
+                .on_mouse_down(MouseButton::Middle, cx.listener(Self::down))
+                .on_mouse_move(cx.listener(Self::motion))
+                .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
+                    let p = viewport::local(e.position, this.bounds.get());
+                    let delta = f32::from(e.delta.pixel_delta(px(24.)).y) as f64;
+                    this.camera.zoom(p, (delta * 0.006).clamp(-1., 1.).exp());
+                    this.hover = Some(this.hit(p));
                     cx.notify();
-                }
-            }))
-            .relative()
-            .flex_1()
-            .h_full()
-            .min_w_0()
-            .overflow_hidden()
-            .bg(rgb(self.map.style.background.colors()[0]))
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::down))
-            .on_mouse_down(MouseButton::Right, cx.listener(Self::down))
-            .on_mouse_down(MouseButton::Middle, cx.listener(Self::down))
-            .on_mouse_move(cx.listener(Self::motion))
-            .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
-                let p = viewport::local(e.position, this.bounds.get());
-                let delta = f32::from(e.delta.pixel_delta(px(24.)).y) as f64;
-                this.camera.zoom(p, (delta * 0.006).clamp(-1., 1.).exp());
-                this.hover = Some(this.hit(p));
-                cx.notify();
-            }))
-            .child(
-                canvas(
-                    move |bounds, _, _| b.set(bounds),
-                    move |bounds, _, win, _| scene.paint(bounds, win),
-                )
-                .size_full(),
-            );
-        if loaded {
-            map = map
-                .children(self.map.coordinates.render(self.camera))
-                .children(legend.labels);
-        } else {
-            map = map.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap_4()
-                    .child(mark())
-                    .child(
-                        div()
-                            .text_size(px(30.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(tr("Explore a Minecraft world")),
+                }))
+                .child(
+                    canvas(
+                        move |bounds, _, _| b.set(bounds),
+                        move |bounds, _, win, _| scene.paint(bounds, win),
                     )
-                    .child(div().text_color(rgb(MUTED)).child(tr(
-                        "Choose a Java Edition save or try the generated island map.",
-                    )))
-                    .child(
-                        row()
-                            .child(button(
-                                cx,
-                                "Choose folder",
-                                Action::Job(Command::Open),
-                                true,
-                            ))
-                            .child(button(
-                                cx,
-                                "Try sample world",
-                                Action::Job(Command::Demo),
-                                false,
-                            )),
-                    ),
-            );
-        }
+                    .size_full(),
+                )
+                .children(self.map.coordinates.render(self.camera))
+                .children(legend.labels)
+                .into_any_element()
+        } else {
+            self.welcome(cx).into_any_element()
+        };
         let top = row()
             .flex_none()
             .h(px(62.))

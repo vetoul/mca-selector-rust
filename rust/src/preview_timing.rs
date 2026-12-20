@@ -91,3 +91,91 @@ impl Timing {
         }
     }
 }
+
+impl Studio {
+    pub(super) fn toggle_timing(&mut self) {
+        let enable = self.timing.is_none();
+        self.start("Saving view defaults…", move || {
+            let log = enable
+                .then(|| crate::trace::Trace::open(true))
+                .transpose()?;
+            preferences::Defaults::save_timing(enable)?;
+            Ok(Update::Timing(log))
+        });
+    }
+
+    pub(super) fn set_timing(&mut self, log: Option<crate::trace::Trace>) {
+        if let Some(previous) = self.timing.take() {
+            previous.log.close();
+        }
+        self.timing = log.map(|log| {
+            log.event(format_args!(
+                "desktop_logging version={}",
+                env!("CARGO_PKG_VERSION")
+            ));
+            let mut timing = Timing::new(log);
+            // Wait for a fresh index before reporting first-view latency.
+            timing.done = self.world.is_some();
+            timing
+        });
+    }
+
+    #[cfg(windows)]
+    pub(super) fn show_log(&mut self, _: &mut Context<Self>) {
+        // Explorer can select a log even when .log has no associated app.
+        self.start("Show log file", || {
+            use anyhow::Context as _;
+            let path = crate::trace::Trace::path()?;
+            let windows = std::env::var_os("SystemRoot").context("Missing Windows directory")?;
+            let mut explorer =
+                std::process::Command::new(PathBuf::from(windows).join("explorer.exe"));
+            if path.try_exists()? {
+                explorer.arg("/select,").arg(&path);
+            } else {
+                explorer.arg(path.parent().context("Missing log folder")?);
+            }
+            explorer.spawn().context("Opening the log folder")?;
+            Ok(Update::Done("Ready".into()))
+        });
+    }
+
+    #[cfg(not(windows))]
+    pub(super) fn show_log(&mut self, cx: &mut Context<Self>) {
+        match crate::trace::Trace::path() {
+            Ok(path) if path.is_file() => cx.reveal_path(&path),
+            Ok(path) => {
+                if let Some(parent) = path.parent() {
+                    cx.open_with_system(parent);
+                }
+            }
+            Err(error) => {
+                self.error = true;
+                self.status = format!("{error:#}");
+            }
+        }
+    }
+
+    pub(super) fn timing_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(button(
+                        cx,
+                        "Record timings",
+                        Action::ToggleTiming,
+                        self.timing.is_some(),
+                    ))
+                    .child(button(cx, "Show log file", Action::ShowLog, false)),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(MUTED))
+                    .child(tr("Records timings and counts only.")),
+            )
+    }
+}

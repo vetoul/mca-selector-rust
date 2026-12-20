@@ -2,7 +2,7 @@
 
 [Back to MCA Selector](../README.md) · [Test guide](testing.md) · [Earlier measurements](benchmark-history.md)
 
-These results cover the Windows x64 command-line tools from [`a4a49fd`](https://github.com/vetoul/mca-selector-rust/commit/a4a49fd) and unmodified MCA Selector 2.9. This Rust build is newer than the public [Windows preview](https://github.com/vetoul/mca-selector-rust/releases/tag/v0.1.0-preview.13). See the [preview 13 measurements](benchmark-history.md#windows-preview-13) for that download.
+The first table covers the Windows x64 command-line tools from [`a4a49fd`](https://github.com/vetoul/mca-selector-rust/commit/a4a49fd) and unmodified MCA Selector 2.9. This Rust build is newer than the public [Windows preview](https://github.com/vetoul/mca-selector-rust/releases/tag/v0.1.0-preview.13). See the [preview 13 measurements](benchmark-history.md#windows-preview-13) for that download.
 
 ## Results
 
@@ -123,7 +123,32 @@ The extra ID scan costs time on this fixture, which has no live entities. It pre
 
 These are medians of 14 alternating pairs after a warmup, comparing [`5f50268`](https://github.com/vetoul/mca-selector-rust/commit/5f50268) with [`a4a49fd`](https://github.com/vetoul/mca-selector-rust/commit/a4a49fd). The sequential ranges overlap. Streaming requires a full selection, no free sectors and no pending changes to the records in that layer.
 
-## Reproduce
+## Desktop tile generation
+
+The Windows build using [conic-worldmap 6e38b46](https://github.com/vetoul/conic-worldmap/commit/6e38b462244235a5334f3d21ae7617aaa86d646c) rendered every pixel identically to Java 2.9 in 70 paired trials. Both renderers read the same temporary region file. The island fixture has 1,024 generated chunks. The [FastAnvil fixture](testing.md#terrain-and-overlays) has 676 chunks from 1.19.4, including incomplete terrain.
+
+| Blocks per pixel | Island Rust ms | Island Java ms | FastAnvil Rust ms | FastAnvil Java ms |
+|---:|---:|---:|---:|---:|
+| 1 | 26.92 | 64.00 | 120.63 | 1589.61 |
+| 2 | 11.65 | 22.48 | 74.67 | 457.83 |
+| 4 | 7.58 | 13.19 | 65.43 | 179.79 |
+| 8 | 6.59 | 11.02 | 61.45 | 102.55 |
+| 16 | 6.19 | 10.17 | 61.33 | 88.95 |
+
+Each cell is the median of five timings after two warmups per zoom level, alternating order. Each side rereads and decodes the region with a warm process and shared OS cache. Rust runs the preview path with an empty tile cache, including compression and SQLite insertion. Java loads the region and calls `TileImage.generateImage`, ending before disk caching. Pixel comparison, process startup, GPU upload and frame presentation are outside the timers. These measurements apply to terrain generation. The desktop can also show header-only coverage at distant zoom levels.
+
+To reproduce on Windows with JDK 24, set `$mods` to the semicolon-separated absolute paths of the JavaFX 21 Windows module JARs, including controls and swing. Omit the final two lines to test only the generated island.
+
+```powershell
+$env:MCA_SELECTOR_REFERENCE_JAR = (Resolve-Path "path/to/mcaselector-2.9.jar").Path
+$env:MCA_SELECTOR_JAVAFX_PATH = $mods
+$env:MCA_SELECTOR_TILE_REGION = $null
+cargo test --release --locked --test preview -- --ignored --nocapture
+$env:MCA_SELECTOR_TILE_REGION = (Resolve-Path "path/to/1.19.4.mca").Path
+cargo test --release --locked --test preview -- --ignored --nocapture
+```
+
+## Reproduce the CLI benchmarks
 
 Use new output paths. Run from the repository root in PowerShell 7 with the reference JAR available locally. The import check needs Python, NumPy and nbtlib.
 

@@ -578,9 +578,13 @@ impl Studio {
                     ))
                     .child(divider())
                     .child(self.style_panel(cx)),
-            Section::World => content.child(self.paths_panel(cx))
+            Section::World => content.child(self.saves_panel(cx))
+                    .child(divider())
+                    .child(self.paths_panel(cx))
                     .child(divider())
                     .child(self.thread_panel(cx))
+                    .child(divider())
+                    .child(self.timing_panel(cx))
                     .child(divider())
                     .child(label("TERRAIN CACHE"))
                     .child(hint(if self.count == 0 {

@@ -73,6 +73,8 @@ pub enum Update {
     SavedTags(PathBuf),
     Cleared(usize),
     Limits(crate::threads::Limits),
+    SavesFolder(Option<PathBuf>),
+    Timing(Option<crate::trace::Trace>),
     Done(String),
     Cancelled,
 }
@@ -229,6 +231,7 @@ impl Clipboard {
 
 #[derive(Clone)]
 pub struct Tools {
+    pub saves_folder: Option<PathBuf>,
     pub clipboard: Option<Clipboard>,
     pub offset: Option<(i32, i32)>,
     pub overwrite: bool,
@@ -249,6 +252,7 @@ impl Tools {
 impl Default for Tools {
     fn default() -> Self {
         Self {
+            saves_folder: None,
             clipboard: None,
             offset: None,
             overwrite: false,
@@ -258,6 +262,28 @@ impl Default for Tools {
             fields: "InhabitedTime=1200".into(),
             force: false,
         }
+    }
+}
+
+fn start_directory(custom: Option<&Path>, app_data: Option<PathBuf>) -> Option<PathBuf> {
+    custom
+        .filter(|dir| dir.is_absolute() && dir.is_dir())
+        .map(Path::to_owned)
+        .or_else(|| {
+            app_data
+                .map(|root| root.join(".minecraft").join("saves"))
+                .filter(|dir| dir.is_absolute() && dir.is_dir())
+        })
+}
+
+/// Probe availability only on the dialog worker, so a disconnected drive
+/// cannot stall startup or map interaction. Never create a missing directory.
+pub fn world_dialog(custom: Option<&Path>) -> rfd::FileDialog {
+    let dialog = rfd::FileDialog::new();
+    let app_data = std::env::var_os("APPDATA").map(PathBuf::from);
+    match start_directory(custom, app_data) {
+        Some(dir) => dialog.set_directory(dir),
+        None => dialog,
     }
 }
 
@@ -274,7 +300,7 @@ pub fn run(
     let dialog = rfd::FileDialog::new();
     match action {
         Command::Open => {
-            return dialog
+            return world_dialog(tools.saves_folder.as_deref())
                 .set_title("Open a Java world or region directory")
                 .pick_folder()
                 .map_or(Ok(Update::Cancelled), open);
@@ -298,7 +324,7 @@ pub fn run(
         return open_dimension(&w.base, Some(&w.dimensions[next].0));
     }
     if matches!(action, Command::Source) {
-        let Some(path) = dialog
+        let Some(path) = world_dialog(tools.saves_folder.as_deref())
             .set_title("Choose a source world or dimension")
             .pick_folder()
         else {
@@ -517,6 +543,31 @@ fn render(cache: &Tiles, r: Region, overlay: Option<Overlay>, stride: usize) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn input_picker_prefers_custom_saves_and_falls_back_without_creating_paths() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().to_owned();
+        let vanilla = root.join(".minecraft/saves");
+        let custom = root.join("Mod packs").join("存档");
+        let choose = || start_directory(Some(&custom), Some(root.clone()));
+        assert_eq!(choose(), None);
+        assert!(!vanilla.exists() && !custom.exists());
+        std::fs::create_dir_all(&vanilla)?;
+        assert_eq!(choose(), Some(vanilla.clone()));
+        std::fs::create_dir_all(&custom)?;
+        assert_eq!(choose(), Some(custom.clone()));
+        assert_eq!(
+            start_directory(None, Some(root.clone())),
+            Some(vanilla.clone())
+        );
+        assert_eq!(start_directory(Some(&custom), None), Some(custom.clone()));
+        std::fs::rename(&custom, root.join("moved"))?;
+        std::fs::write(&custom, b"not a directory")?;
+        assert_eq!(choose(), Some(vanilla));
+        assert_eq!(start_directory(Some(Path::new(".")), None), None);
+        Ok(())
+    }
+
     #[test]
     fn staged_desktop_save_respects_its_writer_limit() -> Result<()> {
         let dir = tempfile::tempdir()?;

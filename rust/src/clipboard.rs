@@ -38,9 +38,9 @@ pub fn publish_java(world: Arc<World>, selection: &Selection) -> Result<Update> 
 }
 
 #[cfg(windows)]
-pub fn paste_java() -> Result<Update> {
+pub fn paste_java(saves_folder: Option<&Path>) -> Result<Update> {
     let selection = crate::java_clipboard::load()?;
-    let Some(path) = rfd::FileDialog::new()
+    let Some(path) = crate::jobs::world_dialog(saves_folder)
         .set_title("Choose the source world or dimension for the Java selection")
         .pick_folder()
     else {

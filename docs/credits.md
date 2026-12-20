@@ -12,7 +12,7 @@ Rebuild the generated tables with `python scripts/legacy.py PATH_TO_JAVA_CHECKOU
 
 ## conic-worldmap
 
-[Broken-Deer's conic-worldmap](https://github.com/conic-apps/conic-worldmap) supplies the rendering core and mappings. Our [fork](https://github.com/vetoul/conic-worldmap/tree/929c234b28f8174ad39b3f7b0388c21b1fc5a81b) adds streaming NBT input in physical file order, vertical views, multi-resolution sampling, parser limits, compact and padded palette decoding, 1.13–1.14 integer biome columns, custom-height grids, [12-bit legacy IDs](https://github.com/conic-apps/conic-worldmap/pull/6), [Java modified UTF-8](https://github.com/conic-apps/conic-worldmap/pull/7), [opaque black terrain](https://github.com/conic-apps/conic-worldmap/pull/8), cache fixes and per-chunk error reporting.
+[Broken-Deer's conic-worldmap](https://github.com/conic-apps/conic-worldmap) supplies the rendering core and mappings. Our [fork](https://github.com/vetoul/conic-worldmap/tree/6e38b462244235a5334f3d21ae7617aaa86d646c) adds streaming NBT input in physical file order, selective terrain decoding, faster uniform sections, vertical views, multi-resolution sampling, parser limits, compact and padded palette decoding, 1.13–1.14 integer biome columns, custom-height grids, [12-bit legacy IDs](https://github.com/conic-apps/conic-worldmap/pull/6), [Java modified UTF-8](https://github.com/conic-apps/conic-worldmap/pull/7), [opaque black terrain](https://github.com/conic-apps/conic-worldmap/pull/8), cache fixes and per-chunk error reporting.
 
 ## GPUI
 
