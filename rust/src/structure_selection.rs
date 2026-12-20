@@ -1,6 +1,9 @@
 //! Expand a selection along verified structure references. Read every
 //! generated terrain record once, including starts in proto-chunks.
 //! Nothing here can apply an edit or silently broaden an existing edit.
+#[path = "structure_components.rs"]
+mod components;
+
 use super::{Root, Start, canonical, packed};
 use crate::{
     query::Progress,
@@ -23,11 +26,13 @@ struct Links {
 }
 
 #[derive(Default)]
+#[cfg_attr(test, derive(Clone))]
 struct Family {
     starts: HashSet<i64>,
     references: Vec<(i64, i64)>,
 }
 #[derive(Default)]
+#[cfg_attr(test, derive(Clone))]
 struct Index(BTreeMap<String, Family>);
 
 fn check(progress: &Progress) -> Result<()> {
@@ -98,13 +103,18 @@ impl Index {
         }
         self
     }
+    // Sparse inputs use a compact edge list, which also serves as a
+    // reference traversal for the dense component algorithm.
     fn expand(self, seed: &Selection, progress: &Progress) -> Result<Selection> {
         let mut edges = Vec::new();
         for family in self.0.into_values() {
             check(progress)?;
             // A dangling reference must not pull an unrelated chunk into
             // the selection, even if another structure starts there.
-            for (from, to) in family.references {
+            for (i, (from, to)) in family.references.into_iter().enumerate() {
+                if i % 4096 == 0 {
+                    check(progress)?;
+                }
                 if family.starts.contains(&to) {
                     edges.extend([(from, to), (to, from)]);
                 }
@@ -162,7 +172,7 @@ pub fn include_connected(
             Index::region(world, r, progress).with_context(|| format!("Reading {}", r.name()))
         })
         .try_reduce(Index::default, |a, b| Ok(a.merge(b)))?;
-    index.expand(seed, progress)
+    index.connected(&world.regions, seed, progress)
 }
 
 #[cfg(test)]

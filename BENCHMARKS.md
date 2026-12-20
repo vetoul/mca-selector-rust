@@ -1,5 +1,23 @@
 # Windows performance checks
 
+## Structure selection after preview 13
+
+This test measures the part of **Include connected structures** that joins structure starts to references and expands the current selection. It starts after NBT decoding. It does not measure opening the world or rendering a frame. The comparison uses two Rust implementations in one release test binary. Both read the same generated input in separate processes. An independent expected mask checks every result.
+
+| Links across 1,048,576 chunks | Sorted edges ms | Adaptive ms | Sorted peak MiB | Adaptive peak MiB |
+|---|---:|---:|---:|---:|
+| Dense, 1,047,552 links | 83.718 | 23.264 | 56.69 | 32.94 |
+| Sparse, 32,736 links | 4.096 | 4.143 | 9.05 | 9.04 |
+
+Each row of the generated grid has 128 linked groups of eight chunks. Groups join the previous group across region boundaries, including negative coordinates. The dense test seeds alternate rows and expects 524,288 chunks. The sparse test uses only every 32nd row and expects 32,768 chunks. When there is at most one link per eight generated chunks the adaptive path retains the sorted edges. Otherwise it groups connected chunks by size, shortens the paths as it goes and reuses the last region lookup.
+
+Windows x64, 32 Rayon threads. These are medians of seven alternating pairs after a warmup. The dense time ranges were 82.556–85.959 ms and 22.766–23.887 ms. Sparse ranges overlapped at 3.969–4.437 ms and 4.073–4.353 ms. Working sets cover the whole test process, including fixture creation. The harness samples the OS peak every 2 ms. Reproduce from the checkout in PowerShell 7.
+
+```powershell
+./scripts/benchmark_structures.ps1
+./scripts/benchmark_structures.ps1 -Sparse
+```
+
 ## Windows preview 13
 
 The final package was built from `b496c93`. After the first candidate, I changed how the reader checks final record padding, added entity-copy and nested position handling, and added a session index for desktop filters. I reran all 13 CLI comparisons on the extracted executables with the same Windows host, one processing worker, four writers, Java 2.9 JAR, JavaFX modules, fixtures, alternating run order and verification procedure described under **Windows preview 13 candidate**. Times include startup and writing the result. Working sets were sampled every 5 ms. Each row shows the median of five timed pairs after a warmup.
