@@ -14,7 +14,7 @@ Open **MCA Selector.exe**, then choose **Open world** or **Try sample world**. T
 
 **Open recent** (Ctrl+Shift+O or the arrow beside **Open world**) remembers the last ten opened world paths and dimensions in `%LOCALAPPDATA%\MCA Selector\recent.sqlite`. Choose **Clear** in that panel to forget the list. Entries stay local and are accessed only when you open one. The app never automatically reopens the last world.
 
-Choose **Language** in the toolbar to switch between 19 locales. Narrow windows show the current two-letter code in its place. This preference is saved separately from the map view. Use `"MCA Selector.exe" --locale de_DE` to override it for one launch. The main map, selection and transfer controls have translations. Advanced settings, NBT editing, diagnostics and some dialogs still use English. Query syntax and NBT identifiers do not change with the interface language.
+Choose **Language** in the toolbar to switch between 19 locales. Narrow windows show the current two-letter code in its place. This preference is saved separately from the map view. Use `"MCA Selector.exe" --locale de_DE` to override it for one launch. Translations cover the main map, selection, transfers, structure markers and NBT editor controls. Some advanced settings, dialogs and diagnostics still use English. Query syntax and NBT identifiers do not change with the interface language.
 
 Use **View → Save view defaults** to remember the two grids, coordinates, structure visibility, terrain height and mode, shading and overlay across restarts. The local settings database is separate from the terrain cache. It excludes world paths, selections and editing commands.
 

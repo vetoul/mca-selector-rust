@@ -5,6 +5,10 @@ use crate::language::LANGUAGES;
 use std::cell::RefCell;
 
 const LABELS: &[(&str, &str)] = &[
+    ("Entities", "dialog.settings.world.paths.entities"),
+    ("POI", "dialog.settings.world.paths.poi"),
+    ("Script", "dialog.edit_overlays.tab_script"),
+    ("Reading chunk data…", "dialog.edit_nbt.placeholder.loading"),
     ("Open recent", "menu.file.open_recent"),
     ("Save screenshot", "menu.view.save_screenshot"),
     ("Reload", "menu.view.reload"),
@@ -13,6 +17,8 @@ const LABELS: &[(&str, &str)] = &[
     ("View", "menu.view"),
     ("Language", "dialog.settings.global.language"),
     ("Select", "dialog.filter_chunks.select"),
+    ("Dynamic", "menu.view.coordinate_style.dynamic"),
+    ("Edge", "menu.view.coordinate_style.edge"),
     ("Grid", "menu.view.coordinate_style.grid"),
     ("WORLD", "dialog.settings.tab_world"),
     ("SELECTION", "menu.selection"),
@@ -180,6 +186,36 @@ impl Studio {
 mod tests {
     use super::{LABELS, LANGUAGES, Text};
     use std::collections::HashSet;
+    #[test]
+    fn keep_input_syntax_in_translated_hints() {
+        for (source, tokens) in [
+            (
+                "Enter block X, Z or use c X Z for a chunk and r X Z for a region.",
+                &["X, Z", "c X Z", "r X Z"][..],
+            ),
+            (
+                "Use region, entities or poi. Add .size to count entries.",
+                &["region", "entities", "poi", ".size"][..],
+            ),
+            (
+                "Return an integer using region, entities, poi, x or z.",
+                &["region", "entities", "poi", "x", "z"][..],
+            ),
+            ("VALUE IN SNBT", &["SNBT"][..]),
+        ] {
+            for (i, lang) in LANGUAGES.iter().enumerate().skip(1) {
+                let translated = Text::load(i).labels[source];
+                for token in tokens {
+                    assert!(
+                        translated.contains(token),
+                        "{} {translated} needs {token}",
+                        lang.code
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn every_mapped_label_is_present_in_every_catalog() {
         let mut rows = include_str!("../data/native.tsv").lines();

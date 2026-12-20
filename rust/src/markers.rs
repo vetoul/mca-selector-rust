@@ -167,7 +167,12 @@ impl Studio {
         if !on {
             return panel;
         }
-        panel = panel.child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(note));
+        panel = panel.child(
+            div()
+                .text_size(px(12.))
+                .text_color(rgb(MUTED))
+                .child(tr(note)),
+        );
         for (idx, (id, n)) in counts.into_iter().take(128).enumerate() {
             let visible = !self.map.hidden.contains(&id);
             let name = id.replace('_', " ");

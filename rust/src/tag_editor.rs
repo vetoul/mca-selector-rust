@@ -15,7 +15,9 @@ fn scalar(v: &Value) -> Result<String> {
     })
 }
 fn entries(n: usize) -> String {
-    if n == 1 {
+    if ui_language::current() != 0 {
+        format!("{}  {}", tr("Entries"), formatted(n as u64))
+    } else if n == 1 {
         "1 entry".into()
     } else {
         format!("{} entries", formatted(n as u64))
@@ -188,7 +190,7 @@ impl Editor {
                 let layout = Packing::new(
                     bits.trim()
                         .parse()
-                        .context("Enter a width between 1 and 64")?,
+                        .map_err(|_| anyhow::anyhow!("Enter a width between 1 and 64"))?,
                     overlap,
                 )?;
                 self.reset();
@@ -207,7 +209,7 @@ impl Editor {
                 let index = jump
                     .trim()
                     .parse::<usize>()
-                    .context("Enter a zero-based index")?;
+                    .map_err(|_| anyhow::anyhow!("Enter a zero-based index"))?;
                 ensure!(
                     index < self.count(self.doc.get(self.layer, &self.path)?.as_ref()),
                     "Index out of range"
@@ -364,13 +366,13 @@ impl Studio {
                         "Unsaved tag changes. Choose Discard edits to return to the map.".into();
                 } else {
                     self.inspector = None;
-                    self.status = "Map ready".into();
+                    self.status = "World ready".into();
                 }
             }
             Tool::Save => {
                 let doc = state.doc.clone();
                 let progress = self.prepare_output();
-                self.start("Saving edited copy…", move || {
+                self.start("Preparing copy…", move || {
                     jobs::save_document(world, doc, &progress)
                 });
             }
@@ -392,7 +394,7 @@ impl Studio {
     }
     pub(super) fn tag_panel(&self, state: &Editor, cx: &mut Context<Self>) -> AnyElement {
         let Ok(root) = state.doc.get(state.layer, &state.path) else {
-            return button(cx, "Back to root", Action::Tag(Tool::Layer("region")), true)
+            return button(cx, "Root", Action::Tag(Tool::Layer(state.layer)), true)
                 .into_any_element();
         };
         let page = state.page;
@@ -402,7 +404,7 @@ impl Studio {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(18.))
                 .mr_4()
-                .child(format!("Chunk  {}, {}", state.doc.x, state.doc.z)),
+                .child(format!("{}  {}, {}", tr("Chunk"), state.doc.x, state.doc.z)),
         );
         for layer in state.doc.layers() {
             let name = match layer {
@@ -423,7 +425,9 @@ impl Studio {
             "Back to map"
         };
         let top = tabs
-            .h(px(64.))
+            .flex_wrap()
+            .min_h(px(64.))
+            .py_2()
             .px_5()
             .bg(rgb(PANEL))
             .flex_none()
@@ -439,9 +443,9 @@ impl Studio {
                 state.doc.dirty(),
             ));
         let crumbs = if state.path.is_empty() {
-            "Root".into()
+            tr("Root").to_owned()
         } else {
-            format!("Root  /  {}", state.path.join("  /  "))
+            format!("{}  /  {}", tr("Root"), state.path.join("  /  "))
         };
         let mut table = div()
             .flex()
@@ -499,7 +503,7 @@ impl Studio {
                         continue;
                     };
                     (
-                        format!("{} bits", layout.bits()),
+                        format!("{} {}", layout.bits(), tr("bits")),
                         format!("{value}   ·   {value:0width$b}", width = layout.bits()),
                     )
                 } else {
@@ -588,7 +592,7 @@ impl Studio {
                     d.child(button(cx, "Previous", Action::Tag(Tool::Page(-1)), false))
                 })
                 .child(div().text_color(rgb(MUTED)).child(format!(
-                    "Page {} of {}",
+                    "{}  /  {}",
                     page + 1,
                     count.div_ceil(PAGE).max(1)
                 )))
@@ -600,7 +604,7 @@ impl Studio {
             row()
                 .child(label("EDIT TAG"))
                 .child(div().flex_1())
-                .child(button(cx, "Undo edit", Action::Tag(Tool::Undo), false)),
+                .child(button(cx, "Undo", Action::Tag(Tool::Undo), false)),
         );
         if matches!(root.as_ref(), Value::LongArray(_)) {
             controls = controls
@@ -608,6 +612,7 @@ impl Studio {
                 .child(self.entry(cx, Field::BitWidth))
                 .child(
                     row()
+                        .flex_wrap()
                         .child(button(
                             cx,
                             "Raw",
@@ -641,11 +646,20 @@ impl Studio {
             );
         }
         if let Some(layout) = state.packing {
-            let info = format!(
-                "Enter a number from 0 to {}. Only these {} bits will change.",
-                layout.max_value(),
-                layout.bits()
-            );
+            let info = if ui_language::current() == 0 {
+                format!(
+                    "Enter a number from 0 to {}. Only these {} bits will change.",
+                    layout.max_value(),
+                    layout.bits()
+                )
+            } else {
+                format!(
+                    "0 – {}   ·   {} {}",
+                    layout.max_value(),
+                    layout.bits(),
+                    tr("bits")
+                )
+            };
             controls = controls
                 .child(label("UNSIGNED VALUE"))
                 .child(self.entry(cx, Field::Value))
@@ -654,21 +668,74 @@ impl Studio {
                     d.child(button(cx, "Set field", Action::Tag(Tool::Set), true))
                 });
         } else {
-            controls = controls.when(compound,|d|d.child(label("NAME")).child(self.entry(cx,Field::Name)))
-                .child(label("VALUE IN SNBT")).child(self.entry(cx,Field::Value))
-                .child(div().text_color(rgb(MUTED)).text_size(px(12.)).child("Use quotes for strings, 1b for a byte, 1L for a long, [] for a list or {} for a compound."))
-                .when(state.selected.is_some(),|d|d.child(row()
-                    .child(if container {button(cx,"Open tag",Action::Tag(Tool::Child),true)}else{button(cx,"Set value",Action::Tag(Tool::Set),true)})
-                    .when(compound,|d|d.child(button(cx,"Rename",Action::Tag(Tool::Rename),false)))
-                    .child(button(cx,"Delete",Action::Tag(Tool::Remove),false))))
-                .when(!compound && state.selected.is_some(),|d|d.child(row()
-                    .child(button(cx,"Move up",Action::Tag(Tool::Up),false))
-                    .child(button(cx,"Move down",Action::Tag(Tool::Down),false))))
-                .child(button(cx,if compound{"Add to this compound"}else{"Append item"},Action::Tag(Tool::Insert),false));
+            let help = if ui_language::current() == 0 {
+                "Use quotes for strings, 1b for a byte, 1L for a long, [] for a list or {} for a compound.".to_owned()
+            } else {
+                format!(r#"{}   ·   "abc", 1b, 1L, [], {{}}"#, tr("Example"))
+            };
+            controls = controls
+                .when(compound, |d| {
+                    d.child(label("NAME")).child(self.entry(cx, Field::Name))
+                })
+                .child(label("VALUE IN SNBT"))
+                .child(self.entry(cx, Field::Value))
+                .child(div().text_color(rgb(MUTED)).text_size(px(12.)).child(help))
+                .when(state.selected.is_some(), |d| {
+                    d.child(
+                        row()
+                            .flex_wrap()
+                            .child(if container {
+                                button(cx, "Open tag", Action::Tag(Tool::Child), true)
+                            } else {
+                                button(cx, "Set value", Action::Tag(Tool::Set), true)
+                            })
+                            .when(compound, |d| {
+                                d.child(button(cx, "Rename", Action::Tag(Tool::Rename), false))
+                            })
+                            .child(button(cx, "Delete", Action::Tag(Tool::Remove), false)),
+                    )
+                })
+                .when(!compound && state.selected.is_some(), |d| {
+                    d.child(
+                        row()
+                            .flex_wrap()
+                            .child(button(cx, "Move up", Action::Tag(Tool::Up), false))
+                            .child(button(cx, "Move down", Action::Tag(Tool::Down), false)),
+                    )
+                })
+                .child(button(
+                    cx,
+                    if compound {
+                        "Add to this compound"
+                    } else {
+                        "Append item"
+                    },
+                    Action::Tag(Tool::Insert),
+                    false,
+                ));
         }
-        let edit = div().id("edit-tag").overflow_y_scroll().h_full().bg(rgb(PANEL)).w(px(316.)).flex_none().p_5()
-            .child(controls.child(div().border_t_1().border_color(rgb(EDGE)).pt_3().text_color(rgb(MUTED)).text_size(px(12.))
-                .child("Tag edits can change the meaning of a chunk. Save a separate copy and verify it in game.")));
+        let warning = tr(
+            "Tag edits can change the meaning of a chunk. Save a separate copy and verify it in game.",
+        );
+        let edit = div()
+            .id("edit-tag")
+            .overflow_y_scroll()
+            .h_full()
+            .bg(rgb(PANEL))
+            .w(px(ui_language::panel_width().max(316.)))
+            .flex_none()
+            .p_5()
+            .child(
+                controls.child(
+                    div()
+                        .border_t_1()
+                        .border_color(rgb(EDGE))
+                        .pt_3()
+                        .text_color(rgb(MUTED))
+                        .text_size(px(12.))
+                        .child(warning),
+                ),
+            );
         div()
             .size_full()
             .flex()

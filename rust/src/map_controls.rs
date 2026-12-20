@@ -253,7 +253,11 @@ impl Studio {
             }
             Control::Coordinates => {
                 self.map.coordinates = self.map.coordinates.next();
-                self.status = format!("Block coordinates   ·   {}", self.map.coordinates.name());
+                self.status = format!(
+                    "{}   ·   {}",
+                    tr("BLOCK COORDINATES"),
+                    tr(self.map.coordinates.name())
+                );
                 return;
             }
             Control::Save => {
@@ -376,7 +380,7 @@ impl Studio {
                             .child(
                                 div()
                                     .text_color(rgb(ACCENT))
-                                    .child(self.map.coordinates.name()),
+                                    .child(tr(self.map.coordinates.name())),
                             ),
                     )
                     .child(divider())
