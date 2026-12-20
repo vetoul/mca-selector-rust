@@ -95,7 +95,7 @@ impl Data {
         }
         let mut reader = Reader::open(dir, r)?;
         let (mut buf, mut bytes) = (Vec::new(), Vec::new());
-        for i in scope.mask(reader.mask).indices() {
+        for i in reader.scan_order(scope.mask(reader.mask)) {
             scope.check()?;
             let (_, bytes) = reader.decode_view(i, &mut buf, &mut bytes)?;
             let root: Value = fastnbt::from_bytes(bytes)?;

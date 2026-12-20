@@ -152,7 +152,7 @@ pub fn read(root: &Path, region: Region) -> Result<Markers> {
     let mut markers = Markers::new();
     let (mut buf, mut data) = (Vec::new(), Vec::new());
     let mut count = 0;
-    for i in file.mask.indices() {
+    for i in file.scan_order(file.mask) {
         let (_, bytes) = file.decode_view(i, &mut buf, &mut data)?;
         let ids = starts(bytes).with_context(|| format!("invalid structure starts in slot {i}"))?;
         if !ids.is_empty() {

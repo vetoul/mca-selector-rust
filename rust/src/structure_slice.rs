@@ -62,7 +62,11 @@ fn index(world: &World, which: &Selection, slice: &Sections, side: Side) -> Resu
             }
             let mut file = Reader::open(dir, region)?;
             let (mut buf, mut data) = (Vec::new(), Vec::new());
-            for slot in included.indices() {
+            anyhow::ensure!(
+                file.mask == *mask,
+                "Region changed. Reload the world first."
+            );
+            for slot in file.scan_order(included) {
                 let (_, bytes) = file.decode_view(slot, &mut buf, &mut data)?;
                 let names = crate::structures::raw_starts(bytes)?;
                 let mut affected = vec![];

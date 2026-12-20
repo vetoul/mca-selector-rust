@@ -170,7 +170,7 @@ impl Metric {
         };
         let mut values = Box::new([0; 1024]);
         let (mut buf, mut data) = (Vec::new(), Vec::new());
-        for i in scope.mask(region.mask).indices() {
+        for i in region.scan_order(scope.mask(region.mask)) {
             scope.check()?;
             if self == Self::Timestamp {
                 values[i] = region.slots[i].timestamp.into();

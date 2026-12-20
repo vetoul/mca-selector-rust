@@ -18,11 +18,18 @@ pub struct Entry {
     pub timestamp: u32,
 }
 
+struct Header {
+    mask: Mask,
+    slots: Box<[Entry; 1024]>,
+    order: Vec<u16>,
+}
+
 pub struct Reader {
     pub pos: Region,
     pub path: PathBuf,
     pub mask: Mask,
     pub slots: Box<[Entry; 1024]>,
+    order: Vec<u16>,
     file: std::io::BufReader<File>,
     cursor: u64,
     decoder: Option<Decompressor>,
@@ -39,12 +46,13 @@ impl Reader {
     }
     fn open_file(path: &Path, pos: Region) -> Result<Self> {
         let mut file = File::open(path)?;
-        let (mask, slots) = Self::header(&mut file)?;
+        let Header { mask, slots, order } = Self::header(&mut file)?;
         Ok(Self {
             pos,
             path: path.to_owned(),
             mask,
             slots,
+            order,
             file: std::io::BufReader::with_capacity(256 * 1024, file),
             cursor: 8192,
             decoder: None,
@@ -54,15 +62,15 @@ impl Reader {
     /// Read back a freshly sealed region without reopening it by path.
     pub(crate) fn verify_staged(file: &mut File) -> Result<Mask> {
         file.rewind()?;
-        Ok(Self::header(file)?.0)
+        Ok(Self::header(file)?.mask)
     }
 
-    fn header(file: &mut File) -> Result<(Mask, Box<[Entry; 1024]>)> {
+    fn header(file: &mut File) -> Result<Header> {
         let size = file.metadata()?.len();
         let mut header = [0; SECTOR * 2];
         file.read_exact(&mut header)?;
         let mut slots = Box::new([Entry::default(); 1024]);
-        let mut ranges = Vec::with_capacity(1024);
+        let mut order = Vec::with_capacity(1024);
         let mut mask = Mask::default();
         for (i, slot) in slots.iter_mut().enumerate() {
             let loc = be(&header[4 * i..]);
@@ -81,16 +89,32 @@ impl Reader {
                 sectors: count,
                 timestamp: be(&header[SECTOR + 4 * i..]),
             };
-            ranges.push((start, end));
+            order.push(i as u16);
             mask.set(i, true);
         }
-        ranges.sort_unstable();
+        // Keep the physical order we already need for overlap validation.
+        // Rewritten chunks often land far from their neighbors in slot order.
+        order.sort_unstable_by_key(|&i| slots[i as usize].sector);
         ensure!(
-            ranges.windows(2).all(|p| p[0].1 <= p[1].0),
+            order.windows(2).all(|p| {
+                let prev = slots[p[0] as usize];
+                prev.sector + u32::from(prev.sectors) <= slots[p[1] as usize].sector
+            }),
             "overlapping chunk sectors"
         );
-        Ok((mask, slots))
+        Ok(Header { mask, slots, order })
     }
+
+    /// A detached list (at most 2 KiB) lets callers decode with the same
+    /// mutable reader. Results must be indexed by logical slot.
+    pub(crate) fn scan_order(&self, within: Mask) -> impl Iterator<Item = usize> + use<> {
+        self.order
+            .clone()
+            .into_iter()
+            .map(usize::from)
+            .filter(move |&i| within.contains(i))
+    }
+
     pub fn external(&self, i: usize) -> PathBuf {
         let (x, z) = self.pos.chunk(i);
         self.path.with_file_name(format!("c.{x}.{z}.mcc"))
@@ -133,9 +157,7 @@ impl Reader {
     /// validate the record prefixes while the bytes pass through the buffer.
     pub(crate) fn copy_intact(mut self, dst: &Path) -> Result<File> {
         let meta = self.file.get_ref().metadata()?;
-        let mut order = self.mask.indices().collect::<Vec<_>>();
-        order.sort_unstable_by_key(|&i| self.slots[i].sector);
-        let mut slots = order.into_iter().peekable();
+        let mut slots = self.order.iter().copied().map(usize::from).peekable();
         self.file.rewind()?;
         let mut target = File::create_new(dst.join(self.pos.name()))?;
         // A multiple of SECTOR keeps each five-byte prefix inside a single read.
@@ -394,6 +416,35 @@ pub fn encode_as(nbt: &[u8], method: u8) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_physical_scan_keeps_slot_ids_timestamps_and_sparse_limits() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let pos = Region(-1, 7);
+        let mut writer = Writer::create(&temp.path().join(pos.name()))?;
+        let physical = [1023, 0, 65, 500, 4];
+        for &slot in &physical {
+            let data = vec![slot as u8; 4096 + slot];
+            writer.push(slot, slot as u32 + 13, &encode_as(&data, 3)?)?;
+        }
+        writer.finish()?;
+        let mut reader = Reader::open(temp.path(), pos)?;
+        assert_eq!(reader.scan_order(Mask::FULL).collect::<Vec<_>>(), physical);
+        let mut within = Mask::FULL;
+        within.set(0, false);
+        within.set(500, false);
+        let (mut buf, mut data) = (vec![], vec![]);
+        let mut visited = Vec::new();
+        for i in reader.scan_order(within) {
+            assert_eq!(reader.slots[i].timestamp, i as u32 + 13);
+            let (codec, bytes) = reader.decode_view(i, &mut buf, &mut data)?;
+            assert_eq!(codec, 3);
+            assert_eq!(bytes, vec![i as u8; 4096 + i]);
+            visited.push(i);
+        }
+        assert_eq!(visited, [1023, 65, 4]);
+        Ok(())
+    }
+
     #[test]
     fn borrowed_chunks_hide_stale_tail_across_codecs_and_sizes() -> Result<()> {
         let temp = tempfile::tempdir()?;

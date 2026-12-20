@@ -618,43 +618,46 @@ impl Query {
                         selected = vacant;
                     }
                 }
-                let mask = mask.intersect(within);
-                if mask.is_empty() {
+                let mut pending = mask.intersect(within);
+                let n = &self.needs;
+                let record = |x, z| Record {
+                    x,
+                    z,
+                    stamp: 0,
+                    method: 0,
+                    world,
+                    fields: Fields::default(),
+                    root: None,
+                    entities: None,
+                    poi: None,
+                    references: HashSet::new(),
+                    starts: Vec::new(),
+                    legacy_blocks: None,
+                    legacy_biomes: None,
+                };
+                if n.positions {
+                    // Resolve location-only decisions before even opening the region.
+                    for i in pending.indices() {
+                        check()?;
+                        let (x, z) = pos.chunk(i);
+                        if let Some(hit) = self.expr.evaluate(&record(x, z), Phase::Position)? {
+                            selected.set(i, hit);
+                            pending.set(i, false);
+                        }
+                    }
+                }
+                if pending.is_empty() {
                     return Ok((pos, selected));
                 }
-                let mut region = None;
+                let mut file = Reader::open(&world.layers.region, pos)?;
+                ensure!(file.mask == mask, "Region changed. Reload the world first.");
                 let mut sidecar = None;
                 let mut poi_file = None;
                 let (mut buf, mut nbt) = (Vec::new(), Vec::new());
-                let n = &self.needs;
-                for i in mask.indices() {
+                for i in file.scan_order(pending) {
                     check()?;
                     let (x, z) = pos.chunk(i);
-                    let mut rec = Record {
-                        x,
-                        z,
-                        stamp: 0,
-                        method: 0,
-                        world,
-                        fields: Fields::default(),
-                        root: None,
-                        entities: None,
-                        poi: None,
-                        references: HashSet::new(),
-                        starts: Vec::new(),
-                        legacy_blocks: None,
-                        legacy_biomes: None,
-                    };
-                    if n.positions
-                        && let Some(hit) = self.expr.evaluate(&rec, Phase::Position)?
-                    {
-                        selected.set(i, hit);
-                        continue;
-                    }
-                    let file = match &mut region {
-                        Some(file) => file,
-                        None => region.insert(Reader::open(&world.layers.region, pos)?),
-                    };
+                    let mut rec = record(x, z);
                     rec.stamp = file.slots[i].timestamp;
                     if n.timestamps
                         && let Some(hit) = self.expr.evaluate(&rec, Phase::Header)?

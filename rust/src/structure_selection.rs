@@ -80,7 +80,7 @@ impl Index {
             "Region changed. Reload the world first."
         );
         let (mut buf, mut data) = (Vec::new(), Vec::new());
-        for slot in file.mask.indices() {
+        for slot in file.scan_order(file.mask) {
             check(progress)?;
             let (_, bytes) = file.decode_view(slot, &mut buf, &mut data)?;
             index

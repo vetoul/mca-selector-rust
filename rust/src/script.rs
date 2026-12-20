@@ -331,7 +331,7 @@ impl Program {
         let mut entities = sidecar(path, r, "entities", self.mentions("entities"))?;
         let mut poi = sidecar(path, r, "poi", self.mentions("poi"))?;
         let (mut buf, mut bytes) = (Vec::new(), Vec::new());
-        for i in scope.mask(regions.mask).indices() {
+        for i in regions.scan_order(scope.mask(regions.mask)) {
             scope.check()?;
             let mut load = |reader: Option<&mut Reader>| -> Result<_> {
                 let Some(file) = reader.filter(|f| f.mask.contains(i)) else {
