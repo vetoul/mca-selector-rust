@@ -50,7 +50,11 @@ enum Mode {
 }
 
 #[derive(Parser)]
-#[command(version, about = "MCA Selector • Native Minecraft world tools")]
+#[command(
+    name = "MCA Selector",
+    version,
+    about = "MCA Selector • Native Minecraft world tools"
+)]
 struct Args {
     #[arg(long, short)]
     mode: Option<Mode>,

@@ -9,6 +9,18 @@ try {
     cargo build --release --locked
     if ($LASTEXITCODE) { throw 'Command-line build failed' }
     Copy-Item -LiteralPath 'target/release/mca-selector.exe' -Destination (Join-Path $out 'mca-selector-cli.exe')
+    $version=(cargo metadata --format-version 1 --locked --no-deps | ConvertFrom-Json).packages |
+        Where-Object name -EQ 'mca-selector' | Select-Object -ExpandProperty version
+    if (!$version -or $LASTEXITCODE) { throw 'Cannot read the package version' }
+    foreach ($name in 'MCA Selector.exe','mca-selector-cli.exe') {
+        $info=(Get-Item -LiteralPath (Join-Path $out $name)).VersionInfo
+        if ($info.ProductName -ne 'MCA Selector' -or $info.OriginalFilename -ne $name -or
+            $info.ProductVersion -ne $version -or $info.FileVersion -ne $version) {
+            throw "Windows version information mismatch in $name"
+        }
+    }
+    $reported=& (Join-Path $out 'mca-selector-cli.exe') --version
+    if ($LASTEXITCODE -or $reported -ne "MCA Selector $version") { throw 'CLI version mismatch' }
     Copy-Item -LiteralPath 'README.md','LICENSE','BENCHMARKS.md' -Destination $out
     $licenses=New-Item -ItemType Directory -Force -Path (Join-Path $out 'licenses')
     Copy-Item -Path 'licenses/*.txt' -Destination $licenses -Force

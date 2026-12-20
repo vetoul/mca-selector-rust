@@ -62,6 +62,7 @@ pub fn launch(
     trace: Option<crate::trace::Trace>,
 ) {
     gpui_platform::application().run(move |cx| {
+        cx.set_app_identity("vetoul.MCASelector", "MCA Selector");
         let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),

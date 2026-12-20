@@ -2953,7 +2953,7 @@ dependencies = [
 
 [[package]]
 name = "mca-selector"
-version = "0.1.0"
+version = "0.1.0-preview.8"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -2963,6 +2963,7 @@ dependencies = [
  "clipboard-win",
  "conic-worldmap",
  "dunce",
+ "embed-resource",
  "fastnbt",
  "fastsnbt",
  "flate2",
