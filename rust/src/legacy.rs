@@ -44,6 +44,9 @@ static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
             _ => unreachable!("Invalid generated registry"),
         }
     }
+    for &(name, ids) in RENAMED_BIOMES {
+        out.biomes.entry(name).or_insert(ids[0]);
+    }
     out
 });
 
@@ -53,14 +56,66 @@ pub fn variants(id: &str) -> &'static [u16] {
         .get(id.strip_prefix("minecraft:").unwrap_or(id))
         .map_or(&[], Vec::as_slice)
 }
+// DataVersion 2838 (21w40a) merged height variants and renamed biomes.
+// Translate only numeric inputs. Literal palette names can belong to a data
+// pack and must remain exact. New names map back to just their base ID.
+const RENAMED_BIOMES: &[(&str, &[i32])] = &[
+    ("windswept_hills", &[3, 20]),
+    ("snowy_plains", &[12, 13]),
+    ("sparse_jungle", &[23, 151]),
+    ("stony_shore", &[25]),
+    ("old_growth_pine_taiga", &[32, 33]),
+    ("windswept_forest", &[34]),
+    ("wooded_badlands", &[38, 166]),
+    ("windswept_gravelly_hills", &[131, 162]),
+    ("old_growth_birch_forest", &[155, 156]),
+    ("old_growth_spruce_taiga", &[160, 161]),
+    ("windswept_savanna", &[163, 164]),
+    ("frozen_peaks", &[180]),
+    ("jagged_peaks", &[181]),
+];
+
 pub fn biome_id(name: &str) -> Option<i32> {
     let name = name.strip_prefix("minecraft:").unwrap_or(name);
     name.parse()
         .ok()
         .or_else(|| REGISTRY.biomes.get(name).copied())
 }
-pub fn biome_name(id: i32) -> Option<&'static str> {
-    REGISTRY.names.get(&id).copied()
+
+pub fn palette_biome(name: &str, version: i64) -> Option<&str> {
+    match name.parse() {
+        Ok(id) => biome_name(id, version),
+        Err(_) => Some(name),
+    }
+}
+
+pub fn biome_name(id: i32, version: i64) -> Option<&'static str> {
+    if version < 2838 {
+        return REGISTRY.names.get(&id).copied();
+    }
+    // There is no named, modern vanilla equivalent for the invalid
+    // sentinel or the unused deep warm ocean. Never write an invented key.
+    if matches!(id, -1 | 47) {
+        return None;
+    }
+    if let Some(&(name, _)) = RENAMED_BIOMES.iter().find(|(_, ids)| ids.contains(&id)) {
+        return Some(name);
+    }
+    let base = match id {
+        15 => 14,       // mushroom fields
+        17 | 130 => 2,  // desert
+        18 => 4,        // forest
+        19 | 133 => 5,  // taiga
+        22 | 149 => 21, // jungle
+        28 => 27,       // birch forest
+        31 | 158 => 30, // snowy taiga
+        39 | 167 => 37, // badlands
+        134 => 6,       // swamp
+        157 => 29,      // dark forest
+        169 => 168,     // bamboo jungle
+        _ => id,
+    };
+    REGISTRY.names.get(&base).copied()
 }
 
 fn nibble(values: &[i8], i: usize) -> u16 {

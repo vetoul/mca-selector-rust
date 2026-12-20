@@ -473,17 +473,31 @@ impl Test {
                     );
                 }
                 let found = r.names(field);
+                if field == "biome" {
+                    let version = r
+                        .root
+                        .as_deref()
+                        .and_then(|v| get(v, "DataVersion"))
+                        .and_then(Value::as_i64)
+                        .unwrap_or_default();
+                    return op.names(
+                        wanted,
+                        |s| {
+                            crate::legacy::palette_biome(s, version)
+                                .is_some_and(|n| found.contains(n))
+                        },
+                        || {
+                            found.iter().all(|&n| {
+                                wanted
+                                    .iter()
+                                    .any(|s| crate::legacy::palette_biome(s, version) == Some(n))
+                            })
+                        },
+                    );
+                }
                 op.names(
                     wanted,
-                    |s| {
-                        if field == "biome"
-                            && let Ok(id) = s.parse::<i32>()
-                        {
-                            return crate::legacy::biome_name(id)
-                                .is_some_and(|name| found.contains(name));
-                        }
-                        found.contains(s.as_str())
-                    },
+                    |s| found.contains(s.as_str()),
                     || found.len() == wanted.len(),
                 )
             }

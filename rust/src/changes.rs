@@ -333,9 +333,17 @@ impl Changes {
                 }
             }
         }
+        // Early 1.18 snapshots kept Level.Sections while already storing
+        // biome palettes inside each section. Look at both layouts.
+        let key = if legacy { "Sections" } else { "sections" };
+        let numeric = legacy && (version < 2832 || body.contains_key("Biomes"));
         if let Some(name) = &self.biome
-            && legacy
+            && numeric
         {
+            ensure!(
+                !matches!(body.get(key),Some(Value::List(list)) if list.iter().any(|s|crate::query::get(s,"biomes").is_some())),
+                "Ambiguous biome layout"
+            );
             let id = crate::legacy::biome_id(name).context("unknown numeric biome ID")?;
             match body.get_mut("Biomes") {
                 Some(Value::IntArray(ids)) => ids.fill(id),
@@ -343,11 +351,24 @@ impl Changes {
                 _ => bail!("missing legacy biome array"),
             }
         }
+        let palette_biome = self
+            .biome
+            .as_deref()
+            .filter(|_| !numeric)
+            .map(|input| {
+                let name = crate::legacy::palette_biome(input, version).with_context(|| {
+                    format!("No biome name for ID {input} at DataVersion {version}")
+                })?;
+                Ok::<_, anyhow::Error>(if name.contains(':') {
+                    name.to_owned()
+                } else {
+                    format!("minecraft:{name}")
+                })
+            })
+            .transpose()?;
         let mut min = -4;
         let mut max = 20;
-        if let Some(Value::List(sections)) =
-            body.get_mut(if legacy { "Sections" } else { "sections" })
-        {
+        if let Some(Value::List(sections)) = body.get_mut(key) {
             for section in sections {
                 let Value::Compound(tags) = section else {
                     bail!("invalid section")
@@ -356,19 +377,10 @@ impl Changes {
                     tags.remove("BlockLight");
                     tags.remove("SkyLight");
                 }
-                if let Some(name) = &self.biome
-                    && !legacy
+                if let Some(name) = &palette_biome
                     && (self.force || tags.contains_key("biomes"))
                 {
-                    let full = if let Ok(id) = name.parse::<i32>() {
-                        let name = crate::legacy::biome_name(id).context("unknown biome number")?;
-                        format!("minecraft:{name}")
-                    } else if name.contains(':') {
-                        name.clone()
-                    } else {
-                        format!("minecraft:{name}")
-                    };
-                    tags.insert("biomes".into(), fastnbt::nbt!({"palette":[full]}));
+                    tags.insert("biomes".into(), fastnbt::nbt!({"palette":[name.clone()]}));
                 }
                 if let Some(y) = tags.get("Y").and_then(Value::as_i64) {
                     min = min.min(y as i32);
