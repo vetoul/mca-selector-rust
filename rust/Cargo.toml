@@ -32,7 +32,8 @@ serde = { version = "1", features = ["derive"] }
 tempfile = "3"
 twox-hash = { version = "2", default-features = false, features = ["xxhash32"] }
 gpui = { version = "0.3", optional = true }
-gpui_platform = { version = "0.3", optional = true }
+# GPUI exposes offscreen scene readback for Save screenshot through this feature.
+gpui_platform = { version = "0.3", optional = true, features = ["test-support"] }
 rfd = { version = "0.15", optional = true }
 wgpu = { version = "29", default-features = false, features = ["std", "dx12", "wgsl"], optional = true }
 pollster = { version = "0.4", optional = true }

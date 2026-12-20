@@ -6,6 +6,7 @@ use std::cell::RefCell;
 
 const LABELS: &[(&str, &str)] = &[
     ("Open recent", "menu.file.open_recent"),
+    ("Save screenshot", "menu.view.save_screenshot"),
     ("Reload", "menu.view.reload"),
     ("Open world", "menu.file.open_world"),
     ("Tools", "menu.tools"),

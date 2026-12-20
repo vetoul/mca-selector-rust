@@ -211,6 +211,7 @@ impl Studio {
                             .child(button(cx, "Back", Action::Map(Control::Panel), false)),
                     )
                     .child(button(cx, "Reload", Action::Job(Command::Reload), false))
+                    .child(button(cx, "Save screenshot", Action::Screenshot, false))
                     .child(label("GO TO"))
                     .child(self.entry(cx, Field::Jump))
                     .child(hint(

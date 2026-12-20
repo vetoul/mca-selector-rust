@@ -2,6 +2,9 @@ use crate::{
     jobs::{self, Command, Message, ScriptTarget, Update},
     viewport::{self, Camera, Grid, Rect, Scene, Stroke, Tile},
 };
+// Keep Rust's unit-test attribute unambiguous when GPUI exports its own.
+#[cfg(test)]
+use core::prelude::v1::test;
 use gpui::{prelude::*, *};
 use mca_selector::tiles::{Display, VerticalView};
 use mca_selector::{
@@ -34,6 +37,8 @@ mod preferences;
 mod preview;
 #[path = "preview_timing.rs"]
 mod preview_timing;
+#[path = "screenshot.rs"]
+mod screenshot;
 #[path = "statistics.rs"]
 mod statistics;
 #[path = "tag_editor.rs"]
@@ -102,6 +107,7 @@ enum Action {
     Script(ScriptTarget),
     Sum,
     CopySum,
+    Screenshot,
     Filter,
     CancelFilter,
     Grow,
@@ -669,6 +675,7 @@ impl Studio {
             Action::Script(target) => {
                 self.start("Loading script…", move || jobs::load_script(target))
             }
+            Action::Screenshot => self.screenshot(win),
             Action::Sum => self.sum_selection(),
             Action::CopySum => {
                 if let Some((overlay, stats)) = &self.statistics
@@ -991,6 +998,7 @@ impl Studio {
                     self.last = None;
                     self.tools.offset.map(|_| Action::CancelPaste)
                 }
+                "p" if k.modifiers.control => Some(Action::Screenshot),
                 "c" if k.modifiers.control => Some(Action::Copy),
                 "v" if k.modifiers.control => Some(Action::ClipboardPaste),
                 "up" if self.tools.offset.is_some() => Some(Action::Move(0, -1)),
@@ -1254,6 +1262,12 @@ impl Render for Studio {
         };
         let b = self.bounds.clone();
         let mut map = div()
+            .id("map-viewport")
+            .on_hover(cx.listener(|this, inside: &bool, _, cx| {
+                if !inside && this.hover.take().is_some() {
+                    cx.notify();
+                }
+            }))
             .relative()
             .flex_1()
             .h_full()
