@@ -1,9 +1,9 @@
 use crate::selection::{Mask, Region};
 use anyhow::{Context, Result, bail, ensure};
-use flate2::read::{GzDecoder, ZlibDecoder};
+use libdeflater::{DecompressionError, Decompressor};
 use std::{
     fs::File,
-    io::{Read, Seek, SeekFrom, Write},
+    io::{Read, Seek, Write},
     path::{Path, PathBuf},
 };
 
@@ -23,7 +23,9 @@ pub struct Reader {
     pub path: PathBuf,
     pub mask: Mask,
     pub slots: Box<[Entry; 1024]>,
-    file: File,
+    file: std::io::BufReader<File>,
+    cursor: u64,
+    decoder: Option<Decompressor>,
 }
 
 fn be(bytes: &[u8]) -> u32 {
@@ -73,7 +75,9 @@ impl Reader {
             path: path.to_owned(),
             mask,
             slots,
-            file,
+            file: std::io::BufReader::with_capacity(256 * 1024, file),
+            cursor: 8192,
+            decoder: None,
         })
     }
     pub fn external(&self, i: usize) -> PathBuf {
@@ -84,10 +88,14 @@ impl Reader {
     pub fn raw(&mut self, i: usize, buf: &mut Vec<u8>) -> Result<u8> {
         let slot = self.slots[i];
         ensure!(slot.sectors > 0, "empty slot {i}");
-        self.file
-            .seek(SeekFrom::Start(slot.sector as u64 * SECTOR as u64))?;
+        let offset = slot.sector as u64 * SECTOR as u64;
+        if offset != self.cursor {
+            self.file
+                .seek_relative(offset as i64 - self.cursor as i64)?;
+        }
         buf.resize(slot.sectors as usize * SECTOR, 0);
         self.file.read_exact(buf)?;
+        self.cursor = offset + buf.len() as u64;
         let length = be(buf) as usize;
         ensure!(
             length > 0 && length <= buf.len() - 4,
@@ -121,20 +129,37 @@ impl Reader {
         } else {
             &buf[5..4 + be(buf) as usize]
         };
-        out.clear();
         match method & 127 {
-            1 => {
-                GzDecoder::new(body)
-                    .take(LIMIT as u64 + 1)
-                    .read_to_end(out)?;
+            1 | 2 => {
+                let decoder = self.decoder.get_or_insert_with(Decompressor::new);
+                let mut size = out.len().max(1024);
+                loop {
+                    out.resize(size, 0);
+                    let result = if method & 127 == 1 {
+                        decoder.gzip_decompress(body, out)
+                    } else {
+                        decoder.zlib_decompress(body, out)
+                    };
+                    match result {
+                        Ok(n) => {
+                            out.truncate(n);
+                            break;
+                        }
+                        Err(DecompressionError::InsufficientSpace) if size < LIMIT => {
+                            size = (size * 2).min(LIMIT)
+                        }
+                        Err(e) => bail!("decompression failed in slot {i}: {e:?}"),
+                    }
+                }
             }
-            2 => {
-                ZlibDecoder::new(body)
-                    .take(LIMIT as u64 + 1)
-                    .read_to_end(out)?;
+            3 => {
+                out.clear();
+                out.extend_from_slice(body);
             }
-            3 => out.extend_from_slice(body),
-            4 => decode_lz4(body, out)?,
+            4 => {
+                out.clear();
+                decode_lz4(body, out)?;
+            }
             _ => unreachable!(),
         }
         ensure!(out.len() <= LIMIT, "decompressed NBT exceeds 32 MiB");

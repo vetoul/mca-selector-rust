@@ -42,7 +42,7 @@ fn generated_world_filters() -> Result<()> {
     for (expr, n) in [
         ("xPos=1 OR xPos=2 AND zPos>29", 34),
         ("!(xPos=1 OR xPos=2) AND zPos>29", 60),
-        ("Circle contains \"0;0;2\"", 6),
+        ("Circle contains \"0;0;2\"", 8),
         ("Palette contains sand", 256),
         ("Biome contains plains AND Status=full", 1024),
         ("Compression=ZLIB AND Timestamp>=1700001020", 4),

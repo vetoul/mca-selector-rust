@@ -15,6 +15,7 @@ clap = { version = "4", features = ["derive"] }
 conic-worldmap = { git = "https://github.com/vetoul/conic-worldmap", rev = "3da04092c5f1d104ba7c3a538ef892a82e101b2e" }
 fastnbt = "2.6"
 flate2 = "1"
+libdeflater = "1.27"
 image = { version = "0.25", default-features = false, features = ["png"] }
 lz4_flex = "0.11"
 rayon = "1"
@@ -28,3 +29,4 @@ rfd = { version = "0.15", optional = true }
 wgpu = { version = "29", default-features = false, features = ["std", "dx12", "wgsl"], optional = true }
 pollster = { version = "0.4", optional = true }
 bytemuck = {version = "1", optional = true }
+

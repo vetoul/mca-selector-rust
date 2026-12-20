@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, bail};
 use clap::{Parser, ValueEnum};
+use mca_selector::operations::{Changes, Edit, apply};
 use mca_selector::{fixture, query::Query, selection::Selection, world::World};
 use std::path::PathBuf;
 
@@ -8,6 +9,11 @@ enum Mode {
     Fixture,
     Scan,
     Select,
+    Export,
+    Delete,
+    Import,
+    Change,
+    Compact,
 }
 
 #[derive(Parser)]
@@ -31,6 +37,14 @@ struct Args {
     terrain: bool,
     #[arg(long)]
     process_threads: Option<usize>,
+    #[arg(long)]
+    fields: Option<String>,
+    #[arg(long)]
+    force: bool,
+    #[arg(long)]
+    overwrite: bool,
+    #[arg(long)]
+    source_world: Option<PathBuf>,
 }
 
 fn main() -> Result<()> {
@@ -51,8 +65,22 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let limit = args.selection.as_deref().map(Selection::load).transpose()?;
+    let source = args.source_world.as_deref().map(World::open).transpose()?;
+    let filter_world = if args.mode == Some(Mode::Import) {
+        source.as_ref().context("--source-world required")?
+    } else {
+        &world
+    };
     let selected = match args.query {
-        Some(ref q) => Query::parse(q)?.run(&world, limit.as_ref())?,
+        Some(ref q) => Query::parse(q)?.run(filter_world, limit.as_ref())?,
+        None if limit.is_none()
+            && matches!(args.mode, Some(Mode::Compact | Mode::Import | Mode::Change)) =>
+        {
+            Selection {
+                inverted: true,
+                ..Default::default()
+            }
+        }
         None => limit.context("specify --selection or --query")?,
     }
     .expand(args.radius)?;
@@ -66,6 +94,27 @@ fn main() -> Result<()> {
             tmp.persist_noclobber(path)?;
             println!("{} chunks", world.count_selected(&selected));
         }
+        Some(Mode::Export) => apply(&world, &selected, Edit::Export, output()?)?,
+        Some(Mode::Delete) => apply(&world, &selected, Edit::Delete, output()?)?,
+        Some(Mode::Compact) => apply(&world, &selected, Edit::Compact, output()?)?,
+        Some(Mode::Import) => apply(
+            &world,
+            &selected,
+            Edit::Import {
+                source: filter_world,
+                overwrite: args.overwrite,
+            },
+            output()?,
+        )?,
+        Some(Mode::Change) => apply(
+            &world,
+            &selected,
+            Edit::Change(&Changes::parse(
+                args.fields.as_deref().context("--fields required")?,
+                args.force,
+            )?),
+            output()?,
+        )?,
         _ => bail!("select a mode with --mode"),
     }
     Ok(())

@@ -1,0 +1,110 @@
+use anyhow::Result;
+use mca_selector::{
+    fixture,
+    operations::{Changes, Edit, apply},
+    query::Query,
+    region::{LAYERS, Reader, Writer},
+    selection::{Region, Selection},
+    world::World,
+};
+use std::{fs, path::Path};
+
+fn record(path: &Path, layer: &str, i: usize) -> Result<(Vec<u8>, u32)> {
+    let mut reader = Reader::open(&path.join(layer), Region(0, 0))?;
+    let mut raw = Vec::new();
+    reader.raw(i, &mut raw)?;
+    Ok((raw, reader.slots[i].timestamp))
+}
+#[test]
+fn copy_on_write_and_three_layer_integrity() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let src = temp.path().join("original");
+    fixture::generate(&src, 1, false)?;
+    for layer in ["entities", "poi"] {
+        fs::create_dir(src.join(layer))?;
+        fs::copy(
+            src.join("region/r.0.0.mca"),
+            src.join(layer).join("r.0.0.mca"),
+        )?;
+    }
+    let snapshot = fs::read(src.join("region/r.0.0.mca"))?;
+    let world = World::open(&src)?;
+    let mut s = Selection::default();
+    s.set(0, 0, true);
+    s.set(1, 0, true);
+    let export = temp.path().join("export");
+    let deleted = temp.path().join("deleted");
+    let restored = temp.path().join("restored");
+    apply(&world, &s, Edit::Export, &export)?;
+    apply(&world, &s, Edit::Delete, &deleted)?;
+    assert_eq!(World::open(&export)?.count, 2);
+    assert_eq!(World::open(&deleted)?.count, 1022);
+    apply(
+        &World::open(&deleted)?,
+        &s,
+        Edit::Import {
+            source: &World::open(&export)?,
+            overwrite: false,
+        },
+        &restored,
+    )?;
+    for layer in LAYERS {
+        let path = Path::new(layer).join("r.0.0.mca");
+        assert_eq!(fs::read(src.join(&path))?, snapshot);
+        assert_eq!(fs::read(restored.join(&path))?, snapshot);
+        assert_eq!(record(&src, layer, 1)?, record(&export, layer, 1)?);
+        assert_eq!(record(&src, layer, 9)?, record(&deleted, layer, 9)?);
+    }
+    assert!(apply(&world, &s, Edit::Delete, &src).is_err());
+    assert!(apply(&world, &s, Edit::Delete, &src.join("new")).is_err());
+    assert!(apply(&world, &s, Edit::Delete, &deleted).is_err());
+    let changed = temp.path().join("changed");
+    apply(
+        &world,
+        &s,
+        Edit::Change(&Changes::parse(
+            "InhabitedTime=55555, LastUpdate=222",
+            false,
+        )?),
+        &changed,
+    )?;
+    let check = World::open(&changed)?;
+    assert_eq!(
+        Query::parse("InhabitedTime=55555 AND LastUpdate=222")?.run(&check, None)?,
+        s
+    );
+    assert_eq!(record(&src, "region", 2)?, record(&changed, "region", 2)?);
+    assert_eq!(fs::read(src.join("region/r.0.0.mca"))?, snapshot);
+    Ok(())
+}
+
+#[test]
+fn missing_external_record_aborts_publication() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path().join("region");
+    fs::create_dir(&dir)?;
+    let mut writer = Writer::create(&dir.join("r.-1.0.mca"))?;
+    writer.push(31, 111, &[0, 0, 0, 1, 130])?;
+    writer.finish()?;
+    let world = World::open(temp.path())?;
+    let selection = Selection {
+        inverted: true,
+        ..Default::default()
+    };
+    let parent = tempfile::tempdir()?;
+    let out = parent.path().join("new");
+    assert!(apply(&world, &selection, Edit::Export, &out).is_err());
+    assert!(!out.exists());
+    let body = fixture::chunk(-1, 0, false)?;
+    fs::write(dir.join("c.-1.0.mcc"), &body[5..])?;
+    apply(&world, &selection, Edit::Export, &out)?;
+    assert_eq!(fs::read(out.join("region/c.-1.0.mcc"))?, &body[5..]);
+    assert_eq!(
+        Query::parse("xPos=-1 AND Compression=ZLIB_EXT")?
+            .run(&World::open(&out)?, None)?
+            .mask(Region(-1, 0))
+            .len(),
+        1
+    );
+    Ok(())
+}

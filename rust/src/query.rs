@@ -386,7 +386,7 @@ impl Expr {
                 Test::Circle(on, circles) => {
                     *on == circles.iter().any(|&(x, z, d)| {
                         (x as i128 - r.x as i128).pow(2) + (z as i128 - r.z as i128).pow(2)
-                            <= (d as i128).pow(2)
+                            <= (10 * d as i128 + 3).pow(2) / 100
                     })
                 }
                 Test::Selection(on, sel) => *on == sel.contains(r.x, r.z),
