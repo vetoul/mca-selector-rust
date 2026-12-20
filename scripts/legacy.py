@@ -45,6 +45,15 @@ def legacy_states(blocks):
     for name in ("purpur_slab_top", "red_sandstone_slab_top"):
         blocks[name].insert(0, (blocks[name][0] & ~15) | 8)
 
+    # "Smooth" in the old sandstone block display names became "cut".
+    # The modern smooth variants are seamless double slabs, assigned below.
+    # The 2.9 CSV also transposes the two red sandstone variants.
+    for name in ("smooth_sandstone", "smooth_red_sandstone", "chiseled_red_sandstone"):
+        del blocks[name]
+    add("cut_sandstone", 24, [2])
+    add("chiseled_red_sandstone", 179, [1])
+    add("cut_red_sandstone", 179, [2])
+
     # Double slabs have their own block IDs. A seamless stone slab uses
     # bit 3 and can flatten to a separate smooth block. Append new matches
     # so existing replacement commands keep their default metadata.

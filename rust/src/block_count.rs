@@ -21,6 +21,8 @@ struct Level {
 
 #[derive(Deserialize)]
 struct Section {
+    #[serde(rename = "Y")]
+    y: Option<i32>,
     block_states: Option<Storage>,
     #[serde(rename = "Palette")]
     palette: Option<Vec<Value>>,
@@ -58,8 +60,22 @@ impl<'a> Counter<'a> {
     pub(super) fn count(&mut self, bytes: &[u8]) -> Result<i64> {
         let root: Chunk = fastnbt::from_bytes(bytes)?;
         let sections = root.level.map_or(root.sections, |level| level.sections);
+        let sections = sections.unwrap_or_default();
+        let mut edges = legacy::PlantEdges::default();
+        for section in &sections {
+            if let Some(ids) = &section.blocks
+                && legacy::PlantEdges::may_cross(ids)
+            {
+                let data = legacy::Section::from_arrays(
+                    ids,
+                    section.data.as_deref(),
+                    section.add.as_deref(),
+                )?;
+                edges.remember(section.y, &data)?;
+            }
+        }
         let mut count = 0;
-        for section in sections.unwrap_or_default() {
+        for section in sections {
             if let Some(ids) = section.blocks {
                 ensure!(
                     section.block_states.is_none()
@@ -80,7 +96,10 @@ impl<'a> Counter<'a> {
                     flags
                 });
                 count += (0..4096)
-                    .filter(|&i| selected.get(data.state(i) as usize) == Some(&true))
+                    .filter(|&i| {
+                        let state = edges.resolve(&data, section.y, i, data.state(i));
+                        selected.get(state as usize) == Some(&true)
+                    })
                     .count() as i64;
                 continue;
             }

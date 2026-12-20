@@ -80,7 +80,7 @@ B chain_command_block 3376 3377 3378 3379 3380 3381 3384 3385 3386 3387 3388 338
 B chest 864 865 866 867 868 869
 B chipped_anvil 2324 2325 2326 2327
 B chiseled_quartz_block 2481
-B chiseled_red_sandstone 2866
+B chiseled_red_sandstone 2865
 B chiseled_sandstone 385
 B chiseled_stone_bricks 1571
 B chorus_flower 3200 3201 3202 3203 3204 3205
@@ -100,6 +100,8 @@ B command_block 2192 2193 2194 2195 2196 2197 2198 2199 2200 2201 2202 2203 2204
 B comparator 2384 2385 2386 2387 2388 2389 2390 2391 2392 2393 2394 2395 2396 2397 2398 2399 2400 2401 2402 2403 2404 2405 2406 2407 2408 2409 2410 2411 2412 2413 2414 2415
 B cracked_stone_bricks 1570
 B crafting_table 928
+B cut_red_sandstone 2866
+B cut_sandstone 386
 B cyan_carpet 2745
 B cyan_concrete 4025
 B cyan_concrete_powder 4041
@@ -410,8 +412,8 @@ B sign 1008 1009 1010 1011 1012 1013 1014 1015 1016 1017 1018 1019 1020 1021 102
 B skull 2304 2305 2306 2307 2308 2309 2310 2311 2312 2313 2314 2315 2316 2317 2318 2319
 B slime_block 2640
 B smooth_quartz 703
-B smooth_red_sandstone 2865 2904
-B smooth_sandstone 386 697
+B smooth_red_sandstone 2904
+B smooth_sandstone 697
 B smooth_stone 16 696
 B snow 1248 1249 1250 1251 1252 1253 1254 1255
 B snow_block 1280

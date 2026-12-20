@@ -554,3 +554,209 @@ fn numeric_tiles_keep_high_ids_distinct_and_accept_java_text() -> Result<()> {
     assert_eq!(modded, render("text", text)?);
     Ok(())
 }
+
+#[test]
+fn numeric_sandstone_replacements_distinguish_cut_chiseled_and_smooth() -> Result<()> {
+    use fastnbt::ByteArray;
+    let root = tempfile::tempdir()?;
+    let src = root.path().join("source");
+    let dst = root.path().join("result");
+    let mut ids = vec![0i8; 4096];
+    let mut meta = vec![0i8; 2048];
+    // Plain, chiseled, cut and smooth in each color. Only the last
+    // variant of each group uses the old seamless double slab ID.
+    ids[..8].copy_from_slice(&[24, 24, 24, 43, -77, -77, -77, -75]);
+    meta[..4].copy_from_slice(&[0x10, 0x92u8 as i8, 0x10, 0x82u8 as i8]);
+    let old = nbt!({"DataVersion":1343,"Level":{"xPos":-1,"zPos":0,
+        "Sections":[{"Y":3i8,"Blocks":ByteArray::new(ids),"Data":ByteArray::new(meta)}]}});
+    store(&src, "region", old.clone())?;
+    let rules = ["sandstone", "red_sandstone"]
+        .into_iter()
+        .flat_map(|color| {
+            [
+                format!("{color}=chiseled_{color}"),
+                format!("chiseled_{color}=cut_{color}"),
+                format!("cut_{color}=smooth_{color}"),
+                format!("smooth_{color}={color}"),
+            ]
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    edit(&src, &dst, &format!(r#"ReplaceBlocks="{rules}""#))?;
+    let result = read(&dst, "region")?;
+    let section = &list(get(&result, "Level").unwrap(), "Sections")[0];
+    let Some(Value::ByteArray(ids)) = get(section, "Blocks") else {
+        panic!()
+    };
+    let Some(Value::ByteArray(meta)) = get(section, "Data") else {
+        panic!()
+    };
+    assert_eq!(&ids[..8], &[24, 24, 43, 24, -77, -77, -75, -77]);
+    assert_eq!(&meta[..4], &[0x21, 0x09, 0x21, 0x08]);
+    assert_eq!(read(&src, "region")?, old);
+    Ok(())
+}
+
+#[test]
+fn tall_plants_use_original_bases_across_section_edges() -> Result<()> {
+    use fastnbt::ByteArray;
+    use mca_selector::{
+        overlay::{Metric, Overlay},
+        query::Query,
+    };
+    let root = tempfile::tempdir()?;
+    let src = root.path().join("source");
+    let mut lower = vec![0i8; 4096];
+    let mut upper = lower.clone();
+    let mut metadata = vec![0i8; 2048];
+    lower[3840..3846].fill(175u8 as i8);
+    upper[..6].fill(175u8 as i8);
+    metadata[1920..1923].copy_from_slice(&[0x10, 0x32, 0x54]);
+    let mut tops = vec![0i8; 2048];
+    tops[..3].fill(0xaau8 as i8);
+    let bottom = nbt!({"Y":3i8,"Blocks":ByteArray::new(lower),"Data":ByteArray::new(metadata)});
+    let top = nbt!({"Y":4i8,"Blocks":ByteArray::new(upper),"Data":ByteArray::new(tops)});
+    for reversed in [false, true] {
+        let src = src.join(reversed.to_string());
+        let dst = root.path().join(format!("result-{reversed}"));
+        let mut sections = vec![bottom.clone(), top.clone()];
+        if reversed {
+            sections.reverse();
+        }
+        let old = nbt!({"DataVersion":1343,"Level":{"xPos":-1,"zPos":0,"Sections":sections,
+            "TileTicks":[{"x":-11,"y":63,"z":0},{"x":-11,"y":64,"z":0},{"x":-10,"y":64,"z":0}] }});
+        store(&src, "region", old.clone())?;
+        let world = World::open(&src)?;
+        let names = [
+            "sunflower",
+            "lilac",
+            "tall_grass",
+            "large_fern",
+            "rose_bush",
+            "peony",
+        ];
+        let query = Query::parse(&format!("Palette = \"air,{}\"", names.join(",")))?;
+        assert_eq!(world.count_selected(&query.run(&world, None)?), 1);
+        for name in names {
+            let counts = Overlay::preset(Metric::Blocks)
+                .with_data(name)?
+                .read(&src, Region(-1, 0))?;
+            assert_eq!(counts[31], 2, "{name}");
+        }
+        edit(
+            &src,
+            &dst,
+            r#"ReplaceBlocks="peony=air,lilac=peony,rose_bush=gold_block""#,
+        )?;
+        let result = read(&dst, "region")?;
+        let level = get(&result, "Level").unwrap();
+        assert_eq!(list(level, "TileTicks").len(), 1);
+        for section in list(level, "Sections") {
+            let high = get(section, "Y").unwrap().as_i64() == Some(4);
+            let i = if high { 0 } else { 3840 };
+            let Some(Value::ByteArray(ids)) = get(section, "Blocks") else {
+                panic!()
+            };
+            let Some(Value::ByteArray(meta)) = get(section, "Data") else {
+                panic!()
+            };
+            assert_eq!(&ids[i..i + 6], &[-81, -81, -81, -81, 41, 0]);
+            assert_eq!(
+                &meta[i / 2..i / 2 + 3],
+                if high {
+                    &[-86, -86, 0]
+                } else {
+                    &[0x50, 0x32, 0]
+                }
+            );
+        }
+        assert_eq!(read(&src, "region")?, old);
+    }
+    Ok(())
+}
+
+#[test]
+fn orphan_and_modded_plant_tops_do_not_inherit_a_vanilla_species() -> Result<()> {
+    use fastnbt::ByteArray;
+    use mca_selector::overlay::{Metric, Overlay};
+    let root = tempfile::tempdir()?;
+    let src = root.path().join("source");
+    let dst = root.path().join("out");
+    let mut ids = vec![0i8; 4096];
+    let mut meta = vec![0i8; 2048];
+    let mut add = vec![0i8; 2048];
+    // The first top has no lower block. The second base and third top have
+    // extended IDs. The last pair is a normal plant within this section.
+    ids[1..4].fill(-81);
+    ids[256..260].fill(-81);
+    meta[128..130].fill(-120);
+    add[0] = 16;
+    add[129] = 1;
+    // A known opaque roof prevents unknown modded opacity affecting height repair.
+    ids[512..516].fill(1);
+    let section = nbt!({"Y":2i8,"Blocks":ByteArray::new(ids),"Data":ByteArray::new(meta),"Add":ByteArray::new(add.clone())});
+    store(
+        &src,
+        "region",
+        nbt!({"DataVersion":1343,"Level":{"xPos":-1,"zPos":0,"Sections":[section]}}),
+    )?;
+    let counts = Overlay::preset(Metric::Blocks)
+        .with_data("sunflower")?
+        .read(&src, Region(-1, 0))?;
+    assert_eq!(counts[31], 3);
+    edit(&src, &dst, "ReplaceBlocks=sunflower=air")?;
+    let result = read(&dst, "region")?;
+    let section = &list(get(&result, "Level").unwrap(), "Sections")[0];
+    let Some(Value::ByteArray(ids)) = get(section, "Blocks") else {
+        panic!()
+    };
+    assert_eq!(&ids[..4], &[0, -81, 0, 0]);
+    assert_eq!(&ids[256..260], &[-81, -81, -81, 0]);
+    assert_eq!(
+        get(section, "Add"),
+        Some(&Value::ByteArray(ByteArray::new(add)))
+    );
+    Ok(())
+}
+
+#[test]
+fn legacy_height_repair_uses_the_highest_surface_in_any_section_order() -> Result<()> {
+    use fastnbt::ByteArray;
+    use mca_selector::overlay::Metric;
+
+    for reversed in [false, true] {
+        let tmp = tempfile::tempdir()?;
+        let src = tmp.path().join("source");
+        let dst = tmp.path().join("result");
+        let mut old = numeric_chunk(true, false);
+        let Value::Compound(root) = &mut old else {
+            unreachable!()
+        };
+        let Some(Value::Compound(level)) = root.get_mut("Level") else {
+            unreachable!()
+        };
+        let Some(Value::List(sections)) = level.get_mut("Sections") else {
+            unreachable!()
+        };
+        sections.push(nbt!({"Y":4i8,"Blocks":ByteArray::new(vec![1;4096]),
+            "Data":ByteArray::new(vec![0;2048])}));
+        if reversed {
+            sections.reverse();
+        }
+        store(&src, "region", old.clone())?;
+        assert_eq!(Metric::AverageHeight.read(&src, Region(-1, 0))?[31], 79);
+        edit(&src, &dst, "FixHeightmaps=1")?;
+        let result = read(&dst, "region")?;
+        let level = get(&result, "Level").unwrap();
+        assert_eq!(
+            get(level, "HeightMap"),
+            Some(&Value::IntArray(fastnbt::IntArray::new(vec![80; 256])))
+        );
+        assert_eq!(
+            get(level, "Sections"),
+            get(get(&old, "Level").unwrap(), "Sections")
+        );
+        assert_eq!(read(&src, "region")?, old);
+    }
+    Ok(())
+}

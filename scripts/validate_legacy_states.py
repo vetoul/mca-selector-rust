@@ -35,6 +35,13 @@ def additions(checkout, mapping):
         for name in names.split(","):
             for value in variants.split(",") if variants else range(16):
                 baseline.add((name, int(block) * 16 + int(value)))
+    # Compare against the registry also for corrections to existing rows.
+    # These three stale mappings must disappear, not remain as aliases.
+    obsolete = {("smooth_sandstone", 24 * 16 + 2),
+                ("smooth_red_sandstone", 179 * 16 + 1),
+                ("chiseled_red_sandstone", 179 * 16 + 2)}
+    assert obsolete <= baseline
+    baseline -= obsolete
     aliases = {"bed": "red_bed", "dirt_path": "grass_path", "short_grass": "grass",
                "portal": "nether_portal"}
     table = Path(__file__).resolve().parents[1] / "rust/data/legacy.txt"
@@ -44,6 +51,7 @@ def additions(checkout, mapping):
             continue
         _, name, *numbers = row.split()
         for state in map(int, numbers):
+            assert (name, state) not in obsolete
             if (name, state) in baseline:
                 continue
             block, meta = divmod(state, 16)
@@ -60,7 +68,7 @@ def additions(checkout, mapping):
         block, meta = map(int, key.split(":"))
         if block in {43, 125, 181, 204}:
             assert block * 16 + meta in known, key
-    assert sum(map(len, changes.values())) == 220
+    assert sum(map(len, changes.values())) == 223
     return changes, baseline
 
 
@@ -87,6 +95,34 @@ def make_region(states):
     return result
 
 
+def check_sandstone(root, args):
+    # One chunk per variant plus the same low byte in a modded ID.
+    states = [block * 16 + meta for block, meta in
+              [(24, 0), (24, 1), (24, 2), (43, 9),
+               (179, 0), (179, 1), (179, 2), (181, 8)]]
+    registry = json.loads(args.mapping.read_text(encoding="utf8"))["blocks"]
+    world = root / "sandstone"
+    (world / REGION).parent.mkdir(parents=True)
+    source = make_region(states)
+    (world / REGION).write_bytes(source)
+    java_matches = 0
+    for i, code in enumerate(states):
+        name = registry[f"{code // 16}:{code % 16}"].removeprefix("minecraft:")
+        query = f'Palette contains "{name}"'
+        args_for_name = ["-w", world, "-m", "select", "-q", query]
+        csv = root / f"sandstone-{i}.csv"
+        run(args.exe, *args_for_name, "-o", csv)
+        assert rows(csv) == {i}, (name, rows(csv))
+        if args.jar:
+            output = root / f"java-sandstone-{i}.csv"
+            run("java", "-jar", args.jar, *args_for_name, "-o", output)
+            java_matches += rows(output) == {i}
+    assert source == (world / REGION).read_bytes()
+    print("Rust matched all eight sandstone variants and excluded every Add control")
+    if args.jar:
+        print(f"Java matched {java_matches} of eight queries including Add controls")
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Run with assertions enabled")
@@ -98,9 +134,10 @@ def main():
     args = parser.parse_args()
     changes, baseline = additions(args.checkout, args.mapping)
     states = sorted(set.union(*changes.values()))
-    assert len(states) == 218
+    assert len(states) == 221
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
+        check_sandstone(root, args)
         world = root / "generated"
         (world / REGION).parent.mkdir(parents=True)
         source = make_region(states)

@@ -145,6 +145,7 @@ impl Replacements {
 
 #[derive(Default)]
 struct Pending {
+    edges: crate::legacy::PlantEdges,
     affected: Affected,
     new_tiles: Vec<Value>,
     size: usize,
@@ -215,7 +216,8 @@ impl Replacements {
         let mut mask = [0u64; 64];
         for i in 0..4096 {
             let state = section.state(i);
-            let Some(Some(rule)) = rules.get(state as usize) else {
+            let matched = work.edges.resolve(&section, Some(y), i, state);
+            let Some(Some(rule)) = rules.get(matched as usize) else {
                 continue;
             };
             let target = &rule.target;
@@ -226,6 +228,13 @@ impl Replacements {
             let next = rule
                 .state
                 .with_context(|| format!("no numeric ID for {}", target.name))?;
+            // A different tall plant changes species at the lower block.
+            // Keep the upper flag and any orientation bits intact.
+            let next = if matched != state && crate::legacy::plant_base(next) {
+                state
+            } else {
+                next
+            };
             if next == state && target.tile.is_none() {
                 continue;
             }
@@ -391,6 +400,7 @@ impl Replacements {
             let Value::List(sections) = list else {
                 bail!("invalid section list")
             };
+            work.edges = crate::legacy::PlantEdges::read(sections)?;
             for section in sections {
                 let Value::Compound(tags) = section else {
                     bail!("invalid terrain section")

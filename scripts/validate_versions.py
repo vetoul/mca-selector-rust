@@ -9,7 +9,9 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import shutil
 import struct
+import subprocess
 import tempfile
 import zlib
 
@@ -142,6 +144,45 @@ def check_heightmaps(src, raw, x, z, rust):
     assert not refused.exists() and (damaged / REGION).read_bytes() == before
 
 
+def check_lilac(src, raw, rust, java):
+    # FastAnvil's 1.12 chunk has a single lilac at local X=5, Z=9. Its
+    # upper metadata is 10 even though the lower variant is 1, not 2.
+    expected = nbt.File.parse(io.BytesIO(raw))
+    body = expected["Level"]
+    sections = {int(sec["Y"]): sec for sec in body["Sections"]}
+    sec = sections[3]
+    for name in ("Blocks", "Data"):
+        sec[name] = sec[name].copy()
+    slots = [(y % 16) * 256 + 9 * 16 + 5 for y in (58, 59)]
+    for i, meta in zip(slots, [1, 10], strict=True):
+        assert int(sec["Blocks"][i]) & 255 == 175
+        assert int(sec["Data"][i // 2]) >> 4 & 15 == meta
+        sec["Blocks"][i] = 0
+        sec["Data"][i // 2] = int(sec["Data"][i // 2]) & 15
+    body.pop("LightPopulated")
+    for layer in sections.values():
+        layer.pop("BlockLight")
+        layer.pop("SkyLight")
+    for name, count in (("lilac", 2), ("tall_grass", 0)):
+        total = subprocess.check_output([*rust, "-m", "sum", "-w", src, "--overlay-type",
+                                         "#Blocks", "--overlay-data", name], timeout=60)
+        assert int(total) == count, (name, total)
+    dst = src.parent / "lilac"
+    change = ["-m", "change", "--fields", 'ReplaceBlocks="lilac=air"']
+    run(*rust, "-w", src, *change, "-o", dst)
+    (idx, stamp, record), = records(dst / REGION)
+    assert idx == 224 and int.from_bytes(stamp, "big") == 1700000000
+    assert canonical(parse(record)) == canonical(expected)
+    print("Counted and removed both lilac halves and checked all remaining 1.12 data")
+    if java:
+        copy = src.parent / "java-lilac"
+        shutil.copytree(src, copy)
+        run(*java, "-w", copy, *change)
+        (_, _, record), = records(copy / REGION)
+        layer = next(s for s in parse(record)["Level"]["Sections"] if s["Y"] == 3)
+        print("Java lilac block IDs after removal", [int(layer["Blocks"][i]) & 255 for i in slots])
+
+
 def validate(src, raw, rust, java):
     expected = nbt.File.parse(io.BytesIO(raw))
     data = expected.get("Level", expected)
@@ -152,6 +193,8 @@ def validate(src, raw, rust, java):
     original = fixture(raw, x, z)
     (src / REGION).write_bytes(original)
     check_heightmaps(src, raw, x, z, rust)
+    if version == 1139:
+        check_lilac(src, raw, rust, java)
     scope = root / "scope.csv"
     row = f"0;0;{x};{z}"
     scope.write_text(row + "\n", encoding="ascii")

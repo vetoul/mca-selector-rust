@@ -178,10 +178,76 @@ impl<'a> Section<'a> {
     }
 }
 
+/// Old Java worlds store both halves of tall plants as block 175. The
+/// upper half takes its species from the block immediately below it.
+/// Keep just the section edges we need, before a replacement can edit
+/// the lower half. The on-disk section list need not be sorted by Y.
+#[derive(Default)]
+pub(crate) struct PlantEdges(HashMap<i32, Box<[u16; 256]>>);
+
+const PLANT: u16 = 175 << 4;
+
+pub(crate) fn plant_base(state: u16) -> bool {
+    (PLANT..=PLANT + 5).contains(&state)
+}
+
+pub(crate) fn section_y(tags: &Tags) -> Option<i32> {
+    i32::try_from(tags.get("Y")?.as_i64()?).ok()
+}
+
+impl PlantEdges {
+    pub fn read(sections: &[Value]) -> Result<Self> {
+        let mut edges = Self::default();
+        for section in sections {
+            if let Value::Compound(tags) = section
+                && let Some(Value::ByteArray(ids)) = tags.get("Blocks")
+                && Self::may_cross(ids)
+                && let Some(data) = Section::read(tags)?
+            {
+                edges.remember(section_y(tags), &data)?;
+            }
+        }
+        Ok(edges)
+    }
+
+    pub fn may_cross(ids: &[i8]) -> bool {
+        ids.get(3840..4096)
+            .is_some_and(|row| row.contains(&(175u8 as i8)))
+    }
+
+    pub fn remember(&mut self, y: Option<i32>, data: &Section<'_>) -> Result<()> {
+        if let Some(y) = y {
+            let row = Box::new(std::array::from_fn(|i| data.state(3840 + i)));
+            ensure!(self.0.insert(y, row).is_none(), "duplicate plant section Y");
+        }
+        Ok(())
+    }
+
+    /// Leave an orphan top or a modded neighbor unidentified. In particular,
+    /// the three low bits alone cannot tell a sunflower from a peony.
+    pub fn resolve(&self, data: &Section<'_>, y: Option<i32>, i: usize, state: u16) -> u16 {
+        if !(PLANT + 8..=PLANT + 15).contains(&state) {
+            return state;
+        }
+        let below = if i >= 256 {
+            data.state(i - 256)
+        } else if let Some(row) = y
+            .and_then(|v| v.checked_sub(1))
+            .and_then(|v| self.0.get(&v))
+        {
+            row[i]
+        } else {
+            return state;
+        };
+        if plant_base(below) { below } else { state }
+    }
+}
+
 pub fn palette(body: &Value) -> Result<Option<HashSet<u16>>> {
     let Some(Value::List(sections)) = get(body, "Sections") else {
         return Ok(None);
     };
+    let edges = PlantEdges::read(sections)?;
     let mut seen = None;
     let mut has_palette = false;
     for section in sections {
@@ -191,8 +257,9 @@ pub fn palette(body: &Value) -> Result<Option<HashSet<u16>>> {
         if let Some(data) = Section::read(tags)? {
             let values = seen.get_or_insert_with(HashSet::new);
             let mut last = None;
+            let y = section_y(tags);
             for i in 0..4096 {
-                let next = data.state(i);
+                let next = edges.resolve(&data, y, i, data.state(i));
                 if Some(next) != last {
                     values.insert(next);
                     last = Some(next);
@@ -232,7 +299,7 @@ fn heights(body: &Tags, average: bool) -> Result<Option<[i32; 256]>> {
     };
     let mut out = [0; 256];
     let mut present = false;
-    let mut levels = [false; 16];
+    let mut levels: [Option<Section<'_>>; 16] = std::array::from_fn(|_| None);
     for section in sections {
         let Value::Compound(tags) = section else {
             bail!("invalid section")
@@ -246,12 +313,18 @@ fn heights(body: &Tags, average: bool) -> Result<Option<[i32; 256]>> {
             .and_then(Value::as_i64)
             .context("missing section Y")?;
         ensure!(
-            (0..16).contains(&y) && !levels[y as usize],
+            (0..16).contains(&y) && levels[y as usize].is_none(),
             "invalid or repeated legacy section Y"
         );
-        levels[y as usize] = true;
+        levels[y as usize] = Some(data);
+    }
+    // A lower block with unknown opacity is harmless if we already found
+    // this column's surface. Validate all sections before taking shortcuts.
+    let mut remaining = out.len();
+    for (y, section) in levels.into_iter().enumerate().rev() {
+        let Some(data) = section else { continue };
         for (col, top) in out.iter_mut().enumerate() {
-            if *top >= y as i32 * 16 + 16 {
+            if *top != 0 {
                 continue;
             }
             for row in (0..16).rev() {
@@ -265,7 +338,11 @@ fn heights(body: &Tags, average: bool) -> Result<Option<[i32; 256]>> {
                         .context("unknown light opacity for a modded block")?
                 };
                 if !empty {
-                    *top = (*top).max(y as i32 * 16 + row as i32 + i32::from(!average));
+                    *top = (y * 16 + row) as i32 + i32::from(!average);
+                    remaining -= 1;
+                    if remaining == 0 {
+                        return Ok(Some(out));
+                    }
                     break;
                 }
             }
