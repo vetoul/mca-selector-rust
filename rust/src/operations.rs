@@ -17,6 +17,9 @@ use std::{
     thread,
 };
 
+#[path = "script_writer.rs"]
+mod script_writer;
+
 pub enum Edit<'a> {
     Export,
     Delete,
@@ -110,6 +113,28 @@ fn mask(reader: &Option<Reader>) -> Mask {
     reader.as_ref().map_or(Mask::default(), |r| r.mask)
 }
 
+/// Spill large records and retain existing external compression markers.
+fn store_external(
+    reader: &Reader,
+    slot: usize,
+    dst: &Path,
+    destination: (i32, i32),
+    buf: &mut Vec<u8>,
+    new_record: bool,
+) -> Result<()> {
+    if buf[4] & 128 != 0 || buf.len() > 255 * SECTOR {
+        let ext = reader.external(slot);
+        let target = dst.join(format!("c.{}.{}.mcc", destination.0, destination.1));
+        if new_record {
+            fs::write(target, &buf[5..])?;
+            *buf = vec![0, 0, 0, 1, buf[4] | 128];
+        } else {
+            fs::copy(&ext, target)?;
+        }
+    }
+    Ok(())
+}
+
 fn rewrite(
     world: &World,
     r: Region,
@@ -128,7 +153,7 @@ fn rewrite(
         Edit::Export => false,
         Edit::Compact => selected.is_empty(),
         Edit::Change(changes) => {
-            mask(&base).intersect(selected).is_empty() || !changes.applies_to(layer, r)?
+            mask(&base).intersect(selected).is_empty() || !changes.applies_to(layer)
         }
         Edit::Delete => mask(&base).intersect(selected).is_empty(),
         Edit::Import { .. } | Edit::Paste { .. } | Edit::Swap => transfer
@@ -283,16 +308,7 @@ fn rewrite(
         } else {
             reader.raw(j, &mut buf)?;
         }
-        if buf[4] & 128 != 0 || buf.len() > 255 * SECTOR {
-            let ext = reader.external(j);
-            let target = dst.join(format!("c.{}.{}.mcc", destination.0, destination.1));
-            if new_record {
-                fs::write(target, &buf[5..])?;
-                buf = vec![0, 0, 0, 1, buf[4] | 128];
-            } else {
-                fs::copy(&ext, target)?;
-            }
-        }
+        store_external(reader, j, dst, destination, &mut buf, new_record)?;
         writer.push(i, stamp, &buf)?;
     }
     let mut file = writer.seal()?;
@@ -309,14 +325,14 @@ fn rewrite(
 /// Keep a bounded number of finished files in flight. A slow disk applies
 /// backpressure to the Rayon pool without blocking every decoder at each I/O.
 /// All handles close and all sync errors propagate before the stage is published.
-fn write_regions(
+fn write_regions<Files: IntoIterator<Item = File>>(
     regions: &BTreeSet<Region>,
     workers: usize,
-    prepare: impl Fn(Region) -> Result<Option<File>> + Sync,
+    prepare: impl Fn(Region) -> Result<Files> + Sync,
 ) -> Result<()> {
     if regions.len() <= 1 {
         for &r in regions {
-            if let Some(file) = prepare(r)? {
+            for file in prepare(r)? {
                 file.sync_all()?;
             }
         }
@@ -345,7 +361,7 @@ fn write_regions(
         }
         drop(receive);
         let prepared = regions.par_iter().try_for_each(|&r| -> Result<()> {
-            if let Some(file) = prepare(r)? {
+            for file in prepare(r)? {
                 send.send((r, file)).context("File sync workers stopped")?;
             }
             Ok(())
@@ -458,6 +474,18 @@ fn apply_inner(
                 .join(world.root.strip_prefix(&world.base)?),
         )
     };
+    if let Edit::Change(changes) = &edit
+        && let Some(program) = &changes.standalone
+    {
+        script_writer::apply(
+            world,
+            selection,
+            program,
+            data.as_deref().context("Missing staged world")?,
+            writers,
+        )?;
+        return stage.finish();
+    }
     for (i, layer) in LAYERS.into_iter().enumerate() {
         let dst = match &data {
             None => stage.layer(i).to_owned(),

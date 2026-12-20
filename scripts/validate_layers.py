@@ -8,8 +8,8 @@ import tempfile
 
 import nbtlib as nbt
 
-from validate_anvil import REGION, records
-from validate_scripts import run
+from validate_anvil import REGION, parse, records
+from validate_scripts import canonical, run
 from validate_versions import fixture
 
 
@@ -44,6 +44,16 @@ def main():
             (folder / REGION.name).write_bytes(data)
             before[folder / REGION.name] = data
             source.extend(["--" + layer, folder])
+        script = root / "three layers.groovy"
+        script.write_text("""import net.querz.mcaselector.io.mca.ChunkData;
+void before() {}
+void apply(ChunkData data) {
+    data.region().getData().putLong("InhabitedTime", data.region().getData().getLong("InhabitedTime") + data.entities().getData().getInt("DataVersion"));
+    data.entities().getData().putLong("ticks", data.region().getData().getLong("InhabitedTime"));
+    data.poi().getData().putLong("ticks", data.entities().getData().getLong("ticks") + 1);
+}
+void after() {}
+""", encoding="utf-8")
         for label, cmd in (("rust", [args.exe.resolve()]), ("java", ["java", "-jar", args.jar.resolve()])):
             selected = root / (label + ".csv")
             query = "InhabitedTime = 480 AND #Entities = 1"
@@ -59,7 +69,28 @@ def main():
                 src = root / ("input " + layer) / REGION.name
                 assert list(records(out)) == list(records(src)), (layer, label)
                 assert out.read_bytes() == before[src], (layer, label)
+            # Java edits a disposable copy. Rust reads the separate input
+            # folders and creates a new output under the temporary directory.
+            dst = root / (label + " modified")
+            if label == "java":
+                for name in combined:
+                    (dst / name).mkdir(parents=True)
+                    (dst / name / REGION.name).write_bytes(before[root / ("input " + name) / REGION.name])
+                paths = ["-w", dst]
+            else:
+                paths = [*source, "-o", dst]
+            run(*cmd, "-m", "change", *paths, "-s", selected, "--script", script,
+                "--process-threads", "1", "--write-threads", "1")
+            for name in combined:
+                (i, timestamp, raw), = records(root / ("input " + name) / REGION.name)
+                (j, stamp, edited), = records(dst / name / REGION.name)
+                assert i == j and (label == "java" or stamp == timestamp)
+                expected = parse(raw)
+                key = "InhabitedTime" if name == "region" else "ticks"
+                expected[key] = nbt.Long(3946 if name == "poi" else 3945)
+                assert canonical(parse(edited)) == canonical(expected), (label, name, parse(edited))
             assert all(file.read_bytes() == data for file, data in before.items())
+            print(f"{label} three-layer script preserved every other typed tag", flush=True)
         print("Java and Rust matched the entity query and exactly preserved all three split region files.")
 
 

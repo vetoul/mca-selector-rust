@@ -96,7 +96,7 @@ struct Args {
     /// Load a UTF-8 boolean expression to select chunks.
     #[arg(long, conflicts_with = "query", requires = "mode")]
     filter_script: Option<PathBuf>,
-    /// Load a UTF-8 script that edits the terrain layer in change mode.
+    /// Load a UTF-8 script that edits terrain, entities and POI together in change mode.
     #[arg(long, conflicts_with = "fields", requires = "mode")]
     change_script: Option<PathBuf>,
     /// Read the integer expression for a Script overlay from a UTF-8 file.

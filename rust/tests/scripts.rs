@@ -280,3 +280,60 @@ fn invalid_region_callbacks_fail_without_publishing_a_copy() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn standalone_edit_sees_previous_writes_across_all_three_layers() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let w = create(&tmp.path().join("src"))?;
+    let out = tmp.path().join("edited");
+    let mut selected = Selection::default();
+    selected.set(0, 0, true);
+    let change = Changes::parse(
+        r#"Script:
+        void apply(ChunkData data) {
+            data.region().getData().putLong("InhabitedTime", region.getLong("InhabitedTime") + entities.getList("Entities").size());
+            entities.putLong("ticks", data.region().getData().getLong("InhabitedTime"));
+            data.poi().getData().putLong("ticks", entities.getLong("ticks") + 1);
+        }"#,
+        false,
+    )?;
+    apply(&w, &selected, Edit::Change(&change), &out)?;
+    for (layer, key, expected) in [
+        ("region", "InhabitedTime", 246),
+        ("entities", "ticks", 246),
+        ("poi", "ticks", 247),
+    ] {
+        assert_eq!(get(&load(&out, layer)?, key), Some(&Value::Long(expected)));
+        assert_eq!(
+            Reader::open(&out.join(layer), Region(0, 0))?.slots[0].timestamp,
+            812
+        );
+    }
+    assert_eq!(
+        get(&load(&w.root, "region")?, "InhabitedTime"),
+        Some(&Value::Long(245))
+    );
+    assert_eq!(get(&load(&w.root, "entities")?, "ticks"), None);
+    Ok(())
+}
+
+#[test]
+fn standalone_edits_reject_invalid_sidecar_changes_and_rollback() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let w = create(&tmp.path().join("src"))?;
+    let out = tmp.path().join("failed");
+    let mut selected = Selection::default();
+    selected.set(0, 0, true);
+    for bad in [
+        r#"entities.remove("Position")"#,
+        r#"poi.putByte("out",256)"#,
+    ] {
+        let text = format!(r#"Script: region.remove("old"); entities.putInt("ticks", 72); {bad}"#);
+        let change = Changes::parse(&text, false)?;
+        assert!(apply(&w, &selected, Edit::Change(&change), &out).is_err());
+        assert!(!out.exists());
+        assert_eq!(get(&load(&w.root, "region")?, "old"), Some(&Value::Int(42)));
+        assert_eq!(get(&load(&w.root, "entities")?, "ticks"), None);
+    }
+    Ok(())
+}

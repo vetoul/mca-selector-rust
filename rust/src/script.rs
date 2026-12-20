@@ -38,6 +38,8 @@ pub fn read_file(path: &Path) -> Result<String> {
     Ok(text.to_owned())
 }
 
+const CHANGE_LIMIT: usize = 1024 * 1024;
+
 struct Document {
     terrain: bool,
     entities: bool,
@@ -118,7 +120,7 @@ impl Node {
                 Some(Value::String(s)) => s.len(),
                 _ => 0,
             };
-        if data.written > 1024 * 1024 {
+        if data.written > CHANGE_LIMIT {
             return Err("Script exceeds 1 MiB of changes per chunk".into());
         }
         let mut node = &mut data.root;
@@ -242,7 +244,8 @@ fn scalar(v: &Value) -> Dynamic {
     }
 }
 
-const LAYERS: [&str; 3] = ["region", "entities", "poi"];
+/// This order is shared by the script scope, the filter and the change writer.
+pub(crate) const LAYERS: [&str; 3] = ["region", "entities", "poi"];
 #[derive(Clone)]
 struct Chunk([Dynamic; 3]);
 
@@ -338,20 +341,54 @@ impl Program {
         .context("Filter script must return a boolean")
     }
     pub fn change(&self, layer: &str, value: Value, pos: (i32, i32)) -> Result<(Value, bool)> {
-        let doc = Arc::new(Mutex::new(Document {
-            terrain: layer == "region",
-            entities: layer == "entities",
-            root: value,
-            dirty: false,
-            written: 0,
-        }));
-        let roots = LAYERS.map(|name| (name == layer).then(|| Root::Edit(doc.clone())));
+        let index = LAYERS
+            .iter()
+            .position(|&name| name == layer)
+            .context("Invalid layer")?;
+        let mut inputs = [None, None, None];
+        inputs[index] = Some(value);
+        self.change_layers(inputs, pos)?[index]
+            .take()
+            .context("Lost script document")
+    }
+
+    /// Run once per selected coordinate. Wrappers and direct variables point
+    /// into the same document, so reads observe earlier writes in the script.
+    pub(crate) fn change_layers(
+        &self,
+        values: [Option<Value>; 3],
+        pos: (i32, i32),
+    ) -> Result<[Option<(Value, bool)>; 3]> {
+        let mut docs = [None, None, None];
+        for ((dest, value), layer) in docs.iter_mut().zip(values).zip(LAYERS) {
+            *dest = value.map(|root| {
+                Arc::new(Mutex::new(Document {
+                    terrain: layer == "region",
+                    entities: layer == "entities",
+                    root,
+                    dirty: false,
+                    written: 0,
+                }))
+            });
+        }
+        let roots = docs.each_ref().map(|doc| doc.clone().map(Root::Edit));
         let _ = self.evaluate(roots, pos)?;
-        let doc = Arc::try_unwrap(doc)
-            .map_err(|_| anyhow::anyhow!("Script held an unfinished edit"))?
-            .into_inner()
-            .map_err(|_| anyhow::anyhow!("Script interrupted"))?;
-        Ok((doc.root, doc.dirty))
+        let mut output = [None, None, None];
+        let mut written = 0;
+        for (dest, doc) in output.iter_mut().zip(docs) {
+            let Some(doc) = doc else { continue };
+            let doc = Arc::try_unwrap(doc)
+                .map_err(|_| anyhow::anyhow!("Script held an unfinished edit"))?
+                .into_inner()
+                .map_err(|_| anyhow::anyhow!("Script interrupted"))?;
+            written += doc.written;
+            ensure!(
+                written <= CHANGE_LIMIT,
+                "Script exceeds 1 MiB of changes per chunk"
+            );
+            *dest = Some((doc.root, doc.dirty));
+        }
+        Ok(output)
     }
 
     pub(crate) fn overlay_layers(
