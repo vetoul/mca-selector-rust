@@ -1,5 +1,84 @@
 # Windows performance checks
 
+## Preview 10 development checks
+
+The first Windows x64 candidate at `a900196` ran against the unmodified 2.9 JAR. Both programs used the same files, one processing worker, four file writers for export and a fresh process for each run. One untimed pair preceded five timed pairs with alternating launch order. The table shows process medians including startup and output. Peak working set is sampled every 5 ms. Each PNG run has a new application cache. Windows controls its own file cache. The 16 GiB corpus need not remain resident between passes.
+
+| Workload | Rust ms | Java ms | Java / Rust | Rust peak MiB | Java peak MiB |
+|---|---:|---:|---:|---:|---:|
+| Selection, 147,456 generated chunks | 377.98 | 1681.01 | 4.45× | 12.94 | 701.50 |
+| Surface PNG, 16,384 generated chunks | 713.72 | 2896.68 | 4.06× | 26.37 | 678.75 |
+| Surface PNG, 225 full 1.19.4 chunks | 374.25 | 2537.67 | 6.78× | 21.88 | 311.52 |
+| Chunk export, 14,758 selected chunks | 253.78 | 872.57 | 3.44× | 13.48 | 240.93 |
+| Selection, 1,048,576 generated chunks | 2124.58 | 9196.88 | 4.33× | 13.35 | 938.93 |
+| Selection, 4,194,304 generated chunks | 16387.40 | 62286.50 | 3.80× | 15.43 | 943.13 |
+| Selection, 147,456 shuffled chunks | 362.95 | 1643.44 | 4.53× | 12.96 | 701.41 |
+| Surface PNG, 16,384 shuffled chunks | 693.58 | 2862.04 | 4.13× | 26.39 | 675.59 |
+
+All 48 pairs including warmups agreed on sorted CSV rows, decoded RGBA plus image dimensions, or paths and hashes of all 144 exported files. The small FastAnvil image includes substantial launch time. The 4,194,304-chunk world consists of simple one-section chunks. Fragmented workloads use the same deterministic sector shuffle described below. The first candidate predates the lighting, script and renderer fixes. The timed selection uses `InhabitedTime < 1200`, and does not exercise those features.
+
+<details>
+<summary>All 40 timed pairs for the first candidate</summary>
+
+| Workload | Pair | Rust ms / MiB | Java ms / MiB |
+|---|---:|---:|---:|
+| Selection | 1 | 384.80 / 12.93 | 1806.16 / 703.33 |
+| Selection | 2 | 377.98 / 12.95 | 1653.55 / 696.29 |
+| Selection | 3 | 370.17 / 12.94 | 1695.19 / 702.92 |
+| Selection | 4 | 382.81 / 12.96 | 1681.01 / 701.50 |
+| Selection | 5 | 350.56 / 12.94 | 1642.78 / 693.32 |
+| Generated PNG | 1 | 708.67 / 26.38 | 2918.04 / 675.55 |
+| Generated PNG | 2 | 713.72 / 26.18 | 2848.51 / 678.75 |
+| Generated PNG | 3 | 704.10 / 26.24 | 2896.68 / 710.50 |
+| Generated PNG | 4 | 734.83 / 26.37 | 2924.90 / 677.36 |
+| Generated PNG | 5 | 714.40 / 26.52 | 2861.20 / 706.82 |
+| FastAnvil PNG | 1 | 343.90 / 20.79 | 2568.96 / 315.04 |
+| FastAnvil PNG | 2 | 450.62 / 22.09 | 2510.69 / 292.67 |
+| FastAnvil PNG | 3 | 342.62 / 22.01 | 2537.67 / 311.00 |
+| FastAnvil PNG | 4 | 374.25 / 20.57 | 2531.21 / 311.52 |
+| FastAnvil PNG | 5 | 375.84 / 21.88 | 2682.11 / 313.74 |
+| Export | 1 | 248.02 / 13.48 | 872.57 / 242.90 |
+| Export | 2 | 445.19 / 13.51 | 862.59 / 240.93 |
+| Export | 3 | 251.80 / 13.48 | 921.69 / 226.20 |
+| Export | 4 | 253.78 / 13.50 | 941.48 / 245.41 |
+| Export | 5 | 323.82 / 13.47 | 864.20 / 223.46 |
+| Million-chunk selection | 1 | 2096.89 / 13.35 | 8785.40 / 935.80 |
+| Million-chunk selection | 2 | 2242.65 / 13.30 | 9215.10 / 936.77 |
+| Million-chunk selection | 3 | 2124.58 / 15.09 | 9122.11 / 938.93 |
+| Million-chunk selection | 4 | 2121.06 / 13.32 | 9196.88 / 939.79 |
+| Million-chunk selection | 5 | 2140.79 / 13.42 | 9748.54 / 941.90 |
+| Four-million-chunk selection | 1 | 16387.40 / 17.03 | 65155.41 / 950.80 |
+| Four-million-chunk selection | 2 | 16802.38 / 15.41 | 61338.08 / 950.35 |
+| Four-million-chunk selection | 3 | 16379.17 / 15.41 | 62286.50 / 941.67 |
+| Four-million-chunk selection | 4 | 16995.42 / 15.43 | 61300.86 / 744.73 |
+| Four-million-chunk selection | 5 | 16218.56 / 15.49 | 62782.55 / 943.13 |
+| Shuffled selection | 1 | 360.37 / 12.96 | 1580.81 / 696.14 |
+| Shuffled selection | 2 | 379.86 / 12.97 | 1674.99 / 702.39 |
+| Shuffled selection | 3 | 362.95 / 12.96 | 1628.39 / 701.41 |
+| Shuffled selection | 4 | 369.60 / 12.98 | 1967.43 / 697.78 |
+| Shuffled selection | 5 | 350.93 / 12.96 | 1643.44 / 703.33 |
+| Shuffled PNG | 1 | 699.40 / 26.25 | 2892.14 / 675.59 |
+| Shuffled PNG | 2 | 693.58 / 26.53 | 2862.04 / 677.92 |
+| Shuffled PNG | 3 | 693.52 / 26.27 | 2896.85 / 674.58 |
+| Shuffled PNG | 4 | 699.54 / 26.60 | 2829.80 / 676.40 |
+| Shuffled PNG | 5 | 693.54 / 26.39 | 2848.87 / 675.44 |
+
+</details>
+
+### Comparing Rust builds on the same machine
+
+Preview 8 finished the largest selection in 11.57 s in an earlier session. To check for a regression, I repeated it back to back with the updated Rust CLI (`181e80b`). In five alternating pairs after a warmup the medians were 16.49 s for preview 8 and 16.28 s for the updated CLI. CPU medians were 10.77 and 10.44 s respectively. The elapsed ranges overlap. This comparison did not reproduce the earlier gap between builds. Peak working sets were 15.65 and 15.52 MiB. All 12 outputs matched SHA-256 `6747917fb3d59f33425493d8ae86c45cb3c9c1408e3c0b77339db62cda559f22`.
+
+| Pair | Preview 8 ms | Updated ms | Preview 8 CPU ms | Updated CPU ms |
+|---|---:|---:|---:|---:|
+| 1 | 16493.62 | 16280.77 | 10687.50 | 10265.62 |
+| 2 | 15461.75 | 16128.81 | 10765.62 | 10390.62 |
+| 3 | 16929.66 | 17130.76 | 10578.12 | 10437.50 |
+| 4 | 15346.20 | 16234.18 | 11062.50 | 10468.75 |
+| 5 | 16523.50 | 16335.10 | 11015.62 | 10687.50 |
+
+The next change decodes read-only chunks directly from the buffered file when the whole record is available. This avoids copying the padded record into an intermediate vector. On the 1,048,576-chunk fixture the median elapsed time across nine alternating pairs went from 2,107.74 to 2,095.11 ms, and median CPU time from 2,046.88 to 2,015.62 ms. Timings overlap, so this does not establish a speedup. The unit test checks that a complete buffered record needs no scratch allocation, even at 63 sectors. It also checks the copying fallback for records crossing a window or too large to fit. All 20 CSVs including warmups matched SHA-256 `d55963831a579491fdfc1a5a610306159638755d5d3f8bd300c957a81c7c8ac9`.
+
 ## Storage order on fragmented Anvil files
 
 Anvil’s location table maps each logical chunk to sectors in its region file. After a save has been edited many times, adjacent slots can point far apart. Reading in slot order can repeatedly discard most of the 256 KiB buffer. The reader now retains the ordered slots from its existing overlap check. Queries, overlay reads, structure scans and the streaming renderer use that order. A detached scan list costs at most 2 KiB per reader. Output coordinates and the first logical slot used for color mapping stay unchanged.

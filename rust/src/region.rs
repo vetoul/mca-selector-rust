@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use libdeflater::{DecompressionError, Decompressor};
 use std::{
     fs::File,
-    io::{Read, Seek, Write},
+    io::{BufRead, Read, Seek, Write},
     path::{Path, PathBuf},
 };
 
@@ -119,18 +119,23 @@ impl Reader {
         let (x, z) = self.pos.chunk(i);
         self.path.with_file_name(format!("c.{x}.{z}.mcc"))
     }
-    /// Reads a complete allocated record including padding, preserving payload bytes on copies.
-    pub fn raw(&mut self, i: usize, buf: &mut Vec<u8>) -> Result<u8> {
-        let slot = self.slots[i];
+    fn position_record(&mut self, i: usize) -> Result<usize> {
+        let slot = *self.slots.get(i).context("slot out of range")?;
         ensure!(slot.sectors > 0, "empty slot {i}");
         let offset = slot.sector as u64 * SECTOR as u64;
         if offset != self.cursor {
             self.file
                 .seek_relative(offset as i64 - self.cursor as i64)?;
         }
-        buf.resize(slot.sectors as usize * SECTOR, 0);
+        self.cursor = offset;
+        Ok(slot.sectors as usize * SECTOR)
+    }
+
+    /// Reads a complete allocated record including padding, preserving payload bytes on copies.
+    pub fn raw(&mut self, i: usize, buf: &mut Vec<u8>) -> Result<u8> {
+        buf.resize(self.position_record(i)?, 0);
         self.file.read_exact(buf)?;
-        self.cursor = offset + buf.len() as u64;
+        self.cursor += buf.len() as u64;
         self.record_header(i, buf)
     }
     fn record_header(&self, i: usize, buf: &[u8]) -> Result<u8> {
@@ -204,8 +209,9 @@ impl Reader {
         );
         Ok(target)
     }
+    /// Edit paths also need the original record in `buf` for a no-op edit.
     pub fn decode(&mut self, i: usize, buf: &mut Vec<u8>, out: &mut Vec<u8>) -> Result<u8> {
-        let (method, bytes) = self.decode_view(i, buf, out)?;
+        let (method, bytes) = self.decode_owned(i, buf, out)?;
         let len = bytes.len();
         out.truncate(len);
         Ok(method)
@@ -214,6 +220,31 @@ impl Reader {
     /// chunks vary in length, so shrinking to the last output would force the
     /// decoder to retry whenever the next chunk grows.
     pub(crate) fn decode_view<'a>(
+        &mut self,
+        i: usize,
+        buf: &mut Vec<u8>,
+        out: &'a mut Vec<u8>,
+    ) -> Result<(u8, &'a [u8])> {
+        // Most records fit completely in the current read-ahead window.
+        // Feed the compressed bytes directly to the codec. The caller never
+        // needs to own their sector padding on a read-only scan.
+        let size = self.position_record(i)?;
+        if size <= self.file.capacity() && self.file.fill_buf()?.len() >= size {
+            let record = &self.file.buffer()[..size];
+            let method = self.record_header(i, record)?;
+            if method & 128 == 0 {
+                let body = &record[5..4 + be(record) as usize];
+                let result = Self::decode_body(&mut self.decoder, i, method, body, out);
+                self.file.consume(size);
+                self.cursor += size as u64;
+                return result;
+            }
+        }
+        // Includes external payloads and records that cross a buffer boundary.
+        self.decode_owned(i, buf, out)
+    }
+
+    fn decode_owned<'a>(
         &mut self,
         i: usize,
         buf: &mut Vec<u8>,
@@ -232,9 +263,19 @@ impl Reader {
         } else {
             &buf[5..4 + be(buf) as usize]
         };
+        Self::decode_body(&mut self.decoder, i, method, body, out)
+    }
+
+    fn decode_body<'a>(
+        decoder: &mut Option<Decompressor>,
+        i: usize,
+        method: u8,
+        body: &[u8],
+        out: &'a mut Vec<u8>,
+    ) -> Result<(u8, &'a [u8])> {
         match method & 127 {
             1 | 2 => {
-                let decoder = self.decoder.get_or_insert_with(Decompressor::new);
+                let decoder = decoder.get_or_insert_with(Decompressor::new);
                 let mut size = out.len().clamp(1024, LIMIT);
                 loop {
                     out.resize(size, 0);
@@ -416,6 +457,39 @@ pub fn encode_as(nbt: &[u8], method: u8) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scans_borrow_without_changing_original_record_edits() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut writer = Writer::create(&temp.path().join("r.0.0.mca"))?;
+        // The second record crosses the 64-sector window, and the third
+        // exceeds the buffer entirely. The last one is compressed.
+        let mut originals = Vec::new();
+        for (i, sectors) in [63, 3, 65, 1].into_iter().enumerate() {
+            let data = vec![i as u8 + 1; sectors * SECTOR - 5];
+            let raw = encode_as(&data, if i == 3 { 2 } else { 3 })?;
+            writer.push(i, 10, &raw)?;
+            originals.push((raw, data));
+        }
+        writer.finish()?;
+        let mut reader = Reader::open(temp.path(), Region(0, 0))?;
+        let (mut buf, mut out) = (Vec::new(), Vec::new());
+        for (step, i) in [0, 1, 2, 3, 0, 3, 2, 1].into_iter().enumerate() {
+            let (method, bytes) = reader.decode_view(i, &mut buf, &mut out)?;
+            assert_eq!(method, originals[i].0[4]);
+            assert_eq!(bytes, originals[i].1);
+            if step == 0 {
+                assert_eq!(buf.capacity(), 0);
+            }
+        }
+        for (i, (raw, data)) in originals.iter().enumerate() {
+            reader.decode(i, &mut buf, &mut out)?;
+            assert_eq!(out, *data);
+            assert_eq!(buf[..raw.len()], *raw);
+            assert_eq!(buf.len(), raw.len().next_multiple_of(SECTOR));
+        }
+        Ok(())
+    }
+
     #[test]
     fn a_physical_scan_keeps_slot_ids_timestamps_and_sparse_limits() -> Result<()> {
         let temp = tempfile::tempdir()?;

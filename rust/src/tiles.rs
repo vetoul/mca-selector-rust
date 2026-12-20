@@ -353,7 +353,10 @@ pub(crate) fn render_levels(
     let mut buf = Vec::new();
     let mut initial = Vec::new();
     let mut decode = |i: usize, reader: &mut Reader, out: &mut Vec<u8>| -> Result<()> {
-        if reader.decode(i, &mut buf, out)? & 128 != 0 {
+        let (method, data) = reader.decode_view(i, &mut buf, out)?;
+        let len = data.len();
+        out.truncate(len);
+        if method & 128 != 0 {
             let value = fingerprint(&reader.external(i))?;
             stamp.push_str(&format!("|{i}={value}"));
         }
