@@ -760,3 +760,59 @@ fn legacy_height_repair_uses_the_highest_surface_in_any_section_order() -> Resul
     }
     Ok(())
 }
+
+#[test]
+fn numeric_palette_projection_matches_full_queries_and_counts_metadata_pairs() -> Result<()> {
+    use fastnbt::ByteArray;
+    use mca_selector::{
+        overlay::{Metric, Overlay},
+        query::Query,
+    };
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("source");
+    let mut data = vec![0xbeu8 as i8; 2048];
+    data[0] = 0x0e;
+    // Each byte stores the metadata of two wool blocks, even index first.
+    let old = nbt!({"DataVersion":1343,"Level":{"xPos":-1,"zPos":0,
+        "Sections":[{"Y":0i8, "Blocks":ByteArray::new(vec![35;4096]),
+            "Data":ByteArray::new(data)}]}});
+    store(&src, "region", old.clone())?;
+    let world = World::open(&src)?;
+    for (name, n) in [
+        ("red_wool", 2048),
+        ("blue_wool", 2047),
+        ("white_wool", 1),
+        ("air", 0),
+    ] {
+        let overlay = Overlay::preset(Metric::Blocks).with_data(name)?;
+        assert_eq!(overlay.read(&src, Region(-1, 0))?[31], n, "{name}");
+        let expr = format!("Palette contains {name}");
+        let projected = Query::parse(&expr)?.run(&world, None)?;
+        let full = Query::parse(&format!("{expr} AND #TileEntities >= 0"))?.run(&world, None)?;
+        assert_eq!(projected, full);
+        assert_eq!(projected.contains(-1, 0), n != 0);
+    }
+
+    // Do not silently drop one storage layout when sections disagree.
+    let invalid = tmp.path().join("mixed");
+    let mut mixed = old;
+    let Value::Compound(root) = &mut mixed else {
+        unreachable!()
+    };
+    let Some(Value::Compound(level)) = root.get_mut("Level") else {
+        unreachable!()
+    };
+    let Some(Value::List(sections)) = level.get_mut("Sections") else {
+        unreachable!()
+    };
+    sections.push(nbt!({"Y":1i8,"block_states":{"palette":["minecraft:air"]}}));
+    store(&invalid, "region", mixed)?;
+    let world = World::open(&invalid)?;
+    for expr in [
+        "Palette contains red_wool",
+        "Palette contains red_wool AND #TileEntities >= 0",
+    ] {
+        assert!(Query::parse(expr)?.run(&world, None).is_err());
+    }
+    Ok(())
+}

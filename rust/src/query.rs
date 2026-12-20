@@ -341,7 +341,7 @@ struct Record<'a> {
     poi: Option<Arc<Value>>,
     references: HashSet<String>,
     starts: Vec<String>,
-    legacy_blocks: Option<HashSet<u16>>,
+    legacy_blocks: Option<crate::legacy::Palette>,
     legacy_biomes: Option<HashSet<i32>>,
     world: &'a World,
 }
@@ -517,12 +517,16 @@ impl Test {
                 {
                     return op.names(
                         wanted,
-                        |s| crate::legacy::variants(s).iter().any(|v| found.contains(v)),
+                        |s| {
+                            crate::legacy::variants(s)
+                                .iter()
+                                .any(|&v| found.contains(v))
+                        },
                         || {
                             found.iter().all(|v| {
                                 wanted
                                     .iter()
-                                    .any(|s| crate::legacy::variants(s).contains(v))
+                                    .any(|s| crate::legacy::variants(s).contains(&v))
                             })
                         },
                     );
@@ -844,7 +848,10 @@ impl Query {
                             rec.lists = Some(EntityLists::terrain(bytes, n.entity_names)?)
                         }
                         Payload::Palettes => {
-                            rec.palettes = palettes::Palettes::read(bytes, n.palette).map(Box::new)
+                            if let Some(mut p) = palettes::Palettes::read(bytes, n.palette) {
+                                rec.legacy_blocks = p.numeric.take();
+                                rec.palettes = Some(Box::new(p));
+                            }
                         }
                         Payload::Full => {}
                     }

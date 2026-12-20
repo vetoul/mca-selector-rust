@@ -21,7 +21,7 @@ SHA256 = "62fb4e7738ab53af93d99f54d4544474aa086ccc01601af4cff002bae1dccd90"
 REGION = Path("region/r.0.0.mca")
 
 
-def records(path):
+def records(path, codec=2):
     data = path.read_bytes()
     for i in range(1024):
         offset = int.from_bytes(data[4 * i:4 * i + 3], "big") * 4096
@@ -29,7 +29,7 @@ def records(path):
             continue
         end = offset + 4 + int.from_bytes(data[offset:offset + 4], "big")
         raw = data[offset:end]
-        assert raw[4] == 2
+        assert len(raw) == end - offset and raw[4] == codec
         timestamp = data[4096 + i * 4:4100 + i * 4]
         yield i, timestamp, raw
 

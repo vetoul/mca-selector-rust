@@ -169,6 +169,21 @@ impl<'a> Section<'a> {
         );
         Ok(Self { blocks, data, add })
     }
+    /// The low nibble belongs to the even index and the high nibble
+    /// to its odd neighbor. Use this path only for eight-bit IDs
+    /// without plants that depend on another row.
+    pub fn local_pairs(&self) -> Option<impl Iterator<Item = ([u8; 2], u8)> + '_> {
+        if self.add.is_some() || self.blocks.contains(&(PLANT_ID as i8)) {
+            return None;
+        }
+        let (pairs, _) = self.blocks.as_chunks::<2>();
+        Some(
+            pairs
+                .iter()
+                .zip(self.data)
+                .map(|(&[a, b], &meta)| ([a as u8, b as u8], meta as u8)),
+        )
+    }
     /// The low nibble stores metadata. The optional high four ID bits are
     /// significant, so modded block 257 can never be mistaken for stone.
     pub fn state(&self, i: usize) -> u16 {
@@ -185,7 +200,8 @@ impl<'a> Section<'a> {
 #[derive(Default)]
 pub(crate) struct PlantEdges(HashMap<i32, Box<[u16; 256]>>);
 
-const PLANT: u16 = 175 << 4;
+const PLANT_ID: u8 = 175;
+const PLANT: u16 = (PLANT_ID as u16) << 4;
 
 pub(crate) fn plant_base(state: u16) -> bool {
     (PLANT..=PLANT + 5).contains(&state)
@@ -212,7 +228,7 @@ impl PlantEdges {
 
     pub fn may_cross(ids: &[i8]) -> bool {
         ids.get(3840..4096)
-            .is_some_and(|row| row.contains(&(175u8 as i8)))
+            .is_some_and(|row| row.contains(&(PLANT_ID as i8)))
     }
 
     pub fn remember(&mut self, y: Option<i32>, data: &Section<'_>) -> Result<()> {
@@ -243,7 +259,64 @@ impl PlantEdges {
     }
 }
 
-pub fn palette(body: &Value) -> Result<Option<HashSet<u16>>> {
+/// One 16-bit metadata mask per numeric ID. Ordinary worlds need just
+/// 512 bytes. Allocate space for the additional ID bits only on demand.
+#[derive(Default)]
+pub struct Palette(Vec<u16>);
+
+impl Palette {
+    pub fn contains(&self, state: u16) -> bool {
+        self.0
+            .get(usize::from(state >> 4))
+            .is_some_and(|bits| bits & (1 << (state & 15)) != 0)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = u16> + '_ {
+        self.0.iter().enumerate().flat_map(|(id, &bits)| {
+            let mut remaining = bits;
+            std::iter::from_fn(move || {
+                if remaining == 0 {
+                    return None;
+                }
+                let meta = remaining.trailing_zeros() as u16;
+                remaining &= remaining - 1;
+                Some((id as u16) << 4 | meta)
+            })
+        })
+    }
+
+    pub fn extend(&mut self, data: &Section<'_>, y: Option<i32>, edges: &PlantEdges) {
+        let ids = if data.add.is_some() { 4096 } else { 256 };
+        if self.0.len() < ids {
+            self.0.resize(ids, 0);
+        }
+        // Consecutive metadata nibbles describe a pair of neighboring
+        // blocks. Repeated pairs contribute nothing new to a palette.
+        // Tall plants depend on another row, and Add extends the ID.
+        if let Some(pairs) = data.local_pairs() {
+            let mut previous = None;
+            for (pair, meta) in pairs {
+                if previous == Some((pair, meta)) {
+                    continue;
+                }
+                previous = Some((pair, meta));
+                self.0[usize::from(pair[0])] |= 1 << (meta & 15);
+                self.0[usize::from(pair[1])] |= 1 << (meta >> 4);
+            }
+            return;
+        }
+        let mut last = None;
+        for i in 0..4096 {
+            let state = edges.resolve(data, y, i, data.state(i));
+            if last != Some(state) {
+                self.0[usize::from(state >> 4)] |= 1 << (state & 15);
+                last = Some(state);
+            }
+        }
+    }
+}
+
+pub fn palette(body: &Value) -> Result<Option<Palette>> {
     let Some(Value::List(sections)) = get(body, "Sections") else {
         return Ok(None);
     };
@@ -255,18 +328,10 @@ pub fn palette(body: &Value) -> Result<Option<HashSet<u16>>> {
             bail!("invalid section")
         };
         if let Some(data) = Section::read(tags)? {
-            let values = seen.get_or_insert_with(HashSet::new);
-            let mut last = None;
-            let y = section_y(tags);
-            for i in 0..4096 {
-                let next = edges.resolve(&data, y, i, data.state(i));
-                if Some(next) != last {
-                    values.insert(next);
-                    last = Some(next);
-                }
-            }
+            seen.get_or_insert_with(Palette::default)
+                .extend(&data, section_y(tags), &edges);
         } else {
-            has_palette |= tags.contains_key("Palette");
+            has_palette |= tags.contains_key("Palette") || tags.contains_key("block_states");
         }
     }
     ensure!(!has_palette || seen.is_none(), "mixed section layouts");
@@ -363,4 +428,43 @@ pub fn repair(body: &mut Tags) -> Result<Option<bool>> {
         body.insert("HeightMap".to_owned(), map);
     }
     Ok(Some(changed))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numeric_palette_keeps_even_and_odd_metadata_and_extended_ids() -> Result<()> {
+        let edges = PlantEdges::default();
+        let mut result = Palette::default();
+        let mut expected = HashSet::new();
+        let mut blocks = [0i8; 4096];
+        let mut data = [0i8; 2048];
+        let mut add = [0i8; 2048];
+        for (i, block) in blocks.iter_mut().enumerate() {
+            let id = (i / 16) as u8;
+            *block = if id == 175 { 0 } else { id as i8 };
+            put_nibble(&mut data, i, (15 - i % 16) as u16);
+            put_nibble(&mut add, i, (i % 16) as u16);
+        }
+        // The same low ID occurs with 16 different metadata values.
+        // Adding a high ID nibble must not erase any earlier state.
+        for extra in [None, Some(add.as_slice()), None] {
+            let section = Section::from_arrays(&blocks, Some(&data), extra)?;
+            assert_eq!(section.local_pairs().is_some(), extra.is_none());
+            result.extend(&section, Some(0), &edges);
+            for i in 0..4096 {
+                let id = if i / 16 == 175 { 0 } else { i / 16 };
+                let high = if extra.is_some() { i % 16 } else { 0 };
+                expected.insert(((high << 12) | (id << 4) | (15 - i % 16)) as u16);
+            }
+            assert_eq!(result.iter().collect::<HashSet<_>>(), expected);
+            assert_eq!(result.iter().count(), expected.len());
+            for v in 0..=u16::MAX {
+                assert_eq!(result.contains(v), expected.contains(&v), "{v}");
+            }
+        }
+        Ok(())
+    }
 }

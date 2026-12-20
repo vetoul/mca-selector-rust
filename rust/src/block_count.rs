@@ -95,6 +95,13 @@ impl<'a> Counter<'a> {
                     }
                     flags
                 });
+                if let Some(pairs) = data.local_pairs() {
+                    for ([lo, hi], meta) in pairs {
+                        count += i64::from(selected[usize::from(lo) * 16 + usize::from(meta & 15)]);
+                        count += i64::from(selected[usize::from(hi) * 16 + usize::from(meta >> 4)]);
+                    }
+                    continue;
+                }
                 count += (0..4096)
                     .filter(|&i| {
                         let state = edges.resolve(&data, section.y, i, data.state(i));
