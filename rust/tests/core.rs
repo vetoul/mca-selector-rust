@@ -259,3 +259,33 @@ fn mixed_queries_only_decode_when_the_boolean_result_requires_it() -> Result<()>
     }
     Ok(())
 }
+
+#[test]
+fn selection_filters_accept_java_equality_and_previous_native_aliases() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().join("world");
+    fixture::generate(&dir, 1, false)?;
+    let world = World::open(&dir)?;
+    let path = tmp.path().join("two chunks.csv");
+    fs::write(&path, "0;0;1;2\n0;0;31;31\n")?;
+    for (op, positive) in [
+        ("=", true),
+        ("!=", false),
+        ("contains", true),
+        ("!contains", false),
+    ] {
+        let clause = format!("Selection {op} \"{}\"", path.display());
+        let normalized = mca_selector::query::syntax::Rule::parse(&clause)?.source()?;
+        assert!(normalized.starts_with(if positive {
+            "Selection = "
+        } else {
+            "Selection != "
+        }));
+        let hits = Query::parse(&clause)?.select(&world, None)?;
+        assert_eq!(hits.contains(1, 2), positive);
+        assert_eq!(hits.contains(31, 31), positive);
+        assert_eq!(hits.contains(2, 1), !positive);
+        assert_eq!(world.count_selected(&hits), if positive { 2 } else { 1022 });
+    }
+    Ok(())
+}

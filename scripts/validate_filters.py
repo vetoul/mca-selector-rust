@@ -1,0 +1,162 @@
+"""Check the Java 2.9 filter fields on a fully populated, synthetic Anvil region.
+
+Uses nbtlib 2.0.4 to build independent terrain, entity and player records.
+No user world or ambient player data is read. The reference JAR is optional.
+"""
+import argparse
+import gzip
+import io
+import os
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+import zlib
+
+import nbtlib as nbt
+
+
+def entities(name, count):
+    return nbt.List[nbt.Compound]([nbt.Compound({"id": nbt.String("minecraft:" + name)})
+                                   for _ in range(count)])
+
+
+def chunk(x, z, sidecar):
+    version = nbt.Int(3465 if x < 16 else 3463)
+    if sidecar:
+        return nbt.File({
+            "DataVersion": version,
+            "Position": nbt.IntArray([x, z]),
+            "Entities": entities("pig" if z < 16 else "cow", x % 3),
+        })
+    block = "minecraft:sand" if x % 4 == 0 else "minecraft:stone"
+    biome = "minecraft:desert" if z % 5 == 0 else "minecraft:plains"
+    section = nbt.Compound({
+        "Y": nbt.Byte(3),
+        "block_states": nbt.Compound({"palette": nbt.List[nbt.Compound]([
+            nbt.Compound({"Name": nbt.String(block)})])}),
+        "biomes": nbt.Compound({"palette": nbt.List[nbt.String]([nbt.String(biome)])}),
+    })
+    refs = nbt.Compound()
+    if x == z:
+        refs["minecraft:mineshaft"] = nbt.LongArray([(z << 32) | x])
+    return nbt.File({
+        "DataVersion": version,
+        "xPos": nbt.Int(x), "zPos": nbt.Int(z), "yPos": nbt.Int(-4 if x < 8 else 0),
+        "InhabitedTime": nbt.Long(x * 100 + z),
+        "LastUpdate": nbt.Long(5000 + z * 32 + x),
+        "Status": nbt.String("empty" if x == 2 else "full"),
+        "isLightOn": nbt.Byte(z % 2),
+        "sections": nbt.List[nbt.Compound]([section]),
+        "block_entities": entities("chest", x % 2),
+        "entities": entities("sheep", z % 3),
+        "structures": nbt.Compound({"References": refs, "starts": nbt.Compound()}),
+    })
+
+
+def make_world(path):
+    for layer in ("region", "entities"):
+        data = bytearray(8192)
+        for i in range(1024):
+            stream = io.BytesIO()
+            chunk(i % 32, i // 32, layer == "entities").write(stream)
+            raw = stream.getvalue()
+            record = b"\1" + gzip.compress(raw, mtime=0) if i % 7 == 0 else b"\2" + zlib.compress(raw)
+            assert len(record) <= 4092
+            struct.pack_into(">I", data, i * 4, ((2 + i) << 8) | 1)
+            struct.pack_into(">I", data, 4096 + i * 4, 1700000000 + i)
+            data += (struct.pack(">I", len(record)) + record).ljust(4096, b"\0")
+        (path / layer).mkdir(parents=True)
+        (path / layer / "r.0.0.mca").write_bytes(data)
+    players = path / "playerdata"
+    players.mkdir()
+    player = nbt.File({
+        "Dimension": nbt.String("minecraft:overworld"),
+        "SpawnDimension": nbt.String("minecraft:overworld"),
+        "Pos": nbt.List[nbt.Double]([nbt.Double(v) for v in (31.9, 63.0, 65.4)]),
+        "SpawnX": nbt.Int(65), "SpawnZ": nbt.Int(131),
+    })
+    player.save(players / "00000001-0000-0000-0000-000000000000.dat", gzipped=True)
+    csv = path / "test selection.csv"
+    csv.write_text("0;0;0;0\n0;0;31;31\n", encoding="utf-8")
+    return players.as_posix() + os.pathsep + "minecraft:overworld", csv.as_posix()
+
+
+def cases(player, csv):
+    return [
+        ("DataVersion > 3463", lambda x, z: x < 16),
+        ("InhabitedTime < 1200", lambda x, z: x < 12),
+        ("xPos < 8", lambda x, z: x < 8),
+        ("xPos >= 8", lambda x, z: x >= 8),
+        ("yPos = -4", lambda x, z: x < 8),
+        ("zPos != 3", lambda x, z: z != 3),
+        ("Timestamp >= 1700001000", lambda x, z: z * 32 + x >= 1000),
+        ("Compression = GZIP", lambda x, z: (z * 32 + x) % 7 == 0),
+        ("LastUpdate <= 5100", lambda x, z: z * 32 + x <= 100),
+        ("Palette contains sand", lambda x, z: x % 4 == 0),
+        ("Biome contains desert", lambda x, z: z % 5 == 0),
+        ("Status = full", lambda x, z: x != 2),
+        (f'PlayerLocation contains "{player}"', lambda x, z: (x, z) == (1, 4)),
+        (f'PlayerSpawn contains "{player}"', lambda x, z: (x, z) == (4, 8)),
+        (f'Selection = "{csv}"', lambda x, z: (x, z) in ((0, 0), (31, 31))),
+        (f'Selection != "{csv}"', lambda x, z: (x, z) not in ((0, 0), (31, 31))),
+        ("LightPopulated = 1", lambda x, z: z % 2 == 1),
+        ("Entities contains pig", lambda x, z: z < 16 and x % 3 != 0),
+        ("Structures contains mineshaft", lambda x, z: x == z),
+        ("#Entities > 1", lambda x, z: x % 3 == 2),
+        ("#ProtoEntities = 1", lambda x, z: z % 3 == 1),
+        ("#TileEntities = 1", lambda x, z: x % 2 == 1),
+        ('Circle contains "8;9;7"', lambda x, z: (x - 8)**2 + (z - 9)**2 <= 7.3**2),
+        ("Border > 0", lambda x, z: x in (0, 2, 31) or z in (0, 31)),
+        (r'Custom = "return region.getInt(\"xPos\") == 17"', lambda x, z: x == 17),
+        ("!(xPos = 3 OR zPos = 4) AND (Biome contains desert OR #Entities > 1)",
+         lambda x, z: x != 3 and z != 4 and (z % 5 == 0 or x % 3 == 2)),
+    ]
+
+
+def main():
+    if not __debug__:
+        raise RuntimeError("Run with assertions enabled")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("exe", type=Path)
+    parser.add_argument("jar", type=Path, nargs="?")
+    parser.add_argument("--javafx", help="JavaFX module path for the reference JAR")
+    args = parser.parse_args()
+    tools = {"Rust": [args.exe.resolve()]}
+    if args.jar:
+        modules = ["--module-path", args.javafx, "--add-modules", "javafx.controls,javafx.swing"] if args.javafx else []
+        tools["Java"] = ["java", *modules, "-jar", args.jar.resolve()]
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp)
+        world = path / "Generated World"
+        checks = cases(*make_world(world))
+        failures = []
+        exceptions = 0
+        for index, (expr, wanted) in enumerate(checks):
+            expected = sorted(f"0;0;{x};{z}" for x in range(32) for z in range(32) if wanted(x, z))
+            for label, cmd in tools.items():
+                output = path / f"{label}{index}.csv"
+                result = subprocess.run([*cmd, "-m", "select", "-w", world, "--process-threads", "1",
+                                         "-q", expr, "-o", output], capture_output=True, timeout=45)
+                if result.returncode or not output.exists():
+                    failures.append((label, expr, result.stdout[-240:], result.stderr[-240:]))
+                    continue
+                found = sorted(output.read_text(encoding="utf-8").splitlines())
+                # Java 2.9 stops testing region columns at the first miss.
+                # The current upstream source checks all 32 columns.
+                if label == "Java" and expr == "xPos >= 8" and not found:
+                    print("Recorded Java 2.9 region skip for xPos >= 8 (0 of 768 rows)")
+                    exceptions += 1
+                    continue
+                if expected != found:
+                    failures.append((label, expr, len(expected), len(found),
+                                     sorted(set(expected) ^ set(found))[:4]))
+            print(index + 1, expr.split()[0], len(expected), "expected", flush=True)
+        assert not failures, failures
+        print(f"Rust matched all {len(checks)} CSVs")
+        if args.jar:
+            print(f"Java matched {len(checks) - exceptions} of {len(checks)} CSVs")
+
+
+if __name__ == "__main__":
+    main()

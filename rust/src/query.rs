@@ -162,7 +162,7 @@ impl Test {
                 crate::players::load(&value, field == "playerspawn")?,
             )),
             "selection" => Ok(Test::Selection(
-                op == Op::All,
+                op == Op::Eq,
                 Selection::load(Path::new(&value))?,
             )),
             "palette" | "biome" | "status" | "entities" | "structures" | "structurestarts" => {

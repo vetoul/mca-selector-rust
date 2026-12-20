@@ -26,7 +26,7 @@ pub struct FieldSpec {
 const NUMBER: &[Op] = &[Op::Eq, Op::Ne, Op::Lt, Op::Le, Op::Gt, Op::Ge];
 const NAMES: &[Op] = &[Op::All, Op::None, Op::Any, Op::Eq, Op::Ne];
 const SET: &[Op] = &[Op::All, Op::None];
-const SCRIPT: &[Op] = &[Op::Eq, Op::Ne];
+const EQUALITY: &[Op] = &[Op::Eq, Op::Ne];
 const fn field(name: &'static str, operators: &'static [Op], initial: &'static str) -> FieldSpec {
     FieldSpec {
         name,
@@ -58,8 +58,8 @@ pub const FIELDS: &[FieldSpec] = &[
     field("StructureStarts", NAMES, "village"),
     field("PlayerLocation", SET, ""),
     field("PlayerSpawn", SET, ""),
-    field("Selection", SET, ""),
-    field("Custom", SCRIPT, "return true"),
+    field("Selection", EQUALITY, ""),
+    field("Custom", EQUALITY, "return true"),
 ];
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rule {
@@ -253,6 +253,13 @@ impl Parser {
             "!contains" | "⊅" => Op::None,
             "intersects" | "∩" => Op::Any,
             s => bail!("invalid comparator {s}"),
+        };
+        // Earlier Rust previews used the set operators for CSV masks. Keep
+        // loading those queries, and emit the original editor's syntax.
+        let op = match (field.name, op) {
+            ("Selection", Op::All) => Op::Eq,
+            ("Selection", Op::None) => Op::Ne,
+            _ => op,
         };
         let value = self.take()?;
         ensure!(
