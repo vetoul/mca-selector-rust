@@ -373,7 +373,6 @@ impl Overlay {
             "invalid overlay stride"
         );
         let width = 512 / stride;
-        let per_chunk = 16 / stride;
         ensure!(
             pixels.len() == width * width * 4,
             "invalid overlay dimensions"
@@ -390,15 +389,58 @@ impl Overlay {
                 return Ok(());
             }
         }
-        for (i, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let color =
-                colors[(i / (width * per_chunk)) * 32 + (i % width) / per_chunk].to_le_bytes();
-            for c in 0..3 {
-                pixel[c] = ((pixel[c] as f32 * 0.32 + color[c] as f32 * 0.68) * pixel[3] as f32
-                    / 255.)
-                    .round() as u8;
+        blend_selected(pixels, &colors, &Mask::FULL, stride);
+        Ok(())
+    }
+
+    /// PNG output already lives in main memory. Avoid initializing a second
+    /// device in a CLI process or making a GPU round trip for sparse exports.
+    pub(crate) fn paint_selection(&self, pixels: &mut [u8], values: &[i64; 1024], mask: &Mask) {
+        let colors = values.map(|v| self.color(v));
+        blend_selected(pixels, &colors, mask, 1);
+    }
+}
+
+/// The overlay is 68% tint and 32% terrain, premultiplied by terrain alpha.
+/// The odd denominator means no exact ties are possible when rounding.
+/// u32 covers the full numerator including the half-denominator bias.
+#[inline]
+fn mix(base: u8, tint: u8, alpha: u8) -> u8 {
+    let weighted = 8 * u32::from(base) + 17 * u32::from(tint);
+    ((weighted * u32::from(alpha) + 3187) / 6375) as u8
+}
+
+pub(crate) fn blend_selected(pixels: &mut [u8], colors: &[u32; 1024], mask: &Mask, stride: usize) {
+    let width = 512 / stride;
+    let side = 16 / stride;
+    let rgba = pixels.as_chunks_mut::<4>().0;
+    for i in mask.indices() {
+        let tint = colors[i].to_le_bytes();
+        let first = ((i / 32) * width + i % 32) * side;
+        for y in 0..side {
+            let left = first + y * width;
+            for pixel in &mut rgba[left..left + side] {
+                for channel in 0..3 {
+                    pixel[channel] = mix(pixel[channel], tint[channel], pixel[3]);
+                }
             }
         }
-        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn all_channel_tint_and_alpha_combinations_match_original_rounding() {
+        for base in 0..=255u8 {
+            for tint in 0..=255u8 {
+                for alpha in 0..=255u8 {
+                    let original = ((base as f32 * 0.32 + tint as f32 * 0.68) * alpha as f32 / 255.)
+                        .round() as u8;
+                    assert_eq!(mix(base, tint, alpha), original, "{base}, {tint}, {alpha}");
+                }
+            }
+        }
     }
 }

@@ -297,7 +297,7 @@ impl Tiles {
                 ..Default::default()
             };
             let values = overlay.read_scoped(&self.layers, r, scope)?;
-            overlay.paint(&mut pixels, &values)?;
+            overlay.paint_selection(&mut pixels, &values, mask);
         }
         Ok(pixels)
     }

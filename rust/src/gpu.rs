@@ -131,6 +131,45 @@ mod tests {
     use super::*;
     #[test]
     #[ignore = "requires a Direct3D 12 device"]
+    fn export_matches_gpu_at_every_tint_and_alpha() -> Result<()> {
+        let gpu = Heat::new()?;
+        eprintln!("Adapter {}", gpu.adapter);
+        let mut tile = vec![0; TILE_BYTES as usize];
+        let colors = std::array::from_fn(|i| {
+            let c = i as u8;
+            u32::from_le_bytes([c, 255 - c, c.reverse_bits(), 255])
+        });
+        // A tile contains four alpha levels, 256 tints per level,
+        // and all 256 byte values in every chunk.
+        for group in 0..64u8 {
+            for (i, p) in tile.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let x = i % 512;
+                let y = i / 512;
+                let base = (y % 16 * 16 + x % 16) as u8;
+                *p = [
+                    base,
+                    base.reverse_bits(),
+                    255 - base,
+                    group * 4 + (y / 128) as u8,
+                ];
+            }
+            let device = gpu.blend(&tile, &colors)?;
+            crate::overlay::blend_selected(&mut tile, &colors, &crate::selection::Mask::FULL, 1);
+            if let Some(i) = device.iter().zip(&tile).position(|(a, b)| a != b) {
+                anyhow::bail!(
+                    "group {group} pixel {} channel {} GPU {} CPU {}",
+                    i / 4,
+                    i % 4,
+                    device[i],
+                    tile[i]
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires a Direct3D 12 device"]
     fn overlay_colors_and_alpha() -> Result<()> {
         let gpu = Heat::new()?;
         eprintln!("Adapter {}", gpu.adapter);
