@@ -3,7 +3,7 @@ use gpui::RenderImage;
 use mca_selector::{
     fixture,
     gpu::Heat,
-    operations::{self, Edit},
+    operations::{self, Changes, Edit},
     query::Query,
     region::Reader,
     selection::{Region, Selection},
@@ -19,6 +19,7 @@ use std::{
 pub enum Update {
     Opened(Arc<World>),
     Selection(Selection),
+    Copied(Clipboard),
     Done(String),
     Cancelled,
 }
@@ -53,6 +54,71 @@ pub enum Command {
     Delete,
     Image,
     Filter,
+    Source,
+    Paste,
+    Compact,
+    Swap,
+    Change,
+}
+
+#[derive(Clone)]
+pub struct Clipboard {
+    pub world: Arc<World>,
+    pub chunks: Arc<Selection>,
+    pub count: u64,
+    pub center: (i32, i32),
+}
+impl Clipboard {
+    pub fn copy(world: Arc<World>, selected: &Selection) -> Result<Self> {
+        let chunks = world.selected(selected);
+        let mut count = 0;
+        let (mut x0, mut z0, mut x1, mut z1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+        for (&r, m) in &chunks.regions {
+            count += u64::from(m.len());
+            let mut include = |i| {
+                let (x, z) = r.chunk(i);
+                x0 = x0.min(x);
+                z0 = z0.min(z);
+                x1 = x1.max(x);
+                z1 = z1.max(z);
+            };
+            if *m == mca_selector::selection::Mask::FULL {
+                include(0);
+                include(1023);
+            } else {
+                m.indices().for_each(include);
+            }
+        }
+        anyhow::ensure!(count > 0, "Select chunks on the map first");
+        Ok(Self {
+            world,
+            chunks: Arc::new(chunks),
+            count,
+            center: ((x0 + x1).div_euclid(2), (z0 + z1).div_euclid(2)),
+        })
+    }
+}
+
+#[derive(Clone)]
+pub struct Tools {
+    pub clipboard: Option<Clipboard>,
+    pub offset: Option<(i32, i32)>,
+    pub overwrite: bool,
+    pub limit: bool,
+    pub fields: String,
+    pub force: bool,
+}
+impl Default for Tools {
+    fn default() -> Self {
+        Self {
+            clipboard: None,
+            offset: None,
+            overwrite: false,
+            limit: false,
+            fields: "InhabitedTime=1200".into(),
+            force: false,
+        }
+    }
 }
 
 pub fn run(
@@ -61,6 +127,7 @@ pub fn run(
     selection: Arc<Selection>,
     query: String,
     display: tiles::Display,
+    tools: Tools,
 ) -> Result<Update> {
     let dialog = rfd::FileDialog::new();
     match action {
@@ -90,10 +157,38 @@ pub fn run(
     if matches!(action, Command::Filter) {
         return Ok(Update::Selection(Query::parse(&query)?.run(&w, None)?));
     }
-    anyhow::ensure!(
-        w.count_selected(&selection) > 0,
-        "Select chunks on the map first"
-    );
+    if matches!(action, Command::Source) {
+        let Some(path) = dialog
+            .set_title("Choose a source world or dimension")
+            .pick_folder()
+        else {
+            return Ok(Update::Cancelled);
+        };
+        let world = Arc::new(World::open(&path)?);
+        return Ok(Update::Copied(Clipboard::copy(
+            world,
+            &Selection {
+                inverted: true,
+                ..Default::default()
+            },
+        )?));
+    }
+    let count = w.count_selected(&selection);
+    if matches!(action, Command::Swap) {
+        anyhow::ensure!(count == 2, "Select exactly two existing chunks to swap");
+    } else if matches!(action, Command::Paste) {
+        anyhow::ensure!(
+            tools.clipboard.is_some() && tools.offset.is_some(),
+            "Place copied chunks on the map first"
+        );
+    } else if !matches!(action, Command::Compact) {
+        anyhow::ensure!(count > 0, "Select chunks on the map first");
+    }
+    let changes = if matches!(action, Command::Change) {
+        Some(Changes::parse(&tools.fields, tools.force)?)
+    } else {
+        None
+    };
     let path = match action {
         Command::Save => dialog
             .add_filter("MCA selection", &["csv"])
@@ -106,6 +201,15 @@ pub fn run(
         Command::Export => dialog
             .set_title("Choose a new directory name for selected chunks")
             .set_file_name("Selected chunks")
+            .save_file(),
+        Command::Paste | Command::Change | Command::Swap | Command::Compact => dialog
+            .set_title("Save as a new world outside the original")
+            .set_file_name(match action {
+                Command::Paste => "Imported world",
+                Command::Swap => "Swapped world",
+                Command::Compact => "Compacted world",
+                _ => "Edited world",
+            })
             .save_file(),
         Command::Delete => dialog
             .set_title("Choose a new directory for the world without selected chunks")
@@ -126,6 +230,28 @@ pub fn run(
             tiles::export_image(&w, &selection, &path, &tiles::cache_path()?, display)?
         }
         Command::Export => operations::apply(&w, &selection, Edit::Export, &path)?,
+        Command::Paste => {
+            let source = tools.clipboard.context("Missing source")?;
+            operations::apply(
+                &w,
+                &source.chunks,
+                Edit::Paste {
+                    source: &source.world,
+                    offset: tools.offset.context("Missing offset")?,
+                    overwrite: tools.overwrite,
+                    destination: tools.limit.then_some(&selection),
+                },
+                &path,
+            )?;
+        }
+        Command::Change => operations::apply(
+            &w,
+            &selection,
+            Edit::Change(&changes.context("Missing fields")?),
+            &path,
+        )?,
+        Command::Swap => operations::apply(&w, &selection, Edit::Swap, &path)?,
+        Command::Compact => operations::apply(&w, &selection, Edit::Compact, &path)?,
         Command::Delete => operations::apply(&w, &selection, Edit::Delete, &path)?,
         _ => unreachable!(),
     }
@@ -168,4 +294,30 @@ pub fn render(
     }
     let bitmap = image::RgbaImage::from_raw(512, 512, rgba).context("invalid map pixels")?;
     Ok(Arc::new(RenderImage::new([image::Frame::new(bitmap)])))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn clipboard_bounds_inverted_selection_to_generated_terrain() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("test");
+        fixture::generate(&root, 1, false)?;
+        let w = Arc::new(World::open(&root)?);
+        assert!(Clipboard::copy(w.clone(), &Selection::default()).is_err());
+        let mut s = Selection {
+            inverted: true,
+            ..Default::default()
+        };
+        s.set(0, 0, false);
+        s.set(200, 200, false);
+        let clip = Clipboard::copy(w, &s)?;
+        assert_eq!(clip.count, 1023);
+        assert_eq!(clip.center, (15, 15));
+        assert!(!clip.chunks.inverted);
+        assert!(!clip.chunks.contains(0, 0));
+        assert!(clip.chunks.contains(31, 31));
+        Ok(())
+    }
 }

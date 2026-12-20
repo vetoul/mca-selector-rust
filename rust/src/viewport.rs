@@ -137,6 +137,7 @@ pub struct Scene {
     pub tiles: Vec<Tile>,
     pub selected: Arc<Selection>,
     pub preview: Option<Rect>,
+    pub paste: Option<(Arc<Selection>, (i32, i32))>,
     pub grid: bool,
     pub hover: Option<(i32, i32)>,
 }
@@ -221,7 +222,34 @@ impl Scene {
                 }
             }
         }
-        if let Some(preview) = self.preview {
+        if let Some((chunks, (dx, dz))) = self.paste {
+            let (x0, z0) = cam.at((0., 0.));
+            let (x1, z1) = cam.at((cam.width, cam.height));
+            let lo = (x0.floor() as i32 - dx) >> 5;
+            let hi = (x1.floor() as i32 - dx) >> 5;
+            for (&r, mask) in chunks
+                .regions
+                .range(Region(lo, i32::MIN)..=Region(hi, i32::MAX))
+            {
+                if r.1 < ((z0.floor() as i32 - dz) >> 5) || r.1 > ((z1.floor() as i32 - dz) >> 5) {
+                    continue;
+                }
+                let (x, y) = pos(r.0 * 32 + dx, r.1 * 32 + dz);
+                if *mask == Mask::FULL || s < 1.5 {
+                    quad(win, x, y, edge, edge, 0xffb53784);
+                    outline(win, x, y, edge, edge, 0xffd386ff);
+                } else {
+                    for i in mask.indices() {
+                        let (a, b) = r.chunk(i);
+                        let (l, t) = pos(a + dx, b + dz);
+                        quad(win, l, t, s, s, 0xffb537ab);
+                        if s >= 6. {
+                            outline(win, l, t, s, s, 0xffda8aff);
+                        }
+                    }
+                }
+            }
+        } else if let Some(preview) = self.preview {
             let (x, z, a, c) = preview.bounds();
             let (l, t) = pos(x, z);
             let (w, h) = ((a - x + 1) as f32 * s, (c - z + 1) as f32 * s);

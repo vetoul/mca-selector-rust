@@ -16,6 +16,9 @@ use std::{
     sync::{Arc, mpsc},
 };
 
+#[path = "tools_panel.rs"]
+mod tools_panel;
+
 const BASE: u32 = 0x10171f;
 const PANEL: u32 = 0x18212b;
 const EDGE: u32 = 0x2d3945;
@@ -71,10 +74,22 @@ enum Action {
     Fit,
     Zoom(f64),
     Edit,
+    Tools,
+    Copy,
+    Paste,
+    CancelPaste,
+    Original,
+    Overwrite,
+    LimitPaste,
+    Force,
+    Move(i32, i32),
 }
 
 struct Studio {
     focus: FocusHandle,
+    tools: jobs::Tools,
+    tools_open: bool,
+    grab: Option<(i32, i32)>,
     world: Option<Arc<World>>,
     camera: Camera,
     bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -115,6 +130,9 @@ impl Studio {
         focus.focus(window, cx);
         let mut studio = Self {
             focus,
+            tools: Default::default(),
+            tools_open: false,
+            grab: None,
             tx,
             rx,
             world: None,
@@ -180,6 +198,9 @@ impl Studio {
             .world
             .as_ref()
             .map_or(0, |w| w.count_selected(&selection));
+        if self.count == 0 {
+            self.tools.limit = false;
+        }
         self.selected = selection;
     }
     fn change(&mut self, s: Selection) {
@@ -203,9 +224,24 @@ impl Studio {
                             self.world = Some(world);
                             self.apply(Arc::default());
                             self.undo.clear();
+                            self.tools.offset = None;
+                            self.tools.overwrite = false;
+                            self.tools.limit = false;
+                            self.tools_open = false;
+                            self.editing = false;
+                            self.grab = None;
                             self.hover = None;
                             self.drag = None;
                             self.last = None;
+                        }
+                        Ok(Update::Copied(clip)) => {
+                            self.tools.clipboard = Some(clip);
+                            self.tools.offset = Some((0, 0));
+                            self.tools.overwrite = false;
+                            self.tools.limit = false;
+                            self.tools_open = true;
+                            self.pan = false;
+                            self.status = "Source ready at original coordinates".into();
                         }
                         Ok(Update::Selection(s)) => {
                             self.change(s);
@@ -286,6 +322,11 @@ impl Studio {
             tiles,
             selected: self.selected.clone(),
             preview: self.drag,
+            paste: self
+                .tools
+                .offset
+                .zip(self.tools.clipboard.as_ref())
+                .map(|(p, c)| (c.chunks.clone(), p)),
             grid: self.grid,
             hover: self.hover,
         }
@@ -306,6 +347,11 @@ impl Studio {
                     Command::Image => "Writing image…",
                     Command::Delete => "Creating trimmed copy…",
                     Command::Export => "Copying selected chunks…",
+                    Command::Source => "Reading import source…",
+                    Command::Paste => "Importing to a new copy…",
+                    Command::Swap => "Swapping chunks in a new copy…",
+                    Command::Compact => "Repacking the world…",
+                    Command::Change => "Applying changes to a new copy…",
                 };
                 let (world, selection, query) = (
                     self.world.clone(),
@@ -313,9 +359,70 @@ impl Studio {
                     self.query.clone(),
                 );
                 let display = self.display;
+                let tools = self.tools.clone();
                 self.start(label, move || {
-                    jobs::run(cmd, world, selection, query, display)
+                    jobs::run(cmd, world, selection, query, display, tools)
                 });
+            }
+            Action::Tools => {
+                self.tools_open = !self.tools_open;
+                self.tools.offset = None;
+                self.grab = None;
+            }
+            Action::Copy => {
+                if let Some(w) = self.world.clone() {
+                    let sel = self.selected.clone();
+                    match jobs::Clipboard::copy(w, &sel) {
+                        Ok(clip) => {
+                            self.status = format!(
+                                "Copied {} chunks   ·   Ctrl+V to place",
+                                formatted(clip.count)
+                            );
+                            self.tools.clipboard = Some(clip);
+                            self.tools.overwrite = false;
+                            self.tools.limit = false;
+                            self.tools.offset = None;
+                            self.error = false;
+                        }
+                        Err(e) => {
+                            self.status = e.to_string();
+                            self.error = true;
+                        }
+                    }
+                }
+            }
+            Action::Paste => {
+                if self.tools.offset.is_some() {
+                    self.act(Action::Job(Command::Paste), win, cx);
+                } else if let Some(clip) = self.tools.clipboard.as_ref() {
+                    self.pan = false;
+                    self.tools_open = true;
+                    self.error = false;
+                    self.tools.offset = Some((
+                        self.camera.x.floor() as i32 - clip.center.0,
+                        self.camera.z.floor() as i32 - clip.center.1,
+                    ));
+                    self.status =
+                        "Drag to position   ·   Ctrl+V to save   ·   Esc to cancel".into();
+                } else {
+                    self.status = "Copy chunks first with Ctrl+C".into();
+                    self.error = true;
+                }
+            }
+            Action::Original => self.tools.offset = Some((0, 0)),
+            Action::CancelPaste => {
+                self.tools.offset = None;
+                self.grab = None;
+                self.status = "Placement cancelled".into();
+            }
+            Action::LimitPaste => self.tools.limit = !self.tools.limit,
+            Action::Overwrite => self.tools.overwrite = !self.tools.overwrite,
+            Action::Force => self.tools.force = !self.tools.force,
+            Action::Move(dx, dz) => {
+                if let Some((x, z)) = &mut self.tools.offset {
+                    *x = x.saturating_add(dx);
+                    *z = z.saturating_add(dz);
+                }
             }
             Action::Edit => {
                 self.editing = true;
@@ -370,11 +477,20 @@ impl Studio {
         self.focus.focus(win, cx);
         self.editing = false;
         let p = viewport::local(e.position, self.bounds.get());
+        if self.world.is_none() {
+            return;
+        }
         if self.pan || e.button == MouseButton::Middle {
             self.last = Some(p);
         } else {
             let (x, z) = self.camera.at(p);
             let cell = (x.floor() as i32, z.floor() as i32);
+            if let Some((dx, dz)) = self.tools.offset {
+                if e.button == MouseButton::Left {
+                    self.grab = Some((cell.0 - dx, cell.1 - dz));
+                }
+                return;
+            }
             self.drag = Some(Rect {
                 start: cell,
                 end: cell,
@@ -385,10 +501,14 @@ impl Studio {
         cx.notify();
     }
     fn motion(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.world.is_none() {
+            return;
+        }
         let p = viewport::local(e.position, self.bounds.get());
         let (x, z) = self.camera.at(p);
         let cell = (x.floor() as i32, z.floor() as i32);
         if e.pressed_button.is_none() {
+            self.grab = None;
             self.last = None;
             self.drag = None;
         }
@@ -396,6 +516,10 @@ impl Studio {
             self.camera.x -= (p.0 - a) / self.camera.scale;
             self.camera.z -= (p.1 - b) / self.camera.scale;
             self.last = Some(p);
+        } else if let Some((x, z)) = self.grab
+            && self.tools.offset.is_some()
+        {
+            self.tools.offset = Some((cell.0 - x, cell.1 - z));
         } else if let Some(d) = &mut self.drag {
             d.end = cell;
         } else if self.hover == Some(cell) {
@@ -406,6 +530,7 @@ impl Studio {
     }
     fn up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.last = None;
+        self.grab = None;
         if let Some(rect) = self.drag.take()
             && let Some(w) = &self.world
         {
@@ -418,15 +543,28 @@ impl Studio {
     fn key(&mut self, e: &KeyDownEvent, win: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
         if self.editing {
+            let field = if self.tools_open {
+                &mut self.tools.fields
+            } else {
+                &mut self.query
+            };
             match k.key.as_str() {
                 "escape" => self.editing = false,
-                "enter" => self.act(Action::Job(Command::Filter), win, cx),
+                "enter" => self.act(
+                    Action::Job(if self.tools_open {
+                        Command::Change
+                    } else {
+                        Command::Filter
+                    }),
+                    win,
+                    cx,
+                ),
                 "a" if k.modifiers.control => self.replace = true,
                 "backspace" => {
                     if self.replace {
-                        self.query.clear()
+                        field.clear()
                     } else {
-                        self.query.pop();
+                        field.pop();
                     }
                     self.replace = false;
                 }
@@ -440,13 +578,13 @@ impl Studio {
                     };
                     if let Some(text) = text {
                         if self.replace {
-                            self.query.clear();
+                            field.clear();
                             self.replace = false;
                         }
-                        self.query.extend(
+                        field.extend(
                             text.chars()
                                 .filter(|c| !c.is_control())
-                                .take(1024usize.saturating_sub(self.query.len())),
+                                .take(1024usize.saturating_sub(field.len())),
                         );
                     }
                 }
@@ -456,8 +594,14 @@ impl Studio {
                 "escape" => {
                     self.drag = None;
                     self.last = None;
-                    None
+                    self.tools.offset.map(|_| Action::CancelPaste)
                 }
+                "c" if k.modifiers.control => Some(Action::Copy),
+                "v" if k.modifiers.control => Some(Action::Paste),
+                "up" if self.tools.offset.is_some() => Some(Action::Move(0, -1)),
+                "down" if self.tools.offset.is_some() => Some(Action::Move(0, 1)),
+                "left" if self.tools.offset.is_some() => Some(Action::Move(-1, 0)),
+                "right" if self.tools.offset.is_some() => Some(Action::Move(1, 0)),
                 "g" => Some(Action::Grid),
                 "pageup" => Some(Action::Height(1)),
                 "pagedown" => Some(Action::Height(-1)),
@@ -504,6 +648,7 @@ fn button(
 ) -> impl IntoElement {
     div()
         .id(name)
+        .flex_none()
         .flex()
         .items_center()
         .justify_center()
@@ -669,6 +814,9 @@ impl Render for Studio {
                     .child("MCA Selector"),
             )
             .child(button(cx, "Open world", Action::Job(Command::Open), true))
+            .when(loaded, |d| {
+                d.child(button(cx, "Tools", Action::Tools, self.tools_open))
+            })
             .child(div().flex_1())
             .child(button(cx, "Select", Action::Box, !self.pan))
             .child(button(cx, "Pan", Action::Pan, self.pan))
@@ -693,190 +841,195 @@ impl Render for Studio {
         } else {
             self.query.clone()
         };
-        let side = div()
-            .id("sidebar")
-            .overflow_y_scroll()
-            .h_full()
-            .w(px(272.))
-            .flex_none()
-            .bg(rgb(PANEL))
-            .border_r_1()
-            .border_color(rgb(EDGE))
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(row().child(label("WORLD")).child(div().flex_1()).when(
-                self.world.as_ref().is_some_and(|w| w.dimensions.len() > 1),
-                |d| {
-                    d.child(button(
-                        cx,
-                        "Switch dimension",
-                        Action::Job(Command::Dimension),
-                        false,
-                    ))
-                },
-            ))
-            .when_some(self.world.as_ref(), |d, w| {
-                d.child(
-                    div()
-                        .truncate()
-                        .text_color(rgb(ACCENT))
-                        .text_size(px(12.))
-                        .child(w.dimensions[w.dimension].0.clone()),
-                )
-            })
-            .child(
-                div()
-                    .truncate()
-                    .text_size(px(19.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(world_name),
-            )
-            .child(
-                div()
-                    .text_color(rgb(MUTED))
-                    .text_size(px(13.))
-                    .child(format!(
-                        "{} regions   ·   {} chunks",
-                        formatted(regions as u64),
-                        formatted(total)
-                    )),
-            )
-            .child(divider())
-            .child(
-                row().child(label("SELECTION")).child(div().flex_1()).child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(rgb(ACCENT))
-                        .child(format!("{:.1}%", coverage * 100.)),
-                ),
-            )
-            .child(
-                row()
-                    .child(
-                        div()
-                            .text_size(px(28.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(formatted(self.count)),
-                    )
-                    .child(div().text_color(rgb(MUTED)).child("chunks")),
-            )
-            .child(
-                div().w_full().h(px(5.)).rounded_full().bg(rgb(EDGE)).child(
-                    div()
-                        .h_full()
-                        .rounded_full()
-                        .bg(rgb(ACCENT))
-                        .w(relative(coverage)),
-                ),
-            )
-            .child(
-                row()
-                    .child(button(cx, "Invert", Action::Invert, false))
-                    .child(button(cx, "Clear", Action::Clear, false))
-                    .child(button(cx, "Undo", Action::Undo, false)),
-            )
-            .child(
-                row()
-                    .child(button(cx, "Load CSV", Action::Job(Command::Load), false))
-                    .child(button(cx, "Save CSV", Action::Job(Command::Save), false)),
-            )
-            .child(divider())
-            .child(label("CHUNK FILTER"))
-            .child(
-                div()
-                    .id("query")
-                    .on_click(cx.listener(|this, _, win, cx| this.act(Action::Edit, win, cx)))
-                    .cursor_text()
-                    .px_2()
-                    .py_2()
-                    .rounded_md()
-                    .bg(rgb(BASE))
-                    .border_1()
-                    .border_color(rgb(if self.editing { ACCENT } else { EDGE }))
-                    .font_family("Consolas")
-                    .text_size(px(13.))
-                    .child(
+        let side = if self.tools_open && loaded {
+            self.tool_panel(cx).into_any_element()
+        } else {
+            div()
+                .id("sidebar")
+                .overflow_y_scroll()
+                .h_full()
+                .w(px(272.))
+                .flex_none()
+                .bg(rgb(PANEL))
+                .border_r_1()
+                .border_color(rgb(EDGE))
+                .p_4()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(row().child(label("WORLD")).child(div().flex_1()).when(
+                    self.world.as_ref().is_some_and(|w| w.dimensions.len() > 1),
+                    |d| {
+                        d.child(button(
+                            cx,
+                            "Switch dimension",
+                            Action::Job(Command::Dimension),
+                            false,
+                        ))
+                    },
+                ))
+                .when_some(self.world.as_ref(), |d, w| {
+                    d.child(
                         div()
                             .truncate()
-                            .when(self.editing && self.replace, |d| d.bg(rgb(0x265f69)))
-                            .child(text),
-                    ),
-            )
-            .child(button(
-                cx,
-                "Select matching chunks",
-                Action::Job(Command::Filter),
-                false,
-            ))
-            .child(divider())
-            .child(label("MAP LAYER"))
-            .child(
-                row()
-                    .child(button(cx, "Terrain", Action::Heat(false), !self.heat))
-                    .child(button(cx, "Activity", Action::Heat(true), self.heat)),
-            )
-            .child(
-                row()
-                    .child(button(
-                        cx,
-                        "Top",
-                        Action::View(VerticalView::Surface),
-                        matches!(self.display.view, VerticalView::Surface),
-                    ))
-                    .child(button(
-                        cx,
-                        "Layer",
-                        Action::View(VerticalView::Layer(self.height)),
-                        matches!(self.display.view, VerticalView::Layer(_)),
-                    ))
-                    .child(button(
-                        cx,
-                        "Caves",
-                        Action::View(VerticalView::Caves(self.height)),
-                        matches!(self.display.view, VerticalView::Caves(_)),
-                    )),
-            )
-            .child(
-                row()
-                    .child(button(cx, "−16", Action::Height(-16), false))
-                    .child(button(cx, "−1", Action::Height(-1), false))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_center()
-                            .child(format!("Y {}", self.height)),
+                            .text_color(rgb(ACCENT))
+                            .text_size(px(12.))
+                            .child(w.dimensions[w.dimension].0.clone()),
                     )
-                    .child(button(cx, "+1", Action::Height(1), false))
-                    .child(button(cx, "+16", Action::Height(16), false)),
-            )
-            .when(self.heat, |d| {
-                d.child(
-                    row()
-                        .text_size(px(12.))
-                        .child(div().text_color(rgb(0x84bcff)).child("0 ticks"))
-                        .child(div().flex_1())
-                        .child(div().text_color(rgb(0xffbe65)).child("12,000+ ticks")),
+                })
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(19.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(world_name),
                 )
-            })
-            .child(div().flex_1())
-            .child(
-                row()
-                    .child(button(
-                        cx,
-                        "Export chunks",
-                        Action::Job(Command::Export),
-                        false,
-                    ))
-                    .child(button(cx, "Save PNG", Action::Job(Command::Image), false)),
-            )
-            .child(button(
-                cx,
-                "Save copy without selection",
-                Action::Job(Command::Delete),
-                false,
-            ));
+                .child(
+                    div()
+                        .text_color(rgb(MUTED))
+                        .text_size(px(13.))
+                        .child(format!(
+                            "{} regions   ·   {} chunks",
+                            formatted(regions as u64),
+                            formatted(total)
+                        )),
+                )
+                .child(divider())
+                .child(
+                    row().child(label("SELECTION")).child(div().flex_1()).child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(ACCENT))
+                            .child(format!("{:.1}%", coverage * 100.)),
+                    ),
+                )
+                .child(
+                    row()
+                        .child(
+                            div()
+                                .text_size(px(28.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(formatted(self.count)),
+                        )
+                        .child(div().text_color(rgb(MUTED)).child("chunks")),
+                )
+                .child(
+                    div().w_full().h(px(5.)).rounded_full().bg(rgb(EDGE)).child(
+                        div()
+                            .h_full()
+                            .rounded_full()
+                            .bg(rgb(ACCENT))
+                            .w(relative(coverage)),
+                    ),
+                )
+                .child(
+                    row()
+                        .child(button(cx, "Invert", Action::Invert, false))
+                        .child(button(cx, "Clear", Action::Clear, false))
+                        .child(button(cx, "Undo", Action::Undo, false)),
+                )
+                .child(
+                    row()
+                        .child(button(cx, "Load CSV", Action::Job(Command::Load), false))
+                        .child(button(cx, "Save CSV", Action::Job(Command::Save), false)),
+                )
+                .child(divider())
+                .child(label("CHUNK FILTER"))
+                .child(
+                    div()
+                        .id("query")
+                        .on_click(cx.listener(|this, _, win, cx| this.act(Action::Edit, win, cx)))
+                        .cursor_text()
+                        .px_2()
+                        .py_2()
+                        .rounded_md()
+                        .bg(rgb(BASE))
+                        .border_1()
+                        .border_color(rgb(if self.editing { ACCENT } else { EDGE }))
+                        .font_family("Consolas")
+                        .text_size(px(13.))
+                        .child(
+                            div()
+                                .truncate()
+                                .when(self.editing && self.replace, |d| d.bg(rgb(0x265f69)))
+                                .child(text),
+                        ),
+                )
+                .child(button(
+                    cx,
+                    "Select matching chunks",
+                    Action::Job(Command::Filter),
+                    false,
+                ))
+                .child(divider())
+                .child(label("MAP LAYER"))
+                .child(
+                    row()
+                        .child(button(cx, "Terrain", Action::Heat(false), !self.heat))
+                        .child(button(cx, "Activity", Action::Heat(true), self.heat)),
+                )
+                .child(
+                    row()
+                        .child(button(
+                            cx,
+                            "Top",
+                            Action::View(VerticalView::Surface),
+                            matches!(self.display.view, VerticalView::Surface),
+                        ))
+                        .child(button(
+                            cx,
+                            "Layer",
+                            Action::View(VerticalView::Layer(self.height)),
+                            matches!(self.display.view, VerticalView::Layer(_)),
+                        ))
+                        .child(button(
+                            cx,
+                            "Caves",
+                            Action::View(VerticalView::Caves(self.height)),
+                            matches!(self.display.view, VerticalView::Caves(_)),
+                        )),
+                )
+                .child(
+                    row()
+                        .child(button(cx, "−16", Action::Height(-16), false))
+                        .child(button(cx, "−1", Action::Height(-1), false))
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_center()
+                                .child(format!("Y {}", self.height)),
+                        )
+                        .child(button(cx, "+1", Action::Height(1), false))
+                        .child(button(cx, "+16", Action::Height(16), false)),
+                )
+                .when(self.heat, |d| {
+                    d.child(
+                        row()
+                            .text_size(px(12.))
+                            .child(div().text_color(rgb(0x84bcff)).child("0 ticks"))
+                            .child(div().flex_1())
+                            .child(div().text_color(rgb(0xffbe65)).child("12,000+ ticks")),
+                    )
+                })
+                .child(div().flex_1())
+                .child(
+                    row()
+                        .child(button(
+                            cx,
+                            "Export chunks",
+                            Action::Job(Command::Export),
+                            false,
+                        ))
+                        .child(button(cx, "Save PNG", Action::Job(Command::Image), false)),
+                )
+                .child(button(
+                    cx,
+                    "Save copy without selection",
+                    Action::Job(Command::Delete),
+                    false,
+                ))
+                .into_any_element()
+        };
         let bottom = row()
             .h(px(34.))
             .flex_none()
