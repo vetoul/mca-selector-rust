@@ -1,5 +1,49 @@
 # Windows performance checks
 
+## Storage order on fragmented Anvil files
+
+Anvil’s location table maps each logical chunk to sectors in its region file. After a save has been edited many times, adjacent slots can point far apart. Reading in slot order can repeatedly discard most of the 256 KiB buffer. The reader now retains the ordered slots from its existing overlap check. Queries, overlay reads, structure scans and the streaming renderer use that order. A detached scan list costs at most 2 KiB per reader. Output coordinates and the first logical slot used for color mapping stay unchanged.
+
+To isolate this effect I compared the Rust Windows x64 release CLI at `c6eece9` with the scan change at `e217969` and the render change at `fbb1937`. I used the same machine, one worker, fresh processes, warm OS cache, separate empty SQLite caches for each PNG, one warmup and five alternating measured pairs. Times include launch and writing each new output. The shuffled copies deliberately model severe fragmentation with uniform one-sector chunks. Actual saves vary in record size, sparsity and fragmentation.
+
+| Task | Layout | Before median ms | After median ms | Before / after |
+|---|---|---:|---:|---:|
+| Select 14,758 of 147,456 chunks | Sequential | 340.82 | 352.89 | 0.97× |
+| Same selection | Shuffled | 2729.12 | 365.52 | 7.47× |
+| Repeat selection, 15 measured pairs | Sequential | 337.18 | 337.02 | 1.00× |
+| Render 16,384 chunks at 2,048 × 2,048 | Sequential | 672.46 | 673.43 | 1.00× |
+| Same render | Shuffled | 974.28 | 674.24 | 1.44× |
+
+All CSV files had SHA-256 `a730e29889ea878612dde04149b74edbd71b0626be7f793f3daa70a3577d1c26`. All PNGs had SHA-256 `4b0e571afa96540bd51b0912f5b080ba7c138c7e3e5017ac151c15e3192c04ef`. The follow-up on sequential data checked whether the small initial difference persisted. Its ranges overlap.
+
+```powershell
+& $rust -m fixture --side 12 -o Bench
+& $rust -m fixture --side 4 --terrain -o Isles
+python scripts/shuffle_fixture.py Bench Shuffled
+python scripts/shuffle_fixture.py Isles ShuffledIsles
+& $rust -m select -w Shuffled --process-threads 1 -q "InhabitedTime < 1200" -o hits.csv
+-2..1 | ForEach-Object { $x=$_; -2..1 | ForEach-Object { "$x;$_" } } | Set-Content -Encoding utf8 whole.csv
+& $rust -m image -w ShuffledIsles --process-threads 1 -s whole.csv -o shuffled.png
+```
+
+The fixture script writes only into a new directory. It reads every output file back and compares all timestamps and physical sector contents by logical slot. For the sequential comparison use the same commands with the original generated folders. Give each invocation a fresh output path.
+
+<details>
+<summary>Elapsed milliseconds in measurement order, warmups excluded</summary>
+
+- Selection · Bench · before · 340.82, 332.04, 347.89, 346.31, 332.08
+- Selection · Bench · after · 354.35, 337.62, 410.90, 352.89, 340.10
+- Selection · Shuffled · before · 2787.14, 2735.55, 2717.38, 2717.19, 2729.12
+- Selection · Shuffled · after · 421.49, 374.06, 336.47, 336.84, 365.52
+- Selection repeat · Bench · before · 327.15, 328.64, 330.97, 334.45, 335.87, 344.99, 333.63, 337.49, 334.97, 337.18, 355.17, 346.59, 340.90, 354.01, 337.83
+- Selection repeat · Bench · after · 332.16, 330.79, 332.48, 329.89, 337.15, 336.89, 331.45, 334.95, 338.38, 342.92, 339.64, 339.57, 337.02, 348.93, 341.80
+- PNG · Isles · before · 669.37, 671.79, 677.23, 672.46, 687.50
+- PNG · Isles · after · 668.08, 675.52, 686.55, 673.43, 670.14
+- PNG · ShuffledIsles · before · 974.28, 956.99, 963.17, 1009.00, 982.73
+- PNG · ShuffledIsles · after · 667.13, 662.52, 676.27, 723.63, 674.24
+
+</details>
+
 ## Preview 9
 
 I extracted the Windows x64 build of `c52790f` and compared it with the unmodified Java 2.9 JAR using the same fixtures, script and settings as preview 8. Each program used one processing worker. Export allowed four file writers. Each pair started two fresh processes in alternating order. Each row below reports the median of five timed runs after one warmup. The harness samples peak working set every 5 ms.
