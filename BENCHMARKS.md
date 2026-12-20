@@ -1,5 +1,37 @@
 # Windows performance checks
 
+## Preview 3
+
+Windows x64 build `b6e5d67` used the same one-worker protocol, Java 2.9, machine and generated fixtures as preview 2. Process times include startup, file reads and writing output. A warmup pair precedes five measured pairs with alternating order. All 18 pairs agreed on sorted CSV rows or decoded RGBA pixels. The table shows medians. Memory is the peak working set sampled by the harness.
+
+| Workload | Rust | Java | Java / Rust | Rust peak MiB | Java peak MiB |
+|---|---:|---:|---:|---:|---:|
+| InhabitedTime < 1200, 147,456 chunks | 377.02 ms | 1670.43 ms | 4.43× | 12.82 | 702.21 |
+| Surface PNG, 16,384 generated chunks | 682.37 ms | 2855.72 ms | 4.19× | 26.12 | 682.13 |
+| Surface PNG, 225 full chunks from FastAnvil | 343.22 ms | 2592.29 ms | 7.55× | 20.07 | 312.12 |
+
+The third workload uses an unmodified copy of [FastAnvil's public Java 1.19.4 test region](https://github.com/owengage/fastnbt/blob/60c7ee0de70c7ce6bfffc553fe372f834c3b32e9/fastanvil/resources/1.19.4.mca) under `region/r.0.0.mca`. Select `Status = full` to export a 240 × 240 image. Decoded RGBA SHA-256 was `97ba2d4e663e0b669bc3549a0290b2c0d6ea8b22d44d706e0be21335fa3cb98e`. Startup dominates this small job. These ratios are specific to the measured CLI workloads. They do not establish overall GUI speed or parity for all save versions.
+
+An independent nbtlib and NumPy reader verified all 676 records and timestamps after heightmap repair. A separate stone-to-gold edit changed 1,546,603 blocks, preserved every other block state, and left all 451 unselected records intact. The input digest remained unchanged. See `scripts/validate_anvil.py` for the repeatable check.
+
+| Workload | Pair | Rust ms / MiB | Java ms / MiB |
+|---|---:|---:|---:|
+| Selection | 1 | 379.31 / 12.80 | 1670.43 / 711.43 |
+| Selection | 2 | 374.79 / 12.83 | 1645.37 / 703.69 |
+| Selection | 3 | 377.02 / 12.82 | 1673.74 / 701.30 |
+| Selection | 4 | 392.43 / 12.82 | 1657.59 / 695.79 |
+| Selection | 5 | 350.46 / 12.79 | 1771.94 / 702.21 |
+| Generated PNG | 1 | 692.34 / 26.14 | 2842.08 / 676.04 |
+| Generated PNG | 2 | 696.30 / 26.13 | 2842.91 / 682.13 |
+| Generated PNG | 3 | 679.62 / 26.00 | 2931.32 / 709.14 |
+| Generated PNG | 4 | 681.65 / 25.92 | 2870.64 / 677.99 |
+| Generated PNG | 5 | 682.37 / 26.12 | 2855.72 / 686.05 |
+| FastAnvil PNG | 1 | 336.77 / 20.05 | 2627.87 / 313.92 |
+| FastAnvil PNG | 2 | 337.66 / 20.03 | 2555.09 / 311.16 |
+| FastAnvil PNG | 3 | 343.22 / 20.12 | 2521.10 / 313.58 |
+| FastAnvil PNG | 4 | 381.59 / 20.11 | 2595.79 / 312.12 |
+| FastAnvil PNG | 5 | 368.41 / 20.07 | 2592.29 / 312.11 |
+
 ## Preview 2
 
 The extracted CLI at `d1b56e9` and the unmodified Java 2.9 JAR used the same machine, input, command options and one processing worker per run. The timings include a fresh process through completion. Each workload had a warmup pair and five alternating measured pairs. The results below are medians. These generated fixtures are simple, and the measurements do not predict game-save times, GUI latency or performance on every Minecraft version.
