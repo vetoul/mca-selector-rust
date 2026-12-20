@@ -1,0 +1,8 @@
+/.idea/
+/.local/
+/target/
+*.mca
+*.mcc
+*.sqlite*
+*.dat
+*.nbt

@@ -1,0 +1,30 @@
+[package]
+name = "mca-selector"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[features]
+default = ["desktop"]
+desktop = ["dep:gpui", "dep:gpui_platform", "dep:rfd", "dep:wgpu", "dep:pollster", "dep:bytemuck"]
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+conic-worldmap = { git = "https://github.com/vetoul/conic-worldmap", rev = "3da04092c5f1d104ba7c3a538ef892a82e101b2e" }
+fastnbt = "2.6"
+flate2 = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+lz4_flex = "0.11"
+rayon = "1"
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+tempfile = "3"
+twox-hash = { version = "2", default-features = false, features = ["xxhash32"] }
+gpui = { version = "0.3", optional = true }
+gpui_platform = { version = "0.3", optional = true }
+rfd = { version = "0.15", optional = true }
+wgpu = { version = "29", default-features = false, features = ["std", "dx12", "wgsl"], optional = true }
+pollster = { version = "0.4", optional = true }
+bytemuck = {version = "1", optional = true }
