@@ -52,24 +52,42 @@ impl Camera {
         self.x += x - a;
         self.z += z - b;
     }
-    pub fn visible(&self, world: &World) -> Vec<Region> {
-        let (x0, z0) = self.at((0., 0.));
-        let (x1, z1) = self.at((self.width, self.height));
-        let mut out = Vec::new();
-        for x in (x0 / 32.).floor() as i32..=(x1 / 32.).floor() as i32 {
-            for (&r, _) in world
-                .regions
-                .range(Region(x, (z0 / 32.).floor() as i32)..=Region(x, (z1 / 32.).floor() as i32))
-            {
-                out.push(r);
+}
+
+/// The camera can move several pixels without changing which regions are
+/// on-screen. Share the immutable index and reuse the center-first order
+/// until a viewport edge or the camera center crosses a region boundary.
+#[derive(Default)]
+pub struct Visible {
+    world: std::sync::Weak<World>,
+    key: Option<[i32; 6]>,
+    entries: Vec<(Region, Mask)>,
+}
+
+impl Visible {
+    pub fn get(&mut self, cam: Camera, world: &Arc<World>) -> &[(Region, Mask)] {
+        let (x0, z0) = cam.at((0., 0.));
+        let (x1, z1) = cam.at((cam.width, cam.height));
+        let key = [x0, z0, x1, z1, cam.x, cam.z].map(|n| (n / 32.).floor() as i32);
+        if self.key == Some(key) && self.world.as_ptr() == Arc::as_ptr(world) {
+            return &self.entries;
+        }
+        self.world = Arc::downgrade(world);
+        self.key = Some(key);
+        let [left, top, right, bottom, _, _] = key;
+        let mut visible = Vec::with_capacity(self.entries.len());
+        for x in left..=right {
+            for (&region, mask) in world.regions.range(Region(x, top)..=Region(x, bottom)) {
+                let dx = region.0 as f64 * 32. + 16. - cam.x;
+                let dz = region.1 as f64 * 32. + 16. - cam.z;
+                visible.push(((dx * dx + dz * dz) as i64, region, mask));
             }
         }
-        out.sort_unstable_by_key(|r| {
-            let dx = r.0 as f64 * 32. + 16. - self.x;
-            let dz = r.1 as f64 * 32. + 16. - self.z;
-            (dx * dx + dz * dz) as i64
-        });
-        out
+        visible.sort_unstable_by_key(|&(distance, r, _)| (distance, r));
+        self.entries.clear();
+        self.entries
+            .extend(visible.into_iter().map(|(_, r, mask)| (r, *mask)));
+        &self.entries
     }
 }
 
@@ -218,7 +236,13 @@ impl Stroke {
     }
 }
 
+#[path = "selection_images.rs"]
+mod selection_images;
+use selection_images::Layer;
+pub use selection_images::MaskCache;
+
 pub struct Scene {
+    pub mask_cache: std::rc::Rc<std::cell::RefCell<MaskCache>>,
     pub camera: Camera,
     pub tiles: Vec<Tile>,
     pub points: Vec<(i32, i32, u32)>,
@@ -235,6 +259,7 @@ fn quad(win: &mut Window, x: f32, y: f32, w: f32, h: f32, c: u32) {
 }
 impl Scene {
     pub fn paint(self, b: Bounds<Pixels>, win: &mut Window) {
+        let mut masks = self.mask_cache.borrow_mut();
         let cam = self.camera;
         let s = cam.scale as f32;
         let width = f32::from(b.size.width);
@@ -283,9 +308,11 @@ impl Scene {
             if mask.is_empty() {
                 continue;
             }
-            if mask == Mask::FULL || s < 1.5 {
+            if mask == Mask::FULL {
                 quad(win, x, y, edge, edge, 0x3ce9cf70);
                 outline(win, x, y, edge, edge, 0x70ffecda);
+            } else if s < 4. {
+                masks.paint(win, bounds, mask, Layer::Selection, s);
             } else {
                 for dz in 0..32 {
                     let mut col = 0;
@@ -336,9 +363,22 @@ impl Scene {
                     continue;
                 }
                 let (x, y) = pos(r.0 * 32 + dx, r.1 * 32 + dz);
-                if *mask == Mask::FULL || s < 1.5 {
+                if *mask == Mask::FULL {
                     quad(win, x, y, edge, edge, 0xffb53784);
                     outline(win, x, y, edge, edge, 0xffd386ff);
+                } else if s < 4. {
+                    masks.paint(
+                        win,
+                        rect(
+                            x.round(),
+                            y.round(),
+                            (x + edge).round() - x.round(),
+                            (y + edge).round() - y.round(),
+                        ),
+                        *mask,
+                        Layer::Paste,
+                        s,
+                    );
                 } else {
                     for i in mask.indices() {
                         let (a, b) = r.chunk(i);
@@ -373,6 +413,7 @@ impl Scene {
             let len = if whole { edge } else { s };
             outline(win, l, t, len, len, 0xfffffff0);
         }
+        masks.finish(win);
     }
 }
 
@@ -415,6 +456,80 @@ mod tests {
                 .is_none()
         );
     }
+    #[test]
+    #[ignore = "manual timing of the visible region list, excludes paint and I/O"]
+    fn visible_region_cost() {
+        use std::{hint::black_box, time::Instant};
+        let w = Arc::new(World {
+            base: Default::default(),
+            root: Default::default(),
+            layers: Default::default(),
+            dimensions: vec![],
+            dimension: 0,
+            count: 4194304,
+            regions: (-32..32)
+                .flat_map(|x| (-32..32).map(move |z| (Region(x, z), Mask::FULL)))
+                .collect(),
+        });
+        let mut visible = Visible::default();
+        for scale in [0.4, 0.67, 1.7, 8.0] {
+            let mut cam = Camera {
+                width: 1008.,
+                height: 724.,
+                scale,
+                ..Camera::default()
+            };
+            let mut count = 0;
+            let start = Instant::now();
+            for frame in 0..1000 {
+                // Twenty pointer frames between pans of one region.
+                cam.x = (frame / 20) as f64 * 32. - 800.;
+                count += black_box(visible.get(black_box(cam), black_box(&w)))
+                    .iter()
+                    .map(|&(_, mask)| u64::from(black_box(mask).len()))
+                    .sum::<u64>();
+            }
+            eprintln!(
+                "scale={scale} chunks={count} us/frame={:.2}",
+                start.elapsed().as_secs_f64() * 1000.
+            );
+        }
+    }
+    #[test]
+    fn visible_regions_handle_negative_edges_and_new_worlds() {
+        let mut visible = Visible::default();
+        let mut w = Arc::new(World {
+            base: Default::default(),
+            root: Default::default(),
+            layers: Default::default(),
+            dimensions: vec![],
+            dimension: 0,
+            count: 2048,
+            regions: [(Region(-1, 0), Mask::FULL), (Region(0, 0), Mask::FULL)].into(),
+        });
+        let mut cam = Camera {
+            width: 64.,
+            height: 64.,
+            x: -16.5,
+            z: 16.,
+            scale: 2.,
+        };
+        assert_eq!(visible.get(cam, &w), &[(Region(-1, 0), Mask::FULL)]);
+        cam.x += 1.;
+        assert_eq!(visible.get(cam, &w).len(), 2);
+        let next = World {
+            base: Default::default(),
+            root: Default::default(),
+            layers: Default::default(),
+            dimensions: vec![],
+            dimension: 0,
+            count: 0,
+            regions: Default::default(),
+        };
+        w = Arc::new(next);
+        assert!(visible.get(cam, &w).is_empty());
+    }
+
     #[test]
     fn anchored_zoom_and_region_drag() {
         let mut cam = Camera::default();

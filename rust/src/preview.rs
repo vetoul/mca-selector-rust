@@ -45,7 +45,7 @@ impl Studio {
         let Some(w) = &self.world else {
             return vec![];
         };
-        let visible = self.camera.visible(w);
+        let visible = self.visible.get(self.camera, w);
         let plan = Plan::new(visible.len(), self.camera.scale);
         self.ready_tiles = 0;
         let mut tiles = Vec::with_capacity(visible.len());
@@ -58,7 +58,7 @@ impl Studio {
             let capacity = (BUDGET / p.pixels()).min(MAX_TERRAIN);
             let other_lod = self.images.values().any(|img| img.stride != p.stride);
             if other_lod || self.images.len() + self.pending.len() + visible.len() > capacity {
-                let keep: HashSet<_> = visible.iter().copied().collect();
+                let keep: HashSet<_> = visible.iter().map(|&(r, _)| r).collect();
                 self.images.retain(|r, img| {
                     if keep.contains(r) {
                         true
@@ -69,7 +69,7 @@ impl Studio {
                 });
             }
         }
-        for r in visible {
+        for &(r, present) in visible {
             let mut image = None;
             if let Some(p) = plan {
                 if let Some(img) = self.images.get(&r) {
@@ -95,7 +95,7 @@ impl Studio {
             let mask = self.selected.mask(r);
             tiles.push(Tile {
                 region: r,
-                present: w.regions[&r],
+                present,
                 selected: self.stroke.as_ref().map_or(mask, |s| s.preview(r, mask)),
                 image,
             });

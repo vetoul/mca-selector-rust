@@ -36,7 +36,7 @@ impl Region {
     }
 }
 
-#[derive(Debug, Copy, Clone, Default, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Default, Eq, PartialEq, Hash)]
 pub struct Mask(pub [u64; 16]);
 
 impl Mask {

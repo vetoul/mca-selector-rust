@@ -161,6 +161,8 @@ struct Studio {
     languages_open: bool,
     grab: Option<(i32, i32)>,
     world: Option<Arc<World>>,
+    mask_cache: Rc<std::cell::RefCell<viewport::MaskCache>>,
+    visible: viewport::Visible,
     camera: Camera,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     selected: Arc<Selection>,
@@ -217,6 +219,8 @@ impl Studio {
             tags: Default::default(),
             tools_open: false,
             recent: crate::recent::list().unwrap_or_default(),
+            mask_cache: Default::default(),
+            visible: Default::default(),
             history_open: false,
             languages_open: false,
             grab: None,
@@ -562,6 +566,7 @@ impl Studio {
     fn scene(&mut self, win: &mut Window) -> Scene {
         let tiles = self.preview_tiles(win);
         Scene {
+            mask_cache: self.mask_cache.clone(),
             camera: self.camera,
             tiles,
             points: Vec::new(),
