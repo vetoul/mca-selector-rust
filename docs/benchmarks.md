@@ -2,11 +2,66 @@
 
 [Back to MCA Selector](../README.md) · [Test guide](testing.md) · [Earlier measurements](benchmark-history.md)
 
-The tables identify the builds used in each comparison. See [large selections and field edits](#large-selection-and-field-edits) for the most recent paired tests and [earlier measurements](benchmark-history.md#windows-preview-13) for preview 13. The first table compares the Windows x64 CLI from [`a4a49fd`](https://github.com/vetoul/mca-selector-rust/commit/a4a49fd) with unmodified MCA Selector 2.9.
+## Windows preview 14
 
-## Results
+The packaged Rust CLI and [MCA Selector 2.9](https://github.com/Querz/mcaselector/releases/tag/2.9) ran on the same Windows 11 Pro machine with a Core i9-14900K, 64 GiB RAM, an RTX 4090 and JDK 24. Each pair used the same generated data, one processing worker and four writers for file operations. Each row shows medians for five timed pairs after one warmup pair. The tools alternated launch order.
 
-All 78 pairs, including warmups, agreed on the checked outputs. For the largest selection each tool returned 419,428 rows from 4,194,304 generated chunks. The Rust median was 11.33 seconds with a peak working set of 16.16 MiB. Java took 33.39 seconds with 741.01 MiB.
+| Workload | Rust ms | Java ms | Java / Rust | Rust peak MiB | Java peak MiB |
+|---|---:|---:|---:|---:|---:|
+| Select from 4,194,304 chunks | 17,152.76 | 59,368.42 | 3.46× | 15.77 | 739.61 |
+| Select from 147,456 chunks | 365.70 | 1,665.59 | 4.55× | 13.02 | 705.38 |
+| Render a 2,048 × 2,048 surface PNG | 569.05 | 2,834.41 | 4.98× | 26.30 | 677.87 |
+| Export 14,750 chunks | 105.58 | 766.29 | 7.26× | 13.43 | 226.60 |
+| Set two fields in 16,384 shuffled chunks | 198.77 | 965.09 | 4.86× | 14.00 | 572.33 |
+
+All 30 pairs agreed on the checked output. The selections returned 419,428 and 14,758 CSV rows. The 4,194,304 RGBA pixels and all 16 exported files matched. The field edits preserved timestamps and matched the expected typed NBT in every chunk.
+
+The timer runs from launch through process exit. Peak working set was sampled every 5 ms. Image pairs used fresh application caches. The OS file cache can affect large scans. Compare within each pair. These CLI measurements do not predict every save or GUI latency. See [zooming during a scan](#zooming-during-a-scan) for the separate desktop test and [reproduction commands](#reproduce-the-cli-benchmarks) for fixture generation.
+
+<details>
+<summary>All five timed pairs and executable hashes</summary>
+
+| Workload | Pair | Rust ms / MiB | Java ms / MiB |
+|---|---:|---:|---:|
+| Select from 4,194,304 chunks | 1 | 16,472.87 / 15.78 | 59,368.42 / 739.08 |
+| Select from 4,194,304 chunks | 2 | 17,152.76 / 15.77 | 59,155.32 / 945.32 |
+| Select from 4,194,304 chunks | 3 | 16,581.48 / 15.02 | 59,383.72 / 949.10 |
+| Select from 4,194,304 chunks | 4 | 17,175.45 / 15.78 | 59,132.39 / 738.90 |
+| Select from 4,194,304 chunks | 5 | 17,220.44 / 15.02 | 59,740.75 / 739.61 |
+| Select from 147,456 chunks | 1 | 352.32 / 13.05 | 1,665.59 / 706.01 |
+| Select from 147,456 chunks | 2 | 365.70 / 13.01 | 1,677.80 / 707.83 |
+| Select from 147,456 chunks | 3 | 350.21 / 13.02 | 1,626.22 / 703.81 |
+| Select from 147,456 chunks | 4 | 377.81 / 13.02 | 1,872.20 / 705.38 |
+| Select from 147,456 chunks | 5 | 374.59 / 13.03 | 1,607.79 / 698.89 |
+| Render a 2,048 × 2,048 surface PNG | 1 | 568.86 / 26.33 | 2,834.41 / 671.75 |
+| Render a 2,048 × 2,048 surface PNG | 2 | 569.33 / 26.30 | 2,793.04 / 669.62 |
+| Render a 2,048 × 2,048 surface PNG | 3 | 568.48 / 26.17 | 2,917.80 / 687.71 |
+| Render a 2,048 × 2,048 surface PNG | 4 | 592.47 / 26.28 | 2,822.62 / 677.87 |
+| Render a 2,048 × 2,048 surface PNG | 5 | 569.05 / 26.58 | 2,845.59 / 682.39 |
+| Export 14,750 chunks | 1 | 105.58 / 13.43 | 773.23 / 226.60 |
+| Export 14,750 chunks | 2 | 110.79 / 13.39 | 836.25 / 239.16 |
+| Export 14,750 chunks | 3 | 99.74 / 11.62 | 756.19 / 221.09 |
+| Export 14,750 chunks | 4 | 94.72 / 14.53 | 766.29 / 220.06 |
+| Export 14,750 chunks | 5 | 114.23 / 13.44 | 754.30 / 228.55 |
+| Set two fields in 16,384 shuffled chunks | 1 | 187.82 / 13.98 | 965.09 / 572.61 |
+| Set two fields in 16,384 shuffled chunks | 2 | 207.70 / 14.00 | 936.45 / 572.33 |
+| Set two fields in 16,384 shuffled chunks | 3 | 193.46 / 14.96 | 997.80 / 570.92 |
+| Set two fields in 16,384 shuffled chunks | 4 | 198.77 / 13.99 | 903.76 / 573.03 |
+| Set two fields in 16,384 shuffled chunks | 5 | 208.31 / 14.00 | 989.66 / 571.86 |
+
+- Windows CLI SHA-256 `f89386c605178f15b3151c65fb4bbd9d223bfd470498abab9708de460d3e3470`
+- Reference JAR SHA-256 `8e35eaa6a5119ce711b53530c22aaac531332e8fdffda2357d16eb6f52327267`
+
+</details>
+
+## Earlier comparisons
+
+<details>
+<summary>Thirteen workloads on a previous Rust build</summary>
+
+The earlier series compared [`a4a49fd`](https://github.com/vetoul/mca-selector-rust/commit/a4a49fd) with Java 2.9. [Preview 13 results](benchmark-history.md#windows-preview-13) are also available.
+
+In that run, all 78 pairs, including warmups, agreed on the checked outputs. For the largest selection each tool returned 419,428 rows from 4,194,304 generated chunks. The Rust median was 11.33 seconds with a peak working set of 16.16 MiB. Java took 33.39 seconds with 741.01 MiB.
 
 | Workload | Rust ms | Java ms | Java / Rust | Rust peak MiB | Java peak MiB |
 |---|---:|---:|---:|---:|---:|
@@ -24,7 +79,7 @@ All 78 pairs, including warmups, agreed on the checked outputs. For the largest 
 | Surface PNG, rust-anvil r.11.-5 | 191.51 | 1675.58 | 8.75× | 21.03 | 338.96 |
 | Surface PNG, rust-anvil r.8.-9 | 425.53 | 2910.50 | 6.84× | 22.98 | 463.82 |
 
-## Method
+### Method for the earlier series
 
 - Windows 11 Pro, Core i9-14900K, 64 GiB RAM, RTX 4090, JDK 24. Each pair used the same machine, fixture, operation, one processing worker and four writers for file operations.
 - Times cover startup through process exit. Each workload ran one warmup pair followed by five timed pairs, alternating launch order. The table reports medians. The harness samples peak working set every 5 ms. It excludes the operating system's shared filesystem cache.
@@ -101,6 +156,8 @@ All 78 pairs, including warmups, agreed on the checked outputs. For the largest 
 | Modern PNG | 3 | 445.36 / 25.12 | 3011.68 / 463.82 |
 | Modern PNG | 4 | 425.53 / 23.04 | 2910.50 / 467.71 |
 | Modern PNG | 5 | 422.54 / 22.62 | 2990.09 / 418.50 |
+
+</details>
 
 </details>
 
@@ -266,7 +323,7 @@ cargo test --release --locked --no-default-features --test cache_clear time_cach
 
 ## Reproduce the CLI benchmarks
 
-Use new output paths. Run from the repository root in PowerShell 7 with the reference JAR available locally. The import check needs Python, NumPy and nbtlib.
+Use new output paths. Run from the repository root in PowerShell 7 with the reference JAR available locally. The import and field checks need Python, NumPy and nbtlib. For images, install FFmpeg and set `$mods` to the JavaFX 21 module path. To compare the preview, set `$exe` to the extracted `mca-selector-cli.exe` and pass `-Rust $exe` to the benchmark commands.
 
 ```powershell
 cargo build --release --locked
@@ -277,6 +334,12 @@ $jar = "path/to/mcaselector-2.9.jar"
 ./scripts/benchmark.ps1 -Jar $jar -ChangeFixture Counters -Side 4 -Threads 1 -WriteThreads 4
 & $exe -m fixture --side 4 --terrain -o target/bench-isles
 python scripts/benchmark_import.py $exe $jar target/bench-isles
+& $exe -m select -w target/bench-isles -q "InhabitedTime >= 1200" -o target/export.csv
+./scripts/benchmark.ps1 -Jar $jar -World target/bench-isles -ExportSelection target/export.csv
+Get-ChildItem target/bench-isles/region -Filter "*.mca" | ForEach-Object {
+    $_.BaseName.Substring(2).Replace(".", ";")
+} | Set-Content -Encoding utf8 target/surface.csv
+./scripts/benchmark.ps1 -Jar $jar -World target/bench-isles -ImageSelection target/surface.csv -JavaFxModulePath $mods
 ```
 
 The counters comparison generates a separate world, shuffles its sectors and sets both `InhabitedTime` and `LastUpdate`. It checks every chunk against the expected tags and timestamp. For the Rust output it also checks the decompressed bytes, including tag order.
