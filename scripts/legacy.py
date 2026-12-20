@@ -71,11 +71,18 @@ def legacy_states(blocks):
         add(name, 43, [meta])
         add(seamless.get(meta, name), 43, [meta | 8])
 
+    # Before pot contents moved to block entities, the nibble identified
+    # the plant. Several names in the reference CSV use the wrong slot.
+    pots = ("poppy", "dandelion", "oak_sapling", "spruce_sapling", "birch_sapling",
+            "jungle_sapling", "red_mushroom", "brown_mushroom", "cactus", "dead_bush",
+            "fern", "acacia_sapling", "dark_oak_sapling", "blue_orchid", "allium")
+    for meta, plant in enumerate(pots, 1):
+        blocks["potted_" + plant] = [140 * 16 + meta]
+
     # Unambiguous names for legacy blocks. Keep the historical aliases too.
     for new, old in {
         "redstone_wire": "redstone_dust", "spawner": "mob_spawner",
         "infested_chiseled_stone_bricks": "infested_chiseled:stone_bricks",
-        "potted_spruce_sapling": "potted_pruce_sapling",
         "dirt_path": "grass_path", "short_grass": "grass",
     }.items():
         blocks.setdefault(new, list(blocks[old]))

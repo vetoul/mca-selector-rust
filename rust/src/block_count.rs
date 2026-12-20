@@ -45,6 +45,7 @@ struct Storage {
 pub(super) struct Counter<'a> {
     ids: &'a HashSet<String>,
     numeric: Option<Box<[bool; 4096]>>,
+    count_pots: bool,
     hits: Vec<bool>,
 }
 
@@ -53,6 +54,7 @@ impl<'a> Counter<'a> {
         Self {
             ids,
             numeric: None,
+            count_pots: ids.iter().any(|n| legacy::pots::Plant::named(n).is_some()),
             hits: Vec::new(),
         }
     }
@@ -62,18 +64,25 @@ impl<'a> Counter<'a> {
         let sections = root.level.map_or(root.sections, |level| level.sections);
         let sections = sections.unwrap_or_default();
         let mut edges = legacy::PlantEdges::default();
+        let mut locations = legacy::pots::Locations::default();
         for section in &sections {
             if let Some(ids) = &section.blocks
-                && legacy::PlantEdges::may_cross(ids)
+                && (self.count_pots || legacy::PlantEdges::may_cross(ids))
             {
                 let data = legacy::Section::from_arrays(
                     ids,
                     section.data.as_deref(),
                     section.add.as_deref(),
                 )?;
-                edges.remember(section.y, &data)?;
+                if legacy::PlantEdges::may_cross(ids) {
+                    edges.remember(section.y, &data)?;
+                }
+                if self.count_pots {
+                    locations.remember(section.y, data)?;
+                }
             }
         }
+        let pots = locations.project(bytes)?;
         let mut count = 0;
         for section in sections {
             if let Some(ids) = section.blocks {
@@ -95,7 +104,9 @@ impl<'a> Counter<'a> {
                     }
                     flags
                 });
-                if let Some(pairs) = data.local_pairs() {
+                if !pots.in_section(&ids)
+                    && let Some(pairs) = data.local_pairs()
+                {
                     for ([lo, hi], meta) in pairs {
                         count += i64::from(selected[usize::from(lo) * 16 + usize::from(meta & 15)]);
                         count += i64::from(selected[usize::from(hi) * 16 + usize::from(meta >> 4)]);
@@ -105,6 +116,12 @@ impl<'a> Counter<'a> {
                 count += (0..4096)
                     .filter(|&i| {
                         let state = edges.resolve(&data, section.y, i, data.state(i));
+                        if let Some(pot) = pots.at(state, section.y, i) {
+                            return self
+                                .ids
+                                .iter()
+                                .any(|wanted| legacy::pots::canonical(wanted) == pot.name);
+                        }
                         selected.get(state as usize) == Some(&true)
                     })
                     .count() as i64;

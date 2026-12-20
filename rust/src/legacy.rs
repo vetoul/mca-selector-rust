@@ -1,12 +1,15 @@
 //! Pre-flattening block IDs and metadata, plus numeric Java Edition biomes.
 //! Mapping data is derived from MCA Selector 2.9 by scripts/legacy.py.
-use crate::query::get;
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::{IntArray, Value};
 use std::{
     collections::{HashMap, HashSet},
     sync::LazyLock,
 };
+
+#[path = "legacy_pots.rs"]
+pub(crate) mod pots;
+use pots::Pots;
 
 type Tags = HashMap<String, Value>;
 struct Registry {
@@ -127,6 +130,7 @@ pub fn put_nibble(values: &mut [i8], i: usize, value: u16) {
     values[i / 2] = ((byte & !(15 << shift)) | (((value & 15) as u8) << shift)) as i8;
 }
 
+#[derive(Clone, Copy)]
 pub struct Section<'a> {
     pub blocks: &'a [i8],
     pub data: &'a [i8],
@@ -262,17 +266,34 @@ impl PlantEdges {
 /// One 16-bit metadata mask per numeric ID. Ordinary worlds need just
 /// 512 bytes. Allocate space for the additional ID bits only on demand.
 #[derive(Default)]
-pub struct Palette(Vec<u16>);
+pub struct Palette {
+    by_id: Vec<u16>,
+    pot_names: HashSet<&'static str>,
+}
 
 impl Palette {
+    pub fn contains_name(&self, name: &str) -> bool {
+        self.pot_names.contains(pots::canonical(name))
+            || variants(name).iter().any(|&state| self.contains(state))
+    }
+
+    pub fn only_names(&self, wanted: &[String]) -> bool {
+        self.pot_names
+            .iter()
+            .all(|name| wanted.iter().any(|w| pots::canonical(w) == *name))
+            && self
+                .iter()
+                .all(|v| wanted.iter().any(|w| variants(w).contains(&v)))
+    }
+
     pub fn contains(&self, state: u16) -> bool {
-        self.0
+        self.by_id
             .get(usize::from(state >> 4))
             .is_some_and(|bits| bits & (1 << (state & 15)) != 0)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = u16> + '_ {
-        self.0.iter().enumerate().flat_map(|(id, &bits)| {
+        self.by_id.iter().enumerate().flat_map(|(id, &bits)| {
             let mut remaining = bits;
             std::iter::from_fn(move || {
                 if remaining == 0 {
@@ -285,31 +306,37 @@ impl Palette {
         })
     }
 
-    pub fn extend(&mut self, data: &Section<'_>, y: Option<i32>, edges: &PlantEdges) {
+    pub fn extend(&mut self, data: &Section<'_>, y: Option<i32>, edges: &PlantEdges, pots: &Pots) {
         let ids = if data.add.is_some() { 4096 } else { 256 };
-        if self.0.len() < ids {
-            self.0.resize(ids, 0);
+        if self.by_id.len() < ids {
+            self.by_id.resize(ids, 0);
         }
         // Consecutive metadata nibbles describe a pair of neighboring
         // blocks. Repeated pairs contribute nothing new to a palette.
         // Tall plants depend on another row, and Add extends the ID.
-        if let Some(pairs) = data.local_pairs() {
+        if !pots.in_section(data.blocks)
+            && let Some(pairs) = data.local_pairs()
+        {
             let mut previous = None;
             for (pair, meta) in pairs {
                 if previous == Some((pair, meta)) {
                     continue;
                 }
                 previous = Some((pair, meta));
-                self.0[usize::from(pair[0])] |= 1 << (meta & 15);
-                self.0[usize::from(pair[1])] |= 1 << (meta >> 4);
+                self.by_id[usize::from(pair[0])] |= 1 << (meta & 15);
+                self.by_id[usize::from(pair[1])] |= 1 << (meta >> 4);
             }
             return;
         }
         let mut last = None;
         for i in 0..4096 {
             let state = edges.resolve(data, y, i, data.state(i));
+            if let Some(pot) = pots.at(state, y, i) {
+                self.pot_names.insert(pot.name);
+                continue;
+            }
             if last != Some(state) {
-                self.0[usize::from(state >> 4)] |= 1 << (state & 15);
+                self.by_id[usize::from(state >> 4)] |= 1 << (state & 15);
                 last = Some(state);
             }
         }
@@ -317,10 +344,14 @@ impl Palette {
 }
 
 pub fn palette(body: &Value) -> Result<Option<Palette>> {
-    let Some(Value::List(sections)) = get(body, "Sections") else {
+    let Value::Compound(body) = body else {
+        return Ok(None);
+    };
+    let Some(Value::List(sections)) = body.get("Sections") else {
         return Ok(None);
     };
     let edges = PlantEdges::read(sections)?;
+    let pots = Pots::read(body)?;
     let mut seen = None;
     let mut has_palette = false;
     for section in sections {
@@ -329,7 +360,7 @@ pub fn palette(body: &Value) -> Result<Option<Palette>> {
         };
         if let Some(data) = Section::read(tags)? {
             seen.get_or_insert_with(Palette::default)
-                .extend(&data, section_y(tags), &edges);
+                .extend(&data, section_y(tags), &edges, &pots);
         } else {
             has_palette |= tags.contains_key("Palette") || tags.contains_key("block_states");
         }
@@ -467,7 +498,7 @@ mod tests {
         for extra in [None, Some(add.as_slice()), None] {
             let section = Section::from_arrays(&blocks, Some(&data), extra)?;
             assert_eq!(section.local_pairs().is_some(), extra.is_none());
-            result.extend(&section, Some(0), &edges);
+            result.extend(&section, Some(0), &edges, &Pots::default());
             for i in 0..4096 {
                 let id = if i / 16 == 175 { 0 } else { i / 16 };
                 let high = if extra.is_some() { i % 16 } else { 0 };

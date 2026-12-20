@@ -517,18 +517,8 @@ impl Test {
                 {
                     return op.names(
                         wanted,
-                        |s| {
-                            crate::legacy::variants(s)
-                                .iter()
-                                .any(|&v| found.contains(v))
-                        },
-                        || {
-                            found.iter().all(|v| {
-                                wanted
-                                    .iter()
-                                    .any(|s| crate::legacy::variants(s).contains(&v))
-                            })
-                        },
+                        |s| found.contains_name(s),
+                        || found.only_names(wanted),
                     );
                 }
                 if field == "biome"

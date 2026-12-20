@@ -971,3 +971,86 @@ fn numeric_palette_projection_matches_full_queries_and_counts_metadata_pairs() -
     }
     Ok(())
 }
+
+#[test]
+fn legacy_pots_resolve_tile_contents_before_stale_metadata_at_negative_coordinates() -> Result<()> {
+    use fastnbt::ByteArray;
+    use mca_selector::{
+        overlay::{Metric, Overlay},
+        query::Query,
+    };
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("original");
+    let dst = tmp.path().join("edited");
+    let mut ids = vec![0; 4096];
+    ids[..4].fill(140u8 as i8);
+    let mut data = vec![0; 2048];
+    data[0] = 0x21;
+    data[1] = 0x11;
+    let old = nbt!({"DataVersion":1343,"Level":{"xPos":-1,"zPos":0,
+        "Sections":[{"Y":4i8,"Blocks":ByteArray::new(ids),"Data":ByteArray::new(data)}],
+        "TileEntities":[
+            {"id":"minecraft:flower_pot","x":-14,"y":64,"z":0,"Item":"minecraft:red_flower","Data":8},
+            {"id":"minecraft:flower_pot","x":-13,"y":64,"z":0,"Item":"","Data":0}
+        ],
+        "TileTicks":[{"x":-16,"y":64,"z":0},{"x":-15,"y":64,"z":0}]
+    }});
+    store(&src, "region", old.clone())?;
+    let world = World::open(&src)?;
+    let names = [
+        "air",
+        "potted_poppy",
+        "potted_dandelion",
+        "potted_oxeye_daisy",
+        "flower_pot",
+    ];
+    for query in [
+        format!("Palette = \"{}\"", names.join(",")),
+        "Palette contains minecraft:potted_oxeye_daisy AND #TileEntities = 2".to_owned(),
+    ] {
+        assert_eq!(
+            world.count_selected(&Query::parse(&query)?.run(&world, None)?),
+            1,
+            "{query}"
+        );
+    }
+    for name in &names[1..] {
+        let totals = Overlay::preset(Metric::Blocks)
+            .with_data(name)?
+            .read(&src, Region(-1, 0))?;
+        assert_eq!(totals[31], 1, "{name}");
+    }
+    let same = tmp.path().join("same");
+    edit(
+        &src,
+        &same,
+        r#"ReplaceBlocks="potted_poppy=potted_poppy,potted_oxeye_daisy=potted_oxeye_daisy""#,
+    )?;
+    assert_eq!(read(&same, "region")?, old);
+
+    edit(
+        &src,
+        &dst,
+        r#"ReplaceBlocks="potted_poppy=gold_block,potted_oxeye_daisy=potted_red_tulip,flower_pot=air""#,
+    )?;
+    let output = read(&dst, "region")?;
+    let level = get(&output, "Level").unwrap();
+    assert_eq!(list(level, "TileTicks"), [nbt!({"x":-15,"y":64,"z":0})]);
+    assert_eq!(
+        list(level, "TileEntities"),
+        [
+            nbt!({"id":"minecraft:flower_pot","x":-14,"y":64,"z":0,"Item":"minecraft:red_flower","Data":4})
+        ]
+    );
+    let section = &list(level, "Sections")[0];
+    let Some(Value::ByteArray(changed)) = get(section, "Blocks") else {
+        panic!()
+    };
+    let Some(Value::ByteArray(bits)) = get(section, "Data") else {
+        panic!()
+    };
+    assert_eq!(&changed[..4], &[41, -116, -116, 0]);
+    assert_eq!(&bits[..2], &[0x20, 0]);
+    assert_eq!(read(&src, "region")?, old);
+    Ok(())
+}

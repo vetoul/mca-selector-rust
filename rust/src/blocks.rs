@@ -1,5 +1,6 @@
 //! Block-state changes act on the original indices. A replacement never becomes
 //! the source of a later rule, even when several states collapse to one.
+use crate::legacy::pots::{self, Plant, Pots};
 use crate::nbt_wire::Records;
 use crate::{query::get, sections, tags};
 use anyhow::{Context, Result, bail, ensure};
@@ -75,11 +76,16 @@ struct Target {
     props: Option<Value>,
     tile: Option<(Tags, usize)>,
 }
+#[derive(Clone)]
 struct NumericRule {
     target: Arc<Target>,
     state: Option<u16>,
+    plant: Option<&'static Plant>,
 }
-type NumericRules = Vec<Option<NumericRule>>;
+struct NumericRules {
+    states: Vec<Option<NumericRule>>,
+    pots: HashMap<&'static str, NumericRule>,
+}
 pub(crate) struct Replacements {
     named: HashMap<String, Arc<Target>>,
     numeric: OnceLock<Option<NumericRules>>,
@@ -150,6 +156,7 @@ impl Replacements {
 #[derive(Default)]
 struct Pending {
     edges: crate::legacy::PlantEdges,
+    pots: Pots,
     affected: Affected,
     new_tiles: Vec<Value>,
     size: usize,
@@ -179,21 +186,26 @@ impl Replacements {
     fn numeric_rules(&self) -> Result<&NumericRules> {
         self.numeric
             .get_or_init(|| {
-                let mut table: NumericRules = std::iter::repeat_with(|| None).take(4096).collect();
+                let mut states = vec![None; 4096];
+                let mut pots = HashMap::new();
                 for (name, target) in &self.named {
-                    let state = crate::legacy::variants(&target.name).first().copied();
+                    let rule = NumericRule {
+                        target: target.clone(),
+                        state: crate::legacy::variants(&target.name).first().copied(),
+                        plant: Plant::named(&target.name),
+                    };
+                    if let Some(plant) = Plant::named(name)
+                        && pots.insert(plant.name, rule.clone()).is_some()
+                    {
+                        return None;
+                    }
                     for &source in crate::legacy::variants(name) {
-                        let entry = &mut table[source as usize];
-                        if entry.is_some() {
+                        if states[source as usize].replace(rule.clone()).is_some() {
                             return None;
                         }
-                        *entry = Some(NumericRule {
-                            target: Arc::clone(target),
-                            state,
-                        });
                     }
                 }
-                Some(table)
+                Some(NumericRules { states, pots })
             })
             .as_ref()
             .context("overlapping numeric replacement rules")
@@ -202,6 +214,7 @@ impl Replacements {
     fn numeric_section(
         &self,
         t: &mut Tags,
+        version: i64,
         chunk: Point,
         work: &mut Pending,
         write: bool,
@@ -221,17 +234,34 @@ impl Replacements {
         for i in 0..4096 {
             let state = section.state(i);
             let matched = work.edges.resolve(&section, Some(y), i, state);
-            let Some(Some(rule)) = rules.get(matched as usize) else {
-                continue;
+            let named_pot = work.pots.at(state, Some(y), i);
+            let rule = match named_pot {
+                Some(pot) => rules.pots.get(pot.name),
+                None => rules.states.get(matched as usize).and_then(Option::as_ref),
             };
+            let Some(rule) = rule else { continue };
             let target = &rule.target;
             ensure!(
                 target.props.is_none(),
                 "numeric blocks cannot store modern properties"
             );
-            let next = rule
-                .state
-                .with_context(|| format!("no numeric ID for {}", target.name))?;
+            // A block entity can change without changing the block ID or
+            // its nibble. Keep a matching pot byte-for-byte on a no-op.
+            if let Some(plant) = rule.plant
+                && target.tile.is_none()
+                && named_pot.map_or(rule.state == Some(state), |old| old.name == plant.name)
+            {
+                continue;
+            }
+            let plant = rule
+                .plant
+                .filter(|_| version > 0 || named_pot.is_some() || target.tile.is_some());
+            let next = if plant.is_some() {
+                u16::from(pots::ID) << 4
+            } else {
+                rule.state
+                    .with_context(|| format!("no numeric ID for {}", target.name))?
+            };
             // A different tall plant changes species at the lower block.
             // Keep the upper flag and any orientation bits intact.
             let next = if matched != state && crate::legacy::plant_base(next) {
@@ -239,7 +269,7 @@ impl Replacements {
             } else {
                 next
             };
-            if next == state && target.tile.is_none() {
+            if next == state && target.tile.is_none() && plant.is_none() && named_pot.is_none() {
                 continue;
             }
             mask[i / 64] |= 1 << (i % 64);
@@ -250,6 +280,8 @@ impl Replacements {
                 crate::legacy::put_nibble(bits, i, next);
                 if let Some(tile) = &target.tile {
                     work.insert(tile, chunk, y, i)?;
+                } else if let Some(plant) = plant {
+                    work.insert(&plant.tile(version, named_pot), chunk, y, i)?;
                 }
             }
         }
@@ -281,7 +313,7 @@ impl Replacements {
         write: bool,
     ) -> Result<()> {
         if t.contains_key("Blocks") {
-            return self.numeric_section(t, chunk, work, write);
+            return self.numeric_section(t, version, chunk, work, write);
         }
         let Some(states) = States::read(t)? else {
             return Ok(());
@@ -395,7 +427,10 @@ impl Replacements {
                 );
             }
         }
-        let mut work = Pending::default();
+        let mut work = Pending {
+            pots: Pots::read(t)?,
+            ..Pending::default()
+        };
         if let Some(list) = t.get_mut(if t.contains_key("sections") {
             "sections"
         } else {
@@ -456,12 +491,16 @@ impl Replacements {
         let Value::Compound(mut root) = fastnbt::from_bytes(terrain)? else {
             bail!("invalid terrain chunk")
         };
+        let version = root.get("DataVersion").and_then(Value::as_i64);
         let body = if let Some(Value::Compound(level)) = root.get_mut("Level") {
             level
         } else {
             &mut root
         };
-        self.scan(body, 0, chunk, false)?
+        let version = version
+            .or_else(|| body.get("DataVersion").and_then(Value::as_i64))
+            .unwrap_or_default();
+        self.scan(body, version, chunk, false)?
             .affected
             .clean_poi(t, chunk, moves)
     }

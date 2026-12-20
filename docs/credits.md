@@ -8,7 +8,9 @@ This project is licensed under the [MIT license](../LICENSE). It is independent 
 
 [Querz/MCA Selector](https://github.com/Querz/mcaselector) supplies the reference behavior, formats and color mapping data, numeric block and biome registries, versioned heightmap tables and the [19 language files](https://github.com/Querz/mcaselector/tree/88884a9b41dc834189eb90a872388fb226d77985/src/main/resources/lang) in `rust/data/lang`. Thanks to the [upstream translation contributors](https://github.com/Querz/mcaselector/wiki/Translation).
 
-Rebuild the generated tables with `python scripts/legacy.py PATH_TO_JAVA_CHECKOUT` and `python scripts/heightmaps.py PATH_TO_JAVA_CHECKOUT` from tag 2.9. [PrismarineJS’s legacy block registry](https://github.com/PrismarineJS/minecraft-data/blob/0472b895985a7be903a86dfd8ce814c1edb8d8d2/data/pc/common/legacy.json) provides an independent reference for the additional numeric states, including double slabs.
+Rebuild the generated tables with `python scripts/legacy.py PATH_TO_JAVA_CHECKOUT` and `python scripts/heightmaps.py PATH_TO_JAVA_CHECKOUT` from tag 2.9. [PrismarineJS’s legacy block registry](https://github.com/PrismarineJS/minecraft-data/blob/0472b895985a7be903a86dfd8ce814c1edb8d8d2/data/pc/common/legacy.json) provides an independent reference for the additional numeric states, including double slabs and flower pots.
+
+For older flower pots, we checked the metadata against the [Minecraft Wiki’s pre-flattening values](https://minecraft.wiki/w/Java_Edition_pre-flattening_data_values) and the item IDs and damage values against [ViaVersion’s FlowerPotHandler](https://github.com/ViaVersion/ViaVersion/blob/29e220a50601045ce8d43828e24913b4c00a47d1/common/src/main/java/com/viaversion/viaversion/protocols/v1_12_2to1_13/provider/blockentities/FlowerPotHandler.java). These are format references. The editor uses its own Rust implementation.
 
 ## conic-worldmap
 

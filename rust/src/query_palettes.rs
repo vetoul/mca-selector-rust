@@ -68,6 +68,7 @@ impl Palettes {
         let sections = out.sections::<Section>(bytes)?;
         let mut numeric = Vec::new();
         let mut edges = legacy::PlantEdges::default();
+        let mut locations = legacy::pots::Locations::default();
         let mut named = false;
         for section in &sections {
             named |= section.classic.is_some() || section.block_states.is_some();
@@ -84,6 +85,7 @@ impl Palettes {
                 if legacy::PlantEdges::may_cross(ids) {
                     edges.remember(section.y, &data).ok()?;
                 }
+                locations.remember(section.y, data).ok()?;
                 numeric.push((section.y, data));
             }
         }
@@ -92,8 +94,9 @@ impl Palettes {
                 return None;
             }
             let mut palette = legacy::Palette::default();
+            let pots = locations.project(bytes).ok()?;
             for (y, data) in numeric {
-                palette.extend(&data, y, &edges);
+                palette.extend(&data, y, &edges, &pots);
             }
             out.numeric = Some(palette);
         }

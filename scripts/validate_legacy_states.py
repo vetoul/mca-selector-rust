@@ -36,10 +36,16 @@ def additions(checkout, mapping):
             for value in variants.split(",") if variants else range(16):
                 baseline.add((name, int(block) * 16 + int(value)))
     # Compare against the registry also for corrections to existing rows.
-    # These three stale mappings must disappear, not remain as aliases.
+    # Remove stale variants that could select and replace the wrong block.
     obsolete = {("smooth_sandstone", 24 * 16 + 2),
                 ("smooth_red_sandstone", 179 * 16 + 1),
                 ("chiseled_red_sandstone", 179 * 16 + 2)}
+    for name, state in baseline:
+        if name.startswith("potted_") and name != "potted_pruce_sapling":
+            actual = registry[f"140:{state % 16}"].split("[")[0]
+            if actual != "minecraft:" + name:
+                obsolete.add((name, state))
+    assert len(obsolete) == 12
     assert obsolete <= baseline
     baseline -= obsolete
     aliases = {"bed": "red_bed", "dirt_path": "grass_path", "short_grass": "grass",
@@ -68,7 +74,7 @@ def additions(checkout, mapping):
         block, meta = map(int, key.split(":"))
         if block in {43, 125, 181, 204}:
             assert block * 16 + meta in known, key
-    assert sum(map(len, changes.values())) == 223
+    assert sum(map(len, changes.values())) == 234
     return changes, baseline
 
 
@@ -134,7 +140,7 @@ def main():
     args = parser.parse_args()
     changes, baseline = additions(args.checkout, args.mapping)
     states = sorted(set.union(*changes.values()))
-    assert len(states) == 221
+    assert len(states) == 232
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         check_sandstone(root, args)
