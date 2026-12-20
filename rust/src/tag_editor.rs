@@ -2,6 +2,7 @@
 use super::*;
 use anyhow::{Context as _, Result, ensure};
 use fastnbt::Value;
+use mca_selector::packing::Packing;
 use mca_selector::tags::{self, Document, Mutation};
 
 const PAGE: usize = 10;
@@ -30,6 +31,9 @@ pub(super) enum Tool {
     Child,
     Row(usize),
     Page(isize),
+    Split(bool),
+    Raw,
+    Jump,
     Insert,
     Set,
     Rename,
@@ -39,9 +43,35 @@ pub(super) enum Tool {
     Undo,
 }
 
-pub(super) struct Editor {
+pub(super) struct Inputs {
+    pub name: String,
+    pub value: String,
+    pub bits: String,
+    pub index: String,
+}
+impl Default for Inputs {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            value: String::new(),
+            bits: "9".into(),
+            index: String::new(),
+        }
+    }
+}
+
+struct Snapshot {
     doc: Document,
-    history: VecDeque<Document>,
+    layer: &'static str,
+    path: Vec<String>,
+    packing: Option<Packing>,
+    page: usize,
+}
+
+pub(super) struct Editor {
+    packing: Option<Packing>,
+    doc: Document,
+    history: VecDeque<Snapshot>,
     layer: &'static str,
     path: Vec<String>,
     page: usize,
@@ -52,6 +82,7 @@ impl Editor {
     pub(super) fn new(doc: Document) -> Self {
         Self {
             doc,
+            packing: None,
             layer: "region",
             path: vec![],
             page: 0,
@@ -60,7 +91,24 @@ impl Editor {
             history: VecDeque::new(),
         }
     }
+    fn count(&self, root: &Value) -> usize {
+        if let (Some(layout), Value::LongArray(words)) = (self.packing, root) {
+            layout.count(words)
+        } else {
+            tags::length(root).unwrap_or_default()
+        }
+    }
+    pub(super) fn can_set(&self) -> bool {
+        self.selected.is_some()
+            && (self.packing.is_some()
+                || self
+                    .select_path()
+                    .ok()
+                    .and_then(|p| self.doc.get(self.layer, &p).ok())
+                    .is_some_and(|v| tags::length(&v).is_none()))
+    }
     fn reset(&mut self) {
+        self.packing = None;
         self.page = 0;
         self.selected = None;
     }
@@ -69,7 +117,13 @@ impl Editor {
         path.push(self.selected.clone().context("Choose a row first")?);
         Ok(path)
     }
-    fn apply(&mut self, tool: Tool, name: &mut String, text: &mut String) -> Result<()> {
+    fn apply(&mut self, tool: Tool, input: &mut Inputs) -> Result<()> {
+        let Inputs {
+            name,
+            value: text,
+            bits,
+            index: jump,
+        } = input;
         self.confirm = false;
         match tool {
             Tool::Layer(layer) => {
@@ -91,12 +145,53 @@ impl Editor {
                 self.path = path;
                 self.reset();
             }
+            Tool::Split(overlap) => {
+                ensure!(
+                    matches!(
+                        self.doc.get(self.layer, &self.path)?.as_ref(),
+                        Value::LongArray(_)
+                    ),
+                    "Open a long array first"
+                );
+                let layout = Packing::new(
+                    bits.trim()
+                        .parse()
+                        .context("Enter a width between 1 and 64")?,
+                    overlap,
+                )?;
+                self.reset();
+                self.packing = Some(layout);
+            }
+            Tool::Raw => self.reset(),
             Tool::Page(step) => {
-                self.page = self.page.saturating_add_signed(step);
+                let count = self.count(self.doc.get(self.layer, &self.path)?.as_ref());
+                self.page = self
+                    .page
+                    .saturating_add_signed(step)
+                    .min(count.saturating_sub(1) / PAGE);
                 self.selected = None;
+            }
+            Tool::Jump => {
+                let index = jump
+                    .trim()
+                    .parse::<usize>()
+                    .context("Enter a zero-based index")?;
+                ensure!(
+                    index < self.count(self.doc.get(self.layer, &self.path)?.as_ref()),
+                    "Index out of range"
+                );
+                self.page = index / PAGE;
+                return self.apply(Tool::Row(index), input);
             }
             Tool::Row(index) => {
                 let root = self.doc.get(self.layer, &self.path)?;
+                if let (Some(layout), Value::LongArray(words)) = (self.packing, root.as_ref()) {
+                    *text = layout.get(words, index)?.to_string();
+                    *jump = index.to_string();
+                    self.selected = Some(jump.clone());
+                    return Ok(());
+                }
+                *jump = index.to_string();
                 let key = tags::keys(root.as_ref(), index, 1)
                     .pop()
                     .context("Row no longer available")?;
@@ -111,39 +206,75 @@ impl Editor {
                 return Ok(());
             }
             Tool::Undo => {
-                self.doc = self.history.pop_back().context("No tag changes to undo")?;
-                self.path.clear();
-                self.reset();
+                let previous = self.history.pop_back().context("No tag changes to undo")?;
+                self.doc = previous.doc;
+                self.path = previous.path;
+                self.layer = previous.layer;
+                self.page = previous.page;
+                self.packing = previous.packing;
+                if let Some(layout) = self.packing {
+                    *bits = layout.bits().to_string();
+                }
+                self.selected = None;
             }
             _ => {
-                let mut path = self.path.clone();
-                if !matches!(tool, Tool::Insert) {
-                    path = self.select_path()?;
-                }
-                let change = match tool {
-                    Tool::Insert => Mutation::Insert(name, text),
-                    Tool::Set => Mutation::Set(text),
-                    Tool::Rename => Mutation::Rename(name),
-                    Tool::Up => Mutation::Shift(-1),
-                    Tool::Down => Mutation::Shift(1),
-                    Tool::Remove => Mutation::Remove,
-                    _ => anyhow::bail!("unsupported action"),
+                let previous = Snapshot {
+                    doc: self.doc.clone(),
+                    layer: self.layer,
+                    path: self.path.clone(),
+                    packing: self.packing,
+                    page: self.page,
                 };
-                let previous = self.doc.clone();
-                self.doc.change(self.layer, &path, change)?;
+                if let Some(layout) = self.packing {
+                    ensure!(
+                        matches!(tool, Tool::Set),
+                        "Switch to raw words for structural edits"
+                    );
+                    ensure!(
+                        bits.trim().parse::<usize>().ok() == Some(layout.bits()),
+                        "Apply the new width with Padded or Overlap first"
+                    );
+                    let index = self.selected.as_ref().context("Select a field")?.parse()?;
+                    self.doc.set_bits(
+                        self.layer,
+                        &self.path,
+                        layout,
+                        index,
+                        layout.parse(text)?,
+                    )?;
+                } else {
+                    let mut path = self.path.clone();
+                    if !matches!(tool, Tool::Insert) {
+                        path = self.select_path()?;
+                    }
+                    let change = match tool {
+                        Tool::Insert => Mutation::Insert(name, text),
+                        Tool::Set => Mutation::Set(text),
+                        Tool::Rename => Mutation::Rename(name),
+                        Tool::Up => Mutation::Shift(-1),
+                        Tool::Down => Mutation::Shift(1),
+                        Tool::Remove => Mutation::Remove,
+                        _ => anyhow::bail!("unsupported action"),
+                    };
+                    self.doc.change(self.layer, &path, change)?;
+                }
                 self.history.push_back(previous);
                 while self.history.len() > 12
-                    || self.history.iter().map(Document::edit_bytes).sum::<usize>()
+                    || self
+                        .history
+                        .iter()
+                        .map(|snapshot| snapshot.doc.edit_bytes())
+                        .sum::<usize>()
                         > 16 * 1024 * 1024
                 {
                     self.history.pop_front();
                 }
                 self.selected = None;
-                let count = tags::length(self.doc.get(self.layer, &self.path)?.as_ref())
-                    .unwrap_or_default();
+                let count = self.count(self.doc.get(self.layer, &self.path)?.as_ref());
                 self.page = self.page.min(count.saturating_sub(1) / PAGE);
             }
         }
+        jump.clear();
         name.clear();
         text.clear();
         Ok(())
@@ -187,7 +318,7 @@ impl Studio {
                     jobs::save_document(world, doc)
                 });
             }
-            _ => match state.apply(tool, &mut self.tag_name, &mut self.tag_value) {
+            _ => match state.apply(tool, &mut self.tags) {
                 Err(e) => {
                     self.error = true;
                     self.status = format!("{e:#}");
@@ -209,7 +340,7 @@ impl Studio {
                 .into_any_element();
         };
         let page = state.page;
-        let count = tags::length(&root).unwrap_or_default();
+        let count = state.count(&root);
         let mut tabs = row().child(
             div()
                 .font_weight(FontWeight::SEMIBOLD)
@@ -284,25 +415,43 @@ impl Studio {
             );
         let mut container = false;
         let compound = matches!(root.as_ref(), Value::Compound(_));
-        for (i, key) in tags::keys(&root, page * PAGE, PAGE).into_iter().enumerate() {
-            let index = i + page * PAGE;
-            let Ok(value) = tags::child(&root, &key) else {
-                continue;
-            };
+        let start = page * PAGE;
+        let keys = if state.packing.is_some() {
+            (start..count).take(PAGE).map(|v| v.to_string()).collect()
+        } else {
+            tags::keys(&root, start, PAGE)
+        };
+        for (i, key) in keys.into_iter().enumerate() {
+            let index = start + i;
             let selected = Some(&key) == state.selected.as_ref();
-            let size = tags::length(&value);
-            if selected {
-                container = size.is_some();
-            }
-            let summary = if let Some(n) = size {
-                format!("{}   ›", entries(n))
-            } else {
-                scalar(&value)
-                    .unwrap_or_else(|_| "Invalid value".into())
-                    .chars()
-                    .take(120)
-                    .collect()
-            };
+            let (kind, summary) =
+                if let (Some(layout), Value::LongArray(words)) = (state.packing, root.as_ref()) {
+                    let Ok(value) = layout.get(words, index) else {
+                        continue;
+                    };
+                    (
+                        format!("{} bits", layout.bits()),
+                        format!("{value}   ·   {value:0width$b}", width = layout.bits()),
+                    )
+                } else {
+                    let Ok(value) = tags::child(&root, &key) else {
+                        continue;
+                    };
+                    let size = tags::length(&value);
+                    if selected {
+                        container = size.is_some();
+                    }
+                    let summary = if let Some(n) = size {
+                        format!("{}   ›", entries(n))
+                    } else {
+                        scalar(&value)
+                            .unwrap_or_else(|_| "Invalid value".into())
+                            .chars()
+                            .take(120)
+                            .collect()
+                    };
+                    (tags::kind(&value).to_owned(), summary)
+                };
             table = table.child(
                 row()
                     .id(("tag", index))
@@ -321,7 +470,7 @@ impl Studio {
                             .w(px(98.))
                             .text_size(px(12.))
                             .text_color(rgb(ACCENT))
-                            .child(tags::kind(&value)),
+                            .child(kind),
                     )
                     .child(
                         div()
@@ -348,10 +497,65 @@ impl Studio {
                     d.child(button(cx, "Next", Action::Tag(Tool::Page(1)), false))
                 }),
         );
-        let edit=div().id("edit-tag").overflow_y_scroll().h_full().bg(rgb(PANEL)).w(px(316.)).flex_none().p_5()
-            .child(div().flex().flex_col().gap_3()
-                .child(row().child(label("EDIT TAG")).child(div().flex_1()).child(button(cx,"Undo edit",Action::Tag(Tool::Undo),false)))
-                .when(compound,|d|d.child(label("NAME")).child(self.entry(cx,Field::Name)))
+        let mut controls = div().flex().flex_col().gap_3().child(
+            row()
+                .child(label("EDIT TAG"))
+                .child(div().flex_1())
+                .child(button(cx, "Undo edit", Action::Tag(Tool::Undo), false)),
+        );
+        if matches!(root.as_ref(), Value::LongArray(_)) {
+            controls = controls
+                .child(label("BITS PER FIELD  ·  1 TO 64"))
+                .child(self.entry(cx, Field::BitWidth))
+                .child(
+                    row()
+                        .child(button(
+                            cx,
+                            "Raw",
+                            Action::Tag(Tool::Raw),
+                            state.packing.is_none(),
+                        ))
+                        .child(button(
+                            cx,
+                            "Padded",
+                            Action::Tag(Tool::Split(false)),
+                            state.packing.is_some_and(|p| !p.overlap()),
+                        ))
+                        .child(button(
+                            cx,
+                            "Overlap",
+                            Action::Tag(Tool::Split(true)),
+                            state.packing.is_some_and(Packing::overlap),
+                        )),
+                );
+        }
+        if !compound && count > PAGE {
+            controls = controls.child(label("GO TO INDEX")).child(
+                row()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.entry(cx, Field::TagIndex)),
+                    )
+                    .child(button(cx, "Go", Action::Tag(Tool::Jump), false)),
+            );
+        }
+        if let Some(layout) = state.packing {
+            let info = format!(
+                "Enter a number from 0 to {}. Only these {} bits will change.",
+                layout.max_value(),
+                layout.bits()
+            );
+            controls = controls
+                .child(label("UNSIGNED VALUE"))
+                .child(self.entry(cx, Field::Value))
+                .child(div().text_color(rgb(MUTED)).text_size(px(12.)).child(info))
+                .when(state.selected.is_some(), |d| {
+                    d.child(button(cx, "Set field", Action::Tag(Tool::Set), true))
+                });
+        } else {
+            controls = controls.when(compound,|d|d.child(label("NAME")).child(self.entry(cx,Field::Name)))
                 .child(label("VALUE IN SNBT")).child(self.entry(cx,Field::Value))
                 .child(div().text_color(rgb(MUTED)).text_size(px(12.)).child("Use quotes for strings, 1b for a byte, 1L for a long, [] for a list or {} for a compound."))
                 .when(state.selected.is_some(),|d|d.child(row()
@@ -361,9 +565,11 @@ impl Studio {
                 .when(!compound && state.selected.is_some(),|d|d.child(row()
                     .child(button(cx,"Move up",Action::Tag(Tool::Up),false))
                     .child(button(cx,"Move down",Action::Tag(Tool::Down),false))))
-                .child(button(cx,if compound{"Add to this compound"}else{"Append item"},Action::Tag(Tool::Insert),false))
-                .child(div().border_t_1().border_color(rgb(EDGE)).pt_3().text_color(rgb(MUTED)).text_size(px(12.))
-                    .child("Tag edits can change the meaning of a chunk. Save a separate copy and verify it in game.")));
+                .child(button(cx,if compound{"Add to this compound"}else{"Append item"},Action::Tag(Tool::Insert),false));
+        }
+        let edit = div().id("edit-tag").overflow_y_scroll().h_full().bg(rgb(PANEL)).w(px(316.)).flex_none().p_5()
+            .child(controls.child(div().border_t_1().border_color(rgb(EDGE)).pt_3().text_color(rgb(MUTED)).text_size(px(12.))
+                .child("Tag edits can change the meaning of a chunk. Save a separate copy and verify it in game.")));
         div()
             .size_full()
             .flex()

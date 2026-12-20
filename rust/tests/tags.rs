@@ -2,6 +2,7 @@ use anyhow::Result;
 use fastnbt::nbt;
 use mca_selector::{
     operations::{Edit, apply},
+    packing::Packing,
     region::{LAYERS, Writer, encode_as},
     selection::Selection,
     tags::{Document, Mutation, keys},
@@ -87,6 +88,39 @@ fn tag_changes_are_typed_atomic_and_scoped_to_one_record() -> Result<()> {
             Document::open(&w, &sel)?.get(layer, &[])?
         );
     }
+    Ok(())
+}
+
+#[test]
+fn crossing_fields_commit_together_and_reject_invalid_edits() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let src = create(&temp.path().join("source"), 9)?;
+    let sel = selection();
+    let mut doc = Document::open(&src, &sel)?;
+    let five = Packing::new(5, true)?;
+    let array = path("nested/array");
+    assert!(doc.set_bits("region", &array, five, 12, 32).is_err());
+    assert!(doc.set_bits("region", &array, five, 38, 0).is_err());
+    assert!(
+        doc.set_bits("region", &path("nested/ints"), five, 0, 1)
+            .is_err()
+    );
+    assert!(!doc.dirty());
+    doc.set_bits("region", &array, five, 12, 15)?;
+    doc.set_bits("entities", &array, Packing::new(5, false)?, 12, 31)?;
+    let out = temp.path().join("out");
+    apply(&src, &sel, Edit::Tags(&doc), &out)?;
+    let saved = Document::open(&World::open(&out)?, &sel)?;
+    assert_eq!(
+        *saved.get("region", &array)?,
+        nbt!([L;-1152921504606846976,4,-7])
+    );
+    assert_eq!(*saved.get("entities", &array)?, nbt!([L;0,31,-7]));
+    assert_eq!(*saved.get("poi", &array)?, nbt!([L;0,5,-7]));
+    assert_eq!(
+        *Document::open(&src, &sel)?.get("region", &array)?,
+        nbt!([L;0,5,-7])
+    );
     Ok(())
 }
 

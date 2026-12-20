@@ -1,5 +1,6 @@
 //! Typed single-chunk edits. Keep original bytes for an optimistic concurrency check.
 use crate::{
+    packing::Packing,
     region::{LAYERS, Reader},
     selection::{Region, Selection},
     world::World,
@@ -322,13 +323,33 @@ impl Document {
         child(parent, key)
     }
     pub fn change(&mut self, layer: &str, path: &[String], mutation: Mutation<'_>) -> Result<()> {
+        self.modify(layer, |root| update(root, path, mutation))
+    }
+
+    pub fn set_bits(
+        &mut self,
+        layer: &str,
+        path: &[String],
+        packing: Packing,
+        index: usize,
+        value: u64,
+    ) -> Result<()> {
+        self.modify(layer, |root| {
+            let Value::LongArray(words) = container_mut(root, path)? else {
+                bail!("Bit fields require a long array")
+            };
+            packing.set(words, index, value)
+        })
+    }
+
+    fn modify(&mut self, layer: &str, change: impl FnOnce(&mut Value) -> Result<()>) -> Result<()> {
         let layer = self
             .layers
             .iter_mut()
             .find(|l| l.name == layer)
             .context("layer absent")?;
         let mut value = layer.value.as_ref().clone();
-        update(&mut value, path, mutation)?;
+        change(&mut value)?;
         validate(&value, 0)?;
         let encoded = fastnbt::to_bytes(&value)?;
         ensure!(

@@ -33,6 +33,8 @@ Open **MCA Selector.exe**, then choose **Open world** or **Try sample world**. T
 
 **Edit chunk NBT** opens terrain and any available POI and entity records. Choose a row and use **Open tag** to navigate compounds, lists and arrays. The editor shows 10 entries at a time. Edit scalars using SNBT syntax such as `123L`, `1b`, or `"minecraft:full"`. Use **Set value** to stage a change. You can add, rename and delete named tags, and append or reorder indexed items. **Ctrl+Z** undoes a staged change. **Ctrl+S** saves a separate world. The editor checks binary round trips and detects changed source records. It cannot validate arbitrary Minecraft or mod schemas.
 
+Long arrays open as signed **Raw** words. Choose a bit width from 1 to 64, then **Padded** for independent words or **Overlap** for a continuous bit stream. Index zero starts at the low bit of the first word. The table shows all complete fields, including any unused slots in the last word. For example, a 37-word padded heightmap at 9 bits has 256 logical columns and three spare slots. **Go to index** jumps directly to a zero-based array position. Enter a decimal value and use **Set field** to change those bits. Page Up and Page Down move between pages.
+
 **Export chunks** produces region files for importing. **Save copy without selection** produces a new world directory with selected records omitted in the active dimension. Select a new, unused output name outside the input directory.
 
 ## Command line
@@ -87,7 +89,7 @@ The ignored test needs a Direct3D 12 adapter. The package is written to `target/
 
 The Cargo suite uses synthetic fixtures. For an independent check with the [FastAnvil 1.19.4 fixture](https://github.com/owengage/fastnbt/blob/60c7ee0de70c7ce6bfffc553fe372f834c3b32e9/fastanvil/resources/1.19.4.mca), install Python 3.10+, NumPy and nbtlib 2.0.4, then run `python scripts/validate_anvil.py "target/package/MCA Selector/mca-selector-cli.exe" PATH_TO_1.19.4.mca`. The script checks the fixture digest, operates on temporary copies and verifies the saved blocks and properties, untouched chunks, timestamps and heightmap idempotence.
 
-Independent checks include Java 2.9 CSV comparisons, cross-codec reads, renderer pixel comparisons, malformed regions, external records, staged outputs and cross-dimension preservation. The executable is a preview. Known gaps include partial imports with structure references, direct Java clipboard interchange, drag-and-drop tag moves and packed-bit array views, scripted filters, some older block and biome mappings, scripted overlays, preferences, translations and broad real-save testing. Do not use it as the only copy of a world.
+Independent checks include Java 2.9 CSV comparisons, cross-codec reads, renderer pixel comparisons, malformed regions, external records, staged outputs and cross-dimension preservation. The executable is a preview. Known gaps include partial imports with structure references, direct Java clipboard interchange, drag-and-drop tag moves, scripted filters, some older block and biome mappings, scripted overlays, preferences, translations and broad real-save testing. Do not use it as the only copy of a world.
 
 ## Attribution
 

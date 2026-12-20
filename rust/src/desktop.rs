@@ -112,8 +112,7 @@ struct Studio {
     focus: FocusHandle,
     tools: jobs::Tools,
     inspector: Option<Editor>,
-    tag_name: String,
-    tag_value: String,
+    tags: tag_editor::Inputs,
     tools_open: bool,
     grab: Option<(i32, i32)>,
     world: Option<Arc<World>>,
@@ -159,8 +158,7 @@ impl Studio {
             focus,
             tools: Default::default(),
             inspector: None,
-            tag_name: String::new(),
-            tag_value: String::new(),
+            tags: Default::default(),
             tools_open: false,
             grab: None,
             tx,
@@ -323,8 +321,7 @@ impl Studio {
                             self.status = "Source ready at original coordinates".into();
                         }
                         Ok(Update::Inspected(doc)) => {
-                            self.tag_name.clear();
-                            self.tag_value.clear();
+                            self.tags = Default::default();
                             self.editing = None;
                             self.inspector = Some(Editor::new(doc));
                             self.status = "Select a tag to inspect or edit it".into();
@@ -680,6 +677,8 @@ impl Studio {
         } else if self.inspector.is_some() {
             match k.key.as_str() {
                 "escape" => self.act(Action::Tag(Tool::Close), win, cx),
+                "pageup" => self.act(Action::Tag(Tool::Page(-1)), win, cx),
+                "pagedown" => self.act(Action::Tag(Tool::Page(1)), win, cx),
                 "z" if k.modifiers.control => self.act(Action::Tag(Tool::Undo), win, cx),
                 "s" if k.modifiers.control => self.act(Action::Tag(Tool::Save), win, cx),
                 _ => {}

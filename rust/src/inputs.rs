@@ -7,6 +7,8 @@ pub(super) enum Field {
     Sections,
     Name,
     Value,
+    BitWidth,
+    TagIndex,
     Jump,
     Low,
     High,
@@ -26,8 +28,10 @@ impl Studio {
             Field::Query => &mut self.query,
             Field::Changes => &mut self.tools.fields,
             Field::Sections => &mut self.tools.sections,
-            Field::Name => &mut self.tag_name,
-            Field::Value => &mut self.tag_value,
+            Field::Name => &mut self.tags.name,
+            Field::Value => &mut self.tags.value,
+            Field::BitWidth => &mut self.tags.bits,
+            Field::TagIndex => &mut self.tags.index,
             Field::OverlayData => &mut self.map.data,
             Field::Low => &mut self.map.low,
             Field::High => &mut self.map.high,
@@ -48,8 +52,10 @@ impl Studio {
             Field::Query => ("query", &self.query),
             Field::Changes => ("fields", &self.tools.fields),
             Field::Sections => ("sections", &self.tools.sections),
-            Field::Name => ("tag-name", &self.tag_name),
-            Field::Value => ("tag-value", &self.tag_value),
+            Field::Name => ("tag-name", &self.tags.name),
+            Field::Value => ("tag-value", &self.tags.value),
+            Field::BitWidth => ("tag-width", &self.tags.bits),
+            Field::TagIndex => ("tag-index", &self.tags.index),
             Field::OverlayData => ("overlay-data", &self.map.data),
             Field::Low => ("low", &self.map.low),
             Field::High => ("high", &self.map.high),
@@ -117,7 +123,14 @@ impl Studio {
                 match edit.field {
                     Field::Query => self.act(Action::Job(Command::Filter), win, cx),
                     Field::Changes => self.act(Action::Job(Command::Change), win, cx),
-                    Field::Sections | Field::Name | Field::Value => {}
+                    Field::Sections | Field::Name => {}
+                    Field::BitWidth => self.act(Action::Tag(Tool::Split(false)), win, cx),
+                    Field::TagIndex => self.act(Action::Tag(Tool::Jump), win, cx),
+                    Field::Value => {
+                        if self.inspector.as_ref().is_some_and(Editor::can_set) {
+                            self.act(Action::Tag(Tool::Set), win, cx)
+                        }
+                    }
                     Field::Low | Field::High | Field::OverlayData => {
                         self.act(Action::Map(Control::Apply), win, cx)
                     }
