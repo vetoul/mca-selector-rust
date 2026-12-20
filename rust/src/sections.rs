@@ -82,7 +82,7 @@ fn base_y(tags: &Tags) -> Result<i32> {
         .unwrap_or(0)
         .try_into()?)
 }
-fn invalidate(t: &mut Tags) {
+pub(crate) fn invalidate(t: &mut Tags) {
     for name in ["Heightmaps", "HeightMap", "isLightOn", "LightPopulated"] {
         t.remove(name);
     }

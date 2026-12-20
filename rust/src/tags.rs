@@ -86,7 +86,7 @@ pub fn child<'a>(parent: &'a Value, key: &str) -> Result<Cow<'a, Value>> {
     })
 }
 
-fn parse(text: &str) -> Result<Value> {
+pub(crate) fn parse(text: &str) -> Result<Value> {
     ensure!(text.len() <= 1024 * 1024, "SNBT exceeds 1 MiB");
     let mut quote = None;
     let mut escaped = false;

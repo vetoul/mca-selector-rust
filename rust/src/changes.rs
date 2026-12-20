@@ -1,3 +1,4 @@
+use crate::blocks::{Replacements, split};
 use crate::query::{compression, duration, timestamp};
 use crate::sections::Sections;
 use anyhow::{Context, Result, bail, ensure};
@@ -10,6 +11,8 @@ type Tags = HashMap<String, Value>;
 pub struct Changes {
     fields: Vec<(&'static str, Value)>,
     force: bool,
+    pub(crate) replacements: Option<Replacements>,
+    fix_status: bool,
     pub(crate) timestamp: Option<u32>,
     pub(crate) codec: Option<u8>,
     biome: Option<String>,
@@ -26,22 +29,6 @@ fn flag(v: &str) -> Result<bool> {
         "0" | "false" => Ok(false),
         _ => bail!("expected true, false, 1 or 0"),
     }
-}
-fn assignments(input: &str) -> Result<Vec<&str>> {
-    let mut result = Vec::new();
-    let mut start = 0;
-    let mut quoted = false;
-    for (i, c) in input.char_indices() {
-        if c == '"' {
-            quoted = !quoted;
-        } else if c == ',' && !quoted {
-            result.push(&input[start..i]);
-            start = i + 1;
-        }
-    }
-    ensure!(!quoted, "unterminated quoted value");
-    result.push(&input[start..]);
-    Ok(result)
 }
 fn remove_structures(tags: &mut Tags, names: &[String]) -> bool {
     let mut changed = false;
@@ -68,9 +55,13 @@ impl Changes {
             force,
             ..Default::default()
         };
-        for clause in assignments(s)? {
+        for clause in split(s, ',')? {
             let (field, value) = clause.split_once('=').context("expected field=value")?;
-            let v = value.trim().trim_matches('"');
+            let v = value.trim();
+            let v = v
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .unwrap_or(v);
             match field.trim().to_ascii_lowercase().as_str() {
                 "inhabitedtime" => out
                     .fields
@@ -107,6 +98,11 @@ impl Changes {
                             .push(name.strip_prefix("minecraft:").unwrap_or(name).to_owned());
                     }
                 }
+                "replaceblocks" => {
+                    ensure!(out.replacements.is_none(), "specify ReplaceBlocks once");
+                    out.replacements = Some(Replacements::parse(&v.replace("\\\"", "\""))?);
+                }
+                "fixstatus" => out.fix_status = flag(v)?,
                 "forceblend" => out.blend = flag(v)?,
                 "preventretrogen" => out.retrogen = flag(v)?,
                 name => bail!("unsupported field or value for {name}"),
@@ -116,6 +112,8 @@ impl Changes {
     }
     pub(crate) fn needs_nbt(&self, layer: &str) -> bool {
         self.codec.is_some()
+            || (layer != "entities" && self.replacements.is_some())
+            || (layer == "region" && self.fix_status)
             || self.clear.is_some()
             || (layer == "entities" && self.entities)
             || (layer == "region"
@@ -127,11 +125,21 @@ impl Changes {
                     || self.blend
                     || self.retrogen))
     }
-    pub(crate) fn apply(&self, nbt: &[u8], layer: &str) -> Result<Option<Vec<u8>>> {
-        if self.clear.is_none() && (layer == "poi" || (layer == "entities" && !self.entities)) {
+    pub(crate) fn apply(
+        &self,
+        nbt: &[u8],
+        layer: &str,
+        chunk: (i32, i32),
+        terrain: Option<&[u8]>,
+    ) -> Result<Option<Vec<u8>>> {
+        if self.clear.is_none()
+            && ((layer == "poi" && terrain.is_none()) || (layer == "entities" && !self.entities))
+        {
             return Ok(None);
         }
-        if self.fields.is_empty()
+        if !self.fix_status
+            && self.replacements.is_none()
+            && self.fields.is_empty()
             && self.clear.is_none()
             && self.structures.is_empty()
             && self.biome.is_none()
@@ -175,6 +183,11 @@ impl Changes {
         } else {
             map
         };
+        if layer == "poi"
+            && let (Some(replacements), Some(terrain)) = (&self.replacements, terrain)
+        {
+            changed |= replacements.poi(body, terrain, chunk)?;
+        }
         if self.entities {
             for name in ["Entities", "entities"] {
                 if let Some(Value::List(items)) = body.get_mut(name)
@@ -186,6 +199,22 @@ impl Changes {
             }
         }
         if layer == "region" {
+            if self.fix_status
+                && matches!(body.get(if legacy{"Sections"}else{"sections"}),Some(Value::List(list)) if !list.is_empty())
+                && let Some(Value::String(status)) = body.get_mut("Status")
+                && matches!(status.as_str(), "empty" | "minecraft:empty")
+            {
+                *status = if status.starts_with("minecraft:") {
+                    "minecraft:full"
+                } else {
+                    "full"
+                }
+                .into();
+                changed = true;
+            }
+            if let Some(rules) = &self.replacements {
+                changed |= rules.replace(body, version, chunk, legacy)?;
+            }
             changed |= self.sections(body, legacy, version)?;
             changed |= remove_structures(body, &self.structures);
             if self.retrogen {

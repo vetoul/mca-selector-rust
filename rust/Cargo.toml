@@ -8,12 +8,12 @@ publish = false
 [features]
 default = ["desktop"]
 windowed = ["desktop"]
-desktop = ["dep:gpui", "dep:gpui_platform", "dep:rfd", "dep:wgpu", "dep:pollster", "dep:bytemuck"]
+desktop = ["dep:gpui", "dep:gpui_platform", "dep:rfd", "dep:wgpu", "dep:pollster"]
 
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
-conic-worldmap = { git = "https://github.com/vetoul/conic-worldmap", rev = "ad64d63afa51f4e1ccd805de9ea0309aa60adb8f" }
+conic-worldmap = { git = "https://github.com/vetoul/conic-worldmap", rev = "a5b0cb517514ec15cfe14e92d28dea057b7da90c" }
 fastnbt = "2.6"
 fastsnbt = "0.3"
 flate2 = "1"
@@ -32,4 +32,4 @@ gpui_platform = { version = "0.3", optional = true }
 rfd = { version = "0.15", optional = true }
 wgpu = { version = "29", default-features = false, features = ["std", "dx12", "wgsl"], optional = true }
 pollster = { version = "0.4", optional = true }
-bytemuck = {version = "1", optional = true }
+bytemuck = "1"

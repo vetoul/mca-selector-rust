@@ -1,0 +1,489 @@
+//! Block-state changes act on the original indices. A replacement never becomes
+//! the source of a later rule, even when several states collapse to one.
+use crate::{query::get, sections, tags};
+use anyhow::{Context, Result, bail, ensure};
+use fastnbt::{LongArray, Value};
+use std::collections::{BTreeMap, HashMap};
+
+type Tags = HashMap<String, Value>;
+type Point = (i32, i32);
+
+pub(crate) fn name(entry: &Value) -> Option<&str> {
+    entry.as_str().or_else(|| {
+        ["Name", "id", ""]
+            .into_iter()
+            .find_map(|key| get(entry, key)?.as_str())
+    })
+}
+
+fn id(text: &str) -> Result<String> {
+    let text = text.trim().trim_matches('\'');
+    let (ns, path) = text.split_once(':').unwrap_or(("minecraft", text));
+    let valid = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b);
+    ensure!(
+        !ns.is_empty()
+            && !path.is_empty()
+            && ns.bytes().all(valid)
+            && path.bytes().all(|b| valid(b) || b == b'/'),
+        "invalid block ID {text}"
+    );
+    Ok(format!("{ns}:{path}"))
+}
+
+pub(crate) fn split(input: &str, sep: char) -> Result<Vec<&str>> {
+    let (mut start, mut depth, mut quote, mut escape) = (0, 0usize, None, false);
+    let mut parts = vec![];
+    for (i, c) in input.char_indices() {
+        if escape {
+            escape = false;
+            continue;
+        }
+        if let Some(q) = quote {
+            if c == '\\' {
+                escape = true
+            } else if c == q {
+                quote = None
+            }
+        } else if matches!(c, '\'' | '"') {
+            quote = Some(c)
+        } else if matches!(c, '{' | '[') {
+            depth += 1
+        } else if matches!(c, '}' | ']') {
+            depth = depth
+                .checked_sub(1)
+                .context("unexpected closing delimiter")?
+        } else if c == sep && depth == 0 {
+            parts.push(input[start..i].trim());
+            start = i + 1;
+        }
+    }
+    ensure!(quote.is_none() && depth == 0, "incomplete field value");
+    parts.push(input[start..].trim());
+    Ok(parts)
+}
+
+struct Target {
+    name: String,
+    props: Option<Value>,
+    tile: Option<(Tags, usize)>,
+}
+pub(crate) struct Replacements(HashMap<String, Target>);
+
+impl Replacements {
+    pub(crate) fn parse(text: &str) -> Result<Self> {
+        let mut rules = HashMap::new();
+        for clause in split(text, ',')? {
+            let (from, to) = clause.split_once('=').context("expected source=target")?;
+            let parts = split(to, ';')?;
+            ensure!(parts.len() <= 2, "one block entity per replacement");
+            let (to, props) = if parts[0].starts_with('{') {
+                let state = tags::parse(parts[0])?;
+                let to = id(name(&state).context("block state requires Name")?)?;
+                let props = get(&state, "Properties").or_else(|| get(&state, "properties"));
+                if let Some(v) = props {
+                    ensure!(
+                        matches!(v, Value::Compound(t) if t.values().all(|p| p.as_str().is_some())),
+                        "block properties must be strings"
+                    );
+                }
+                ensure!(
+                    matches!(&state,Value::Compound(t) if t.keys().all(|k| matches!(k.as_str(),"Name"|"id"|"Properties"|"properties"))),
+                    "unknown block state field"
+                );
+                (to, props.cloned())
+            } else {
+                (id(parts[0])?, None)
+            };
+            let tile = if let Some(s) = parts.get(1) {
+                let value = tags::parse(s)?;
+                let size = fastnbt::to_bytes(&value)?.len() + 32;
+                let Value::Compound(mut tags) = value else {
+                    bail!("expected a block entity compound")
+                };
+                let block_id = id(tags
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .context("block entity requires id")?)?;
+                tags.insert("id".into(), Value::String(block_id));
+                Some((tags, size))
+            } else {
+                None
+            };
+            let from = id(from)?;
+            ensure!(
+                rules
+                    .insert(
+                        from,
+                        Target {
+                            name: to,
+                            props,
+                            tile
+                        }
+                    )
+                    .is_none(),
+                "duplicate replacement rule"
+            );
+        }
+        Ok(Self(rules))
+    }
+}
+
+#[derive(Default)]
+struct Pending {
+    affected: Affected,
+    new_tiles: Vec<Value>,
+    size: usize,
+}
+
+impl Pending {
+    fn insert(&mut self, template: &(Tags, usize), chunk: Point, y: i32, i: usize) -> Result<()> {
+        self.size += template.1;
+        ensure!(
+            self.size <= 32 * 1024 * 1024,
+            "new block entities exceed 32 MiB"
+        );
+        let mut t = template.0.clone();
+        let x = chunk.0.checked_mul(16).context("chunk X overflow")? + (i % 16) as i32;
+        let z = chunk.1.checked_mul(16).context("chunk Z overflow")? + ((i / 16) % 16) as i32;
+        for (key, v) in [("x", x), ("y", y * 16 + (i / 256) as i32), ("z", z)] {
+            t.insert(key.into(), Value::Int(v));
+        }
+        self.new_tiles.push(Value::Compound(t));
+        Ok(())
+    }
+}
+
+impl Replacements {
+    fn section(
+        &self,
+        t: &mut Tags,
+        version: i64,
+        chunk: Point,
+        work: &mut Pending,
+        write: bool,
+    ) -> Result<()> {
+        let Some(states) = States::read(t)? else {
+            return Ok(());
+        };
+        let y = i32::from(i8::try_from(
+            t.get("Y")
+                .and_then(Value::as_i64)
+                .context("missing section Y")?,
+        )?);
+        let rules = states
+            .palette
+            .iter()
+            .map(|entry| {
+                let block = name(entry).context("missing block ID")?;
+                let props = get(entry, "Properties").or_else(|| get(entry, "properties"));
+                Ok(self.0.get(block).filter(|rule| {
+                    rule.tile.is_some() || block != rule.name || props != rule.props.as_ref()
+                }))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if rules.iter().all(Option::is_none) {
+            return Ok(());
+        }
+        let strings = states.palette[0].as_str().is_some();
+        let fmt = if strings && !rules.iter().flatten().any(|r| r.props.is_some()) {
+            Format::Strings
+        } else if strings || get(&states.palette[0], "Name").is_none() {
+            Format::Modern
+        } else {
+            Format::Classic
+        };
+
+        let mut mask = [0u64; 64];
+        let mut indices = [0u16; 4096];
+        let mut remap = vec![None; states.palette.len()];
+        let mut palette = Vec::<Value>::new();
+        let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, dst) in indices.iter_mut().enumerate() {
+            let old = states.index(i)?;
+            if let Some(rule) = rules[old] {
+                mask[i / 64] |= 1 << (i % 64);
+                if write && let Some(tile) = &rule.tile {
+                    work.insert(tile, chunk, y, i)?;
+                }
+            }
+            if !write {
+                continue;
+            }
+            *dst = *remap[old].get_or_insert_with(|| {
+                let value = match rules[old] {
+                    Some(rule) => rule.value(fmt),
+                    None if strings && fmt == Format::Modern => {
+                        Value::Compound(Tags::from([(String::new(), states.palette[old].clone())]))
+                    }
+                    None => states.palette[old].clone(),
+                };
+                let ids = by_name
+                    .entry(name(&value).unwrap_or_default().to_owned())
+                    .or_default();
+                if let Some(&existing) = ids.iter().find(|&&j| palette[j] == value) {
+                    return existing as u16;
+                }
+                ids.push(palette.len());
+                palette.push(value);
+                (palette.len() - 1) as u16
+            });
+        }
+        if mask.iter().all(|v| *v == 0) {
+            return Ok(());
+        }
+        ensure!(
+            work.affected.0.insert(y, mask).is_none(),
+            "duplicate section Y"
+        );
+        if !write {
+            return Ok(());
+        }
+        let nested = states.nested;
+        let old_bits = width(states.palette.len());
+        let padded = if 64 % old_bits == 0 {
+            nested || version >= 2529
+        } else {
+            states.words.len() != old_bits * 64
+        };
+        let (states, p, d) = if nested {
+            let Some(Value::Compound(b)) = t.get_mut("block_states") else {
+                bail!("missing states")
+            };
+            (b, "palette", "data")
+        } else {
+            (t, "Palette", "BlockStates")
+        };
+        if palette.len() == 1 && nested {
+            states.remove(d);
+        } else {
+            states.insert(
+                d.into(),
+                Value::LongArray(pack(&indices, width(palette.len()), padded)),
+            );
+        }
+        states.insert(p.into(), Value::List(palette));
+        Ok(())
+    }
+
+    fn scan(&self, t: &mut Tags, version: i64, chunk: Point, write: bool) -> Result<Pending> {
+        for (key, coord) in [("xPos", chunk.0), ("zPos", chunk.1)] {
+            if let Some(tag) = t.get(key) {
+                ensure!(
+                    tag.as_i64() == Some(i64::from(coord)),
+                    "chunk {key} disagrees with the region slot"
+                );
+            }
+        }
+        let mut work = Pending::default();
+        if let Some(list) = t.get_mut(if t.contains_key("sections") {
+            "sections"
+        } else {
+            "Sections"
+        }) {
+            let Value::List(sections) = list else {
+                bail!("invalid section list")
+            };
+            for section in sections {
+                let Value::Compound(tags) = section else {
+                    bail!("invalid terrain section")
+                };
+                self.section(tags, version, chunk, &mut work, write)?;
+            }
+        }
+        Ok(work)
+    }
+
+    pub fn replace(&self, t: &mut Tags, version: i64, chunk: Point, legacy: bool) -> Result<bool> {
+        let work = self.scan(t, version, chunk, true)?;
+        if work.affected.0.is_empty() {
+            return Ok(false);
+        }
+        work.affected.clean(t, chunk)?;
+        if !work.new_tiles.is_empty() {
+            let key = if legacy {
+                "TileEntities"
+            } else {
+                "block_entities"
+            };
+            let Value::List(tiles) = t
+                .entry(key.into())
+                .or_insert_with(|| Value::List(Vec::new()))
+            else {
+                bail!("invalid block entities")
+            };
+            tiles.extend(work.new_tiles);
+        }
+        sections::invalidate(t);
+        Ok(true)
+    }
+
+    pub fn poi(&self, t: &mut Tags, terrain: &[u8], chunk: Point) -> Result<bool> {
+        let Value::Compound(mut root) = fastnbt::from_bytes(terrain)? else {
+            bail!("invalid terrain chunk")
+        };
+        let body = if let Some(Value::Compound(level)) = root.get_mut("Level") {
+            level
+        } else {
+            &mut root
+        };
+        self.scan(body, 0, chunk, false)?
+            .affected
+            .clean_poi(t, chunk)
+    }
+}
+
+fn width(len: usize) -> usize {
+    ((usize::BITS - (len - 1).leading_zeros()) as usize).max(4)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Format {
+    Classic,
+    Modern,
+    Strings,
+}
+
+impl Target {
+    fn value(&self, fmt: Format) -> Value {
+        let n = Value::String(self.name.clone());
+        if fmt == Format::Strings {
+            return n;
+        }
+        let (id, props) = match fmt {
+            Format::Classic => ("Name", "Properties"),
+            _ if self.props.is_some() => ("id", "properties"),
+            _ => ("", "properties"),
+        };
+        let mut t = Tags::from([(id.into(), n)]);
+        if let Some(v) = &self.props {
+            t.insert(props.into(), v.clone());
+        }
+        Value::Compound(t)
+    }
+}
+
+pub(crate) struct States<'a> {
+    pub palette: &'a [Value],
+    words: &'a [u64],
+    nested: bool,
+}
+impl<'a> States<'a> {
+    pub fn read(section: &'a Tags) -> Result<Option<Self>> {
+        ensure!(
+            !section.contains_key("Blocks"),
+            "pre-flattening numeric blocks are unsupported for this operation"
+        );
+        let (states, p, d, nested) = match section.get("block_states") {
+            Some(Value::Compound(t)) => (t, "palette", "data", true),
+            None if !section.contains_key("Palette") && !section.contains_key("BlockStates") => {
+                return Ok(None);
+            }
+            None => (section, "Palette", "BlockStates", false),
+            _ => bail!("invalid block states"),
+        };
+        let Some(Value::List(palette)) = states.get(p) else {
+            bail!("missing block palette")
+        };
+        let words = match states.get(d) {
+            Some(Value::LongArray(v)) => bytemuck::cast_slice(&v[..]),
+            None if palette.len() == 1 => &[][..],
+            _ => bail!("missing packed block indices"),
+        };
+        let view = Self {
+            palette,
+            words,
+            nested,
+        };
+        view.index(0)?;
+        Ok(Some(view))
+    }
+    pub fn index(&self, i: usize) -> Result<usize> {
+        conic_worldmap::decode_block_index(self.words, self.palette.len(), i)
+            .context("invalid packed block index")
+    }
+}
+
+pub(crate) fn pack(values: &[u16], bits: usize, padded: bool) -> LongArray {
+    let per = 64 / bits;
+    let words = if padded {
+        values.len().div_ceil(per)
+    } else {
+        (values.len() * bits).div_ceil(64)
+    };
+    let mut data = vec![0u64; words];
+    for (i, &value) in values.iter().enumerate() {
+        let pos = if padded {
+            i / per * 64 + i % per * bits
+        } else {
+            i * bits
+        };
+        let (w, b) = (pos / 64, pos % 64);
+        data[w] |= u64::from(value) << b;
+        if b + bits > 64 {
+            data[w + 1] |= u64::from(value) >> (64 - b);
+        }
+    }
+    LongArray::new(data.into_iter().map(|v| v as i64).collect())
+}
+
+#[derive(Default)]
+pub(crate) struct Affected(BTreeMap<i32, [u64; 64]>);
+
+impl Affected {
+    fn hit(&self, chunk: Point, x: i32, y: i32, z: i32) -> bool {
+        if (x >> 4, z >> 4) != chunk {
+            return false;
+        }
+        let i = ((y & 15) * 256 + (z & 15) * 16 + (x & 15)) as usize;
+        self.0
+            .get(&(y >> 4))
+            .is_some_and(|mask| mask[i / 64] & (1 << (i % 64)) != 0)
+    }
+    pub fn clean_poi(&self, tags: &mut Tags, chunk: Point) -> Result<bool> {
+        let Some(sections) = tags.get_mut("Sections") else {
+            return Ok(false);
+        };
+        let Value::Compound(sections) = sections else {
+            bail!("invalid POI sections")
+        };
+        let mut changed = false;
+        for y in self.0.keys() {
+            let Some(section) = sections.get_mut(&y.to_string()) else {
+                continue;
+            };
+            let Value::Compound(t) = section else {
+                bail!("invalid POI section")
+            };
+            if let Some(list) = t.get_mut("Records") {
+                let Value::List(records) = list else {
+                    bail!("invalid POI record list")
+                };
+                records.retain(|rec| !matches!(get(rec,"pos"),Some(Value::IntArray(p)) if p.len()==3 && self.hit(chunk,p[0],p[1],p[2])));
+            }
+            t.insert("Valid".into(), Value::Byte(0));
+            changed = true;
+        }
+        Ok(changed)
+    }
+    fn clean(&self, tags: &mut Tags, chunk: Point) -> Result<()> {
+        for key in [
+            "block_entities",
+            "TileEntities",
+            "block_ticks",
+            "fluid_ticks",
+            "TileTicks",
+            "LiquidTicks",
+        ] {
+            if let Some(list) = tags.get_mut(key) {
+                let Value::List(records) = list else {
+                    bail!("invalid {key}")
+                };
+                records.retain(|rec|{
+                    let coord=|k| i32::try_from(get(rec,k)?.as_i64()?).ok();
+                    !matches!((coord("x"),coord("y"),coord("z")),(Some(x),Some(y),Some(z)) if self.hit(chunk,x,y,z))
+                });
+            }
+        }
+        Ok(())
+    }
+}

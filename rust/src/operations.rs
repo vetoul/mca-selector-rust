@@ -162,6 +162,15 @@ fn rewrite(
     let mut writer = Writer::create(&dst.join(r.name()))?;
     let (mut buf, mut nbt) = (Vec::new(), Vec::new());
     let mut old_record = Vec::new();
+    // POI cleanup only needs the original terrain for slots with a POI record.
+    // Read one chunk at a time instead of retaining the masks of an entire world.
+    let mut terrain =
+        if layer == "poi" && matches!(edit,Edit::Change(c) if c.replacements.is_some()) {
+            maybe_open(&world.root, "region", r)?
+        } else {
+            None
+        };
+    let mut terrain_buf = Vec::new();
     for i in 0..1024 {
         let existing = if slots[i].is_some()
             && partial
@@ -222,7 +231,14 @@ fn rewrite(
             new_record = true;
         } else if let Some(changes) = change.filter(|c| c.needs_nbt(layer)) {
             let old = reader.decode(j, &mut buf, &mut nbt)?;
-            let edited = changes.apply(&nbt, layer)?;
+            let source =
+                if let Some(file) = terrain.as_mut().filter(|reader| reader.mask.contains(j)) {
+                    file.decode(j, &mut terrain_buf, &mut old_record)?;
+                    Some(old_record.as_slice())
+                } else {
+                    None
+                };
+            let edited = changes.apply(&nbt, layer, destination, source)?;
             let codec = changes.codec.unwrap_or(old);
             if edited.is_some() || codec != old {
                 buf = encode_as(edited.as_deref().unwrap_or(&nbt), codec)?;

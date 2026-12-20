@@ -398,7 +398,7 @@ impl Record<'_> {
                             .or_else(|| get(section, "Palette"))
                     };
                     for entry in list(entries) {
-                        if let Some(name) = get(entry, "Name").unwrap_or(entry).as_str() {
+                        if let Some(name) = crate::blocks::name(entry) {
                             out.insert(short(name));
                         }
                     }

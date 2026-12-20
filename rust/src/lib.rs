@@ -1,3 +1,4 @@
+mod blocks;
 pub mod changes;
 pub mod fixture;
 #[cfg(feature = "desktop")]
