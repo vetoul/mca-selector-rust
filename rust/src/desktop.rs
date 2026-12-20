@@ -18,11 +18,14 @@ use std::{
 
 #[path = "inputs.rs"]
 mod inputs;
+#[path = "map_controls.rs"]
+mod map_controls;
 #[path = "tag_editor.rs"]
 mod tag_editor;
 #[path = "tools_panel.rs"]
 mod tools_panel;
 use inputs::{Editing, Field};
+use map_controls::{Control, Settings};
 use tag_editor::{Editor, Tool};
 
 const BASE: u32 = 0x10171f;
@@ -72,6 +75,7 @@ enum Action {
     Box,
     Grid,
     Heat(bool),
+    Map(Control),
     View(VerticalView),
     Height(i32),
     Undo,
@@ -108,7 +112,7 @@ struct Studio {
     count: u64,
     undo: VecDeque<Arc<Selection>>,
     grid: bool,
-    heat: bool,
+    map: Settings,
     display: Display,
     height: i32,
     pan: bool,
@@ -123,8 +127,8 @@ struct Studio {
     rx: mpsc::Receiver<Message>,
     busy: bool,
     epoch: u64,
-    pending: HashSet<Region>,
-    images: HashMap<Region, Arc<RenderImage>>,
+    pending: HashSet<(u64, Region)>,
+    images: HashMap<Region, jobs::Image>,
     failed: HashSet<Region>,
 }
 
@@ -155,7 +159,7 @@ impl Studio {
             count: 0,
             undo: Default::default(),
             grid: true,
-            heat: false,
+            map: Default::default(),
             display: Display::default(),
             height: 56,
             pan: false,
@@ -200,9 +204,9 @@ impl Studio {
     fn reset_tiles(&mut self, window: &mut Window) {
         self.epoch += 1;
         for (_, image) in self.images.drain() {
-            let _ = window.drop_image(image);
+            let _ = window.drop_image(image.image);
         }
-        self.pending.clear();
+        // Older requests occupy their worker slots until they return.
         self.failed.clear();
     }
     fn apply(&mut self, selection: Arc<Selection>) {
@@ -250,6 +254,7 @@ impl Studio {
                             self.tools.clipboard = Some(clip);
                             self.tools.offset = Some((0, 0));
                             self.tools.reset_import();
+                            self.map.open = false;
                             self.tools_open = true;
                             self.pan = false;
                             self.status = "Source ready at original coordinates".into();
@@ -279,10 +284,10 @@ impl Studio {
                     }
                 }
                 Message::Tile(epoch, r, result) => {
+                    self.pending.remove(&(epoch, r));
                     if self.epoch != epoch {
                         continue;
                     }
-                    self.pending.remove(&r);
                     match result {
                         Ok(image) => {
                             self.images.insert(r, image);
@@ -309,26 +314,30 @@ impl Studio {
                     if keep.contains(r) {
                         true
                     } else {
-                        let _ = win.drop_image(img.clone());
+                        let _ = win.drop_image(img.image.clone());
                         false
                     }
                 });
             }
             for r in visible {
-                let image = self.images.get(&r).cloned();
+                let image = self.images.get(&r).map(|img| img.image.clone());
                 if detail
                     && image.is_none()
                     && self.pending.len() < 3
                     && self.images.len() + self.pending.len() < MAX_IMAGES
                     && !self.failed.contains(&r)
-                    && self.pending.insert(r)
+                    && self.pending.insert((self.epoch, r))
                 {
                     let display = self.display;
-                    let (tx, root, epoch, heat) =
-                        (self.tx.clone(), w.root.clone(), self.epoch, self.heat);
+                    let (tx, root, epoch, overlay) = (
+                        self.tx.clone(),
+                        w.root.clone(),
+                        self.epoch,
+                        self.map.current(),
+                    );
                     rayon::spawn(move || {
                         let result =
-                            std::panic::catch_unwind(|| jobs::render(&root, r, heat, display))
+                            std::panic::catch_unwind(|| jobs::render(&root, r, overlay, display))
                                 .unwrap_or_else(|_| Err(anyhow::anyhow!("Renderer failed")));
                         let _ = tx.send(Message::Tile(epoch, r, result));
                     });
@@ -383,11 +392,14 @@ impl Studio {
                 );
                 let display = self.display;
                 let tools = self.tools.clone();
+                let overlay = self.map.current();
                 self.start(label, move || {
-                    jobs::run(cmd, world, selection, query, display, tools)
+                    jobs::run(cmd, world, selection, query, display, tools, overlay)
                 });
             }
+            Action::Map(control) => self.control(control, win),
             Action::Tools => {
+                self.map.open = false;
                 self.tools_open = !self.tools_open;
                 self.tools.offset = None;
                 self.grab = None;
@@ -418,6 +430,7 @@ impl Studio {
                     self.act(Action::Job(Command::Paste), win, cx);
                 } else if let Some(clip) = self.tools.clipboard.as_ref() {
                     self.pan = false;
+                    self.map.open = false;
                     self.tools_open = true;
                     self.error = false;
                     self.tools.offset = Some((
@@ -474,8 +487,8 @@ impl Studio {
                 self.change(sel);
             }
             Action::Grid => self.grid = !self.grid,
-            Action::Heat(on) if self.heat != on => {
-                self.heat = on;
+            Action::Heat(on) if self.map.active != on => {
+                self.map.active = on;
                 self.reset_tiles(win);
             }
             Action::Heat(_) => {}
@@ -591,10 +604,27 @@ impl Studio {
                 "left" if self.tools.offset.is_some() => Some(Action::Move(-1, 0)),
                 "right" if self.tools.offset.is_some() => Some(Action::Move(1, 0)),
                 "e" if k.modifiers.control => Some(Action::Tag(Tool::Open)),
+                "g" if k.modifiers.control && self.world.is_some() => {
+                    Some(Action::Map(Control::Focus))
+                }
                 "g" => Some(Action::Grid),
+                "n" if !k.modifiers.control => Some(Action::Map(Control::Cycle)),
+                "0" if k.modifiers.control => Some(Action::Map(Control::ResetZoom)),
+                "up" | "w" if !k.modifiers.control => {
+                    Some(Action::Map(Control::Move(0, -1, k.modifiers.shift)))
+                }
+                "down" | "s" if !k.modifiers.control => {
+                    Some(Action::Map(Control::Move(0, 1, k.modifiers.shift)))
+                }
+                "left" | "a" if !k.modifiers.control => {
+                    Some(Action::Map(Control::Move(-1, 0, k.modifiers.shift)))
+                }
+                "right" | "d" if !k.modifiers.control => {
+                    Some(Action::Map(Control::Move(1, 0, k.modifiers.shift)))
+                }
                 "pageup" => Some(Action::Height(1)),
                 "pagedown" => Some(Action::Height(-1)),
-                "h" => Some(Action::Heat(!self.heat)),
+                "h" => Some(Action::Heat(!self.map.active)),
                 "f" => Some(Action::Fit),
                 "z" if k.modifiers.control => Some(Action::Undo),
                 "o" if k.modifiers.control => Some(Action::Job(Command::Open)),
@@ -720,7 +750,27 @@ impl Render for Studio {
         };
         let info = self
             .hover
-            .map(|(x, z)| format!("Chunk  {x}, {z}       Region  {}, {}", x >> 5, z >> 5))
+            .map(|(x, z)| {
+                let (r, i) = Region::at(x, z);
+                let overlay = self.map.current().filter(|_| {
+                    !overview
+                        && self
+                            .world
+                            .as_ref()
+                            .and_then(|w| w.regions.get(&r))
+                            .is_some_and(|m| m.contains(i))
+                });
+                let prefix = overlay
+                    .and_then(|o| {
+                        self.images
+                            .get(&r)?
+                            .values
+                            .as_ref()
+                            .map(|v| format!("{}  {}      ", o.metric.name(), v[i]))
+                    })
+                    .unwrap_or_default();
+                format!("{prefix}Chunk  {x}, {z}       Region  {}, {}", r.0, r.1)
+            })
             .unwrap_or_else(|| "Scroll to zoom   ·   Middle drag to pan".into());
         let status = if !self.pending.is_empty() && !self.error && !self.busy {
             "Rendering terrain…".to_string()
@@ -797,7 +847,7 @@ impl Render for Studio {
             .flex_none()
             .h(px(62.))
             .px_5()
-            .gap_4()
+            .gap_2()
             .border_b_1()
             .border_color(rgb(EDGE))
             .bg(rgb(PANEL))
@@ -811,6 +861,12 @@ impl Render for Studio {
             .child(button(cx, "Open world", Action::Job(Command::Open), true))
             .when(loaded, |d| {
                 d.child(button(cx, "Tools", Action::Tools, self.tools_open))
+                    .child(button(
+                        cx,
+                        "View",
+                        Action::Map(Control::Panel),
+                        self.map.open,
+                    ))
             })
             .child(div().flex_1())
             .child(button(cx, "Select", Action::Box, !self.pan))
@@ -827,7 +883,9 @@ impl Render for Studio {
             .child(button(cx, "+", Action::Zoom(1.4), false))
             .child(button(cx, "Fit", Action::Fit, false));
         let divider = || div().h(px(1.)).bg(rgb(EDGE)).my_1();
-        let side = if self.tools_open && loaded {
+        let side = if self.map.open && loaded {
+            self.map_panel(cx).into_any_element()
+        } else if self.tools_open && loaded {
             self.tool_panel(cx).into_any_element()
         } else {
             div()
@@ -936,8 +994,19 @@ impl Render for Studio {
                 .child(label("MAP LAYER"))
                 .child(
                     row()
-                        .child(button(cx, "Terrain", Action::Heat(false), !self.heat))
-                        .child(button(cx, "Activity", Action::Heat(true), self.heat)),
+                        .child(button(cx, "Terrain", Action::Heat(false), !self.map.active))
+                        .child(button(
+                            cx,
+                            if self.map.overlay.metric
+                                == mca_selector::overlay::Metric::InhabitedTime
+                            {
+                                "Activity"
+                            } else {
+                                self.map.overlay.metric.name()
+                            },
+                            Action::Heat(true),
+                            self.map.active,
+                        )),
                 )
                 .child(
                     row()
@@ -973,13 +1042,21 @@ impl Render for Studio {
                         .child(button(cx, "+1", Action::Height(1), false))
                         .child(button(cx, "+16", Action::Height(16), false)),
                 )
-                .when(self.heat, |d| {
+                .when(self.map.active, |d| {
                     d.child(
                         row()
                             .text_size(px(12.))
-                            .child(div().text_color(rgb(0x84bcff)).child("0 ticks"))
+                            .child(
+                                div()
+                                    .text_color(rgb(0x84bcff))
+                                    .child(self.map.overlay.low.to_string()),
+                            )
                             .child(div().flex_1())
-                            .child(div().text_color(rgb(0xffbe65)).child("12,000+ ticks")),
+                            .child(
+                                div()
+                                    .text_color(rgb(0xffbe65))
+                                    .child(self.map.overlay.high.to_string()),
+                            ),
                     )
                 })
                 .child(div().flex_1())

@@ -18,11 +18,11 @@ impl Heat {
         let (device, queue) =
             pollster::block_on(adapter.request_device(&w::DeviceDescriptor::default()))?;
         let module = device.create_shader_module(w::ShaderModuleDescriptor {
-            label: Some("Inhabited time"),
+            label: Some("Chunk overlays"),
             source: w::ShaderSource::Wgsl(include_str!("heat.wgsl").into()),
         });
         let pipeline = device.create_compute_pipeline(&w::ComputePipelineDescriptor {
-            label: Some("Activity tint"),
+            label: Some("Overlay tint"),
             layout: None,
             module: &module,
             entry_point: Some("blend"),
@@ -36,7 +36,7 @@ impl Heat {
             adapter: adapter.get_info().name,
         })
     }
-    pub fn blend(&self, pixels: &[u8], ticks: &[u32; 1024]) -> Result<Vec<u8>> {
+    pub fn blend(&self, pixels: &[u8], colors: &[u32; 1024]) -> Result<Vec<u8>> {
         ensure!(pixels.len() == 512 * 512 * 4, "wrong tile dimensions");
         let input = |data: &[u8]| {
             self.device
@@ -56,7 +56,7 @@ impl Heat {
             })
         };
         let terrain = input(pixels);
-        let values = input(bytemuck::cast_slice(ticks));
+        let values = input(bytemuck::cast_slice(colors));
         let result = output(w::BufferUsages::STORAGE | w::BufferUsages::COPY_SRC);
         let read = output(w::BufferUsages::COPY_DST | w::BufferUsages::MAP_READ);
         let bind = self.device.create_bind_group(&w::BindGroupDescriptor {
@@ -108,9 +108,10 @@ mod tests {
         eprintln!("Adapter {}", gpu.adapter);
         let mut tile = vec![255; 512 * 512 * 4];
         tile[..4].fill(0);
-        let mut ticks = [0; 1024];
-        ticks[1] = 12000;
-        let output = gpu.blend(&tile, &ticks)?;
+        let overlay = crate::overlay::Overlay::preset(Default::default());
+        let mut colors = [overlay.color(0); 1024];
+        colors[1] = overlay.color(12000);
+        let output = gpu.blend(&tile, &colors)?;
         assert_eq!(&output[..4], &[0; 4]);
         assert!(output[4] < output[6]);
         assert!(output[64] > output[66]);

@@ -1,0 +1,256 @@
+use super::*;
+use mca_selector::overlay::{Metric, Overlay};
+
+#[derive(Clone, Copy)]
+pub(super) enum Control {
+    Panel,
+    Go,
+    Focus,
+    Move(i32, i32, bool),
+    ResetZoom,
+    Cycle,
+    Apply,
+    Shading,
+    Water,
+    Altitude,
+    Refresh,
+}
+pub(super) struct Settings {
+    pub open: bool,
+    pub active: bool,
+    pub overlay: Overlay,
+    pub low: String,
+    pub high: String,
+    pub jump: String,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            open: false,
+            active: false,
+            overlay: Overlay::preset(Metric::InhabitedTime),
+            low: "0".into(),
+            high: "12000".into(),
+            jump: "0, 0".into(),
+        }
+    }
+}
+impl Settings {
+    pub fn current(&self) -> Option<Overlay> {
+        self.active.then_some(self.overlay)
+    }
+}
+fn location(text: &str) -> anyhow::Result<(f64, f64)> {
+    let parts = text
+        .split([',', ' ', ';'])
+        .filter(|v| !v.is_empty())
+        .collect::<Vec<_>>();
+    let (factor, center, x, z) = match parts.as_slice() {
+        [x, z] | ["b", x, z] => (1. / 16., 0., x, z),
+        ["c", x, z] => (1., 0.5, x, z),
+        ["r", x, z] => (32., 16., x, z),
+        _ => anyhow::bail!("Enter X, Z or use c X Z for a chunk, r X Z for a region"),
+    };
+    let convert = |n: &str| -> anyhow::Result<f64> {
+        let p = n.parse::<i32>()? as f64 * factor + center;
+        anyhow::ensure!(p.abs() <= 1_875_000., "Outside the Minecraft world border");
+        Ok(p)
+    };
+    Ok((convert(x)?, convert(z)?))
+}
+impl Studio {
+    pub(super) fn control(&mut self, control: Control, win: &mut Window) {
+        self.error = false;
+        match control {
+            Control::Panel | Control::Focus => {
+                self.map.open = !self.map.open || matches!(control, Control::Focus);
+                self.tools_open = false;
+                self.tools.offset = None;
+                self.grab = None;
+                if matches!(control, Control::Focus) {
+                    self.edit(Field::Jump);
+                }
+                return;
+            }
+            Control::Move(x, z, fast) => {
+                let distance = if fast { 260. } else { 64. } / self.camera.scale;
+                self.camera.x += x as f64 * distance;
+                self.camera.z += z as f64 * distance;
+                self.hover = None;
+                return;
+            }
+            Control::ResetZoom => {
+                self.camera.scale = 16.;
+                return;
+            }
+            Control::Go => {
+                match location(&self.map.jump) {
+                    Ok((x, z)) => {
+                        self.camera.x = x;
+                        self.camera.z = z;
+                        self.camera.scale = self.camera.scale.max(16.);
+                        self.hover = None;
+                        self.status = format!("Centered at chunk {}, {}", x.floor(), z.floor());
+                    }
+                    Err(e) => {
+                        self.error = true;
+                        self.status = e.to_string();
+                    }
+                }
+                return;
+            }
+            Control::Cycle => {
+                let overlay = Overlay::preset(self.map.overlay.metric.next());
+                self.map.overlay = overlay;
+                self.map.low = overlay.low.to_string();
+                self.map.high = overlay.high.to_string();
+                self.map.active = true;
+                self.status = format!("Overlay   ·   {}", overlay.metric.name());
+            }
+            Control::Apply => {
+                match Overlay::parse(self.map.overlay.metric, &self.map.low, &self.map.high, None) {
+                    Ok(overlay) => {
+                        self.map.overlay = overlay;
+                        self.map.active = true;
+                        self.status = "Overlay range applied".into();
+                    }
+                    Err(e) => {
+                        self.status = e.to_string();
+                        self.error = true;
+                        return;
+                    }
+                }
+            }
+            Control::Shading => self.display.shading = !self.display.shading,
+            Control::Water => self.display.water = !self.display.water,
+            Control::Altitude => self.display.altitude = !self.display.altitude,
+            Control::Refresh => {
+                self.status = "Refreshing visible tiles".into();
+            }
+        }
+        self.reset_tiles(win);
+    }
+    pub(super) fn map_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let divider = || div().h(px(1.)).bg(rgb(EDGE)).my_1();
+        let hint = |s: &'static str| div().text_size(px(12.)).text_color(rgb(MUTED)).child(s);
+        div()
+            .id("view-settings")
+            .overflow_y_scroll()
+            .h_full()
+            .w(px(272.))
+            .flex_none()
+            .bg(rgb(PANEL))
+            .border_r_1()
+            .border_color(rgb(EDGE))
+            .p_4()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        row()
+                            .child(label("MAP VIEW"))
+                            .child(div().flex_1())
+                            .child(button(cx, "Back", Action::Map(Control::Panel), false)),
+                    )
+                    .child(label("GO TO"))
+                    .child(self.entry(cx, Field::Jump))
+                    .child(hint(
+                        "Enter block X, Z or use c X Z for a chunk and r X Z for a region.",
+                    ))
+                    .child(
+                        row()
+                            .child(button(cx, "Go", Action::Map(Control::Go), true))
+                            .child(button(
+                                cx,
+                                "Reset zoom",
+                                Action::Map(Control::ResetZoom),
+                                false,
+                            )),
+                    )
+                    .child(divider())
+                    .child(label("CHUNK OVERLAY"))
+                    .child(
+                        row()
+                            .child(
+                                div()
+                                    .text_size(px(15.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(self.map.overlay.metric.name()),
+                            )
+                            .child(div().flex_1())
+                            .child(button(cx, "Next", Action::Map(Control::Cycle), false)),
+                    )
+                    .child(hint(
+                        "Set the gradient endpoints. Hover over a chunk to read its value.",
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .h(px(7.))
+                            .rounded_md()
+                            .overflow_hidden()
+                            .children((0..32).map(|i| {
+                                let overlay = self.map.overlay;
+                                let value = (i128::from(overlay.low)
+                                    + (i128::from(overlay.high) - i128::from(overlay.low)) * i / 31)
+                                    as i64;
+                                let [r, g, b, _] = overlay.color(value).to_le_bytes();
+                                div().flex_1().bg(rgb(u32::from_be_bytes([0, r, g, b])))
+                            })),
+                    )
+                    .child(label("MINIMUM"))
+                    .child(self.entry(cx, Field::Low))
+                    .child(label("MAXIMUM"))
+                    .child(self.entry(cx, Field::High))
+                    .child(
+                        row()
+                            .child(button(cx, "Apply range", Action::Map(Control::Apply), true))
+                            .child(button(cx, "Turn off", Action::Heat(false), false)),
+                    )
+                    .child(divider())
+                    .child(label("TERRAIN SHADING"))
+                    .child(
+                        row()
+                            .child(button(
+                                cx,
+                                "Shade",
+                                Action::Map(Control::Shading),
+                                self.display.shading,
+                            ))
+                            .child(button(
+                                cx,
+                                "Water",
+                                Action::Map(Control::Water),
+                                self.display.water,
+                            ))
+                            .child(button(
+                                cx,
+                                "Height",
+                                Action::Map(Control::Altitude),
+                                self.display.altitude,
+                            )),
+                    )
+                    .child(button(
+                        cx,
+                        "Refresh visible tiles",
+                        Action::Map(Control::Refresh),
+                        false,
+                    )),
+            )
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::location;
+    #[test]
+    fn jump_coordinates() {
+        assert_eq!(location("-16, 4").unwrap(), (-1., 0.25));
+        assert_eq!(location("c -1 3").unwrap(), (-0.5, 3.5));
+        assert_eq!(location("r 0 -1").unwrap(), (16., -16.));
+        for bad in ["4,NaN", "0", "c 30000000 22", "r 9999999 0"] {
+            assert!(location(bad).is_err());
+        }
+    }
+}

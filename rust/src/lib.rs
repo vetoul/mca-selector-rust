@@ -4,6 +4,7 @@ pub mod fixture;
 pub mod gpu;
 mod map_export;
 pub mod operations;
+pub mod overlay;
 mod players;
 pub mod query;
 pub mod region;

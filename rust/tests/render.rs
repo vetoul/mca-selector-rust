@@ -55,6 +55,37 @@ fn streamed_surface_matches_original_renderer_and_sparse_exports() -> Result<()>
 }
 
 #[test]
+fn overlay_reads_metadata_and_custom_ranges() -> Result<()> {
+    use mca_selector::overlay::{Metric, Overlay};
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("root");
+    fixture::generate(&root, 1, false)?;
+    for (metric, expected) in [
+        (Metric::InhabitedTime, 193),
+        (Metric::LastUpdate, 1234760),
+        (Metric::Timestamp, 1700000001),
+        (Metric::DataVersion, 3465),
+        (Metric::Entities, 0),
+        (Metric::BlockEntities, 0),
+    ] {
+        assert_eq!(metric.read(&root, Region(0, 0))?[1], expected);
+        assert_eq!(Metric::parse(metric.name())?, metric);
+    }
+    let overlay = Overlay::parse(
+        Metric::InhabitedTime,
+        "1 minute",
+        "2 minutes",
+        Some((2. / 3., 0.)),
+    )?;
+    assert_eq!(overlay.color(-1).to_le_bytes(), [0, 0, 255, 255]);
+    assert_eq!(overlay.color(1800).to_le_bytes(), [0, 255, 0, 255]);
+    assert_eq!(overlay.color(3000).to_le_bytes(), [255, 0, 0, 255]);
+    assert!(Overlay::parse(Metric::Entities, "2", "2", None).is_err());
+    assert!(Overlay::parse(Metric::Timestamp, "1", "2", Some((1., 2.))).is_err());
+    Ok(())
+}
+
+#[test]
 fn external_payload_change_invalidates_tile_without_touching_region() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();

@@ -2,18 +2,16 @@ use anyhow::{Context, Result};
 use gpui::RenderImage;
 use mca_selector::{
     fixture,
-    gpu::Heat,
     operations::{self, Changes, Edit},
+    overlay::Overlay,
     query::Query,
-    region::Reader,
     selection::{Region, Selection},
     tiles::{self, Tiles},
     world::World,
 };
-use serde::Deserialize;
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock},
+    sync::Arc,
 };
 
 pub enum Update {
@@ -27,7 +25,7 @@ pub enum Update {
 }
 pub enum Message {
     Job(Result<Update>),
-    Tile(u64, Region, Result<Arc<RenderImage>>),
+    Tile(u64, Region, Result<Image>),
 }
 
 pub fn open(path: PathBuf) -> Result<Update> {
@@ -157,6 +155,7 @@ pub fn run(
     query: String,
     display: tiles::Display,
     tools: Tools,
+    overlay: Option<Overlay>,
 ) -> Result<Update> {
     let dialog = rfd::FileDialog::new();
     match action {
@@ -261,9 +260,14 @@ pub fn run(
             selection.write(std::io::BufWriter::new(&mut tmp))?;
             tmp.persist_noclobber(&path)?;
         }
-        Command::Image => {
-            tiles::export_image(&w, &selection, &path, &tiles::cache_path()?, display)?
-        }
+        Command::Image => tiles::export_with_overlay(
+            &w,
+            &selection,
+            &path,
+            &tiles::cache_path()?,
+            display,
+            overlay,
+        )?,
         Command::Export => operations::apply(&w, &selection, Edit::Export, &path)?,
         Command::Paste => {
             let source = tools.clipboard.context("Missing source")?;
@@ -294,42 +298,30 @@ pub fn run(
     Ok(Update::Done(format!("Saved {}", path.display())))
 }
 
-#[derive(Deserialize, Default)]
-struct Time {
-    #[serde(rename = "InhabitedTime", default)]
-    ticks: i64,
-    #[serde(rename = "Level")]
-    level: Option<Box<Time>>,
+pub struct Image {
+    pub image: Arc<RenderImage>,
+    pub values: Option<Box<[i64; 1024]>>,
 }
-static HEAT: OnceLock<Result<Heat, String>> = OnceLock::new();
+
 pub fn render(
     root: &Path,
     r: Region,
-    heat: bool,
+    overlay: Option<Overlay>,
     display: tiles::Display,
-) -> Result<Arc<RenderImage>> {
+) -> Result<Image> {
     let cache = Tiles::open(root, &tiles::cache_path()?, display)?;
-    let mut rgba = cache.tile(r)?;
-    if heat {
-        let gpu = HEAT
-            .get_or_init(|| Heat::new().map_err(|e| e.to_string()))
-            .as_ref()
-            .map_err(|s| anyhow::anyhow!("{s}"))?;
-        let mut reader = Reader::open(&root.join("region"), r)?;
-        let mut values = [0; 1024];
-        let (mut buf, mut raw) = (Vec::new(), Vec::new());
-        for i in reader.mask.indices() {
-            reader.decode(i, &mut buf, &mut raw)?;
-            let t: Time = fastnbt::from_bytes(&raw)?;
-            values[i] = t.level.as_deref().unwrap_or(&t).ticks.clamp(0, 12000) as u32;
-        }
-        rgba = gpu.blend(&rgba, &values)?;
-    }
+    let tiles::Rendered {
+        pixels: mut rgba,
+        values,
+    } = cache.render(r, overlay)?;
     for pixel in rgba.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2)
     }
     let bitmap = image::RgbaImage::from_raw(512, 512, rgba).context("invalid map pixels")?;
-    Ok(Arc::new(RenderImage::new([image::Frame::new(bitmap)])))
+    Ok(Image {
+        image: Arc::new(RenderImage::new([image::Frame::new(bitmap)])),
+        values,
+    })
 }
 
 #[cfg(test)]

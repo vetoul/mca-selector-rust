@@ -12,6 +12,9 @@ Open **MCA Selector.exe**, then choose **Open world** or **Try sample world**. T
 |---|---|
 | Left drag, right drag | Add or subtract chunks. At low zoom, select whole regions. |
 | Scroll wheel, middle drag | Zoom around the pointer, pan |
+| WASD or arrow keys, Shift | Pan, hold Shift for larger steps |
+| Ctrl+G, Ctrl+0 | Jump to coordinates, reset zoom to 100% |
+| N | Cycle overlay metrics |
 | F, G, H | Fit the world, toggle the grid, toggle the activity overlay |
 | Ctrl+A, I, C, Ctrl+Z | Select all, invert, clear, undo |
 | Ctrl+C, Ctrl+V | Copy existing chunks, then place them in the current world or another open world |
@@ -21,7 +24,7 @@ Open **MCA Selector.exe**, then choose **Open world** or **Try sample world**. T
 | Top, Layer, Caves | Show the surface, one horizontal slice, or the first floor below a roof and gap |
 | Click filter, type or paste, Enter | Replace the filter and run it |
 
-The activity overlay uses inhabited ticks from 0 to 12,000. PNG export uses terrain with the current height and shading settings. It excludes interface overlays and leaves gaps between selected chunks transparent. The preview switches to region coverage when more than 64 regions are visible. Zoom in to load terrain. Cached terrain and the sample live under `%LOCALAPPDATA%\MCA Selector`.
+**View** accepts block coordinates such as `120, -40`, chunk addresses such as `c 9 -8` and region addresses such as `r -1 0`. The default activity range is 0 to 12,000 inhabited ticks. Switch metrics with **Next** and choose custom minimum and maximum values. Hover over terrain for the underlying value. PNG export includes the active data overlay, height and shading settings. It omits the grid and selection outlines and leaves gaps between selected chunks transparent. The preview switches to region coverage when more than 64 regions are visible. Zoom in to load terrain. Cached terrain and the sample live under `%LOCALAPPDATA%\MCA Selector`.
 
 **Tools** opens the copy and edit panel. Use **Import folder** to load a source at its original coordinates or copy a selection and press **Ctrl+V** to center it on the map. The gold area shows the source footprint. Set **Source sections** to an inclusive range or leave `:` to import all. The Y controls shift content by 16 blocks per step. Press **Ctrl+V** again to save a new world. Overwrite is off by default. **Limit to selection** clips the destination. The clipboard is local to this app instance and references the source files. Keep the source available and closed. The same panel can swap two selected chunks, apply field changes and compact a world.
 
@@ -37,6 +40,7 @@ Use `mca-selector-cli.exe` from the Windows package. Run `--help` for options. T
 ./mca-selector-cli.exe -m scan -w WorldCopy
 ./mca-selector-cli.exe -m select -w WorldCopy -q 'InhabitedTime < "1 minute" AND Status = full' -o short.csv
 ./mca-selector-cli.exe -m image -w WorldCopy -s short.csv --render-height 64 -o map.png
+./mca-selector-cli.exe -m image -w WorldCopy -s short.csv --overlay-type InhabitedTime --overlay-min-value 0 --overlay-max-value 1200 -o heatmap.png
 ./mca-selector-cli.exe -m export -w WorldCopy -s short.csv -o Selected
 ./mca-selector-cli.exe -m delete -w WorldCopy -s short.csv -o Trimmed
 ./mca-selector-cli.exe -m import -w Trimmed --source-world Selected -o Restored
@@ -57,6 +61,7 @@ Use `mca-selector-cli.exe` from the Windows package. Run `--help` for options. T
 * Change supports InhabitedTime, LastUpdate, LightPopulated, TerrainPopulated, isLightOn, DataVersion, Status, Timestamp, Compression, Biome, RemoveLightingInfo, DeleteEntities, DeleteSections, DeleteStructureReference, ForceBlend and PreventRetrogen. Use a numeric biome ID for older arrays. Use `--force` to create missing scalar fields. Changing a DataVersion number does not migrate a chunk.
 * `--fields 'DeleteSections="-4:-1,3"'` clears blocks and associated records while retaining modern section biomes. `DeleteStructureReference` removes matching references and starts. Quote comma-separated field values.
 * Compact repacks all region files into a fresh copy. Unmodified chunk payloads retain their encoded bytes and timestamps.
+* Image overlays support InhabitedTime, Timestamp, LastUpdate, DataVersion, #Entities and #TileEntities. Set both endpoints. CLI hue options `--overlay-min-hue` and `--overlay-max-hue` use the range 0 to 1.
 * Image supports `--render-height`, `--render-layer-only`, `--render-caves` and shading flags. PNG output is streamed in strips of at most 16 MiB. The limits are 262,144 pixels wide and 4,294,967,296 pixels total. Large images may exceed the limits of other viewers.
 
 ## Development and verification

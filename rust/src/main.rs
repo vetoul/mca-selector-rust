@@ -62,6 +62,16 @@ struct Args {
     render_water_shade: bool,
     #[arg(long,default_value_t=true,action=clap::ArgAction::Set)]
     render_height_shade: bool,
+    #[arg(long,requires_all=["overlay_min_value","overlay_max_value"])]
+    overlay_type: Option<String>,
+    #[arg(long, requires = "overlay_type", allow_negative_numbers = true)]
+    overlay_min_value: Option<String>,
+    #[arg(long, requires = "overlay_type", allow_negative_numbers = true)]
+    overlay_max_value: Option<String>,
+    #[arg(long, requires = "overlay_type", default_value_t = 0.6666667)]
+    overlay_min_hue: f32,
+    #[arg(long, requires = "overlay_type", default_value_t = 0.0)]
+    overlay_max_hue: f32,
     #[arg(long)]
     fields: Option<String>,
     #[arg(long)]
@@ -116,6 +126,25 @@ fn main() -> Result<()> {
         args.sections.as_deref().unwrap_or(":"),
         args.y_offset,
     )?;
+    let overlay = if let Some(metric) = args.overlay_type.as_deref() {
+        use mca_selector::overlay::{Metric, Overlay};
+        anyhow::ensure!(
+            args.mode == Some(Mode::Image),
+            "overlay options require image mode"
+        );
+        Some(Overlay::parse(
+            Metric::parse(metric)?,
+            args.overlay_min_value
+                .as_deref()
+                .context("missing minimum")?,
+            args.overlay_max_value
+                .as_deref()
+                .context("missing maximum")?,
+            Some((args.overlay_min_hue, args.overlay_max_hue)),
+        )?)
+    } else {
+        None
+    };
     let output = || args.output.as_deref().context("--output required");
     if args.mode == Some(Mode::Fixture) {
         return fixture::generate(output()?, args.side, args.terrain);
@@ -202,12 +231,13 @@ fn main() -> Result<()> {
         }
     }
     match args.mode {
-        Some(Mode::Image) => mca_selector::tiles::export_image(
+        Some(Mode::Image) => mca_selector::tiles::export_with_overlay(
             &world,
             &selected,
             output()?,
             &mca_selector::tiles::cache_path()?,
             display,
+            overlay,
         )?,
         Some(Mode::Select) => {
             let path = output()?;

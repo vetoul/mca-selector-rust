@@ -1,4 +1,5 @@
-pub use crate::map_export::export_image;
+pub use crate::map_export::{export_image, export_with_overlay};
+use crate::overlay::Overlay;
 use crate::region::Reader;
 use crate::selection::Region;
 use anyhow::{Result, ensure};
@@ -82,6 +83,11 @@ fn matches_stamp(saved: &str, current: &str, region_path: &Path, r: Region) -> R
     Ok(true)
 }
 
+pub struct Rendered {
+    pub pixels: Vec<u8>,
+    pub values: Option<Box<[i64; 1024]>>,
+}
+
 impl Tiles {
     pub fn open(root: &Path, db: &Path, display: Display) -> Result<Self> {
         let db = Connection::open(db)?;
@@ -104,6 +110,17 @@ impl Tiles {
             key,
             display,
         })
+    }
+    pub fn render(&self, r: Region, overlay: Option<Overlay>) -> Result<Rendered> {
+        let mut pixels = self.tile(r)?;
+        let values = if let Some(overlay) = overlay {
+            let values = overlay.metric.read(&self.root, r)?;
+            overlay.paint(&mut pixels, &values)?;
+            Some(values)
+        } else {
+            None
+        };
+        Ok(Rendered { pixels, values })
     }
     pub fn tile(&self, r: Region) -> Result<Vec<u8>> {
         let path = self.root.join("region").join(r.name());

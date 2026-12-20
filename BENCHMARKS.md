@@ -73,3 +73,5 @@ On the 16-region island fixture, Java 2.9 and Rust matched for circle, inhabited
 A vertical import moved all 1,024 chunks of a generated region by +32 chunks on X and +3 sections on Y. The 512 × 512 PNG of layer 52 in the original matched layer 100 in the new region byte for byte. Java 2.9 selected the expected 256 sand chunks in that region. The automated section tests cover partial merges, negative heights, nested passengers, POI, ticks, block entities, missing sidecars, post-processing lists and out-of-range rollback.
 
 A desktop NBT editor smoke test changed InhabitedTime to 726543L at (9, −8) in a fresh copy of the island map. Java 2.9 returned just that coordinate. Only r.0.-1.mca differed from the source. Automated tests cover lists, arrays, compounds, multi-layer persistence and rejection of stale source data.
+
+The desktop went to chunk (9, −8) and reported its original 11,201 inhabited ticks under the pointer. A separate one-region CLI image with a 0 to 12,000 activity range produced byte-identical PNGs in the Windows desktop-linked and CPU-only builds. A Direct3D 12 test separately confirmed color order and alpha on the RTX 4090.

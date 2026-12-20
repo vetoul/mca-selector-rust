@@ -1,5 +1,6 @@
 //! Stream PNG scanlines in region order without allocating the entire world image.
 use crate::{
+    overlay::Overlay,
     selection::{Mask, Region, Selection},
     tiles::{Display, Tiles, WIDTH},
     world::World,
@@ -68,7 +69,12 @@ impl Layout {
             }
         }
     }
-    fn write(&self, out: &mut impl Write, workers: &mut [Tiles]) -> Result<()> {
+    fn write(
+        &self,
+        out: &mut impl Write,
+        workers: &mut [Tiles],
+        overlay: Option<Overlay>,
+    ) -> Result<()> {
         // Keep strips chunk-aligned. A strip never crosses a region boundary.
         let strip_rows = (STRIP_BYTES / (self.width * 64))
             .min(32)
@@ -87,7 +93,13 @@ impl Layout {
                     let images = workers
                         .par_iter_mut()
                         .zip(batch.par_iter())
-                        .map(|(tiles, (r, _))| tiles.tile(*r))
+                        .map(|(tiles, (r, _))| {
+                            if overlay.is_some() {
+                                Ok(tiles.render(*r, overlay)?.pixels)
+                            } else {
+                                tiles.tile(*r)
+                            }
+                        })
                         .collect::<Result<Vec<_>>>()?;
                     for (&(r, mask), tile) in batch.iter().zip(images) {
                         self.copy(strip, top, r, mask, &tile);
@@ -107,6 +119,17 @@ pub fn export_image(
     output: &Path,
     db: &Path,
     display: Display,
+) -> Result<()> {
+    export_with_overlay(world, selection, output, db, display, None)
+}
+
+pub fn export_with_overlay(
+    world: &World,
+    selection: &Selection,
+    output: &Path,
+    db: &Path,
+    display: Display,
+    overlay: Option<Overlay>,
 ) -> Result<()> {
     ensure!(!output.try_exists()?, "output already exists");
     let layout = Layout::new(world.selected(selection))?;
@@ -130,7 +153,7 @@ pub fn export_image(
         encoder.set_compression(png::Compression::Fast);
         let mut png = encoder.write_header()?;
         let mut stream = png.stream_writer_with_size(128 * 1024)?;
-        layout.write(&mut stream, &mut workers)?;
+        layout.write(&mut stream, &mut workers, overlay)?;
         stream.finish()?;
         png.finish()?;
     }
