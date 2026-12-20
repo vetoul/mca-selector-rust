@@ -134,7 +134,9 @@ impl Studio {
             }
             "enter" => {
                 match edit.field {
-                    Field::Query | Field::Radius => self.act(Action::Filter, win, cx),
+                    Field::Query | Field::Radius => {
+                        self.act(Action::Filter(filter_panel::Purpose::Select), win, cx)
+                    }
                     Field::Changes => self.act(Action::Job(Command::Change), win, cx),
                     Field::Sections | Field::Name => {}
                     Field::BitWidth => self.act(Action::Tag(Tool::Split(false)), win, cx),

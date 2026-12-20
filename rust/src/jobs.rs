@@ -64,6 +64,7 @@ pub enum Update {
     History(Vec<crate::recent::Recent>),
     Reloaded(Arc<World>),
     Selection(Arc<Selection>, Selection),
+    FilteredOutput(Command, Selection),
     Copied(Clipboard),
     Published(crate::clipboard::Publication),
     Placement(Clipboard),
@@ -136,6 +137,8 @@ pub enum Command {
     Load(Combine),
     Save,
     Export,
+    ExportMatches,
+    TrimMatches,
     Delete,
     Image,
     Source,
@@ -313,6 +316,25 @@ pub fn run(
             .add_filter("PNG map", &["png"])
             .set_file_name("map.png")
             .save_file(),
+        Command::ExportMatches | Command::TrimMatches => {
+            let measure = if count == 1 {
+                "matching chunk"
+            } else {
+                "matching chunks"
+            };
+            let (title, name) = if matches!(action, Command::ExportMatches) {
+                (
+                    format!("Export {count} {measure} to a new folder"),
+                    "Matching chunks",
+                )
+            } else {
+                (
+                    format!("Save a new world without {count} {measure}"),
+                    "Trimmed world",
+                )
+            };
+            dialog.set_title(title).set_file_name(name).save_file()
+        }
         Command::Export => dialog
             .set_title("Choose a new directory name for selected chunks")
             .set_file_name("Selected chunks")
@@ -349,7 +371,9 @@ pub fn run(
             display,
             overlay,
         )?,
-        Command::Export => operations::apply(&w, &selection, Edit::Export, &path)?,
+        Command::Export | Command::ExportMatches => {
+            operations::apply(&w, &selection, Edit::Export, &path)?
+        }
         Command::Paste => {
             let source = tools.clipboard.context("Missing source")?;
             operations::apply(
@@ -384,7 +408,9 @@ pub fn run(
                 &path,
             )?;
         }
-        Command::Delete => operations::apply(&w, &selection, Edit::Delete, &path)?,
+        Command::Delete | Command::TrimMatches => {
+            operations::apply(&w, &selection, Edit::Delete, &path)?
+        }
         _ => unreachable!(),
     }
     Ok(Update::Done(format!("Saved {}", path.display())))

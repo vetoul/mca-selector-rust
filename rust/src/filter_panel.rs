@@ -3,6 +3,14 @@
 use super::*;
 use mca_selector::query::{Progress, Query};
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Purpose {
+    Select,
+    Grow,
+    Export,
+    Trim,
+}
+
 #[derive(Clone)]
 pub(super) struct Filter {
     pub query: String,
@@ -28,8 +36,9 @@ impl Filter {
         world: &World,
         selection: &Selection,
         progress: &Progress,
-        expand_only: bool,
+        purpose: Purpose,
     ) -> anyhow::Result<Selection> {
+        let expand_only = purpose == Purpose::Grow;
         let radius = self
             .radius
             .trim()
@@ -60,15 +69,23 @@ impl Filter {
             }
             matches = world.selected(&matches);
         }
-        Ok(if expand_only {
-            matches
-        } else {
-            selection.combine(matches, self.mode)
-        })
+        // Output actions operate on the matches alone. Adding or subtracting
+        // the user's map selection here could trim unrelated chunks.
+        match purpose {
+            Purpose::Select => Ok(selection.combine(matches, self.mode)),
+            Purpose::Grow => Ok(matches),
+            Purpose::Export | Purpose::Trim => {
+                anyhow::ensure!(
+                    world.count_selected(&matches) > 0,
+                    "No chunks matched the filter"
+                );
+                Ok(matches)
+            }
+        }
     }
 }
 impl Studio {
-    pub(super) fn run_filter(&mut self, expand_only: bool) {
+    pub(super) fn run_filter(&mut self, purpose: Purpose) {
         if self.busy {
             return;
         }
@@ -80,14 +97,18 @@ impl Studio {
         let progress = Arc::new(Progress::default());
         self.filtering = Some(progress.clone());
         self.start(
-            if expand_only {
+            if purpose == Purpose::Grow {
                 "Growing selection…"
             } else {
                 "Filtering chunks…"
             },
             move || {
-                let found = filter.execute(&world, &selection, &progress, expand_only)?;
-                Ok(Update::Selection(selection, found))
+                let found = filter.execute(&world, &selection, &progress, purpose)?;
+                Ok(match purpose {
+                    Purpose::Export => Update::FilteredOutput(Command::ExportMatches, found),
+                    Purpose::Trim => Update::FilteredOutput(Command::TrimMatches, found),
+                    Purpose::Grow | Purpose::Select => Update::Selection(selection, found),
+                })
             },
         );
     }
@@ -122,11 +143,12 @@ impl Studio {
             .child(self.entry(cx, Field::Query))
             .child(
                 row()
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(button(cx, "Run filter", Action::Filter, false)),
-                    )
+                    .child(div().flex_1().child(button(
+                        cx,
+                        "Run filter",
+                        Action::Filter(Purpose::Select),
+                        false,
+                    )))
                     .child(button(
                         cx,
                         "Options",
@@ -148,7 +170,24 @@ impl Studio {
                     Action::Within,
                     self.filter.within,
                 ))
-                .child(button(cx, "Grow current selection", Action::Grow, false))
+                .child(button(
+                    cx,
+                    "Export matches",
+                    Action::Filter(Purpose::Export),
+                    false,
+                ))
+                .child(button(
+                    cx,
+                    "Save copy without matches",
+                    Action::Filter(Purpose::Trim),
+                    false,
+                ))
+                .child(button(
+                    cx,
+                    "Grow current selection",
+                    Action::Filter(Purpose::Grow),
+                    false,
+                ))
                 .child(button(
                     cx,
                     "Include linked structures",
@@ -184,7 +223,7 @@ impl Studio {
 
 #[cfg(test)]
 mod tests {
-    use super::{Combine, Filter, Progress, Query, Selection, World};
+    use super::{Combine, Filter, Progress, Purpose, Query, Selection, World};
     use anyhow::Result;
     use mca_selector::fixture;
     #[test]
@@ -204,13 +243,13 @@ mod tests {
             options: true,
         };
         let track = Progress::default();
-        assert_eq!(f.execute(&w, &limit, &track, false)?, limit);
+        assert_eq!(f.execute(&w, &limit, &track, Purpose::Select)?, limit);
         assert_eq!(track.completed(), w.regions.len());
-        let expanded = f.execute(&w, &limit, &Progress::default(), true)?;
+        let expanded = f.execute(&w, &limit, &Progress::default(), Purpose::Grow)?;
         assert_eq!(w.count_selected(&expanded), 8);
         f.within = false;
         assert_eq!(
-            w.count_selected(&f.execute(&w, &limit, &Progress::default(), false)?),
+            w.count_selected(&f.execute(&w, &limit, &Progress::default(), Purpose::Select)?),
             5
         );
         let mut inverted = Selection {
@@ -219,17 +258,23 @@ mod tests {
         };
         inverted.set(0, 0, false);
         assert_eq!(
-            w.count_selected(&f.execute(&w, &inverted, &Progress::default(), true)?),
+            w.count_selected(&f.execute(&w, &inverted, &Progress::default(), Purpose::Grow)?),
             w.count
         );
         f.mode = Combine::Subtract;
         f.radius = "0".into();
-        let removed = f.execute(&w, &limit, &Progress::default(), false)?;
+        let removed = f.execute(&w, &limit, &Progress::default(), Purpose::Select)?;
         assert!(removed.contains(-1, 0) && !removed.contains(0, 0));
         f.mode = Combine::Add;
-        assert_eq!(f.execute(&w, &removed, &Progress::default(), false)?, limit);
+        assert_eq!(
+            f.execute(&w, &removed, &Progress::default(), Purpose::Select)?,
+            limit
+        );
         f.radius = "129".into();
-        assert!(f.execute(&w, &limit, &Progress::default(), false).is_err());
+        assert!(
+            f.execute(&w, &limit, &Progress::default(), Purpose::Select)
+                .is_err()
+        );
         track.cancel();
         assert!(
             Query::parse(&f.query)?
@@ -237,6 +282,55 @@ mod tests {
                 .is_err()
         );
         assert!(limit.expand_while(16, || !track.cancelled()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn direct_outputs_use_the_matches_and_preserve_the_map() -> Result<()> {
+        use mca_selector::operations::{self, Edit};
+        let tmp = tempfile::tempdir()?;
+        let source = tmp.path().join("source");
+        fixture::generate(&source, 2, false)?;
+        let w = World::open(&source)?;
+        let mut map = Selection::default();
+        map.set(-1, 0, true);
+        map.set(5, 5, true);
+        let before = map.clone();
+        let mut filter = Filter {
+            query: "xPos = 0 AND zPos = 0".into(),
+            mode: Combine::Subtract,
+            ..Filter::default()
+        };
+        let progress = Progress::default();
+        let export = filter.execute(&w, &map, &progress, Purpose::Export)?;
+        assert_eq!(w.count_selected(&export), 1);
+        assert!(export.contains(0, 0));
+        let out = tmp.path().join("export");
+        operations::apply(&w, &export, Edit::Export, &out)?;
+        assert_eq!(World::open(&out)?.count, 1);
+        filter.mode = Combine::Add;
+        filter.within = true;
+        assert!(
+            filter
+                .execute(&w, &map, &Progress::default(), Purpose::Trim)
+                .is_err()
+        );
+        filter.radius = "1".into();
+        filter.within = false;
+        let trim = filter.execute(&w, &map, &Progress::default(), Purpose::Trim)?;
+        assert_eq!(w.count_selected(&trim), 5);
+        assert!(!trim.contains(5, 5));
+        let copy = tmp.path().join("trim");
+        operations::apply(&w, &trim, Edit::Delete, &copy)?;
+        let copy = World::open(&copy)?;
+        assert_eq!(copy.count, w.count - 5);
+        assert_eq!(copy.count_selected(&map), 1);
+        assert_eq!(copy.count_selected(&trim), 0);
+        assert_eq!(map, before);
+        assert_eq!(World::open(&source)?.count, w.count);
+        let cancel = Progress::default();
+        cancel.cancel();
+        assert!(filter.execute(&w, &map, &cancel, Purpose::Export).is_err());
         Ok(())
     }
 }

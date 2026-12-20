@@ -111,9 +111,8 @@ enum Action {
     Sum,
     CopySum,
     Screenshot,
-    Filter,
+    Filter(filter_panel::Purpose),
     CancelFilter,
-    Grow,
     IncludeStructures,
     Within,
     Combine(Combine),
@@ -517,6 +516,10 @@ impl Studio {
                             self.editing = None;
                             self.status = format!("Saved {}", path.display());
                         }
+                        // Commit to the file dialog only after honoring scan cancellation.
+                        Ok(Update::FilteredOutput(command, matches)) => {
+                            self.run_job(command, Arc::new(matches));
+                        }
                         Ok(Update::Selection(original, s)) => {
                             if !Arc::ptr_eq(&original, &self.selected) {
                                 self.status =
@@ -638,6 +641,33 @@ impl Studio {
         }
     }
 
+    fn run_job(&mut self, cmd: Command, selection: Arc<Selection>) {
+        let label = match cmd {
+            Command::Reload => "Reloading world…",
+            Command::Dimension => "Switching dimension…",
+            Command::Demo => "Preparing generated terrain…",
+            Command::Open => "Opening world…",
+            Command::Load(_) => "Loading selection…",
+            Command::Save => "Saving selection…",
+            Command::Image => "Writing image…",
+            Command::TrimMatches | Command::Delete => "Creating trimmed copy…",
+            Command::ExportMatches => "Copying matching chunks…",
+            Command::Export => "Copying selected chunks…",
+            Command::Source => "Reading import source…",
+            Command::Paste => "Importing to a new copy…",
+            Command::Swap => "Swapping chunks in a new copy…",
+            Command::Compact => "Repacking the world…",
+            Command::Warm => "Caching terrain…",
+            Command::Change => "Applying changes to a new copy…",
+        };
+        let world = self.world.clone();
+        let display = self.display;
+        let tools = self.tools.clone();
+        let overlay = self.map.current();
+        self.start(label, move || {
+            jobs::run(cmd, world, selection, display, tools, overlay)
+        });
+    }
     fn act(&mut self, action: Action, win: &mut Window, cx: &mut Context<Self>) {
         self.editing = None;
         self.jump_anchor = None;
@@ -697,8 +727,7 @@ impl Studio {
                 }
             }
 
-            Action::Filter => self.run_filter(false),
-            Action::Grow => self.run_filter(true),
+            Action::Filter(purpose) => self.run_filter(purpose),
             Action::IncludeStructures => self.include_structures(),
             Action::CancelFilter => {
                 if let Some(scan) = &self.filtering {
@@ -708,32 +737,7 @@ impl Studio {
             Action::Combine(mode) => self.filter.mode = mode,
             Action::Within => self.filter.within = !self.filter.within,
             Action::FilterOptions => self.filter.options = !self.filter.options,
-            Action::Job(cmd) => {
-                let label = match cmd {
-                    Command::Reload => "Reloading world…",
-                    Command::Dimension => "Switching dimension…",
-                    Command::Demo => "Preparing generated terrain…",
-                    Command::Open => "Opening world…",
-                    Command::Load(_) => "Loading selection…",
-                    Command::Save => "Saving selection…",
-                    Command::Image => "Writing image…",
-                    Command::Delete => "Creating trimmed copy…",
-                    Command::Export => "Copying selected chunks…",
-                    Command::Source => "Reading import source…",
-                    Command::Paste => "Importing to a new copy…",
-                    Command::Swap => "Swapping chunks in a new copy…",
-                    Command::Compact => "Repacking the world…",
-                    Command::Warm => "Caching terrain…",
-                    Command::Change => "Applying changes to a new copy…",
-                };
-                let (world, selection) = (self.world.clone(), self.selected.clone());
-                let display = self.display;
-                let tools = self.tools.clone();
-                let overlay = self.map.current();
-                self.start(label, move || {
-                    jobs::run(cmd, world, selection, display, tools, overlay)
-                });
-            }
+            Action::Job(cmd) => self.run_job(cmd, self.selected.clone()),
             Action::Map(control) => self.control(control),
             Action::Tools => {
                 self.map.open = false;
