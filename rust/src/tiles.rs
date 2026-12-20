@@ -162,7 +162,7 @@ impl Tiles {
         } else {
             format!("v4-region:{}:", layers.region.canonicalize()?.display())
         };
-        let key = format!("{prefix}grid4:{display:?}");
+        let key = format!("{prefix}grid5:{display:?}");
         Ok(Self {
             db,
             layers,
