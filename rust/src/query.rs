@@ -60,15 +60,28 @@ enum Expr {
     And(Box<Expr>, Box<Expr>),
     Or(Box<Expr>, Box<Expr>),
     Not(Box<Expr>),
-    Test(Test),
+    Test(Phase, Test),
 }
 
-pub struct Query {
-    expr: Expr,
+#[derive(Clone, Copy, PartialOrd, PartialEq)]
+enum Phase {
+    Position,
+    Header,
+    Metadata,
+    Full,
+}
+#[derive(Default)]
+struct Needs {
+    positions: bool,
+    timestamps: bool,
+    method: bool,
     fields: bool,
     full: bool,
     entities: bool,
-    method: bool,
+}
+pub struct Query {
+    expr: Expr,
+    needs: Needs,
 }
 
 fn tokenize(s: &str) -> Result<Vec<String>> {
@@ -130,7 +143,8 @@ impl Parser {
             ensure!(self.eat(")"), "expected closing parenthesis");
             e
         } else {
-            Expr::Test(self.predicate()?)
+            let test = self.predicate()?;
+            Expr::Test(test.phase(), test)
         };
         loop {
             if min <= 2 && self.eat("AND") {
@@ -408,49 +422,78 @@ impl Record<'_> {
         out
     }
 }
-impl Expr {
+impl Test {
+    fn phase(&self) -> Phase {
+        match self {
+            Self::Selection(..) | Self::Circle(..) => Phase::Position,
+            Self::Number(s, ..) if s == "timestamp" => Phase::Header,
+            Self::Number(s, ..) if s.starts_with('#') => Phase::Full,
+            Self::Names(s, ..) if s != "status" => Phase::Full,
+            _ => Phase::Metadata,
+        }
+    }
     fn matches(&self, r: &Record) -> bool {
         match self {
-            Expr::And(a, b) => a.matches(r) && b.matches(r),
-            Expr::Or(a, b) => a.matches(r) || b.matches(r),
-            Expr::Not(a) => !a.matches(r),
-            Expr::Test(t) => match t {
-                Test::Number(field, op, v) => op.compare(r.number(field), *v),
-                Test::Circle(on, circles) => {
-                    *on == circles.iter().any(|&(x, z, d)| {
-                        (x as i128 - r.x as i128).pow(2) + (z as i128 - r.z as i128).pow(2)
-                            <= (10 * d as i128 + 3).pow(2) / 100
-                    })
-                }
-                Test::Selection(on, sel) => *on == sel.contains(r.x, r.z),
-                Test::Names(field, op, wanted) => {
-                    let found = r.names(field);
-                    let has = |s: &String| found.contains(s.as_str());
-                    match op {
-                        Op::All => wanted.iter().all(has),
-                        Op::None => !wanted.iter().all(has),
-                        Op::Any => wanted.iter().any(has),
-                        Op::Eq | Op::Ne => {
-                            (*op == Op::Eq)
-                                == (found.len() == wanted.len() && wanted.iter().all(has))
-                        }
-                        _ => false,
+            Test::Number(field, op, v) => op.compare(r.number(field), *v),
+            Test::Circle(on, circles) => {
+                *on == circles.iter().any(|&(x, z, d)| {
+                    (x as i128 - r.x as i128).pow(2) + (z as i128 - r.z as i128).pow(2)
+                        <= (10 * d as i128 + 3).pow(2) / 100
+                })
+            }
+            Test::Selection(on, sel) => *on == sel.contains(r.x, r.z),
+            Test::Names(field, op, wanted) => {
+                let found = r.names(field);
+                let has = |s: &String| found.contains(s.as_str());
+                match op {
+                    Op::All => wanted.iter().all(has),
+                    Op::None => !wanted.iter().all(has),
+                    Op::Any => wanted.iter().any(has),
+                    Op::Eq | Op::Ne => {
+                        (*op == Op::Eq) == (found.len() == wanted.len() && wanted.iter().all(has))
                     }
+                    _ => false,
                 }
+            }
+        }
+    }
+}
+impl Expr {
+    /// None means the result depends on data we have not read yet. Either
+    /// operand may decide AND or OR, regardless of the user's clause order.
+    fn evaluate(&self, r: &Record, available: Phase) -> Option<bool> {
+        match self {
+            Self::Test(required, test) => (*required <= available).then(|| test.matches(r)),
+            Self::Not(a) => a.evaluate(r, available).map(|v| !v),
+            Self::And(a, b) => match a.evaluate(r, available) {
+                Some(false) => Some(false),
+                Some(true) => b.evaluate(r, available),
+                None => b.evaluate(r, available).filter(|v| !*v),
+            },
+            Self::Or(a, b) => match a.evaluate(r, available) {
+                Some(true) => Some(true),
+                Some(false) => b.evaluate(r, available),
+                None => b.evaluate(r, available).filter(|v| *v),
             },
         }
     }
-    fn needs(&self, fields: &mut HashSet<String>) {
+    fn needs(&self, n: &mut Needs) {
         match self {
             Self::And(a, b) | Self::Or(a, b) => {
-                a.needs(fields);
-                b.needs(fields);
+                a.needs(n);
+                b.needs(n);
             }
-            Self::Not(a) => a.needs(fields),
-            Self::Test(Test::Number(s, ..) | Test::Names(s, ..)) => {
-                fields.insert(s.clone());
+            Self::Not(a) => a.needs(n),
+            Self::Test(Phase::Position, _) => n.positions = true,
+            Self::Test(Phase::Header, _) => n.timestamps = true,
+            Self::Test(Phase::Metadata, Test::Number(s, ..)) if s == "compression" => {
+                n.method = true
             }
-            _ => {}
+            Self::Test(Phase::Metadata, _) => n.fields = true,
+            Self::Test(Phase::Full, t) => {
+                n.full = true;
+                n.entities |= matches!(t,Test::Names(k,..)|Test::Number(k,..) if k=="entities"||k=="#entities");
+            }
         }
     }
 }
@@ -462,41 +505,9 @@ impl Query {
         };
         let expr = p.expr(0)?;
         ensure!(p.words.next().is_none(), "unexpected trailing query text");
-        let mut keys = HashSet::new();
-        expr.needs(&mut keys);
-        let full = keys.iter().any(|k| {
-            matches!(
-                k.as_str(),
-                "palette"
-                    | "biome"
-                    | "structures"
-                    | "entities"
-                    | "#entities"
-                    | "#tileentities"
-                    | "#protoentities"
-            )
-        });
-        let fields = keys.iter().any(|k| {
-            !matches!(
-                k.as_str(),
-                "timestamp"
-                    | "compression"
-                    | "palette"
-                    | "biome"
-                    | "structures"
-                    | "entities"
-                    | "#entities"
-                    | "#tileentities"
-                    | "#protoentities"
-            )
-        });
-        Ok(Self {
-            expr,
-            fields,
-            full,
-            entities: keys.contains("entities") || keys.contains("#entities"),
-            method: keys.contains("compression"),
-        })
+        let mut needs = Needs::default();
+        expr.needs(&mut needs);
+        Ok(Self { expr, needs })
     }
     pub fn run(&self, world: &World, limit: Option<&Selection>) -> Result<Selection> {
         let hits = world
@@ -507,51 +518,80 @@ impl Query {
                 if mask.is_empty() {
                     return Ok((pos, mask));
                 }
-                let mut region = Reader::open(&world.root.join("region"), pos)?;
-                let dir = world.root.join("entities");
-                let mut entities = if self.entities && dir.join(pos.name()).try_exists()? {
-                    Some(Reader::open(&dir, pos)?)
-                } else {
-                    None
-                };
+                let mut region = None;
+                let mut sidecar = None;
                 let mut selected = Mask::default();
                 let (mut buf, mut nbt) = (Vec::new(), Vec::new());
+                let n = &self.needs;
                 for i in mask.indices() {
                     let (x, z) = pos.chunk(i);
-                    let method = if self.fields || self.full {
-                        region
-                            .decode(i, &mut buf, &mut nbt)
-                            .with_context(|| format!("chunk {x},{z}"))?
-                    } else if self.method {
-                        region.raw(i, &mut buf)?
-                    } else {
-                        0
-                    };
                     let mut rec = Record {
                         x,
                         z,
-                        stamp: region.slots[i].timestamp,
-                        method,
+                        stamp: 0,
+                        method: 0,
                         world,
-                        fields: if self.fields {
-                            fastnbt::from_bytes(&nbt)?
-                        } else {
-                            Fields::default()
-                        },
-                        root: if self.full {
-                            Some(fastnbt::from_bytes(&nbt)?)
-                        } else {
-                            None
-                        },
+                        fields: Fields::default(),
+                        root: None,
                         entities: None,
                     };
-                    if let Some(e) = entities.as_mut().filter(|e| e.mask.contains(i)) {
-                        e.decode(i, &mut buf, &mut nbt)?;
-                        rec.entities = Some(fastnbt::from_bytes(&nbt)?);
+                    if n.positions
+                        && let Some(hit) = self.expr.evaluate(&rec, Phase::Position)
+                    {
+                        selected.set(i, hit);
+                        continue;
                     }
-                    if self.expr.matches(&rec) {
-                        selected.set(i, true);
+                    let file = match &mut region {
+                        Some(file) => file,
+                        None => region.insert(Reader::open(&world.root.join("region"), pos)?),
+                    };
+                    rec.stamp = file.slots[i].timestamp;
+                    if n.timestamps
+                        && let Some(hit) = self.expr.evaluate(&rec, Phase::Header)
+                    {
+                        selected.set(i, hit);
+                        continue;
                     }
+                    rec.method = if n.fields || n.full {
+                        file.decode(i, &mut buf, &mut nbt)
+                            .with_context(|| format!("chunk {x},{z}"))?
+                    } else if n.method {
+                        file.raw(i, &mut buf)?
+                    } else {
+                        0
+                    };
+                    if n.fields {
+                        rec.fields = fastnbt::from_bytes(&nbt)?;
+                    }
+                    if (n.fields || n.method)
+                        && let Some(hit) = self.expr.evaluate(&rec, Phase::Metadata)
+                    {
+                        selected.set(i, hit);
+                        continue;
+                    }
+                    rec.root = Some(fastnbt::from_bytes(&nbt)?);
+                    if n.entities {
+                        if sidecar.is_none() {
+                            let dir = world.root.join("entities");
+                            sidecar = Some(if dir.join(pos.name()).try_exists()? {
+                                Some(Reader::open(&dir, pos)?)
+                            } else {
+                                None
+                            });
+                        }
+                        if let Some(Some(reader)) = &mut sidecar
+                            && reader.mask.contains(i)
+                        {
+                            reader.decode(i, &mut buf, &mut nbt)?;
+                            rec.entities = Some(fastnbt::from_bytes(&nbt)?);
+                        }
+                    }
+                    selected.set(
+                        i,
+                        self.expr
+                            .evaluate(&rec, Phase::Full)
+                            .context("incomplete filter evaluation")?,
+                    );
                 }
                 Ok((pos, selected))
             })

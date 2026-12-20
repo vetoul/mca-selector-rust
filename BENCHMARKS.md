@@ -1,5 +1,18 @@
 # Windows performance checks
 
+## Staged filter evaluation
+
+This comparison uses the preview 3 CLI and a release build with staged filter evaluation. As with the Java comparison, the OS cache was warm, each process had one worker, order alternated and the reported values are medians of five pairs after a warmup. CSV files were byte-identical in all six pairs per query. Each test includes process startup. These numbers compare two Rust builds.
+
+| Fixture | Query | Preview 3 ms | Staged ms |
+|---|---|---:|---:|
+| 144 regions | `Palette contains sand AND Circle contains "0;0;32"` | 544.28 | 54.74 |
+| 144 regions | `Palette contains sand AND InhabitedTime < 1200` | 591.54 | 366.71 |
+| 144 regions | `InhabitedTime < 1200 AND Timestamp > 1700001000` | 330.54 | 63.64 |
+| 144 regions | `InhabitedTime < 1200` | 341.60 | 339.08 |
+| Generated terrain | `Palette contains stone` | 139.65 | 137.84 |
+| FastAnvil | `(Palette contains stone AND InhabitedTime > 1) OR (Status = full AND Timestamp > 1)` | 98.17 | 59.54 |
+
 ## Preview 3
 
 Windows x64 build `b6e5d67` used the same one-worker protocol, Java 2.9, machine and generated fixtures as preview 2. Process times include startup, file reads and writing output. A warmup pair precedes five measured pairs with alternating order. All 18 pairs agreed on sorted CSV rows or decoded RGBA pixels. The table shows medians. Memory is the peak working set sampled by the harness.

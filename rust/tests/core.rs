@@ -213,3 +213,49 @@ fn mask_bounds_match_naive_extrema() {
         }
     }
 }
+
+#[test]
+fn mixed_queries_only_decode_when_the_boolean_result_requires_it() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path().join("region");
+    fs::create_dir(&dir)?;
+    let mut writer = mca_selector::region::Writer::create(&dir.join("r.0.0.mca"))?;
+    writer.push(0, 123, &fixture::chunk(0, 0, false)?)?;
+    // A readable slot header, but no valid zlib payload. Coordinate and
+    // timestamp expressions can still decide the result without inflating it.
+    writer.push(1, 124, &[0, 0, 0, 2, 2, 0])?;
+    writer.finish()?;
+    let world = World::open(temp.path())?;
+    for (expression, hits) in [
+        ("Palette contains sand AND Timestamp=123", 1),
+        ("Timestamp=124 OR Status=full", 2),
+        ("NOT (Palette contains sand OR Timestamp=124)", 0),
+        ("Palette contains sand AND Circle contains 0;0;0", 1),
+        (
+            "Circle !contains 0;0;0 OR (Palette contains sand AND DataVersion=3465)",
+            2,
+        ),
+        (
+            "!(Circle !contains 0;0;0 OR (Timestamp=123 AND Biome contains plains))",
+            0,
+        ),
+        (
+            "Timestamp=123 AND (Biome contains plains OR (Circle contains 1;0;0 AND Status=empty))",
+            1,
+        ),
+    ] {
+        let selection = Query::parse(expression)?.run(&world, None)?;
+        assert_eq!(world.count_selected(&selection), hits, "{expression}");
+    }
+    for expression in [
+        "Palette contains sand OR Timestamp=123",
+        "Timestamp=124 AND Status=empty",
+        "InhabitedTime<10",
+    ] {
+        assert!(
+            Query::parse(expression)?.run(&world, None).is_err(),
+            "{expression}"
+        );
+    }
+    Ok(())
+}
