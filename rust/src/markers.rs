@@ -55,7 +55,7 @@ fn badge(text: String, tint: u32) -> Div {
 impl Studio {
     pub(super) fn marker_layer(&mut self, scene: &mut Scene) -> Legend {
         let mut legend = Legend::default();
-        if !self.map.structures || scene.tiles.len() > MAX_DETAIL {
+        if !self.map.structures || scene.header_color.is_some() || scene.tiles.len() > MAX_DETAIL {
             return legend;
         }
         let Some(world) = &self.world else {

@@ -13,6 +13,7 @@ pub(super) enum Field {
     BitWidth,
     TagIndex,
     Jump,
+    MapColor,
     Low,
     High,
     OverlayData,
@@ -45,6 +46,7 @@ impl Studio {
             Field::OverlayData => &mut self.map.data,
             Field::Low => &mut self.map.low,
             Field::High => &mut self.map.high,
+            Field::MapColor => &mut self.map.style.color,
             Field::Jump => &mut self.map.jump,
         }
     }
@@ -78,6 +80,7 @@ impl Studio {
             Field::OverlayData => ("overlay-data", &self.map.data),
             Field::Low => ("low", &self.map.low),
             Field::High => ("high", &self.map.high),
+            Field::MapColor => ("low-detail-color", &self.map.style.color),
             Field::Jump => ("jump", &self.map.jump),
         };
         let active = self.editing.as_ref().filter(|v| v.field == kind);
@@ -154,7 +157,11 @@ impl Studio {
                         self.act(Action::Filter(filter_panel::Purpose::Select), win, cx)
                     }
                     Field::Changes => self.act(Action::Job(Command::Change), win, cx),
-                    Field::RuleValue | Field::ChangeValue | Field::Sections | Field::Name => {}
+                    Field::MapColor
+                    | Field::RuleValue
+                    | Field::ChangeValue
+                    | Field::Sections
+                    | Field::Name => {}
                     Field::BitWidth => self.act(Action::Tag(Tool::Split(false)), win, cx),
                     Field::TagIndex => self.act(Action::Tag(Tool::Jump), win, cx),
                     Field::Value => {

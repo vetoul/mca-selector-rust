@@ -45,6 +45,7 @@ impl Timing {
         ready: usize,
         failed: usize,
         pending: usize,
+        view: &'static str,
     ) {
         if let Some((name, start)) = self.transition.take() {
             let prep_ms = start.elapsed().as_secs_f64() * 1000.;
@@ -67,9 +68,8 @@ impl Timing {
         }
         if ready > 0 && self.first {
             self.first = false;
-            self.log.event(format_args!(
-                "first_terrain ready={ready} visible={visible}"
-            ));
+            self.log
+                .event(format_args!("first_{view} ready={ready} visible={visible}"));
         }
         if pending == 0 {
             self.done = true;
@@ -83,7 +83,7 @@ impl Timing {
             let max = self.frames.last().copied().unwrap_or_default();
             let log = self.log.clone();
             window.on_next_frame(move |_,_|log.event(format_args!(
-                "desktop_ready visible={visible} ready={ready} failed={failed} intervals={count} p95_ms={p95:.2} max_ms={max:.2}"
+                "desktop_ready visible={visible} ready={ready} failed={failed} intervals={count} p95_ms={p95:.2} max_ms={max:.2} view={view}"
             )));
         }
     }

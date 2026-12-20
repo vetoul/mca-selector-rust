@@ -18,6 +18,8 @@ pub(super) struct Defaults {
     // Older installations shared this switch between both grids.
     grid: bool,
     #[serde(default)]
+    style: super::map_style::Style,
+    #[serde(default)]
     chunk_grid: Option<bool>,
     #[serde(default)]
     java_keys: bool,
@@ -46,10 +48,12 @@ impl Defaults {
             map.overlay.metric != Metric::Script,
             "Switch overlays before saving. Scripts are session only."
         );
+        map.style.validate()?;
         let overlay = map.parsed()?;
         ensure!(map.data.len() <= 4096, "Overlay data exceeds 4096 bytes");
         Ok(Self {
             grid: grid.regions,
+            style: map.style.clone(),
             chunk_grid: Some(grid.chunks),
             java_keys: map.java_keys,
             coordinates: map.coordinates.name().into(),
@@ -93,7 +97,9 @@ impl Defaults {
             water: self.water,
             altitude: self.altitude,
         };
+        self.style.validate()?;
         let mut settings = Settings {
+            style: self.style,
             java_keys: self.java_keys,
             coordinates: Coordinates::parse(&self.coordinates)?,
             active: self.active,
@@ -198,6 +204,11 @@ mod tests {
         assert!(Defaults::read(&path)?.is_none());
         assert!(!path.exists());
         let map = Settings {
+            style: super::super::map_style::Style {
+                level: 8,
+                color: "#123456".into(),
+                background: crate::viewport::Backdrop::Purple,
+            },
             coordinates: Coordinates::Edge,
             structures: true,
             hidden: ["monument".into()].into(),
@@ -231,6 +242,7 @@ mod tests {
         assert_eq!(crate::language::LANGUAGES[lang].code, "ja_JP");
         let (a, b, height, grid) = Defaults::read(&path)?.unwrap().restore()?;
         assert_eq!(a.overlay, map.parsed()?);
+        assert_eq!(a.style, map.style);
         assert_eq!(a.coordinates, Coordinates::Edge);
         assert!(a.overlay.smooth);
         assert!(a.structures && a.hidden.contains("monument"));
@@ -256,6 +268,14 @@ mod tests {
                 Defaults::capture(&Settings::default(), Display::default(), 56, Grid::both(on))?;
             let mut json = serde_json::to_value(settings)?;
             json.as_object_mut().unwrap().remove("chunk_grid");
+            json.as_object_mut().unwrap().remove("style");
+            assert_eq!(
+                serde_json::from_value::<Defaults>(json.clone())?
+                    .restore()?
+                    .0
+                    .style,
+                Settings::default().style
+            );
             assert_eq!(
                 serde_json::from_value::<Defaults>(json)?.restore()?.3,
                 Grid::both(on)

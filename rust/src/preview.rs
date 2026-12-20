@@ -50,7 +50,7 @@ impl Plan {
 }
 
 impl Studio {
-    pub(super) fn preview_tiles(&mut self) -> (Vec<Tile>, Option<Coverage>) {
+    pub(super) fn preview_tiles(&mut self, headers: bool) -> (Vec<Tile>, Option<Coverage>) {
         let Some(w) = &self.world else {
             return (vec![], None);
         };
@@ -66,11 +66,17 @@ impl Studio {
                     .get(self.camera, w, &self.selected, self.stroke.as_ref());
             return (vec![], Some(coverage));
         };
-        let plan = Plan::new(visible.len(), self.camera.scale);
+        // Header masks were indexed on open. Do not queue cache reads,
+        // decompression or structure scans when just showing occupancy.
+        let plan = if headers {
+            None
+        } else {
+            Plan::new(visible.len(), self.camera.scale)
+        };
         let workers = plan.map_or(0, |p| {
             p.workers(rayon::current_num_threads(), self.map.active)
         });
-        self.ready_tiles = 0;
+        self.ready_tiles = if headers { visible.len() } else { 0 };
         let mut tiles = Vec::with_capacity(visible.len());
         let can_queue = matches!(self.cache_clear, CacheClear::Idle);
         let mut queue = Vec::new();

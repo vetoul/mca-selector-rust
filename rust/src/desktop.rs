@@ -33,6 +33,8 @@ mod history_panel;
 mod inputs;
 #[path = "map_controls.rs"]
 mod map_controls;
+#[path = "map_style.rs"]
+mod map_style;
 #[path = "markers.rs"]
 mod markers;
 #[path = "preferences.rs"]
@@ -657,8 +659,14 @@ impl Studio {
 
     fn scene(&mut self) -> Scene {
         self.camera.constrain();
-        let (tiles, coverage) = self.preview_tiles();
+        let header_color = self
+            .map
+            .style
+            .header_color(self.camera.scale, self.map.active);
+        let (tiles, coverage) = self.preview_tiles(header_color.is_some());
         Scene {
+            background: self.map.style.background,
+            header_color: header_color.filter(|_| coverage.is_none()),
             mask_cache: self.mask_cache.clone(),
             camera: self.camera,
             tiles,
@@ -952,7 +960,7 @@ impl Studio {
         if self.world.is_none() {
             return;
         }
-        if self.camera.scale < viewport::TERRAIN_SCALE
+        if self.camera.region_mode()
             && e.modifiers.control
             && e.button == MouseButton::Left
             && self.tools.offset.is_none()
@@ -976,7 +984,7 @@ impl Studio {
                 if let Some(world) = &self.world {
                     self.stroke = Some(Stroke::new(
                         cell,
-                        self.camera.scale < 4.,
+                        self.camera.region_mode(),
                         e.button == MouseButton::Left,
                         world,
                     ));
@@ -990,7 +998,7 @@ impl Studio {
                 start: cell,
                 end: cell,
                 add: e.button == MouseButton::Left,
-                whole: self.camera.scale < 4.,
+                whole: self.camera.region_mode(),
             });
         }
         cx.notify();
@@ -1230,7 +1238,7 @@ impl Render for Studio {
         self.load_field_preview();
         let mut scene = self.scene();
         let legend = self.marker_layer(&mut scene);
-        let overview = scene.coverage.is_some();
+        let overview = scene.coverage.is_some() || scene.header_color.is_some();
         let loaded = self.world.is_some();
         if loaded && let Some(t) = &mut self.timing {
             t.frame(
@@ -1242,6 +1250,13 @@ impl Render for Studio {
                 self.ready_tiles,
                 self.failed.len(),
                 self.pending.len(),
+                if scene.coverage.is_some() {
+                    "coverage"
+                } else if scene.header_color.is_some() {
+                    "headers"
+                } else {
+                    "terrain"
+                },
             );
         }
         let (regions, total) = self
@@ -1309,6 +1324,12 @@ impl Render for Studio {
             && self.map.current().as_ref() == Some(overlay)
         {
             format!("{}   ·   {}", tr("Sum selection"), stats.sum)
+        } else if scene.header_color.is_some()
+            && !self.busy
+            && !self.error
+            && self.status == "World ready"
+        {
+            tr("Occupied chunks   ·   Adjust low detail in View").into()
         } else if self.camera.scale < viewport::TERRAIN_SCALE
             && !self.busy
             && !self.error
@@ -1333,7 +1354,7 @@ impl Render for Studio {
             .h_full()
             .min_w_0()
             .overflow_hidden()
-            .bg(rgb(0x0d141c))
+            .bg(rgb(self.map.style.background.colors()[0]))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::down))
@@ -1523,7 +1544,7 @@ impl Render for Studio {
             .when(loaded, |d| {
                 d.child(div().child(info))
                     .child(div().ml_4().text_color(rgb(ACCENT)).child(tr(
-                        if self.camera.scale < 4. {
+                        if self.camera.region_mode() {
                             "Region mode"
                         } else {
                             "Chunk mode"

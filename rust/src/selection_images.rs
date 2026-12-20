@@ -11,6 +11,7 @@ const MAX_BYTES: usize = 16 * 1024 * 1024;
 pub(super) enum Layer {
     Selection,
     Paste,
+    Presence(u32),
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Hash)]
@@ -32,10 +33,12 @@ impl Key {
         let mut bgra = match self.layer {
             Layer::Selection => [0xd5, 0xf8, 0x27, 0],
             Layer::Paste => [0x37, 0xb5, 0xff, 0],
+            Layer::Presence(rgb) => rgb.to_le_bytes(),
         };
         let alpha = match self.layer {
             Layer::Selection => 148u8,
             Layer::Paste => 172,
+            Layer::Presence(_) => 255,
         };
         let mut data = image::RgbaImage::from_pixel(side as u32, side as u32, image::Rgba(bgra));
         if self.shift != 0 {
@@ -119,6 +122,7 @@ impl MaskCache {
         let color = match layer {
             Layer::Selection => 0x27f8d500,
             Layer::Paste => 0xffb53700,
+            Layer::Presence(rgb) => rgb << 8,
         };
         win.paint_quad(gpui::fill(
             bounds,
@@ -184,6 +188,46 @@ mod tests {
                     }
                 );
             }
+        }
+    }
+
+    #[test]
+    fn header_mask_uses_the_selected_color_and_preserves_holes() {
+        let mut mask = Mask::default();
+        mask.set(31, true);
+        mask.set(1023, true);
+        let key = Key {
+            mask,
+            layer: Layer::Presence(0x123456),
+            shift: 0,
+        };
+        let full = key.render();
+        for (i, pixel) in full
+            .as_bytes(0)
+            .unwrap()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .enumerate()
+        {
+            assert_eq!(
+                pixel,
+                [0x56, 0x34, 0x12, if mask.contains(i) { 255 } else { 0 }]
+            );
+        }
+        for shift in [1, 2] {
+            let small = Key { shift, ..key }.render();
+            let occupied = small
+                .as_bytes(0)
+                .unwrap()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .copied()
+                .filter(|p| p[3] > 0)
+                .count();
+            assert_eq!(occupied, 2);
         }
     }
 

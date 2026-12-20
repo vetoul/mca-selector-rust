@@ -40,6 +40,19 @@ const LABELS: &[(&str, &str)] = &[
     ("CHUNK OVERLAY", "status.overlay"),
     ("Shade", "dialog.settings.rendering.shade"),
     ("Clear cache", "menu.view.clear_cache"),
+    (
+        "LOW DETAIL ZOOM LEVEL",
+        "dialog.settings.rendering.zoom_level.low_detail_zoom_level",
+    ),
+    (
+        "LOW DETAIL COLOR",
+        "dialog.settings.rendering.zoom_level.low_detail_color",
+    ),
+    (
+        "BACKGROUND PATTERN",
+        "dialog.settings.rendering.background.background_pattern",
+    ),
+    ("Reset", "dialog.settings.reset"),
     ("Reset zoom", "menu.view.reset_zoom"),
     ("Chunk grid", "menu.view.chunk_grid"),
     ("Region grid", "menu.view.region_grid"),

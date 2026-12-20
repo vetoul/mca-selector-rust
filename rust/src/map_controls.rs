@@ -14,6 +14,9 @@ pub(super) enum Control {
     Shading,
     Water,
     Altitude,
+    Detail(u8),
+    Backdrop(viewport::Backdrop),
+    ColorReset,
     Refresh,
     Coordinates,
     Markers,
@@ -22,6 +25,7 @@ pub(super) enum Control {
 }
 pub(super) struct Settings {
     pub open: bool,
+    pub style: map_style::Style,
     pub java_keys: bool,
     pub coordinates: Coordinates,
     pub structures: bool,
@@ -37,6 +41,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             open: false,
+            style: Default::default(),
             java_keys: false,
             coordinates: Coordinates::Off,
             structures: false,
@@ -181,6 +186,18 @@ impl Studio {
                         self.status = e.to_string();
                     }
                 }
+                return;
+            }
+            Control::Detail(level) => {
+                self.map.style.level = level;
+                return;
+            }
+            Control::Backdrop(background) => {
+                self.map.style.background = background;
+                return;
+            }
+            Control::ColorReset => {
+                self.map.style.color = map_style::Style::default().color;
                 return;
             }
             Control::Shading => self.display.shading = !self.display.shading,
@@ -387,6 +404,8 @@ impl Studio {
                         Action::Map(Control::Refresh),
                         false,
                     ))
+                    .child(divider())
+                    .child(self.style_panel(cx))
                     .child(divider())
                     .child(button(
                         cx,

@@ -5,6 +5,10 @@ use mca_selector::{
 };
 use std::sync::Arc;
 
+#[path = "background.rs"]
+mod background;
+pub use background::Backdrop;
+
 #[path = "coverage.rs"]
 mod coverage;
 pub use coverage::{Coverage, CoverageCache};
@@ -113,8 +117,11 @@ impl Camera {
         hit.unwrap_or(cell)
     }
 
+    pub fn region_mode(self) -> bool {
+        self.scale < 4.
+    }
     pub fn reset_zoom(&mut self, focus: Option<(i32, i32)>) {
-        if self.scale < TERRAIN_SCALE
+        if self.region_mode()
             && let Some((x, z)) = focus
         {
             self.x = f64::from(x) + 0.5;
@@ -361,6 +368,8 @@ use selection_images::Layer;
 pub use selection_images::MaskCache;
 
 pub struct Scene {
+    pub background: Backdrop,
+    pub header_color: Option<u32>,
     pub mask_cache: std::rc::Rc<std::cell::RefCell<MaskCache>>,
     pub camera: Camera,
     pub tiles: Vec<Tile>,
@@ -377,8 +386,23 @@ fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
 fn quad(win: &mut Window, x: f32, y: f32, w: f32, h: f32, c: u32) {
     win.paint_quad(fill(rect(x, y, w, h), rgba(c)));
 }
+/// Paint whole horizontal runs with sharp, shared pixel boundaries.
+/// At large magnifications a filtered 32×32 mask would blend adjacent
+/// chunks and sample beyond the edges of the texture atlas.
+fn spans(mask: Mask, mut visit: impl FnMut(u32, u32, u32)) {
+    for z in 0..32u32 {
+        let mut row = (mask.0[(z / 2) as usize] >> ((z & 1) * 32)) as u32;
+        while row != 0 {
+            let first = row.trailing_zeros();
+            let end = first + (row >> first).trailing_ones();
+            visit(z, first, end);
+            row &= u32::MAX.checked_shl(end).unwrap_or(0);
+        }
+    }
+}
 impl Scene {
     pub fn paint(self, b: Bounds<Pixels>, win: &mut Window) {
+        self.background.paint(b, win);
         let mut masks = self.mask_cache.borrow_mut();
         let cam = self.camera;
         let s = cam.scale as f32;
@@ -411,7 +435,27 @@ impl Scene {
                 (x + edge).round() - x.round(),
                 (y + edge).round() - y.round(),
             );
-            if let Some(image) = tile.image {
+            let runs = |win: &mut Window, mask, tint, border| {
+                spans(mask, |row, start, end| {
+                    let a = (x + start as f32 * s).round();
+                    let t = (y + row as f32 * s).round();
+                    let w = (x + end as f32 * s).round() - a;
+                    let h = (y + (row + 1) as f32 * s).round() - t;
+                    quad(win, a, t, w, h, tint);
+                    if border {
+                        outline(win, a, t, w, h, 0x79fff173);
+                    }
+                });
+            };
+            if let Some(color) = self.header_color {
+                if tile.present == Mask::FULL {
+                    win.paint_quad(fill(bounds, rgba((color << 8) | 255)));
+                } else if s >= 2. {
+                    runs(win, tile.present, (color << 8) | 255, false);
+                } else if !tile.present.is_empty() {
+                    masks.paint(win, bounds, tile.present, Layer::Presence(color), s);
+                }
+            } else if let Some(image) = tile.image {
                 let _ = win.paint_image(bounds, bounds, Default::default(), image, 0, false);
             } else {
                 let alpha = 54 + tile.present.len() * 160 / 1024;
@@ -427,26 +471,7 @@ impl Scene {
             } else if s < 4. {
                 masks.paint(win, bounds, mask, Layer::Selection, s);
             } else {
-                for dz in 0..32 {
-                    let mut col = 0;
-                    while col < 32 {
-                        if !mask.contains(dz * 32 + col) {
-                            col += 1;
-                            continue;
-                        }
-                        let start = col;
-                        while col < 32 && mask.contains(dz * 32 + col) {
-                            col += 1;
-                        }
-                        let a = x + start as f32 * s;
-                        let t = y + dz as f32 * s;
-                        let w = (col - start) as f32 * s;
-                        quad(win, a, t, w, s, 0x27f8d584);
-                        if s > 6. {
-                            outline(win, a, t, w, s, 0x79fff173);
-                        }
-                    }
-                }
+                runs(win, mask, 0x27f8d584, s > 6.);
             }
         }
         self.grid.paint(win, cam, (left, top), (width, height));
@@ -552,6 +577,46 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn occupied_spans_stop_at_each_rows_last_chunk() {
+        let mut m = Mask::default();
+        for i in [0, 1, 5, 31, 32, 63, 1023] {
+            m.set(i, true);
+        }
+        let mut rows = vec![];
+        spans(m, |z, start, end| rows.push((z, start, end)));
+        assert_eq!(
+            rows,
+            [
+                (0, 0, 2),
+                (0, 5, 6),
+                (0, 31, 32),
+                (1, 0, 1),
+                (1, 31, 32),
+                (31, 31, 32)
+            ]
+        );
+        let mut count = 0;
+        spans(Mask::FULL, |z, start, end| {
+            assert_eq!((z, start, end), (count, 0, 32));
+            count += 1;
+        });
+        assert_eq!(count, 32);
+        spans(Mask::default(), |_, _, _| panic!("empty row was painted"));
+    }
+
+    #[test]
+    fn region_zoom_targets_the_cursor_and_detail_zoom_keeps_the_center() {
+        let mut cam = Camera {
+            scale: 1.,
+            ..Default::default()
+        };
+        cam.reset_zoom(Some((-123, 567)));
+        assert_eq!((cam.x, cam.z, cam.scale), (-122.5, 567.5, 16.));
+        cam.reset_zoom(Some((0, 0)));
+        assert_eq!((cam.x, cam.z), (-122.5, 567.5));
+    }
+
     #[test]
     fn freehand_stroke_is_continuous_and_invertible_across_region_zero() {
         let world = World {
