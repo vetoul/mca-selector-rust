@@ -2902,6 +2902,7 @@ dependencies = [
  "rfd",
  "rusqlite",
  "serde",
+ "serde_json",
  "tempfile",
  "twox-hash",
  "wgpu 29.0.4",

@@ -1,0 +1,186 @@
+//! Explicit desktop defaults. A preset contains display options only. Never
+//! persist world paths, selections, pasted data, filters or pending changes.
+use super::{Settings, Studio, VerticalView, coordinates::Coordinates};
+use anyhow::{Result, bail, ensure};
+use mca_selector::{
+    overlay::Metric,
+    tiles::{Display, cache_path},
+};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Defaults {
+    grid: bool,
+    coordinates: String,
+    view: String,
+    height: i32,
+    shading: bool,
+    water: bool,
+    altitude: bool,
+    metric: String,
+    low: i64,
+    high: i64,
+    data: String,
+    active: bool,
+}
+
+impl Defaults {
+    pub fn capture(map: &Settings, display: Display, height: i32, grid: bool) -> Result<Self> {
+        let overlay = map.parsed()?;
+        ensure!(map.data.len() <= 4096, "Overlay data exceeds 4096 bytes");
+        Ok(Self {
+            grid,
+            coordinates: map.coordinates.name().into(),
+            view: match display.view {
+                VerticalView::Surface => "top",
+                VerticalView::Layer(_) => "layer",
+                VerticalView::Below(_) => "below",
+                VerticalView::Caves(_) => "caves",
+            }
+            .into(),
+            height,
+            shading: display.shading,
+            water: display.water,
+            altitude: display.altitude,
+            metric: overlay.metric.name().into(),
+            low: overlay.low,
+            high: overlay.high,
+            data: map.data.clone(),
+            active: map.active,
+        })
+    }
+    fn restore(self) -> Result<(Settings, Display, i32, bool)> {
+        ensure!(
+            (-2048..=2047).contains(&self.height),
+            "Invalid saved height"
+        );
+        ensure!(self.data.len() <= 4096, "Invalid saved overlay data");
+        let view = match self.view.as_str() {
+            "top" => VerticalView::Surface,
+            "below" => VerticalView::Below(self.height),
+            "layer" => VerticalView::Layer(self.height),
+            "caves" => VerticalView::Caves(self.height),
+            _ => bail!("Unknown saved view"),
+        };
+        let display = Display {
+            view,
+            shading: self.shading,
+            water: self.water,
+            altitude: self.altitude,
+        };
+        let mut settings = Settings {
+            coordinates: Coordinates::parse(&self.coordinates)?,
+            active: self.active,
+            data: self.data,
+            low: self.low.to_string(),
+            high: self.high.to_string(),
+            overlay: mca_selector::overlay::Overlay::preset(Metric::parse(&self.metric)?),
+            ..Settings::default()
+        };
+        settings.overlay = settings.parsed()?;
+        Ok((settings, display, self.height, self.grid))
+    }
+    fn path() -> Result<PathBuf> {
+        Ok(cache_path()?.with_file_name("settings.sqlite"))
+    }
+    fn read(path: &Path) -> Result<Option<Self>> {
+        if !path.try_exists()? {
+            return Ok(None);
+        }
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.busy_timeout(Duration::from_millis(30))?;
+        let text:Option<String>=db.query_row(
+            "SELECT body FROM preferences WHERE key='map-v1' AND length(cast(body as blob)) <= 65536",
+            [], |row|row.get(0)
+        ).optional()?;
+        Ok(text.map(|s| serde_json::from_str(&s)).transpose()?)
+    }
+    fn write(&self, path: &Path) -> Result<()> {
+        let mut db = Connection::open(path)?;
+        db.busy_timeout(Duration::from_secs(2))?;
+        let txn = db.transaction()?;
+        txn.execute_batch("CREATE TABLE IF NOT EXISTS preferences(key TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;")?;
+        txn.execute(
+            "INSERT INTO preferences(key,body) VALUES('map-v1',?1)
+            ON CONFLICT(key) DO UPDATE SET body=excluded.body",
+            [serde_json::to_string(self)?],
+        )?;
+        txn.commit()?;
+        Ok(())
+    }
+    pub fn save(&self) -> Result<()> {
+        self.write(&Self::path()?)
+    }
+    pub fn load(studio: &mut Studio) -> Result<()> {
+        if let Some(saved) = Self::read(&Self::path()?)? {
+            (studio.map, studio.display, studio.height, studio.grid) = saved.restore()?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mca_selector::overlay::Overlay;
+    #[test]
+    fn save_reopen_and_replace_view() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("defaults.sqlite");
+        assert!(Defaults::read(&path)?.is_none());
+        assert!(!path.exists());
+        let mut map = Settings {
+            coordinates: Coordinates::Edge,
+            active: true,
+            open: true,
+            overlay: Overlay::preset(Metric::Blocks),
+            data: "stone,dirt".into(),
+            low: "15".into(),
+            high: "400".into(),
+            ..Default::default()
+        };
+        map.jump = "16 32".into();
+        let display = Display {
+            view: VerticalView::Caves(-16),
+            altitude: false,
+            ..Default::default()
+        };
+        Defaults::capture(&map, display, -16, false)?.write(&path)?;
+        let (a, b, height, grid) = Defaults::read(&path)?.unwrap().restore()?;
+        assert_eq!(a.overlay, map.parsed()?);
+        assert_eq!(a.coordinates, Coordinates::Edge);
+        assert!(!a.open && a.active && !grid && !b.altitude);
+        assert_eq!(a.jump, Settings::default().jump);
+        assert_eq!((b.view, height), (display.view, -16));
+        Defaults::capture(&Settings::default(), Display::default(), 56, true)?.write(&path)?;
+        let (a, b, _, grid) = Defaults::read(&path)?.unwrap().restore()?;
+        assert!(!a.active && grid);
+        assert_eq!(b.view, VerticalView::Surface);
+        Ok(())
+    }
+    #[test]
+    fn reject_corrupt_preferences_before_installing() -> Result<()> {
+        let defaults =
+            || Defaults::capture(&Settings::default(), Display::default(), 56, true).unwrap();
+        let mut s = defaults();
+        s.height = i32::MAX;
+        assert!(s.restore().is_err());
+        let mut s = defaults();
+        s.low = s.high;
+        assert!(s.restore().is_err());
+        let mut s = defaults();
+        s.coordinates = "unknown".into();
+        assert!(s.restore().is_err());
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("settings.sqlite");
+        std::fs::write(&path, b"bad sqlite")?;
+        assert!(Defaults::read(&path).is_err());
+        assert_eq!(std::fs::read(path)?, b"bad sqlite");
+        Ok(())
+    }
+}

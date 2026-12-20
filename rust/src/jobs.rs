@@ -215,7 +215,10 @@ pub fn run(
             display,
             if count == 0 { &all } else { &selection },
         )?;
-        return Ok(Update::Done(format!("Rendered {rendered} regions")));
+        return Ok(Update::Done(format!(
+            "Rendered {rendered} region{}",
+            if rendered == 1 { "" } else { "s" }
+        )));
     }
     if matches!(action, Command::Swap) {
         anyhow::ensure!(count == 2, "Select exactly two existing chunks to swap");

@@ -8,6 +8,8 @@ A native Windows editor for Java Edition Anvil worlds, written in Rust. This is 
 
 Open **MCA Selector.exe**, then choose **Open world** or **Try sample world**. The sample is generated locally. Choose a folder containing a Java save, a dimension directory or a standalone region directory. Use **Switch dimension** when multiple dimensions are present.
 
+Use **View → Save view defaults** to remember the grid, coordinates, terrain height and mode, shading and overlay across restarts. The local settings database is separate from the terrain cache. It excludes world paths, selections and editing commands.
+
 | Control | Effect |
 |---|---|
 | Left drag, right drag | Add or subtract chunks. At low zoom, select whole regions. |
@@ -15,6 +17,8 @@ Open **MCA Selector.exe**, then choose **Open world** or **Try sample world**. T
 | Scroll wheel, middle drag | Zoom around the pointer, pan |
 | WASD or arrow keys, Shift | Pan, hold Shift for larger steps |
 | Ctrl+G, Ctrl+0 | Jump to coordinates, reset zoom to 100% |
+| E | Open or close view settings |
+| K | Cycle block coordinates through Dynamic, Edge, Grid and Off. Dynamic puts labels on the edges when zoomed out. |
 | N | Cycle overlay metrics |
 | F, G, H | Fit the world, toggle the grid, toggle the activity overlay |
 | Ctrl+A, I, C, Ctrl+Z | Select all, invert, clear, undo |
@@ -95,7 +99,7 @@ The Cargo suite uses synthetic fixtures. For an independent check with the [Fast
 
 For the generated 1.12.2 fixture, run `python scripts/validate_legacy.py "target/package/MCA Selector/mca-selector-cli.exe" PATH_TO_MCA_SELECTOR_2.9.jar` with the same Python dependencies. It checks 65,536 block states, all timestamps, unselected payloads, numeric biome changes and four selection queries against the Java CLI. Omit the JAR for a Rust-only check.
 
-Independent checks include Java 2.9 CSV comparisons, cross-codec reads, renderer pixel comparisons, malformed regions, external records, staged outputs and cross-dimension preservation. The executable is a preview. Known gaps include partial imports with structure references, direct Java clipboard interchange, scripted filters, some older block and biome mappings, scripted overlays, preferences, translations and broad real-save testing. Do not use it as the only copy of a world.
+Independent checks include Java 2.9 CSV comparisons, cross-codec reads, renderer pixel comparisons, malformed regions, external records, staged outputs and cross-dimension preservation. The executable is a preview. Known gaps include partial imports with structure references, direct Java clipboard interchange, scripted filters, some older block and biome mappings, scripted overlays, translations and broad real-save testing. Do not use it as the only copy of a world.
 
 ## Attribution
 

@@ -16,10 +16,14 @@ use std::{
     sync::{Arc, mpsc},
 };
 
+#[path = "coordinates.rs"]
+mod coordinates;
 #[path = "inputs.rs"]
 mod inputs;
 #[path = "map_controls.rs"]
 mod map_controls;
+#[path = "preferences.rs"]
+mod preferences;
 #[path = "tag_editor.rs"]
 mod tag_editor;
 #[path = "tools_panel.rs"]
@@ -198,6 +202,10 @@ impl Studio {
             images: Default::default(),
             failed: Default::default(),
         };
+        if let Err(err) = preferences::Defaults::load(&mut studio) {
+            studio.error = true;
+            studio.status = format!("Using factory defaults   ·   {err}");
+        }
         if let Some(p) = path {
             studio.start("Opening world", move || {
                 Ok(Update::Opened(Arc::new(World::open_dimension(
@@ -347,7 +355,10 @@ impl Studio {
                         }
                         Ok(Update::Cleared(count)) => {
                             self.reset_tiles(win);
-                            self.status = format!("Cleared {count} cached tiles");
+                            self.status = format!(
+                                "Cleared {count} cached tile{}",
+                                if count == 1 { "" } else { "s" }
+                            );
                         }
                         Ok(Update::Done(msg)) => self.status = msg,
                         Ok(Update::Cancelled) => self.status = "Ready".into(),
@@ -748,6 +759,8 @@ impl Studio {
                 "g" if k.modifiers.control && self.world.is_some() => {
                     Some(Action::Map(Control::Focus))
                 }
+                "e" if self.world.is_some() => Some(Action::Map(Control::Panel)),
+                "k" if !k.modifiers.control => Some(Action::Map(Control::Coordinates)),
                 "g" => Some(Action::Grid),
                 "n" if !k.modifiers.control => Some(Action::Map(Control::Cycle)),
                 "0" if k.modifiers.control => Some(Action::Map(Control::ResetZoom)),
@@ -953,7 +966,9 @@ impl Render for Studio {
                 )
                 .size_full(),
             );
-        if !loaded {
+        if loaded {
+            map = map.children(self.map.coordinates.render(self.camera));
+        } else {
             map = map.child(
                 div()
                     .absolute()

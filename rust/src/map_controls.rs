@@ -1,4 +1,4 @@
-use super::*;
+use super::{coordinates::Coordinates, preferences::Defaults, *};
 use mca_selector::overlay::{Metric, Overlay};
 
 #[derive(Clone, Copy)]
@@ -14,9 +14,12 @@ pub(super) enum Control {
     Water,
     Altitude,
     Refresh,
+    Coordinates,
+    Save,
 }
 pub(super) struct Settings {
     pub open: bool,
+    pub coordinates: Coordinates,
     pub active: bool,
     pub overlay: Overlay,
     pub data: String,
@@ -28,6 +31,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             open: false,
+            coordinates: Coordinates::Off,
             active: false,
             overlay: Overlay::preset(Metric::InhabitedTime),
             data: String::new(),
@@ -38,6 +42,14 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    pub fn parsed(&self) -> anyhow::Result<Overlay> {
+        let overlay = Overlay::parse(self.overlay.metric, &self.low, &self.high, None)?;
+        if overlay.metric.default_data().is_some() {
+            overlay.with_data(&self.data)
+        } else {
+            Ok(overlay)
+        }
+    }
     pub fn current(&self) -> Option<Overlay> {
         self.active.then(|| self.overlay.clone())
     }
@@ -110,26 +122,35 @@ impl Studio {
                 self.status = format!("Overlay   ·   {}", overlay.metric.name());
                 self.map.overlay = overlay;
             }
-            Control::Apply => {
-                match Overlay::parse(self.map.overlay.metric, &self.map.low, &self.map.high, None)
-                    .and_then(|overlay| {
-                        if overlay.metric.default_data().is_some() {
-                            overlay.with_data(&self.map.data)
-                        } else {
-                            Ok(overlay)
-                        }
-                    }) {
-                    Ok(overlay) => {
-                        self.map.overlay = overlay;
-                        self.map.active = true;
-                        self.status = "Overlay updated".into();
-                    }
+            Control::Apply => match self.map.parsed() {
+                Ok(overlay) => {
+                    self.map.overlay = overlay;
+                    self.map.active = true;
+                    self.status = "Overlay updated".into();
+                }
+                Err(e) => {
+                    self.status = e.to_string();
+                    self.error = true;
+                    return;
+                }
+            },
+            Control::Coordinates => {
+                self.map.coordinates = self.map.coordinates.next();
+                self.status = format!("Block coordinates   ·   {}", self.map.coordinates.name());
+                return;
+            }
+            Control::Save => {
+                match Defaults::capture(&self.map, self.display, self.height, self.grid) {
+                    Ok(defaults) => self.start("Saving view defaults…", move || {
+                        defaults.save()?;
+                        Ok(Update::Done("View defaults saved".into()))
+                    }),
                     Err(e) => {
-                        self.status = e.to_string();
                         self.error = true;
-                        return;
+                        self.status = e.to_string();
                     }
                 }
+                return;
             }
             Control::Shading => self.display.shading = !self.display.shading,
             Control::Water => self.display.water = !self.display.water,
@@ -178,6 +199,23 @@ impl Studio {
                                 Action::Map(Control::ResetZoom),
                                 false,
                             )),
+                    )
+                    .child(divider())
+                    .child(label("BLOCK COORDINATES"))
+                    .child(
+                        row()
+                            .child(button(
+                                cx,
+                                "Cycle  ·  K",
+                                Action::Map(Control::Coordinates),
+                                false,
+                            ))
+                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .text_color(rgb(ACCENT))
+                                    .child(self.map.coordinates.name()),
+                            ),
                     )
                     .child(divider())
                     .child(label("CHUNK OVERLAY"))
@@ -263,6 +301,16 @@ impl Studio {
                         "Refresh visible tiles",
                         Action::Map(Control::Refresh),
                         false,
+                    ))
+                    .child(divider())
+                    .child(button(
+                        cx,
+                        "Save view defaults",
+                        Action::Map(Control::Save),
+                        false,
+                    ))
+                    .child(hint(
+                        "Remember shading, height, grid, coordinates and overlay at startup.",
                     ))
                     .child(divider())
                     .child(label("TERRAIN CACHE"))
