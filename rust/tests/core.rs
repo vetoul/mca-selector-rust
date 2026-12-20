@@ -33,6 +33,60 @@ fn csv_round_trip_and_negative_boundaries() -> Result<()> {
 }
 
 #[test]
+fn player_location_and_spawn_filter_only_uuid_files_in_matching_dimension() -> Result<()> {
+    use flate2::{Compression, write::GzEncoder};
+    use std::io::Write;
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().join("world");
+    fixture::generate(&dir, 1, false)?;
+    let w = World::open(&dir)?;
+    let players = dir.join("playerdata");
+    fs::create_dir(&players)?;
+    let write = |id: u32, data: fastnbt::Value| -> Result<()> {
+        let path = players.join(format!("{id:08x}-0000-0000-0000-000000000000.dat"));
+        let mut stream = GzEncoder::new(fs::File::create_new(path)?, Compression::fast());
+        stream.write_all(&fastnbt::to_bytes(&data)?)?;
+        stream.finish()?;
+        Ok(())
+    };
+    write(
+        1,
+        fastnbt::nbt!({"Pos":[31.9,60.0,65.4],"Dimension":"minecraft:overworld",
+        "SpawnX":64,"SpawnZ":128,"SpawnDimension":"minecraft:overworld"}),
+    )?;
+    write(
+        2,
+        fastnbt::nbt!({"Pos":[126.0,40.0,20.0],"Dimension":-1,
+        "respawn":{"pos":[I;16,72,17],"dimension":"minecraft:overworld"}}),
+    )?;
+    write(
+        3,
+        fastnbt::nbt!({"Pos":[-0.5,63.0,3.5],"Dimension":"minecraft:overworld"}),
+    )?;
+    fs::write(players.join("unrelated.dat"), b"ignore this")?;
+    let select = |name: &str, dim: &str| -> Result<Selection> {
+        Query::parse(&format!("{name} contains \"{};{dim}\"", players.display()))?.run(&w, None)
+    };
+    let s = select("PlayerLocation", "minecraft:overworld")?;
+    assert_eq!(w.count_selected(&s), 1);
+    assert!(s.contains(1, 4));
+    let s = select("PlayerSpawn", "minecraft:overworld")?;
+    assert_eq!(w.count_selected(&s), 2);
+    assert!(s.contains(4, 8) && s.contains(1, 1));
+    assert!(select("PlayerLocation", "-1")?.contains(7, 1));
+    assert!(select("PlayerSpawn", "-1")?.regions.is_empty());
+    assert_eq!(
+        w.count_selected(
+            &Query::parse("Timestamp > 2020-01-01 AND Timestamp < \"2024-04-01 15:00:00\"")?
+                .run(&w, None)?
+        ),
+        1024
+    );
+    assert!(Query::parse("Timestamp < 2023-02-29").is_err());
+    Ok(())
+}
+
+#[test]
 fn selection_expansion_matches_exact_disc_across_region_edges() -> Result<()> {
     let mut sel = Selection::default();
     for z in -39..38 {
@@ -94,6 +148,7 @@ fn generated_world_filters() -> Result<()> {
     assert_eq!(w.count, 1024);
     for (expr, n) in [
         ("xPos=1 OR xPos=2 AND zPos>29", 34),
+        ("Border > 0", 124),
         ("!(xPos=1 OR xPos=2) AND zPos>29", 60),
         ("Circle contains \"0;0;2\"", 8),
         ("Palette contains sand", 256),

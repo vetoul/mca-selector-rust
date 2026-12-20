@@ -44,7 +44,8 @@ Use `mca-selector-cli.exe` from the Windows package. Run `--help` for options. T
 ./mca-selector-cli.exe -m cache -w WorldCopy --dimension the_nether
 ```
 
-* Filters include coordinates, DataVersion, InhabitedTime, LastUpdate, Timestamp (epoch seconds), Compression, LightPopulated, Border, Circle, Selection, Status, Palette, Biome, Structures, Entities, #Entities, #ProtoEntities and #TileEntities. Use parentheses, AND, OR, !, numeric comparisons, contains, !contains and intersects. Some filters only cover modern storage layouts.
+* Filters include coordinates, DataVersion, InhabitedTime, LastUpdate, Timestamp (epoch seconds or local `YYYY-MM-DD HH:MM:SS`), Compression, LightPopulated, Border, Circle, Selection, PlayerLocation, PlayerSpawn, Status, Palette, Biome, Structures, Entities, #Entities, #ProtoEntities and #TileEntities. Use parentheses, AND, OR, !, numeric comparisons, contains, !contains and intersects. Some filters only cover modern storage layouts.
+* Player filters read UUID-named files, for example `PlayerLocation contains "WorldCopy/playerdata;minecraft:overworld"`. Numeric dimensions such as `-1` are supported.
 * CSV uses the original semicolon-separated format with optional `inverted` header. `--radius` expands a finite selection by up to 128 chunks.
 * Import fills absent chunks unless `--overwrite` is specified. Use `--source-selection` for the source and `--selection` to restrict destinations. The two dimensions can be set independently with `--source-dimension` and `--dimension`. X and Z offsets are in chunks.
 * Swap requires exactly two existing chunks. Horizontal moves translate known positions in terrain, entities, structure data and POI, including external records. Maps, commands, UUIDs, unknown mod tags and records outside the selection stay unchanged. Avoid duplicating entities within a world.

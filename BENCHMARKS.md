@@ -62,3 +62,10 @@ Starting with the same 14,758-row CSV, a radius of 32 chunks and one worker, the
 target/release/mca-selector.exe -m select -w target/bench-world -q 'InhabitedTime < 1200' -o centers.csv
 target/release/mca-selector.exe -m select -w target/bench-world -s centers.csv --radius 32 --process-threads 1 -o expanded.csv
 ```
+
+## Filter compatibility
+
+On the 16-region island fixture, Java 2.9 and Rust matched for circle, inhabited time and status, biome, quoted block palette, DataVersion with yPos, local timestamp, four synthetic player locations and four spawn points. This included negative fractional player positions. Two intentional differences surfaced.
+
+* The 2.9 region shortcut skipped a valid chunk at (−1, 0). The newer upstream coordinate matcher checks the whole region. Rust evaluates the stored coordinates.
+* With `minecraft:full`, the 2.9 border filter selected all 16,384 chunks for `Border > 0`. Rust selected the 508 perimeter chunks. Testing the [proposed Java fix](https://github.com/Querz/mcaselector/pull/637) on the release classpath produced the same 508 coordinates. Separate one-region checks preserved the results for `full` and `features`.

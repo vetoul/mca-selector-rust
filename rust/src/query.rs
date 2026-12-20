@@ -173,6 +173,13 @@ impl Parser {
                 }
                 Ok(Test::Circle(op == Op::All, circles))
             }
+            "playerlocation" | "playerspawn" => {
+                ensure!(contains, "Player filters expect contains or !contains");
+                Ok(Test::Selection(
+                    op == Op::All,
+                    crate::players::load(&value, field == "playerspawn")?,
+                ))
+            }
             "selection" => {
                 ensure!(contains, "Selection expects contains or !contains");
                 Ok(Test::Selection(
@@ -199,6 +206,7 @@ impl Parser {
                 let number = match field.as_str() {
                     "inhabitedtime" | "lastupdate" => duration(&value)?,
                     "compression" => compression(&value)?,
+                    "timestamp" => timestamp(&value)?,
                     _ => value.parse().context("expected an integer")?,
                 };
                 Ok(Test::Number(field, op, number))
@@ -207,6 +215,31 @@ impl Parser {
         }
     }
 }
+pub(crate) fn timestamp(input: &str) -> Result<i64> {
+    use jiff::{
+        civil::{Date, Time},
+        tz::TimeZone,
+    };
+    let input = input.trim();
+    if let Ok(n) = input.parse::<i64>() {
+        return Ok(n);
+    }
+    let (day, clock) = input.split_once(' ').unwrap_or((input, "00"));
+    let date = Date::strptime("%Y-%m-%d", day)?;
+    let format = match clock.len() {
+        2 => "%H",
+        5 => "%H:%M",
+        8 => "%H:%M:%S",
+        _ => bail!("expected YYYY-MM-DD HH:MM:SS or epoch seconds"),
+    };
+    let time = Time::strptime(format, clock)?;
+    Ok(date
+        .to_datetime(time)
+        .to_zoned(TimeZone::system())?
+        .timestamp()
+        .as_second())
+}
+
 pub(crate) fn duration(s: &str) -> Result<i64> {
     if let Ok(n) = s.parse() {
         return Ok(n);

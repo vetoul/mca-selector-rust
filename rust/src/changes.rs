@@ -1,4 +1,4 @@
-use crate::query::{compression, duration};
+use crate::query::{compression, duration, timestamp};
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::Value;
 use std::collections::HashMap;
@@ -49,7 +49,7 @@ impl Changes {
                 "status" if !v.is_empty() => {
                     out.fields.push(("Status", Value::String(v.to_owned())))
                 }
-                "timestamp" => out.timestamp = Some(v.parse()?),
+                "timestamp" => out.timestamp = Some(timestamp(v)?.try_into()?),
                 "compression" => {
                     let codec = compression(v)? as u8;
                     ensure!(matches!(codec & 127, 1..=4), "unsupported codec {v}");
