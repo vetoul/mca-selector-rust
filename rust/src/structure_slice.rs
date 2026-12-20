@@ -107,14 +107,7 @@ fn bounds(value: &Value) -> Result<[i32; 6]> {
     let Some(Value::IntArray(bb)) = get(value, "BB") else {
         bail!("structure piece missing a bounding box")
     };
-    let data: [i32; 6] = bb[..]
-        .try_into()
-        .context("invalid structure bounding box length")?;
-    ensure!(
-        (0..3).all(|i| data[i] <= data[i + 3]),
-        "reversed structure bounding box"
-    );
-    Ok(data)
+    crate::structures::box_coordinates(bb)
 }
 fn included(bb: [i32; 6], slice: &Sections, side: Side) -> Result<bool> {
     let start = bb[1].div_euclid(16);

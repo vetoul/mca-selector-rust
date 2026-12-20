@@ -128,13 +128,13 @@ impl Index {
         // fewer than one link per eight chunks even that full graph needs
         // at most four bytes per chunk. Avoid allocating dense pages for
         // the common case of scattered structures in populated regions.
-        let references: usize = self.0.values().map(|f| f.references.len()).sum();
+        let references: usize = self.families.values().map(|f| f.references.len()).sum();
         let generated: u64 = regions.values().map(|mask| u64::from(mask.len())).sum();
-        if references as u64 <= generated / 8 {
+        if self.pieces.is_empty() && references as u64 <= generated / 8 {
             return self.expand(seed, progress);
         }
         let mut components = Components::default();
-        for family in self.0.into_values() {
+        for family in self.families.into_values() {
             check(progress)?;
             for (i, (from, to)) in family.references.into_iter().enumerate() {
                 if i % 4096 == 0 {
@@ -148,6 +148,17 @@ impl Index {
                     components.join(left, right);
                 }
             }
+        }
+        // Add piece overlaps directly to the same components. No adjacency
+        // array proportional to the area of a structure is necessary.
+        for piece in self.pieces {
+            check(progress)?;
+            let start = components.node(piece.start, regions)?;
+            piece.visit(regions, progress, |chunk| {
+                let other = components.node(chunk, regions)?;
+                components.join(start, other);
+                Ok(())
+            })?;
         }
         components.expand(seed, progress)
     }
@@ -182,7 +193,7 @@ mod tests {
         }
         let mut index = Index::default();
         for family in ["a", "b", "mod:c"] {
-            let graph = index.0.entry(family.into()).or_default();
+            let graph = index.families.entry(family.into()).or_default();
             for _ in 0..chunks.len() {
                 let a = chunks[random() % chunks.len()];
                 let b = chunks[random() % chunks.len()];
@@ -222,7 +233,7 @@ mod tests {
         let mut regions = BTreeMap::<Region, Mask>::new();
         let mut seed = Selection::default();
         let mut index = Index::default();
-        let family = index.0.entry("village".into()).or_default();
+        let family = index.families.entry("village".into()).or_default();
         let mut expected = Selection::default();
         // Each cluster has eight chunks. The first connects to the previous
         // cluster as well. Leave alternate rows completely unselected.

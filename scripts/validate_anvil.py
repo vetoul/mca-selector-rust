@@ -165,13 +165,16 @@ def verify_partial_import(exe, src, work):
 def verify_connected(exe, src, work):
     # An independent set-based fixed point. Only accept links to a real
     # start in this copy, with exactly the same structure key.
-    starts, references = {}, []
+    starts, references, boxes, occupied = {}, [], [], set()
     for slot, _, raw in records(src / REGION):
+        occupied.add(slot)
         data = parse(raw).get("structures", {})
         pos = ((slot // 32) << 32) | (slot % 32)
         for name, meta in data.get("starts", {}).items():
             if meta.get("id") and meta["id"] != "INVALID":
                 starts[(name, pos)] = slot
+                for piece in meta.get("Children", []) or [meta]:
+                    boxes.append((slot, list(map(int, piece["BB"]))))
         for name, ids in data.get("References", {}).items():
             references.extend((slot, (name, int(i))) for i in ids)
     links = [{src_slot, starts[key]} for src_slot, key in references if key in starts]
@@ -180,8 +183,29 @@ def verify_connected(exe, src, work):
     def row(slot):
         return f"0;0;{slot % 32};{slot // 32}"
 
+    # Check the inclusive block extents against every occupied column
+    # independently of the region and row masks used by Rust.
+    pieces = [{start, slot} for start, (x0, _, z0, x1, _, z1) in boxes for slot in occupied
+              if x0 <= (slot % 32) * 16 + 15 and x1 >= (slot % 32) * 16
+              and z0 <= (slot // 32) * 16 + 15 and z1 >= (slot // 32) * 16]
+    linked = set(starts.values()).union(*links)
+    covered = linked.union(*pieces)
+    assert (len(boxes), len(linked), len(covered)) == (465, 61, 185)
+    exercise_expansion(exe, src, work, row, starts, links, "--include-structures")
+    exercise_expansion(exe, src, work, row, starts, links + pieces, "--include-structure-pieces")
+    # Expansion is strictly a selection preview. An edit must refuse the option.
+    dest = work / "refused"
+    reject = subprocess.run([exe.resolve(), "-m", "change", "-w", src, "--include-structure-pieces",
+                             "--fields", "InhabitedTime=7", "-o", dest], capture_output=True)
+    assert reject.returncode and b"require select mode" in reject.stderr and not dest.exists()
+
+
+def exercise_expansion(exe, src, work, row, starts, links, option):
     seeds = set(starts.values())
-    seeds.update(min(pair) for pair in links)
+    if option == "--include-structure-pieces":
+        seeds.update(set().union(*links))
+    else:
+        seeds.update(min(pair) for pair in links)
     largest = 0
     for seed in sorted(seeds):
         expected = {seed}
@@ -195,12 +219,12 @@ def verify_connected(exe, src, work):
         largest = max(largest, len(expected))
         selection = work / "seed.csv"
         selection.write_text(row(seed) + "\n")
-        result = work / f"expanded-{seed}.csv"
+        result = work / f"expanded-{option}-{seed}.csv"
         subprocess.run([exe.resolve(), "-m", "select", "-w", src, "-s", selection,
-                        "--include-structures", "-o", result], check=True, stdout=subprocess.DEVNULL)
+                        option, "-o", result], check=True, stdout=subprocess.DEVNULL)
         assert set(result.read_text().splitlines()) == {row(slot) for slot in expected}, seed
     assert largest > 1
-    print(f"Verified {len(seeds)} structure expansions, largest component {largest} chunks")
+    print(f"Verified {len(seeds)} {option} expansions, largest component {largest} chunks")
 
 
 def verify_structures(exe, src, work):

@@ -129,7 +129,7 @@ impl Studio {
             },
         );
     }
-    pub(super) fn include_structures(&mut self) {
+    pub(super) fn include_structures(&mut self, coverage: Coverage) {
         if self.busy {
             return;
         }
@@ -143,7 +143,7 @@ impl Studio {
         }
         let seed = self.selected.clone();
         self.start_scan(ScanKind::Structures, move |progress| {
-            let found = mca_selector::structures::include_connected(&world, &seed, progress)?;
+            let found = coverage.expand(&world, &seed, progress)?;
             Ok(Update::Selection(seed, found))
         });
     }
@@ -217,7 +217,13 @@ impl Studio {
                 .child(button(
                     cx,
                     "Include linked structures",
-                    Action::IncludeStructures,
+                    Action::IncludeStructures(Coverage::References),
+                    false,
+                ))
+                .child(button(
+                    cx,
+                    "Include structure pieces",
+                    Action::IncludeStructures(Coverage::ReferencesAndPieces),
                     false,
                 ))
                 .child(button(

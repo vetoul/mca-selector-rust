@@ -9,6 +9,7 @@ use gpui::{prelude::*, *};
 use mca_selector::tiles::{Display, VerticalView};
 use mca_selector::{
     selection::{Combine, Region, Selection},
+    structures::Coverage,
     world::World,
 };
 use std::{
@@ -167,7 +168,7 @@ enum Action {
     Fields(field_editor::Edit),
     Filter(filter_panel::Purpose),
     CancelJob,
-    IncludeStructures,
+    IncludeStructures(Coverage),
     Within,
     Combine(Combine),
     FilterOptions,
@@ -896,7 +897,7 @@ impl Studio {
             Action::Rules(edit) => self.rules(edit),
             Action::Fields(edit) => self.fields(edit),
             Action::Filter(purpose) => self.run_filter(purpose),
-            Action::IncludeStructures => self.include_structures(),
+            Action::IncludeStructures(coverage) => self.include_structures(coverage),
             Action::CancelJob => {
                 if let Some(p) = &self.writing {
                     p.cancel();

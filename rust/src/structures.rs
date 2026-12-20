@@ -2,7 +2,7 @@
 //! individual points to mark on the map. Decode only the requested subtree.
 #[path = "structure_selection.rs"]
 mod selection;
-pub use selection::include_connected;
+pub use selection::{Coverage, include_connected};
 
 use crate::{region::Reader, selection::Region};
 use anyhow::{Context, Result, ensure};
@@ -38,6 +38,17 @@ struct Points {
 #[derive(Deserialize)]
 struct Start {
     id: Option<String>,
+}
+
+pub(crate) fn box_coordinates(bb: &[i32]) -> Result<[i32; 6]> {
+    let data: [i32; 6] = bb
+        .try_into()
+        .context("invalid structure bounding box length")?;
+    ensure!(
+        (0..3).all(|i| data[i] <= data[i + 3]),
+        "reversed structure bounding box"
+    );
+    Ok(data)
 }
 
 pub(crate) fn packed((x, z): (i32, i32)) -> i64 {

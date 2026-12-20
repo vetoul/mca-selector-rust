@@ -3,6 +3,8 @@
 //! Nothing here can apply an edit or silently broaden an existing edit.
 #[path = "structure_components.rs"]
 mod components;
+#[path = "structure_pieces.rs"]
+mod pieces;
 
 use super::{Root, Start, canonical, packed};
 use crate::{
@@ -18,9 +20,9 @@ use serde::Deserialize;
 use std::collections::{BTreeMap, HashSet};
 
 #[derive(Deserialize)]
-struct Links {
+struct Links<S> {
     #[serde(alias = "Starts")]
-    starts: Option<BTreeMap<String, Start>>,
+    starts: Option<BTreeMap<String, S>>,
     #[serde(rename = "References", alias = "references")]
     references: Option<BTreeMap<String, LongArray>>,
 }
@@ -33,41 +35,82 @@ struct Family {
 }
 #[derive(Default)]
 #[cfg_attr(test, derive(Clone))]
-struct Index(BTreeMap<String, Family>);
+struct Index {
+    families: BTreeMap<String, Family>,
+    pieces: Vec<pieces::Piece>,
+}
 
 fn check(progress: &Progress) -> Result<()> {
     ensure!(!progress.cancelled(), "Structure scan cancelled");
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Coverage {
+    References,
+    ReferencesAndPieces,
+}
+
+fn links<'a, S: Deserialize<'a>>(data: &'a [u8]) -> Result<Option<Links<S>>> {
+    let root: Root<Links<S>> = fastnbt::from_bytes(data)?;
+    Ok(root.level.and_then(|b| b.structures).or(root.structures))
+}
+
 impl Index {
-    fn add(&mut self, data: &[u8], here: i64) -> Result<()> {
-        let root: Root<Links> = fastnbt::from_bytes(data)?;
-        let Some(tags) = root.level.and_then(|b| b.structures).or(root.structures) else {
-            return Ok(());
-        };
-        // Join on the container key, not the internal generator ID.
-        // Different village variants can share that ID.
-        for (name, start) in tags.starts.unwrap_or_default() {
-            if start
-                .id
-                .as_deref()
-                .is_some_and(|id| !id.is_empty() && id != "INVALID")
-            {
-                self.0
-                    .entry(canonical(&name))
-                    .or_default()
-                    .starts
-                    .insert(here);
-            }
+    fn start(&mut self, name: &str, id: Option<&str>, here: i64) -> bool {
+        if id.is_none_or(|id| id.is_empty() || id == "INVALID") {
+            return false;
         }
-        for (name, mut refs) in tags.references.unwrap_or_default() {
+        // Join on the container key. Different variants can share an ID.
+        self.families
+            .entry(canonical(name))
+            .or_default()
+            .starts
+            .insert(here);
+        true
+    }
+
+    fn add(&mut self, data: &[u8], here: i64, coverage: Coverage) -> Result<()> {
+        // Project only the requested fields. A malformed child list should
+        // not affect the original references-only operation.
+        let references = match coverage {
+            Coverage::References => {
+                let Some(tags) = links::<Start>(data)? else {
+                    return Ok(());
+                };
+                for (key, start) in tags.starts.unwrap_or_default() {
+                    self.start(&key, start.id.as_deref(), here);
+                }
+                tags.references
+            }
+            Coverage::ReferencesAndPieces => {
+                let Some(tags) = links::<pieces::DetailedStart>(data)? else {
+                    return Ok(());
+                };
+                let first = self.pieces.len();
+                for (key, start) in tags.starts.unwrap_or_default() {
+                    if self.start(&key, start.id.as_deref(), here) {
+                        start
+                            .append(here, &mut self.pieces)
+                            .with_context(|| format!("Invalid pieces in {key}"))?;
+                    }
+                }
+                // Multiple pieces stacked vertically often share a footprint.
+                self.pieces[first..].sort_unstable();
+                tags.references
+            }
+        };
+        for (name, mut refs) in references.unwrap_or_default() {
             if refs.is_empty() {
                 continue;
             }
             // Collapse repeated IDs before allocating graph storage.
             refs.sort_unstable();
-            let pairs = &mut self.0.entry(canonical(&name)).or_default().references;
+            let pairs = &mut self
+                .families
+                .entry(canonical(&name))
+                .or_default()
+                .references;
             for run in refs.chunk_by(|a, b| a == b) {
                 if run[0] != here {
                     pairs.push((here, run[0]));
@@ -76,7 +119,7 @@ impl Index {
         }
         Ok(())
     }
-    fn region(world: &World, r: Region, progress: &Progress) -> Result<Self> {
+    fn region(world: &World, r: Region, progress: &Progress, coverage: Coverage) -> Result<Self> {
         check(progress)?;
         let mut index = Self::default();
         let mut file = Reader::open(&world.layers.region, r)?;
@@ -89,15 +132,17 @@ impl Index {
             check(progress)?;
             let (_, bytes) = file.decode_view(slot, &mut buf, &mut data)?;
             index
-                .add(bytes, packed(r.chunk(slot)))
+                .add(bytes, packed(r.chunk(slot)), coverage)
                 .with_context(|| format!("Invalid structures in slot {slot}"))?;
         }
+        index.pieces.dedup();
         progress.finish_region();
         Ok(index)
     }
-    fn merge(mut self, other: Self) -> Self {
-        for (key, mut family) in other.0 {
-            let dest = self.0.entry(key).or_default();
+    fn merge(mut self, mut other: Self) -> Self {
+        self.pieces.append(&mut other.pieces);
+        for (key, mut family) in other.families {
+            let dest = self.families.entry(key).or_default();
             dest.starts.extend(family.starts);
             dest.references.append(&mut family.references);
         }
@@ -107,7 +152,7 @@ impl Index {
     // reference traversal for the dense component algorithm.
     fn expand(self, seed: &Selection, progress: &Progress) -> Result<Selection> {
         let mut edges = Vec::new();
-        for family in self.0.into_values() {
+        for family in self.families.into_values() {
             check(progress)?;
             // A dangling reference must not pull an unrelated chunk into
             // the selection, even if another structure starts there.
@@ -160,19 +205,26 @@ pub fn include_connected(
     seed: &Selection,
     progress: &Progress,
 ) -> Result<Selection> {
-    check(progress)?;
-    let count = world.count_selected(seed);
-    if count == 0 || count == world.count {
-        return Ok(seed.clone());
+    Coverage::References.expand(world, seed, progress)
+}
+
+impl Coverage {
+    pub fn expand(self, world: &World, seed: &Selection, progress: &Progress) -> Result<Selection> {
+        check(progress)?;
+        let count = world.count_selected(seed);
+        if count == 0 || count == world.count {
+            return Ok(seed.clone());
+        }
+        let index = world
+            .regions
+            .par_iter()
+            .map(|(&r, _)| {
+                Index::region(world, r, progress, self)
+                    .with_context(|| format!("Reading {}", r.name()))
+            })
+            .try_reduce(Index::default, |a, b| Ok(a.merge(b)))?;
+        index.connected(&world.regions, seed, progress)
     }
-    let index = world
-        .regions
-        .par_iter()
-        .map(|(&r, _)| {
-            Index::region(world, r, progress).with_context(|| format!("Reading {}", r.name()))
-        })
-        .try_reduce(Index::default, |a, b| Ok(a.merge(b)))?;
-    index.connected(&world.regions, seed, progress)
 }
 
 #[cfg(test)]
@@ -260,6 +312,82 @@ mod tests {
         let result = include_connected(&world, &seed, &Progress::default());
         assert!(result.is_err());
         assert_eq!(world.count_selected(&seed), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn pieces_link_both_ways_and_leave_gaps_between_children() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join("region");
+        std::fs::create_dir(&dir)?;
+        let mut negative = Writer::create(&dir.join(Region(-1, -1).name()))?;
+        let start = nbt!({"Level":{"Structures":{"Starts":{
+            "Fortress":{"id":"Fortress","BB":[I;-16,0,-16,63,15,15],"Children":[
+                {"BB":[I;-1,0,-1,15,1,15]},
+                {"BB":[I;32,0,0,47,1,15]},
+                {"BB":[I;32,2,0,47,3,15]}
+            ]},
+            "Village":{"id":"INVALID","BB":[I;0,0,0,64,1,15]}
+        }}}});
+        negative.push(1023, 1, &record(start)?)?;
+        negative.finish()?;
+        let mut positive = Writer::create(&dir.join(Region(0, 0).name()))?;
+        let links =
+            nbt!({"structures":{"References":{"fortress":LongArray::new(vec![packed((-1,-1))])}}});
+        let other = nbt!({"structures":{"starts":{"test":{"id":"test","BB":[I;32,0,0,47,1,15]}}}});
+        for (slot, chunk) in [nbt!({}), nbt!({}), nbt!({}), links, other]
+            .into_iter()
+            .enumerate()
+        {
+            positive.push(slot, 1, &record(chunk)?)?;
+        }
+        positive.finish()?;
+        let world = World::open(tmp.path())?;
+        let group = [(-1, -1), (0, 0), (2, 0), (3, 0), (4, 0)];
+        let mut expected = Selection::default();
+        for (x, z) in group {
+            expected.set(x, z, true);
+        }
+        let scan = Coverage::ReferencesAndPieces;
+        for (x, z) in group {
+            let mut seed = Selection::default();
+            seed.set(x, z, true);
+            assert_eq!(scan.expand(&world, &seed, &Progress::default())?, expected);
+        }
+        let mut inverse = Selection {
+            inverted: true,
+            ..Selection::default()
+        };
+        for (x, z) in [(1, 0), (0, 0), (-1, -1), (2, 0), (3, 0)] {
+            inverse.set(x, z, false);
+        }
+        let result = scan.expand(&world, &inverse, &Progress::default())?;
+        assert!(result.inverted && !result.contains(1, 0));
+        assert!(group.iter().all(|&(x, z)| result.contains(x, z)));
+        assert_eq!(world.count_selected(&result), 5);
+        let mut seed = Selection::default();
+        seed.set(2, 0, true);
+        assert_eq!(
+            include_connected(&world, &seed, &Progress::default())?,
+            seed
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_pieces_fail_only_the_opt_in_selection() -> Result<()> {
+        for child in [
+            nbt!({}),
+            nbt!({"BB":[I;0,1,2]}),
+            nbt!({"BB":[I;9,1,2,0,3,4]}),
+        ] {
+            let bytes = fastnbt::to_bytes(&nbt!({"structures":{"starts":{
+                "a":{"id":"a","Children":[child]}
+            }}}))?;
+            let mut index = Index::default();
+            index.add(&bytes, 0, Coverage::References)?;
+            assert!(index.add(&bytes, 0, Coverage::ReferencesAndPieces).is_err());
+        }
         Ok(())
     }
 }
