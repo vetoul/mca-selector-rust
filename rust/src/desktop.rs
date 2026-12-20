@@ -75,6 +75,7 @@ enum Action {
     Brush,
     Box,
     Grid,
+    ClearCache,
     Heat(bool),
     Map(Control),
     View(VerticalView),
@@ -108,6 +109,12 @@ enum PointerMode {
     Pan,
 }
 
+enum CacheClear {
+    Idle,
+    Waiting(Arc<World>, Arc<Selection>),
+    Clearing,
+}
+
 struct Studio {
     focus: FocusHandle,
     tools: jobs::Tools,
@@ -138,6 +145,7 @@ struct Studio {
     tx: mpsc::Sender<Message>,
     rx: mpsc::Receiver<Message>,
     busy: bool,
+    cache_clear: CacheClear,
     epoch: u64,
     pending: HashSet<(u64, Region)>,
     images: HashMap<Region, jobs::Image>,
@@ -184,6 +192,7 @@ impl Studio {
             status: "Choose a Java Edition save to begin".into(),
             error: false,
             busy: false,
+            cache_clear: CacheClear::Idle,
             epoch: 0,
             pending: Default::default(),
             images: Default::default(),
@@ -264,6 +273,7 @@ impl Studio {
             match msg {
                 Message::Job(result) => {
                     self.busy = false;
+                    self.cache_clear = CacheClear::Idle;
                     self.error = false;
                     match result {
                         Ok(Update::Opened(world)) => {
@@ -335,6 +345,10 @@ impl Studio {
                             self.change(s);
                             self.status = "Selection updated".into();
                         }
+                        Ok(Update::Cleared(count)) => {
+                            self.reset_tiles(win);
+                            self.status = format!("Cleared {count} cached tiles");
+                        }
                         Ok(Update::Done(msg)) => self.status = msg,
                         Ok(Update::Cancelled) => self.status = "Ready".into(),
                         Err(e) => {
@@ -361,6 +375,20 @@ impl Studio {
                 }
             }
         }
+        // Drain in-flight renders before deleting persistent tiles so an old
+        // render cannot immediately write an invalidated entry back to SQLite.
+        if self.pending.is_empty()
+            && let CacheClear::Waiting(world, selection) = &self.cache_clear
+        {
+            let (world, selection) = (world.clone(), selection.clone());
+            self.cache_clear = CacheClear::Clearing;
+            self.busy = false;
+            self.start("Clearing cached tiles…", move || {
+                use mca_selector::tiles::{Tiles, cache_path};
+                let mut cache = Tiles::open(&world.root, &cache_path()?, Display::default())?;
+                Ok(Update::Cleared(cache.clear(&selection)?))
+            });
+        }
     }
 
     fn scene(&mut self, win: &mut Window) -> Scene {
@@ -382,6 +410,7 @@ impl Studio {
             for r in visible {
                 let image = self.images.get(&r).map(|img| img.image.clone());
                 if detail
+                    && matches!(self.cache_clear, CacheClear::Idle)
                     && image.is_none()
                     && self.pending.len() < 3
                     && self.images.len() + self.pending.len() < MAX_IMAGES
@@ -446,6 +475,7 @@ impl Studio {
                     Command::Paste => "Importing to a new copy…",
                     Command::Swap => "Swapping chunks in a new copy…",
                     Command::Compact => "Repacking the world…",
+                    Command::Warm => "Caching terrain…",
                     Command::Change => "Applying changes to a new copy…",
                 };
                 let (world, selection, query) = (
@@ -555,6 +585,23 @@ impl Studio {
                 self.change(sel);
             }
             Action::Grid => self.grid = !self.grid,
+            Action::ClearCache => {
+                if !self.busy
+                    && let Some(w) = &self.world
+                {
+                    let selected = if self.count > 0 {
+                        self.selected.clone()
+                    } else {
+                        Arc::new(Selection {
+                            inverted: true,
+                            ..Default::default()
+                        })
+                    };
+                    self.cache_clear = CacheClear::Waiting(w.clone(), selected);
+                    self.busy = true;
+                    self.status = "Waiting for active renders…".into();
+                }
+            }
             Action::Heat(on) if self.map.active != on => {
                 self.map.active = on;
                 self.reset_tiles(win);

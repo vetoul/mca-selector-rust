@@ -22,6 +22,7 @@ pub enum Update {
     Placement(Clipboard),
     Inspected(mca_selector::tags::Document),
     SavedTags(PathBuf),
+    Cleared(usize),
     Done(String),
     Cancelled,
 }
@@ -74,6 +75,7 @@ pub enum Command {
     Source,
     Paste,
     Compact,
+    Warm,
     Swap,
     Change,
 }
@@ -202,6 +204,19 @@ pub fn run(
         )?));
     }
     let count = w.count_selected(&selection);
+    if matches!(action, Command::Warm) {
+        let all = Selection {
+            inverted: true,
+            ..Default::default()
+        };
+        let rendered = Tiles::warm(
+            &w,
+            &tiles::cache_path()?,
+            display,
+            if count == 0 { &all } else { &selection },
+        )?;
+        return Ok(Update::Done(format!("Rendered {rendered} regions")));
+    }
     if matches!(action, Command::Swap) {
         anyhow::ensure!(count == 2, "Select exactly two existing chunks to swap");
     } else if matches!(action, Command::Paste) {

@@ -1,10 +1,12 @@
 pub use crate::map_export::{export_image, export_with_overlay};
 use crate::overlay::Overlay;
 use crate::region::Reader;
-use crate::selection::Region;
+use crate::selection::{Region, Selection};
+use crate::world::World;
 use anyhow::{Result, ensure};
 pub use conic_worldmap::VerticalView;
 use conic_worldmap::{RenderOptions, RenderRequest, WorldError, render_streamed};
+use rayon::prelude::*;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Display {
@@ -47,6 +49,7 @@ pub fn cache_path() -> Result<PathBuf> {
 pub struct Tiles {
     db: Connection,
     root: PathBuf,
+    prefix: String,
     key: String,
     display: Display,
 }
@@ -103,14 +106,80 @@ impl Tiles {
             ) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS oldest_tile ON tiles(saved);",
         )?;
-        let key = format!("v4:{}:{display:?}", root.canonicalize()?.display());
+        let prefix = format!("v4:{}:", root.canonicalize()?.display());
+        let key = format!("{prefix}{display:?}");
         Ok(Self {
             db,
             root: root.to_owned(),
             key,
+            prefix,
             display,
         })
     }
+    /// Clear all display variants of the matching regions in this dimension.
+    /// Exact prefix equality handles paths which contain SQL wildcard characters.
+    pub fn clear(&mut self, selection: &Selection) -> Result<usize> {
+        let txn = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut count = 0;
+        {
+            let mut scan =
+                txn.prepare("SELECT world,x,z FROM tiles WHERE substr(world,1,length(?1))=?1")?;
+            let rows = scan
+                .query_map([&self.prefix], |row| {
+                    Ok((row.get::<_, String>(0)?, Region(row.get(1)?, row.get(2)?)))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut delete = txn.prepare("DELETE FROM tiles WHERE world=?1 AND x=?2 AND z=?3")?;
+            for (key, r) in rows {
+                if !selection.mask(r).is_empty() {
+                    count += delete.execute(params![key, r.0, r.1])?;
+                }
+            }
+        }
+        txn.commit()?;
+        Ok(count)
+    }
+
+    /// Budget at most four parallel decoders and reuse one connection per batch.
+    pub fn warm(
+        world: &World,
+        db: &Path,
+        display: Display,
+        selection: &Selection,
+    ) -> Result<usize> {
+        let regions = world
+            .regions
+            .keys()
+            .copied()
+            .filter(|&pos| !selection.mask(pos).is_empty())
+            .collect::<Vec<_>>();
+        if regions.is_empty() {
+            return Ok(0);
+        }
+        let jobs = rayon::current_num_threads().min(4);
+        let batch = regions.len().div_ceil(jobs);
+        // Establish WAL before multiple workers connect to a fresh database.
+        let first = Self::open(&world.root, db, display)?;
+        if jobs == 1 || regions.len() == 1 {
+            for &region in &regions {
+                first.tile(region)?;
+            }
+        } else {
+            regions
+                .par_chunks(batch)
+                .try_for_each(|chunk| -> Result<()> {
+                    let cache = Self::open(&world.root, db, display)?;
+                    for &region in chunk {
+                        cache.tile(region)?;
+                    }
+                    Ok(())
+                })?;
+        }
+        Ok(regions.len())
+    }
+
     pub fn render(&self, r: Region, overlay: Option<Overlay>) -> Result<Rendered> {
         let mut pixels = self.tile(r)?;
         let values = if let Some(overlay) = overlay {

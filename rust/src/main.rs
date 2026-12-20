@@ -20,6 +20,7 @@ enum Mode {
     Select,
     Image,
     Cache,
+    ClearCache,
     Export,
     Delete,
     Import,
@@ -186,17 +187,6 @@ fn main() -> Result<()> {
         water: args.render_water_shade,
         altitude: args.render_height_shade,
     };
-    if args.mode == Some(Mode::Cache) {
-        let tiles = mca_selector::tiles::Tiles::open(
-            &world.root,
-            &mca_selector::tiles::cache_path()?,
-            display,
-        )?;
-        for &pos in world.regions.keys() {
-            tiles.tile(pos)?;
-        }
-        return Ok(());
-    }
     let selection = args.selection.as_deref().map(Selection::load).transpose()?;
     let (limit, destination) = if args.mode == Some(Mode::Import) {
         (
@@ -224,7 +214,14 @@ fn main() -> Result<()> {
         None if limit.is_none()
             && matches!(
                 args.mode,
-                Some(Mode::Compact | Mode::Import | Mode::Change | Mode::Image)
+                Some(
+                    Mode::Compact
+                        | Mode::Import
+                        | Mode::Change
+                        | Mode::Image
+                        | Mode::Cache
+                        | Mode::ClearCache
+                )
             ) =>
         {
             Selection {
@@ -243,6 +240,17 @@ fn main() -> Result<()> {
         }
     }
     match args.mode {
+        Some(Mode::Cache | Mode::ClearCache) => {
+            use mca_selector::tiles::{Tiles, cache_path};
+            let db = cache_path()?;
+            if args.mode == Some(Mode::Cache) {
+                let count = Tiles::warm(&world, &db, display, &selected)?;
+                println!("Rendered {count} regions");
+            } else {
+                let count = Tiles::open(&world.root, &db, display)?.clear(&selected)?;
+                println!("Cleared {count} cached tiles");
+            }
+        }
         Some(Mode::Image) => mca_selector::tiles::export_with_overlay(
             &world,
             &selected,

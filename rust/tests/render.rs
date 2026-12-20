@@ -55,6 +55,55 @@ fn streamed_surface_matches_original_renderer_and_sparse_exports() -> Result<()>
 }
 
 #[test]
+fn cache_actions_respect_dimensions_inversion_and_all_view_variants() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let db = tmp.path().join("tiles.sqlite");
+    let path = tmp.path().join("world_%");
+    let other = tmp.path().join("world_A");
+    let mut sel = Selection::default();
+    sel.set(0, 0, true);
+    let mut inverted = sel.clone();
+    inverted.inverted = true;
+    for folder in [&path, &other] {
+        let dir = folder.join("region");
+        fs::create_dir_all(&dir)?;
+        for x in [0, 1] {
+            let r = Region(x, 0);
+            let mut w = Writer::create(&dir.join(r.name()))?;
+            w.push(0, 71, &fixture::chunk(x * 32, 0, true)?)?;
+            w.finish()?;
+        }
+    }
+    let world = World::open(&path)?;
+    let all = Selection {
+        inverted: true,
+        ..Default::default()
+    };
+    let view = Display::default();
+    assert_eq!(Tiles::warm(&world, &db, view, &all)?, 2);
+    assert_eq!(
+        Tiles::warm(
+            &world,
+            &db,
+            Display {
+                shading: false,
+                ..view
+            },
+            &sel
+        )?,
+        1
+    );
+    assert_eq!(Tiles::warm(&World::open(&other)?, &db, view, &sel)?, 1);
+    let mut cache = Tiles::open(&path, &db, view)?;
+    assert_eq!(cache.clear(&sel)?, 2);
+    assert_eq!(cache.clear(&sel)?, 0);
+    assert_eq!(cache.clear(&inverted)?, 1);
+    assert_eq!(cache.clear(&all)?, 0);
+    assert_eq!(Tiles::open(&other, &db, view)?.clear(&all)?, 1);
+    Ok(())
+}
+
+#[test]
 fn overlay_reads_metadata_and_custom_ranges() -> Result<()> {
     use mca_selector::overlay::{Metric, Overlay};
     let tmp = tempfile::tempdir()?;

@@ -263,7 +263,19 @@ impl Studio {
                         "Refresh visible tiles",
                         Action::Map(Control::Refresh),
                         false,
-                    )),
+                    ))
+                    .child(divider())
+                    .child(label("TERRAIN CACHE"))
+                    .child(hint(if self.count == 0 {
+                        "Applies to the open dimension."
+                    } else {
+                        "Applies to regions with a selection."
+                    }))
+                    .child(
+                        row()
+                            .child(button(cx, "Build cache", Action::Job(Command::Warm), false))
+                            .child(button(cx, "Clear cache", Action::ClearCache, false)),
+                    ),
             )
     }
 }
