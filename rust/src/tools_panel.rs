@@ -157,7 +157,11 @@ impl Studio {
                     ))
                     .child(button(
                         cx,
-                        "Compact world",
+                        if self.count == 0 {
+                            "Compact world"
+                        } else {
+                            "Compact selected regions"
+                        },
                         Action::Job(Command::Compact),
                         false,
                     )),

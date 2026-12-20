@@ -116,10 +116,35 @@ fn rewrite(
     edit: &Edit,
     transfer: Option<&Transfer>,
 ) -> Result<()> {
+    let selected = selection.mask(r);
+    if matches!(edit, Edit::Export) && selected.is_empty() {
+        return Ok(());
+    }
     let mut base = maybe_open(&world.root, layer, r)?;
+    let untouched = match edit {
+        Edit::Export => false,
+        Edit::Compact => selected.is_empty(),
+        Edit::Change(_) | Edit::Delete => mask(&base).intersect(selected).is_empty(),
+        Edit::Import { .. } | Edit::Paste { .. } | Edit::Swap => transfer
+            .context("Missing transfer plan")?
+            .targets
+            .mask(r)
+            .is_empty(),
+        Edit::Tags(document) => {
+            Region::at(document.x, document.z).0 != r
+                || document
+                    .replacement(layer, (document.x, document.z))
+                    .is_none()
+        }
+    };
+    if untouched {
+        if let Some(file) = base {
+            file.copy_intact(dst)?;
+        }
+        return Ok(());
+    }
     let mut incoming: HashMap<Region, Option<Reader>> = HashMap::new();
     let mut slots = Box::new([None; 1024]);
-    let selected = selection.mask(r);
     let mut keep = mask(&base);
     let mut add = Mask::default();
     let mut cut = Mask::default();

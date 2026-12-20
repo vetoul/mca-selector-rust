@@ -96,9 +96,12 @@ impl Reader {
         buf.resize(slot.sectors as usize * SECTOR, 0);
         self.file.read_exact(buf)?;
         self.cursor = offset + buf.len() as u64;
+        self.record_header(i, buf)
+    }
+    fn record_header(&self, i: usize, buf: &[u8]) -> Result<u8> {
         let length = be(buf) as usize;
         ensure!(
-            length > 0 && length <= buf.len() - 4,
+            length > 0 && length <= self.slots[i].sectors as usize * SECTOR - 4,
             "invalid payload length in {} slot {i}",
             self.path.display()
         );
@@ -114,6 +117,60 @@ impl Reader {
             );
         }
         Ok(method)
+    }
+    /// Copy untouched regions in disk order, including unused sectors, and
+    /// validate the record prefixes while the bytes pass through the buffer.
+    pub(crate) fn copy_intact(mut self, dst: &Path) -> Result<()> {
+        let meta = self.file.get_ref().metadata()?;
+        let mut order = self.mask.indices().collect::<Vec<_>>();
+        order.sort_unstable_by_key(|&i| self.slots[i].sector);
+        let mut slots = order.into_iter().peekable();
+        self.file.rewind()?;
+        let mut target = File::create_new(dst.join(self.pos.name()))?;
+        // A multiple of SECTOR keeps each five-byte prefix inside a single read.
+        let mut bytes = vec![0u8; 64 * SECTOR];
+        let mut offset = 0;
+        while offset < meta.len() {
+            let count = (meta.len() - offset).min(bytes.len() as u64) as usize;
+            self.file.read_exact(&mut bytes[..count])?;
+            if offset == 0 {
+                for (index, entry) in self.slots.iter().enumerate() {
+                    let loc = (entry.sector << 8) | u32::from(entry.sectors);
+                    ensure!(
+                        be(&bytes[index * 4..]) == loc,
+                        "Region header changed during copy"
+                    );
+                }
+            }
+            let end = offset + count as u64;
+            while let Some(&i) = slots.peek() {
+                let start = u64::from(self.slots[i].sector) * SECTOR as u64;
+                if start >= end {
+                    break;
+                }
+                let record = &bytes[(start - offset) as usize..count];
+                ensure!(record.len() >= 5, "Truncated record header");
+                if self.record_header(i, record)? & 128 != 0 {
+                    let external = self.external(i);
+                    std::fs::copy(
+                        &external,
+                        dst.join(external.file_name().context("Invalid external path")?),
+                    )?;
+                }
+                slots.next();
+            }
+            target.write_all(&bytes[..count])?;
+            offset = end;
+        }
+        let after = self.file.get_ref().metadata()?;
+        ensure!(
+            slots.next().is_none()
+                && after.len() == meta.len()
+                && after.modified()? == meta.modified()?,
+            "Region changed during copy"
+        );
+        target.sync_all()?;
+        Ok(())
     }
     pub fn decode(&mut self, i: usize, buf: &mut Vec<u8>, out: &mut Vec<u8>) -> Result<u8> {
         let (method, bytes) = self.decode_view(i, buf, out)?;

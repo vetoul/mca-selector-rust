@@ -112,6 +112,55 @@ fn keep_unmanaged_files_but_remove_deleted_external_records() -> Result<()> {
 }
 
 #[test]
+fn compaction_and_local_edits_preserve_unaffected_files_exactly() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let source = temp.path().join("source");
+    let dir = source.join("region");
+    fs::create_dir_all(&dir)?;
+    for x in [0, 1] {
+        let path = dir.join(format!("r.{x}.0.mca"));
+        let mut writer = Writer::create(&path)?;
+        writer.push(7, 124, &[0, 0, 0, 1, 130])?;
+        writer.push(0, 125, &fixture::chunk(x * 32, 0, false)?)?;
+        writer.finish()?;
+        fs::write(
+            dir.join(format!("c.{}.0.mcc", x * 32 + 7)),
+            &fixture::chunk(x * 32 + 7, 0, false)?[5..],
+        )?;
+        // Force a large gap and a payload header exactly on the I/O boundary.
+        let mut bytes = fs::read(&path)?;
+        bytes.resize(64 * 4096, 0x59);
+        bytes.extend_from_within(2 * 4096..3 * 4096);
+        bytes[28..32].copy_from_slice(&((64u32 << 8) | 1).to_be_bytes());
+        bytes.extend_from_slice(&[0x12; 113]);
+        fs::write(&path, bytes)?;
+    }
+    let w = World::open(&source)?;
+    let mut select = Selection::default();
+    select.set(0, 0, true);
+    let out = temp.path().join("compact");
+    apply(&w, &select, Edit::Compact, &out)?;
+    assert_eq!(World::open(&out)?.count, 4);
+    assert_eq!(fs::metadata(out.join("region/r.0.0.mca"))?.len(), 4 * 4096);
+    let trimmed = temp.path().join("trimmed");
+    apply(&w, &select, Edit::Delete, &trimmed)?;
+    assert_eq!(World::open(&trimmed)?.count, 3);
+    for root in [out, trimmed] {
+        for file in ["r.1.0.mca", "c.39.0.mcc", "c.7.0.mcc"] {
+            assert_eq!(
+                fs::read(root.join("region").join(file))?,
+                fs::read(dir.join(file))?
+            );
+        }
+    }
+    fs::remove_file(dir.join("c.39.0.mcc"))?;
+    let failed = temp.path().join("failed");
+    assert!(apply(&w, &select, Edit::Compact, &failed).is_err());
+    assert!(!failed.exists());
+    Ok(())
+}
+
+#[test]
 fn missing_external_record_aborts_publication() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let dir = temp.path().join("region");

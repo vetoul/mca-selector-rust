@@ -291,7 +291,18 @@ pub fn run(
             &path,
         )?,
         Command::Swap => operations::apply(&w, &selection, Edit::Swap, &path)?,
-        Command::Compact => operations::apply(&w, &selection, Edit::Compact, &path)?,
+        Command::Compact => {
+            let all = Selection {
+                inverted: true,
+                ..Default::default()
+            };
+            operations::apply(
+                &w,
+                if count == 0 { &all } else { &selection },
+                Edit::Compact,
+                &path,
+            )?;
+        }
         Command::Delete => operations::apply(&w, &selection, Edit::Delete, &path)?,
         _ => unreachable!(),
     }
