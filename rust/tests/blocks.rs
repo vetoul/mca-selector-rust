@@ -64,6 +64,58 @@ fn numeric_chunk(mod_id: bool, truncated: bool) -> Value {
 }
 
 #[test]
+fn legacy_replacements_distinguish_similar_materials_and_write_valid_targets() -> Result<()> {
+    use fastnbt::ByteArray;
+    let temp = tempfile::tempdir()?;
+    let src = temp.path().join("input");
+    let dst = temp.path().join("output");
+    let mut ids = vec![0i8; 4096];
+    let mut data = vec![0i8; 2048];
+    // Each pair used to share a rule even though the modern names differ.
+    // Exercise both source lookup and target metadata in the same pass.
+    ids[..12].copy_from_slice(&[1, 43, 50, 50, 75, 76, 99, 100, 17, 17, 44, 126]);
+    data[..6].copy_from_slice(&[0x80u8 as i8, 0x25, 0x53, 0x1au8 as i8, 0xc4u8 as i8, 0x02]);
+    let old = nbt!({"DataVersion": 1343, "Level": {"xPos": -1, "zPos": 0,
+        "Sections":[{"Y": 2i8, "Blocks": ByteArray::new(ids), "Data": ByteArray::new(data)}]}});
+    store(&src, "region", old.clone())?;
+    let rules = [
+        "stone=smooth_stone",
+        "smooth_stone=stone",
+        "torch=wall_torch",
+        "wall_torch=torch",
+        "redstone_wall_torch=redstone_torch",
+        "redstone_torch=redstone_wall_torch",
+        "mushroom_stem=red_mushroom_block",
+        "red_mushroom_block=mushroom_stem",
+        "oak_log=oak_wood",
+        "oak_wood=oak_log",
+        "petrified_oak_slab=oak_slab",
+        "oak_slab=petrified_oak_slab",
+    ];
+    edit(
+        &src,
+        &dst,
+        &format!(r#"ReplaceBlocks="{}""#, rules.join(",")),
+    )?;
+    let new = read(&dst, "region")?;
+    let section = &list(get(&new, "Level").unwrap(), "Sections")[0];
+    let Some(Value::ByteArray(ids)) = get(section, "Blocks") else {
+        panic!()
+    };
+    let Some(Value::ByteArray(data)) = get(section, "Data") else {
+        panic!()
+    };
+    assert_eq!(
+        &ids[..12],
+        &[43, 1, 50, 50, 76, 76, 100, 99, 17, 17, 126, 44]
+    );
+    assert_eq!(&data[..6], &[8, 0x51, 0x15, 0xa1u8 as i8, 12, 0x20]);
+    assert!(ids[12..].iter().chain(&data[6..]).all(|&b| b == 0));
+    assert_eq!(read(&src, "region")?, old);
+    Ok(())
+}
+
+#[test]
 fn double_slabs_respect_seamless_variants_and_default_single_targets() -> Result<()> {
     use fastnbt::ByteArray;
     use mca_selector::overlay::{Metric, Overlay};

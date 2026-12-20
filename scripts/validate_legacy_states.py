@@ -25,6 +25,67 @@ def checked(path, digest):
     return data.decode("utf-8")
 
 
+# These state families have separate, unambiguous modern names. Include all
+# valid metadata, so a previously overlapping name cannot silently match a
+# similar block, including ordinary stone mistaken for smooth stone.
+DISTINCT = {1, 17, 43, 44, 50, 75, 76, 99, 100, 125, 126, 162, 181, 182, 204, 205}
+
+
+def distinct_name(registry, state):
+    block, meta = divmod(state, 16)
+    value = registry.get(f"{block}:{meta}")
+    if not value:
+        return None
+    name = value.partition("[")[0].removeprefix("minecraft:")
+    return name + "_top" if "type=top" in value else name
+
+
+def check_distinct(root, args):
+    registry = json.loads(args.mapping.read_text(encoding="utf8"))["blocks"]
+    # All 16 nibbles per block, including unused states, plus Add controls.
+    states = [16 * block + meta for block in sorted(DISTINCT) for meta in range(16)]
+    expected = {}
+    for i, state in enumerate(states):
+        name = distinct_name(registry, state)
+        if name:
+            expected.setdefault(name, set()).add(i)
+    world = root / "distinct"
+    (world / REGION).parent.mkdir(parents=True)
+    source = make_region(states)
+    (world / REGION).write_bytes(source)
+    cmd = [args.exe, "-w", world]
+    for name, matches in expected.items():
+        csv = root / f"distinct-{name}.csv"
+        run(*cmd, "-m", "select", "-q", "Palette contains " + name, "-o", csv)
+        actual = rows(csv)
+        assert actual == matches, (name, [divmod(states[i % len(states)], 16)
+                                         for i in sorted(actual ^ matches)])
+        total = subprocess.check_output([*cmd, "-m", "sum", "--overlay-type", "#Blocks",
+                                         "--overlay-data", name], timeout=60)
+        assert int(total) == len(matches) * 4096, (name, total)
+    # Give each name one of sixteen distinct colors. A shared source state
+    # makes the simultaneous replacement invalid even if two colors repeat.
+    colors = "white orange magenta light_blue yellow lime pink gray light_gray cyan purple blue brown green red black".split()
+    rules, changed = [], {}
+    for i, (name, matches) in enumerate(expected.items()):
+        color = colors[i % 16]
+        rules.append(name + "=" + color + "_wool")
+        for slot in matches:
+            changed[slot] = i % 16
+    dst = root / "colored"
+    run(*cmd, "-m", "change", "--fields", 'ReplaceBlocks="' + ",".join(rules) + '"', "-o", dst)
+    for old, new in zip(records(world / REGION), records(dst / REGION), strict=True):
+        assert old[:2] == new[:2]
+        if old[0] not in changed:
+            assert old == new, old[0]
+            continue
+        section, = parse(new[2])["Level"]["Sections"]
+        assert bytes(section["Blocks"]) == bytes([35]) * 4096
+        assert bytes(section["Data"]) == bytes([17 * changed[old[0]]]) * 2048
+    assert source == (world / REGION).read_bytes()
+    print(f"Verified {len(expected)} distinct names over {len(states)} states and {len(states)} Add controls")
+
+
 def additions(checkout, mapping):
     legacy = checkout / "src/main/resources/mapping/java_1_9/block_name_to_id.csv"
     old = checked(legacy, "bdc9a382b72cb0e49a59e623f6bddb812d2c6dfc")
@@ -45,7 +106,9 @@ def additions(checkout, mapping):
             actual = registry[f"140:{state % 16}"].split("[")[0]
             if actual != "minecraft:" + name:
                 obsolete.add((name, state))
-    assert len(obsolete) == 12
+        if state // 16 in DISTINCT and name != "log" and name != distinct_name(registry, state):
+            obsolete.add((name, state))
+    assert len(obsolete) == 84
     assert obsolete <= baseline
     baseline -= obsolete
     aliases = {"bed": "red_bed", "dirt_path": "grass_path", "short_grass": "grass",
@@ -144,6 +207,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         check_sandstone(root, args)
+        check_distinct(root, args)
         world = root / "generated"
         (world / REGION).parent.mkdir(parents=True)
         source = make_region(states)
@@ -159,22 +223,15 @@ def main():
         total = subprocess.check_output([*cmd, "-m", "sum", "--overlay-type", "#Blocks",
                                          "--overlay-data", ",".join(names)], timeout=60)
         assert int(total) == len(states) * 4096
-        # The original red/brown aliases also include the stem with side
-        # textures. Ambiguous changes must leave no partially edited copy.
+        # Historical aliases for a single state still conflict. No partially
+        # edited copy should be published.
         dst = root / "edited"
-        conflict = 'ReplaceBlocks="mushroom_stem=gold_block,red_mushroom_block=stone"'
+        conflict = 'ReplaceBlocks="portal=gold_block,nether_portal=stone"'
         error = subprocess.run([*cmd, "-m", "change", "--fields", conflict, "-o", dst],
                                timeout=60, capture_output=True)
         assert error.returncode and b"overlapping numeric" in error.stderr and not dst.exists()
-        first = root / "single targets"
-        # Petrified oak overlaps the reference's historical oak names.
-        # Apply its more specific rule separately, as for mushroom stems.
-        separate = {"mushroom_stem", "petrified_oak_slab"}
-        rules = ",".join(name + "=gold_block" for name in names if name not in separate)
-        run(*cmd, "-m", "change", "--fields", f'ReplaceBlocks="{rules}"', "-o", first)
-        finish = ",".join(name + "=gold_block" for name in sorted(separate))
-        run(args.exe, "-w", first, "-m", "change", "--fields", f'ReplaceBlocks="{finish}"',
-            "-o", dst)
+        rules = ",".join(name + "=gold_block" for name in names)
+        run(*cmd, "-m", "change", "--fields", f'ReplaceBlocks="{rules}"', "-o", dst)
         count = 0
         for old, new in zip(records(world / REGION), records(dst / REGION), strict=True):
             count += 1

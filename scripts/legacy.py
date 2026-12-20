@@ -40,10 +40,21 @@ def legacy_states(blocks):
     add("quartz_pillar", 155, (6, 10))
     add("purpur_pillar", 202, (4, 8))
     add("bone_block", 216, (4, 8))
-    # A top slab uses bit 3. Retain the old match for compatibility, but
-    # create the correct state for new replacements.
-    for name in ("purpur_slab_top", "red_sandstone_slab_top"):
-        blocks[name].insert(0, (blocks[name][0] & ~15) | 8)
+
+    # Some source rows conflate two distinct states. Keep historical
+    # aliases such as "log", but disambiguate the modern material names.
+    # The first entry in each list is also the default replacement target.
+    del blocks["smooth_stone"]  # Added as seamless double stone below.
+    blocks["oak_slab"] = [126 * 16]
+    blocks["oak_slab_top"] = [126 * 16 + 8]
+    for name, block in (("purpur_slab_top", 205), ("red_sandstone_slab_top", 182)):
+        blocks[name] = [block * 16 + 8]
+    for name, block in (("brown_mushroom_block", 99), ("red_mushroom_block", 100)):
+        blocks[name].remove(block * 16 + 10)  # Stem with a distinct side texture.
+    blocks["torch"] = [50 * 16 + 5]
+    blocks["redstone_torch"] = [block * 16 + 5 for block in (76, 75)]
+    blocks["redstone_wall_torch"] = [block * 16 + face
+                                     for block in (76, 75) for face in range(1, 5)]
 
     # "Smooth" in the old sandstone block display names became "cut".
     # The modern smooth variants are seamless double slabs, assigned below.
@@ -89,6 +100,7 @@ def legacy_states(blocks):
     add("wall_torch", 50, range(1, 5))
     for wood in ("oak", "spruce", "birch", "jungle", "acacia", "dark_oak"):
         block, variant = divmod(blocks[wood + "_log"][0], 16)
+        blocks[wood + "_log"].remove(block * 16 + (variant | 12))
         add(wood + "_wood", block, [variant | 12])
 
 
