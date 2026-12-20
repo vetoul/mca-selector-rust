@@ -29,8 +29,13 @@ impl Heat {
             power_preference: w::PowerPreference::HighPerformance,
             ..Default::default()
         }))?;
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&w::DeviceDescriptor::default()))?;
+        // This device only tints 1 MiB tiles, with at most three concurrent
+        // desktop workers. Avoid reserving general-purpose rendering heaps.
+        let (device, queue) = pollster::block_on(adapter.request_device(&w::DeviceDescriptor {
+            label: Some("MCA Selector overlay compute"),
+            memory_hints: w::MemoryHints::MemoryUsage,
+            ..Default::default()
+        }))?;
         let module = device.create_shader_module(w::ShaderModuleDescriptor {
             label: Some("Chunk overlays"),
             source: w::ShaderSource::Wgsl(include_str!("heat.wgsl").into()),

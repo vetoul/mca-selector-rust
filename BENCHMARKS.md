@@ -1,5 +1,24 @@
 # Windows performance checks
 
+## Preview 13 development checks
+
+### Desktop GPU memory
+
+I compared two Windows builds of the ignored `gpu::tests::overlay_colors_and_alpha` test. The baseline was `1760386` with wgpu's performance allocation policy. The second used `MemoryHints::MemoryUsage`. Both used the same RTX 4090, tile data, number of workers and pixel checks. Each ran in a fresh process. After one warmup per build, ten timed pairs alternated order. The table shows medians and ranges. Windows peak working set includes host allocations and driver overhead. It does not measure dedicated video memory.
+
+| Measurement | Default allocator | Smaller allocations |
+|---|---:|---:|
+| Process peak, MiB | 228.67 (228.39–229.18) | 109.33 (108.35–110.08) |
+| 100 sequential blends, ms | 71.17 (69.68–73.54) | 71.34 (69.95–72.96) |
+| 150 blends with three workers, ms | 53.51 (50.18–61.29) | 52.71 (50.40–58.66) |
+| End-to-end process time, ms | 633.97 (598.68–695.99) | 640.60 (597.54–679.29) |
+
+The smaller allocation policy saved about 119 MiB in this process. Timing ranges overlap. The separate exhaustive D3D12 comparison still matched the CPU implementation for all 16,777,216 channel combinations. To repeat the check in each checkout, run `cargo test --release --locked --lib gpu::tests::overlay_colors_and_alpha -- --ignored --exact --nocapture`. For the process measurement, run the resulting test executable directly with `--ignored --exact gpu::tests::overlay_colors_and_alpha --nocapture`, reading PeakWorkingSet64 at two-millisecond intervals. Exclude compilation.
+
+### Desktop occupancy view
+
+The new low-detail view reads occupied chunk positions from the region index. A fresh profile on the 4,194,304-chunk fixture reported all 4,096 masks ready at 335 ms with a peak working set of 81.31 MiB. This measures a different display mode from the preceding terrain benchmarks. Ctrl+0 reached the next GPUI callback in 1.92 ms and restored detailed terrain. On a separate generated sparse fixture, all 1,024 chunk centers in a desktop screenshot matched the source header, including the 316 occupied chunks and 708 gaps. A second session preserved the custom color and background.
+
 ## Windows preview 12
 
 The packaged Windows x64 executables and benchmark script were built from `4d8672f`. Each workload used unmodified Java 2.9 and the extracted Rust CLI with one processing worker and four writers for file operations. A warmup preceded five timed pairs, alternating launch order. Medians include process startup and output. Peak working sets were sampled every 5 ms. Image runs used fresh application caches. The OS file cache was shared across runs and could evict portions of the 16 GiB fixture.
