@@ -1,0 +1,216 @@
+status.region;region
+status.chunk;chunk
+status.block;blok
+status.selected;geselecteerd
+status.queue;queue
+status.total;totaal
+status.structures;structuren
+status.overlay;overlay
+menu.file;Bestand
+menu.view;Beeld
+menu.selection;Selectie
+menu.tools;Gereedschap
+menu.about;Over
+menu.file.new;Nieuw
+menu.file.open;Open
+menu.file.open_recent;Open recent
+menu.file.open_recent.clear;Verwijderen
+menu.file.save;Opslaan
+menu.file.save_as;Opslaan als...
+menu.file.open_world;Open een wereld
+menu.file.open_dimension;Een andere dimensie openen
+menu.file.open_recent_world;Een vorige wereld openen
+menu.file.open_recent_world.clear;Wissen
+menu.file.settings;Instellingen
+menu.file.render_settings;Renderinstellingen
+menu.file.quit;Stoppen
+menu.view.reload;Herladen
+menu.view.chunk_grid;Chunk Raster
+menu.view.region_grid;Region Raster
+menu.view.coordinates;Coördinaten
+menu.view.coordinate_style;Coördinatenstijl
+menu.view.coordinate_style.dynamic;Dynamisch
+menu.view.coordinate_style.edge;Rand
+menu.view.coordinate_style.grid;Raster
+menu.view.structure_icons;Structuren
+menu.view.select_structures;Selecteer Structuren
+menu.view.goto;Ga naar
+menu.view.reset_zoom;Zoom resetten
+menu.view.save_screenshot;Bewaar screenshot
+menu.view.clear_cache;Cache wissen
+menu.view.clear_all_cache;Wis alle cache
+menu.selection.clear;Wissen
+menu.selection.invert;Omkeren
+menu.selection.invert_regions;Geselecteerde regio's omkeren
+menu.selection.copy_chunks;Kopiëer chunks
+menu.selection.paste_chunks;Plak chunks
+menu.selection.export_chunks;Geselecteerde chunks exporteren
+menu.selection.delete_chunks;Geselcteerde chunks verwijderen
+menu.selection.import_selection;Selectie importeren uit .csv
+menu.selection.export_selection;Selectie exporteren als .csv
+menu.selection.export_image;Exporteer als afbeelding
+menu.selection.clear_cache;Cache wissen
+menu.tools.import_chunks;Chunks importeren
+menu.tools.filter_chunks;Chunks filteren
+menu.tools.change_fields;Velden veranderen
+menu.tools.edit_nbt;Chunk aanpassen
+menu.tools.swap_chunks;Chunks omwisselen
+menu.tools.edit_overlays;Bewerk overlays
+menu.tools.next_overlay;Volgende overlay
+menu.tools.next_overlay_type;Overlaytype
+menu.tools.sum_selection;Som van selectie
+dialog.select_world.title;Selecteer een dimensie
+dialog.settings.title;Instellingen
+dialog.settings.global.language;Taal
+dialog.settings.global.language.language;Taal
+dialog.settings.processing.process.process_threads;Procesdraden
+dialog.settings.processing.process;Proces
+dialog.settings.processing.process.write_threads;Discussies schrijven
+dialog.settings.processing.files.max_files;Max. bestanden
+dialog.settings.global.selection.region_color;Regio kleur
+dialog.settings.global.selection.chunk_color;Chunk kleur
+dialog.settings.global.selection.pasted_chunks_color;Geplakte brokken kleur
+dialog.settings.rendering.shade.shade;Schaduw
+dialog.settings.rendering.shade;Schaduw
+dialog.settings.rendering.shade.shade_water;Schaduw water
+dialog.settings.rendering.shade.shade_altitude;Terreinhoogte
+dialog.settings.rendering.background.show_nonexistent_regions;Niet-bestaande regio's weergeven
+dialog.settings.rendering.smooth.smooth_rendering;Vloeiende weergave
+dialog.settings.rendering.smooth.smooth_overlays;Vloeiende overlays
+dialog.settings.rendering.background.background_pattern;Achtergrondpatroon
+dialog.settings.rendering.background;Achtergrond
+dialog.settings.rendering.zoom_level.low_detail_zoom_level;Zoomniveau voor lage details
+dialog.settings.rendering.zoom_level.low_detail_color;Kleur voor lage details
+dialog.settings.rendering.zoom_level;Zoomniveau
+dialog.settings.global.misc.mc_saves_dir;MC slaat map op
+dialog.settings.global.misc.print_debug;Foutopsporingsberichten afdrukken
+dialog.settings.global.misc.show_log_file;Toon logbestand
+dialog.settings.reset;Reset
+dialog.settings.set_default;Als standaard instellen
+dialog.settings.tab_global;Globaal
+dialog.settings.tab_processing;Verwerken
+dialog.settings.tab_rendering;weergave
+dialog.settings.tab_world;Wereld
+dialog.settings.global.misc;Diversen
+dialog.settings.processing.files;Bestanden
+dialog.settings.rendering.smooth;Zacht
+dialog.settings.global.selection;Selectie
+dialog.settings.world.paths;Paden
+dialog.settings.world.paths.poi;POI
+dialog.settings.world.paths.entities;Entiteiten
+dialog.settings.rendering.layers.render_height;Render hoogte
+dialog.settings.rendering.layers.render_layer_only;Alleen laag renderen
+dialog.settings.rendering.layers;Lagen
+dialog.settings.rendering.structure_icons;Structuur-pictogrammen
+dialog.settings.rendering.structure_icon_size;Pictogramgrootte
+dialog.settings.rendering.structure_icon_border_size;Randgrootte
+dialog.settings.rendering.layers.render_caves;Grotten renderen
+dialog.goto.title;Ga naar locatie
+dialog.confirmation.question;Weet je het zeker?
+dialog.delete_chunks_confirmation.title;Chunks verwijderen
+dialog.delete_chunks_confirmation.header_short;Je staat op het punt een onbekend aantal chunks uit deze wereld te verwijderen.
+dialog.delete_chunks_confirmation.header_verbose;Je staat op het punt %d chunks uit deze wereld te verwijderen.
+dialog.image_export_confirmation.title;Exporteer afbeelding
+dialog.image_export_confirmation.header_short;U staat op het punt een afbeelding van onbekende proporties te creëren.
+dialog.image_export_confirmation.header_verbose;U staat op het punt een afbeelding te maken met de afmetingen %dx%d.
+dialog.import_chunks_confirmation.title;Chunks importeren
+dialog.import_chunks_confirmation.header;Je staat op het punt een onbekend aantal chunks in deze wereld te importeren.
+dialog.import_chunks_confirmation.options;Opties
+dialog.import_chunks_confirmation.options.offset;Verplaatsing
+dialog.import_chunks_confirmation.options.overwrite;Schrijf bestaande chunks over
+dialog.import_chunks_confirmation.options.selection_only;Alleen van toepassing op selectie
+dialog.import_chunks_confirmation.options.y_offset;Y-offset
+dialog.import_chunks_confirmation.options.sections;Secties
+dialog.import_chunks_confirmation.warning;Waarschuwing: Importeren van verplaatste chunks update niet de inhoud van command blocks.
+dialog.export_chunks_confirmation.title;Chunks exporteren
+dialog.export_chunks_confirmation.header_short;Je staat op het punt een onbekend aantal chunks uit deze wereld te exporteren.
+dialog.export_chunks_confirmation.header_verbose;Je staat op het punt %d chunks uit deze wereld te exporteren.
+dialog.import_selection.title;Selectie importeren uit .csv
+dialog.import_selection.header;Deze wereld heeft al een selectie.\nHoe moet de nieuwe selectie geïmporteerd worden?
+dialog.import_selection.overwrite;Overschrijven
+dialog.import_selection.merge;Optellen
+dialog.import_selection.subtract;Aftrekken
+dialog.filter_chunks.title;Chunks filteren
+dialog.filter_chunks.filter.add.tooltip;Voeg een nieuwe voorwaarde hieronder toe.
+dialog.filter_chunks.filter.delete.tooltip;Verwijder deze voorwaarde.
+dialog.filter_chunks.filter.type.tooltip;Het type van deze voorwaarde.
+dialog.filter_chunks.filter.operator.tooltip;De operator om meerdere voorwaarden te koppelen.
+dialog.filter_chunks.filter.comparator.tooltip;The vergelijker.
+dialog.filter_chunks.select;Selecteren
+dialog.filter_chunks.select.tooltip;Creëert een selectie van de aangepaste chunks.
+dialog.filter_chunks.export;Exporteren
+dialog.filter_chunks.export.tooltip;Exporteert alle aangepaste chunks in een nieuwe map.
+dialog.filter_chunks.delete;Verwijderen
+dialog.filter_chunks.delete.tooltip;Verwijdert alle aangepaste chunks uit de huidige wereld.
+dialog.filter_chunks.selection_only;Alleen van toepassing op selectie
+dialog.filter_chunks.add_selection;Selectie toevoegen
+dialog.filter_chunks.subtract_selection;Selectie aftrekken
+dialog.filter_chunks.selection_radius;Selectie radius
+dialog.filter_chunks.tab_query;Vraag
+dialog.filter_chunks.tab_script;Script
+dialog.edit_overlays.title;Bewerk overlays
+dialog.edit_overlays.overlay_active.tooltip;Actief
+dialog.edit_overlays.delete.tooltip;Verwijderen
+dialog.edit_overlays.tab_presets;Overlay's
+dialog.edit_overlays.tab_script;script
+dialog.edit_overlays.create_overlay;Overlay maken
+dialog.change_nbt.title;NBT aanpassen
+dialog.change_nbt.change;Aanpassen
+dialog.change_nbt.change.tooltip;Past de waarde alleen aan als de bijbehorende sleutel bestaat.
+dialog.change_nbt.force;Forceer
+dialog.change_nbt.force.tooltip;Creëert het label als het niet bestaat.
+dialog.change_nbt.selection_only;Alleen van toepassing op selectie
+dialog.change_nbt.selection_only.tooltip;Of dit filter alleen van toepassing is op de huidige selectie.
+dialog.change_nbt_confirmation.title;NBT aanpassen
+dialog.change_nbt_confirmation.header_short;Je staat op het punt de gegevens van een onbekend aantal chunks in deze wereld te veranderen.
+dialog.change_nbt.tab_query;Vraag
+dialog.change_nbt.tab_script;Script
+dialog.edit_nbt.title;Chunk aanpassen
+dialog.edit_nbt.placeholder.loading;bezig met laden...
+dialog.edit_nbt.placeholder.no_chunk_data;geen chunk gegevens gevonden
+dialog.edit_nbt.placeholder.no_region_file;region bestand bestaat niet
+dialog.edit_array.index;Index
+dialog.edit_array.value;Waarde
+dialog.about.title;Over
+dialog.about.header;Over MCA Selector
+dialog.about.version;Versie:
+dialog.about.version.unknown;onbekend
+dialog.about.version.check;controleren
+dialog.about.version.checking;bezig met controleren...
+dialog.about.version.up_to_date;Actueel
+dialog.about.version.error;Fout
+dialog.about.license;Licentie:
+dialog.about.copyright;Auteursrechten:
+dialog.about.source;Bron:
+dialog.progress.no_files;geen bestanden
+dialog.progress.running;lopend...
+dialog.progress.cancelling;wordt geannuleerd...
+dialog.progress.collecting_data;gegevens verzamelen...
+dialog.progress.done;klaar.
+dialog.progress.scanning_files;Bestanden scannen...
+dialog.progress.title.loading_world;Wereld wordt geladen...
+dialog.progress.title.deleting_selection;Selectie verwijderen...
+dialog.progress.title.creating_image;Afbeelding maken...
+dialog.progress.title.saving_image;Afbeelding opslaan...
+dialog.progress.title.exporting_selection;Selectie exporteren...
+dialog.progress.title.importing_chunks;Chunks importeren...
+dialog.progress.title.deleting_filtered_chunks;Gefilterde chunks verwijderen...
+dialog.progress.title.exporting_filtered_chunks;Gefilterde chunks exporteren...
+dialog.progress.title.selecting_filtered_chunks;Gefilterde chunks selecteren...
+dialog.progress.title.changing_nbt_data;NBT gegevens aanpassen...
+dialog.progress.title.saving_chunk;Chunk opslaan in bestand...
+dialog.progress.title.running_before;Voer "before()" uit...
+dialog.progress.title.running_after;Voer "after()" uit...
+dialog.progress.title.summing;Tel het bedrag...
+dialog.error.button.copy_to_clipboard;Kopieer naar klembord
+dialog.error.title;Fout
+dialog.error.header;Er is een fout opgetreden
+dialog.error.copied_to_clipboard;Gekopieerd naar het klembord!
+dialog.unsaved_selection.title;Niet-opgeslagen selectie
+dialog.unsaved_selection.header;Er is een niet-opgeslagen selectie.
+dialog.unsaved_script.title;Niet-opgeslagen script
+dialog.unsaved_script.header;Er is een niet-opgeslagen script.
+dialog.request_number.title.array_length;Lengte van de array
+dialog.request_number.title.enter_number;Waarde
+button.cancel;Annuleren
+button.ok;OK

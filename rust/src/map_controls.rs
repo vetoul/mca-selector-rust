@@ -188,12 +188,12 @@ impl Studio {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let divider = || div().h(px(1.)).bg(rgb(EDGE)).my_1();
-        let hint = |s: &'static str| div().text_size(px(12.)).text_color(rgb(MUTED)).child(s);
+        let hint = |s: &'static str| div().text_size(px(12.)).text_color(rgb(MUTED)).child(tr(s));
         div()
             .id("view-settings")
             .overflow_y_scroll()
             .h_full()
-            .w(px(272.))
+            .w(px(panel_width()))
             .flex_none()
             .bg(rgb(PANEL))
             .border_r_1()

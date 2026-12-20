@@ -119,23 +119,48 @@ impl Defaults {
     fn write(&self, path: &Path) -> Result<()> {
         let body = serde_json::to_string(self)?;
         ensure!(body.len() <= 65536, "Too many saved filters");
+        Self::store(path, "map-v1", &body)
+    }
+    fn store(path: &Path, key: &str, body: &str) -> Result<()> {
         let mut db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(2))?;
         let txn = db.transaction()?;
         txn.execute_batch("CREATE TABLE IF NOT EXISTS preferences(key TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;")?;
         txn.execute(
-            "INSERT INTO preferences(key,body) VALUES('map-v1',?1)
+            "INSERT INTO preferences(key,body) VALUES(?1,?2)
             ON CONFLICT(key) DO UPDATE SET body=excluded.body",
-            [body],
+            [key, body],
         )?;
         txn.commit()?;
         Ok(())
+    }
+    pub fn save_language(code: &str) -> Result<()> {
+        Self::store(&Self::path()?, "language", code)
+    }
+    fn read_language(path: &Path) -> Result<Option<usize>> {
+        if !path.try_exists()? {
+            return Ok(None);
+        }
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.busy_timeout(Duration::from_millis(30))?;
+        let locale: Option<String> = db
+            .query_row(
+                "SELECT body FROM preferences WHERE key='language' AND length(body)<=8",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        locale.as_deref().map(crate::language::index).transpose()
     }
     pub fn save(&self) -> Result<()> {
         self.write(&Self::path()?)
     }
     pub fn load(studio: &mut Studio) -> Result<()> {
-        if let Some(saved) = Self::read(&Self::path()?)? {
+        let path = Self::path()?;
+        if let Some(index) = Self::read_language(&path)? {
+            super::ui_language::set(index);
+        }
+        if let Some(saved) = Self::read(&path)? {
             (studio.map, studio.display, studio.height, studio.grid) = saved.restore()?;
         }
         Ok(())
@@ -169,7 +194,11 @@ mod tests {
             altitude: false,
             ..Default::default()
         };
+        Defaults::store(&path, "language", "ja_JP")?;
+        assert!(Defaults::read(&path)?.is_none());
         Defaults::capture(&map, display, -16, false)?.write(&path)?;
+        let lang = Defaults::read_language(&path)?.unwrap();
+        assert_eq!(crate::language::LANGUAGES[lang].code, "ja_JP");
         let (a, b, height, grid) = Defaults::read(&path)?.unwrap().restore()?;
         assert_eq!(a.overlay, map.parsed()?);
         assert_eq!(a.coordinates, Coordinates::Edge);

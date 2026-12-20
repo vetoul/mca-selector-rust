@@ -7,6 +7,8 @@ mod desktop;
 mod java_clipboard;
 #[cfg(feature = "desktop")]
 mod jobs;
+mod language;
+mod trace;
 #[cfg(feature = "desktop")]
 mod viewport;
 use anyhow::{Context, Result, bail};
@@ -20,9 +22,15 @@ use mca_selector::{
 };
 use std::path::PathBuf;
 
-#[derive(Clone, Copy, ValueEnum, PartialEq)]
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq)]
 enum Mode {
     Fixture,
+    #[value(name = "printTranslation")]
+    PrintTranslation,
+    #[value(name = "printTranslationKeys")]
+    PrintTranslationKeys,
+    #[value(name = "printMissingTranslations")]
+    PrintMissingTranslations,
     Scan,
     Select,
     Image,
@@ -42,6 +50,12 @@ enum Mode {
 struct Args {
     #[arg(long, short)]
     mode: Option<Mode>,
+    /// Write CLI timings to the local app data directory.
+    #[arg(long, requires = "mode")]
+    debug: bool,
+    /// Translation locale, for example de_DE or zh_TW.
+    #[arg(long)]
+    locale: Option<String>,
     #[arg(long, short)]
     world: Option<PathBuf>,
     #[arg(long)]
@@ -156,7 +170,43 @@ struct Args {
 }
 
 fn main() -> Result<()> {
-    let mut args = Args::parse();
+    let args = Args::parse();
+    let log = trace::Trace::open(args.debug)?;
+    log.event(format_args!(
+        "MCA Selector {} mode={:?}",
+        env!("CARGO_PKG_VERSION"),
+        args.mode
+    ));
+    let result = run(args, &log);
+    log.event(format_args!(
+        "result={}",
+        if result.is_ok() { "ok" } else { "error" }
+    ));
+    result
+}
+
+fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
+    match args.mode {
+        Some(Mode::PrintTranslationKeys) => return language::print_keys(std::io::stdout().lock()),
+        Some(Mode::PrintMissingTranslations) => {
+            return language::print_missing(std::io::stdout().lock());
+        }
+        Some(Mode::PrintTranslation) => {
+            let code = args.locale.as_deref().context("--locale required")?;
+            if code == "updateResources" {
+                return language::export(
+                    args.output
+                        .as_deref()
+                        .context("--output must specify a new language folder")?,
+                );
+            }
+            let lang = language::LANGUAGES[language::index(code)?];
+            use std::io::Write;
+            std::io::stdout().lock().write_all(lang.text.as_bytes())?;
+            return Ok(());
+        }
+        _ => {}
+    }
     use mca_selector::script::read_file;
     if let Some(path) = args.script.take() {
         if args.mode == Some(Mode::Change) {
@@ -213,7 +263,8 @@ fn main() -> Result<()> {
     }
     #[cfg(feature = "desktop")]
     if args.mode.is_none() {
-        desktop::launch(args.world, args.dimension);
+        let language = args.locale.as_deref().map(language::index).transpose()?;
+        desktop::launch(args.world, args.dimension, language);
         return Ok(());
     }
     anyhow::ensure!(
@@ -273,6 +324,13 @@ fn main() -> Result<()> {
         args.dimension.as_deref(),
         layers,
     )?;
+    log.event(format_args!(
+        "index regions={} chunks={} workers={} writers={}",
+        world.regions.len(),
+        world.count,
+        rayon::current_num_threads(),
+        args.write_threads
+    ));
     if args.mode == Some(Mode::Scan) {
         println!("{} regions | {} chunks", world.regions.len(), world.count);
         return Ok(());
@@ -359,6 +417,11 @@ fn main() -> Result<()> {
             selected.clip(mask);
         }
     }
+    log.event(format_args!(
+        "selection regions={} inverted={}",
+        selected.regions.len(),
+        selected.inverted
+    ));
     let apply = |world: &World, selection: &Selection, edit: Edit<'_>, output: &std::path::Path| {
         apply_with_writers(world, selection, edit, output, args.write_threads)
     };

@@ -34,9 +34,12 @@ mod preview;
 mod tag_editor;
 #[path = "tools_panel.rs"]
 mod tools_panel;
+#[path = "ui_language.rs"]
+mod ui_language;
 use inputs::{Editing, Field};
 use map_controls::{Control, Settings};
 use tag_editor::{Editor, Tool};
+use ui_language::{panel_width, tr};
 
 const BASE: u32 = 0x10171f;
 const PANEL: u32 = 0x18212b;
@@ -46,7 +49,7 @@ const MUTED: u32 = 0x9eafbe;
 const ACCENT: u32 = 0x63e2c3;
 use preview::{MAX_DETAIL, MAX_TERRAIN};
 
-pub fn launch(path: Option<PathBuf>, dimension: Option<String>) {
+pub fn launch(path: Option<PathBuf>, dimension: Option<String>, language: Option<usize>) {
     gpui_platform::application().run(move |cx| {
         let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
         let options = WindowOptions {
@@ -59,7 +62,7 @@ pub fn launch(path: Option<PathBuf>, dimension: Option<String>) {
             ..Default::default()
         };
         let task = cx.open_window(options, move |window, cx| {
-            cx.new(|cx| Studio::new(path, dimension, window, cx))
+            cx.new(|cx| Studio::new(path, dimension, language, window, cx))
         });
         cx.spawn(async move |cx| {
             if let Err(err) = task.await {
@@ -108,6 +111,8 @@ enum Action {
     Tag(Tool),
     Vertical(i32),
     Tools,
+    Languages,
+    SetLanguage(usize),
     Copy,
     #[cfg(windows)]
     CopyJava,
@@ -142,6 +147,7 @@ struct Studio {
     inspector: Option<Editor>,
     tags: tag_editor::Inputs,
     tools_open: bool,
+    languages_open: bool,
     grab: Option<(i32, i32)>,
     world: Option<Arc<World>>,
     camera: Camera,
@@ -181,6 +187,7 @@ impl Studio {
     fn new(
         path: Option<PathBuf>,
         dimension: Option<String>,
+        language: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -193,6 +200,7 @@ impl Studio {
             inspector: None,
             tags: Default::default(),
             tools_open: false,
+            languages_open: false,
             grab: None,
             tx,
             rx,
@@ -230,6 +238,9 @@ impl Studio {
         if let Err(err) = preferences::Defaults::load(&mut studio) {
             studio.error = true;
             studio.status = format!("Using factory defaults   ·   {err}");
+        }
+        if let Some(i) = language {
+            ui_language::set(i);
         }
         if let Some(p) = path {
             studio.start("Opening world", move || {
@@ -507,7 +518,22 @@ impl Studio {
     fn act(&mut self, action: Action, win: &mut Window, cx: &mut Context<Self>) {
         self.editing = None;
         self.focus.focus(win, cx);
+        if !matches!(action, Action::Languages | Action::SetLanguage(_)) {
+            self.languages_open = false;
+        }
         match action {
+            Action::Languages => self.languages_open = !self.languages_open,
+            Action::SetLanguage(i) => {
+                if !self.busy {
+                    self.languages_open = false;
+                    ui_language::set(i);
+                    let lang = &crate::language::LANGUAGES[i];
+                    self.start("Saving language…", move || {
+                        preferences::Defaults::save_language(lang.code)?;
+                        Ok(Update::Done("Ready".into()))
+                    });
+                }
+            }
             Action::Script(target) => {
                 self.start("Loading script…", move || jobs::load_script(target))
             }
@@ -809,6 +835,7 @@ impl Studio {
             }
         } else {
             let action = match k.key.as_str() {
+                "escape" if self.languages_open => Some(Action::Languages),
                 "escape" if self.filtering.is_some() => Some(Action::CancelFilter),
                 "escape" => {
                     self.stroke = None;
@@ -887,7 +914,7 @@ fn label(s: &'static str) -> Div {
         .text_size(px(11.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(MUTED))
-        .child(s)
+        .child(tr(s))
 }
 fn button(
     cx: &mut Context<Studio>,
@@ -902,24 +929,34 @@ fn button(
         .items_center()
         .justify_center()
         .h(px(32.))
-        .px(px(12.))
+        .px(px(if ui_language::current() == 0 { 12. } else { 6. }))
         .rounded(px(6.))
         .font_weight(FontWeight::MEDIUM)
-        .text_size(px(13.))
+        .text_size(px(if ui_language::current() == 0 {
+            13.
+        } else {
+            12.5
+        }))
         .whitespace_nowrap()
         .cursor_pointer()
         .bg(rgb(if active { ACCENT } else { 0x273443 }))
         .text_color(rgb(if active { 0x092a24 } else { FG }))
         .hover(move |s| s.bg(rgb(if active { 0x93f2da } else { 0x35475b })))
         .on_click(cx.listener(move |this, _, win, cx| this.act(action, win, cx)))
-        .child(name)
+        .child(tr(name))
 }
 fn formatted(n: u64) -> String {
     let text = n.to_string();
     let mut out = String::new();
     for (i, c) in text.chars().enumerate() {
         if i > 0 && (text.len() - i).is_multiple_of(3) {
-            out.push(',');
+            out.push(
+                match crate::language::LANGUAGES[ui_language::current()].code {
+                    "de_DE" | "nl_NL" | "it_IT" | "pt_BR" | "tr_TR" | "es_ES" => '.',
+                    "en_GB" | "ja_JP" | "ko_KR" | "zh_CN" | "zh_TW" => ',',
+                    _ => '\u{202f}',
+                },
+            );
         }
         out.push(c);
     }
@@ -947,7 +984,7 @@ fn mark() -> Div {
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sz = window.viewport_size();
-        self.camera.width = (f32::from(sz.width) - 272.).max(1.) as f64;
+        self.camera.width = (f32::from(sz.width) - panel_width()).max(1.) as f64;
         self.camera.height = (f32::from(sz.height) - 96.).max(1.) as f64;
         self.poll(window, cx);
         if let Some(editor) = &self.inspector {
@@ -968,7 +1005,7 @@ impl Render for Studio {
             .as_ref()
             .and_then(|w| w.base.file_name())
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "No world open".into());
+            .unwrap_or_else(|| tr("No world open").into());
         let (regions, total) = self
             .world
             .as_ref()
@@ -1006,11 +1043,14 @@ impl Render for Studio {
                     self.hovered_markers(r, i)
                 };
                 format!(
-                    "{names}{prefix}Chunk  {x}, {z}       Region  {}, {}",
-                    r.0, r.1
+                    "{names}{prefix}{}  {x}, {z}       {}  {}, {}",
+                    tr("Chunk"),
+                    tr("Region"),
+                    r.0,
+                    r.1
                 )
             })
-            .unwrap_or_else(|| "Scroll to zoom   ·   Shift-drag to paint".into());
+            .unwrap_or_else(|| tr("Scroll to zoom   ·   Shift-drag to paint").into());
         let status = if let Some(scan) = &self.filtering {
             if scan.cancelled() {
                 "Cancelling…".into()
@@ -1077,13 +1117,11 @@ impl Render for Studio {
                         div()
                             .text_size(px(30.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Explore a Minecraft world"),
+                            .child(tr("Explore a Minecraft world")),
                     )
-                    .child(
-                        div()
-                            .text_color(rgb(MUTED))
-                            .child("Choose a Java Edition save or try the generated island map."),
-                    )
+                    .child(div().text_color(rgb(MUTED)).child(tr(
+                        "Choose a Java Edition save or try the generated island map.",
+                    )))
                     .child(
                         row()
                             .child(button(
@@ -1110,12 +1148,14 @@ impl Render for Studio {
             .border_color(rgb(EDGE))
             .bg(rgb(PANEL))
             .child(mark())
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(18.))
-                    .child("MCA Selector"),
-            )
+            .when(f32::from(sz.width) > 1050., |d| {
+                d.child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(18.))
+                        .child("MCA Selector"),
+                )
+            })
             .child(button(cx, "Open world", Action::Job(Command::Open), true))
             .when(loaded, |d| {
                 d.child(button(cx, "Tools", Action::Tools, self.tools_open))
@@ -1126,6 +1166,16 @@ impl Render for Studio {
                         self.map.open,
                     ))
             })
+            .child(button(
+                cx,
+                if f32::from(sz.width) > 1050. {
+                    "Language"
+                } else {
+                    &crate::language::LANGUAGES[ui_language::current()].code[..2]
+                },
+                Action::Languages,
+                self.languages_open,
+            ))
             .child(div().flex_1())
             .child(button(
                 cx,
@@ -1157,7 +1207,9 @@ impl Render for Studio {
             .child(button(cx, "+", Action::Zoom(1.4), false))
             .child(button(cx, "Fit", Action::Fit, false));
         let divider = || div().h(px(1.)).bg(rgb(EDGE)).my_1();
-        let side = if self.map.open && loaded {
+        let side = if self.languages_open {
+            self.languages(cx).into_any_element()
+        } else if self.map.open && loaded {
             self.map_panel(legend.counts, cx).into_any_element()
         } else if self.tools_open && loaded {
             self.tool_panel(cx).into_any_element()
@@ -1166,7 +1218,7 @@ impl Render for Studio {
                 .id("sidebar")
                 .overflow_y_scroll()
                 .h_full()
-                .w(px(272.))
+                .w(px(panel_width()))
                 .flex_none()
                 .bg(rgb(PANEL))
                 .border_r_1()
@@ -1211,9 +1263,9 @@ impl Render for Studio {
                         .child(format!(
                             "{} {}   ·   {} {}",
                             formatted(regions as u64),
-                            if regions == 1 { "region" } else { "regions" },
+                            tr(if regions == 1 { "region" } else { "regions" }),
                             formatted(total),
-                            if total == 1 { "chunk" } else { "chunks" }
+                            tr(if total == 1 { "chunk" } else { "chunks" })
                         )),
                 )
                 .child(divider())
@@ -1233,11 +1285,11 @@ impl Render for Studio {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(formatted(self.count)),
                         )
-                        .child(div().text_color(rgb(MUTED)).child(if self.count == 1 {
+                        .child(div().text_color(rgb(MUTED)).child(tr(if self.count == 1 {
                             "chunk"
                         } else {
                             "chunks"
-                        })),
+                        }))),
                 )
                 .child(
                     div()
@@ -1257,6 +1309,7 @@ impl Render for Studio {
                 .child(
                     row()
                         .gap(px(4.))
+                        .flex_wrap()
                         .child(button(cx, "Invert", Action::Invert, false))
                         .child(button(cx, "Clear", Action::Clear, false))
                         .child(button(cx, "Undo", Action::Undo, false))
@@ -1264,7 +1317,7 @@ impl Render for Studio {
                 )
                 .child(label("APPLY FILTER OR CSV"))
                 .child(
-                    row().gap(px(5.)).children(
+                    row().gap(px(5.)).flex_wrap().children(
                         [
                             ("Replace", Combine::Replace),
                             ("Add", Combine::Add),
@@ -1394,7 +1447,7 @@ impl Render for Studio {
                     .flex_1()
                     .truncate()
                     .when(self.error, |d| d.text_color(rgb(0xffaaaa)))
-                    .child(status),
+                    .child(tr(&status).to_owned()),
             )
             .when(self.filtering.is_some(), |bar| {
                 bar.child(button(cx, "Cancel  ·  Esc", Action::CancelFilter, false))
@@ -1404,11 +1457,11 @@ impl Render for Studio {
                 div()
                     .ml_4()
                     .text_color(rgb(ACCENT))
-                    .child(if self.camera.scale < 4. {
+                    .child(tr(if self.camera.scale < 4. {
                         "Region mode"
                     } else {
                         "Chunk mode"
-                    }),
+                    })),
             );
         div()
             .size_full()

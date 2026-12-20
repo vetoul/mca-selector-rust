@@ -1,0 +1,185 @@
+//! The GPUI event loop owns the active language. Map workers and CLI
+//! operations keep language-independent keys and never touch UI state.
+use super::*;
+use crate::language::LANGUAGES;
+use std::cell::RefCell;
+
+const LABELS: &[(&str, &str)] = &[
+    ("Open world", "menu.file.open_world"),
+    ("Tools", "menu.tools"),
+    ("View", "menu.view"),
+    ("Language", "dialog.settings.global.language"),
+    ("Select", "dialog.filter_chunks.select"),
+    ("Grid", "menu.view.coordinate_style.grid"),
+    ("WORLD", "dialog.settings.tab_world"),
+    ("SELECTION", "menu.selection"),
+    ("Switch dimension", "menu.file.open_dimension"),
+    ("SCRIPT", "dialog.filter_chunks.tab_script"),
+    ("Subtract", "dialog.import_selection.subtract"),
+    ("CHUNK FILTER", "dialog.filter_chunks.title"),
+    ("RADIUS IN CHUNKS", "dialog.filter_chunks.selection_radius"),
+    ("Export chunks", "dialog.export_chunks_confirmation.title"),
+    ("WORLD TOOLS", "menu.tools"),
+    ("Edit chunk NBT", "menu.tools.edit_nbt"),
+    ("Copy chunks", "menu.selection.copy_chunks"),
+    ("Import folder", "menu.tools.import_chunks"),
+    ("Overwrite", "dialog.import_selection.overwrite"),
+    ("Swap two selected chunks", "menu.tools.swap_chunks"),
+    ("CHANGE CHUNK DATA", "menu.tools.change_fields"),
+    ("Cancel", "button.cancel"),
+    ("Delete", "dialog.filter_chunks.delete"),
+    ("VALUE", "dialog.edit_array.value"),
+    ("MAP VIEW", "menu.view"),
+    ("GO TO", "menu.view.goto"),
+    ("BLOCK COORDINATES", "menu.view.coordinates"),
+    ("CHUNK OVERLAY", "status.overlay"),
+    ("Shade", "dialog.settings.rendering.shade"),
+    ("Clear cache", "menu.view.clear_cache"),
+    ("Reset zoom", "menu.view.reset_zoom"),
+    ("Region mode", "menu.view.region_grid"),
+    ("Chunk mode", "menu.view.chunk_grid"),
+    ("region", "status.region"),
+    ("chunk", "status.chunk"),
+    ("regions", "status.region"),
+    ("chunks", "status.chunk"),
+    ("selected", "status.selected"),
+    ("Region", "status.region"),
+    ("Chunk", "status.chunk"),
+    (
+        "Choose a Java Edition save to begin",
+        "menu.file.open_world",
+    ),
+];
+
+#[derive(Default)]
+struct Text {
+    index: usize,
+    labels: HashMap<&'static str, &'static str>,
+}
+
+impl Text {
+    fn load(index: usize) -> Self {
+        if index == 0 {
+            return Self::default();
+        }
+        let catalog: HashMap<_, _> = LANGUAGES[index].rows().collect();
+        let mut labels = HashMap::new();
+        for &(source, key) in LABELS {
+            if let Some(&value) = catalog.get(key).filter(|s| !s.is_empty()) {
+                labels.insert(source, value);
+            }
+        }
+        for row in include_str!("../data/native.tsv").lines().skip(1) {
+            let mut words = row.split('\t');
+            if let Some(source) = words.next()
+                && let Some(value) = words.nth(index - 1).filter(|s| !s.is_empty())
+            {
+                labels.insert(source, value);
+            }
+        }
+        Self { index, labels }
+    }
+}
+
+thread_local! {static CURRENT:RefCell<Text>=RefCell::new(Text::default());}
+
+pub(super) fn set(index: usize) {
+    CURRENT.with_borrow_mut(|t| *t = Text::load(index));
+}
+pub(super) fn current() -> usize {
+    CURRENT.with_borrow(|t| t.index)
+}
+pub(super) fn tr(value: &str) -> &str {
+    CURRENT
+        .with_borrow(|t| t.labels.get(value).copied())
+        .unwrap_or(value)
+}
+pub(super) fn panel_width() -> f32 {
+    if current() == 0 { 272. } else { 346. }
+}
+
+impl Studio {
+    pub(super) fn languages(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let pick = current();
+        div()
+            .id("languages")
+            .w(px(panel_width()))
+            .flex_none()
+            .h_full()
+            .bg(rgb(PANEL))
+            .border_r_1()
+            .border_color(rgb(EDGE))
+            .flex()
+            .flex_col()
+            .p_4()
+            .gap_3()
+            .child(
+                row()
+                    .child(label("Language"))
+                    .child(div().flex_1())
+                    .child(button(cx, "Back", Action::Languages, false)),
+            )
+            .child(
+                div()
+                    .id("language-list")
+                    .overflow_y_scroll()
+                    .flex_1()
+                    .min_h_0()
+                    .child(div().flex().flex_col().gap_1().children(
+                        LANGUAGES.iter().enumerate().map(|(i, lang)| {
+                            let active = i == pick;
+                            div()
+                                .id(lang.code)
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .cursor_pointer()
+                                .h(px(34.))
+                                .px_3()
+                                .rounded_md()
+                                .bg(rgb(if active { ACCENT } else { PANEL }))
+                                .hover(move |s| s.bg(rgb(if active { 0x93f2da } else { 0x35475b })))
+                                .text_color(rgb(if active { BASE } else { FG }))
+                                .child(lang.name)
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(if active { 0x103a31 } else { MUTED }))
+                                        .child(lang.code),
+                                )
+                                .on_click(cx.listener(move |this, _, win, cx| {
+                                    this.act(Action::SetLanguage(i), win, cx)
+                                }))
+                        }),
+                    )),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LABELS, LANGUAGES, Text};
+    use std::collections::HashSet;
+    #[test]
+    fn every_mapped_label_is_present_in_every_catalog() {
+        let mut rows = include_str!("../data/native.tsv").lines();
+        let header: Vec<_> = rows.next().unwrap().split('\t').collect();
+        assert_eq!(header, LANGUAGES.iter().map(|l| l.code).collect::<Vec<_>>());
+        let mut keys = HashSet::new();
+        for row in rows {
+            let entries: Vec<_> = row.split('\t').collect();
+            assert_eq!(entries.len(), LANGUAGES.len(), "{}", entries[0]);
+            assert!(entries.iter().all(|w| !w.trim().is_empty()));
+            assert!(keys.insert(entries[0]));
+        }
+        for (index, lang) in LANGUAGES.iter().enumerate().skip(1) {
+            let pack = Text::load(index);
+            for &(source, _) in LABELS {
+                assert!(pack.labels.contains_key(source), "{} {source}", lang.code);
+            }
+            for key in &keys {
+                assert!(pack.labels.contains_key(key));
+            }
+        }
+    }
+}

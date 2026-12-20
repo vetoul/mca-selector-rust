@@ -3,24 +3,29 @@ use super::*;
 impl Studio {
     pub(super) fn tool_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let divider = || div().h(px(1.)).bg(rgb(EDGE)).my_1();
-        let hint = |text: String| div().text_size(px(12.)).text_color(rgb(MUTED)).child(text);
+        let hint = |text: &'static str| {
+            div()
+                .text_size(px(12.))
+                .text_color(rgb(MUTED))
+                .child(tr(text))
+        };
         let transfers = div().flex().flex_col().gap(px(6.));
         #[cfg(windows)]
         let transfers = transfers
             .child(
                 row()
+                    .flex_wrap()
                     .child(button(cx, "Copy for Java", Action::CopyJava, false))
                     .child(button(cx, "Paste from Java", Action::PasteJava, false)),
             )
             .child(hint(
-                "Java 2.9 copies include the source path. Choose the source folder when pasting."
-                    .into(),
+                "Java 2.9 copies include the source path. Choose the source folder when pasting.",
             ));
         div()
             .id("tools")
             .overflow_y_scroll()
             .h_full()
-            .w(px(272.))
+            .w(px(panel_width()))
             .flex_none()
             .bg(rgb(PANEL))
             .border_r_1()
@@ -41,11 +46,10 @@ impl Studio {
                         div()
                             .text_size(px(20.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("{} selected", formatted(self.count))),
+                            .child(format!("{}   {}", formatted(self.count), tr("selected"))),
                     )
                     .child(hint(
-                        "Edits are saved to a new world folder. Keep the source worlds closed."
-                            .into(),
+                        "Edits are saved to a new world folder. Keep the source worlds closed.",
                     ))
                     .child(divider())
                     .child(button(
@@ -78,7 +82,12 @@ impl Studio {
                                 .text_size(px(13.))
                                 .truncate()
                                 .text_color(rgb(ACCENT))
-                                .child(format!("{}   ·   {} chunks", name, formatted(c.count))),
+                                .child(format!(
+                                    "{}   ·   {} {}",
+                                    name,
+                                    formatted(c.count),
+                                    tr(if c.count == 1 { "chunk" } else { "chunks" })
+                                )),
                         )
                         .when(self.tools.offset.is_none(), |d| {
                             d.child(button(cx, "Place on map", Action::Paste, true))
@@ -89,11 +98,10 @@ impl Studio {
                             div()
                                 .text_color(rgb(0xffce77))
                                 .font_family("Consolas")
-                                .child(format!("Offset   X {x:+}    Z {z:+}")),
+                                .child(format!("{}   X {x:+}    Z {z:+}", tr("Offset"))),
                         )
                         .child(hint(
-                            "Drag the gold preview. Use arrow keys to move one chunk at a time."
-                                .into(),
+                            "Drag the gold preview. Use arrow keys to move one chunk at a time.",
                         ))
                         .child(
                             row()
@@ -116,28 +124,19 @@ impl Studio {
                         .child(
                             row()
                                 .child(button(cx, "Y −", Action::Vertical(-1), false))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .text_center()
-                                        .text_size(px(12.))
-                                        .child(format!("{:+} blocks", self.tools.vertical * 16)),
-                                )
+                                .child(div().flex_1().text_center().text_size(px(12.)).child(
+                                    format!("{:+} {}", self.tools.vertical * 16, tr("blocks")),
+                                ))
                                 .child(button(cx, "Y +", Action::Vertical(1), false)),
                         )
                         .child(label("SOURCE SECTIONS"))
                         .child(self.entry(cx, Field::Sections))
-                        .child(hint(
-                            "Use : for all sections or a range such as -4:3,6.".into(),
-                        ))
-                        .child(hint(
-                            if self.tools.overwrite {
-                                "Existing chunks will be replaced."
-                            } else {
-                                "Only empty locations will be filled."
-                            }
-                            .into(),
-                        ))
+                        .child(hint("Use : for all sections or a range such as -4:3,6."))
+                        .child(hint(if self.tools.overwrite {
+                            "Existing chunks will be replaced."
+                        } else {
+                            "Only empty locations will be filled."
+                        }))
                         .child(
                             row()
                                 .child(button(cx, "Save import", Action::Job(Command::Paste), true))
@@ -146,7 +145,7 @@ impl Studio {
                     })
                     .child(divider())
                     .child(label("CHANGE CHUNK DATA"))
-                    .child(hint("Enter field=value pairs, separated by commas.".into()))
+                    .child(hint("Enter field=value pairs, separated by commas."))
                     .child(self.entry(cx, Field::Changes))
                     .child(button(
                         cx,
