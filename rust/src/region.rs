@@ -160,7 +160,11 @@ impl Reader {
     }
     /// Copy untouched regions in disk order, including unused sectors, and
     /// validate the record prefixes while the bytes pass through the buffer.
-    pub(crate) fn copy_intact(mut self, dst: &Path) -> Result<File> {
+    pub(crate) fn copy_intact(
+        mut self,
+        dst: &Path,
+        check: impl Fn() -> Result<()>,
+    ) -> Result<File> {
         let meta = self.file.get_ref().metadata()?;
         let mut slots = self.order.iter().copied().map(usize::from).peekable();
         self.file.rewind()?;
@@ -169,6 +173,7 @@ impl Reader {
         let mut bytes = vec![0u8; 64 * SECTOR];
         let mut offset = 0;
         while offset < meta.len() {
+            check()?;
             let count = (meta.len() - offset).min(bytes.len() as u64) as usize;
             self.file.read_exact(&mut bytes[..count])?;
             if offset == 0 {

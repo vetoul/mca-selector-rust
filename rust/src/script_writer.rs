@@ -1,7 +1,7 @@
 //! A standalone change script sees all three records at one coordinate.
 //! Process regions in parallel, keeping only the current chunk's decoded
 //! documents per worker. All output stays in the existing world staging area.
-use super::{copy_auxiliary, maybe_open, store_external, write_regions};
+use super::{WriteProgress, copy_auxiliary, maybe_open, store_external, write_regions};
 use crate::{
     region::{Reader, Writer, encode_as},
     relocate::verified,
@@ -23,6 +23,7 @@ pub(super) fn apply(
     program: &Program,
     dst: &Path,
     workers: usize,
+    progress: &WriteProgress,
 ) -> Result<()> {
     let mut regions = BTreeSet::new();
     for name in LAYERS {
@@ -32,14 +33,15 @@ pub(super) fn apply(
             fs::create_dir(dst.join(name))?;
         }
     }
-    write_regions(&regions, workers, |r| {
-        rewrite(world, r, selection.mask(r), program, dst)
+    progress.layer("script", regions.len())?;
+    write_regions(&regions, workers, progress, |r| {
+        rewrite(world, r, selection.mask(r), program, dst, progress)
             .with_context(|| format!("Script changes in {}", r.name()))
     })?;
     for name in LAYERS {
         let src = world.layers.dir(name);
         if src.is_dir() {
-            copy_auxiliary(src, &dst.join(name), world)?;
+            copy_auxiliary(src, &dst.join(name), world, progress)?;
         }
     }
     Ok(())
@@ -101,6 +103,7 @@ fn rewrite(
     selected: Mask,
     program: &Program,
     dst: &Path,
+    progress: &WriteProgress,
 ) -> Result<Vec<File>> {
     let mut outputs = Vec::with_capacity(3);
     let mut layers = [None, None, None];
@@ -113,7 +116,7 @@ fn rewrite(
         // A script never creates records. A disjoint or skipped region is
         // copied verbatim without reading any compressed NBT.
         if reader.mask.intersect(selected).is_empty() {
-            outputs.push(reader.copy_intact(&dir)?);
+            outputs.push(reader.copy_intact(&dir, || progress.check())?);
             continue;
         }
         let run = match enabled {
@@ -121,7 +124,7 @@ fn rewrite(
             None => *enabled.insert(program.matches_region(r)?),
         };
         if !run {
-            outputs.push(reader.copy_intact(&dir)?);
+            outputs.push(reader.copy_intact(&dir, || progress.check())?);
             continue;
         }
         let writer = Writer::create(&dir.join(r.name()))?;
@@ -150,6 +153,7 @@ fn rewrite(
         .chain(additional.indices());
     let mut scratch = Vec::new();
     for i in order {
+        progress.check()?;
         let mut inputs = [None, None, None];
         if selected.contains(i) {
             for (layer, value) in layers.iter_mut().zip(&mut inputs) {

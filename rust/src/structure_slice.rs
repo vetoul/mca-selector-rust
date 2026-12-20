@@ -25,16 +25,22 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
-    pub fn prepare(transfer: &Transfer, world: &World, slice: &Sections) -> Result<Self> {
+    pub fn prepare(
+        transfer: &Transfer,
+        world: &World,
+        slice: &Sections,
+        progress: &crate::operations::WriteProgress,
+    ) -> Result<Self> {
         let mut from = Selection::default();
         for (&r, m) in &transfer.targets.regions {
+            progress.check()?;
             for slot in m.indices() {
                 let (x, z) = transfer.origin(r.chunk(slot));
                 from.set(x, z, true);
             }
         }
-        let import = index(transfer.source, &from, slice, Side::Source)?;
-        let remove = index(world, &transfer.targets, slice, Side::Destination)?;
+        let import = index(transfer.source, &from, slice, Side::Source, progress)?;
+        let remove = index(world, &transfer.targets, slice, Side::Destination, progress)?;
         Ok(Self { import, remove })
     }
 
@@ -46,12 +52,19 @@ impl Plan {
     }
 }
 
-fn index(world: &World, which: &Selection, slice: &Sections, side: Side) -> Result<Starts> {
+fn index(
+    world: &World,
+    which: &Selection,
+    slice: &Sections,
+    side: Side,
+    progress: &crate::operations::WriteProgress,
+) -> Result<Starts> {
     let dir = &world.layers.region;
     let regions = which
         .regions
         .par_iter()
         .map(|(&region, selected)| -> Result<_> {
+            progress.check()?;
             let mut out = Vec::new();
             let Some(mask) = world.regions.get(&region) else {
                 return Ok(out);
@@ -67,6 +80,7 @@ fn index(world: &World, which: &Selection, slice: &Sections, side: Side) -> Resu
                 "Region changed. Reload the world first."
             );
             for slot in file.scan_order(included) {
+                progress.check()?;
                 let (_, bytes) = file.decode_view(slot, &mut buf, &mut data)?;
                 let names = crate::structures::raw_starts(bytes)?;
                 let mut affected = vec![];

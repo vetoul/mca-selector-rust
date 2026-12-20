@@ -30,8 +30,27 @@ impl<'a> Transfer<'a> {
         delta: Coord,
         overwrite: bool,
     ) -> Result<Self> {
+        Self::import_tracked(
+            dst,
+            source,
+            sel,
+            delta,
+            overwrite,
+            &crate::operations::WriteProgress::default(),
+        )
+    }
+
+    pub(crate) fn import_tracked(
+        dst: &World,
+        source: &'a World,
+        sel: &Selection,
+        delta: Coord,
+        overwrite: bool,
+        progress: &crate::operations::WriteProgress,
+    ) -> Result<Self> {
         let mut targets = Selection::default();
         for (&r, &present) in &source.regions {
+            progress.check()?;
             let mask = present.intersect(sel.mask(r));
             if mask.is_empty() {
                 continue;

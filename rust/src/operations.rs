@@ -19,6 +19,9 @@ use std::{
 
 #[path = "script_writer.rs"]
 mod script_writer;
+#[path = "write_progress.rs"]
+mod write_progress;
+pub use write_progress::{Phase, WriteProgress};
 
 pub enum Edit<'a> {
     Export,
@@ -51,9 +54,10 @@ fn external_slot(name: &str) -> Option<(Region, usize)> {
 
 /// Preserve files that the Anvil writer does not own. External payloads are handled
 /// by rewrite only if the original header actually points to the .mcc file.
-fn copy_auxiliary(src: &Path, dst: &Path, world: &World) -> Result<()> {
+fn copy_auxiliary(src: &Path, dst: &Path, world: &World, progress: &WriteProgress) -> Result<()> {
     let active_layer = LAYERS.iter().any(|layer| src == world.layers.dir(layer));
     for item in fs::read_dir(src)? {
+        progress.check()?;
         let item = item?;
         let name = item.file_name();
         let ty = item.file_type()?;
@@ -93,7 +97,7 @@ fn copy_auxiliary(src: &Path, dst: &Path, world: &World) -> Result<()> {
         );
         if ty.is_dir() {
             fs::create_dir(&target)?;
-            copy_auxiliary(&path, &target, world)?;
+            copy_auxiliary(&path, &target, world, progress)?;
         } else {
             fs::copy(path, target)?;
         }
@@ -135,15 +139,22 @@ fn store_external(
     Ok(())
 }
 
-fn rewrite(
-    world: &World,
-    r: Region,
-    layer: &str,
-    dst: &Path,
-    selection: &Selection,
-    edit: &Edit,
-    transfer: Option<&Transfer>,
-) -> Result<Option<File>> {
+struct Inputs<'a> {
+    world: &'a World,
+    selection: &'a Selection,
+    edit: &'a Edit<'a>,
+    transfer: Option<&'a Transfer<'a>>,
+    progress: &'a WriteProgress,
+}
+
+fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<File>> {
+    let Inputs {
+        world,
+        selection,
+        edit,
+        transfer,
+        progress,
+    } = *input;
     let selected = selection.mask(r);
     if matches!(edit, Edit::Export) && selected.is_empty() {
         return Ok(None);
@@ -169,7 +180,9 @@ fn rewrite(
         }
     };
     if untouched {
-        return base.map(|file| file.copy_intact(dst)).transpose();
+        return base
+            .map(|file| file.copy_intact(dst, || progress.check()))
+            .transpose();
     }
     let mut incoming: HashMap<Region, Option<Reader>> = HashMap::new();
     let mut slots = Box::new([None; 1024]);
@@ -233,6 +246,7 @@ fn rewrite(
         _ => rayon::iter::Either::Right(0..1024),
     };
     for i in order {
+        progress.check()?;
         let existing = if slots[i].is_some()
             && partial
             && let Some(dst) = base.as_mut().filter(|b| b.mask.contains(i))
@@ -336,8 +350,15 @@ fn rewrite(
 fn write_regions<Files: IntoIterator<Item = File>>(
     regions: &BTreeSet<Region>,
     workers: usize,
+    progress: &WriteProgress,
     prepare: impl Fn(Region) -> Result<Files> + Sync,
 ) -> Result<()> {
+    let prepare = |r| -> Result<Files> {
+        progress.check()?;
+        let files = prepare(r)?;
+        progress.prepared();
+        Ok(files)
+    };
     if regions.len() <= 1 {
         for &r in regions {
             for file in prepare(r)? {
@@ -361,6 +382,9 @@ fn write_regions<Files: IntoIterator<Item = File>>(
                             .map_err(|_| anyhow::anyhow!("Writer queue poisoned"))?
                             .recv();
                         let Ok((r, file)) = item else { return Ok(()) };
+                        if progress.cancelled() {
+                            continue;
+                        }
                         file.sync_all()
                             .with_context(|| format!("Flushing {}", r.name()))?;
                     }
@@ -395,6 +419,25 @@ pub fn apply_with_writers(
     output: &Path,
     writers: usize,
 ) -> Result<()> {
+    apply_tracked(
+        world,
+        selection,
+        edit,
+        output,
+        writers,
+        &WriteProgress::default(),
+    )
+}
+
+/// Prepare a new copy with cooperative cancellation up to the final rename.
+pub fn apply_tracked(
+    world: &World,
+    selection: &Selection,
+    edit: Edit,
+    output: &Path,
+    writers: usize,
+    progress: &WriteProgress,
+) -> Result<()> {
     apply_inner(
         world,
         selection,
@@ -402,6 +445,7 @@ pub fn apply_with_writers(
         output,
         writers,
         Overrides::default(),
+        progress,
     )
 }
 
@@ -413,7 +457,15 @@ pub fn export_layers(
     writers: usize,
     paths: Overrides,
 ) -> Result<()> {
-    apply_inner(world, selection, Edit::Export, output, writers, paths)
+    apply_inner(
+        world,
+        selection,
+        Edit::Export,
+        output,
+        writers,
+        paths,
+        &WriteProgress::default(),
+    )
 }
 
 fn apply_inner(
@@ -423,7 +475,9 @@ fn apply_inner(
     output: &Path,
     writers: usize,
     paths: Overrides,
+    progress: &WriteProgress,
 ) -> Result<()> {
+    let _active = progress.begin()?;
     ensure!(
         (1..=128).contains(&writers),
         "write thread count out of range"
@@ -450,7 +504,8 @@ fn apply_inner(
             } else {
                 (0, 0)
             };
-            let mut plan = Transfer::import(world, source, selection, offset, *overwrite)?;
+            let mut plan =
+                Transfer::import_tracked(world, source, selection, offset, *overwrite, progress)?;
             if let Edit::Paste {
                 destination: Some(clip),
                 ..
@@ -464,17 +519,20 @@ fn apply_inner(
             } = &edit
                 && !slice.all()
             {
-                plan.structures = Some(crate::structure_slice::Plan::prepare(&plan, world, slice)?);
+                plan.structures = Some(crate::structure_slice::Plan::prepare(
+                    &plan, world, slice, progress,
+                )?);
             }
             Some(plan)
         }
         _ => None,
     };
+    progress.check()?;
     let stage = crate::output::Output::new(world, output, &parent, paths)?;
     let data = if matches!(edit, Edit::Export) {
         None
     } else {
-        copy_auxiliary(&world.base, stage.root.path(), world)?;
+        copy_auxiliary(&world.base, stage.root.path(), world, progress)?;
         Some(
             stage
                 .root
@@ -491,10 +549,20 @@ fn apply_inner(
             program,
             data.as_deref().context("Missing staged world")?,
             writers,
+            progress,
         )?;
+        progress.publishing()?;
         return stage.finish();
     }
+    let input = Inputs {
+        world,
+        selection,
+        edit: &edit,
+        transfer: transfer.as_ref(),
+        progress,
+    };
     for (i, layer) in LAYERS.into_iter().enumerate() {
+        progress.check()?;
         let dst = match &data {
             None => stage.layer(i).to_owned(),
             Some(path) => path.join(layer),
@@ -517,13 +585,14 @@ fn apply_inner(
             fs::create_dir_all(dst.parent().context("missing staged layer parent")?)?;
         }
         fs::create_dir(&dst)?;
-        write_regions(&regions, writers, |r| {
-            rewrite(world, r, layer, &dst, selection, &edit, transfer.as_ref())
-                .with_context(|| format!("{layer}/{}", r.name()))
+        progress.layer(layer, regions.len())?;
+        write_regions(&regions, writers, progress, |r| {
+            rewrite(&input, r, layer, &dst).with_context(|| format!("{layer}/{}", r.name()))
         })?;
         if preserve {
-            copy_auxiliary(dir, &dst, world)?;
+            copy_auxiliary(dir, &dst, world, progress)?;
         }
     }
+    progress.publishing()?;
     stage.finish()
 }
