@@ -8,6 +8,8 @@ mod java_clipboard;
 #[cfg(feature = "desktop")]
 mod jobs;
 mod language;
+#[cfg(feature = "desktop")]
+mod recent;
 mod trace;
 #[cfg(feature = "desktop")]
 mod viewport;

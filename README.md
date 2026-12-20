@@ -8,6 +8,8 @@ A native Windows editor for Java Edition Anvil worlds, written in Rust. This is 
 
 Open **MCA Selector.exe**, then choose **Open world** or **Try sample world**. The sample is generated locally. Choose a folder containing a Java save, a dimension directory or a standalone region directory. Use **Switch dimension** when multiple dimensions are present.
 
+**Open recent** (Ctrl+Shift+O or the arrow beside **Open world**) remembers the last ten opened world paths and dimensions in `%LOCALAPPDATA%\MCA Selector\recent.sqlite`. Choose **Clear** in that panel to forget the list. Entries stay local and are accessed only when you open one. The app never automatically reopens the last world.
+
 Choose **Language** in the toolbar to switch between 19 locales. Narrow windows show the current two-letter code in its place. This preference is saved separately from the map view. Use `"MCA Selector.exe" --locale de_DE` to override it for one launch. The main map, selection and transfer controls have translations. Advanced settings, NBT editing, diagnostics and some dialogs still use English. Query syntax and NBT identifiers do not change with the interface language.
 
 Use **View → Save view defaults** to remember the grid, coordinates, structure visibility, terrain height and mode, shading and overlay across restarts. The local settings database is separate from the terrain cache. It excludes world paths, selections and editing commands.
@@ -20,6 +22,7 @@ Use **View → Save view defaults** to remember the grid, coordinates, structure
 | WASD or arrow keys, Shift | Pan, hold Shift for larger steps |
 | Ctrl+G, Ctrl+0 | Jump to coordinates, reset zoom to 100% |
 | E | Open or close view settings |
+| F5 | Reindex the open dimension and refresh the map. Retains the camera, selection masks and undo history. Counts adjust to the new terrain. |
 | K | Cycle block coordinates through Dynamic, Edge, Grid and Off. Dynamic puts labels on the edges when zoomed out. |
 | M | Show structure starts. The View panel lists visible types and counts. Toggle individual types or restore all of them. |
 | N | Cycle overlay metrics |

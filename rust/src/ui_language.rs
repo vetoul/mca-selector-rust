@@ -5,6 +5,8 @@ use crate::language::LANGUAGES;
 use std::cell::RefCell;
 
 const LABELS: &[(&str, &str)] = &[
+    ("Open recent", "menu.file.open_recent"),
+    ("Reload", "menu.view.reload"),
     ("Open world", "menu.file.open_world"),
     ("Tools", "menu.tools"),
     ("View", "menu.view"),

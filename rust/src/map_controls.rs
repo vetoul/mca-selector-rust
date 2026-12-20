@@ -210,6 +210,7 @@ impl Studio {
                             .child(div().flex_1())
                             .child(button(cx, "Back", Action::Map(Control::Panel), false)),
                     )
+                    .child(button(cx, "Reload", Action::Job(Command::Reload), false))
                     .child(label("GO TO"))
                     .child(self.entry(cx, Field::Jump))
                     .child(hint(

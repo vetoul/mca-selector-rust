@@ -20,6 +20,8 @@ use std::{
 mod coordinates;
 #[path = "filter_panel.rs"]
 mod filter_panel;
+#[path = "history_panel.rs"]
+mod history_panel;
 #[path = "inputs.rs"]
 mod inputs;
 #[path = "map_controls.rs"]
@@ -85,6 +87,9 @@ pub fn launch(path: Option<PathBuf>, dimension: Option<String>, language: Option
 
 #[derive(Clone, Copy)]
 enum Action {
+    History,
+    OpenRecent(usize),
+    ClearHistory,
     Job(Command),
     Script(ScriptTarget),
     Sum,
@@ -151,6 +156,8 @@ struct Studio {
     inspector: Option<Editor>,
     tags: tag_editor::Inputs,
     tools_open: bool,
+    history_open: bool,
+    recent: Vec<crate::recent::Recent>,
     languages_open: bool,
     grab: Option<(i32, i32)>,
     world: Option<Arc<World>>,
@@ -209,6 +216,8 @@ impl Studio {
             inspector: None,
             tags: Default::default(),
             tools_open: false,
+            recent: crate::recent::list().unwrap_or_default(),
+            history_open: false,
             languages_open: false,
             grab: None,
             tx,
@@ -255,10 +264,7 @@ impl Studio {
         }
         if let Some(p) = path {
             studio.start("Opening world", move || {
-                Ok(Update::Opened(Arc::new(World::open_dimension(
-                    &p,
-                    dimension.as_deref(),
-                )?)))
+                jobs::open_dimension(&p, dimension.as_deref())
             });
         }
         studio
@@ -353,12 +359,41 @@ impl Studio {
                                 self.status = "Overlay changed".into();
                             }
                         }
-                        Ok(Update::Opened(world)) => {
+                        Ok(Update::Reloaded(world)) => {
+                            self.reset_tiles(win);
+                            self.status = format!(
+                                "{}   ·   {} {}",
+                                tr("Reload"),
+                                formatted(world.count),
+                                tr("chunks")
+                            );
+                            self.world = Some(world);
+                            self.apply(self.selected.clone());
+                            self.hover = None;
+                        }
+                        Ok(Update::History(items)) => {
+                            self.recent = items;
+                            self.history_open = false;
+                            self.status = "Ready".into();
+                        }
+                        Ok(Update::Opened(world, history)) => {
                             self.reset_tiles(win);
                             self.filter.within = false;
                             self.filter.mode = Combine::Replace;
                             self.camera.fit(&world);
-                            self.status = "World ready".into();
+                            self.history_open = false;
+                            match history {
+                                Ok(items) => {
+                                    self.recent = items;
+                                    self.status = "World ready".into();
+                                }
+                                Err(e) => {
+                                    self.error = true;
+                                    self.status = format!(
+                                        "World ready   ·   Could not update recent worlds   ·   {e}"
+                                    );
+                                }
+                            }
                             self.world = Some(world);
                             self.apply(Arc::default());
                             self.undo.clear();
@@ -547,7 +582,24 @@ impl Studio {
         if !matches!(action, Action::Languages | Action::SetLanguage(_)) {
             self.languages_open = false;
         }
+        if !matches!(
+            action,
+            Action::History | Action::OpenRecent(_) | Action::ClearHistory
+        ) {
+            self.history_open = false;
+        }
         match action {
+            Action::History => self.history_open = !self.history_open,
+            Action::OpenRecent(index) => {
+                if let Some(entry) = self.recent.get(index).cloned() {
+                    self.start("Opening world…", move || {
+                        jobs::open_dimension(&entry.path, Some(&entry.dimension))
+                    });
+                }
+            }
+            Action::ClearHistory => self.start("Clearing history…", || {
+                Ok(Update::History(crate::recent::clear()?))
+            }),
             Action::Languages => self.languages_open = !self.languages_open,
             Action::SetLanguage(i) => {
                 if !self.busy {
@@ -585,6 +637,7 @@ impl Studio {
             Action::FilterOptions => self.filter.options = !self.filter.options,
             Action::Job(cmd) => {
                 let label = match cmd {
+                    Command::Reload => "Reloading world…",
                     Command::Dimension => "Switching dimension…",
                     Command::Demo => "Preparing generated terrain…",
                     Command::Open => "Opening world…",
@@ -871,6 +924,8 @@ impl Studio {
             }
         } else {
             let action = match k.key.as_str() {
+                "f5" if self.world.is_some() => Some(Action::Job(Command::Reload)),
+                "escape" if self.history_open => Some(Action::History),
                 "escape" if self.languages_open => Some(Action::Languages),
                 "escape" if self.filtering.is_some() => Some(Action::CancelFilter),
                 "escape" => {
@@ -919,6 +974,9 @@ impl Studio {
                 "z" if k.modifiers.control && k.modifiers.shift => Some(Action::Redo),
                 "y" if k.modifiers.control => Some(Action::Redo),
                 "z" if k.modifiers.control => Some(Action::Undo),
+                "o" if k.modifiers.control && k.modifiers.shift && !self.recent.is_empty() => {
+                    Some(Action::History)
+                }
                 "o" if k.modifiers.control => Some(Action::Job(Command::Open)),
                 "a" if k.modifiers.control => {
                     self.change(Selection {
@@ -1200,6 +1258,18 @@ impl Render for Studio {
                 )
             })
             .child(button(cx, "Open world", Action::Job(Command::Open), true))
+            .when(loaded && !self.recent.is_empty(), |d| {
+                d.child(button(
+                    cx,
+                    if f32::from(sz.width) > 1260. {
+                        "Open recent"
+                    } else {
+                        "▾"
+                    },
+                    Action::History,
+                    self.history_open,
+                ))
+            })
             .when(loaded, |d| {
                 d.child(button(cx, "Tools", Action::Tools, self.tools_open))
                     .child(button(
@@ -1220,38 +1290,44 @@ impl Render for Studio {
                 self.languages_open,
             ))
             .child(div().flex_1())
-            .child(button(
-                cx,
-                "Select",
-                Action::Box,
-                self.pointer == PointerMode::Select,
-            ))
-            .child(button(
-                cx,
-                "Brush",
-                Action::Brush,
-                self.pointer == PointerMode::Brush,
-            ))
-            .child(button(
-                cx,
-                "Pan",
-                Action::Pan,
-                self.pointer == PointerMode::Pan,
-            ))
-            .child(button(cx, "Grid", Action::Grid, self.grid))
-            .child(button(cx, "−", Action::Zoom(1. / 1.4), false))
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .w(px(46.))
-                    .text_center()
-                    .child(format!("{:.0}%", self.camera.scale * 100. / 16.)),
-            )
-            .child(button(cx, "+", Action::Zoom(1.4), false))
-            .child(button(cx, "Fit", Action::Fit, false));
+            .when(loaded, |top| {
+                top.child(button(
+                    cx,
+                    "Select",
+                    Action::Box,
+                    self.pointer == PointerMode::Select,
+                ))
+                .child(button(
+                    cx,
+                    "Brush",
+                    Action::Brush,
+                    self.pointer == PointerMode::Brush,
+                ))
+                .child(button(
+                    cx,
+                    "Pan",
+                    Action::Pan,
+                    self.pointer == PointerMode::Pan,
+                ))
+                .child(button(cx, "Grid", Action::Grid, self.grid))
+                .child(button(cx, "−", Action::Zoom(1. / 1.4), false))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .w(px(46.))
+                        .text_center()
+                        .child(format!("{:.0}%", self.camera.scale * 100. / 16.)),
+                )
+                .child(button(cx, "+", Action::Zoom(1.4), false))
+                .child(button(cx, "Fit", Action::Fit, false))
+            });
         let divider = || div().h(px(1.)).bg(rgb(EDGE)).my_1();
         let side = if self.languages_open {
             self.languages(cx).into_any_element()
+        } else if !self.recent.is_empty() && (self.history_open || !loaded) {
+            self.history_panel(cx).into_any_element()
+        } else if !loaded {
+            div().into_any_element()
         } else if self.map.open && loaded {
             self.map_panel(legend.counts, cx).into_any_element()
         } else if self.tools_open && loaded {
@@ -1495,17 +1571,16 @@ impl Render for Studio {
             .when(self.filtering.is_some(), |bar| {
                 bar.child(button(cx, "Cancel  ·  Esc", Action::CancelFilter, false))
             })
-            .child(div().child(info))
-            .child(
-                div()
-                    .ml_4()
-                    .text_color(rgb(ACCENT))
-                    .child(tr(if self.camera.scale < 4. {
-                        "Region mode"
-                    } else {
-                        "Chunk mode"
-                    })),
-            );
+            .when(loaded, |d| {
+                d.child(div().child(info))
+                    .child(div().ml_4().text_color(rgb(ACCENT)).child(tr(
+                        if self.camera.scale < 4. {
+                            "Region mode"
+                        } else {
+                            "Chunk mode"
+                        },
+                    )))
+            });
         div()
             .size_full()
             .flex()

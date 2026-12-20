@@ -60,7 +60,9 @@ pub enum Update {
         mca_selector::overlay::Statistics,
     ),
     Script(ScriptTarget, String, String),
-    Opened(Arc<World>),
+    Opened(Arc<World>, Result<Vec<crate::recent::Recent>>),
+    History(Vec<crate::recent::Recent>),
+    Reloaded(Arc<World>),
     Selection(Arc<Selection>, Selection),
     Copied(Clipboard),
     Published(crate::clipboard::Publication),
@@ -77,8 +79,26 @@ pub enum Message {
     Markers(u64, Region, Result<mca_selector::structures::Markers>),
 }
 
+pub fn open_dimension(path: &Path, dimension: Option<&str>) -> Result<Update> {
+    let world = Arc::new(World::open_dimension(path, dimension)?);
+    let recent = crate::recent::record(&world);
+    Ok(Update::Opened(world, recent))
+}
+
 pub fn open(path: PathBuf) -> Result<Update> {
-    Ok(Update::Opened(Arc::new(World::open(&path)?)))
+    open_dimension(&path, None)
+}
+
+/// Re-index off the UI thread. Do not fall back to another dimension if
+/// the requested one has disappeared or moved since the last successful open.
+fn reload(previous: &World) -> Result<Update> {
+    let id = &previous.dimensions[previous.dimension].0;
+    let world = World::open_dimension(&previous.base, Some(id))?;
+    anyhow::ensure!(
+        world.layers == previous.layers,
+        "The world paths changed. Reopen this world."
+    );
+    Ok(Update::Reloaded(Arc::new(world)))
 }
 
 pub fn save_document(world: Arc<World>, document: mca_selector::tags::Document) -> Result<Update> {
@@ -111,6 +131,7 @@ pub fn demo() -> Result<Update> {
 pub enum Command {
     Open,
     Demo,
+    Reload,
     Dimension,
     Load(Combine),
     Save,
@@ -222,12 +243,12 @@ pub fn run(
         _ => {}
     }
     let w = world.context("Open a world first")?;
+    if matches!(action, Command::Reload) {
+        return reload(&w);
+    }
     if matches!(action, Command::Dimension) {
         let next = (w.dimension + 1) % w.dimensions.len();
-        return Ok(Update::Opened(Arc::new(World::open_dimension(
-            &w.base,
-            Some(&w.dimensions[next].0),
-        )?)));
+        return open_dimension(&w.base, Some(&w.dimensions[next].0));
     }
     if matches!(action, Command::Source) {
         let Some(path) = dialog
@@ -423,6 +444,37 @@ fn render(cache: &Tiles, r: Region, overlay: Option<Overlay>, stride: usize) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reload_tracks_region_and_dimension_changes_without_replacing_a_good_index_on_error()
+    -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let base = temp.path().join("save");
+        let nether = base.join("DIM-1");
+        fixture::generate(&base, 1, false)?;
+        fixture::generate(&nether, 1, false)?;
+        let old = World::open_dimension(&base, Some("the_nether"))?;
+        let region = nether.join("region/r.0.0.mca");
+        let held = nether.join("held.mca");
+        std::fs::rename(&region, &held)?;
+        let Update::Reloaded(empty) = reload(&old)? else {
+            panic!()
+        };
+        assert_eq!(empty.count, 0);
+        assert_eq!(empty.root, old.root);
+        assert_eq!(old.count, 1024);
+        std::fs::rename(&held, &region)?;
+        let Update::Reloaded(restored) = reload(&empty)? else {
+            panic!()
+        };
+        assert_eq!(restored.regions, old.regions);
+        std::fs::write(&region, b"broken")?;
+        assert!(reload(&restored).is_err());
+        assert_eq!(restored.count, 1024);
+        std::fs::rename(&nether, base.join("retired"))?;
+        assert!(reload(&restored).is_err());
+        Ok(())
+    }
+
     #[test]
     fn clipboard_bounds_inverted_selection_to_generated_terrain() -> Result<()> {
         let tmp = tempfile::tempdir()?;
