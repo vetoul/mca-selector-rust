@@ -81,7 +81,8 @@ impl Studio {
             };
             crop.save(image, &path)?;
             Ok(Update::Done(format!(
-                "Saved {} × {} screenshot to {}",
+                "{}   ·   {} × {}   ·   {}",
+                tr("Screenshot saved"),
                 crop.width,
                 crop.height,
                 path.display()

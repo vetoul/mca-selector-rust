@@ -168,7 +168,12 @@ impl Studio {
                         self.camera.z = z;
                         self.camera.scale = self.camera.scale.max(16.);
                         self.hover = None;
-                        self.status = format!("Centered at chunk {}, {}", x.floor(), z.floor());
+                        self.status = format!(
+                            "{}   ·   {}, {}",
+                            tr("Centered on chunk"),
+                            x.floor(),
+                            z.floor()
+                        );
                     }
                     Err(e) => {
                         self.error = true;
@@ -186,7 +191,7 @@ impl Studio {
                 let overlay = Overlay::preset(self.map.overlay.metric.next())
                     .with_smoothing(self.map.overlay.smooth);
                 let data = overlay.metric.default_data().unwrap_or_default().into();
-                self.status = format!("Overlay   ·   {}", overlay.metric.name());
+                self.status = format!("{}   ·   {}", tr("Overlay"), overlay.metric.name());
                 self.map.install(overlay, data);
             }
             Control::Page(page) => {

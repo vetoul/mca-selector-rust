@@ -94,8 +94,9 @@ impl Studio {
             self.failed.retain(|r| !target.contains(*r));
         }
         self.status = format!(
-            "Cleared {count} cached tile{}",
-            if count == 1 { "" } else { "s" }
+            "{}   ·   {}",
+            tr("Cached tiles removed"),
+            formatted(count as u64)
         );
     }
 }

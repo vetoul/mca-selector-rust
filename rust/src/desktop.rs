@@ -92,7 +92,7 @@ use inputs::{Editing, Field};
 use map_controls::{Control, Settings};
 use tag_editor::{Editor, Tool};
 use ui_language::panel_width;
-pub(crate) use ui_language::tr;
+pub(crate) use ui_language::{copied_message, saved_message, tr};
 
 const BASE: u32 = 0x10171f;
 const PANEL: u32 = 0x18212b;
@@ -564,7 +564,7 @@ impl Studio {
                             }
                         }
                         Ok(Update::Published(publication)) => {
-                            let count = formatted(publication.clip.count);
+                            let count = publication.clip.count;
                             self.tools.clipboard = Some(publication.clip);
                             self.tools.reset_import();
                             self.tools.offset = None;
@@ -573,12 +573,12 @@ impl Studio {
                                     cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(
                                         text, metadata,
                                     ));
-                                    self.status =
-                                        format!("Copied {count} chunks   ·   Ctrl+V to place");
+                                    self.status = copied_message(count, "Ctrl+V to place");
                                 }
                                 Err(e) => {
                                     self.status = format!(
-                                        "Copied {count} chunks in this window only   ·   {e}"
+                                        "{}   ·   {e}",
+                                        copied_message(count, "Only in this window")
                                     );
                                     self.error = true;
                                 }
@@ -608,7 +608,7 @@ impl Studio {
                         Ok(Update::SavedTags(path)) => {
                             self.inspector = None;
                             self.editing = None;
-                            self.status = format!("Saved {}", path.display());
+                            self.status = saved_message(&path);
                         }
                         // Commit to the file dialog only after honoring scan cancellation.
                         Ok(Update::FilteredOutput(command, matches)) => {
@@ -617,7 +617,7 @@ impl Studio {
                         Ok(Update::SavedSelection(snapshot, path)) => {
                             // Edits made while the CSV was being written remain unsaved.
                             self.saved_selection = Some(snapshot);
-                            self.status = format!("Saved {}", path.display());
+                            self.status = saved_message(&path);
                         }
                         Ok(Update::LoadedSelection(original, s)) => {
                             self.accept_selection(original, s, true);

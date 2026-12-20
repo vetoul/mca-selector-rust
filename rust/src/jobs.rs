@@ -396,8 +396,8 @@ pub fn run(
             progress,
         )?;
         return Ok(Update::Done(format!(
-            "Rendered {rendered} region{}",
-            if rendered == 1 { "" } else { "s" }
+            "{}   ·   {rendered}",
+            tr("Regions rendered")
         )));
     }
     if matches!(action, Command::Swap) {
@@ -535,7 +535,7 @@ pub fn run(
         }
         _ => unreachable!(),
     }
-    Ok(Update::Done(format!("Saved {}", path.display())))
+    Ok(Update::Done(crate::desktop::saved_message(&path)))
 }
 
 pub struct Image {

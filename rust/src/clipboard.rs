@@ -31,9 +31,9 @@ pub fn publish(world: Arc<World>, selection: &Selection) -> Result<Update> {
 pub fn publish_java(world: Arc<World>, selection: &Selection) -> Result<Update> {
     let clip = Clipboard::copy(world, selection)?;
     crate::java_clipboard::put(&clip.chunks, &clip.world.layers)?;
-    Ok(Update::Done(format!(
-        "Copied {} chunks and source path for Java 2.9",
-        clip.count
+    Ok(Update::Done(crate::desktop::copied_message(
+        clip.count,
+        "Source path included for Java 2.9",
     )))
 }
 

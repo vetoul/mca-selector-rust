@@ -192,6 +192,19 @@ pub(crate) fn tr(value: &str) -> &str {
         .with_borrow(|t| t.labels.get(value).copied())
         .unwrap_or(value)
 }
+pub(crate) fn saved_message(path: &std::path::Path) -> String {
+    format!("{}   ·   {}", tr("Saved"), path.display())
+}
+
+pub(crate) fn copied_message(count: u64, hint: &'static str) -> String {
+    format!(
+        "{}   ·   {}   ·   {}",
+        tr("Chunks copied"),
+        formatted(count),
+        tr(hint)
+    )
+}
+
 pub(super) fn panel_width() -> f32 {
     if current() == 0 { 272. } else { 346. }
 }
@@ -317,6 +330,37 @@ mod tests {
             std::thread::spawn(job).join().unwrap();
             assert_eq!(current(), next);
         }
+    }
+
+    #[test]
+    fn results_keep_user_paths_and_shortcuts_in_all_languages() {
+        use super::{copied_message, saved_message, set, tr, worker};
+        let path = std::path::Path::new(r"C:\Worlds\{count}\世界\Stadt.csv");
+        for (index, lang) in LANGUAGES.iter().enumerate() {
+            set(index);
+            let get_result =
+                worker(move || (saved_message(path), copied_message(1, "Ctrl+V to place")));
+            let expected = (saved_message(path), copied_message(1, "Ctrl+V to place"));
+            assert!(expected.0.ends_with(path.to_str().unwrap()));
+            assert!(expected.1.contains("Ctrl+V"));
+            assert!(tr("Source path included for Java 2.9").contains("Java 2.9"));
+            if index > 0 {
+                for key in [
+                    "Saved",
+                    "Chunks copied",
+                    "Screenshot saved",
+                    "Only in this window",
+                    "Cached tiles removed",
+                    "Regions rendered",
+                    "Ctrl+V to place",
+                ] {
+                    assert_ne!(tr(key), key, "{} {key}", lang.code);
+                }
+            }
+            set((index + 1) % LANGUAGES.len());
+            assert_eq!(std::thread::spawn(get_result).join().unwrap(), expected);
+        }
+        set(0);
     }
 
     #[test]
