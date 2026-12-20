@@ -76,6 +76,7 @@ fn negative_offsets_cross_regions_and_preserve_external_chunks() -> Result<()> {
         &s,
         Edit::Paste {
             source: &w,
+            sections: None,
             destination: None,
             overwrite: false,
             offset: (-1, 32),
@@ -91,6 +92,7 @@ fn negative_offsets_cross_regions_and_preserve_external_chunks() -> Result<()> {
         &s,
         Edit::Paste {
             source: &w,
+            sections: None,
             overwrite: false,
             offset: (-1, 32),
             destination: Some(&destination),
@@ -124,6 +126,7 @@ fn overwrite_requires_opt_in_and_swap_requires_a_pair() -> Result<()> {
             &s,
             Edit::Paste {
                 source: &w,
+                sections: None,
                 destination: None,
                 overwrite,
                 offset: (1, 0),

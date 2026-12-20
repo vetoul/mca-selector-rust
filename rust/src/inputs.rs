@@ -1,0 +1,174 @@
+use super::*;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Field {
+    Query,
+    Changes,
+    Sections,
+}
+
+pub(super) struct Editing {
+    field: Field,
+    original: String,
+    cursor: usize,
+    replace: bool,
+}
+
+impl Studio {
+    fn text(&mut self, kind: Field) -> &mut String {
+        match kind {
+            Field::Query => &mut self.query,
+            Field::Changes => &mut self.tools.fields,
+            Field::Sections => &mut self.tools.sections,
+        }
+    }
+    pub(super) fn edit(&mut self, field: Field) {
+        let original = self.text(field).clone();
+        self.editing = Some(Editing {
+            field,
+            cursor: original.len(),
+            original,
+            replace: true,
+        });
+    }
+    pub(super) fn entry(&self, cx: &mut Context<Self>, kind: Field) -> impl IntoElement + use<> {
+        let (id, value) = match kind {
+            Field::Query => ("query", &self.query),
+            Field::Changes => ("fields", &self.tools.fields),
+            Field::Sections => ("sections", &self.tools.sections),
+        };
+        let active = self.editing.as_ref().filter(|v| v.field == kind);
+        let mut text = value.clone();
+        if let Some(edit) = active
+            && !edit.replace
+            && text.is_char_boundary(edit.cursor)
+        {
+            text.insert(edit.cursor, '│');
+            if text[..edit.cursor].chars().count() > 24 {
+                let start = text[..edit.cursor]
+                    .char_indices()
+                    .rev()
+                    .nth(20)
+                    .map(|(n, _)| n)
+                    .unwrap_or(0);
+                text.replace_range(..start, "…");
+            }
+        }
+        div()
+            .id(id)
+            .on_click(cx.listener(move |this, _, win, cx| this.act(Action::Edit(kind), win, cx)))
+            .cursor_text()
+            .px_2()
+            .py_2()
+            .min_h(px(36.))
+            .rounded_md()
+            .bg(rgb(BASE))
+            .border_1()
+            .border_color(rgb(if active.is_some() { ACCENT } else { EDGE }))
+            .font_family("Consolas")
+            .text_size(px(13.))
+            .child(
+                div()
+                    .truncate()
+                    .when(active.is_some_and(|e| e.replace), |d| d.bg(rgb(0x265f69)))
+                    .child(text),
+            )
+    }
+    pub(super) fn type_key(&mut self, k: &Keystroke, win: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut edit) = self.editing.take() else {
+            return;
+        };
+        let value = self.text(edit.field);
+        let ctrl = k.modifiers.control;
+        let pos = edit.cursor;
+        let left = value[..pos]
+            .char_indices()
+            .next_back()
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        let right = value[pos..]
+            .chars()
+            .next()
+            .map_or(pos, |c| pos + c.len_utf8());
+        match k.key.as_str() {
+            "escape" => {
+                *value = edit.original;
+                return;
+            }
+            "enter" => {
+                match edit.field {
+                    Field::Query => self.act(Action::Job(Command::Filter), win, cx),
+                    Field::Changes => self.act(Action::Job(Command::Change), win, cx),
+                    Field::Sections => {}
+                }
+                return;
+            }
+            "a" if ctrl => {
+                edit.replace = true;
+                edit.cursor = value.len();
+            }
+            "c" | "x" if ctrl && edit.replace => {
+                cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+                if k.key == "x" {
+                    value.clear();
+                    edit.cursor = 0;
+                    edit.replace = false;
+                }
+            }
+            "backspace" | "delete" => {
+                if edit.replace {
+                    value.clear();
+                    edit.cursor = 0;
+                } else if k.key == "backspace" {
+                    value.drain(left..pos);
+                    edit.cursor = left;
+                } else {
+                    value.drain(pos..right);
+                }
+                edit.replace = false;
+            }
+            "left" | "right" | "home" | "end" => {
+                edit.cursor = match k.key.as_str() {
+                    "left" if !edit.replace => left,
+                    "right" if !edit.replace => right,
+                    "home" | "left" => 0,
+                    _ => value.len(),
+                };
+                edit.replace = false;
+            }
+            _ => {
+                let input = if ctrl && k.key == "v" {
+                    cx.read_from_clipboard().and_then(|i| i.text())
+                } else if ctrl {
+                    None
+                } else if k.key == "space" {
+                    Some(" ".into())
+                } else {
+                    k.key_char.clone()
+                };
+                if let Some(input) = input {
+                    let existing = if edit.replace {
+                        0
+                    } else {
+                        value.chars().count()
+                    };
+                    if input.chars().take(4097).count() + existing > 4096 {
+                        self.status = "Input exceeds 4,096 characters".into();
+                        self.error = true;
+                        self.editing = Some(edit);
+                        return;
+                    }
+                    if edit.replace {
+                        value.clear();
+                        edit.cursor = 0;
+                        edit.replace = false;
+                    }
+                    let fragment: String = input.chars().filter(|c| !c.is_control()).collect();
+                    value.insert_str(edit.cursor, &fragment);
+                    edit.cursor += fragment.len();
+                }
+            }
+        }
+        self.editing = Some(edit);
+    }
+}

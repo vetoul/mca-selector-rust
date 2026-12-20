@@ -16,8 +16,11 @@ use std::{
     sync::{Arc, mpsc},
 };
 
+#[path = "inputs.rs"]
+mod inputs;
 #[path = "tools_panel.rs"]
 mod tools_panel;
+use inputs::{Editing, Field};
 
 const BASE: u32 = 0x10171f;
 const PANEL: u32 = 0x18212b;
@@ -73,7 +76,8 @@ enum Action {
     Invert,
     Fit,
     Zoom(f64),
-    Edit,
+    Edit(Field),
+    Vertical(i32),
     Tools,
     Copy,
     Paste,
@@ -105,8 +109,7 @@ struct Studio {
     last: Option<(f64, f64)>,
     hover: Option<(i32, i32)>,
     query: String,
-    editing: bool,
-    replace: bool,
+    editing: Option<Editing>,
     status: String,
     error: bool,
     tx: mpsc::Sender<Message>,
@@ -150,8 +153,7 @@ impl Studio {
             last: None,
             hover: None,
             query: "InhabitedTime < 1200".into(),
-            editing: false,
-            replace: false,
+            editing: None,
             status: "Choose a Java Edition save to begin".into(),
             error: false,
             busy: false,
@@ -225,20 +227,19 @@ impl Studio {
                             self.apply(Arc::default());
                             self.undo.clear();
                             self.tools.offset = None;
-                            self.tools.overwrite = false;
-                            self.tools.limit = false;
+                            self.tools.reset_import();
                             self.tools_open = false;
-                            self.editing = false;
+                            self.editing = None;
                             self.grab = None;
                             self.hover = None;
                             self.drag = None;
                             self.last = None;
                         }
                         Ok(Update::Copied(clip)) => {
+                            self.editing = None;
                             self.tools.clipboard = Some(clip);
                             self.tools.offset = Some((0, 0));
-                            self.tools.overwrite = false;
-                            self.tools.limit = false;
+                            self.tools.reset_import();
                             self.tools_open = true;
                             self.pan = false;
                             self.status = "Source ready at original coordinates".into();
@@ -333,7 +334,7 @@ impl Studio {
     }
 
     fn act(&mut self, action: Action, win: &mut Window, cx: &mut Context<Self>) {
-        self.editing = false;
+        self.editing = None;
         self.focus.focus(win, cx);
         match action {
             Action::Job(cmd) => {
@@ -379,8 +380,7 @@ impl Studio {
                                 formatted(clip.count)
                             );
                             self.tools.clipboard = Some(clip);
-                            self.tools.overwrite = false;
-                            self.tools.limit = false;
+                            self.tools.reset_import();
                             self.tools.offset = None;
                             self.error = false;
                         }
@@ -409,7 +409,10 @@ impl Studio {
                     self.error = true;
                 }
             }
-            Action::Original => self.tools.offset = Some((0, 0)),
+            Action::Original => {
+                self.tools.offset = Some((0, 0));
+                self.tools.vertical = 0;
+            }
             Action::CancelPaste => {
                 self.tools.offset = None;
                 self.grab = None;
@@ -424,9 +427,9 @@ impl Studio {
                     *z = z.saturating_add(dz);
                 }
             }
-            Action::Edit => {
-                self.editing = true;
-                self.replace = true;
+            Action::Edit(field) => self.edit(field),
+            Action::Vertical(step) => {
+                self.tools.vertical = (self.tools.vertical + step).clamp(-255, 255)
             }
             Action::Fit => {
                 if let Some(w) = &self.world {
@@ -475,7 +478,7 @@ impl Studio {
     }
     fn down(&mut self, e: &MouseDownEvent, win: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(win, cx);
-        self.editing = false;
+        self.editing = None;
         let p = viewport::local(e.position, self.bounds.get());
         if self.world.is_none() {
             return;
@@ -542,53 +545,8 @@ impl Studio {
     }
     fn key(&mut self, e: &KeyDownEvent, win: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
-        if self.editing {
-            let field = if self.tools_open {
-                &mut self.tools.fields
-            } else {
-                &mut self.query
-            };
-            match k.key.as_str() {
-                "escape" => self.editing = false,
-                "enter" => self.act(
-                    Action::Job(if self.tools_open {
-                        Command::Change
-                    } else {
-                        Command::Filter
-                    }),
-                    win,
-                    cx,
-                ),
-                "a" if k.modifiers.control => self.replace = true,
-                "backspace" => {
-                    if self.replace {
-                        field.clear()
-                    } else {
-                        field.pop();
-                    }
-                    self.replace = false;
-                }
-                _ => {
-                    let text = if k.modifiers.control && k.key == "v" {
-                        cx.read_from_clipboard().and_then(|i| i.text())
-                    } else if k.key == "space" {
-                        Some(" ".into())
-                    } else {
-                        k.key_char.clone()
-                    };
-                    if let Some(text) = text {
-                        if self.replace {
-                            field.clear();
-                            self.replace = false;
-                        }
-                        field.extend(
-                            text.chars()
-                                .filter(|c| !c.is_control())
-                                .take(1024usize.saturating_sub(field.len())),
-                        );
-                    }
-                }
-            }
+        if self.editing.is_some() {
+            self.type_key(k, win, cx);
         } else {
             let action = match k.key.as_str() {
                 "escape" => {
@@ -832,15 +790,6 @@ impl Render for Studio {
             .child(button(cx, "+", Action::Zoom(1.4), false))
             .child(button(cx, "Fit", Action::Fit, false));
         let divider = || div().h(px(1.)).bg(rgb(EDGE)).my_1();
-        let text = if self.editing {
-            if self.replace {
-                format!("{}  ", self.query)
-            } else {
-                format!("{}│", self.query)
-            }
-        } else {
-            self.query.clone()
-        };
         let side = if self.tools_open && loaded {
             self.tool_panel(cx).into_any_element()
         } else {
@@ -935,26 +884,7 @@ impl Render for Studio {
                 )
                 .child(divider())
                 .child(label("CHUNK FILTER"))
-                .child(
-                    div()
-                        .id("query")
-                        .on_click(cx.listener(|this, _, win, cx| this.act(Action::Edit, win, cx)))
-                        .cursor_text()
-                        .px_2()
-                        .py_2()
-                        .rounded_md()
-                        .bg(rgb(BASE))
-                        .border_1()
-                        .border_color(rgb(if self.editing { ACCENT } else { EDGE }))
-                        .font_family("Consolas")
-                        .text_size(px(13.))
-                        .child(
-                            div()
-                                .truncate()
-                                .when(self.editing && self.replace, |d| d.bg(rgb(0x265f69)))
-                                .child(text),
-                        ),
-                )
+                .child(self.entry(cx, Field::Query))
                 .child(button(
                     cx,
                     "Select matching chunks",

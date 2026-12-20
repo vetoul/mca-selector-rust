@@ -4,11 +4,6 @@ impl Studio {
     pub(super) fn tool_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let divider = || div().h(px(1.)).bg(rgb(EDGE)).my_1();
         let hint = |text: String| div().text_size(px(12.)).text_color(rgb(MUTED)).child(text);
-        let fields = if self.editing && !self.replace {
-            format!("{}│", self.tools.fields)
-        } else {
-            self.tools.fields.clone()
-        };
         div()
             .id("tools")
             .overflow_y_scroll()
@@ -99,6 +94,23 @@ impl Studio {
                                 self.tools.limit,
                             ))
                         })
+                        .child(
+                            row()
+                                .child(button(cx, "Y −", Action::Vertical(-1), false))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .text_center()
+                                        .text_size(px(12.))
+                                        .child(format!("{:+} blocks", self.tools.vertical * 16)),
+                                )
+                                .child(button(cx, "Y +", Action::Vertical(1), false)),
+                        )
+                        .child(label("SOURCE SECTIONS"))
+                        .child(self.entry(cx, Field::Sections))
+                        .child(hint(
+                            "Use : for all sections or a range such as -4:3,6.".into(),
+                        ))
                         .child(hint(
                             if self.tools.overwrite {
                                 "Existing chunks will be replaced."
@@ -116,28 +128,7 @@ impl Studio {
                     .child(divider())
                     .child(label("CHANGE CHUNK DATA"))
                     .child(hint("Enter field=value pairs, separated by commas.".into()))
-                    .child(
-                        div()
-                            .id("fields")
-                            .on_click(
-                                cx.listener(|this, _, win, cx| this.act(Action::Edit, win, cx)),
-                            )
-                            .cursor_text()
-                            .px_2()
-                            .py_2()
-                            .rounded_md()
-                            .bg(rgb(BASE))
-                            .border_1()
-                            .border_color(rgb(if self.editing { ACCENT } else { EDGE }))
-                            .font_family("Consolas")
-                            .text_size(px(13.))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .when(self.editing && self.replace, |d| d.bg(rgb(0x265f69)))
-                                    .child(fields),
-                            ),
-                    )
+                    .child(self.entry(cx, Field::Changes))
                     .child(button(
                         cx,
                         "Create missing fields",

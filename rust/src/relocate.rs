@@ -1,6 +1,7 @@
 //! Translate known absolute positions when importing Java Edition chunks.
 //! Coordinates in block palettes, command strings and unknown mod tags remain opaque.
 use crate::{
+    sections::Sections,
     selection::{Region, Selection},
     world::World,
 };
@@ -100,6 +101,7 @@ impl<'a> Transfer<'a> {
 struct Offset {
     chunks: Coord,
     blocks: Coord,
+    dy: i32,
 }
 fn add(n: &mut i32, d: i32) -> Result<()> {
     *n = n.checked_add(d).context("absolute coordinate overflow")?;
@@ -127,17 +129,31 @@ fn pair(tags: &mut Tags, x: &str, z: &str, delta: Coord) -> Result<()> {
     }
     Ok(())
 }
-fn vec3(tag: &mut Value, delta: Coord) -> Result<()> {
+fn height(t: &mut Tags, name: &str, dy: i32) -> Result<()> {
+    if dy != 0
+        && let Some(v) = t.get_mut(name)
+    {
+        number(v, dy)?;
+    }
+    Ok(())
+}
+fn vec3(tag: &mut Value, delta: Coord, dy: i32) -> Result<()> {
     match tag {
         Value::IntArray(a) if a.len() == 3 => {
             add(&mut a[0], delta.0)?;
+            add(&mut a[1], dy)?;
             add(&mut a[2], delta.1)?;
         }
         Value::List(a) if a.len() == 3 => {
             number(&mut a[0], delta.0)?;
+            if dy != 0 {
+                number(&mut a[1], dy)?;
+            }
             number(&mut a[2], delta.1)?;
         }
         Value::Compound(t) => {
+            height(t, "Y", dy)?;
+            height(t, "y", dy)?;
             pair(t, "X", "Z", delta)?;
             pair(t, "x", "z", delta)?;
         }
@@ -177,7 +193,7 @@ impl Offset {
             "flower_pos",
         ] {
             if let Some(tag) = t.get_mut(key) {
-                vec3(tag, self.blocks)?;
+                vec3(tag, self.blocks, self.dy)?;
             }
         }
         for (x, z) in [
@@ -193,6 +209,19 @@ impl Offset {
         ] {
             pair(t, x, z, self.blocks)?;
         }
+        for y in [
+            "yTile",
+            "TileY",
+            "SleepingY",
+            "TreasurePosY",
+            "HomePosY",
+            "TravelPosY",
+            "BoundY",
+            "AY",
+            "APY",
+        ] {
+            height(t, y, self.dy)?;
+        }
         if let Some(Value::Compound(brain)) = t.get_mut("Brain")
             && let Some(Value::Compound(memories)) = brain.get_mut("memories")
         {
@@ -201,7 +230,7 @@ impl Offset {
                     && let Some(Value::Compound(value)) = entry.get_mut("value")
                     && let Some(pos) = value.get_mut("pos")
                 {
-                    vec3(pos, self.blocks)?;
+                    vec3(pos, self.blocks, self.dy)?;
                 }
             }
         }
@@ -245,16 +274,21 @@ impl Offset {
             ensure!(bb.len() == 6, "invalid structure bounding box");
             for i in [0, 3] {
                 add(&mut bb[i], self.blocks.0)?;
+                add(&mut bb[i + 1], self.dy)?;
                 add(&mut bb[i + 2], self.blocks.1)?;
             }
         }
         for (x, z) in [("TPX", "TPZ"), ("PosX", "PosZ"), ("source_x", "source_z")] {
             pair(t, x, z, self.blocks)?;
         }
+        for y in ["TPY", "PosY", "source_ground_y"] {
+            height(t, y, self.dy)?;
+        }
         if let Some(pos) = t.get_mut("Pos") {
-            vec3(pos, self.blocks)?;
+            vec3(pos, self.blocks, self.dy)?;
         }
         each(t, "junctions", |j| {
+            height(j, "source_ground_y", self.dy)?;
             pair(j, "source_x", "source_z", self.blocks)
         })?;
         Ok(())
@@ -272,8 +306,9 @@ impl Offset {
         ] {
             each(t, list, |item| {
                 pair(item, "x", "z", self.blocks)?;
+                height(item, "y", self.dy)?;
                 if let Some(portal) = item.get_mut("ExitPortal") {
-                    vec3(portal, self.blocks)?;
+                    vec3(portal, self.blocks, self.dy)?;
                 }
                 Ok(())
             })?;
@@ -302,6 +337,7 @@ impl Offset {
                                 .get_mut("pos")
                                 .context("missing point of interest position")?,
                             self.blocks,
+                            self.dy,
                         )
                     })?;
                 }
@@ -311,15 +347,32 @@ impl Offset {
     }
 }
 pub fn translate(data: &[u8], layer: &str, from: Coord, to: Coord) -> Result<Vec<u8>> {
-    let chunks = (to.0 - from.0, to.1 - from.1);
+    transfer_record(data, layer, from, to, None, None)
+}
+pub(crate) fn transfer_record(
+    data: &[u8],
+    layer: &str,
+    from: Coord,
+    to: Coord,
+    sections: Option<&Sections>,
+    base: Option<&[u8]>,
+) -> Result<Vec<u8>> {
+    let chunks = (
+        to.0.checked_sub(from.0).context("offset overflow")?,
+        to.1.checked_sub(from.1).context("offset overflow")?,
+    );
     let shift = Offset {
         chunks,
+        dy: sections.map_or(0, |s| s.shift * 16),
         blocks: (
             chunks.0.checked_mul(16).context("X offset overflow")?,
             chunks.1.checked_mul(16).context("Z offset overflow")?,
         ),
     };
     let mut value: Value = fastnbt::from_bytes(data)?;
+    if let Some(slice) = sections {
+        slice.extract(&mut value, layer)?;
+    }
     let Value::Compound(root) = &mut value else {
         bail!("invalid chunk root")
     };
@@ -342,6 +395,15 @@ pub fn translate(data: &[u8], layer: &str, from: Coord, to: Coord) -> Result<Vec
         "poi" => shift.poi(root)?,
         _ => bail!("unknown layer"),
     }
+    if let (Some(slice), Some(other)) = (sections, base) {
+        let mut destination: Value = fastnbt::from_bytes(other)?;
+        slice.merge(&mut value, &mut destination, layer)?;
+        value = destination;
+    }
+    verified(value)
+}
+
+pub(crate) fn verified(value: Value) -> Result<Vec<u8>> {
     let out = fastnbt::to_bytes(&value)?;
     ensure!(
         fastnbt::from_bytes::<Value>(&out)? == value,

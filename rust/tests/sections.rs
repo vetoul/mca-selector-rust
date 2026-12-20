@@ -1,0 +1,199 @@
+use anyhow::Result;
+use fastnbt::{Value, nbt};
+use mca_selector::{
+    operations::{Changes, Edit, apply},
+    query::get,
+    region::{LAYERS, Reader, Writer, encode},
+    sections::Sections,
+    selection::{Region, Selection},
+    world::World,
+};
+use std::{fs, path::Path};
+
+fn create(path: &Path, id: &str, sidecars: bool) -> Result<World> {
+    for layer in LAYERS {
+        if layer != "region" && !sidecars {
+            continue;
+        }
+        let dir = path.join(layer);
+        fs::create_dir_all(&dir)?;
+        let mut w = Writer::create(&dir.join("r.0.0.mca"))?;
+        let section = |y: i8| nbt!({"Y":y,"source":id,"block_states":{"palette":[{"Name":"minecraft:stone"}]},"biomes":{"palette":["minecraft:desert"]},"BlockLight":[B;1]});
+        let block = |y| nbt!({"x":2,"y":y,"z":1,"id":id});
+        let ent = |y: f64| nbt!({"Pos":[2.5,y,1.5],"id":id,"Passengers":[{"Pos":[2.5,y+1.0,1.5]}]});
+        let poi = |y| nbt!({"Records":[{"pos":[I;2,y,1],"id":id}]});
+        let data = match layer {
+            "region" => {
+                nbt!({"DataVersion":3465,"xPos":0,"zPos":0,"yPos":-1,"Status":"minecraft:full",
+                "sections":[section(-1),section(0),section(1)],
+                "block_entities":[block(-2),block(5),block(19)],
+                "fluid_ticks":[block(-2),block(5),block(19)],
+                "PostProcessing":[[2i16],[3i16],[4i16]],
+                "Heightmaps":{"WORLD_SURFACE":[L;123]},"isLightOn":1i8,"opaque":id})
+            }
+            "entities" => {
+                nbt!({"DataVersion":3465,"Position":[I;0,0],"Entities":[ent(-0.5),ent(5.0),ent(19.0)]})
+            }
+            "poi" => nbt!({"DataVersion":3465,"Sections":{"-1":poi(-2),"0":poi(5),"1":poi(19)}}),
+            _ => unreachable!(),
+        };
+        w.push(0, 482, &encode(&fastnbt::to_bytes(&data)?)?)?;
+        w.finish()?;
+    }
+    World::open(path)
+}
+fn read(path: &Path, layer: &str, x: i32) -> Result<Value> {
+    let (r, i) = Region::at(x, 0);
+    let mut reader = Reader::open(&path.join(layer), r)?;
+    let mut buf = Vec::new();
+    reader.decode(i, &mut Vec::new(), &mut buf)?;
+    Ok(fastnbt::from_bytes(&buf)?)
+}
+fn list<'a>(root: &'a Value, key: &str) -> &'a [Value] {
+    let Some(Value::List(items)) = get(root, key) else {
+        panic!("no list {key}")
+    };
+    items
+}
+fn selected() -> Selection {
+    let mut s = Selection::default();
+    s.set(0, 0, true);
+    s
+}
+
+#[test]
+fn partial_section_merge_preserves_unselected_data_in_all_layers() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dst = create(&tmp.path().join("dst"), "destination", true)?;
+    let source = create(&tmp.path().join("src"), "import", true)?;
+    let out = tmp.path().join("out");
+    let ranges = Sections::parse("-1", 2)?;
+    apply(
+        &dst,
+        &selected(),
+        Edit::Paste {
+            source: &source,
+            offset: (0, 0),
+            destination: None,
+            overwrite: true,
+            sections: Some(&ranges),
+        },
+        &out,
+    )?;
+    let region = read(&out, "region", 0)?;
+    assert_eq!(get(&region, "opaque"), Some(&nbt!("destination")));
+    assert_eq!(get(&region, "Heightmaps"), None);
+    assert_eq!(get(&region, "isLightOn"), None);
+    let sections = list(&region, "sections");
+    assert_eq!(sections.len(), 3);
+    assert_eq!(get(&sections[0], "source"), Some(&nbt!("destination")));
+    assert_eq!(get(&sections[2], "source"), Some(&nbt!("import")));
+    assert_eq!(get(&sections[2], "Y"), Some(&nbt!(1i8)));
+    assert_eq!(get(&sections[2], "BlockLight"), None);
+    assert_eq!(
+        list(&region, "PostProcessing"),
+        &[nbt!([2i16]), nbt!([3i16]), nbt!([2i16])]
+    );
+    for name in ["block_entities", "fluid_ticks"] {
+        let rows = list(&region, name);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[2], nbt!({"x":2,"y":30,"z":1,"id":"import"}));
+    }
+    let entities = read(&out, "entities", 0)?;
+    let rows = list(&entities, "Entities");
+    assert_eq!(rows.len(), 3);
+    assert_eq!(list(&rows[2], "Pos")[1], nbt!(31.5));
+    assert_eq!(list(&list(&rows[2], "Passengers")[0], "Pos")[1], nbt!(32.5));
+    let poi = read(&out, "poi", 0)?;
+    let poi = get(&poi, "Sections").unwrap();
+    assert_eq!(
+        get(poi, "1"),
+        Some(&nbt!({"Records":[{"pos":[I;2,30,1],"id":"import"}]}))
+    );
+    assert_eq!(
+        get(poi, "0"),
+        Some(&nbt!({"Records":[{"pos":[I;2,5,1],"id":"destination"}]}))
+    );
+    Ok(())
+}
+#[test]
+fn partial_import_can_create_chunks_and_remove_only_targeted_sidecar_data() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dst = create(&tmp.path().join("dst"), "dst", true)?;
+    let source = create(&tmp.path().join("src"), "source", false)?;
+    let ranges = Sections::parse("0:1", -1)?;
+    let edit = |x| Edit::Paste {
+        source: &source,
+        offset: (x, 0),
+        destination: None,
+        overwrite: true,
+        sections: Some(&ranges),
+    };
+    let out = tmp.path().join("out");
+    apply(&dst, &selected(), edit(0), &out)?;
+    let entities = read(&out, "entities", 0)?;
+    let rows = list(&entities, "Entities");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(list(&rows[0], "Pos")[1], nbt!(19.0));
+    let shifted = tmp.path().join("shift");
+    apply(&dst, &selected(), edit(-32), &shifted)?;
+    let region = read(&shifted, "region", -32)?;
+    let rows = list(&region, "sections");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(get(&rows[0], "Y"), Some(&nbt!(-1i8)));
+    assert_eq!(
+        list(&region, "block_entities")[0],
+        nbt!({"x":-510,"y":-11,"z":1,"id":"source"})
+    );
+    assert_eq!(list(&read(&dst.base, "entities", 0)?, "Entities").len(), 3);
+    Ok(())
+}
+#[test]
+fn delete_ranges_retain_biomes_and_reject_invalid_requests() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let w = create(&tmp.path().join("src"), "id", true)?;
+    let out = tmp.path().join("clear");
+    let change = Changes::parse(r#"DeleteSections=":-1,1:",InhabitedTime=600"#, true)?;
+    apply(&w, &selected(), Edit::Change(&change), &out)?;
+    let region = read(&out, "region", 0)?;
+    let sections = list(&region, "sections");
+    for i in [0, 2] {
+        assert_eq!(
+            get(&sections[i], "block_states"),
+            Some(&nbt!({"palette":[{"Name":"minecraft:air"}]}))
+        );
+        assert_eq!(
+            get(&sections[i], "biomes"),
+            Some(&nbt!({"palette":["minecraft:desert"]}))
+        );
+    }
+    assert_eq!(get(&region, "InhabitedTime"), Some(&nbt!(600i64)));
+    assert_eq!(list(&read(&out, "entities", 0)?, "Entities").len(), 1);
+    assert_eq!(list(&region, "block_entities").len(), 1);
+    assert_eq!(
+        get(&read(&out, "poi", 0)?, "Sections"),
+        Some(&nbt!({"0":{"Records":[{"pos":[I;2,5,1],"id":"id"}]}}))
+    );
+    for spec in ["3:1", "abc", "4:7:0", "128", "-129", "1,,2"] {
+        assert!(Sections::parse(spec, 0).is_err())
+    }
+    let overflow = tmp.path().join("overflow");
+    let range = Sections::parse(":", 127)?;
+    assert!(
+        apply(
+            &w,
+            &selected(),
+            Edit::Paste {
+                source: &w,
+                offset: (1, 0),
+                destination: None,
+                overwrite: false,
+                sections: Some(&range)
+            },
+            &overflow
+        )
+        .is_err()
+    );
+    assert!(!overflow.exists());
+    Ok(())
+}

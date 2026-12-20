@@ -8,6 +8,7 @@ mod players;
 pub mod query;
 pub mod region;
 pub mod relocate;
+pub mod sections;
 pub mod selection;
 pub mod tiles;
 pub mod world;

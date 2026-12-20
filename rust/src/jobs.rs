@@ -105,8 +105,18 @@ pub struct Tools {
     pub offset: Option<(i32, i32)>,
     pub overwrite: bool,
     pub limit: bool,
+    pub vertical: i32,
+    pub sections: String,
     pub fields: String,
     pub force: bool,
+}
+impl Tools {
+    pub fn reset_import(&mut self) {
+        self.limit = false;
+        self.overwrite = false;
+        self.vertical = 0;
+        self.sections = ":".into();
+    }
 }
 impl Default for Tools {
     fn default() -> Self {
@@ -115,6 +125,8 @@ impl Default for Tools {
             offset: None,
             overwrite: false,
             limit: false,
+            vertical: 0,
+            sections: ":".into(),
             fields: "InhabitedTime=1200".into(),
             force: false,
         }
@@ -189,6 +201,12 @@ pub fn run(
     } else {
         None
     };
+    let sections = if matches!(action, Command::Paste) {
+        let slice = mca_selector::sections::Sections::parse(&tools.sections, tools.vertical)?;
+        (!slice.all() || tools.vertical != 0).then_some(slice)
+    } else {
+        None
+    };
     let path = match action {
         Command::Save => dialog
             .add_filter("MCA selection", &["csv"])
@@ -240,6 +258,7 @@ pub fn run(
                     offset: tools.offset.context("Missing offset")?,
                     overwrite: tools.overwrite,
                     destination: tools.limit.then_some(&selection),
+                    sections: sections.as_ref(),
                 },
                 &path,
             )?;

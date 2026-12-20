@@ -1,4 +1,5 @@
 use crate::query::{compression, duration, timestamp};
+use crate::sections::Sections;
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::Value;
 use std::collections::HashMap;
@@ -16,6 +17,8 @@ pub struct Changes {
     entities: bool,
     blend: bool,
     retrogen: bool,
+    clear: Option<Sections>,
+    structures: Vec<String>,
 }
 fn flag(v: &str) -> Result<bool> {
     match v.to_ascii_lowercase().as_str() {
@@ -24,13 +27,48 @@ fn flag(v: &str) -> Result<bool> {
         _ => bail!("expected true, false, 1 or 0"),
     }
 }
+fn assignments(input: &str) -> Result<Vec<&str>> {
+    let mut result = Vec::new();
+    let mut start = 0;
+    let mut quoted = false;
+    for (i, c) in input.char_indices() {
+        if c == '"' {
+            quoted = !quoted;
+        } else if c == ',' && !quoted {
+            result.push(&input[start..i]);
+            start = i + 1;
+        }
+    }
+    ensure!(!quoted, "unterminated quoted value");
+    result.push(&input[start..]);
+    Ok(result)
+}
+fn remove_structures(tags: &mut Tags, names: &[String]) -> bool {
+    let mut changed = false;
+    for key in ["structures", "Structures"] {
+        if let Some(Value::Compound(metadata)) = tags.get_mut(key) {
+            for field in ["References", "starts", "Starts"] {
+                if let Some(Value::Compound(records)) = metadata.get_mut(field) {
+                    let old = records.len();
+                    records.retain(|id, _| {
+                        let id = id.strip_prefix("minecraft:").unwrap_or(id);
+                        !names.iter().any(|s| s.eq_ignore_ascii_case(id))
+                    });
+                    changed |= old != records.len();
+                }
+            }
+        }
+    }
+    changed
+}
+
 impl Changes {
     pub fn parse(s: &str, force: bool) -> Result<Self> {
         let mut out = Self {
             force,
             ..Default::default()
         };
-        for clause in s.split(',') {
+        for clause in assignments(s)? {
             let (field, value) = clause.split_once('=').context("expected field=value")?;
             let v = value.trim().trim_matches('"');
             match field.trim().to_ascii_lowercase().as_str() {
@@ -58,6 +96,17 @@ impl Changes {
                 "biome" if !v.is_empty() => out.biome = Some(v.trim_matches('\'').to_owned()),
                 "removelightinginfo" => out.lighting = flag(v)?,
                 "deleteentities" => out.entities = flag(v)?,
+                "deletesections" if !v.trim().is_empty() => {
+                    out.clear = Some(Sections::parse(v, 0)?)
+                }
+                "deletestructurereference" => {
+                    for name in v.split(',') {
+                        let name = name.trim().trim_matches('\'');
+                        ensure!(!name.is_empty(), "missing structure name");
+                        out.structures
+                            .push(name.strip_prefix("minecraft:").unwrap_or(name).to_owned());
+                    }
+                }
                 "forceblend" => out.blend = flag(v)?,
                 "preventretrogen" => out.retrogen = flag(v)?,
                 name => bail!("unsupported field or value for {name}"),
@@ -67,9 +116,11 @@ impl Changes {
     }
     pub(crate) fn needs_nbt(&self, layer: &str) -> bool {
         self.codec.is_some()
+            || self.clear.is_some()
             || (layer == "entities" && self.entities)
             || (layer == "region"
                 && (!self.fields.is_empty()
+                    || !self.structures.is_empty()
                     || self.biome.is_some()
                     || self.lighting
                     || self.entities
@@ -77,10 +128,12 @@ impl Changes {
                     || self.retrogen))
     }
     pub(crate) fn apply(&self, nbt: &[u8], layer: &str) -> Result<Option<Vec<u8>>> {
-        if layer == "poi" || (layer == "entities" && !self.entities) {
+        if self.clear.is_none() && (layer == "poi" || (layer == "entities" && !self.entities)) {
             return Ok(None);
         }
         if self.fields.is_empty()
+            && self.clear.is_none()
+            && self.structures.is_empty()
             && self.biome.is_none()
             && !self.lighting
             && !self.entities
@@ -90,6 +143,10 @@ impl Changes {
             return Ok(None);
         }
         let mut root: Value = fastnbt::from_bytes(nbt)?;
+        let mut changed = match &self.clear {
+            Some(sections) => sections.clear(&mut root, layer)?,
+            None => false,
+        };
         let Value::Compound(ref mut map) = root else {
             bail!("expected a compound")
         };
@@ -98,7 +155,6 @@ impl Changes {
             .get("DataVersion")
             .and_then(Value::as_i64)
             .unwrap_or_default();
-        let mut changed = false;
         if layer == "region" {
             for (name, value) in &self.fields {
                 let tags = if *name == "DataVersion" {
@@ -131,6 +187,7 @@ impl Changes {
         }
         if layer == "region" {
             changed |= self.sections(body, legacy, version)?;
+            changed |= remove_structures(body, &self.structures);
             if self.retrogen {
                 ensure!(!legacy, "PreventRetrogen requires modern chunk data");
                 body.remove("below_zero_retrogen");

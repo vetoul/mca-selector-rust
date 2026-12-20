@@ -79,6 +79,12 @@ struct Args {
     x_offset: i32,
     #[arg(long, default_value_t = 0, allow_negative_numbers = true)]
     z_offset: i32,
+    /// Move imported sections vertically in 16-block steps.
+    #[arg(long, default_value_t = 0, allow_negative_numbers = true)]
+    y_offset: i32,
+    /// Source section indices or inclusive ranges (e.g. -2:0,3,9:).
+    #[arg(long, allow_hyphen_values = true)]
+    sections: Option<String>,
 }
 
 fn main() -> Result<()> {
@@ -98,12 +104,18 @@ fn main() -> Result<()> {
         args.mode == Some(Mode::Import)
             || (args.x_offset == 0
                 && args.z_offset == 0
+                && args.y_offset == 0
+                && args.sections.is_none()
                 && args.source_selection.is_none()
                 && args.source_dimension.is_none()
                 && args.source_world.is_none()
                 && !args.overwrite),
         "source, overwrite and offset options require import mode"
     );
+    let sections = mca_selector::sections::Sections::parse(
+        args.sections.as_deref().unwrap_or(":"),
+        args.y_offset,
+    )?;
     let output = || args.output.as_deref().context("--output required");
     if args.mode == Some(Mode::Fixture) {
         return fixture::generate(output()?, args.side, args.terrain);
@@ -215,6 +227,7 @@ fn main() -> Result<()> {
             Edit::Paste {
                 offset: (args.x_offset, args.z_offset),
                 destination: destination.as_ref(),
+                sections: (!sections.all() || args.y_offset != 0).then_some(&sections),
                 source: filter_world,
                 overwrite: args.overwrite,
             },

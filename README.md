@@ -22,7 +22,7 @@ Open **MCA Selector.exe**, then choose **Open world** or **Try sample world**. T
 
 The activity overlay uses inhabited ticks from 0 to 12,000. PNG export uses terrain with the current height and shading settings. It excludes interface overlays and leaves gaps between selected chunks transparent. The preview switches to region coverage when more than 64 regions are visible. Zoom in to load terrain. Cached terrain and the sample live under `%LOCALAPPDATA%\MCA Selector`.
 
-**Tools** opens the copy and edit panel. Use **Import folder** to load a source at its original coordinates or copy a selection and press **Ctrl+V** to center it on the map. The gold area shows the source footprint. Press **Ctrl+V** again to save a new world. Overwrite is off by default. **Limit to selection** clips the destination. The clipboard is local to this app instance and references the source files. Keep the source available and closed. The same panel can swap two selected chunks, apply field changes and compact a world.
+**Tools** opens the copy and edit panel. Use **Import folder** to load a source at its original coordinates or copy a selection and press **Ctrl+V** to center it on the map. The gold area shows the source footprint. Set **Source sections** to an inclusive range or leave `:` to import all. The Y controls shift content by 16 blocks per step. Press **Ctrl+V** again to save a new world. Overwrite is off by default. **Limit to selection** clips the destination. The clipboard is local to this app instance and references the source files. Keep the source available and closed. The same panel can swap two selected chunks, apply field changes and compact a world.
 
 **Export chunks** produces region files for importing. **Save copy without selection** produces a new world directory with selected records omitted in the active dimension. Select a new, unused output name outside the input directory.
 
@@ -38,6 +38,7 @@ Use `mca-selector-cli.exe` from the Windows package. Run `--help` for options. T
 ./mca-selector-cli.exe -m delete -w WorldCopy -s short.csv -o Trimmed
 ./mca-selector-cli.exe -m import -w Trimmed --source-world Selected -o Restored
 ./mca-selector-cli.exe -m import -w WorldCopy --source-world Selected --x-offset -32 --z-offset 1 -o Shifted
+./mca-selector-cli.exe -m import -w WorldCopy --source-world Selected --sections '0:3,6' --y-offset 4 --overwrite -o Stacked
 ./mca-selector-cli.exe -m swap -w WorldCopy -s pair.csv -o Swapped
 ./mca-selector-cli.exe -m change -w WorldCopy -s short.csv --fields "InhabitedTime=1200,Compression=ZLIB" -o Edited
 ./mca-selector-cli.exe -m compact -w WorldCopy -o Compacted
@@ -48,8 +49,10 @@ Use `mca-selector-cli.exe` from the Windows package. Run `--help` for options. T
 * Player filters read UUID-named files, for example `PlayerLocation contains "WorldCopy/playerdata;minecraft:overworld"`. Numeric dimensions such as `-1` are supported.
 * CSV uses the original semicolon-separated format with optional `inverted` header. `--radius` expands a finite selection by up to 128 chunks.
 * Import fills absent chunks unless `--overwrite` is specified. Use `--source-selection` for the source and `--selection` to restrict destinations. The two dimensions can be set independently with `--source-dimension` and `--dimension`. X and Z offsets are in chunks.
+* Vertical shifts use 16-block sections. `--sections` selects source heights, including open ranges such as `:-1` or `4:`. A partial overwrite replaces just the shifted range and its entities, ticks and POI. Imported data must fit the target dimension. Validate the height limits of custom dimensions before opening a result. Section merges reject conflicting DataVersions, legacy 3D biome arrays and nonempty structure metadata. Lighting and height caches are invalidated for recalculation.
 * Swap requires exactly two existing chunks. Horizontal moves translate known positions in terrain, entities, structure data and POI, including external records. Maps, commands, UUIDs, unknown mod tags and records outside the selection stay unchanged. Avoid duplicating entities within a world.
-* Change supports InhabitedTime, LastUpdate, LightPopulated, TerrainPopulated, isLightOn, DataVersion, Status, Timestamp, Compression, Biome, RemoveLightingInfo, DeleteEntities, ForceBlend and PreventRetrogen. Use a numeric biome ID for older arrays. Use `--force` to create missing scalar fields. Changing a DataVersion number does not migrate a chunk.
+* Change supports InhabitedTime, LastUpdate, LightPopulated, TerrainPopulated, isLightOn, DataVersion, Status, Timestamp, Compression, Biome, RemoveLightingInfo, DeleteEntities, DeleteSections, DeleteStructureReference, ForceBlend and PreventRetrogen. Use a numeric biome ID for older arrays. Use `--force` to create missing scalar fields. Changing a DataVersion number does not migrate a chunk.
+* `--fields 'DeleteSections="-4:-1,3"'` clears blocks and associated records while retaining modern section biomes. `DeleteStructureReference` removes matching references and starts. Quote comma-separated field values.
 * Compact repacks all region files into a fresh copy. Unmodified chunk payloads retain their encoded bytes and timestamps.
 * Image supports `--render-height`, `--render-layer-only`, `--render-caves` and shading flags. PNG output is streamed in strips of at most 16 MiB. The limits are 262,144 pixels wide and 4,294,967,296 pixels total. Large images may exceed the limits of other viewers.
 
@@ -69,7 +72,7 @@ The ignored test needs a Direct3D 12 adapter. The package is written to `target/
 
 ## Coverage and limitations
 
-The automated suite uses synthetic fixtures. Independent checks include Java 2.9 CSV comparisons, cross-codec reads, renderer pixel comparisons, malformed regions, external records, staged outputs and cross-dimension preservation. The executable is a preview. Known gaps include vertical offsets and partial-section import, system clipboard interchange, the general NBT tree editor, scripted filters, some older block and biome mappings, advanced overlays, preferences, translations and broad real-save testing. Do not use it as the only copy of a world.
+The automated suite uses synthetic fixtures. Independent checks include Java 2.9 CSV comparisons, cross-codec reads, renderer pixel comparisons, malformed regions, external records, staged outputs and cross-dimension preservation. The executable is a preview. Known gaps include partial imports with structures and legacy 3D biome arrays, system clipboard interchange, the general NBT tree editor, scripted filters, some older block and biome mappings, advanced overlays, preferences, translations and broad real-save testing. Do not use it as the only copy of a world.
 
 ## Attribution
 

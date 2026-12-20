@@ -2,7 +2,8 @@
 pub use crate::changes::Changes;
 use crate::{
     region::{LAYERS, Reader, SECTOR, Writer, encode_as},
-    relocate::{Transfer, translate},
+    relocate::{Transfer, transfer_record, verified},
+    sections::Sections,
     selection::{Mask, Region, Selection},
     world::{World, positions},
 };
@@ -27,6 +28,7 @@ pub enum Edit<'a> {
         overwrite: bool,
         offset: (i32, i32),
         destination: Option<&'a Selection>,
+        sections: Option<&'a Sections>,
     },
     Swap,
     Change(&'a Changes),
@@ -119,6 +121,12 @@ fn rewrite(
     let selected = selection.mask(r);
     let mut keep = mask(&base);
     let mut add = Mask::default();
+    let mut cut = Mask::default();
+    let sections = match edit {
+        Edit::Paste { sections, .. } => *sections,
+        _ => None,
+    };
+    let partial = sections.is_some_and(|s| !s.all());
     match edit {
         Edit::Export => keep = keep.intersect(selected),
         Edit::Delete => keep = keep.intersect(selected.inverted()),
@@ -138,6 +146,10 @@ fn rewrite(
                         slots[i] = Some((from, j));
                     } else {
                         ensure!(layer != "region", "source chunk disappeared during import");
+                        if partial && mask(&base).contains(i) {
+                            keep.set(i, true);
+                            cut.set(i, true);
+                        }
                     }
                 }
             }
@@ -148,7 +160,17 @@ fn rewrite(
     }
     let mut writer = Writer::create(&dst.join(r.name()))?;
     let (mut buf, mut nbt) = (Vec::new(), Vec::new());
+    let mut old_record = Vec::new();
     for i in 0..1024 {
+        let existing = if slots[i].is_some()
+            && partial
+            && let Some(dst) = base.as_mut().filter(|b| b.mask.contains(i))
+        {
+            dst.decode(i, &mut buf, &mut old_record)?;
+            Some(old_record.as_slice())
+        } else {
+            None
+        };
         let (reader, j) = if let Some((from, slot)) = slots[i] {
             (
                 incoming
@@ -172,9 +194,20 @@ fn rewrite(
             .and_then(|c| c.timestamp)
             .unwrap_or(reader.slots[j].timestamp);
         let mut new_record = false;
-        if origin != destination {
+        if cut.contains(i) {
             let codec = reader.decode(j, &mut buf, &mut nbt)?;
-            buf = encode_as(&translate(&nbt, layer, origin, destination)?, codec)?;
+            let mut value = fastnbt::from_bytes(&nbt)?;
+            sections
+                .context("missing vertical range")?
+                .cut(&mut value, layer)?;
+            buf = encode_as(&verified(value)?, codec)?;
+            new_record = true;
+        } else if origin != destination || (sections.is_some() && slots[i].is_some()) {
+            let codec = reader.decode(j, &mut buf, &mut nbt)?;
+            buf = encode_as(
+                &transfer_record(&nbt, layer, origin, destination, sections, existing)?,
+                codec,
+            )?;
             new_record = true;
         } else if let Some(changes) = change.filter(|c| c.needs_nbt(layer)) {
             let old = reader.decode(j, &mut buf, &mut nbt)?;

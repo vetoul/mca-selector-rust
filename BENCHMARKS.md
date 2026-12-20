@@ -69,3 +69,5 @@ On the 16-region island fixture, Java 2.9 and Rust matched for circle, inhabited
 
 * The 2.9 region shortcut skipped a valid chunk at (−1, 0). The newer upstream coordinate matcher checks the whole region. Rust evaluates the stored coordinates.
 * With `minecraft:full`, the 2.9 border filter selected all 16,384 chunks for `Border > 0`. Rust selected the 508 perimeter chunks. Testing the [proposed Java fix](https://github.com/Querz/mcaselector/pull/637) on the release classpath produced the same 508 coordinates. Separate one-region checks preserved the results for `full` and `features`.
+
+A vertical import moved all 1,024 chunks of a generated region by +32 chunks on X and +3 sections on Y. The 512 × 512 PNG of layer 52 in the original matched layer 100 in the new region byte for byte. Java 2.9 selected the expected 256 sand chunks in that region. The automated section tests cover partial merges, negative heights, nested passengers, POI, ticks, block entities, missing sidecars, post-processing lists and out-of-range rollback.
