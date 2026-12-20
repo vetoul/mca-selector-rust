@@ -7,6 +7,58 @@ import sys
 from pathlib import Path
 
 
+def legacy_states(blocks):
+    """Cover Java 1.12 metadata omitted from the reference CSV.
+
+    Check these against PrismarineJS/minecraft-data's legacy.json with
+    validate_legacy_states.py. Keep the first metadata value as the default
+    replacement state. A name can have more than one legacy ID.
+    """
+    def add(name, block, data):
+        blocks.setdefault(name, []).extend(block * 16 + variant for variant in data)
+
+    # The high bit can toggle independently of the six facing directions.
+    for name in ("dispenser", "dropper", "observer", "stone_button", "oak_button",
+                 "chain_command_block", "repeating_command_block"):
+        add(name, blocks[name][0] // 16, range(8, 14))
+    add("hopper", 154, (8, 10, 11, 12, 13))
+    for wood in ("spruce", "birch", "jungle", "dark_oak", "acacia"):
+        name = wood + "_fence_gate"
+        add(name, blocks[name][0] // 16, range(8, 16))
+    for name in ("light_weighted_pressure_plate", "heavy_weighted_pressure_plate", "bed"):
+        add(name, blocks[name][0] // 16, range(16))
+    add("brewing_stand", 117, range(1, 8))
+    add("chorus_flower", 200, range(1, 6))
+    add("tnt", 46, [1])
+    add("farmland", 60, range(1, 7))  # 7 already has the separate farmland_moist rule
+    for name in ("portal", "nether_portal"):
+        add(name, 90, (1, 2))
+    for name in ("brown_mushroom_block", "red_mushroom_block"):
+        add(name, blocks[name][0] // 16, (0, 14))
+    for block in (99, 100):
+        add("mushroom_stem", block, (10, 15))
+    add("quartz_pillar", 155, (6, 10))
+    add("purpur_pillar", 202, (4, 8))
+    add("bone_block", 216, (4, 8))
+    # A top slab uses bit 3. Retain the old match for compatibility, but
+    # create the correct state for new replacements.
+    for name in ("purpur_slab_top", "red_sandstone_slab_top"):
+        blocks[name].insert(0, (blocks[name][0] & ~15) | 8)
+
+    # Unambiguous names for legacy blocks. Keep the historical aliases too.
+    for new, old in {
+        "redstone_wire": "redstone_dust", "spawner": "mob_spawner",
+        "infested_chiseled_stone_bricks": "infested_chiseled:stone_bricks",
+        "potted_spruce_sapling": "potted_pruce_sapling",
+        "dirt_path": "grass_path", "short_grass": "grass",
+    }.items():
+        blocks.setdefault(new, list(blocks[old]))
+    add("wall_torch", 50, range(1, 5))
+    for wood in ("oak", "spruce", "birch", "jungle", "acacia", "dark_oak"):
+        block, variant = divmod(blocks[wood + "_log"][0], 16)
+        add(wood + "_wood", block, [variant | 12])
+
+
 def generate(source):
     mappings = source / "src/main/resources/mapping"
     old = mappings / "java_1_9"
@@ -18,6 +70,7 @@ def generate(source):
             raise ValueError(row)
         for name in names.split(","):
             blocks.setdefault(name, []).extend(int(block) * 16 + value for value in values)
+    legacy_states(blocks)
     biomes = json.loads((mappings / "registry/biome_name_to_id.json").read_text(encoding="utf8"))
     transparent = json.loads((old / "heightmaps_legacy.json").read_text(encoding="utf8"))
     rows = [" ".join(map(str, sorted(set(transparent))))]

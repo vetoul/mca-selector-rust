@@ -1,0 +1,146 @@
+"""Compare legacy state additions with an external registry and verify real commands.
+
+Use a Querz/mcaselector 2.9 checkout and PrismarineJS/minecraft-data
+data/pc/common/legacy.json. The verifier constructs its own temporary world.
+"""
+import argparse
+import hashlib
+import io
+import json
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+
+import nbtlib as nbt
+
+from validate_anvil import REGION, parse, records
+from validate_scripts import run, rows
+from validate_versions import fixture
+
+
+def checked(path, digest):
+    data = path.read_bytes().replace(b"\r\n", b"\n")
+    assert hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest() == digest, path
+    return data.decode("utf-8")
+
+
+def additions(checkout, mapping):
+    legacy = checkout / "src/main/resources/mapping/java_1_9/block_name_to_id.csv"
+    old = checked(legacy, "bdc9a382b72cb0e49a59e623f6bddb812d2c6dfc")
+    registry = json.loads(checked(mapping, "ec4c09040d3554643962e57b851ba6dc19d9aca2"))["blocks"]
+    baseline = set()
+    for row in old.splitlines():
+        names, block, variants = row.split(";")
+        for name in names.split(","):
+            for value in variants.split(",") if variants else range(16):
+                baseline.add((name, int(block) * 16 + int(value)))
+    aliases = {"bed": "red_bed", "dirt_path": "grass_path", "short_grass": "grass",
+               "portal": "nether_portal"}
+    table = Path(__file__).resolve().parents[1] / "rust/data/legacy.txt"
+    changes = {}
+    for row in table.read_text().splitlines():
+        if not row.startswith("B "):
+            continue
+        _, name, *numbers = row.split()
+        for state in map(int, numbers):
+            if (name, state) in baseline:
+                continue
+            block, meta = divmod(state, 16)
+            external = registry[f"{block}:{meta}"]
+            expected = aliases.get(name, name).removesuffix("_top")
+            assert external.split("[")[0] == "minecraft:" + expected, (state, name, external)
+            if name.endswith("_top"):
+                assert "type=top" in external
+            changes.setdefault(name, set()).add(state)
+    assert sum(map(len, changes.values())) == 193
+    return changes, baseline
+
+
+def make_region(states):
+    result = bytearray(8192)
+    # Add a second set of chunks with identical low bytes but a nonzero Add
+    # nibble. None of those modded IDs should select, count or change.
+    for i, state in enumerate(states * 2):
+        x, z = i % 32, i // 32
+        block, variant = divmod(state, 16)
+        section = nbt.Compound(Y=nbt.Byte(3), Blocks=nbt.ByteArray([block if block < 128 else block - 256] * 4096),
+                               Data=nbt.ByteArray([variant * 17 if variant < 8 else variant * 17 - 256] * 2048))
+        if i >= len(states):
+            section["Add"] = nbt.ByteArray([17] * 2048)
+        level = nbt.Compound(xPos=nbt.Int(x), zPos=nbt.Int(z), Sections=nbt.List([section]),
+                             TerrainPopulated=nbt.Byte(1), HeightMap=nbt.IntArray([64] * 256))
+        data = io.BytesIO()
+        nbt.File({"Level": level, "DataVersion": nbt.Int(1343)}).write(data)
+        slot = fixture(data.getvalue(), x, z)
+        assert len(slot) == 12288
+        struct.pack_into(">I", result, 4 * i, ((2 + i) << 8) + 1)
+        struct.pack_into(">I", result, 4096 + 4 * i, 1700000000 + i)
+        result.extend(slot[8192:])
+    return result
+
+
+def main():
+    if not __debug__:
+        raise RuntimeError("Run with assertions enabled")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("exe", type=Path)
+    parser.add_argument("checkout", type=Path)
+    parser.add_argument("mapping", type=Path)
+    parser.add_argument("--jar", type=Path)
+    args = parser.parse_args()
+    changes, baseline = additions(args.checkout, args.mapping)
+    states = sorted(set.union(*changes.values()))
+    assert len(states) == 191
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        world = root / "generated"
+        (world / REGION).parent.mkdir(parents=True)
+        source = make_region(states)
+        (world / REGION).write_bytes(source)
+        cmd = [args.exe, "-w", world]
+        for name, matches in changes.items():
+            csv = root / (name + ".csv")
+            run(*cmd, "-m", "select", "-q", "Palette contains " + name, "-o", csv)
+            expect = {i for i, value in enumerate(states) if value in matches or (name, value) in baseline}
+            assert rows(csv) == expect, (name, rows(csv) ^ expect)
+        print(f"Verified all {len(changes)} names, {len(states)} states and {len(states)} Add controls")
+        names = sorted(changes.keys() - {"portal"})
+        total = subprocess.check_output([*cmd, "-m", "sum", "--overlay-type", "#Blocks",
+                                         "--overlay-data", ",".join(names)], timeout=60)
+        assert int(total) == len(states) * 4096
+        # The original red/brown aliases also include the stem with side
+        # textures. Ambiguous changes must leave no partially edited copy.
+        dst = root / "edited"
+        conflict = 'ReplaceBlocks="mushroom_stem=gold_block,red_mushroom_block=stone"'
+        error = subprocess.run([*cmd, "-m", "change", "--fields", conflict, "-o", dst],
+                               timeout=60, capture_output=True)
+        assert error.returncode and b"overlapping numeric" in error.stderr and not dst.exists()
+        first = root / "single targets"
+        rules = ",".join(name + "=gold_block" for name in names if name != "mushroom_stem")
+        run(*cmd, "-m", "change", "--fields", f'ReplaceBlocks="{rules}"', "-o", first)
+        run(args.exe, "-w", first, "-m", "change", "--fields", "ReplaceBlocks=mushroom_stem=gold_block",
+            "-o", dst)
+        count = 0
+        for old, new in zip(records(world / REGION), records(dst / REGION), strict=True):
+            count += 1
+            assert old[:2] == new[:2]
+            if old[0] >= len(states):
+                assert old == new
+            else:
+                section, = parse(new[2])["Level"]["Sections"]
+                assert bytes(section["Blocks"]) == b"\x29" * 4096, old[0]
+                assert bytes(section["Data"]) == b"\0" * 2048
+        assert count == len(states) * 2
+        print(f"Counted and replaced {int(total):,} blocks, all Add controls byte-identical")
+        if args.jar:
+            output = root / "java.csv"
+            run("java", "-jar", args.jar, "-w", world, "-m", "select", "-q",
+                "Palette contains observer", "-o", output)
+            print("Powered observer matches on this fixture", len(rows(root / "observer.csv")),
+                  "in Rust and", len(rows(output)), "in Java")
+        assert source == (world / REGION).read_bytes()
+
+
+if __name__ == "__main__":
+    main()
