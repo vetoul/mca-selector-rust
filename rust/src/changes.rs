@@ -179,6 +179,11 @@ impl Changes {
             return Ok(None);
         }
         let mut root: Value = fastnbt::from_bytes(nbt)?;
+        let span = if layer == "region" && (self.fix_heights || self.replacements.is_some()) {
+            Some(crate::heights::Span::read(&root)?)
+        } else {
+            None
+        };
         let mut changed = match &self.clear {
             Some(sections) => sections.clear(&mut root, layer)?,
             None => false,
@@ -251,7 +256,11 @@ impl Changes {
             };
             changed |= replaced;
             if self.fix_heights || replaced {
-                changed |= crate::heights::repair(body, version, self.fix_heights)?;
+                changed |= crate::heights::repair(
+                    body,
+                    span.context("missing terrain dimensions")?,
+                    self.fix_heights,
+                )?;
             }
             changed |= self.sections(body, legacy, version)?;
             if !self.structures.is_empty() {

@@ -393,9 +393,11 @@ pub(crate) fn transfer_record(
         ),
     };
     let mut value: Value = fastnbt::from_bytes(data)?;
-    if let Some(slice) = sections {
-        slice.extract(&mut value, layer)?;
-    }
+    let span = if let Some(slice) = sections {
+        slice.extract(&mut value, layer)?
+    } else {
+        crate::heights::Span::default()
+    };
     let Value::Compound(root) = &mut value else {
         bail!("invalid chunk root")
     };
@@ -440,8 +442,11 @@ pub(crate) fn transfer_record(
                 .context("missing structure index")?
                 .destination(body, slice)?;
         }
-        slice.merge(&mut value, &mut destination, layer)?;
+        slice.merge(&mut value, &mut destination, layer, span)?;
         value = destination;
+    }
+    if sections.is_some() && layer == "region" {
+        span.refresh(crate::sections::body(&mut value)?)?;
     }
     verified(value)
 }

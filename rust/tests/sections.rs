@@ -203,9 +203,26 @@ fn grid_world(path: &Path, size: usize, from: i8, marker: i32) -> Result<World> 
     fs::create_dir_all(&dir)?;
     let mut writer = Writer::create(&dir.join("r.0.0.mca"))?;
     let cells = (0..size).map(|i| marker + i as i32).collect::<Vec<_>>();
-    let level = nbt!({"DataVersion":if size==1536 {2694} else {2586},
+    let mut level = nbt!({"DataVersion":match size {1536=>2694,2560=>2730,_=>2586},
          "Level":{"xPos":0,"zPos":0,"Biomes":fastnbt::IntArray::new(cells),
           "Sections":[{"Y":from,"Palette":[{"Name":"minecraft:stone"}],"source":marker}]}});
+    if size == 2560 {
+        // Forty layers start at section -8. Only one layer has terrain.
+        let mut words = vec![0i64; 43];
+        for i in 0..256 {
+            words[i / 6] |= ((i64::from(from) + 9) * 16) << (10 * (i % 6));
+        }
+        let Value::Compound(ref mut root) = level else {
+            unreachable!()
+        };
+        let Some(Value::Compound(tags)) = root.get_mut("Level") else {
+            unreachable!()
+        };
+        tags.insert(
+            "Heightmaps".into(),
+            nbt!({"WORLD_SURFACE":fastnbt::LongArray::new(words)}),
+        );
+    }
     writer.push(0, 42, &encode(&fastnbt::to_bytes(&level)?)?)?;
     writer.finish()?;
     World::open(path)
@@ -218,6 +235,8 @@ fn three_dimensional_biome_rows_follow_partial_transfers() -> Result<()> {
         (1024, 0, 0, 15),
         (1536, -4, -2, 2),
         (1536, -4, 0, -4),
+        (2560, -8, -8, 39),
+        (2560, -8, 27, -35),
     ] {
         let tmp = tempfile::tempdir()?;
         let src = grid_world(&tmp.path().join("src"), size, source_y, 10000)?;
@@ -242,6 +261,24 @@ fn three_dimensional_biome_rows_follow_partial_transfers() -> Result<()> {
             let Some(Value::IntArray(cells)) = get(body, "Biomes") else {
                 panic!()
             };
+            if size == 2560 {
+                assert!(get(body, "yPos").is_none());
+                let maps = get(body, "Heightmaps").unwrap();
+                let Some(Value::LongArray(words)) = get(maps, "WORLD_SURFACE") else {
+                    panic!()
+                };
+                assert_eq!(words.len(), 43);
+                let mut top = i32::from(source_y) + dy;
+                if x == 0 {
+                    top = top.max(10);
+                }
+                for i in 0..256 {
+                    assert_eq!(
+                        (words[i / 6] >> ((i % 6) * 10)) & 1023,
+                        (i64::from(top) + 9) * 16
+                    );
+                }
+            }
             assert_eq!(cells.len(), size);
             for (i, &v) in cells.iter().enumerate() {
                 let y = i as i32 / 64 + bottom;

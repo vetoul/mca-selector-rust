@@ -137,7 +137,7 @@ impl Tiles {
         db.busy_timeout(timeout)?;
         // Keep the dimension prefix stable so Clear evicts older tint variants too.
         let prefix = format!("v4:{}:", root.canonicalize()?.display());
-        let key = format!("{prefix}columns2:{display:?}");
+        let key = format!("{prefix}grid3:{display:?}");
         Ok(Self {
             db,
             root: root.to_owned(),

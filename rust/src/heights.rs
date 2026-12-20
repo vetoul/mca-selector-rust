@@ -153,7 +153,95 @@ pub(crate) fn average(data: &[u8]) -> Result<i64> {
     Ok(i64::from(heights.into_iter().flatten().sum::<i32>()) / 256)
 }
 
-pub(crate) fn repair(tags: &mut Tags, version: i64, explicit: bool) -> Result<bool> {
+/// Capture the dimension before an edit discards the old surface map.
+/// In 1.17 a custom dimension can have sparse terrain and no Level.yPos.
+/// Its biome grid still has 64 entries for every section, including air.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Span {
+    pub min: i32,
+    pub grid: Option<usize>,
+    pub version: i64,
+    inferred: bool,
+}
+
+impl Span {
+    pub fn read(root: &Value) -> Result<Self> {
+        let version = get(root, "DataVersion")
+            .and_then(Value::as_i64)
+            .unwrap_or_default();
+        let Value::Compound(tags) = get(root, "Level").unwrap_or(root) else {
+            bail!("invalid terrain chunk")
+        };
+        let grid = match tags.get("Biomes") {
+            None => None,
+            Some(Value::ByteArray(b)) if b.len() == 256 => None,
+            Some(Value::IntArray(b)) if b.len() == 256 && version < 2203 => None,
+            Some(Value::IntArray(b))
+                if (64..=64 * 256).contains(&b.len()) && b.len().is_multiple_of(64) =>
+            {
+                Some(b.len() / 64)
+            }
+            _ => bail!("unsupported legacy biome array shape"),
+        };
+        let mut inferred = false;
+        let min = match (tags.get("yPos"), grid) {
+            (Some(y), _) => i32::from(i8::try_from(y.as_i64().context("invalid yPos")?)?),
+            (None, Some(16)) => 0,
+            (None, Some(24)) if version < 2724 => -4,
+            (None, Some(layers)) => {
+                if let Some(Value::List(rows)) = tags.get("PostProcessing") {
+                    ensure!(
+                        rows.len() == layers,
+                        "biome and post-processing grids disagree"
+                    );
+                }
+                let Some(Value::LongArray(words)) = tags
+                    .get("Heightmaps")
+                    .and_then(|maps| get(maps, "WORLD_SURFACE"))
+                else {
+                    bail!("missing WORLD_SURFACE for custom biome grid")
+                };
+                let [tops] = scan(&sections(tags)?, 1, |state| {
+                    let id = name(state).context("missing block ID")?;
+                    Ok(u8::from(!matches!(
+                        id,
+                        "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
+                    )))
+                })?;
+                inferred = true;
+                conic_worldmap::infer_grid_base(layers, words, &tops)
+                    .context("cannot verify custom biome grid origin from WORLD_SURFACE")?
+            }
+            (None, None) if version >= 2834 => -4,
+            _ => 0,
+        };
+        if let Some(layers) = grid {
+            ensure!(
+                min + layers as i32 <= 128,
+                "biome grid outside section range"
+            );
+        }
+        Ok(Self {
+            min,
+            grid,
+            version,
+            inferred,
+        })
+    }
+
+    // A later edit must be able to recover the same origin after the
+    // original heights are invalidated. Never add synthetic yPos tags.
+    pub fn refresh(self, tags: &mut Tags) -> Result<()> {
+        if self.inferred {
+            repair(tags, self, true)?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn repair(tags: &mut Tags, span: Span, explicit: bool) -> Result<bool> {
+    let version = span.version;
+    let explicit = explicit || span.inferred;
     if let Some(changed) = crate::legacy::repair(tags)? {
         return Ok(changed);
     }
@@ -169,20 +257,27 @@ pub(crate) fn repair(tags: &mut Tags, version: i64, explicit: bool) -> Result<bo
         return Ok(false);
     };
     let sections = sections(tags)?;
-    if sections.is_empty() && !tags.contains_key("Heightmaps") {
+    if sections.is_empty() && !tags.contains_key("Heightmaps") && !span.inferred {
         return Ok(false);
     }
-    let min = i32::from(i8::try_from(
-        tags.get("yPos")
-            .and_then(Value::as_i64)
-            .unwrap_or(if version >= 2834 { -4 } else { 0 }),
-    )?);
-    // A sparse save can omit upper air sections. Use the standard 9-bit
-    // minimum for vanilla dimensions and widen for taller custom dimensions.
-    let mut height = 256;
+    let min = span.min;
+    // PostProcessing in a modern chunk covers even missing upper air
+    // sections. Do not narrow a tall dimension to its highest stored block.
+    let mut height = match (span.grid, tags.get("PostProcessing")) {
+        (Some(n), _) => n as i32 * 16,
+        (None, Some(Value::List(rows))) if version >= 2834 && (1..=256).contains(&rows.len()) => {
+            rows.len() as i32 * 16
+        }
+        _ => 256,
+    };
     for (y, _) in &sections {
         ensure!(*y >= min, "terrain section below dimension minimum");
-        height = height.max((y - min + 1) * 16);
+        let top = (y - min + 1) * 16;
+        ensure!(
+            span.grid.is_none() || top <= height,
+            "terrain section above biome grid"
+        );
+        height = height.max(top);
     }
     let bits = (i32::BITS - height.leading_zeros()) as usize;
     let mut enabled = 0b01110;
@@ -204,6 +299,10 @@ pub(crate) fn repair(tags: &mut Tags, version: i64, explicit: bool) -> Result<bo
         Err(err) if !explicit && err.is::<UnknownBlock>() => return Ok(false),
         result => result?,
     };
+    ensure!(
+        !span.inferred || maps[0].iter().any(Option::is_some),
+        "edit would remove the last surface used to locate this custom biome grid"
+    );
     let mut changed = false;
     let Value::Compound(saved) = tags
         .entry("Heightmaps".into())

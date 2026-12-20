@@ -65,6 +65,18 @@ def verify_tints(src, raw, x, z, scope, rust, java, images):
     root = nbt.File.parse(io.BytesIO(raw))
     assert set(root["Level"]["Biomes"]) == {19}
     assert len(root["Level"]["Biomes"]) == 2560
+    # Give the underground half of the occupied terrain a different
+    # biome. Reading Y as an unsigned distance from zero would tint the
+    # whole surface with the underground biome.
+    varied = src.parent / "different-underground-biome"
+    run(*rust, "-m", "fixture", "--side", "1", "-o", varied)
+    biomes = np.asarray(root["Level"]["Biomes"]).copy()
+    biomes[:8 * 64] = 0
+    root["Level"]["Biomes"] = nbt.IntArray(biomes)
+    buf = io.BytesIO()
+    root.write(buf)
+    (varied / REGION).write_bytes(fixture(buf.getvalue(), x, z))
+    assert np.array_equal(render(rust, "varied", varied, scope), images[0])
     for name, cmd, biome, expected in (
         ("java-id19", java, 19, images[0]),
         ("rust-id0", rust, 0, images[1]),
@@ -79,7 +91,54 @@ def verify_tints(src, raw, x, z, scope, rust, java, images):
         assert np.array_equal(actual, expected), (name, "unexplained differences")
     mismatch = np.any(images[0] != images[1], axis=2)
     assert mismatch.sum() == 117
-    print("117 custom-height pixels differ. Both biome controls match all 256 pixels.")
+    print("117 custom-height pixels differ. All three biome controls match all 256 pixels.")
+
+
+def check_heightmaps(src, raw, x, z, rust):
+    expected = nbt.File.parse(io.BytesIO(raw))
+    level = expected.get("Level", expected)
+    root = src.parent
+    pristine = root / "pristine"
+    run(*rust, "-m", "change", "-w", src, "-o", pristine, "--fields", "FixHeightmaps=true")
+    assert list(records(src / REGION)) == list(records(pristine / REGION))
+    damaged = root / "damaged"
+    (damaged / REGION).parent.mkdir(parents=True)
+    damaged_root = nbt.File.parse(io.BytesIO(raw))
+    changed = damaged_root.get("Level", damaged_root)
+    field = changed["Heightmaps"]["OCEAN_FLOOR"] if "Heightmaps" in changed else changed["HeightMap"]
+    assert np.any(np.asarray(field))
+    if "Heightmaps" in changed:
+        changed["Heightmaps"]["OCEAN_FLOOR"] = nbt.LongArray(np.zeros(len(field), np.int64))
+    else:
+        changed["HeightMap"] = nbt.IntArray(np.zeros(len(field), np.int32))
+    buf = io.BytesIO()
+    damaged_root.write(buf)
+    (damaged / REGION).write_bytes(fixture(buf.getvalue(), x, z))
+    repaired = root / "repaired"
+    run(*rust, "-m", "change", "-w", damaged, "-o", repaired, "--fields", "FixHeightmaps=true")
+    (slot, timestamp, payload), = records(repaired / REGION)
+    assert slot == x + 32 * z and int.from_bytes(timestamp, "big") == 1700000000
+    assert canonical(parse(payload)) == canonical(expected), "height repair changed unrelated tags"
+    print("Verified pristine chunk record and restored a damaged heightmap")
+    if len(level.get("Biomes", [])) != 2560:
+        return
+    # One conflicting column must prevent guessing a grid offset, even
+    # though all the remaining columns agree on section -8.
+    surface = np.asarray(changed["Heightmaps"]["WORLD_SURFACE"]).copy()
+    surface[42] = int(surface[42]) ^ (1 << 30)
+    changed["Heightmaps"]["WORLD_SURFACE"] = nbt.LongArray(surface)
+    buf = io.BytesIO()
+    damaged_root.write(buf)
+    before = fixture(buf.getvalue(), x, z)
+    (damaged / REGION).write_bytes(before)
+    refused = root / "ambiguous"
+    try:
+        run(*rust, "-m", "change", "-w", damaged, "-o", refused, "--fields", "FixHeightmaps=true")
+    except RuntimeError as exc:
+        assert "custom biome grid origin" in str(exc), exc
+    else:
+        raise AssertionError("contradictory origin was accepted")
+    assert not refused.exists() and (damaged / REGION).read_bytes() == before
 
 
 def validate(src, raw, rust, java):
@@ -91,6 +150,7 @@ def validate(src, raw, rust, java):
     run(*rust, "-m", "fixture", "--side", "1", "-o", src)
     original = fixture(raw, x, z)
     (src / REGION).write_bytes(original)
+    check_heightmaps(src, raw, x, z, rust)
     scope = root / "scope.csv"
     row = f"0;0;{x};{z}"
     scope.write_text(row + "\n", encoding="ascii")

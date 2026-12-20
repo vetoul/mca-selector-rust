@@ -836,7 +836,7 @@ dependencies = [
 [[package]]
 name = "conic-worldmap"
 version = "0.3.0"
-source = "git+https://github.com/vetoul/conic-worldmap?rev=33d5e2bb8cd35649af53f4e1d8727eea4cbd28cb#33d5e2bb8cd35649af53f4e1d8727eea4cbd28cb"
+source = "git+https://github.com/vetoul/conic-worldmap?rev=0a2f41920fbf5361a238af327ce21f464938dae3#0a2f41920fbf5361a238af327ce21f464938dae3"
 dependencies = [
  "flate2",
  "lz4_flex",

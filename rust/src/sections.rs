@@ -1,4 +1,5 @@
 //! Inclusive vertical section ranges and the records tied to each section.
+use crate::heights::Span;
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::Value;
 use std::collections::HashMap;
@@ -62,7 +63,7 @@ fn index(tag: &Value, name: &str) -> Result<i32> {
         )? >> 4)
     }
 }
-fn body(root: &mut Value) -> Result<&mut Tags> {
+pub(crate) fn body(root: &mut Value) -> Result<&mut Tags> {
     let Value::Compound(t) = root else {
         bail!("invalid NBT root")
     };
@@ -74,19 +75,6 @@ fn body(root: &mut Value) -> Result<&mut Tags> {
     } else {
         Ok(t)
     }
-}
-fn base_y(tags: &Tags) -> Result<i32> {
-    Ok(tags
-        .get("yPos")
-        .and_then(Value::as_i64)
-        .unwrap_or(
-            if matches!(tags.get("Biomes"),Some(Value::IntArray(b)) if b.len()==1536) {
-                -4
-            } else {
-                0
-            },
-        )
-        .try_into()?)
 }
 pub(crate) fn invalidate(t: &mut Tags) {
     for name in ["Heightmaps", "HeightMap", "isLightOn", "LightPopulated"] {
@@ -107,23 +95,12 @@ pub(crate) fn invalidate(t: &mut Tags) {
 // In 1.15–1.17, each consecutive 4 × 4 × 4 biome grid describes a
 // 16-block-high section. Earlier 256-column maps have no vertical component.
 const BIOME_CELLS: usize = 64;
-fn biome_layers(t: &Tags) -> Result<Option<usize>> {
-    match t.get("Biomes") {
-        None => Ok(None),
-        Some(Value::ByteArray(b)) if b.len() == 256 => Ok(None),
-        Some(Value::IntArray(b)) if b.len() == 256 => Ok(None),
-        Some(Value::IntArray(b)) if matches!(b.len(), 1024 | 1536) => {
-            Ok(Some(b.len() / BIOME_CELLS))
-        }
-        _ => bail!("unsupported legacy biome array shape"),
-    }
-}
 impl Sections {
-    fn move_biomes(&self, t: &mut Tags) -> Result<()> {
-        let Some(layers) = biome_layers(t)? else {
+    fn move_biomes(&self, t: &mut Tags, span: Span) -> Result<()> {
+        let Some(layers) = span.grid else {
             return Ok(());
         };
-        let bottom = base_y(t)?;
+        let bottom = span.min;
         let Some(Value::IntArray(biomes)) = t.get_mut("Biomes") else {
             unreachable!()
         };
@@ -141,13 +118,9 @@ impl Sections {
         *biomes = fastnbt::IntArray::new(moved);
         Ok(())
     }
-    fn merge_biomes(&self, s: &Tags, d: &mut Tags, bottom: i32) -> Result<()> {
-        let layers = biome_layers(s)?;
-        ensure!(
-            layers == biome_layers(d)?,
-            "incompatible legacy biome grids"
-        );
-        if layers.is_none() {
+    fn merge_biomes(&self, s: &Tags, d: &mut Tags, span: Span) -> Result<()> {
+        let bottom = span.min;
+        if span.grid.is_none() {
             return Ok(());
         }
         let (Some(Value::IntArray(src)), Some(Value::IntArray(dst))) =
@@ -207,17 +180,25 @@ impl Sections {
         }
     }
     pub(crate) fn clear(&self, root: &mut Value, layer: &str) -> Result<bool> {
-        self.retain(root, layer, Role::Clear)
+        let (changed, span) = self.retain(root, layer, Role::Clear)?;
+        if changed && layer == "region" {
+            span.refresh(body(root)?)?;
+        }
+        Ok(changed)
     }
-    pub(crate) fn extract(&self, root: &mut Value, layer: &str) -> Result<()> {
-        self.retain(root, layer, Role::Source)?;
-        Ok(())
+    pub(crate) fn extract(&self, root: &mut Value, layer: &str) -> Result<Span> {
+        Ok(self.retain(root, layer, Role::Source)?.1)
     }
     pub(crate) fn cut(&self, root: &mut Value, layer: &str) -> Result<()> {
-        self.retain(root, layer, Role::Destination)?;
-        Ok(())
+        let (_, span) = self.retain(root, layer, Role::Destination)?;
+        span.refresh(body(root)?)
     }
-    fn retain(&self, root: &mut Value, layer: &str, role: Role) -> Result<bool> {
+    fn retain(&self, root: &mut Value, layer: &str, role: Role) -> Result<(bool, Span)> {
+        let span = if layer == "region" {
+            Span::read(root)?
+        } else {
+            Span::default()
+        };
         let t = body(root)?;
         let dy = if role == Role::Source { self.shift } else { 0 };
         let mut changed = false;
@@ -239,14 +220,13 @@ impl Sections {
                     }
                 }
             }
-            return Ok(changed);
+            return Ok((changed, span));
         }
         if layer == "region" && role == Role::Source {
-            self.move_biomes(t)?;
+            self.move_biomes(t, span)?;
         }
         let legacy_limits = if layer == "region" && role == Role::Source {
-            let bottom = base_y(t)?;
-            biome_layers(t)?.map(|n| bottom..bottom.saturating_add(n as i32))
+            span.grid.map(|n| span.min..span.min + n as i32)
         } else {
             None
         };
@@ -304,7 +284,7 @@ impl Sections {
             }
         }
         if layer == "region" {
-            let bottom = base_y(t)?;
+            let bottom = span.min;
             for &name in INDEXED {
                 if let Some(value) = t.get_mut(name) {
                     let Value::List(rows) = value else {
@@ -336,10 +316,16 @@ impl Sections {
                 invalidate(t);
             }
         }
-        Ok(changed)
+        Ok((changed, span))
     }
     /// Merge already translated input into a destination stripped of the target ranges.
-    pub(crate) fn merge(&self, source: &mut Value, dest: &mut Value, layer: &str) -> Result<()> {
+    pub(crate) fn merge(
+        &self,
+        source: &mut Value,
+        dest: &mut Value,
+        layer: &str,
+        span: Span,
+    ) -> Result<()> {
         use crate::query::get;
         ensure!(
             get(source, "DataVersion") == get(dest, "DataVersion"),
@@ -349,7 +335,9 @@ impl Sections {
             get(source, "Level").is_some() == get(dest, "Level").is_some(),
             "incompatible section layouts"
         );
-        self.cut(dest, layer)?;
+        let (_, other) = self.retain(dest, layer, Role::Destination)?;
+        ensure!(span.min == other.min, "different dimension minimum heights");
+        ensure!(span.grid == other.grid, "incompatible legacy biome grids");
         let (s, d) = (body(source)?, body(dest)?);
         if layer == "poi" {
             if let Some(Value::Compound(entries)) = s.remove("Sections") {
@@ -376,9 +364,8 @@ impl Sections {
             }
         }
         if layer == "region" {
-            let bottom = base_y(s)?;
-            ensure!(bottom == base_y(d)?, "different dimension minimum heights");
-            self.merge_biomes(s, d, bottom)?;
+            let bottom = span.min;
+            self.merge_biomes(s, d, span)?;
             crate::structure_slice::merge(s, d)?;
             for &name in INDEXED {
                 if let Some(Value::List(rows)) = s.remove(name) {
