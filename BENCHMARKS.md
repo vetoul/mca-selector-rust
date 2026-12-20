@@ -1,5 +1,54 @@
 # Windows performance checks
 
+## Preview 9
+
+I extracted the Windows x64 build of `c52790f` and compared it with the unmodified Java 2.9 JAR using the same fixtures, script and settings as preview 8. Each program used one processing worker. Export allowed four file writers. Each pair started two fresh processes in alternating order. Each row below reports the median of five timed runs after one warmup. The harness samples peak working set every 5 ms.
+
+| Workload | Rust ms | Java ms | Java / Rust | Rust peak MiB | Java peak MiB |
+|---|---:|---:|---:|---:|---:|
+| Selection, 147,456 generated chunks | 370.87 | 1620.33 | 4.37× | 12.95 | 703.97 |
+| Surface PNG, 16,384 generated chunks | 704.51 | 2817.22 | 4.00× | 26.26 | 674.74 |
+| Surface PNG, 225 full 1.19.4 chunks | 374.52 | 2570.02 | 6.86× | 20.55 | 316.16 |
+| Chunk export, 14,758 selected chunks | 270.75 | 869.68 | 3.21× | 13.52 | 242.48 |
+| Selection, 1,048,576 generated chunks | 2170.64 | 8860.86 | 4.08× | 13.53 | 1184.01 |
+
+All 30 pairs including warmups matched. The selection checks compare complete sorted CSV rows. Image checks compare decoded RGBA values and export checks cover relative paths and all bytes of all 144 files. These comparisons include launch and output costs. The small real-terrain image is particularly sensitive to startup time. The generated selection fixtures have simple compressed terrain. Timings use a warm operating system cache.
+
+I also launched the extracted desktop with an empty application cache on the 4,096-region fixture. It had 32 workers and reported the first terrain batch at 476 ms, all 4,096 regions at 4,479 ms, zero failed tiles and a peak working set of 128.38 MiB at the last check. The next GPUI callback after Ctrl+0 took 2.16 ms, including 0.68 ms of preparation. This single check measures response to navigation separately from full-detail tile completion and display presentation. Other build activity on the machine may affect this observation. See the controlled comparison under **Desktop zoom test after preview 8** below.
+
+<details>
+<summary>All preview 9 measured process pairs</summary>
+
+| Workload | Pair | Rust ms / MiB | Java ms / MiB |
+|---|---:|---:|---:|
+| Selection | 1 | 370.87 / 12.95 | 1631.58 / 705.39 |
+| Selection | 2 | 381.13 / 12.93 | 1622.83 / 703.97 |
+| Selection | 3 | 361.46 / 12.96 | 1620.33 / 702.13 |
+| Selection | 4 | 371.42 / 12.95 | 1572.85 / 694.80 |
+| Selection | 5 | 358.22 / 12.93 | 1566.41 / 704.85 |
+| Generated PNG | 1 | 704.42 / 26.41 | 2783.85 / 674.74 |
+| Generated PNG | 2 | 702.84 / 26.23 | 3027.98 / 695.02 |
+| Generated PNG | 3 | 704.51 / 26.22 | 2856.84 / 671.97 |
+| Generated PNG | 4 | 724.24 / 26.26 | 2817.22 / 678.20 |
+| Generated PNG | 5 | 724.34 / 26.27 | 2794.96 / 674.70 |
+| FastAnvil PNG | 1 | 389.31 / 20.65 | 2670.84 / 345.07 |
+| FastAnvil PNG | 2 | 374.52 / 20.09 | 2539.05 / 313.52 |
+| FastAnvil PNG | 3 | 379.83 / 20.39 | 2570.02 / 317.82 |
+| FastAnvil PNG | 4 | 362.40 / 20.55 | 2599.77 / 310.55 |
+| FastAnvil PNG | 5 | 349.66 / 20.59 | 2485.33 / 316.16 |
+| Export | 1 | 295.96 / 13.52 | 978.28 / 238.42 |
+| Export | 2 | 256.43 / 13.52 | 873.95 / 246.77 |
+| Export | 3 | 353.42 / 13.53 | 869.68 / 241.88 |
+| Export | 4 | 270.75 / 13.52 | 852.23 / 242.48 |
+| Export | 5 | 266.42 / 13.52 | 863.07 / 246.38 |
+| Million-chunk selection | 1 | 2177.05 / 13.66 | 8927.13 / 1183.23 |
+| Million-chunk selection | 2 | 2178.37 / 13.51 | 8860.86 / 1186.38 |
+| Million-chunk selection | 3 | 2164.23 / 13.52 | 8804.74 / 940.89 |
+| Million-chunk selection | 4 | 2170.64 / 13.65 | 8872.98 / 1185.30 |
+| Million-chunk selection | 5 | 2166.63 / 13.53 | 8832.11 / 1184.01 |
+
+</details>
+
 ## Preview 8
 
 The Windows x64 CLI extracted from the package at `55bba6f` and the unmodified Java 2.9 JAR each ran one warmup and five measured runs per task on the same machine in alternating order. Both used one processing worker and allowed four file writers on export. Each row shows the median elapsed time from process start through output and the median peak working set sampled every 5 ms.
