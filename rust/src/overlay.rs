@@ -109,11 +109,11 @@ impl Metric {
                 .as_mut()
                 .filter(|reader| reader.mask.contains(i))
                 .unwrap_or(&mut region);
-            reader.decode(i, &mut buf, &mut data)?;
+            let (_, data) = reader.decode_view(i, &mut buf, &mut data)?;
             values[i] = match self {
-                Self::AverageHeight => crate::heights::average(&data)?,
+                Self::AverageHeight => crate::heights::average(data)?,
                 Self::Entities | Self::BlockEntities => {
-                    let fields: Counts = fastnbt::from_bytes(&data)?;
+                    let fields: Counts = fastnbt::from_bytes(data)?;
                     let counts = fields.level.as_deref().unwrap_or(&fields);
                     if self == Self::Entities {
                         counts.entities.len() as i64
@@ -122,7 +122,7 @@ impl Metric {
                     }
                 }
                 _ => {
-                    let fields: Times = fastnbt::from_bytes(&data)?;
+                    let fields: Times = fastnbt::from_bytes(data)?;
                     let body = fields.level.as_deref().unwrap_or(&fields);
                     match self {
                         Self::InhabitedTime => body.ticks,

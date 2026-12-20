@@ -86,8 +86,8 @@ impl Data {
         let mut reader = Reader::open(&dir, r)?;
         let (mut buf, mut bytes) = (Vec::new(), Vec::new());
         for i in reader.mask.indices() {
-            reader.decode(i, &mut buf, &mut bytes)?;
-            let root: Value = fastnbt::from_bytes(&bytes)?;
+            let (_, bytes) = reader.decode_view(i, &mut buf, &mut bytes)?;
+            let root: Value = fastnbt::from_bytes(bytes)?;
             values[i] = match self {
                 Self::Blocks(ids) => count(&root, ids)?,
                 Self::Path { steps, size, .. } => value(&root, steps, *size).unwrap_or(0),

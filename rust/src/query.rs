@@ -552,16 +552,17 @@ impl Query {
                         selected.set(i, hit);
                         continue;
                     }
-                    rec.method = if n.fields || n.full {
-                        file.decode(i, &mut buf, &mut nbt)
+                    let (method, bytes) = if n.fields || n.full {
+                        file.decode_view(i, &mut buf, &mut nbt)
                             .with_context(|| format!("chunk {x},{z}"))?
                     } else if n.method {
-                        file.raw(i, &mut buf)?
+                        (file.raw(i, &mut buf)?, &[][..])
                     } else {
-                        0
+                        (0, &[][..])
                     };
+                    rec.method = method;
                     if n.fields {
-                        rec.fields = fastnbt::from_bytes(&nbt)?;
+                        rec.fields = fastnbt::from_bytes(bytes)?;
                     }
                     if (n.fields || n.method)
                         && let Some(hit) = self.expr.evaluate(&rec, Phase::Metadata)
@@ -569,7 +570,7 @@ impl Query {
                         selected.set(i, hit);
                         continue;
                     }
-                    rec.root = Some(fastnbt::from_bytes(&nbt)?);
+                    rec.root = Some(fastnbt::from_bytes(bytes)?);
                     if n.entities {
                         if sidecar.is_none() {
                             let dir = world.root.join("entities");
@@ -582,8 +583,8 @@ impl Query {
                         if let Some(Some(reader)) = &mut sidecar
                             && reader.mask.contains(i)
                         {
-                            reader.decode(i, &mut buf, &mut nbt)?;
-                            rec.entities = Some(fastnbt::from_bytes(&nbt)?);
+                            let (_, bytes) = reader.decode_view(i, &mut buf, &mut nbt)?;
+                            rec.entities = Some(fastnbt::from_bytes(bytes)?);
                         }
                     }
                     selected.set(

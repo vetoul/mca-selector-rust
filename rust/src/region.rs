@@ -116,6 +116,20 @@ impl Reader {
         Ok(method)
     }
     pub fn decode(&mut self, i: usize, buf: &mut Vec<u8>, out: &mut Vec<u8>) -> Result<u8> {
+        let (method, bytes) = self.decode_view(i, buf, out)?;
+        let len = bytes.len();
+        out.truncate(len);
+        Ok(method)
+    }
+    /// Retain initialized scratch space between records. Adjacent compressed
+    /// chunks vary in length, so shrinking to the last output would force the
+    /// decoder to retry whenever the next chunk grows.
+    pub(crate) fn decode_view<'a>(
+        &mut self,
+        i: usize,
+        buf: &mut Vec<u8>,
+        out: &'a mut Vec<u8>,
+    ) -> Result<(u8, &'a [u8])> {
         let method = self.raw(i, buf)?;
         let external;
         let body = if method & 128 != 0 {
@@ -132,7 +146,7 @@ impl Reader {
         match method & 127 {
             1 | 2 => {
                 let decoder = self.decoder.get_or_insert_with(Decompressor::new);
-                let mut size = out.len().max(1024);
+                let mut size = out.len().clamp(1024, LIMIT);
                 loop {
                     out.resize(size, 0);
                     let result = if method & 127 == 1 {
@@ -141,10 +155,7 @@ impl Reader {
                         decoder.zlib_decompress(body, out)
                     };
                     match result {
-                        Ok(n) => {
-                            out.truncate(n);
-                            break;
-                        }
+                        Ok(n) => return Ok((method, &out[..n])),
                         Err(DecompressionError::InsufficientSpace) if size < LIMIT => {
                             size = (size * 2).min(LIMIT)
                         }
@@ -163,7 +174,7 @@ impl Reader {
             _ => unreachable!(),
         }
         ensure!(out.len() <= LIMIT, "decompressed NBT exceeds 32 MiB");
-        Ok(method)
+        Ok((method, out))
     }
 }
 
@@ -301,4 +312,33 @@ pub fn encode_as(nbt: &[u8], method: u8) -> Result<Vec<u8>> {
     let length = (raw.len() - 4) as u32;
     raw[..4].copy_from_slice(&length.to_be_bytes());
     Ok(raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn borrowed_chunks_hide_stale_tail_across_codecs_and_sizes() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut writer = Writer::create(&temp.path().join("r.0.0.mca"))?;
+        let records = [(1, 62000), (2, 300), (1, 2001), (3, 5), (4, 4200), (2, 195)];
+        for (slot, (codec, n)) in records.into_iter().enumerate() {
+            writer.push(slot, 0, &encode_as(&vec![slot as u8; n], codec)?)?;
+        }
+        writer.finish()?;
+        let mut reader = Reader::open(temp.path(), Region(0, 0))?;
+        let (mut buf, mut data) = (vec![], vec![]);
+        for (slot, (codec, n)) in records.into_iter().enumerate() {
+            let (actual, bytes) = reader.decode_view(slot, &mut buf, &mut data)?;
+            assert_eq!(actual, codec);
+            assert_eq!(bytes.len(), n);
+            assert!(bytes.iter().all(|&b| b == slot as u8));
+            if slot == 1 {
+                assert!(data.len() >= 62000)
+            }
+        }
+        assert_eq!(reader.decode(3, &mut buf, &mut data)?, 3);
+        assert_eq!(data, &[3; 5]);
+        Ok(())
+    }
 }
