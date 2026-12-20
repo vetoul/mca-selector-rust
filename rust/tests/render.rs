@@ -258,7 +258,12 @@ fn external_payload_change_invalidates_tile_without_touching_region() -> Result<
     fs::write(&path, &fixture::chunk(0, 0, true)?[5..])?;
     assert!(tiles.tile(r)? != flat);
     fs::remove_file(&path)?;
+    assert!(tiles.preview_at(r, None, 1)?.1.unwrap().slots.contains(0));
     assert!(tiles.tile(r).is_err());
+    fs::write(&path, &fixture::chunk(0, 0, false)?[5..])?;
+    let (restored, damage) = tiles.preview_at(r, None, 1)?;
+    assert!(damage.is_none());
+    assert!(restored.pixels == flat);
     Ok(())
 }
 
@@ -601,5 +606,112 @@ fn script_overlay_evaluates_only_selected_chunks_during_image_export() -> Result
     selected.set(4, 7, true);
     assert!(write(&selected, "two.png").is_err());
     assert!(!dir.path().join("two.png").exists());
+    Ok(())
+}
+
+#[test]
+fn partial_previews_mark_bad_slots_without_polluting_exports_or_cache() -> Result<()> {
+    use mca_selector::overlay::{Metric, Overlay};
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("copy");
+    let dir = root.join("region");
+    fs::create_dir_all(&dir)?;
+    let r = Region(-1, 2);
+    let path = dir.join(r.name());
+    let mut w = Writer::create(&path)?;
+    // Physical order differs from the header. Both decompression and NBT
+    // parsing can fail before or after a healthy chunk is read.
+    w.push(3, 70, &encode(&[10, 0, 0, 7])?)?;
+    w.push(1, 71, &fixture::chunk(-31, 64, true)?)?;
+    w.push(1023, 72, &[0, 0, 0, 1, 130])?;
+    w.push(0, 73, &[0, 0, 0, 3, 2, 255, 255])?;
+    w.push(64, 74, &fixture::chunk(-32, 66, true)?)?;
+    w.finish()?;
+    let before = fs::read(&path)?;
+    let db = tmp.path().join("tiles.db");
+    let tiles = Tiles::open(&root, &db, Display::default())?;
+    for stride in [1, 2, 4, 8, 16] {
+        for overlay in [
+            None,
+            Some(Overlay::preset(Metric::Timestamp)),
+            Some(Overlay::preset(Metric::InhabitedTime).with_smoothing(true)),
+        ] {
+            // The continuous heatmap adds half-opacity tint over empty cells.
+            let empty_alpha = if overlay.as_ref().is_some_and(|o| o.smooth) {
+                128
+            } else {
+                0
+            };
+            let (image, damage) = tiles.preview_at(r, overlay, stride)?;
+            let damage = damage.unwrap();
+            assert_eq!(damage.slots.indices().collect::<Vec<_>>(), [0, 3, 1023]);
+            assert!(damage.first_error.starts_with("-32, 64"));
+            let pixel = |slot: usize| {
+                let index = ((slot / 32) * (16 / stride) * (512 / stride)
+                    + (slot % 32) * (16 / stride))
+                    * 4;
+                &image.pixels[index..index + 4]
+            };
+            for i in [0, 3, 1023] {
+                assert_eq!(pixel(i), [255, 74, 99, 255]);
+            }
+            assert_eq!(pixel(2)[3], empty_alpha);
+            for i in [1, 64] {
+                assert_eq!(pixel(i)[3], 255);
+                assert_ne!(pixel(i), pixel(0));
+            }
+        }
+        assert!(tiles.render_at(r, None, stride).is_err());
+    }
+    let conn = rusqlite::Connection::open(&db)?;
+    for table in ["tiles", "previews"] {
+        assert_eq!(
+            conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row
+                .get::<_, i64>(0))?,
+            0
+        );
+    }
+    let output = tmp.path().join("bad.png");
+    let all = Selection {
+        inverted: true,
+        ..Default::default()
+    };
+    assert!(export_image(&World::open(&root)?, &all, &output, &db, Display::default()).is_err());
+    assert!(!output.exists());
+    assert_eq!(fs::read(path)?, before);
+    Ok(())
+}
+
+#[test]
+fn all_unreadable_slots_are_distinct_from_empty_or_invalid_regions() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().join("region");
+    fs::create_dir_all(&dir)?;
+    let tiles = Tiles::open(tmp.path(), &tmp.path().join("db"), Display::default())?;
+    let r = Region(0, 0);
+    let mut w = Writer::create(&dir.join(r.name()))?;
+    w.push(3, 3, &encode(&[10])?)?;
+    w.push(99, 99, &[0, 0, 0, 1, 130])?;
+    w.finish()?;
+    let (rendered, damage) = tiles.preview_at(r, None, 16)?;
+    assert_eq!(damage.unwrap().slots.indices().collect::<Vec<_>>(), [3, 99]);
+    assert_eq!(
+        rendered
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[3] != 0)
+            .count(),
+        2
+    );
+    assert!(tiles.tile(r).is_err());
+    let empty = Region(1, 0);
+    Writer::create(&dir.join(empty.name()))?.finish()?;
+    let (rendered, damage) = tiles.preview_at(empty, None, 16)?;
+    assert!(damage.is_none());
+    assert!(rendered.pixels.iter().all(|v| *v == 0));
+    fs::write(dir.join("r.2.0.mca"), b"invalid header")?;
+    assert!(tiles.preview_at(Region(2, 0), None, 16).is_err());
     Ok(())
 }

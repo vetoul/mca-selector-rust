@@ -12,10 +12,19 @@ pub(super) struct Style {
     pub level: u8,
     pub color: String,
     pub background: Backdrop,
+    #[serde(default)]
+    pub show_missing: bool,
+    #[serde(default = "previous_sampling")]
+    pub smooth: bool,
     #[serde(default = "default_highlights")]
     pub tints: [String; 3],
     #[serde(default)]
     pub marker: markers::MarkerStyle,
+}
+
+// Before a per-draw sampler was available, profiles always used linear filtering.
+fn previous_sampling() -> bool {
+    true
 }
 
 fn values(colors: Highlights) -> [u32; 3] {
@@ -46,6 +55,8 @@ impl Default for Style {
             level: 16,
             color: format!("#{DEFAULT_COLOR:06X}"),
             background: Backdrop::Slate,
+            show_missing: true,
+            smooth: false,
             tints: default_highlights(),
             marker: Default::default(),
         }
@@ -159,6 +170,7 @@ impl Studio {
             );
         }
         div().flex().flex_col().gap_2()
+            .child(button(cx,"Smooth rendering",Action::Map(Control::Sampling),style.smooth))
             .child(label("LOW DETAIL ZOOM LEVEL"))
             .child(levels)
             .child(div().text_size(px(12.)).text_color(rgb(MUTED))
@@ -172,6 +184,7 @@ impl Studio {
             .when(style.rgb().is_none(), |d| d.child(div().text_size(px(12.)).text_color(rgb(0xff998c)).child("#RRGGBB")))
             .child(label("BACKGROUND PATTERN"))
             .child(patterns)
+            .child(button(cx,"Show nonexistent regions",Action::Map(Control::Missing),style.show_missing))
             .child(div().h(px(1.)).my_1().bg(rgb(EDGE)))
             .child(row().flex_wrap()
                 .child(label("SELECTION"))
@@ -297,6 +310,17 @@ mod tests {
                 super::Highlights::default().region
             );
         }
+    }
+
+    #[test]
+    fn an_existing_display_style_keeps_its_original_background() {
+        let mut old = serde_json::to_value(Style::default()).unwrap();
+        old.as_object_mut().unwrap().remove("show_missing");
+        old.as_object_mut().unwrap().remove("smooth");
+        let restored: Style = serde_json::from_value(old).unwrap();
+        assert!(!restored.show_missing);
+        assert!(restored.smooth && !Style::default().smooth);
+        assert!(Style::default().show_missing);
     }
 
     #[test]

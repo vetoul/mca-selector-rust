@@ -1,4 +1,6 @@
 pub use crate::map_export::{export_image, export_tracked, export_with_overlay};
+#[path = "tile_damage.rs"]
+mod damage;
 use crate::overlay::Overlay;
 use crate::region::Reader;
 use crate::selection::{Region, Selection};
@@ -6,7 +8,8 @@ use crate::world::World;
 use crate::write_progress::WriteProgress;
 use anyhow::{Result, ensure};
 pub use conic_worldmap::VerticalView;
-use conic_worldmap::{RenderOptions, RenderRequest, WorldError, render_streamed_in_order};
+use conic_worldmap::{RenderOptions, RenderRequest, WorldError, render_streamed_with_errors};
+pub use damage::Unreadable;
 use rayon::prelude::*;
 
 #[derive(Debug, Clone, Copy)]
@@ -269,9 +272,42 @@ impl Tiles {
         overlay: Option<Overlay>,
         stride: usize,
     ) -> Result<Rendered> {
-        let mut pixels = self.tile_at(r, stride)?;
+        self.compose(r, overlay, stride, None)
+    }
+    /// Only for the interactive viewer. A partial image never goes to SQLite,
+    /// exports or the strict tile APIs. Keep overlay scripts off unreadable slots.
+    pub fn preview_at(
+        &self,
+        r: Region,
+        overlay: Option<Overlay>,
+        stride: usize,
+    ) -> Result<(Rendered, Option<Box<Unreadable>>)> {
+        let mut unreadable = Unreadable::default();
+        let mut rendered = self.compose(r, overlay, stride, Some(&mut unreadable))?;
+        let damage = (!unreadable.slots.is_empty()).then(|| {
+            unreadable.mark(&mut rendered.pixels, stride);
+            Box::new(unreadable)
+        });
+        Ok((rendered, damage))
+    }
+
+    fn compose(
+        &self,
+        r: Region,
+        overlay: Option<Overlay>,
+        stride: usize,
+        mut unreadable: Option<&mut Unreadable>,
+    ) -> Result<Rendered> {
+        let mut pixels = self.tile_at(r, stride, unreadable.as_deref_mut())?;
         let values = if let Some(overlay) = overlay {
-            let values = overlay.read_layers(&self.layers, r)?;
+            let allowed = unreadable
+                .filter(|errors| !errors.slots.is_empty())
+                .map(|errors| errors.slots.inverted());
+            let scope = crate::overlay::Scope {
+                chunks: allowed.as_ref(),
+                ..Default::default()
+            };
+            let values = overlay.read_scoped(&self.layers, r, scope)?;
             overlay.paint_at(&mut pixels, &values, stride)?;
             Some(values)
         } else {
@@ -304,9 +340,14 @@ impl Tiles {
     }
 
     pub fn tile(&self, r: Region) -> Result<Vec<u8>> {
-        self.tile_at(r, 1)
+        self.tile_at(r, 1, None)
     }
-    fn tile_at(&self, r: Region, stride: usize) -> Result<Vec<u8>> {
+    fn tile_at(
+        &self,
+        r: Region,
+        stride: usize,
+        mut unreadable: Option<&mut Unreadable>,
+    ) -> Result<Vec<u8>> {
         ensure!(
             stride.is_power_of_two() && stride <= 16,
             "invalid preview stride"
@@ -335,19 +376,31 @@ impl Tiles {
             .query_row(params![key, r.0, r.1], |row| Ok((row.get(0)?, row.get(1)?)))
             .optional()?;
         if let Some((saved, data)) = row
-            && matches_stamp(&saved, &stamp, &path, r)?
+            // If a previously cached external payload disappeared, reread the
+            // region so the preview can identify its slot. Exports stay strict.
+            && matches_stamp(&saved, &stamp, &path, r).unwrap_or(false)
             && let Ok(pixels) = lz4_flex::block::decompress(&data, bytes)
             && pixels.len() == bytes
         {
             return Ok(pixels);
         }
         let mut stamp = stamp;
-        let pixels =
-            render_levels(&self.layers.region, r, self.display, &mut stamp, &[stride])?.remove(0);
+        let pixels = render_levels_inner(
+            &self.layers.region,
+            r,
+            self.display,
+            &mut stamp,
+            &[stride],
+            unreadable.as_deref_mut(),
+        )?
+        .remove(0);
         ensure!(
             matches_stamp(&stamp, &fingerprint(&path)?, &path, r)?,
             "region changed while rendering"
         );
+        if unreadable.is_some_and(|errors| !errors.slots.is_empty()) {
+            return Ok(pixels);
+        }
         let packed = lz4_flex::block::compress(&pixels);
         if coarse {
             // The insertion trigger expires old row IDs with one index
@@ -383,18 +436,23 @@ pub(crate) fn render_levels(
     stamp: &mut String,
     levels: &[usize],
 ) -> Result<Vec<Vec<u8>>> {
+    render_levels_inner(region, r, display, stamp, levels, None)
+}
+
+fn render_levels_inner(
+    region: &Path,
+    r: Region,
+    display: Display,
+    stamp: &mut String,
+    levels: &[usize],
+    mut unreadable: Option<&mut Unreadable>,
+) -> Result<Vec<Vec<u8>>> {
     #[derive(serde::Deserialize)]
     struct Version {
         #[serde(rename = "DataVersion", default)]
         version: i32,
     }
     let mut reader = Reader::open(region, r)?;
-    let Some(first) = reader.mask.indices().next() else {
-        return Ok(levels
-            .iter()
-            .map(|&scale| vec![0; BYTES / scale / scale])
-            .collect());
-    };
     let mut buf = Vec::new();
     let mut initial = Vec::new();
     let mut decode = |i: usize, reader: &mut Reader, out: &mut Vec<u8>| -> Result<()> {
@@ -407,8 +465,30 @@ pub(crate) fn render_levels(
         }
         Ok(())
     };
-    decode(first, &mut reader, &mut initial)?;
-    let version = fastnbt::from_bytes::<Version>(&initial)?.version;
+    // Pick the first readable logical slot for the color mapping, regardless
+    // of storage order. The export path stops at the first unreadable record.
+    let mut available = reader.mask;
+    let mut slots = reader.mask.indices();
+    let (first, version) = loop {
+        let Some(i) = slots.next() else {
+            return Ok(levels
+                .iter()
+                .map(|&scale| vec![0; BYTES / scale / scale])
+                .collect());
+        };
+        let result = decode(i, &mut reader, &mut initial)
+            .and_then(|()| Ok(fastnbt::from_bytes::<Version>(&initial)?.version));
+        match result {
+            Ok(version) => break (i, version),
+            Err(error) => {
+                let Some(errors) = unreadable.as_deref_mut() else {
+                    return Err(error);
+                };
+                errors.record(r, i, error);
+                available.set(i, false);
+            }
+        }
+    };
     let options = RenderOptions {
         shading: display.shading
             && !matches!(
@@ -420,15 +500,13 @@ pub(crate) fn render_levels(
         columns: false,
     };
     let request = RenderRequest::new(r.0 * 512 + 256, r.1 * 512 + 256, 512, 512);
-    let result = render_streamed_in_order(
+    let result = render_streamed_with_errors(
         version,
         &request,
         &options,
         display.view,
         levels,
-        // The first logical slot above still determines the color mapping,
-        // even when a different chunk occurs first on disk.
-        reader.scan_order(reader.mask).map(|i| r.chunk(i)),
+        reader.scan_order(available).map(|i| r.chunk(i)),
         |x, z, out| {
             let (_, i) = Region::at(x, z);
             if i == first {
@@ -438,6 +516,13 @@ pub(crate) fn render_levels(
                     .map_err(|err| WorldError::Region(format!("chunk {x},{z}: {err:#}")))?;
             }
             Ok(true)
+        },
+        |x, z, error| {
+            let Some(errors) = unreadable.as_deref_mut() else {
+                return Err(error);
+            };
+            errors.record(r, Region::at(x, z).1, error);
+            Ok(())
         },
     )?;
     Ok(result.into_iter().map(|level| level.pixels).collect())

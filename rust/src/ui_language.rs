@@ -56,6 +56,10 @@ const LABELS: &[(&str, &str)] = &[
     ("GO TO", "menu.view.goto"),
     ("BLOCK COORDINATES", "menu.view.coordinates"),
     ("CHUNK OVERLAY", "status.overlay"),
+    (
+        "Smooth rendering",
+        "dialog.settings.rendering.smooth.smooth_rendering",
+    ),
     ("Shade", "dialog.settings.rendering.shade"),
     ("Clear cache", "menu.view.clear_cache"),
     (
@@ -65,6 +69,10 @@ const LABELS: &[(&str, &str)] = &[
     (
         "LOW DETAIL COLOR",
         "dialog.settings.rendering.zoom_level.low_detail_color",
+    ),
+    (
+        "Show nonexistent regions",
+        "dialog.settings.rendering.background.show_nonexistent_regions",
     ),
     (
         "BACKGROUND PATTERN",

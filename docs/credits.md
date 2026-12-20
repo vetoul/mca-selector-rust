@@ -12,7 +12,11 @@ Rebuild the generated tables with `python scripts/legacy.py PATH_TO_JAVA_CHECKOU
 
 ## conic-worldmap
 
-[Broken-Deer's conic-worldmap](https://github.com/conic-apps/conic-worldmap) supplies the rendering core and mappings. Our [fork](https://github.com/vetoul/conic-worldmap/tree/mca-selector-streaming) adds streaming NBT input in physical file order, vertical views, multi-resolution sampling, parser limits, compact and padded palette decoding, 1.13–1.14 integer biome columns, custom-height grids, [12-bit legacy IDs](https://github.com/conic-apps/conic-worldmap/pull/6), [Java modified UTF-8](https://github.com/conic-apps/conic-worldmap/pull/7), [opaque black terrain](https://github.com/conic-apps/conic-worldmap/pull/8) and cache fixes.
+[Broken-Deer's conic-worldmap](https://github.com/conic-apps/conic-worldmap) supplies the rendering core and mappings. Our [fork](https://github.com/vetoul/conic-worldmap/tree/929c234b28f8174ad39b3f7b0388c21b1fc5a81b) adds streaming NBT input in physical file order, vertical views, multi-resolution sampling, parser limits, compact and padded palette decoding, 1.13–1.14 integer biome columns, custom-height grids, [12-bit legacy IDs](https://github.com/conic-apps/conic-worldmap/pull/6), [Java modified UTF-8](https://github.com/conic-apps/conic-worldmap/pull/7), [opaque black terrain](https://github.com/conic-apps/conic-worldmap/pull/8), cache fixes and per-chunk error reporting.
+
+## GPUI
+
+The desktop uses [GPUI 0.3.0](https://github.com/zed-industries/gpui/tree/531fd5df2f7fb9c6f8406f885c5254dfa5755ba9) by Zed Industries under the Apache License 2.0. Our [GPUI fork](https://github.com/vetoul/gpui/commit/cca16fcf721fec432add2d77d60e1b9a6c3f1ce2) adds per-image sampling so terrain can show sharp block edges while controls keep their standard filtering. The Windows build uses the Direct3D 11 renderer. The ZIP includes GPUI’s license and copyright notice.
 
 ## Clipboard and licenses
 

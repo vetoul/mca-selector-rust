@@ -152,9 +152,30 @@ pub struct Visible {
     world: std::sync::Weak<World>,
     key: Option<[i32; 6]>,
     entries: Vec<(Region, Mask)>,
+    // Half-open region rectangles. Adjacent empty columns share a single quad.
+    missing: Arc<Vec<[i32; 4]>>,
+}
+
+fn gap(gaps: &mut Vec<[i32; 4]>, x: i32, top: i32, end: i32) {
+    if top >= end {
+        return;
+    }
+    if let Some(last) = gaps.last_mut()
+        && last[2] == x
+        && last[1] == top
+        && last[3] == end
+    {
+        last[2] += 1;
+    } else {
+        gaps.push([x, top, x + 1, end]);
+    }
 }
 
 impl Visible {
+    pub fn missing(&self) -> Arc<Vec<[i32; 4]>> {
+        self.missing.clone()
+    }
+
     pub fn get(&mut self, cam: Camera, world: &Arc<World>) -> &[(Region, Mask)] {
         let [left, top, right, bottom] = cam.region_bounds();
         let key = [
@@ -171,15 +192,25 @@ impl Visible {
         self.world = Arc::downgrade(world);
         self.key = Some(key);
         let mut visible = Vec::with_capacity(self.entries.len());
+        if Arc::strong_count(&self.missing) > 1 {
+            self.missing = Arc::default();
+        }
+        let gaps = Arc::make_mut(&mut self.missing);
+        gaps.clear();
         'columns: for x in left..=right {
+            let mut start = top;
             for (&region, mask) in world.regions.range(Region(x, top)..=Region(x, bottom)) {
+                gap(gaps, x, start, region.1);
+                start = region.1 + 1;
                 let dx = region.0 as f64 * 32. + 16. - cam.x;
                 let dz = region.1 as f64 * 32. + 16. - cam.z;
                 visible.push(((dx * dx + dz * dz) as i64, region, mask));
                 if visible.len() > MAX_TERRAIN {
+                    gaps.clear();
                     break 'columns;
                 }
             }
+            gap(gaps, x, start, bottom + 1);
         }
         if visible.len() <= MAX_TERRAIN {
             visible.sort_unstable_by_key(|&(distance, r, _)| (distance, r));
@@ -394,11 +425,13 @@ fn border_color(fill: u32) -> u32 {
 pub struct Scene {
     pub highlights: Highlights,
     pub background: Backdrop,
+    pub smooth: bool,
     pub header_color: Option<u32>,
     pub mask_cache: std::rc::Rc<std::cell::RefCell<MaskCache>>,
     pub camera: Camera,
     pub tiles: Vec<Tile>,
     pub coverage: Option<Coverage>,
+    pub missing: Option<Arc<Vec<[i32; 4]>>>,
     pub points: Vec<(i32, i32, u32)>,
     pub preview: Option<Rect>,
     pub paste: Option<(Arc<Selection>, (i32, i32))>,
@@ -427,6 +460,11 @@ fn spans(mask: Mask, mut visit: impl FnMut(u32, u32, u32)) {
 }
 impl Scene {
     pub fn paint(self, b: Bounds<Pixels>, win: &mut Window) {
+        let sampling = if self.smooth {
+            gpui::ImageSampling::Linear
+        } else {
+            gpui::ImageSampling::Nearest
+        };
         self.background.paint(b, win);
         let mut masks = self.mask_cache.borrow_mut();
         let cam = self.camera;
@@ -451,6 +489,14 @@ impl Scene {
         };
         if let Some(coverage) = self.coverage {
             let _ = win.paint_image(b, b, Default::default(), coverage.image, 0, false);
+        }
+        if let Some(gaps) = self.missing {
+            for &[x0, z0, x1, z1] in gaps.iter() {
+                let (x, y) = pos(x0 * 32, z0 * 32);
+                let (right, bottom) = pos(x1 * 32, z1 * 32);
+                let (x, y) = (x.round(), y.round());
+                quad(win, x, y, right.round() - x, bottom.round() - y, 0x333333ff);
+            }
         }
         for tile in self.tiles {
             let r = tile.region;
@@ -482,7 +528,17 @@ impl Scene {
                     masks.paint(win, bounds, tile.present, Layer::Presence(color), s);
                 }
             } else if let Some(image) = tile.image {
-                let _ = win.paint_image(bounds, bounds, Default::default(), image, 0, false);
+                let _ = win.paint_image_with_options(
+                    bounds,
+                    bounds,
+                    Default::default(),
+                    image,
+                    0,
+                    gpui::ImagePaintOptions {
+                        sampling,
+                        grayscale: false,
+                    },
+                );
             } else {
                 let alpha = 54 + tile.present.len() * 160 / 1024;
                 quad(win, x, y, edge, edge, 0x376f_7400 | alpha);
@@ -759,6 +815,72 @@ mod tests {
         };
         w = Arc::new(next);
         assert!(visible.get(cam, &w).is_empty());
+    }
+
+    #[test]
+    fn missing_region_runs_partition_the_visible_grid_and_stay_bound_to_their_frame() {
+        let mut visible = Visible::default();
+        let w = Arc::new(World {
+            base: Default::default(),
+            root: Default::default(),
+            layers: Default::default(),
+            revision: Default::default(),
+            dimensions: vec![],
+            dimension: 0,
+            count: 0,
+            // Even a region containing no chunks is a file, not a gap.
+            regions: (-9..9)
+                .flat_map(|x| {
+                    (-12..12)
+                        .filter(move |z| (x * 17 + z * 7) % 5 == 0)
+                        .map(move |z| (Region(x, z), Mask::default()))
+                })
+                .collect(),
+        });
+        let mut cam = Camera {
+            width: 800.,
+            height: 625.,
+            x: -0.1,
+            z: -10.,
+            scale: 1.,
+        };
+        visible.get(cam, &w);
+        let first = visible.missing();
+        for scale in [0.25, 0.7, 1., 3.4, 17., 160.] {
+            for center in [-330.5, -64., -31.9, -0.1, 0., 32., 299.5] {
+                cam.x = center;
+                cam.z = center * -0.9;
+                cam.scale = scale;
+                let regions = visible.get(cam, &w).len();
+                let [left, top, right, bottom] = cam.region_bounds();
+                let runs = visible.missing();
+                let mut gaps = std::collections::BTreeSet::new();
+                for &[x0, z0, x1, z1] in runs.iter() {
+                    assert!(left <= x0 && x0 < x1 && x1 <= right + 1);
+                    assert!(top <= z0 && z0 < z1 && z1 <= bottom + 1);
+                    for x in x0..x1 {
+                        for z in z0..z1 {
+                            assert!(!w.regions.contains_key(&Region(x, z)));
+                            assert!(gaps.insert((x, z)));
+                        }
+                    }
+                }
+                assert_eq!(
+                    gaps.len() + regions,
+                    ((right - left + 1) * (bottom - top + 1)) as usize
+                );
+                if regions == 0 {
+                    assert_eq!(runs.len(), 1);
+                }
+                visible.get(cam, &w);
+                assert!(Arc::ptr_eq(&runs, &visible.missing()));
+            }
+        }
+        cam.x = 1_000_000.;
+        cam.scale = TERRAIN_SCALE;
+        visible.get(cam, &w);
+        assert_eq!(visible.missing().len(), 1);
+        assert!(first.len() > 1);
     }
 
     #[test]

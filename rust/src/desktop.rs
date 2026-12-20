@@ -651,6 +651,15 @@ impl Studio {
                         }
                         match result {
                             Ok(image) => {
+                                if let Some(errors) = &image.unreadable {
+                                    self.error = true;
+                                    self.status = format!(
+                                        "{}  {}   /   {}",
+                                        tr("Unreadable chunks"),
+                                        errors.slots.len(),
+                                        errors.first_error
+                                    );
+                                }
                                 if let Some(old) = self.images.insert(r, image)
                                     && let Some(new) = self.images.get_mut(&r)
                                 {
@@ -710,6 +719,9 @@ impl Studio {
         let (tiles, coverage) = self.preview_tiles(header_color.is_some());
         Scene {
             background: self.map.style.background,
+            smooth: self.map.style.smooth,
+            missing: (self.map.style.show_missing && self.world.is_some() && coverage.is_none())
+                .then(|| self.visible.missing()),
             highlights: self.map.style.highlights(),
             header_color: header_color.filter(|_| coverage.is_none()),
             mask_cache: self.mask_cache.clone(),
@@ -1311,6 +1323,21 @@ impl Render for Studio {
             .hover
             .map(|(x, z)| {
                 let (r, i) = Region::at(x, z);
+                if !overview
+                    && self
+                        .images
+                        .get(&r)
+                        .and_then(|image| image.unreadable.as_ref())
+                        .is_some_and(|errors| errors.slots.contains(i))
+                {
+                    return format!(
+                        "{}  {x}, {z}       {}  {}, {}",
+                        tr("Unreadable chunk"),
+                        tr("Region"),
+                        r.0,
+                        r.1
+                    );
+                }
                 let overlay = self.map.current().filter(|_| {
                     !overview
                         && self

@@ -109,7 +109,22 @@ impl MaskCache {
         };
         if let Some(image) = self.texture(key)
             && win
-                .paint_image(bounds, bounds, Default::default(), image, 0, false)
+                .paint_image_with_options(
+                    bounds,
+                    bounds,
+                    Default::default(),
+                    image,
+                    0,
+                    gpui::ImagePaintOptions {
+                        // Sharp edges for legible cells, filtered density for distant samples.
+                        sampling: if scale >= 1. {
+                            gpui::ImageSampling::Nearest
+                        } else {
+                            gpui::ImageSampling::Linear
+                        },
+                        grayscale: false,
+                    },
+                )
                 .is_ok()
         {
             return;

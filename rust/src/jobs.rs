@@ -460,6 +460,7 @@ pub fn run(
 
 pub struct Image {
     pub stride: usize,
+    pub unreadable: Option<Box<tiles::Unreadable>>,
     pub markers: Option<mca_selector::structures::Markers>,
     pub image: Arc<RenderImage>,
     pub values: Option<Box<[i64; 1024]>>,
@@ -493,16 +494,20 @@ pub fn render_batch(
 
 fn render(cache: &Tiles, r: Region, overlay: Option<Overlay>, stride: usize) -> Result<Image> {
     let size = (tiles::WIDTH / stride) as u32;
-    let tiles::Rendered {
-        pixels: mut rgba,
-        values,
-    } = cache.render_at(r, overlay, stride)?;
+    let (
+        tiles::Rendered {
+            pixels: mut rgba,
+            values,
+        },
+        unreadable,
+    ) = cache.preview_at(r, overlay, stride)?;
     for pixel in rgba.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2)
     }
     let bitmap = image::RgbaImage::from_raw(size, size, rgba).context("invalid map pixels")?;
     Ok(Image {
         stride,
+        unreadable,
         markers: None,
         image: Arc::new(RenderImage::new([image::Frame::new(bitmap)])),
         values,

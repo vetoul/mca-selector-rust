@@ -14,6 +14,8 @@ To check the field editor, generate a new fixture with `-m fixture --side 1 --te
 
 ## Terrain and overlays
 
+The Cargo suite checks malformed compression, invalid NBT and missing external payloads at all five terrain resolutions. It verifies that only unreadable slots get a red cross, that SQLite receives no partial tiles and that PNG export fails without publishing a file. Run `cargo test --release --locked --test render` to repeat these checks.
+
 The Cargo suite uses synthetic fixtures. For an independent check with the [FastAnvil 1.19.4 fixture](https://github.com/owengage/fastnbt/blob/60c7ee0de70c7ce6bfffc553fe372f834c3b32e9/fastanvil/resources/1.19.4.mca), install Python 3.10+, NumPy and nbtlib 2.0.4, then run `python scripts/validate_anvil.py "target/package/MCA Selector/mca-selector-cli.exe" PATH_TO_1.19.4.mca`. The script checks the fixture digest, operates on temporary copies and verifies the saved blocks and properties, untouched chunks, timestamps, heightmap idempotence, structure references and all nine start positions. It also checks 288 structure pieces, six entrances and 44 references in a partial underground transfer.
 
 Use `scripts/OverlayOracle.java` to compare sums against unmodified 2.9 on a terrain-only test fixture. With a JDK, the 2.9 JAR and JavaFX on Windows, run the following from the checkout. Use the same JavaFX module path as the image benchmarks.

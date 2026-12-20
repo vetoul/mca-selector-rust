@@ -8,11 +8,12 @@ Use stable Rust with the MSVC x64 toolchain, Visual Studio C++ build tools and a
 cargo build --locked --release
 cargo test --locked --release
 cargo test --locked --release --lib -- --ignored --nocapture
+cargo test --locked --release --test sampling -- --ignored --nocapture
 cargo clippy --release --locked --all-targets -- -D warnings
 ./scripts/package.ps1
 ```
 
-The GPU tests need a Direct3D 12 adapter. The package is written to `target/package/MCA-Selector-Windows-x64.zip`. The Cargo binary is `target/release/mca-selector.exe`. Use `--no-default-features` for a CLI-only build. See [measurements and reproduction](benchmarks.md).
+The GPU library tests need a Direct3D 12 adapter. The sampling test uses a hidden GPUI window on a Windows desktop and checks pixels rendered by Direct3D 11. The package is written to `target/package/MCA-Selector-Windows-x64.zip`. The Cargo binary is `target/release/mca-selector.exe`. Use `--no-default-features` for a CLI-only build. See [measurements and reproduction](benchmarks.md).
 
 ## Project layout
 

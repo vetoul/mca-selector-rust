@@ -34,6 +34,8 @@ pub(super) enum Control {
     Altitude,
     Detail(u8),
     Backdrop(viewport::Backdrop),
+    Sampling,
+    Missing,
     ColorReset,
     HighlightReset,
     Tint(usize, u32),
@@ -304,6 +306,14 @@ impl Studio {
             }
             Control::Detail(level) => {
                 self.map.style.level = level;
+                return;
+            }
+            Control::Sampling => {
+                self.map.style.smooth = !self.map.style.smooth;
+                return;
+            }
+            Control::Missing => {
+                self.map.style.show_missing = !self.map.style.show_missing;
                 return;
             }
             Control::Backdrop(background) => {

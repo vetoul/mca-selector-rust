@@ -276,6 +276,8 @@ mod tests {
                 color: "#123456".into(),
                 tints: ["#DB375688".into(), "000000".into(), "14ADEF".into()],
                 background: crate::viewport::Backdrop::Purple,
+                show_missing: false,
+                smooth: true,
                 marker: super::super::markers::MarkerStyle {
                     size: 48,
                     border: 3,

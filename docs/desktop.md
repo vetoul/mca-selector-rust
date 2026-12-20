@@ -24,6 +24,8 @@ You can also launch `"MCA Selector.exe" --world WorldCopy --region Terrain --poi
 
 **Use closed, disposable copies.** The current editor always creates a new output. Keep an independent backup. A world being saved by Minecraft or a server can change between reads. Game compatibility has not been validated across all supported versions.
 
+A red cross on the terrain map means a chunk couldn’t be read. Hover over the cross for its coordinates. The status bar gives the count for the affected region and the first error. At low zoom, zoom in to see the crosses. If an external chunk file was missing, restore it on a disposable copy and press **F5**. This preview does not repair the world. Invalid region headers can still prevent opening the world.
+
 When the world opens, the editor records the size and modification time of `level.dat` and the active dimension’s terrain, entity and POI region files, including external chunk files. World edits and exports recheck this information before staging and before publishing. Imports check both worlds. A changed terrain chunk mask also stops the operation when the region is read. If a change is reported, close other editors, reload with **F5** and review the selection. These checks can miss writes that preserve metadata and the same occupied slots. They cannot prevent concurrent writes.
 
 When copying large files such as other dimensions or mod data, the status bar shows MiB for each file of at least 16 MiB. Esc can interrupt a copy while the file is still being transferred.
@@ -87,6 +89,10 @@ To adjust a numeric threshold, run a single condition on the whole dimension, th
 **Overlay presets** let you compare different ranges or block lists. Under **View → Overlay**, choose **Next** to browse every metric. Choose **Hues** to set custom gradient endpoints from 0 to 1. Use **Apply overlay** to preview changes or **Add preset** to keep the range in your list. Pick a saved range to apply it. Use the square on its left to include or exclude it from keyboard rotation and × to remove it. The current range stays on screen when you remove a preset. **Save view defaults** stores the list for the next session. The list holds up to 64 presets within the 64 KiB settings limit. Scripts stay out of saved settings.
 
 **View → Style → Low detail zoom level** chooses when to show occupied chunks directly from the region headers. The default is 16 blocks per pixel, or one pixel per chunk. At 1, occupied chunks are shown even at close range. Choose × to keep rendering terrain. An active overlay uses terrain so you can inspect its values. Enter a six-digit RGB color such as `#367287` and choose a solid or checkered background. **Save view defaults** remembers your display choices.
+
+**View → Style → Smooth rendering** blends neighboring terrain pixels on the map. Turn it off for crisp block edges when zoomed in. The setting takes effect immediately and leaves exported PNGs unchanged. New profiles start with sharp edges. Existing saved styles retain smoothing. **Smooth overlay** controls the heatmap separately.
+
+**View → Style → Show nonexistent regions** shades missing region files gray. Empty chunks inside an existing file keep the chosen background pattern. This distinction applies to the tile map and its screenshots. The distant coverage view and exported PNGs are unchanged. The setting starts on for new profiles. Profiles with a previously saved background keep their existing appearance.
 
 At distant zoom levels, partial selections and paste previews use transparent masks. Below 0.75 pixels per chunk, each sample represents a 2 × 2 area. Below 0.375 it represents a 4 × 4 area. The desktop reuses identical masks within a 16 MiB pixel budget. At the limit, additional regions use average coverage.
 
