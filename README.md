@@ -34,7 +34,13 @@ Use **View → Save view defaults** to remember the two grids, coordinates, stru
 | Shift+I | Invert within regions containing selected chunks |
 | Ctrl+C, Ctrl+V | Copy existing chunks, then place them in the current world or another open world |
 | Drag preview, arrow keys, Esc | Position the import, nudge one chunk, cancel placement |
-| Ctrl+E | Inspect the single selected chunk in the NBT editor |
+| Ctrl+E or Ctrl+B | Inspect the single selected chunk in the NBT editor |
+| Ctrl+I, Ctrl+S | Open or save a selection CSV |
+| Ctrl+Shift+I, Ctrl+Shift+E | Choose an import folder or export selected chunks |
+| Ctrl+U, Ctrl+Shift+U, Ctrl+L | Invert, invert within selected regions or clear |
+| Ctrl+F, Ctrl+N, Ctrl+H | Focus the query, field changes or overlay controls |
+| Ctrl+D, Ctrl+M | Save a new world with the selection removed or two chunks swapped |
+| Ctrl+K, Ctrl+Shift+K, Ctrl+J | Clear cached tiles for visible regions, this dimension or selected regions |
 | Page Up, Page Down | Raise or lower the Y limit |
 | Top, Layer, Caves | Show the surface, one horizontal slice, or the first floor below a roof and gap |
 | Click filter, type or paste, Enter | Replace the filter and run it. Esc during a scan cancels it and discards partial results. |
@@ -42,6 +48,8 @@ Use **View → Save view defaults** to remember the two grids, coordinates, stru
 | Grow current selection | Expand the selected area by the chosen radius. Works with inverted selections. |
 
 Choose **Replace**, **Add** or **Subtract** before running a filter or loading a CSV. The operation preserves inverted selections and applies in a single undo step. **Options** lets you restrict the search to selected chunks or expand matches by a radius. **Grow current selection** expands the existing generated chunks without running the filter.
+
+**View → Java shortcuts** assigns Ctrl+Z to coordinates, Ctrl+Y to structure markers and Ctrl+E to CSV export. Use the sidebar for selection undo and redo in this mode. Text fields and NBT editing keep their own shortcuts. Save view defaults to retain the choice.
 
 **View** accepts block coordinates such as `120, -40`, chunk addresses such as `c 9 -8` and region addresses such as `r -1 0`. The default activity range is 0 to 12,000 inhabited ticks. Switch metrics with **Next** and choose custom minimum and maximum values. Hover over terrain for the underlying value. At distant zoom levels, partial selections and paste previews use transparent masks. Below 0.75 pixels per chunk, each sample represents a 2 × 2 area. Below 0.375 it represents a 4 × 4 area. The desktop reuses identical masks within a 16 MiB pixel budget. At the limit, additional regions use average coverage. **View → Save screenshot** captures the current frame at display resolution. It can include partial previews during loading. The app reads only its own GPU scene and crops away the toolbar and sidebar. **Save PNG** exports the selected terrain at full block resolution instead. This PNG export includes the active data overlay, height and shading settings. It omits the grid and selection outlines and leaves gaps between selected chunks transparent. The map samples terrain and activity at up to 16 blocks per pixel across as many as 8,192 visible regions. Above this limit it shows region coverage. Zoom in to 64 visible regions or fewer for full detail and structure markers. **View** also lets you build or clear the terrain cache for selected regions, or for the active dimension if there is no selection. Clearing evicts all stored terrain views of the affected regions. Visible tiles render again immediately. The SQLite cache holds up to 2,048 detail tiles and 8,192 small previews independently. Cached terrain and the sample live under `%LOCALAPPDATA%\MCA Selector`.
 

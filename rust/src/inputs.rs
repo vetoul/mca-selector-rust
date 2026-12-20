@@ -88,6 +88,11 @@ impl Studio {
         }
         div()
             .id(id)
+            .anchor_scroll(
+                active
+                    .filter(|_| kind != Field::Low)
+                    .and(self.jump_anchor.clone()),
+            )
             .on_click(cx.listener(move |this, _, win, cx| this.act(Action::Edit(kind), win, cx)))
             .cursor_text()
             .px_2()

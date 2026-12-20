@@ -39,6 +39,9 @@ mod preview;
 mod preview_timing;
 #[path = "screenshot.rs"]
 mod screenshot;
+#[path = "shortcuts.rs"]
+mod shortcuts;
+use shortcuts::Scope;
 #[path = "statistics.rs"]
 mod statistics;
 #[path = "tag_editor.rs"]
@@ -121,7 +124,10 @@ enum Action {
     Grid,
     ChunkGrid,
     RegionGrid,
-    ClearCache,
+    ClearCache(Scope),
+    FocusPanel(Field),
+    JavaKeys,
+    All,
     Heat(bool),
     Map(Control),
     View(VerticalView),
@@ -169,6 +175,8 @@ enum CacheClear {
 
 struct Studio {
     focus: FocusHandle,
+    scroll: [ScrollHandle; 3],
+    jump_anchor: Option<ScrollAnchor>,
     tools: jobs::Tools,
     inspector: Option<Editor>,
     tags: tag_editor::Inputs,
@@ -276,6 +284,8 @@ impl Studio {
             redo: Default::default(),
             stroke: None,
             grid: Grid::both(true),
+            scroll: Default::default(),
+            jump_anchor: None,
             map: Default::default(),
             display: Display::default(),
             height: 56,
@@ -630,6 +640,7 @@ impl Studio {
 
     fn act(&mut self, action: Action, win: &mut Window, cx: &mut Context<Self>) {
         self.editing = None;
+        self.jump_anchor = None;
         self.focus.focus(win, cx);
         if !matches!(action, Action::Languages | Action::SetLanguage(_)) {
             self.languages_open = false;
@@ -841,23 +852,13 @@ impl Studio {
             Action::Grid => self.grid = Grid::both(!self.grid.visible()),
             Action::ChunkGrid => self.grid.chunks = !self.grid.chunks,
             Action::RegionGrid => self.grid.regions = !self.grid.regions,
-            Action::ClearCache => {
-                if !self.busy
-                    && let Some(w) = &self.world
-                {
-                    let selected = if self.count > 0 {
-                        self.selected.clone()
-                    } else {
-                        Arc::new(Selection {
-                            inverted: true,
-                            ..Default::default()
-                        })
-                    };
-                    self.cache_clear = CacheClear::Waiting(w.clone(), selected);
-                    self.busy = true;
-                    self.status = "Waiting for active renders…".into();
-                }
-            }
+            Action::ClearCache(scope) => self.clear_cache(scope),
+            Action::FocusPanel(field) => self.focus_panel(field, win, cx),
+            Action::All => self.change(Selection {
+                inverted: true,
+                ..Default::default()
+            }),
+            Action::JavaKeys => self.map.java_keys = !self.map.java_keys,
             Action::Heat(on) if self.map.active != on => {
                 self.map.active = on;
                 self.reset_tiles();
@@ -998,60 +999,36 @@ impl Studio {
                     self.last = None;
                     self.tools.offset.map(|_| Action::CancelPaste)
                 }
-                "p" if k.modifiers.control => Some(Action::Screenshot),
-                "c" if k.modifiers.control => Some(Action::Copy),
-                "v" if k.modifiers.control => Some(Action::ClipboardPaste),
+                key if self.world.is_none() && key != "o" => None,
+                key if k.modifiers.control && !k.modifiers.alt => shortcuts::shortcut(
+                    key,
+                    k.modifiers.shift,
+                    self.map.java_keys,
+                    self.filter.mode,
+                ),
+                _ if k.modifiers.alt => None,
                 "up" if self.tools.offset.is_some() => Some(Action::Move(0, -1)),
                 "down" if self.tools.offset.is_some() => Some(Action::Move(0, 1)),
                 "left" if self.tools.offset.is_some() => Some(Action::Move(-1, 0)),
                 "right" if self.tools.offset.is_some() => Some(Action::Move(1, 0)),
-                "e" if k.modifiers.control => Some(Action::Tag(Tool::Open)),
-                "g" if k.modifiers.control && self.world.is_some() => {
-                    Some(Action::Map(Control::Focus))
-                }
                 "e" if self.world.is_some() => Some(Action::Map(Control::Panel)),
-                "m" if !k.modifiers.control => Some(Action::Map(Control::Markers)),
-                "k" if !k.modifiers.control => Some(Action::Map(Control::Coordinates)),
-                "t" if k.modifiers.control => Some(Action::ChunkGrid),
-                "r" if k.modifiers.control => Some(Action::RegionGrid),
+                "m" => Some(Action::Map(Control::Markers)),
+                "k" => Some(Action::Map(Control::Coordinates)),
                 "g" => Some(Action::Grid),
-                "n" if !k.modifiers.control => Some(Action::Map(Control::Cycle)),
-                "0" if k.modifiers.control => Some(Action::Map(Control::ResetZoom)),
-                "up" | "w" if !k.modifiers.control => {
-                    Some(Action::Map(Control::Move(0, -1, k.modifiers.shift)))
-                }
-                "down" | "s" if !k.modifiers.control => {
-                    Some(Action::Map(Control::Move(0, 1, k.modifiers.shift)))
-                }
-                "left" | "a" if !k.modifiers.control => {
-                    Some(Action::Map(Control::Move(-1, 0, k.modifiers.shift)))
-                }
-                "right" | "d" if !k.modifiers.control => {
-                    Some(Action::Map(Control::Move(1, 0, k.modifiers.shift)))
-                }
+                "n" => Some(Action::Map(Control::Cycle)),
+                "up" | "w" => Some(Action::Map(Control::Move(0, -1, k.modifiers.shift))),
+                "down" | "s" => Some(Action::Map(Control::Move(0, 1, k.modifiers.shift))),
+                "left" | "a" => Some(Action::Map(Control::Move(-1, 0, k.modifiers.shift))),
+                "right" | "d" => Some(Action::Map(Control::Move(1, 0, k.modifiers.shift))),
                 "pageup" => Some(Action::Height(1)),
                 "pagedown" => Some(Action::Height(-1)),
-                "b" if !k.modifiers.control => Some(if self.pointer == PointerMode::Brush {
+                "b" => Some(if self.pointer == PointerMode::Brush {
                     Action::Box
                 } else {
                     Action::Brush
                 }),
                 "h" => Some(Action::Heat(!self.map.active)),
                 "f" => Some(Action::Fit),
-                "z" if k.modifiers.control && k.modifiers.shift => Some(Action::Redo),
-                "y" if k.modifiers.control => Some(Action::Redo),
-                "z" if k.modifiers.control => Some(Action::Undo),
-                "o" if k.modifiers.control && k.modifiers.shift && !self.recent.is_empty() => {
-                    Some(Action::History)
-                }
-                "o" if k.modifiers.control => Some(Action::Job(Command::Open)),
-                "a" if k.modifiers.control => {
-                    self.change(Selection {
-                        inverted: true,
-                        ..Default::default()
-                    });
-                    None
-                }
                 "i" if k.modifiers.shift => Some(Action::InvertRegions),
                 "i" => Some(Action::Invert),
                 "c" => Some(Action::Clear),
@@ -1428,6 +1405,7 @@ impl Render for Studio {
         } else {
             div()
                 .id("sidebar")
+                .track_scroll(&self.scroll[0])
                 .overflow_y_scroll()
                 .h_full()
                 .w(px(panel_width()))

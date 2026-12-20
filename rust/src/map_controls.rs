@@ -21,6 +21,7 @@ pub(super) enum Control {
 }
 pub(super) struct Settings {
     pub open: bool,
+    pub java_keys: bool,
     pub coordinates: Coordinates,
     pub structures: bool,
     pub hidden: std::collections::BTreeSet<String>,
@@ -35,6 +36,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             open: false,
+            java_keys: false,
             coordinates: Coordinates::Off,
             structures: false,
             hidden: Default::default(),
@@ -88,6 +90,7 @@ impl Studio {
                 self.tools.offset = None;
                 self.grab = None;
                 if matches!(control, Control::Focus) {
+                    self.scroll[2].set_offset(Default::default());
                     self.edit(Field::Jump);
                 }
                 return;
@@ -191,6 +194,7 @@ impl Studio {
         let hint = |s: &'static str| div().text_size(px(12.)).text_color(rgb(MUTED)).child(tr(s));
         div()
             .id("view-settings")
+            .track_scroll(&self.scroll[2])
             .overflow_y_scroll()
             .h_full()
             .w(px(panel_width()))
@@ -250,6 +254,10 @@ impl Studio {
                             .child(div().flex_1())
                             .child(hint("Ctrl+R")),
                     )
+                    .child(button(cx, "Java shortcuts", Action::JavaKeys, self.map.java_keys))
+                    .when(self.map.java_keys, |panel| panel.child(hint(
+                        "Ctrl+Z cycles coordinates. Ctrl+Y toggles structures. Ctrl+E saves CSV. Undo and redo stay in the sidebar."
+                    )))
                     .child(label("BLOCK COORDINATES"))
                     .child(
                         row()
@@ -269,7 +277,7 @@ impl Studio {
                     .child(divider())
                     .child(self.structure_controls(counts, cx))
                     .child(divider())
-                    .child(label("CHUNK OVERLAY"))
+                    .child(label("CHUNK OVERLAY").id("overlay-top").anchor_scroll(self.jump_anchor.clone()))
                     .child(
                         row()
                             .child(
@@ -391,8 +399,9 @@ impl Studio {
                     .child(
                         row()
                             .child(button(cx, "Build cache", Action::Job(Command::Warm), false))
-                            .child(button(cx, "Clear cache", Action::ClearCache, false)),
-                    ),
+                            .child(button(cx, "Clear cache", Action::ClearCache(if self.count == 0 { Scope::Dimension } else { Scope::Selected }), false)),
+                    )
+                    .child(button(cx, "Clear visible cache", Action::ClearCache(Scope::Visible), false)),
             )
     }
 }

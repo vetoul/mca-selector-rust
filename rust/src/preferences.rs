@@ -19,6 +19,8 @@ pub(super) struct Defaults {
     grid: bool,
     #[serde(default)]
     chunk_grid: Option<bool>,
+    #[serde(default)]
+    java_keys: bool,
     coordinates: String,
     view: String,
     height: i32,
@@ -47,6 +49,7 @@ impl Defaults {
         Ok(Self {
             grid: grid.regions,
             chunk_grid: Some(grid.chunks),
+            java_keys: map.java_keys,
             coordinates: map.coordinates.name().into(),
             view: match display.view {
                 VerticalView::Surface => "top",
@@ -88,6 +91,7 @@ impl Defaults {
             altitude: self.altitude,
         };
         let mut settings = Settings {
+            java_keys: self.java_keys,
             coordinates: Coordinates::parse(&self.coordinates)?,
             active: self.active,
             structures: self.structures,
@@ -195,6 +199,7 @@ mod tests {
             hidden: ["monument".into()].into(),
             active: true,
             open: true,
+            java_keys: true,
             overlay: Overlay::preset(Metric::Blocks),
             data: "stone,dirt".into(),
             low: "15".into(),
@@ -224,7 +229,7 @@ mod tests {
         assert_eq!(a.overlay, map.parsed()?);
         assert_eq!(a.coordinates, Coordinates::Edge);
         assert!(a.structures && a.hidden.contains("monument"));
-        assert!(!a.open && a.active && !grid.regions && grid.chunks && !b.altitude);
+        assert!(a.java_keys && !a.open && a.active && !grid.regions && grid.chunks && !b.altitude);
         assert_eq!(a.jump, Settings::default().jump);
         assert_eq!((b.view, height), (display.view, -16));
         Defaults::capture(

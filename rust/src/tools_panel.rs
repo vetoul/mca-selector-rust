@@ -23,6 +23,7 @@ impl Studio {
             ));
         div()
             .id("tools")
+            .track_scroll(&self.scroll[1])
             .overflow_y_scroll()
             .h_full()
             .w(px(panel_width()))
