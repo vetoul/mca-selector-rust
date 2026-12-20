@@ -1,0 +1,408 @@
+//! Optional, explicitly trusted Groovy runtime for existing standalone scripts.
+//! One child owns the script binding for an operation. Only framed NBT and
+//! coordinates cross the pipe. The child is never given an output path.
+use crate::{
+    overlay::Scope,
+    region::{LIMIT, Reader},
+    script::sidecar,
+    selection::{Mask, Region, Selection},
+    world::{Layers, World},
+};
+use anyhow::{Context, Result, ensure};
+use fastnbt::Value;
+use std::{
+    env,
+    io::{BufReader, BufWriter, Read, Write},
+    path::{Path, PathBuf},
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    sync::Mutex,
+};
+
+const ACK: u32 = 0x4D434131;
+const GATE: u8 = 1;
+const CHUNK: u8 = 2;
+const END: u8 = 3;
+
+fn java() -> Result<PathBuf> {
+    let name = if cfg!(windows) { "java.exe" } else { "java" };
+    let home = env::var_os("JAVA_HOME").map(|home| PathBuf::from(home).join("bin"));
+    let path = env::var_os("PATH").unwrap_or_default();
+    home.into_iter()
+        .chain(env::split_paths(&path))
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(name))
+        .find(|exe| exe.is_file())
+        .context("Trusted Groovy needs Java in JAVA_HOME or PATH")
+}
+
+#[derive(Debug)]
+struct Worker {
+    process: Child,
+    tx: BufWriter<ChildStdin>,
+    rx: BufReader<ChildStdout>,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        // Covers errors, early cancellation and overlays (no after hook).
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Header {
+    pub timestamp: u32,
+    pub codec: u8,
+}
+
+fn check_coordinates(layer: &str, old: &Value, new: &Value) -> Result<()> {
+    use crate::query::get;
+    let unchanged = match layer {
+        "region" => ["xPos", "zPos"].into_iter().all(|key| {
+            get(old, key) == get(new, key)
+                && get(old, "Level").and_then(|v| get(v, key))
+                    == get(new, "Level").and_then(|v| get(v, key))
+        }),
+        "entities" => get(old, "Position") == get(new, "Position"),
+        _ => true,
+    };
+    ensure!(unchanged, "Use import or swap to relocate chunks");
+    Ok(())
+}
+
+impl Worker {
+    fn start(jar: &Path, source: &str, mode: &str) -> Result<Self> {
+        let path = std::path::absolute(jar)?;
+        ensure!(
+            path.is_file()
+                && path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("jar")),
+            "Expected a trusted MCA Selector jar"
+        );
+        ensure!(
+            env::split_paths(&path).eq([path.clone()]),
+            "Expected a single jar path"
+        );
+        ensure!(
+            !source.trim().is_empty() && source.len() <= 65536,
+            "Expected a script up to 64 KiB"
+        );
+        let mut cmd = Command::new(java()?);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let mut process = cmd
+            .args(["-Xmx512m", "-Djava.awt.headless=true", "-cp"])
+            .arg(path)
+            .args([
+                "groovy.ui.GroovyMain",
+                "-e",
+                include_str!("bridge.groovy"),
+                mode,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .context("Start trusted Groovy runtime")?;
+        let mut worker = Self {
+            tx: BufWriter::new(process.stdin.take().expect("piped stdin")),
+            rx: BufReader::new(process.stdout.take().expect("piped stdout")),
+            process,
+        };
+        worker.tx.write_all(&(source.len() as u32).to_be_bytes())?;
+        worker.tx.write_all(source.as_bytes())?;
+        worker.ack().context("Groovy startup or before() failed")?;
+        Ok(worker)
+    }
+
+    fn word(&mut self) -> Result<u32> {
+        let mut bytes = [0; 4];
+        self.rx
+            .read_exact(&mut bytes)
+            .context("Groovy returned an incomplete response")?;
+        Ok(u32::from_be_bytes(bytes))
+    }
+
+    fn ack(&mut self) -> Result<()> {
+        self.tx.flush()?;
+        ensure!(self.word()? == ACK, "Invalid Groovy acknowledgement");
+        Ok(())
+    }
+
+    fn begin(&mut self, op: u8, (x, z): (i32, i32)) -> Result<()> {
+        self.tx.write_all(&[op])?;
+        self.tx.write_all(&x.to_be_bytes())?;
+        self.tx.write_all(&z.to_be_bytes())?;
+        Ok(())
+    }
+
+    fn gate(&mut self, Region(x, z): Region) -> Result<bool> {
+        self.begin(GATE, (x, z))?;
+        self.tx.flush()?;
+        Ok(self.word()? == 1)
+    }
+
+    fn send(&mut self, header: Header, bytes: &[u8]) -> Result<()> {
+        ensure!(bytes.len() <= LIMIT, "Script input exceeds 32 MiB");
+        self.tx.write_all(&(bytes.len() as u32).to_be_bytes())?;
+        if !bytes.is_empty() {
+            self.tx.write_all(&header.timestamp.to_be_bytes())?;
+            self.tx.write_all(&[header.codec])?;
+            self.tx.write_all(bytes)?;
+        }
+        Ok(())
+    }
+
+    fn change(
+        &mut self,
+        values: [Option<Value>; 3],
+        pos: (i32, i32),
+        headers: &mut [Header; 3],
+        selected: bool,
+    ) -> Result<[Option<(Value, bool)>; 3]> {
+        self.begin(CHUNK, pos)?;
+        self.tx.write_all(&[selected as u8])?;
+        for (value, header) in values.iter().zip(headers.iter()) {
+            let bytes = value
+                .as_ref()
+                .map(fastnbt::to_bytes)
+                .transpose()?
+                .unwrap_or_default();
+            self.send(*header, &bytes)?;
+        }
+        self.tx.flush()?;
+        let mut result = [None, None, None];
+        for (((value, header), out), layer) in values
+            .into_iter()
+            .zip(headers)
+            .zip(&mut result)
+            .zip(crate::script::LAYERS)
+        {
+            let len = self.word()? as usize;
+            ensure!(len <= LIMIT, "Script output exceeds 32 MiB");
+            ensure!(
+                value.is_some() == (len != 0),
+                "Script changed chunk presence"
+            );
+            let Some(old) = value else { continue };
+            let mut codec = [0];
+            header.timestamp = self.word()?;
+            self.rx.read_exact(&mut codec)?;
+            ensure!(
+                matches!(codec[0] & 127, 1..=4),
+                "Unsupported Groovy compression"
+            );
+            let mut bytes = vec![0; len];
+            self.rx.read_exact(&mut bytes)?;
+            let new: Value = fastnbt::from_bytes(&bytes)?;
+            ensure!(
+                matches!(new, Value::Compound(_)),
+                "Invalid script output root"
+            );
+            check_coordinates(layer, &old, &new)?;
+            let dirty = old != new || header.codec != codec[0];
+            header.codec = codec[0];
+            *out = Some((new, dirty));
+        }
+        Ok(result)
+    }
+}
+
+/// Keep an entire region together while scanning. A failed protocol exchange
+/// poisons the session so a subsequent worker cannot read a partial frame.
+#[derive(Debug)]
+pub(crate) struct Groovy(Mutex<Option<Worker>>);
+
+impl PartialEq for Groovy {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+impl Groovy {
+    pub(crate) fn start(jar: &Path, source: &str, mode: &str) -> Result<Self> {
+        Ok(Self(Mutex::new(Some(Worker::start(jar, source, mode)?))))
+    }
+
+    fn use_worker<T>(&self, f: impl FnOnce(&mut Worker) -> Result<T>) -> Result<T> {
+        let mut slot = self
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Groovy worker interrupted"))?;
+        let result = f(slot.as_mut().context("Groovy session has ended")?);
+        if result.is_err() {
+            *slot = None;
+        }
+        result
+    }
+
+    pub(crate) fn finish(&self) -> Result<()> {
+        let mut worker = self
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Groovy worker interrupted"))?
+            .take()
+            .context("Groovy session has ended")?;
+        worker.tx.write_all(&[END])?;
+        worker.ack().context("Groovy after() failed")?;
+        ensure!(
+            worker.process.wait()?.success(),
+            "Groovy script failed on exit"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn matches_region(&self, region: Region) -> Result<bool> {
+        self.use_worker(|w| w.gate(region))
+    }
+
+    pub(crate) fn change(
+        &self,
+        values: [Option<Value>; 3],
+        pos: (i32, i32),
+        headers: &mut [Header; 3],
+        selected: bool,
+    ) -> Result<[Option<(Value, bool)>; 3]> {
+        self.use_worker(|w| w.change(values, pos, headers, selected))
+            .with_context(|| format!("Groovy apply at chunk {},{}", pos.0, pos.1))
+    }
+
+    pub(crate) fn scan(
+        &self,
+        root: &Layers,
+        pos: Region,
+        scope: Scope<'_>,
+        filter: bool,
+    ) -> Result<Box<[i64; 1024]>> {
+        let terrain = Reader::open(&root.region, pos)?;
+        let generated = terrain.mask;
+        let mut files = [
+            Some(terrain),
+            sidecar(root, pos, "entities", true)?,
+            sidecar(root, pos, "poi", true)?,
+        ];
+        // Original standalone filters can deliberately select vacant slots.
+        // Numeric overlays only sample existing terrain.
+        let mask = scope.mask(if filter { Mask::FULL } else { generated });
+        let mut results = Box::new([0; 1024]);
+        let (mut raw, mut nbt) = (Vec::new(), Vec::new());
+        self.use_worker(|worker| {
+            for i in mask.indices() {
+                scope.check()?;
+                worker.begin(CHUNK, pos.chunk(i))?;
+                worker.tx.write_all(&[scope.chunks.is_some() as u8])?;
+                for reader in &mut files {
+                    if let Some(file) = reader.as_mut().filter(|f| f.mask.contains(i)) {
+                        let (codec, bytes) = file.decode_view(i, &mut raw, &mut nbt)?;
+                        worker.send(
+                            Header {
+                                codec,
+                                timestamp: file.slots[i].timestamp,
+                            },
+                            bytes,
+                        )?;
+                    } else {
+                        worker.send(Header::default(), &[])?;
+                    }
+                }
+                worker.tx.flush()?;
+                results[i] = i64::from(
+                    worker
+                        .word()
+                        .with_context(|| format!("Groovy script in {} slot {i}", pos.name()))?
+                        as i32,
+                );
+            }
+            Ok(results)
+        })
+    }
+}
+
+/// Execute a standalone file explicitly passed in trusted mode. Query text,
+/// world metadata and saved GUI settings cannot opt into this entry point.
+pub fn filter(
+    jar: &Path,
+    source: &str,
+    world: &World,
+    limit: Option<&Selection>,
+) -> Result<Selection> {
+    let program = Groovy::start(jar, source, "filter")?;
+    let mut result = Selection::default();
+    for &pos in world.regions.keys() {
+        let mask = limit.map(|s| s.mask(pos));
+        if mask.is_some_and(|m| m.is_empty()) || !program.matches_region(pos)? {
+            continue;
+        }
+        let values = program.scan(
+            &world.layers,
+            pos,
+            Scope {
+                chunks: mask.as_ref(),
+                ..Default::default()
+            },
+            true,
+        )?;
+        let mut matched = Mask::default();
+        for (i, &value) in values.iter().enumerate() {
+            ensure!(
+                matches!(value, 0 | 1),
+                "Invalid boolean response from Groovy"
+            );
+            matched.set(i, value == 1);
+        }
+        if !matched.is_empty() {
+            result.regions.insert(pos, matched);
+        }
+    }
+    program.finish()?;
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fastnbt::{IntArray, nbt};
+
+    #[test]
+    fn only_import_or_swap_may_change_chunk_coordinates() {
+        let terrain = nbt!({"xPos":-4,"zPos":7});
+        let old = nbt!({"Level":terrain.clone()});
+        for changed in [
+            nbt!({"xPos":-3,"zPos":7}),
+            nbt!({"xPos":-4}),
+            nbt!({"xPos":-4,"zPos":7i64}),
+        ] {
+            assert!(check_coordinates("region", &terrain, &changed).is_err());
+            let legacy = nbt!({"Level":changed});
+            assert!(check_coordinates("region", &old, &legacy).is_err());
+        }
+        let conflicting = nbt!({"xPos":-4,"zPos":7,"Level":{"zPos":9}});
+        assert!(check_coordinates("region", &terrain, &conflicting).is_err());
+        let edited = nbt!({"Level":{"xPos":-4,"zPos":7,"LastUpdate":1i64}});
+        assert!(check_coordinates("region", &old, &edited).is_ok());
+        let entity = nbt!({"Position":IntArray::new(vec![-4,7])});
+        let moved = nbt!({"Position":IntArray::new(vec![-4,8])});
+        assert!(check_coordinates("entities", &entity, &moved).is_err());
+        assert!(check_coordinates("entities", &entity, &nbt!({})).is_err());
+        assert!(check_coordinates("entities", &entity, &entity).is_ok());
+    }
+
+    #[test]
+    fn reject_invalid_jar_before_starting_java() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("unrelated.txt");
+        std::fs::write(&path, b"not a jar")?;
+        let error = Worker::start(&path, "true", "filter").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Expected a trusted MCA Selector jar")
+        );
+        Ok(())
+    }
+}

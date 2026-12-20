@@ -5,6 +5,7 @@ mod copy_file;
 pub mod fixture;
 #[cfg(feature = "desktop")]
 pub mod gpu;
+pub mod groovy;
 mod heights;
 mod legacy;
 mod lighting;

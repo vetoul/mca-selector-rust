@@ -15,6 +15,7 @@ use std::collections::HashSet;
 pub(crate) enum Data {
     Blocks(HashSet<String>),
     Script(Box<crate::script::Program>),
+    Trusted(Box<crate::groovy::Groovy>),
     Path {
         layer: String,
         steps: Vec<String>,
@@ -85,6 +86,7 @@ impl Data {
     ) -> Result<Box<[i64; 1024]>> {
         let layer = match self {
             Self::Blocks(_) => "region",
+            Self::Trusted(program) => return program.scan(root, r, scope, false),
             Self::Script(program) => return program.overlay_layers(root, r, scope),
             Self::Path { layer, .. } => layer,
         };
@@ -101,7 +103,7 @@ impl Data {
             let root: Value = fastnbt::from_bytes(bytes)?;
             values[i] = match self {
                 Self::Blocks(ids) => count(&root, ids)?,
-                Self::Script(_) => unreachable!(),
+                Self::Script(_) | Self::Trusted(_) => unreachable!(),
                 Self::Path { steps, size, .. } => value(&root, steps, *size).unwrap_or(0),
             };
         }

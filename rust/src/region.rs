@@ -8,7 +8,7 @@ use std::{
 };
 
 pub const SECTOR: usize = 4096;
-const LIMIT: usize = 32 * 1024 * 1024;
+pub(crate) const LIMIT: usize = 32 * 1024 * 1024;
 pub const LAYERS: [&str; 3] = ["region", "poi", "entities"];
 
 #[derive(Clone, Copy, Default, Debug)]

@@ -3,9 +3,11 @@
 //! documents per worker. All output stays in the existing world staging area.
 use super::{WriteProgress, copy_auxiliary, maybe_open, store_external, write_regions};
 use crate::{
+    changes::Standalone,
+    groovy::Header,
     region::{Reader, Writer, encode_as},
     relocate::verified,
-    script::{LAYERS, Program},
+    script::LAYERS,
     selection::{Mask, Region, Selection},
     world::{World, positions},
 };
@@ -20,7 +22,7 @@ use std::{
 pub(super) fn apply(
     world: &World,
     selection: &Selection,
-    program: &Program,
+    program: &Standalone,
     dst: &Path,
     workers: usize,
     progress: &WriteProgress,
@@ -34,10 +36,23 @@ pub(super) fn apply(
         }
     }
     progress.layer("script", regions.len())?;
-    write_regions(&regions, workers, progress, |r| {
+    let prepare = |r: Region| {
         rewrite(world, r, selection.mask(r), program, dst, progress)
             .with_context(|| format!("Script changes in {}", r.name()))
-    })?;
+    };
+    if let Standalone::Trusted { program, .. } = program {
+        // A stateful script observes a deterministic region and slot order.
+        for &r in &regions {
+            progress.check()?;
+            for file in prepare(r)? {
+                file.sync_all()?;
+            }
+            progress.prepared();
+        }
+        program.finish()?;
+    } else {
+        write_regions(&regions, workers, progress, prepare)?;
+    }
     for name in LAYERS {
         let src = world.layers.dir(name);
         if src.is_dir() {
@@ -66,11 +81,12 @@ impl Layer {
         &mut self,
         slot: usize,
         document: Option<(Value, bool)>,
+        header: Header,
         progress: &WriteProgress,
     ) -> Result<()> {
         let changed = match document {
             Some((value, true)) => {
-                self.raw = encode_as(&verified(value)?, self.raw[4])?;
+                self.raw = encode_as(&verified(value)?, header.codec)?;
                 true
             }
             // The decoder retained the original compressed record.
@@ -89,8 +105,7 @@ impl Layer {
             changed,
             progress,
         )?;
-        self.writer
-            .push(slot, self.reader.slots[slot].timestamp, &self.raw)
+        self.writer.push(slot, header.timestamp, &self.raw)
     }
 
     fn finish(self) -> Result<File> {
@@ -107,12 +122,13 @@ fn rewrite(
     world: &World,
     r: Region,
     selected: Mask,
-    program: &Program,
+    program: &Standalone,
     dst: &Path,
     progress: &WriteProgress,
 ) -> Result<Vec<File>> {
     let mut outputs = Vec::with_capacity(3);
     let mut layers = [None, None, None];
+    let trusted = matches!(program, Standalone::Trusted { .. });
     let mut enabled = None;
     for (layer, name) in layers.iter_mut().zip(LAYERS) {
         let Some(reader) = maybe_open(world, name, r)? else {
@@ -121,15 +137,17 @@ fn rewrite(
         let dir = dst.join(name);
         // A script never creates records. A disjoint or skipped region is
         // copied verbatim without reading any compressed NBT.
-        if reader.mask.intersect(selected).is_empty() {
+        if selected.is_empty() || (!trusted && reader.mask.intersect(selected).is_empty()) {
             outputs.push(reader.copy_intact(&dir, progress)?);
             continue;
         }
-        let run = match enabled {
-            Some(run) => run,
-            None => *enabled.insert(program.matches_region(r)?),
-        };
-        if !run {
+        if enabled.is_none() {
+            enabled = Some(match program {
+                Standalone::Native(p) => p.matches_region(r)?,
+                Standalone::Trusted { program, .. } => program.matches_region(r)?,
+            });
+        }
+        if enabled == Some(false) || reader.mask.intersect(selected).is_empty() {
             outputs.push(reader.copy_intact(&dir, progress)?);
             continue;
         }
@@ -141,41 +159,60 @@ fn rewrite(
             raw: Vec::new(),
         });
     }
-    // Stay sequential on the most populated layer. Other layers may have
-    // additional slots, including entity records with no matching terrain.
-    let Some(primary) = layers.iter().flatten().max_by_key(|l| l.reader.mask.len()) else {
-        return Ok(outputs);
-    };
-    let mut additional = Mask::default();
-    for layer in layers.iter().flatten() {
-        for (word, bits) in additional.0.iter_mut().zip(layer.reader.mask.0) {
-            *word |= bits;
+    let order: Box<dyn Iterator<Item = usize>> = if trusted && enabled == Some(true) {
+        // Java calls apply even for selected vacant coordinates, x first.
+        Box::new((0..1024).map(|i| (i % 32) * 32 + i / 32))
+    } else {
+        // Stay sequential on the most populated layer. The others may have
+        // additional slots, including entities with no matching terrain.
+        let Some(primary) = layers.iter().flatten().max_by_key(|l| l.reader.mask.len()) else {
+            return Ok(outputs);
+        };
+        let mut additional = Mask::default();
+        for layer in layers.iter().flatten() {
+            for (word, bits) in additional.0.iter_mut().zip(layer.reader.mask.0) {
+                *word |= bits;
+            }
         }
-    }
-    additional = additional.intersect(primary.reader.mask.inverted());
-    let order = primary
-        .reader
-        .scan_order(Mask::FULL)
-        .chain(additional.indices());
+        additional = additional.intersect(primary.reader.mask.inverted());
+        Box::new(
+            primary
+                .reader
+                .scan_order(Mask::FULL)
+                .chain(additional.indices()),
+        )
+    };
     let mut scratch = Vec::new();
     for i in order {
         progress.check()?;
         let mut inputs = [None, None, None];
+        let mut headers = layers.each_ref().map(|layer| Header {
+            timestamp: layer.as_ref().map_or(0, |l| l.reader.slots[i].timestamp),
+            codec: 0,
+        });
         if selected.contains(i) {
-            for (layer, value) in layers.iter_mut().zip(&mut inputs) {
+            for ((layer, value), header) in layers.iter_mut().zip(&mut inputs).zip(&mut headers) {
                 if let Some(file) = layer.as_mut().filter(|l| l.reader.mask.contains(i)) {
                     *value = Some(file.load(i, &mut scratch)?);
+                    header.codec = file.raw[4];
                 }
             }
         }
-        let results = if inputs.iter().any(Option::is_some) {
-            program.change_layers(inputs, r.chunk(i))?
-        } else {
-            [None, None, None]
+        let results = match program {
+            Standalone::Native(p) if inputs.iter().any(Option::is_some) => {
+                p.change_layers(inputs, r.chunk(i))?
+            }
+            Standalone::Trusted {
+                program,
+                selected: has_selection,
+            } if selected.contains(i) => {
+                program.change(inputs, r.chunk(i), &mut headers, *has_selection)?
+            }
+            _ => [None, None, None],
         };
-        for (layer, value) in layers.iter_mut().zip(results) {
+        for ((layer, value), header) in layers.iter_mut().zip(results).zip(headers) {
             if let Some(file) = layer.as_mut().filter(|l| l.reader.mask.contains(i)) {
-                file.write(i, value, progress)?;
+                file.write(i, value, header, progress)?;
             }
         }
     }

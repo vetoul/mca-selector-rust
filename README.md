@@ -169,7 +169,7 @@ var palette = sections?.get(0)?.getCompoundTag("biomes")?.getListTag("palette");
 return palette != null && palette.contains(StringTag.valueOf("minecraft:plains"));
 ```
 
-For Java command lines, `--script` aliases the change script in change mode and the filter script elsewhere. The loader accepts the original editor's imports, empty before/after hooks and a single `boolean filter(ChunkData data)`, `void apply(ChunkData data)` or `int get(ChunkData data)` wrapper around a compatible expression. For example, `return data.region().getData().getInt("DataVersion") > 3000;` works in a filter. General Groovy, JVM libraries, shared state and nonempty lifecycle hooks are unsupported. Scripts are limited to 64 KiB of UTF-8, 50,000 engine operations per chunk and 1 MiB of edits per script invocation across all layers of a chunk.
+For Java command lines, `--script` aliases the change script in change mode and the filter script elsewhere. The loader accepts the original editor's imports, empty before/after hooks and a single `boolean filter(ChunkData data)`, `void apply(ChunkData data)` or `int get(ChunkData data)` wrapper around a compatible expression. For example, `return data.region().getData().getInt("DataVersion") > 3000;` works in a filter. For scripts using Groovy libraries, shared state or nonempty lifecycle hooks, see **Trusted Groovy scripts on the CLI** below. Native scripts are limited to 64 KiB of UTF-8, 50,000 engine operations per chunk and 1 MiB of edits per script invocation across all layers of a chunk.
 
 The standalone filter and change templates support the [region callback](https://github.com/Querz/mcaselector/wiki/Chunk-Filter#boolean-matchesregionint-x-int-z) documented after Java 2.9. The callback receives signed **region** coordinates. Each region spans 32 × 32 chunks. In this example it runs the chunk filter only west of region X zero.
 
@@ -184,6 +184,25 @@ boolean filter(ChunkData data) {
 ```
 
 A false result skips decoding the region. A change operation copies the excluded region file intact. A callback error stops the operation and discards the staged output. The callback runs in its own scope with only `x` and `z` and the normal engine limits. It cannot access chunk data. Inline Custom clauses and overlays do not accept this callback.
+
+### Trusted Groovy scripts on the CLI
+
+Use this option only for a jar and scripts you have reviewed and trust. **They run with your account's permissions**, including file and network access. A script can modify files itself, even in a selection operation. Work on disposable copies with independent backups. MCA Selector can discard its own staged output if a script fails. It cannot undo the script's own side effects.
+
+The desktop and normal CLI use the native engine. To run existing standalone Groovy programs with imports, shared fields and lifecycle hooks, supply a local [MCA Selector 2.9 jar](https://github.com/Querz/mcaselector/releases/tag/2.9) and Java via `JAVA_HOME` or `PATH`. This option uses the jar's [Apache Groovy](https://groovy-lang.org/) runtime and Querz chunk API. The ZIP does not include Java or the jar.
+
+```powershell
+$jar = 'C:\Tools\mcaselector-2.9.jar'
+./mca-selector-cli.exe -m select -w WorldCopy --trusted-groovy-jar $jar --filter-script visits.groovy -o visits.csv
+./mca-selector-cli.exe -m change -w WorldCopy -s visits.csv --trusted-groovy-jar $jar --change-script update.groovy -o NewWorld
+./mca-selector-cli.exe -m sum -w WorldCopy --trusted-groovy-jar $jar --overlay-type Script --overlay-script count.groovy
+```
+
+The option applies only to files passed explicitly with `--filter-script`, `--change-script`, `--overlay-script` or `--script`. Inline queries and fields stay on the native engine. A file extension never enables Groovy. Each file gets its own headless process and binding. The input limit is 64 KiB of UTF-8 per script. The JVM heap limit is 512 MiB. The native operation and edit budgets do not apply.
+
+* Filters and changes call optional `before()` once, `matchesRegion(int x, int z)` per included region, and `after()` once following successful processing. Check for missing layers, including empty coordinates within the selected regions. Use `boolean filter(ChunkData data)` or `void apply(ChunkData data)`. Output records must remain compounds. The adapter supports updating existing records, timestamps and compression. Removing a record requires a separate delete operation.
+* Overlays use `int get(ChunkData data)` on selected generated terrain. Use a function independent of region order. Overlay scans may request regions in any order.
+* Standard script output goes to stderr. The adapter transfers chunk contents in memory. It does not initialize the Java desktop or its current-world configuration. Scripts that depend on that application state, JavaFX or additional libraries may need changes.
 
 ## Development and verification
 
@@ -232,6 +251,8 @@ With Pillow 10 or newer installed, use `python scripts/validate_overlays.py PATH
 
 Use `python scripts/validate_script_tags.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar` for five more filters and a change script on 512 selected chunks. The [upstream custom-filter tutorial](https://github.com/Querz/mcaselector/wiki/Custom-Filter-Tutorial) describes the palette lookup. The script verifies both versions against the expected selection and all 1,024 typed chunk trees.
 
+Run `python scripts/validate_groovy.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar` with a trusted jar to exercise the optional runtime. The verifier creates its own temporary scripts and worlds. It checks shared state, imports, three NBT layers, an overlay sum, a region gate and late failures.
+
 Run `python scripts/validate_scripts.py "target/package/MCA Selector/mca-selector-cli.exe" PATH_TO_MCA_SELECTOR_2.9.jar` for six inline filters, file-based filtering, typed NBT edits, unselected payload checks and a scripted image comparison on generated data. A four-region fixture also verifies 512 selected chunks, 1,024 changed chunks and three untouched files for the region callback. Only temporary copies receive edits.
 
 Two larger public [rust-anvil samples](https://github.com/wurstmineberg/rust-anvil/tree/8e76a37d0bf1e804b7d1cd1ef5ebca0abc56daba/assets) are available from Wurstmineberg under the [MIT license](https://github.com/wurstmineberg/rust-anvil/blob/8e76a37d0bf1e804b7d1cd1ef5ebca0abc56daba/LICENSE). Run `python scripts/validate_rust_anvil.py PATH_TO_CLI ASSETS_DIRECTORY --jar PATH_TO_MCA_SELECTOR_2.9.jar --javafx MODULE_PATH` with Pillow and the dependencies above. It checks both SHA-256 digests before use, makes temporary copies, compares selections and RGBA pixels with Java, verifies changed NBT independently and checks each compacted record against the source. One region lacks trailing sector padding. The reader accepts a complete final record in this case and rejects a short payload.
@@ -240,7 +261,7 @@ For seven additional public chunks, run `python scripts/validate_versions.py PAT
 
 The custom-height 1.17.1 fixture contains 2,560 numeric biome cells. All of them have biome ID 19. Java 2.9 falls back to ID zero for this array length, so its grass colors differ at 117 of 256 pixels. With 1,024-cell control grids of ID 19 and ID zero, each renderer reproduces the other's colors exactly. Rust preserves the fixture's stored tint. Changing the 512 underground cells leaves the surface unchanged. Tests shift nonuniform grids between the bottom and top of the 640-block dimension.
 
-Independent checks include Java 2.9 CSV comparisons, cross-codec reads, renderer pixel comparisons, malformed regions, external records, staged outputs and cross-dimension preservation. The executable is a preview. Known gaps include cross-boundary structures outside the selection, full Groovy compatibility, some older block and biome mappings, complete localization and broad real-save testing. Do not use it as the only copy of a world.
+Independent checks include Java 2.9 CSV comparisons, cross-codec reads, renderer pixel comparisons, malformed regions, external records, staged outputs and cross-dimension preservation. The executable is a preview. Known gaps include cross-boundary structures outside the selection, Groovy scripts tied to Java desktop state, some older block and biome mappings, complete localization and broad real-save testing. Do not use it as the only copy of a world.
 
 ## Attribution
 

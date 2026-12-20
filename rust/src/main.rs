@@ -101,6 +101,10 @@ struct Args {
     /// MCA Selector alias for --change-script in change mode or --filter-script elsewhere.
     #[arg(long,conflicts_with_all=["filter_script","change_script"],requires="mode")]
     script: Option<PathBuf>,
+    /// Run explicitly supplied script files with a trusted MCA Selector jar.
+    /// Unrestricted code execution with your account permissions. Requires Java.
+    #[arg(long, requires = "mode")]
+    trusted_groovy_jar: Option<PathBuf>,
     /// Load a UTF-8 boolean expression to select chunks.
     #[arg(long, conflicts_with = "query", requires = "mode")]
     filter_script: Option<PathBuf>,
@@ -243,19 +247,35 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
             args.filter_script = Some(path);
         }
     }
+    let trusted = args.trusted_groovy_jar.as_deref();
+    anyhow::ensure!(
+        trusted.is_none()
+            || args.filter_script.is_some()
+            || args.change_script.is_some()
+            || args.overlay_script.is_some(),
+        "--trusted-groovy-jar requires an explicit standalone script file"
+    );
+    let script_file = |path: &std::path::Path| -> Result<String> {
+        let source = read_file(path)?;
+        Ok(if trusted.is_some() {
+            source
+        } else {
+            format!("Script: {source}")
+        })
+    };
     if let Some(path) = &args.filter_script {
         anyhow::ensure!(
             !matches!(args.mode, Some(Mode::Scan | Mode::Fixture)),
             "Filter scripts need a selection operation"
         );
-        args.query = Some(format!("Script: {}", read_file(path)?));
+        args.query = Some(script_file(path)?);
     }
     if let Some(path) = &args.change_script {
         anyhow::ensure!(
             args.mode == Some(Mode::Change),
             "--change-script requires change mode"
         );
-        args.fields = Some(format!("Script: {}", read_file(path)?));
+        args.fields = Some(script_file(path)?);
     }
     if let Some(path) = &args.overlay_script {
         anyhow::ensure!(
@@ -340,12 +360,15 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
             )?
             .with_smoothing(args.overlay_style != Some(OverlayStyle::Chunks))
         };
-        Some(match args.overlay_data.as_deref() {
-            Some(data) => overlay.with_data(data)?,
-            None if overlay.metric.default_data().is_some() => {
+        Some(match (args.overlay_data.as_deref(), trusted) {
+            (Some(data), Some(jar)) if args.overlay_script.is_some() => {
+                overlay.with_trusted_groovy(jar, data)?
+            }
+            (Some(data), _) => overlay.with_data(data)?,
+            (None, _) if overlay.metric.default_data().is_some() => {
                 anyhow::bail!("{} requires --overlay-data", overlay.metric.name())
             }
-            None => overlay,
+            (None, _) => overlay,
         })
     } else {
         None
@@ -425,31 +448,35 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
     } else {
         &world
     };
-    let mut selected = match args.query {
-        Some(ref q) if args.mode == Some(Mode::Select) => {
+    let mut selected = match (args.query.as_deref(), trusted) {
+        (Some(q), Some(jar)) if args.filter_script.is_some() => {
+            mca_selector::groovy::filter(jar, q, filter_world, limit.as_ref())?
+        }
+        (Some(q), _) if args.mode == Some(Mode::Select) => {
             Query::parse(q)?.select(filter_world, limit.as_ref())?
         }
-        Some(ref q) => Query::parse(q)?.run(filter_world, limit.as_ref())?,
-        None if limit.is_none()
-            && matches!(
-                args.mode,
-                Some(
-                    Mode::Compact
-                        | Mode::Import
-                        | Mode::Change
-                        | Mode::Image
-                        | Mode::Sum
-                        | Mode::Cache
-                        | Mode::ClearCache
-                )
-            ) =>
+        (Some(q), _) => Query::parse(q)?.run(filter_world, limit.as_ref())?,
+        (None, _)
+            if limit.is_none()
+                && matches!(
+                    args.mode,
+                    Some(
+                        Mode::Compact
+                            | Mode::Import
+                            | Mode::Change
+                            | Mode::Image
+                            | Mode::Sum
+                            | Mode::Cache
+                            | Mode::ClearCache
+                    )
+                ) =>
         {
             Selection {
                 inverted: true,
                 ..Default::default()
             }
         }
-        None => limit.clone().context("specify --selection or --query")?,
+        (None, _) => limit.clone().context("specify --selection or --query")?,
     };
     if args.radius != 0 {
         selected = selected.expand(args.radius)?;
@@ -547,15 +574,17 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
             output()?,
         )?,
         Some(Mode::Swap) => apply(&world, &selected, Edit::Swap, output()?)?,
-        Some(Mode::Change) => apply(
-            &world,
-            &selected,
-            Edit::Change(&Changes::parse(
-                args.fields.as_deref().context("--fields required")?,
-                args.force,
-            )?),
-            output()?,
-        )?,
+        Some(Mode::Change) => {
+            let target = output()?;
+            let fields = args.fields.as_deref().context("--fields required")?;
+            let changes = match trusted {
+                Some(jar) if args.change_script.is_some() => {
+                    Changes::trusted_groovy(jar, fields, args.query.is_some() || limit.is_some())?
+                }
+                _ => Changes::parse(fields, args.force)?,
+            };
+            apply(&world, &selected, Edit::Change(&changes), target)?;
+        }
         _ => bail!("select a mode with --mode"),
     }
     Ok(())

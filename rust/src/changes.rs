@@ -11,9 +11,17 @@ pub mod fields;
 
 type Tags = HashMap<String, Value>;
 
+pub(crate) enum Standalone {
+    Native(Box<crate::script::Program>),
+    Trusted {
+        program: Box<crate::groovy::Groovy>,
+        selected: bool,
+    },
+}
+
 #[derive(Default)]
 pub struct Changes {
-    pub(crate) standalone: Option<crate::script::Program>,
+    pub(crate) standalone: Option<Standalone>,
     scripts: HashMap<&'static str, crate::script::Program>,
     fields: Vec<(&'static str, Value)>,
     force: bool,
@@ -58,16 +66,25 @@ fn remove_structures(tags: &mut Tags, names: &[String]) -> bool {
 }
 
 impl Changes {
+    pub fn trusted_groovy(jar: &std::path::Path, source: &str, selected: bool) -> Result<Self> {
+        Ok(Self {
+            standalone: Some(Standalone::Trusted {
+                program: Box::new(crate::groovy::Groovy::start(jar, source, "apply")?),
+                selected,
+            }),
+            ..Default::default()
+        })
+    }
+
     pub fn parse(s: &str, force: bool) -> Result<Self> {
         let mut out = Self {
             force,
             ..Default::default()
         };
         if let Some(text) = s.trim_start().strip_prefix("Script:") {
-            out.standalone = Some(crate::script::Program::standalone(
-                text,
-                crate::script::Purpose::Change,
-            )?);
+            out.standalone = Some(Standalone::Native(Box::new(
+                crate::script::Program::standalone(text, crate::script::Purpose::Change)?,
+            )));
             return Ok(out);
         }
         for clause in split(s, ',')? {

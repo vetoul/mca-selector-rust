@@ -1,0 +1,245 @@
+"""Check trusted standalone Groovy with a local MCA Selector 2.9 jar.
+
+Only runs the reviewed programs below, on generated, disposable worlds.
+Requires Python 3.10+, NumPy, nbtlib and a compatible Java installation.
+"""
+import argparse
+import io
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import tempfile
+
+import nbtlib as nbt
+
+from validate_anvil import REGION, parse, records
+from validate_scripts import canonical, run
+from validate_versions import fixture
+
+
+IMPORTS = """import net.querz.mcaselector.io.mca.*
+import net.querz.nbt.*
+import groovy.transform.Field
+import java.util.concurrent.atomic.AtomicInteger
+@Field AtomicInteger calls = new AtomicInteger(-1)
+void before() {
+    assert calls.compareAndSet(-1, 0)
+    println 'run started'
+}
+"""
+
+FILTER = IMPORTS + """
+boolean filter(ChunkData data) {
+    calls.incrementAndGet()
+    if (data.region() == null) return false
+    assert data.region().getTimestamp() == 1700000000
+    assert data.region().getCompressionType() == CompressionType.ZLIB
+    assert data.location().getX() == data.region().getData().getInt('xPos')
+    def ids = data.entities().getData().getList('Entities').collect { it.getString('id') }
+    return ids.any { it.endsWith(':pig') } && data.poi().getData().getInt('visits') > 1
+}
+void after() { assert calls.get() == 1024 }
+"""
+
+CHANGE = IMPORTS + """
+void apply(ChunkData data) {
+    assert data.selected()
+    int seq = calls.incrementAndGet()
+    def terrain = data.region().getData()
+    def visits = data.poi().getData().getInt('visits')
+    terrain.putLong('InhabitedTime', terrain.getLong('InhabitedTime') + visits)
+    data.entities().getData().putString('name', 'pig-' + seq)
+    data.poi().getData().putInt('visits', visits * 2)
+}
+void after() { assert calls.get() == 2 }
+"""
+
+OVERLAY = """import net.querz.mcaselector.io.mca.ChunkData
+int get(ChunkData data) {
+    def root = data.region().getData()
+    return (int)(root.getLong('InhabitedTime') + data.poi().getData().getInt('visits')
+        + data.entities().getData().getList('Entities').size())
+}
+"""
+
+
+def generate(world):
+    """Combine three tiny independently serialized records per layer."""
+    for layer in ("region", "entities", "poi"):
+        body = bytearray(8192)
+        for x in (1, 2, 3):
+            fields = {
+                "region": dict(xPos=nbt.Int(x), zPos=nbt.Int(7), InhabitedTime=nbt.Long(100 * x),
+                               Status=nbt.String("minecraft:full"), backup=nbt.ByteArray([1, 2, 3])),
+                "entities": dict(Position=nbt.IntArray([x, 7]), Entities=nbt.List([
+                    nbt.Compound(id=nbt.String("minecraft:pig"))])),
+                "poi": dict(visits=nbt.Int(x)),
+            }
+            encoded = io.BytesIO()
+            nbt.File({"DataVersion": nbt.Int(3465), **fields[layer]}).write(encoded)
+            chunk = fixture(encoded.getvalue(), x, 7)
+            assert len(chunk) == 12288
+            i = x + 7 * 32
+            struct.pack_into(">I", body, 4 * i, (len(body) // 4096 << 8) + 1)
+            struct.pack_into(">I", body, 4096 + 4 * i, 1700000000)
+            body.extend(chunk[8192:])
+        (world / layer).mkdir(parents=True)
+        (world / layer / REGION.name).write_bytes(body)
+
+
+def check_changes(world, edited, native):
+    for layer in ("region", "entities", "poi"):
+        path = Path(layer) / REGION.name
+        total = 0
+        for old, new in zip(records(world / path), records(edited / path), strict=True):
+            total += 1
+            assert old[0] == new[0]
+            if native:
+                assert old[1] == new[1]
+            expected = parse(old[2])
+            x = old[0] % 32
+            if x == 1:
+                if native:
+                    assert old == new
+            elif layer == "region":
+                expected["InhabitedTime"] = nbt.Long(101 * x)
+            elif layer == "entities":
+                expected["name"] = nbt.String(f"pig-{x - 1}")
+            else:
+                expected["visits"] = nbt.Int(2 * x)
+            assert canonical(parse(new[2])) == canonical(expected), (layer, x)
+        assert total == 3
+
+
+def expect_failure(args, output, text=None):
+    result = subprocess.run(args, timeout=60, capture_output=True)
+    assert result.returncode and not output.exists(), args
+    if text:
+        assert text in result.stderr, result.stderr[-900:]
+
+
+def main():
+    if not __debug__:
+        raise RuntimeError("Run with assertions enabled")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("exe", type=Path)
+    parser.add_argument("jar", type=Path)
+    args = parser.parse_args()
+    exe, jar = args.exe.resolve(), args.jar.resolve()
+    with tempfile.TemporaryDirectory(prefix="Groovy script checks ") as tmp:
+        root = Path(tmp)
+        world = root / "input"
+        generate(world)
+        snapshot = {p: p.read_bytes() for p in world.rglob("*.mca")}
+
+        def write(name, text):
+            target = root / (name + ".groovy")
+            target.write_text(text, encoding="utf-8")
+            return target
+
+        pick = write("filter by visits", FILTER)
+        change = write("change three layers", CHANGE)
+        overlay = write("visitor score", OVERLAY)
+        trusted = [exe, "--trusted-groovy-jar", jar]
+        out = root / "must not exist"
+        # A file extension, query string or jar argument alone cannot switch
+        # the application's expression runtime.
+        expect_failure([exe, "-m", "select", "-w", world, "-o", out, "--script", pick], out)
+        expect_failure([*trusted, "-m", "select", "-w", world, "-o", out, "-q", "xPos = 1"], out,
+                       b"explicit standalone script file")
+
+        for native, program in ((True, trusted), (False, ["java", "-jar", jar])):
+            label = "Rust" if native else "Java"
+            csv = root / (label + ".csv")
+            opts = ["--process-threads", "1", "--write-threads", "1"]
+            run(*program, "-m", "select", "-w", world, "-o", csv, "--script", pick, *opts)
+            assert sorted(csv.read_text().splitlines()) == ["0;0;2;7", "0;0;3;7"], label
+            edited = root / (label + " edited")
+            paths = ["-w", world, "-o", edited]
+            if not native:
+                shutil.copytree(world, edited)
+                paths = ["-w", edited]
+            run(*program, "-m", "change", *paths, "-s", csv, "--script", change, *opts)
+            check_changes(world, edited, native)
+            print(f"{label} matched both selected slots and all nine typed records", flush=True)
+
+        result = subprocess.run([*trusted, "-m", "sum", "-w", world, "--overlay-type", "Script",
+                                 "--overlay-script", overlay], capture_output=True, timeout=60)
+        assert result.returncode == 0 and result.stdout.strip() == b"609", result
+
+        # The script can read metadata and update the timestamp or codec
+        # without altering the typed fields. Keep the first slot untouched.
+        metadata = write("header changes", IMPORTS + """
+void apply(ChunkData data) {
+    if (data.region().getData().getInt('xPos') == 2) {
+        data.region().setTimestamp(data.region().getTimestamp() + 1)
+    } else {
+        data.region().setCompressionType(CompressionType.UNCOMPRESSED)
+    }
+}
+""")
+        changed = root / "headers"
+        run(*trusted, "-m", "change", "-w", world, "-s", root / "Rust.csv", "-o", changed,
+            "--change-script", metadata)
+        buffer = (changed / REGION).read_bytes()
+        for i, timestamp, raw in records(world / REGION):
+            stamp = struct.unpack_from(">I", buffer, 4096 + 4 * i)[0]
+            assert stamp == int.from_bytes(timestamp, "big") + (i % 32 == 2)
+            offset = int.from_bytes(buffer[4 * i:4 * i + 3], "big") * 4096
+            size = struct.unpack_from(">I", buffer, offset)[0]
+            edited = buffer[offset:offset + 4 + size]
+            if i % 32 == 3:
+                assert edited[4] == 3
+                doc = nbt.File.parse(io.BytesIO(edited[5:]))
+                assert canonical(doc) == canonical(parse(raw))
+            else:
+                assert edited == raw
+        for layer in ("entities", "poi"):
+            other = Path(layer) / REGION.name
+            assert list(records(world / other)) == list(records(changed / other))
+
+        # Exercise realistic terrain records and PNG export.
+        terrain = root / "hills"
+        run(exe, "-m", "fixture", "--side", "1", "--terrain", "-o", terrain)
+        original = (terrain / REGION).read_bytes()
+        version = write("integer overlay", """import net.querz.mcaselector.io.mca.ChunkData
+int get(ChunkData data) {
+    assert data.region() != null && data.entities() == null && data.poi() == null
+    return data.region().getData().getInt('DataVersion')
+}
+""")
+        image = ["-m", "image", "-w", terrain, "--overlay-min-value", "0", "--overlay-max-value", "5000"]
+        actual, expected = root / "actual.png", root / "expected.png"
+        run(*trusted, *image, "--overlay-type", "Script", "--overlay-script", version, "-o", actual)
+        run(exe, *image, "--overlay-type", "DataVersion", "-o", expected)
+        assert actual.read_bytes() == expected.read_bytes()
+        assert (terrain / REGION).read_bytes() == original
+        print("Verified timestamp and codec edits, original records and 1,024-chunk overlay PNG", flush=True)
+
+        # 2.9 predates matchesRegion. Validate this newer hook separately.
+        gated = write("reject this region", IMPORTS + """
+boolean matchesRegion(int x, int z) { return x != 0 || z != 0 }
+boolean filter(ChunkData data) { throw new IllegalStateException('gate failed') }
+void after() { assert calls.get() == 0 }
+""")
+        empty = root / "empty.csv"
+        run(*trusted, "-m", "select", "-w", world, "-o", empty, "--filter-script", gated)
+        assert not empty.read_bytes().strip()
+
+        test_change = [*trusted, "-m", "change", "-w", world, "-s", root / "Rust.csv",
+                       "-o", out, "--change-script"]
+        late = write("late failure", CHANGE.replace("assert calls.get() == 2",
+                     "throw new IllegalStateException('deliberate late failure')"))
+        expect_failure([*test_change, late], out, b"Groovy after() failed")
+        bad = write("bad data", CHANGE.replace("int seq = calls.incrementAndGet()",
+                    "int seq = calls.incrementAndGet(); if (seq == 2) throw new IOException('stop')"))
+        expect_failure([*test_change, bad], out, b"Groovy apply at chunk 3,7")
+        move = write("wrong chunk", CHANGE.replace("def visits =", "terrain.putInt('xPos', 400); def visits ="))
+        expect_failure([*test_change, move], out, b"Use import or swap to relocate chunks")
+        assert {p: p.read_bytes() for p in world.rglob("*.mca")} == snapshot
+        print("Verified explicit opt-in, overlay sum, region gate, three rollback paths and source bytes")
+
+
+if __name__ == "__main__":
+    main()
