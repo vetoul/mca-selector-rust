@@ -73,6 +73,8 @@ Long arrays open as signed **Raw** words. Choose a bit width from 1 to 64, then 
 
 When saving a world or exporting chunks, the status bar shows the layer and number of prepared region files. Choose **Cancel** or press **Esc** to stop before the final rename. Allow the editor to finish removing temporary files. A cancelled save keeps the original selection or NBT draft and never publishes the copy. Once the final rename begins, cancellation is disabled.
 
+**Save PNG**, **Save CSV** and **Build cache** also accept Esc. PNG progress counts image rows. CSV and cache progress count regions. Cancelling leaves no partial exported image or CSV. Completed terrain tiles remain available in the cache. Attempting to close the window during an output operation keeps the editor open for cleanup. Closing with unsaved NBT changes offers to keep the draft or discard it.
+
 ## Command line
 
 Use `mca-selector-cli.exe` from the Windows package. Run `--help` for options. These examples assume you have a closed working copy called `WorldCopy` and unused output names.

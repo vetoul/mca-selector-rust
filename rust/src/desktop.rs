@@ -273,6 +273,7 @@ impl Studio {
             }
         })
         .detach();
+        Self::guard_close(window, cx);
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let mut studio = Self {
@@ -413,7 +414,6 @@ impl Studio {
     fn poll(&mut self, cx: &mut Context<Self>) {
         while let Some(msg) = self.inbox.pop_front() {
             match msg {
-                Message::Writing(progress) => self.writing = Some(progress),
                 Message::Job(result) => {
                     self.busy = false;
                     self.cache_clear = CacheClear::Idle;
@@ -698,9 +698,16 @@ impl Studio {
         let display = self.display;
         let tools = self.tools.clone();
         let overlay = self.map.current();
-        let tx = self.tx.clone();
+        if self.busy {
+            return;
+        }
+        let progress = if cmd.writes() {
+            self.prepare_output()
+        } else {
+            Arc::default()
+        };
         self.start(label, move || {
-            jobs::run(cmd, world, selection, display, tools, overlay, &tx)
+            jobs::run(cmd, world, selection, display, tools, overlay, &progress)
         });
     }
     fn act(&mut self, action: Action, win: &mut Window, cx: &mut Context<Self>) {

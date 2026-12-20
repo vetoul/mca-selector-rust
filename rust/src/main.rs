@@ -496,11 +496,7 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
         )?,
         Some(Mode::Select) => {
             let path = output()?;
-            let mut tmp = tempfile::NamedTempFile::new_in(
-                path.parent().unwrap_or(std::path::Path::new(".")),
-            )?;
-            selected.write(std::io::BufWriter::new(&mut tmp))?;
-            tmp.persist_noclobber(path)?;
+            selected.save_csv(path, &Default::default())?;
             let present = world.count_selected(&selected);
             let positions = selected
                 .regions

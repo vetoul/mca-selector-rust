@@ -4,8 +4,9 @@ use crate::{
     selection::{Mask, Region, Selection},
     tiles::{Display, Tiles, WIDTH},
     world::World,
+    write_progress::WriteProgress,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use rayon::prelude::*;
 use std::{collections::BTreeMap, io::Write, path::Path};
 
@@ -72,6 +73,7 @@ impl Layout {
         out: &mut impl Write,
         workers: &mut [Tiles],
         overlay: Option<Overlay>,
+        progress: &WriteProgress,
     ) -> Result<()> {
         // Keep strips chunk-aligned. A strip never crosses a region boundary.
         let strip_rows = (STRIP_BYTES / (self.width * 64))
@@ -80,7 +82,9 @@ impl Layout {
         let mut pixels = vec![0; strip_rows * self.width * 64];
         let mut top = self.top;
         let bottom = top + (self.height / 16) as i32;
+        progress.layer("PNG", self.height)?;
         while top < bottom {
+            progress.check()?;
             let rows = (32 - top.rem_euclid(32))
                 .min(bottom - top)
                 .min(strip_rows as i32);
@@ -88,6 +92,7 @@ impl Layout {
             strip.fill(0);
             if let Some(columns) = self.rows.get(&(top >> 5)) {
                 for batch in columns.chunks(workers.len()) {
+                    progress.check()?;
                     let images = workers
                         .par_iter_mut()
                         .zip(batch.par_iter())
@@ -104,7 +109,9 @@ impl Layout {
                     }
                 }
             }
+            progress.check()?;
             out.write_all(strip)?;
+            progress.advance(rows as usize * 16);
             top += rows;
         }
         Ok(())
@@ -129,32 +136,49 @@ pub fn export_with_overlay(
     display: Display,
     overlay: Option<Overlay>,
 ) -> Result<()> {
-    ensure!(!output.try_exists()?, "output already exists");
-    let layout = Layout::new(world.selected(selection))?;
-    let workers = layout
-        .rows
-        .values()
-        .map(Vec::len)
-        .max()
-        .unwrap_or(1)
-        .min(rayon::current_num_threads())
-        .min(4);
-    let mut workers = (0..workers)
-        .map(|_| Tiles::open_world(world, db, display))
-        .collect::<Result<Vec<_>>>()?;
-    let mut temp =
-        tempfile::NamedTempFile::new_in(output.parent().context("invalid output path")?)?;
-    {
-        let mut encoder = png::Encoder::new(&mut temp, layout.width as u32, layout.height as u32);
+    export_tracked(
+        world,
+        selection,
+        output,
+        db,
+        display,
+        overlay,
+        &WriteProgress::default(),
+    )
+}
+
+/// Reports progress in encoded scanlines. Completed cache entries are reusable.
+pub fn export_tracked(
+    world: &World,
+    selection: &Selection,
+    output: &Path,
+    db: &Path,
+    display: Display,
+    overlay: Option<Overlay>,
+    progress: &WriteProgress,
+) -> Result<()> {
+    progress.save_file(output, |file| {
+        let layout = Layout::new(world.selected(selection))?;
+        let workers = layout
+            .rows
+            .values()
+            .map(Vec::len)
+            .max()
+            .unwrap_or(1)
+            .min(rayon::current_num_threads())
+            .min(4);
+        let mut workers = (0..workers)
+            .map(|_| Tiles::open_world(world, db, display))
+            .collect::<Result<Vec<_>>>()?;
+        let mut encoder = png::Encoder::new(file, layout.width as u32, layout.height as u32);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
         encoder.set_compression(png::Compression::Fast);
         let mut png = encoder.write_header()?;
         let mut stream = png.stream_writer_with_size(128 * 1024)?;
-        layout.write(&mut stream, &mut workers, overlay)?;
+        layout.write(&mut stream, &mut workers, overlay, progress)?;
         stream.finish()?;
         png.finish()?;
-    }
-    temp.persist_noclobber(output)?;
-    Ok(())
+        Ok(())
+    })
 }

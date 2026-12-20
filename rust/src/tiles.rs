@@ -1,8 +1,9 @@
-pub use crate::map_export::{export_image, export_with_overlay};
+pub use crate::map_export::{export_image, export_tracked, export_with_overlay};
 use crate::overlay::Overlay;
 use crate::region::Reader;
 use crate::selection::{Region, Selection};
 use crate::world::World;
+use crate::write_progress::WriteProgress;
 use anyhow::{Result, ensure};
 pub use conic_worldmap::VerticalView;
 use conic_worldmap::{RenderOptions, RenderRequest, WorldError, render_streamed_in_order};
@@ -206,13 +207,28 @@ impl Tiles {
         display: Display,
         selection: &Selection,
     ) -> Result<usize> {
+        Self::warm_tracked(world, db, display, selection, &WriteProgress::default())
+    }
+
+    /// Each tile has its own cache transaction. Stopping a warm-up leaves
+    /// completed entries intact for the next visit.
+    pub fn warm_tracked(
+        world: &World,
+        db: &Path,
+        display: Display,
+        selection: &Selection,
+        progress: &WriteProgress,
+    ) -> Result<usize> {
+        let _active = progress.begin()?;
         let regions = world
             .regions
             .keys()
             .copied()
             .filter(|&pos| !selection.mask(pos).is_empty())
             .collect::<Vec<_>>();
+        progress.layer("cache", regions.len())?;
         if regions.is_empty() {
+            progress.publishing()?;
             return Ok(0);
         }
         let jobs = rayon::current_num_threads().min(4);
@@ -221,7 +237,9 @@ impl Tiles {
         let first = Self::open_world(world, db, display)?;
         if jobs == 1 || regions.len() == 1 {
             for &region in &regions {
+                progress.check()?;
                 first.tile(region)?;
+                progress.prepared();
             }
         } else {
             regions
@@ -229,11 +247,14 @@ impl Tiles {
                 .try_for_each(|chunk| -> Result<()> {
                     let cache = Self::open_world(world, db, display)?;
                     for &region in chunk {
+                        progress.check()?;
                         cache.tile(region)?;
+                        progress.prepared();
                     }
                     Ok(())
                 })?;
         }
+        progress.publishing()?;
         Ok(regions.len())
     }
 

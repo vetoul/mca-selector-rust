@@ -1,5 +1,5 @@
-//! Cooperative cancellation for staged copies. Only the worker publishing
-//! the finished output can move a running operation past the cancellation point.
+//! Shared progress for world copies, CSV, PNG and terrain-cache jobs.
+//! Publication and cancellation must never both succeed.
 use anyhow::{Result, ensure};
 use std::sync::{
     Mutex,
@@ -50,7 +50,8 @@ impl WriteProgress {
     }
 
     /// A successful request guarantees this operation will never publish
-    /// its temporary directory. The worker may still have files to close.
+    /// its temporary file or directory. In-flight workers still have files
+    /// to close. Cache entries are independent and may remain available.
     pub fn cancel(&self) -> bool {
         let mut phase = self.phase.lock().unwrap_or_else(|e| e.into_inner());
         if !phase.cancellable() {
@@ -67,6 +68,23 @@ impl WriteProgress {
 
     pub(crate) fn check(&self) -> Result<()> {
         ensure!(!self.cancelled(), "Save cancelled");
+        Ok(())
+    }
+
+    /// The temporary file stays in the destination directory. An error,
+    /// including cancellation after the very last row, drops it unpublished.
+    pub(crate) fn save_file(
+        &self,
+        output: &std::path::Path,
+        write: impl FnOnce(&mut std::fs::File) -> Result<()>,
+    ) -> Result<()> {
+        let _active = self.begin()?;
+        ensure!(!output.try_exists()?, "output already exists");
+        let parent = output.parent().unwrap_or_else(|| std::path::Path::new("."));
+        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+        write(temp.as_file_mut())?;
+        self.publishing()?;
+        temp.persist_noclobber(output)?;
         Ok(())
     }
 
@@ -90,7 +108,11 @@ impl WriteProgress {
     }
 
     pub(super) fn prepared(&self) {
-        self.done.fetch_add(1, Ordering::Relaxed);
+        self.advance(1);
+    }
+
+    pub(crate) fn advance(&self, amount: usize) {
+        self.done.fetch_add(amount, Ordering::Relaxed);
         #[cfg(test)]
         if self.cancel_after_first {
             self.cancel();
@@ -176,6 +198,80 @@ mod tests {
         assert_eq!(World::open(&dst)?.count, 4);
         assert_eq!(progress.phase(), Phase::Finished);
         assert!(!progress.cancel());
+        Ok(())
+    }
+
+    fn stop_after_first() -> WriteProgress {
+        WriteProgress {
+            cancel_after_first: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn interrupted_image_and_csv_leave_no_partial_output() -> Result<()> {
+        use crate::{fixture, selection::Selection, tiles, world::World};
+        let dir = tempfile::tempdir()?;
+        let paths = tempfile::tempdir()?;
+        let src = dir.path().join("world");
+        fixture::generate(&src, 2, false)?;
+        let world = World::open(&src)?;
+        let all = Selection {
+            inverted: true,
+            ..Default::default()
+        };
+        let selection = world.selected(&all);
+        let db = dir.path().join("terrain.db");
+        let png = paths.path().join("map.png");
+        let csv = paths.path().join("chunks.csv");
+        let p = stop_after_first();
+        assert!(
+            tiles::export_tracked(&world, &all, &png, &db, Default::default(), None, &p).is_err()
+        );
+        assert!(p.cancelled());
+        let p = stop_after_first();
+        assert!(selection.save_csv(&csv, &p).is_err());
+        assert!(p.cancelled());
+        assert_eq!(std::fs::read_dir(paths.path())?.count(), 0);
+
+        tiles::export_image(&world, &all, &png, &db, Default::default())?;
+        selection.save_csv(&csv, &Default::default())?;
+        let mut expected = Vec::new();
+        selection.write(&mut expected)?;
+        assert!(all.save_csv(&csv, &Default::default()).is_err());
+        assert_eq!(std::fs::read(csv)?, expected);
+        assert_eq!(&std::fs::read(png)?[..8], b"\x89PNG\r\n\x1a\n");
+        Ok(())
+    }
+
+    #[test]
+    fn cancelled_cache_build_can_resume_from_the_finished_tiles() -> Result<()> {
+        use crate::{fixture, selection::Selection, tiles::Tiles, world::World};
+        let dir = tempfile::tempdir()?;
+        let src = dir.path().join("world");
+        fixture::generate(&src, 2, false)?;
+        let world = World::open(&src)?;
+        let all = Selection {
+            inverted: true,
+            ..Default::default()
+        };
+        let db = dir.path().join("cache.db");
+        let progress = stop_after_first();
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build()?;
+        let result =
+            pool.install(|| Tiles::warm_tracked(&world, &db, Default::default(), &all, &progress));
+        assert!(progress.cancelled());
+        assert!(result.is_err());
+        let rows = || -> Result<i64> {
+            Ok(rusqlite::Connection::open(&db)?.query_row(
+                "SELECT COUNT(*) FROM tiles",
+                [],
+                |r| r.get(0),
+            )?)
+        };
+        assert_eq!(rows()?, 1);
+        assert_eq!(Tiles::warm(&world, &db, Default::default(), &all)?, 4);
+        assert_eq!(rows()?, 4);
         Ok(())
     }
 

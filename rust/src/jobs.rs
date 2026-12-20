@@ -77,7 +77,6 @@ pub enum Update {
 pub enum Message {
     Fields(Result<mca_selector::changes::fields::Current>),
     Job(Result<Update>),
-    Writing(Arc<operations::WriteProgress>),
     Tiles(u64, Vec<(Region, Result<Image>)>),
     Markers(u64, Region, Result<mca_selector::structures::Markers>),
 }
@@ -105,22 +104,19 @@ fn reload(previous: &World) -> Result<Update> {
 }
 
 fn save_copy(
-    tx: &async_channel::Sender<Message>,
+    progress: &operations::WriteProgress,
     world: &World,
     selection: &Selection,
     edit: Edit,
     path: &Path,
 ) -> Result<()> {
-    let progress = Arc::new(operations::WriteProgress::default());
-    tx.try_send(Message::Writing(progress.clone()))
-        .map_err(|_| anyhow::anyhow!("Editor closed before save"))?;
-    operations::apply_tracked(world, selection, edit, path, 4, &progress)
+    operations::apply_tracked(world, selection, edit, path, 4, progress)
 }
 
 pub fn save_document(
     world: Arc<World>,
     document: mca_selector::tags::Document,
-    tx: &async_channel::Sender<Message>,
+    progress: &operations::WriteProgress,
 ) -> Result<Update> {
     anyhow::ensure!(document.dirty(), "No tag changes to save");
     let Some(path) = rfd::FileDialog::new()
@@ -132,7 +128,7 @@ pub fn save_document(
     };
     let mut selection = Selection::default();
     selection.set(document.x, document.z, true);
-    save_copy(tx, &world, &selection, Edit::Tags(&document), &path)?;
+    save_copy(progress, &world, &selection, Edit::Tags(&document), &path)?;
     Ok(Update::SavedTags(path))
 }
 
@@ -166,6 +162,15 @@ pub enum Command {
     Warm,
     Swap,
     Change,
+}
+
+impl Command {
+    pub fn writes(self) -> bool {
+        !matches!(
+            self,
+            Self::Open | Self::Reload | Self::Dimension | Self::Load(_) | Self::Source
+        )
+    }
 }
 
 #[derive(Clone)]
@@ -245,7 +250,7 @@ pub fn run(
     display: tiles::Display,
     tools: Tools,
     overlay: Option<Overlay>,
-    tx: &async_channel::Sender<Message>,
+    progress: &operations::WriteProgress,
 ) -> Result<Update> {
     let dialog = rfd::FileDialog::new();
     match action {
@@ -295,11 +300,12 @@ pub fn run(
             inverted: true,
             ..Default::default()
         };
-        let rendered = Tiles::warm(
+        let rendered = Tiles::warm_tracked(
             &w,
             &tiles::cache_path()?,
             display,
             if count == 0 { &all } else { &selection },
+            progress,
         )?;
         return Ok(Update::Done(format!(
             "Rendered {rendered} region{}",
@@ -378,26 +384,23 @@ pub fn run(
         return Ok(Update::Cancelled);
     };
     match action {
-        Command::Save => {
-            let mut tmp = tempfile::NamedTempFile::new_in(path.parent().context("invalid file")?)?;
-            selection.write(std::io::BufWriter::new(&mut tmp))?;
-            tmp.persist_noclobber(&path)?;
-        }
-        Command::Image => tiles::export_with_overlay(
+        Command::Save => selection.save_csv(&path, progress)?,
+        Command::Image => tiles::export_tracked(
             &w,
             &selection,
             &path,
             &tiles::cache_path()?,
             display,
             overlay,
+            progress,
         )?,
         Command::Export | Command::ExportMatches => {
-            save_copy(tx, &w, &selection, Edit::Export, &path)?
+            save_copy(progress, &w, &selection, Edit::Export, &path)?
         }
         Command::Paste => {
             let source = tools.clipboard.context("Missing source")?;
             save_copy(
-                tx,
+                progress,
                 &w,
                 &source.chunks,
                 Edit::Paste {
@@ -411,20 +414,20 @@ pub fn run(
             )?;
         }
         Command::Change => save_copy(
-            tx,
+            progress,
             &w,
             &selection,
             Edit::Change(&changes.context("Missing fields")?),
             &path,
         )?,
-        Command::Swap => save_copy(tx, &w, &selection, Edit::Swap, &path)?,
+        Command::Swap => save_copy(progress, &w, &selection, Edit::Swap, &path)?,
         Command::Compact => {
             let all = Selection {
                 inverted: true,
                 ..Default::default()
             };
             save_copy(
-                tx,
+                progress,
                 &w,
                 if count == 0 { &all } else { &selection },
                 Edit::Compact,
@@ -432,7 +435,7 @@ pub fn run(
             )?;
         }
         Command::Delete | Command::TrimMatches => {
-            save_copy(tx, &w, &selection, Edit::Delete, &path)?
+            save_copy(progress, &w, &selection, Edit::Delete, &path)?
         }
         _ => unreachable!(),
     }

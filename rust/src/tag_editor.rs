@@ -126,6 +126,10 @@ impl Editor {
             tags::length(root).unwrap_or_default()
         }
     }
+    pub(super) fn dirty(&self) -> bool {
+        self.doc.dirty()
+    }
+
     pub(super) fn can_set(&self) -> bool {
         self.selected.is_some()
             && (self.packing.is_some()
@@ -365,9 +369,9 @@ impl Studio {
             }
             Tool::Save => {
                 let doc = state.doc.clone();
-                let tx = self.tx.clone();
+                let progress = self.prepare_output();
                 self.start("Saving edited copy…", move || {
-                    jobs::save_document(world, doc, &tx)
+                    jobs::save_document(world, doc, &progress)
                 });
             }
             _ => match state.apply(tool, &mut self.tags) {

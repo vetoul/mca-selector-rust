@@ -1,3 +1,4 @@
+use crate::write_progress::WriteProgress;
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::BTreeMap,
@@ -298,11 +299,23 @@ impl Selection {
         }
         Ok(selection)
     }
-    pub fn write(&self, mut out: impl Write) -> Result<()> {
+    pub fn write(&self, out: impl Write) -> Result<()> {
+        self.write_rows(out, None)
+    }
+    pub fn save_csv(&self, output: &Path, progress: &WriteProgress) -> Result<()> {
+        progress.save_file(output, |file| {
+            progress.layer("CSV", self.regions.len())?;
+            self.write_rows(std::io::BufWriter::new(file), Some(progress))
+        })
+    }
+    fn write_rows(&self, mut out: impl Write, progress: Option<&WriteProgress>) -> Result<()> {
         if self.inverted {
             writeln!(out, "inverted")?;
         }
         for (&r, mask) in &self.regions {
+            if let Some(p) = progress {
+                p.check()?;
+            }
             if *mask == Mask::FULL {
                 writeln!(out, "{};{}", r.0, r.1)?;
             } else {
@@ -310,6 +323,9 @@ impl Selection {
                     let (x, z) = r.chunk(i);
                     writeln!(out, "{};{};{x};{z}", r.0, r.1)?;
                 }
+            }
+            if let Some(p) = progress {
+                p.prepared();
             }
         }
         out.flush()?;

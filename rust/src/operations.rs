@@ -19,9 +19,7 @@ use std::{
 
 #[path = "script_writer.rs"]
 mod script_writer;
-#[path = "write_progress.rs"]
-mod write_progress;
-pub use write_progress::{Phase, WriteProgress};
+pub use crate::write_progress::{Phase, WriteProgress};
 
 pub enum Edit<'a> {
     Export,
