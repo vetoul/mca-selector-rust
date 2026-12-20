@@ -201,6 +201,21 @@ impl Reader {
         }
         Ok(method)
     }
+    /// All declared sectors are disjoint and in range after header validation.
+    /// Require a fully occupied header and no holes or trailing sectors before
+    /// moving a whole file between saves. Free space may contain deleted data.
+    pub(crate) fn fully_allocated(&self) -> Result<bool> {
+        if self.mask != Mask::FULL {
+            return Ok(false);
+        }
+        let sectors = self
+            .slots
+            .iter()
+            .map(|slot| u64::from(slot.sectors))
+            .sum::<u64>();
+        Ok(self.file.get_ref().metadata()?.len() == (sectors + 2) * SECTOR as u64)
+    }
+
     /// Copy untouched regions in disk order, including unused sectors, and
     /// validate the record prefixes while the bytes pass through the buffer.
     pub(crate) fn copy_intact(

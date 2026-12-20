@@ -207,3 +207,62 @@ fn missing_external_record_aborts_publication() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn import_intact_only_when_no_unused_sectors_or_slot_edits() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let src = temp.path().join("source");
+    let dst = temp.path().join("destination");
+    fs::create_dir_all(src.join("region"))?;
+    fs::create_dir_all(dst.join("region"))?;
+    let path = Path::new("region/r.0.0.mca");
+    let mut writer = Writer::create(&src.join(path))?;
+    let mut selection = Selection::default();
+    for i in (0..1024).rev() {
+        let (x, z) = Region(0, 0).chunk(i);
+        selection.set(x, z, true);
+        let tag = fastnbt::nbt!({"xPos":x,"zPos":z,"DataVersion":3465});
+        let encoded = mca_selector::region::encode(&fastnbt::to_bytes(&tag)?)?;
+        writer.push(i, i as u32, &encoded)?;
+    }
+    writer.finish()?;
+    let pristine = fs::read(src.join(path))?;
+    let world = World::open(&dst)?;
+    let import = |name: &str, selected: &Selection| -> Result<_> {
+        let output = temp.path().join(name);
+        let input = World::open(&src)?;
+        apply(
+            &world,
+            selected,
+            Edit::Import {
+                source: &input,
+                overwrite: false,
+            },
+            &output,
+        )?;
+        Ok(output)
+    };
+    let full = import("full", &selection)?;
+    assert!(
+        fs::read(full.join(path))? == pristine,
+        "physical order changed"
+    );
+    let mut partial = selection.clone();
+    partial.set(0, 0, false);
+    let limited = import("partial", &partial)?;
+    let reader = Reader::open(&limited.join("region"), Region(0, 0))?;
+    assert_eq!(reader.mask.len(), 1023);
+    assert!(!reader.mask.contains(0));
+    // Unallocated sectors can contain payloads from deleted chunks.
+    let mut fragmented = pristine.clone();
+    fragmented.extend_from_slice(&[0x55; 4096]);
+    fs::write(src.join(path), &fragmented)?;
+    let packed = import("repacked", &selection)?;
+    assert_eq!(
+        fs::metadata(packed.join(path))?.len(),
+        pristine.len() as u64
+    );
+    assert_eq!(record(&src, "region", 2)?, record(&packed, "region", 2)?);
+    assert!(fs::read(src.join(path))? == fragmented);
+    Ok(())
+}

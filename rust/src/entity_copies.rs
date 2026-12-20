@@ -55,7 +55,7 @@ impl Transfer<'_> {
         if same_files && offset == (0, 0) && sections.is_none_or(|s| s.shift == 0) {
             return Ok(());
         }
-        let identity_only = offset == (0, 0) && sections.is_none() && !self.cross_dimension();
+        let identity_only = sections.is_none() && self.same_location();
         let from = self.origins(progress)?;
         progress.layer("entity IDs", from.regions.len())?;
         // Fold results into the final index a region at a time. The total

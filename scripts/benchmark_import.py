@@ -61,7 +61,12 @@ def main():
     for param in ("rust", "jar", "fixture"):
         parser.add_argument(param, type=Path)
     parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--baseline-only", action="store_true",
+                        help="compare two Rust builds and skip Java")
+    parser.add_argument("--runs", type=int, default=6)
     args = parser.parse_args()
+    if args.runs < 1 or (args.baseline_only and args.baseline is None):
+        parser.error("positive --runs required, --baseline-only needs --baseline")
     source = args.fixture.resolve()
     assert not (source / "entities").exists() and not (source / "poi").exists()
     files = sorted((source / "region").glob("r.*.*.mca"))
@@ -71,9 +76,11 @@ def main():
     commands = {"rust": [args.rust.resolve()], "java": ["java", "-jar", args.jar.resolve()]}
     if args.baseline:
         commands["baseline"] = [args.baseline.resolve()]
+    if args.baseline_only:
+        del commands["java"]
     values = {k: [] for k in commands}
     verified = set()
-    for pair in range(7):
+    for pair in range(args.runs + 1):
         order = list(commands)
         if pair % 2 == 0:
             order.reverse()

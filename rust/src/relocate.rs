@@ -99,6 +99,9 @@ impl<'a> Transfer<'a> {
             dimensions: dimensions(source, dst),
         })
     }
+    pub(crate) fn same_location(&self) -> bool {
+        matches!(self.mapping, Mapping::Translate((0, 0))) && !self.cross_dimension()
+    }
     pub(crate) fn cross_dimension(&self) -> bool {
         self.dimensions
             .as_ref()

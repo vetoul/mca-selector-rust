@@ -190,6 +190,9 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
         Edit::Paste { sections, .. } => *sections,
         _ => None,
     };
+    let identities = transfer
+        .map(|plan| plan.identity_edits(layer, r))
+        .unwrap_or_default();
     let partial = sections.is_some_and(|s| !s.all());
     match edit {
         Edit::Export => keep = keep.intersect(selected),
@@ -197,6 +200,20 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
         _ => {
             if let Some(plan) = transfer {
                 let targets = plan.targets.mask(r);
+                if targets == Mask::FULL
+                    && plan.same_location()
+                    && sections.is_none()
+                    && identities.is_empty()
+                {
+                    let Some(file) = maybe_open(plan.source, layer, r)? else {
+                        ensure!(layer != "region", "source region disappeared during import");
+                        return Ok(None);
+                    };
+                    if file.fully_allocated()? {
+                        return file.copy_intact(dst, progress).map(Some);
+                    }
+                    incoming.insert(r, Some(file));
+                }
                 keep = keep.intersect(targets.inverted());
                 for i in targets.indices() {
                     let src = plan.origin(r.chunk(i));
@@ -222,9 +239,6 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
     if keep.is_empty() && add.is_empty() {
         return Ok(None);
     }
-    let identities = transfer
-        .map(|plan| plan.identity_edits(layer, r))
-        .unwrap_or_default();
     let mut writer = Writer::create(&dst.join(r.name()))?;
     let (mut buf, mut nbt) = (Vec::new(), Vec::new());
     let mut old_record = Vec::new();
