@@ -13,7 +13,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     rc::Rc,
-    sync::{Arc, mpsc},
+    sync::Arc,
 };
 
 #[path = "coordinates.rs"]
@@ -196,8 +196,9 @@ struct Studio {
     editing: Option<Editing>,
     status: String,
     error: bool,
-    tx: mpsc::Sender<Message>,
-    rx: mpsc::Receiver<Message>,
+    tx: async_channel::Sender<Message>,
+    inbox: VecDeque<Message>,
+    progress_timer: bool,
     busy: bool,
     cache_clear: CacheClear,
     epoch: u64,
@@ -218,7 +219,26 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (tx, rx) = mpsc::channel();
+        // Only the UI schedules work. The number of outstanding messages is
+        // bounded by tile batches, two marker jobs and one foreground command.
+        let (tx, rx) = async_channel::unbounded();
+        cx.spawn(async move |this, cx| {
+            while let Ok(message) = rx.recv().await {
+                if this
+                    .update(cx, |studio, cx| {
+                        studio.inbox.push_back(message);
+                        while let Ok(next) = rx.try_recv() {
+                            studio.inbox.push_back(next);
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let mut studio = Self {
@@ -235,7 +255,8 @@ impl Studio {
             languages_open: false,
             grab: None,
             tx,
-            rx,
+            inbox: VecDeque::new(),
+            progress_timer: false,
             world: None,
             camera: Camera::default(),
             bounds: Default::default(),
@@ -295,7 +316,7 @@ impl Studio {
         std::thread::spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("Background task failed")));
-            let _ = tx.send(Message::Job(result));
+            let _ = tx.try_send(Message::Job(result));
         });
     }
     fn reset_tiles(&mut self, window: &mut Window) {
@@ -348,7 +369,7 @@ impl Studio {
         }
     }
     fn poll(&mut self, win: &mut Window, cx: &mut Context<Self>) {
-        while let Ok(msg) = self.rx.try_recv() {
+        while let Some(msg) = self.inbox.pop_front() {
             match msg {
                 Message::Job(result) => {
                     self.busy = false;
@@ -1103,9 +1124,6 @@ impl Render for Studio {
         self.camera.height = (f32::from(sz.height) - 96.).max(1.) as f64;
         self.poll(window, cx);
         if let Some(editor) = &self.inspector {
-            if self.busy || !self.pending.is_empty() || !self.scanning.is_empty() {
-                window.request_animation_frame();
-            }
             return self.tag_panel(editor, cx);
         }
         let mut scene = self.scene(window);
@@ -1121,8 +1139,22 @@ impl Render for Studio {
                 self.pending.len(),
             );
         }
-        if self.busy || !self.pending.is_empty() || !self.scanning.is_empty() {
-            window.request_animation_frame();
+        // Scans update an atomic counter between completion messages.
+        // Redraw their status at most ten times per second when otherwise idle.
+        if self.filtering.is_some() && !self.progress_timer {
+            self.progress_timer = true;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(100))
+                    .await;
+                let _ = this.update(cx, |studio, cx| {
+                    studio.progress_timer = false;
+                    if studio.filtering.is_some() {
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
         }
         let world_name = self
             .world

@@ -2956,6 +2956,7 @@ name = "mca-selector"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-channel",
  "bytemuck",
  "cesu8",
  "clap",

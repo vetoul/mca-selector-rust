@@ -8,9 +8,10 @@ publish = false
 [features]
 default = ["desktop"]
 windowed = ["desktop"]
-desktop = ["dep:clipboard-win", "dep:cesu8", "dep:dunce", "dep:serde_json", "dep:image", "dep:gpui", "dep:gpui_platform", "dep:rfd", "dep:wgpu", "dep:pollster"]
+desktop = ["dep:async-channel", "dep:clipboard-win", "dep:cesu8", "dep:dunce", "dep:serde_json", "dep:image", "dep:gpui", "dep:gpui_platform", "dep:rfd", "dep:wgpu", "dep:pollster"]
 
 [dependencies]
+async-channel = { version = "2.5", optional = true }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 conic-worldmap = { git = "https://github.com/vetoul/conic-worldmap", rev = "0a2f41920fbf5361a238af327ce21f464938dae3" }

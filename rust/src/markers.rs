@@ -73,7 +73,7 @@ impl Studio {
                     rayon::spawn(move || {
                         let result = std::panic::catch_unwind(|| structures::read(&root, r))
                             .unwrap_or_else(|_| Err(anyhow::anyhow!("Structure reader failed")));
-                        let _ = tx.send(Message::Markers(epoch, r, result));
+                        let _ = tx.try_send(Message::Markers(epoch, r, result));
                     });
                 }
                 continue;

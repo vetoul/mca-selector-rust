@@ -125,7 +125,7 @@ impl Studio {
                 self.batches += 1;
                 rayon::spawn(move || {
                     let result = jobs::render_batch(&root, &regions, overlay, display, p.stride);
-                    let _ = tx.send(Message::Tiles(epoch, result));
+                    let _ = tx.try_send(Message::Tiles(epoch, result));
                 });
             }
         }
