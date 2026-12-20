@@ -16,6 +16,7 @@ Open **MCA Selector.exe**, then choose **Open world** or **Try sample world**. T
 | Ctrl+A, I, C, Ctrl+Z | Select all, invert, clear, undo |
 | Ctrl+C, Ctrl+V | Copy existing chunks, then place them in the current world or another open world |
 | Drag preview, arrow keys, Esc | Position the import, nudge one chunk, cancel placement |
+| Ctrl+E | Inspect the single selected chunk in the NBT editor |
 | Page Up, Page Down | Raise or lower the Y limit |
 | Top, Layer, Caves | Show the surface, one horizontal slice, or the first floor below a roof and gap |
 | Click filter, type or paste, Enter | Replace the filter and run it |
@@ -23,6 +24,8 @@ Open **MCA Selector.exe**, then choose **Open world** or **Try sample world**. T
 The activity overlay uses inhabited ticks from 0 to 12,000. PNG export uses terrain with the current height and shading settings. It excludes interface overlays and leaves gaps between selected chunks transparent. The preview switches to region coverage when more than 64 regions are visible. Zoom in to load terrain. Cached terrain and the sample live under `%LOCALAPPDATA%\MCA Selector`.
 
 **Tools** opens the copy and edit panel. Use **Import folder** to load a source at its original coordinates or copy a selection and press **Ctrl+V** to center it on the map. The gold area shows the source footprint. Set **Source sections** to an inclusive range or leave `:` to import all. The Y controls shift content by 16 blocks per step. Press **Ctrl+V** again to save a new world. Overwrite is off by default. **Limit to selection** clips the destination. The clipboard is local to this app instance and references the source files. Keep the source available and closed. The same panel can swap two selected chunks, apply field changes and compact a world.
+
+**Edit chunk NBT** opens terrain and any available POI and entity records. Choose a row and use **Open tag** to navigate compounds, lists and arrays. The editor shows 10 entries at a time. Edit scalars using SNBT syntax such as `123L`, `1b`, or `"minecraft:full"`. Use **Set value** to stage a change. You can add, rename and delete named tags, and append or reorder indexed items. **Ctrl+Z** undoes a staged change. **Ctrl+S** saves a separate world. The editor checks binary round trips and detects changed source records. It cannot validate arbitrary Minecraft or mod schemas.
 
 **Export chunks** produces region files for importing. **Save copy without selection** produces a new world directory with selected records omitted in the active dimension. Select a new, unused output name outside the input directory.
 
@@ -72,7 +75,7 @@ The ignored test needs a Direct3D 12 adapter. The package is written to `target/
 
 ## Coverage and limitations
 
-The automated suite uses synthetic fixtures. Independent checks include Java 2.9 CSV comparisons, cross-codec reads, renderer pixel comparisons, malformed regions, external records, staged outputs and cross-dimension preservation. The executable is a preview. Known gaps include partial imports with structures and legacy 3D biome arrays, system clipboard interchange, the general NBT tree editor, scripted filters, some older block and biome mappings, advanced overlays, preferences, translations and broad real-save testing. Do not use it as the only copy of a world.
+The automated suite uses synthetic fixtures. Independent checks include Java 2.9 CSV comparisons, cross-codec reads, renderer pixel comparisons, malformed regions, external records, staged outputs and cross-dimension preservation. The executable is a preview. Known gaps include partial imports with structures and legacy 3D biome arrays, system clipboard interchange, drag-and-drop tag moves and packed-bit array views, scripted filters, some older block and biome mappings, advanced overlays, preferences, translations and broad real-save testing. Do not use it as the only copy of a world.
 
 ## Attribution
 

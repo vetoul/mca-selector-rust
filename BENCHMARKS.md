@@ -71,3 +71,5 @@ On the 16-region island fixture, Java 2.9 and Rust matched for circle, inhabited
 * With `minecraft:full`, the 2.9 border filter selected all 16,384 chunks for `Border > 0`. Rust selected the 508 perimeter chunks. Testing the [proposed Java fix](https://github.com/Querz/mcaselector/pull/637) on the release classpath produced the same 508 coordinates. Separate one-region checks preserved the results for `full` and `features`.
 
 A vertical import moved all 1,024 chunks of a generated region by +32 chunks on X and +3 sections on Y. The 512 × 512 PNG of layer 52 in the original matched layer 100 in the new region byte for byte. Java 2.9 selected the expected 256 sand chunks in that region. The automated section tests cover partial merges, negative heights, nested passengers, POI, ticks, block entities, missing sidecars, post-processing lists and out-of-range rollback.
+
+A desktop NBT editor smoke test changed InhabitedTime to 726543L at (9, −8) in a fresh copy of the island map. Java 2.9 returned just that coordinate. Only r.0.-1.mca differed from the source. Automated tests cover lists, arrays, compounds, multi-layer persistence and rejection of stale source data.

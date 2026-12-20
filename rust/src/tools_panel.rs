@@ -36,6 +36,12 @@ impl Studio {
                             .into(),
                     ))
                     .child(divider())
+                    .child(button(
+                        cx,
+                        "Edit chunk NBT",
+                        Action::Tag(Tool::Open),
+                        self.count == 1,
+                    ))
                     .child(label("COPY AND IMPORT"))
                     .child(
                         row()

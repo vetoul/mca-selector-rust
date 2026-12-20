@@ -20,6 +20,8 @@ pub enum Update {
     Opened(Arc<World>),
     Selection(Selection),
     Copied(Clipboard),
+    Inspected(mca_selector::tags::Document),
+    SavedTags(PathBuf),
     Done(String),
     Cancelled,
 }
@@ -30,6 +32,21 @@ pub enum Message {
 
 pub fn open(path: PathBuf) -> Result<Update> {
     Ok(Update::Opened(Arc::new(World::open(&path)?)))
+}
+
+pub fn save_document(world: Arc<World>, document: mca_selector::tags::Document) -> Result<Update> {
+    anyhow::ensure!(document.dirty(), "No tag changes to save");
+    let Some(path) = rfd::FileDialog::new()
+        .set_title("Save as a new world outside the original")
+        .set_file_name("Edited chunk")
+        .save_file()
+    else {
+        return Ok(Update::Cancelled);
+    };
+    let mut selection = Selection::default();
+    selection.set(document.x, document.z, true);
+    operations::apply(&world, &selection, Edit::Tags(&document), &path)?;
+    Ok(Update::SavedTags(path))
 }
 
 pub fn demo() -> Result<Update> {

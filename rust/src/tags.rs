@@ -343,6 +343,13 @@ impl Document {
         layer.edited = Some(encoded.into());
         Ok(())
     }
+    pub fn edit_bytes(&self) -> usize {
+        self.layers
+            .iter()
+            .filter_map(|l| l.edited.as_ref())
+            .map(|b| b.len())
+            .sum()
+    }
     pub fn dirty(&self) -> bool {
         self.layers.iter().any(|l| l.edited.is_some())
     }

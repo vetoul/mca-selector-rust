@@ -5,6 +5,8 @@ pub(super) enum Field {
     Query,
     Changes,
     Sections,
+    Name,
+    Value,
 }
 
 pub(super) struct Editing {
@@ -20,6 +22,8 @@ impl Studio {
             Field::Query => &mut self.query,
             Field::Changes => &mut self.tools.fields,
             Field::Sections => &mut self.tools.sections,
+            Field::Name => &mut self.tag_name,
+            Field::Value => &mut self.tag_value,
         }
     }
     pub(super) fn edit(&mut self, field: Field) {
@@ -36,6 +40,8 @@ impl Studio {
             Field::Query => ("query", &self.query),
             Field::Changes => ("fields", &self.tools.fields),
             Field::Sections => ("sections", &self.tools.sections),
+            Field::Name => ("tag-name", &self.tag_name),
+            Field::Value => ("tag-value", &self.tag_value),
         };
         let active = self.editing.as_ref().filter(|v| v.field == kind);
         let mut text = value.clone();
@@ -99,7 +105,7 @@ impl Studio {
                 match edit.field {
                     Field::Query => self.act(Action::Job(Command::Filter), win, cx),
                     Field::Changes => self.act(Action::Job(Command::Change), win, cx),
-                    Field::Sections => {}
+                    Field::Sections | Field::Name | Field::Value => {}
                 }
                 return;
             }

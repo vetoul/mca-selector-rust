@@ -18,9 +18,12 @@ use std::{
 
 #[path = "inputs.rs"]
 mod inputs;
+#[path = "tag_editor.rs"]
+mod tag_editor;
 #[path = "tools_panel.rs"]
 mod tools_panel;
 use inputs::{Editing, Field};
+use tag_editor::{Editor, Tool};
 
 const BASE: u32 = 0x10171f;
 const PANEL: u32 = 0x18212b;
@@ -77,6 +80,7 @@ enum Action {
     Fit,
     Zoom(f64),
     Edit(Field),
+    Tag(Tool),
     Vertical(i32),
     Tools,
     Copy,
@@ -92,6 +96,9 @@ enum Action {
 struct Studio {
     focus: FocusHandle,
     tools: jobs::Tools,
+    inspector: Option<Editor>,
+    tag_name: String,
+    tag_value: String,
     tools_open: bool,
     grab: Option<(i32, i32)>,
     world: Option<Arc<World>>,
@@ -134,6 +141,9 @@ impl Studio {
         let mut studio = Self {
             focus,
             tools: Default::default(),
+            inspector: None,
+            tag_name: String::new(),
+            tag_value: String::new(),
             tools_open: false,
             grab: None,
             tx,
@@ -243,6 +253,18 @@ impl Studio {
                             self.tools_open = true;
                             self.pan = false;
                             self.status = "Source ready at original coordinates".into();
+                        }
+                        Ok(Update::Inspected(doc)) => {
+                            self.tag_name.clear();
+                            self.tag_value.clear();
+                            self.editing = None;
+                            self.inspector = Some(Editor::new(doc));
+                            self.status = "Select a tag to inspect or edit it".into();
+                        }
+                        Ok(Update::SavedTags(path)) => {
+                            self.inspector = None;
+                            self.editing = None;
+                            self.status = format!("Saved {}", path.display());
                         }
                         Ok(Update::Selection(s)) => {
                             self.change(s);
@@ -428,6 +450,7 @@ impl Studio {
                 }
             }
             Action::Edit(field) => self.edit(field),
+            Action::Tag(tool) => self.tag_action(tool),
             Action::Vertical(step) => {
                 self.tools.vertical = (self.tools.vertical + step).clamp(-255, 255)
             }
@@ -547,6 +570,13 @@ impl Studio {
         let k = &e.keystroke;
         if self.editing.is_some() {
             self.type_key(k, win, cx);
+        } else if self.inspector.is_some() {
+            match k.key.as_str() {
+                "escape" => self.act(Action::Tag(Tool::Close), win, cx),
+                "z" if k.modifiers.control => self.act(Action::Tag(Tool::Undo), win, cx),
+                "s" if k.modifiers.control => self.act(Action::Tag(Tool::Save), win, cx),
+                _ => {}
+            }
         } else {
             let action = match k.key.as_str() {
                 "escape" => {
@@ -560,6 +590,7 @@ impl Studio {
                 "down" if self.tools.offset.is_some() => Some(Action::Move(0, 1)),
                 "left" if self.tools.offset.is_some() => Some(Action::Move(-1, 0)),
                 "right" if self.tools.offset.is_some() => Some(Action::Move(1, 0)),
+                "e" if k.modifiers.control => Some(Action::Tag(Tool::Open)),
                 "g" => Some(Action::Grid),
                 "pageup" => Some(Action::Height(1)),
                 "pagedown" => Some(Action::Height(-1)),
@@ -659,6 +690,12 @@ impl Render for Studio {
         self.camera.width = (f32::from(sz.width) - 272.).max(1.) as f64;
         self.camera.height = (f32::from(sz.height) - 96.).max(1.) as f64;
         self.poll(window);
+        if let Some(editor) = &self.inspector {
+            if self.busy || !self.pending.is_empty() {
+                window.request_animation_frame();
+            }
+            return self.tag_panel(editor, cx);
+        }
         let scene = self.scene(window);
         let overview = scene.tiles.len() > MAX_IMAGES;
         let loaded = self.world.is_some();
@@ -860,7 +897,11 @@ impl Render for Studio {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(formatted(self.count)),
                         )
-                        .child(div().text_color(rgb(MUTED)).child("chunks")),
+                        .child(div().text_color(rgb(MUTED)).child(if self.count == 1 {
+                            "chunk"
+                        } else {
+                            "chunks"
+                        })),
                 )
                 .child(
                     div().w_full().h(px(5.)).rounded_full().bg(rgb(EDGE)).child(
@@ -1008,5 +1049,6 @@ impl Render for Studio {
             .child(top)
             .child(row().flex_1().gap_0().min_h_0().child(side).child(map))
             .child(bottom)
+            .into_any_element()
     }
 }
