@@ -1,5 +1,85 @@
 # Windows performance checks
 
+## Preview 8
+
+The Windows x64 CLI extracted from the package at `55bba6f` and the unmodified Java 2.9 JAR each ran one warmup and five measured runs per task on the same machine in alternating order. Both used one processing worker and allowed four file writers on export. Each row shows the median elapsed time from process start through output and the median peak working set sampled every 5 ms.
+
+| Workload | Rust ms | Java ms | Java / Rust | Rust peak MiB | Java peak MiB |
+|---|---:|---:|---:|---:|---:|
+| Selection, 147,456 generated chunks | 361.54 | 1610.79 | 4.46× | 12.95 | 701.84 |
+| Surface PNG, 16,384 generated chunks | 697.72 | 2826.27 | 4.05× | 26.39 | 684.85 |
+| Surface PNG, 225 full 1.19.4 chunks | 382.88 | 2501.13 | 6.53× | 20.30 | 314.45 |
+| Chunk export, 14,758 selected chunks | 262.69 | 867.56 | 3.30× | 13.49 | 239.18 |
+| Selection, 1,048,576 generated chunks | 2135.43 | 8789.98 | 4.12× | 13.55 | 1184.24 |
+| Selection, 4,194,304 generated chunks | 11566.54 | 61893.25 | 5.35× | 15.47 | 944.09 |
+
+All 36 pairs, including warmups, matched. We compared sorted selections of 14,758, 104,849 and 419,428 CSV rows, all RGBA pixels in each image and every relative path and byte across the 144 exported region files. The OS file cache was warm. Each image had a fresh application cache. The generated selections use simple terrain. Startup costs are particularly significant for the small FastAnvil fixture. These ratios apply to the tested CLI workloads.
+
+To reproduce the largest case, run these PowerShell commands with the extracted CLI and the unmodified release JAR. The first Java warmup reached the harness’s default 60-second cutoff. The full six-pair series was restarted with a 180-second limit per process for both programs. The interrupted run is excluded. Reserve at least 18 GiB of free disk space. The fixture contains 4,096 complete region files.
+
+```powershell
+& $rust -m fixture --side 64 -o target/scale64
+./scripts/benchmark.ps1 -Jar $jar -Rust $rust -World target/scale64 -Threads 1 -TimeoutSeconds 180
+```
+
+### First view of 4,194,304 chunks
+
+I opened the same generated world at the default window size using `MCA Selector.exe --debug -w target/scale64`. The machine reported 32 Rayon workers. Both launches completed every visible region with zero tile failures. The diagnostic log measures time from application initialization to the next GPUI frame after workers finish. These are single observations of Rust with warm OS caches, independent of the Java comparisons.
+
+| Application cache | First terrain | All 4,096 regions | Peak working set | CPU seconds | Render intervals |
+|---|---:|---:|---:|---:|---:|
+| Empty | 417 ms | 4,165 ms | 151.78 MiB | 18.14 | 222 |
+| Populated | 318 ms | 532 ms | 145.02 MiB | 1.95 | 33 |
+
+The packaged desktop selected 419,428 chunks for `InhabitedTime < 1200`. A separate reload test retained that selection. At this zoom the app displays coarse terrain and sampled selection masks. The interval count includes waits between batches and does not measure monitor frame rate.
+
+On earlier builds of this same fixture with an empty terrain cache, three preview workers and polling took 7,729 ms with 1,108 intervals and a peak of 130.85 MiB. Using twelve workers for coarse terrain took 4,441 ms with 631 intervals and 148.31 MiB. After switching to notifications on worker completion, the same test took 4,380 ms with 225 intervals and 149.55 MiB. These exploratory runs show the memory tradeoff of the larger pool.
+
+### Integrity and compatibility
+
+* The 1.19.4 verifier checked all 676 records, 1,546,603 replacements, heightmaps, starts and references. Partial imports covered 288 mineshaft pieces, six entrances and 44 references. The generated 1.12.2 verifier checked 65,536 block states, 16,384 replacements and four selection comparisons.
+* Sums agreed with the original Java overlay code on 19 of 20 cases spanning ten metrics over two selections. For the remaining block count, the original skipped a uniform section at chunk (6, 16), Y = −1. Independent decoding confirmed 847,495 matching blocks versus 843,399 reported by Java. With the [upstream fix proposed in #641](https://github.com/Querz/mcaselector/pull/641), all 20 matched. None of the timed comparisons used patches.
+* The separate script, split directory, reference distance, 19 language table and two translation report checks passed again. The seven pinned version fixtures reproduced the results described under preview 7, including the known 117-pixel difference in the custom-height biome case.
+* Release tests passed in desktop (83) and headless (62) configurations including shared tests. The RTX 4090 shader check and Windows JDK 24 transfer-format test passed separately. Windows shell metadata and file versions were checked on both executables. Live clipboard exchange between running editors remains unverified.
+
+<details>
+<summary>Individual timed runs</summary>
+
+| Workload | Pair | Rust ms / MiB | Java ms / MiB |
+|---|---:|---:|---:|
+| Selection | 1 | 352.26 / 12.96 | 1632.29 / 700.89 |
+| Selection | 2 | 361.54 / 12.94 | 1610.79 / 703.80 |
+| Selection | 3 | 352.00 / 12.95 | 1603.67 / 700.62 |
+| Selection | 4 | 361.57 / 12.95 | 1607.18 / 701.84 |
+| Selection | 5 | 371.79 / 12.95 | 1675.20 / 703.08 |
+| Generated PNG | 1 | 699.23 / 26.21 | 2853.62 / 677.69 |
+| Generated PNG | 2 | 697.72 / 26.63 | 2819.64 / 680.62 |
+| Generated PNG | 3 | 720.90 / 26.26 | 2826.27 / 705.78 |
+| Generated PNG | 4 | 691.07 / 26.62 | 2824.62 / 686.34 |
+| Generated PNG | 5 | 685.11 / 26.39 | 2931.86 / 684.85 |
+| FastAnvil PNG | 1 | 376.15 / 20.54 | 2501.13 / 314.48 |
+| FastAnvil PNG | 2 | 401.96 / 20.59 | 2575.36 / 311.44 |
+| FastAnvil PNG | 3 | 382.88 / 20.25 | 2588.14 / 314.45 |
+| FastAnvil PNG | 4 | 385.00 / 20.30 | 2435.09 / 316.11 |
+| FastAnvil PNG | 5 | 382.75 / 20.23 | 2496.68 / 303.22 |
+| Export | 1 | 248.95 / 13.48 | 867.56 / 239.18 |
+| Export | 2 | 274.80 / 13.49 | 825.07 / 234.62 |
+| Export | 3 | 262.69 / 13.48 | 934.74 / 250.99 |
+| Export | 4 | 264.89 / 13.49 | 848.30 / 251.01 |
+| Export | 5 | 255.65 / 13.51 | 891.50 / 237.82 |
+| Million-chunk selection | 1 | 2140.97 / 13.52 | 8688.91 / 1184.91 |
+| Million-chunk selection | 2 | 2135.43 / 13.53 | 8805.61 / 1184.24 |
+| Million-chunk selection | 3 | 2152.29 / 13.66 | 8747.33 / 1184.47 |
+| Million-chunk selection | 4 | 2122.33 / 13.55 | 8789.98 / 1183.44 |
+| Million-chunk selection | 5 | 2132.71 / 13.61 | 8826.22 / 1184.12 |
+| Four-million-chunk selection | 1 | 11560.74 / 15.45 | 59335.29 / 941.10 |
+| Four-million-chunk selection | 2 | 12008.12 / 15.70 | 64620.79 / 950.64 |
+| Four-million-chunk selection | 3 | 11566.54 / 15.47 | 61181.77 / 944.09 |
+| Four-million-chunk selection | 4 | 11640.88 / 15.71 | 62748.39 / 739.07 |
+| Four-million-chunk selection | 5 | 11463.21 / 15.41 | 61893.25 / 952.59 |
+
+</details>
+
 ## Preview 7
 
 The packaged Windows x64 CLI was built from `b7f711b`. Each task used the unmodified MCA Selector 2.9 JAR, one warmup pair and five timed pairs in alternating order on the same machine. Both programs used one processing worker. The export test allowed four file writers in each program. The medians below include startup and all output writes. The harness sampled peak working sets every 5 ms.

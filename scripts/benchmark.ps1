@@ -9,7 +9,8 @@ param(
     [string]$JavaFxModulePath,
     [int]$Threads = 1,
     [int]$WriteThreads = 4,
-    [int]$Runs = 5
+    [int]$Runs = 5,
+    [ValidateRange(1, 86400)][int]$TimeoutSeconds = 60
 )
 $ErrorActionPreference='Stop'
 $work=New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ("mca-bench-"+[guid]::NewGuid()))
@@ -83,10 +84,10 @@ function Measure-SelectorRun([string]$program,[string]$output) {
     $stderr=$p.StandardError.ReadToEndAsync()
     [long]$peak=0
     while (!$p.WaitForExit(5)) {
-        if ($timer.Elapsed.TotalSeconds -gt 60) {
+        if ($timer.Elapsed.TotalSeconds -gt $TimeoutSeconds) {
             $p.Kill()
             $p.WaitForExit()
-            throw "Benchmark timeout for $program after 60 seconds"
+            throw "Benchmark timeout for $program after $TimeoutSeconds seconds"
         }
         $p.Refresh()
         try { $peak=[Math]::Max($peak,$p.PeakWorkingSet64) } catch { if (!$p.HasExited) { throw } }
