@@ -22,6 +22,7 @@ foreach ($pkg in ($metadata.packages | Sort-Object name, version)) {
             'seahash' {'seahash.txt'}
             'taffy' {'taffy.txt'}
             'hexf-parse' {'CC0-1.0.txt'}
+            'clipboard-win' {'BSL-1.0.txt'}
             default {
                 if ($pkg.license -match 'Apache-2.0') {'Apache-2.0.txt'}
                 else {throw "Review license for $($pkg.name)"}

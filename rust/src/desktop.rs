@@ -109,6 +109,10 @@ enum Action {
     Vertical(i32),
     Tools,
     Copy,
+    #[cfg(windows)]
+    CopyJava,
+    #[cfg(windows)]
+    PasteJava,
     ClipboardPaste,
     Paste,
     CancelPaste,
@@ -555,6 +559,24 @@ impl Studio {
                     self.start("Copying selected chunks…", move || {
                         crate::clipboard::publish(w, &selected)
                     });
+                }
+            }
+            #[cfg(windows)]
+            Action::CopyJava => {
+                if let Some(w) = self.world.clone() {
+                    let selected = self.selected.clone();
+                    self.start("Copying for Java…", move || {
+                        crate::clipboard::publish_java(w, &selected)
+                    });
+                }
+            }
+            #[cfg(windows)]
+            Action::PasteJava => {
+                if self.world.is_some() {
+                    self.start("Reading the Java selection…", crate::clipboard::paste_java);
+                } else {
+                    self.status = "Open a destination world before pasting".into();
+                    self.error = true;
                 }
             }
             Action::ClipboardPaste | Action::Paste => {

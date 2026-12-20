@@ -25,6 +25,29 @@ pub fn publish(world: Arc<World>, selection: &Selection) -> Result<Update> {
     Ok(Update::Published(Publication { clip, item }))
 }
 
+#[cfg(windows)]
+pub fn publish_java(world: Arc<World>, selection: &Selection) -> Result<Update> {
+    let clip = Clipboard::copy(world, selection)?;
+    crate::java_clipboard::put(&clip.chunks, &clip.world.root)?;
+    Ok(Update::Done(format!(
+        "Copied {} chunks and source path for Java 2.9",
+        clip.count
+    )))
+}
+
+#[cfg(windows)]
+pub fn paste_java() -> Result<Update> {
+    let selection = crate::java_clipboard::load()?;
+    let Some(path) = rfd::FileDialog::new()
+        .set_title("Choose the source world or dimension for the Java selection")
+        .pick_folder()
+    else {
+        return Ok(Update::Cancelled);
+    };
+    let clip = Clipboard::copy(Arc::new(World::open(&path)?), &selection)?;
+    Ok(Update::Placement(clip))
+}
+
 fn database() -> Result<Connection> {
     let path = tiles::cache_path()?.with_file_name("clipboard.sqlite");
     let db = Connection::open(path)?;

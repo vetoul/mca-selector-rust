@@ -3,6 +3,8 @@
 mod clipboard;
 #[cfg(feature = "desktop")]
 mod desktop;
+#[cfg(all(feature = "desktop", windows))]
+mod java_clipboard;
 #[cfg(feature = "desktop")]
 mod jobs;
 #[cfg(feature = "desktop")]

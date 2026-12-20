@@ -4,6 +4,18 @@ impl Studio {
     pub(super) fn tool_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let divider = || div().h(px(1.)).bg(rgb(EDGE)).my_1();
         let hint = |text: String| div().text_size(px(12.)).text_color(rgb(MUTED)).child(text);
+        let transfers = div().flex().flex_col().gap(px(6.));
+        #[cfg(windows)]
+        let transfers = transfers
+            .child(
+                row()
+                    .child(button(cx, "Copy for Java", Action::CopyJava, false))
+                    .child(button(cx, "Paste from Java", Action::PasteJava, false)),
+            )
+            .child(hint(
+                "Java 2.9 copies include the source path. Choose the source folder when pasting."
+                    .into(),
+            ));
         div()
             .id("tools")
             .overflow_y_scroll()
@@ -53,6 +65,7 @@ impl Studio {
                                 false,
                             )),
                     )
+                    .child(transfers)
                     .when_some(self.tools.clipboard.as_ref(), |d, c| {
                         let name = c
                             .world
