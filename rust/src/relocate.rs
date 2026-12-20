@@ -63,10 +63,7 @@ impl<'a> Transfer<'a> {
         })
     }
     pub fn restrict(&mut self, selection: &Selection) {
-        self.targets.regions.retain(|&r, mask| {
-            *mask = mask.intersect(selection.mask(r));
-            !mask.is_empty()
-        });
+        self.targets.clip(selection);
     }
     pub fn swap(source: &'a World, sel: &Selection) -> Result<Self> {
         ensure!(

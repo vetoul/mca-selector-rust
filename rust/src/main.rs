@@ -166,7 +166,7 @@ fn main() -> Result<()> {
     } else {
         &world
     };
-    let selected = match args.query {
+    let mut selected = match args.query {
         Some(ref q) => Query::parse(q)?.run(filter_world, limit.as_ref())?,
         None if limit.is_none()
             && matches!(
@@ -179,9 +179,16 @@ fn main() -> Result<()> {
                 ..Default::default()
             }
         }
-        None => limit.context("specify --selection or --query")?,
+        None => limit.clone().context("specify --selection or --query")?,
+    };
+    if args.radius != 0 {
+        selected = selected.expand(args.radius)?;
+        if args.query.is_some()
+            && let Some(mask) = limit.as_ref()
+        {
+            selected.clip(mask);
+        }
     }
-    .expand(args.radius)?;
     match args.mode {
         Some(Mode::Image) => mca_selector::tiles::export_image(
             &world,

@@ -53,3 +53,12 @@ On a generated 16-region terrain fixture, streaming NBT from a single open file 
 A 6,144 × 6,144 export of the 144-region benchmark fixture took 2,293 ms and 166.68 MiB peak working set with the full-frame Rust exporter at `6f54654`. The first strip-based build took 821 ms and 50.58 MiB with up to four tile workers. Both started with empty SQLite caches. FFmpeg decoded both files to the same RGBA SHA-256 digest, `989ff25c7c38a488ef8c6e13f97898e89b0b5c2cc5d6a67567ace030bc1209f8`. This is a single before-and-after Rust observation on a low-entropy fixture.
 
 A desktop smoke test moved a 13 × 10 chunk selection from the generated island map by (+125, +39) chunks into empty space. Java 2.9 selected exactly the expected 130 coordinates at X 73 through 85 and Z −13 through −4. All 16 original terrain region files matched their copied counterparts byte for byte.
+
+## Radius expansion
+
+Starting with the same 14,758-row CSV, a radius of 32 chunks and one worker, the original Rust implementation in preview 1 took a median 668.95 ms. The row-span implementation took 45.63 ms. These include process startup, world indexing and CSV input/output. Five alternating-order pairs followed a warmup pair. All twelve outputs were byte-identical. This comparison measures Rust revisions only.
+
+```powershell
+target/release/mca-selector.exe -m select -w target/bench-world -q 'InhabitedTime < 1200' -o centers.csv
+target/release/mca-selector.exe -m select -w target/bench-world -s centers.csv --radius 32 --process-threads 1 -o expanded.csv
+```

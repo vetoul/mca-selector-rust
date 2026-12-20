@@ -33,6 +33,59 @@ fn csv_round_trip_and_negative_boundaries() -> Result<()> {
 }
 
 #[test]
+fn selection_expansion_matches_exact_disc_across_region_edges() -> Result<()> {
+    let mut sel = Selection::default();
+    for z in -39..38 {
+        for x in -40..47 {
+            if (x * 23 + z * 7) % 41 == 0 || z == 5 {
+                sel.set(x, z, true);
+            }
+        }
+    }
+    for radius in [1, 2, 5, 17] {
+        let mut reference = Selection::default();
+        for (&r, m) in &sel.regions {
+            for i in m.indices() {
+                let (x, z) = r.chunk(i);
+                for dz in -radius..=radius {
+                    for dx in -radius..=radius {
+                        if (dx * dx + dz * dz) * 100 <= (radius * 10 + 3) * (radius * 10 + 3) {
+                            reference.set(x + dx, z + dz, true);
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(sel.expand(radius)?, reference);
+    }
+    let mut large = Selection::default();
+    large.set_mask(Region(-1, 0), Mask::FULL);
+    let expanded = large.expand(128)?;
+    assert!(expanded.contains(-160, 0));
+    assert!(!expanded.contains(-161, 0));
+    assert!(!expanded.contains(-160, -160));
+    for a in [false, true] {
+        for b in [false, true] {
+            let mut first = sel.clone();
+            let mut second = large.clone();
+            first.inverted = a;
+            second.inverted = b;
+            let mut clipped = first.clone();
+            clipped.clip(&second);
+            for z in -52..60 {
+                for x in -52..60 {
+                    assert_eq!(
+                        clipped.contains(x, z),
+                        first.contains(x, z) && second.contains(x, z)
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn generated_world_filters() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let dir = temp.path().join("world");

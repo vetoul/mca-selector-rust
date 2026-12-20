@@ -118,20 +118,87 @@ impl Selection {
             !self.inverted && (1..=128).contains(&radius),
             "expected a non-inverted selection and radius 1..128"
         );
-        let mut out = self.clone();
-        for (&r, mask) in &self.regions {
-            for i in mask.indices() {
-                let (x, z) = r.chunk(i);
-                for dz in -radius..=radius {
-                    let dx =
-                        (((10 * radius + 3).pow(2) - 100 * dz * dz) as u32).isqrt() as i32 / 10;
-                    for xx in x - dx..=x + dx {
-                        out.set(xx, z + dz, true);
+        let mut out = Self::default();
+        let widths: Vec<_> = (0..=radius)
+            .map(|dz| (((10 * radius + 3).pow(2) - 100 * dz * dz) as u32).isqrt() as i32 / 10)
+            .collect();
+        // Process one row of regions at a time. Runs with overlapping discs
+        // collapse to a single span, independent of the number of filled chunks.
+        let mut rows = BTreeMap::<i32, Vec<(i32, Mask)>>::new();
+        for (&Region(x, z), &m) in &self.regions {
+            rows.entry(z).or_default().push((x, m));
+        }
+        let mut spans: Vec<(i32, i32)> = Vec::new();
+        for (rz, regions) in rows {
+            for line in 0..32 {
+                spans.clear();
+                for &(rx, mask) in &regions {
+                    let mut row = (mask.0[line / 2] >> (32 * (line % 2))) as u32;
+                    while row != 0 {
+                        let start = row.trailing_zeros();
+                        let n = (row >> start).trailing_ones();
+                        let a = rx * 32 + start as i32;
+                        let b = a + n as i32 - 1;
+                        if let Some(last) = spans.last_mut()
+                            && last.1 + 1 == a
+                        {
+                            last.1 = b;
+                        } else {
+                            spans.push((a, b));
+                        }
+                        row &= !((u32::MAX >> (32 - n)) << start);
                     }
+                }
+                let Some(&(first, last)) = spans.first() else {
+                    continue;
+                };
+                for dz in -radius..=radius {
+                    let z = rz * 32 + line as i32 + dz;
+                    let dx = widths[dz.unsigned_abs() as usize];
+                    let (mut begin, mut end) = (first - dx, last + dx);
+                    for &(a, b) in &spans[1..] {
+                        if a - dx > end + 1 {
+                            out.fill_span(begin, end, z);
+                            begin = a - dx;
+                        }
+                        end = b + dx;
+                    }
+                    out.fill_span(begin, end, z);
                 }
             }
         }
         Ok(out)
+    }
+    fn fill_span(&mut self, left: i32, right: i32, z: i32) {
+        let shift = (z & 1) * 32;
+        for x in (left >> 5)..=(right >> 5) {
+            let start = (left - x * 32).max(0);
+            let end = (right - x * 32).min(31);
+            let bits = (u32::MAX << start) & (u32::MAX >> (31 - end));
+            let row = self.regions.entry(Region(x, z >> 5)).or_default();
+            row.0[((z & 31) >> 1) as usize] |= (bits as u64) << shift;
+        }
+    }
+    pub fn clip(&mut self, limit: &Selection) {
+        if self.inverted {
+            let mut common = limit.clone();
+            if common.inverted {
+                for (&r, m) in &self.regions {
+                    let target = common.regions.entry(r).or_default();
+                    for (dst, src) in target.0.iter_mut().zip(m.0) {
+                        *dst |= src;
+                    }
+                }
+            } else {
+                common.clip(self);
+            }
+            *self = common;
+        } else {
+            self.regions.retain(|&r, m| {
+                *m = m.intersect(limit.mask(r));
+                !m.is_empty()
+            });
+        }
     }
     pub fn load(path: &Path) -> Result<Self> {
         Self::read(std::io::BufReader::new(std::fs::File::open(path)?))
