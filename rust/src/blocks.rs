@@ -346,12 +346,12 @@ impl Replacements {
         if !write {
             return Ok(());
         }
-        let nested = states.nested;
-        let old_bits = width(states.palette.len());
-        let padded = if 64 % old_bits == 0 {
-            nested || version >= 2529
-        } else {
-            states.words.len() != old_bits * 64
+        let nested = t.contains_key("block_states");
+        // The palette can shrink without a corresponding repack. Only
+        // 4- and 8-bit widths have identical compact and padded layouts.
+        let padded = match states.words.len() {
+            0 | 256 | 512 => nested || version >= 2529,
+            words => !words.is_multiple_of(64),
         };
         let (states, p, d) = if nested {
             let Some(Value::Compound(b)) = t.get_mut("block_states") else {
@@ -486,7 +486,6 @@ impl Target {
 pub(crate) struct States<'a> {
     pub palette: &'a [Value],
     words: &'a [u64],
-    nested: bool,
 }
 impl<'a> States<'a> {
     pub fn read(section: &'a Tags) -> Result<Option<Self>> {
@@ -494,29 +493,67 @@ impl<'a> States<'a> {
             !section.contains_key("Blocks"),
             "pre-flattening numeric blocks are unsupported for this operation"
         );
-        let (states, p, d, nested) = match section.get("block_states") {
-            Some(Value::Compound(t)) => (t, "palette", "data", true),
+        let (states, p, d) = match section.get("block_states") {
+            Some(Value::Compound(t)) => (t, "palette", "data"),
             None if !section.contains_key("Palette") && !section.contains_key("BlockStates") => {
                 return Ok(None);
             }
-            None => (section, "Palette", "BlockStates", false),
+            None => (section, "Palette", "BlockStates"),
             _ => bail!("invalid block states"),
         };
         let Some(Value::List(palette)) = states.get(p) else {
             bail!("missing block palette")
         };
         let words = match states.get(d) {
-            Some(Value::LongArray(v)) => bytemuck::cast_slice(&v[..]),
-            None if palette.len() == 1 => &[][..],
+            Some(Value::LongArray(v)) => Some(&v[..]),
+            None => None,
             _ => bail!("missing packed block indices"),
         };
+        Self::from_arrays(palette, words).map(Some)
+    }
+    pub(crate) fn from_arrays(palette: &'a [Value], words: Option<&'a [i64]>) -> Result<Self> {
+        ensure!(
+            words.is_some() || palette.len() == 1,
+            "missing packed block indices"
+        );
         let view = Self {
             palette,
-            words,
-            nested,
+            words: bytemuck::cast_slice(words.unwrap_or_default()),
         };
         view.index(0)?;
-        Ok(Some(view))
+        Ok(view)
+    }
+
+    pub(crate) fn count(&self, hits: &[bool]) -> Result<i64> {
+        ensure!(hits.len() == self.palette.len(), "palette length changed");
+        if hits.iter().all(|&v| v) {
+            return Ok(4096);
+        }
+        if !hits.iter().any(|&v| v) {
+            return Ok(0);
+        }
+        if self.words.len() == 256 {
+            // Four bits per index. A byte holds two independent indices in
+            // both layouts. Invalid entries must fail even on the last byte.
+            const INVALID: u32 = 4097;
+            let mut table = [INVALID; 16];
+            for (slot, &hit) in table.iter_mut().zip(hits) {
+                *slot = u32::from(hit);
+            }
+            let mut total = 0u32;
+            for word in self.words {
+                for b in word.to_ne_bytes() {
+                    total += table[(b & 15) as usize] + table[(b >> 4) as usize];
+                }
+            }
+            ensure!(total < INVALID, "invalid packed block index");
+            return Ok(i64::from(total));
+        }
+        let mut total = 0;
+        for i in 0..4096 {
+            total += i64::from(hits[self.index(i)?]);
+        }
+        Ok(total)
     }
     pub fn index(&self, i: usize) -> Result<usize> {
         conic_worldmap::decode_block_index(self.words, self.palette.len(), i)

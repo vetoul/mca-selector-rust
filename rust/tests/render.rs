@@ -87,6 +87,54 @@ fn streamed_surface_matches_original_renderer_and_sparse_exports() -> Result<()>
 }
 
 #[test]
+fn image_selection_keeps_vacant_edges_and_skips_missing_files() -> Result<()> {
+    use mca_selector::{
+        overlay::{Metric, Overlay},
+        tiles::export_with_overlay,
+    };
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("world");
+    let dir = root.join("region");
+    fs::create_dir_all(&dir)?;
+    let mut writer = Writer::create(&dir.join("r.-1.-1.mca"))?;
+    writer.push(1023, 8, &fixture::chunk(-1, -1, true)?)?;
+    writer.finish()?;
+    let world = World::open(&root)?;
+    let db = tmp.path().join("cache");
+    let render = |name: &str, selection: &Selection, overlay| -> Result<_> {
+        let output = tmp.path().join(name);
+        export_with_overlay(&world, selection, &output, &db, Display::default(), overlay)?;
+        Ok(image::open(&output)?.into_rgba8())
+    };
+    let selected = Selection::read(b"-1;-1\n0;0;0;0\n".as_slice())?;
+    let overlay = Overlay::preset(Metric::Entities).with_smoothing(true);
+    for (name, style, vacant) in [("map.png", None, 0), ("entities.png", Some(overlay), 128)] {
+        let img = render(name, &selected, style)?;
+        assert_eq!(img.dimensions(), (528, 528));
+        assert_eq!(img.get_pixel(0, 0)[3], vacant);
+        assert_eq!(img.get_pixel(511, 511)[3], 255);
+        assert_eq!(img.get_pixel(527, 527)[3], 0);
+    }
+    let all = Selection {
+        inverted: true,
+        ..Default::default()
+    };
+    assert_eq!(render("all.png", &all, None)?.dimensions(), (16, 16));
+    let mut missing = Selection::default();
+    missing.set(0, 0, true);
+    let blank = render("blank.png", &missing, None)?;
+    assert_eq!(blank.dimensions(), (16, 16));
+    assert!(blank.pixels().all(|p| p[3] == 0));
+    for x in [16384, i32::MAX] {
+        missing.set(x, 0, true);
+        assert!(render("invalid.png", &missing, None).is_err());
+    }
+    assert!(render("invalid.png", &Selection::default(), None).is_err());
+    assert!(!tmp.path().join("invalid.png").exists());
+    Ok(())
+}
+
+#[test]
 fn cache_actions_respect_dimensions_inversion_and_all_view_variants() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let db = tmp.path().join("tiles.sqlite");
@@ -338,7 +386,13 @@ fn standalone_region_layers_caves_and_changed_files() -> Result<()> {
     assert_ne!(stone, sand);
     assert_eq!(sand[3], 255);
     assert_eq!(stone[3], 255);
-    assert_eq!(sample(VerticalView::Caves(64))?, sand);
+    // The cave floor is sand at Y=15. Java applies the cave altitude
+    // adjustment (15 / 4) * 4 even when surface shading is disabled.
+    let mut floor = sand.clone();
+    for channel in &mut floor[..3] {
+        *channel = channel.saturating_add(12);
+    }
+    assert_eq!(sample(VerticalView::Caves(64))?, floor);
     assert_eq!(sample(VerticalView::Below(24))?, sand);
     assert_eq!(sample(VerticalView::Layer(17))?, vec![0; 4]);
     fs::write(&path, vec![0u8; 8192])?;

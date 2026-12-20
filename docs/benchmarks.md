@@ -104,6 +104,29 @@ All 78 pairs, including warmups, agreed on the checked outputs. For the largest 
 
 </details>
 
+## Six-region map exports
+
+These Windows runs compare the CLI (SHA-256 `dfc70330d7d3303e36d2cae31d06d1b1e4ca53d7e486f7bc4a7802ffa4baeb67`) with Java 2.9 on a temporary copy of the [MCWorldLib sample](testing.md#imports-and-split-worlds). Both tools exported the entire rectangle, including empty slots. Each pair matched all 1,572,864 RGBA pixels. The times and peak working sets are medians of five timed pairs after one warmup, alternating launch order with one processing worker and fresh caches.
+
+| View | Rust ms | Java ms | Java / Rust | Rust peak MiB | Java peak MiB |
+|---|---:|---:|---:|---:|---:|
+| Surface | 606.78 | 4148.91 | 6.84× | 24.84 | 620.53 |
+| Layer at Y=61 | 206.12 | 1652.47 | 8.02× | 22.27 | 538.88 |
+| Caves up to Y=96 | 377.92 | 2654.08 | 7.02× | 22.45 | 519.14 |
+| Surface with opaque water | 586.61 | 3716.23 | 6.34× | 23.09 | 564.76 |
+
+To reproduce, set `$world` to the copy and `$mods` to the JavaFX module path. Use the release binary and JAR from the [CLI setup](#reproduce-the-cli-benchmarks).
+
+```powershell
+$csv = "target/regions.csv"
+"-2;-1","-2;0","-1;-1","-1;0","0;-1","0;0" | Set-Content -Encoding utf8 $csv
+$opts = @{ Jar=$jar; Rust=$exe; World=$world; ImageSelection=$csv; JavaFxModulePath=$mods; Threads=1 }
+./scripts/benchmark.ps1 @opts
+./scripts/benchmark.ps1 @opts -ImageView Layer -RenderHeight 61
+./scripts/benchmark.ps1 @opts -ImageView Caves -RenderHeight 96
+./scripts/benchmark.ps1 @opts -ImageView Opaque
+```
+
 ## Import safety and speed
 
 A separate zero-offset import used 16,384 generated terrain chunks, four processing workers, two writers and a fresh destination containing one empty region file outside the import area. Java 2.9 skips destinations with no region files. Six timed runs per build followed a warmup. Each trial checked region names, slots, timestamps and decoded NBT, reusing verified file hashes when outputs matched exactly.

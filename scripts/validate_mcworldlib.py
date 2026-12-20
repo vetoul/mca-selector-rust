@@ -7,10 +7,14 @@ https://github.com/MestreLion/mcworldlib/tree/f9d8970049e4894487d5711a94c29e63ea
 
 import argparse
 from hashlib import sha1
+import json
+import os
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
 
 import nbtlib as nbt
+import numpy as np
 
 from validate_anvil import parse, records
 from validate_scripts import canonical, run
@@ -108,6 +112,136 @@ def compare_terrain(src, out, dx, dz):
             assert canonical(old.get(key)) == canonical(new.get(key)), (x, z, key)
 
 
+def indices(section):
+    # The fixture has padded, pre-1.18 block states. Derive width from how
+    # many indices fit per word, independently of the palette length.
+    words = np.asarray(section["BlockStates"], dtype=np.uint64)
+    per = (4096 + len(words) - 1) // len(words)
+    bits = 64 // per
+    assert 4 <= bits <= 10 and len(words) == (4096 + per - 1) // per
+    shifts = np.arange(per, dtype=np.uint64) * bits
+    ids = ((words[:, None] >> shifts) & (2**bits - 1)).flatten()[:4096]
+    assert len(ids) == 4096 and int(ids.max()) < len(section["Palette"])
+    return ids
+
+
+def decode(section):
+    palette = np.array([json.dumps(block.unpack(), sort_keys=True) for block in section["Palette"]], object)
+    return palette[indices(section)]
+
+
+def compare_replacements(exe, src, root):
+    before = slots(src, "region")
+    selected = set()
+    totals = {"stone": 0, "diamond_ore": 0}
+    wider = 0
+    for point, (_, raw) in before.items():
+        for section in parse(raw)["Level"].get("Sections", []):
+            if "Palette" not in section:
+                continue
+            palette = section["Palette"]
+            counts = np.bincount(indices(section).astype(np.intp), minlength=len(palette))
+            for block, count in zip(palette, counts, strict=True):
+                name = str(block["Name"]).removeprefix("minecraft:")
+                if name in totals:
+                    totals[name] += int(count)
+            minimum = max(4, (len(palette) - 1).bit_length())
+            if len(section["BlockStates"]) > 4095 // (64 // minimum) + 1:
+                wider += 1
+                selected.add(point)
+    assert totals == {"stone": 17_622_689, "diamond_ore": 3669}
+    for name, total in totals.items():
+        output = subprocess.check_output([exe, "-m", "sum", "-w", src, "--overlay-type", "#Blocks",
+                                          "--overlay-data", name])
+        assert int(output) == total, (name, total, output)
+        print(f"Verified {total:,} {name} blocks across all {len(before):,} chunks")
+    assert wider == len(selected) == 41
+    scope = root / "wide.csv"
+    scope.write_text("".join(f"{x // 32};{z // 32};{x};{z}\n" for x, z in sorted(selected)),
+                     encoding="utf-8")
+    out = root / "gold"
+    run(exe, "-m", "change", "-w", src, "-s", scope, "--fields", "ReplaceBlocks=stone=gold_block", "-o", out)
+    after = slots(out, "region")
+    assert before.keys() == after.keys()
+    changed = checked = 0
+    stone = json.dumps({"Name": "minecraft:stone"})
+    gold = json.dumps({"Name": "minecraft:gold_block"})
+    for point, (time, raw) in before.items():
+        stamp, data = after[point]
+        assert stamp == time
+        if point not in selected:
+            assert raw == data
+            continue
+        old, new = parse(raw)["Level"], parse(data)["Level"]
+        for a, b in zip(old["Sections"], new["Sections"], strict=True):
+            assert a["Y"] == b["Y"]
+            if "Palette" not in a:
+                assert "Palette" not in b
+                continue
+            states = decode(a)
+            checked += len(states)
+            match = states == stone
+            changed += int(match.sum())
+            assert np.array_equal(np.where(match, gold, states), decode(b)), (point, a["Y"])
+    count = subprocess.check_output([exe, "-m", "sum", "-w", src, "-s", scope,
+                                     "--overlay-type", "#Blocks", "--overlay-data", "stone"])
+    assert checked == 2_686_976 and int(count) == changed == 450_057
+    print(f"Verified {checked:,} blocks in {len(selected)} chunks including {wider} wider sections, "
+          f"{changed:,} replacements and matching overlay sum")
+
+
+def compare_maps(exe, jar, javafx, src, root):
+    from PIL import Image
+
+    scope = root / "map.csv"
+    scope.write_text("".join(f"{x};{z}\n" for x in (-2, -1, 0) for z in (-1, 0)), encoding="utf-8")
+    java = ["java", "--module-path", javafx, "--add-modules", "javafx.controls,javafx.swing", "-jar", jar]
+
+    def blocks(name, limit):
+        return ["--overlay-type", "#Blocks", "--overlay-data", name,
+                "--overlay-min-value", "0", "--overlay-max-value", str(limit)]
+
+
+    for mode, flags in [
+        ("surface", []),
+        ("entities", ["--overlay-type", "#Entities", "--overlay-min-value", "0", "--overlay-max-value", "8"]),
+        ("layer", ["--render-layer-only", "--render-height", "61"]),
+        ("caves", ["--render-caves", "--render-height", "96"]),
+        ("below", ["--render-height", "62"]),
+        ("opaque", ["--render-water-shade", "false"]),
+        ("unshaded", ["--render-shade", "false"]),
+        ("no-altitude", ["--render-height-shade", "false"]),
+        ("stone", blocks("stone", 20000)),
+        ("diamond", blocks("diamond_ore", 18)),
+    ]:
+        pixels = []
+        for name, command in [("rust", [exe]), ("java", java)]:
+            profile = root / f"{name}-{mode}"
+            profile.mkdir()
+            output = profile / "map.png"
+            env = dict(os.environ, APPDATA=str(profile), LOCALAPPDATA=str(profile),
+                       XDG_CACHE_HOME=str(profile), XDG_CONFIG_HOME=str(profile))
+            if name == "java":
+                command = ["java", f"-Duser.home={profile}", *java[1:]]
+                if "#Blocks" in flags:
+                    # 2.9 needs cached terrain to open the long arrays as
+                    # typed NBT for counting. A cold export uses raw bytes.
+                    subprocess.run([*command, "-m", "cache", "-w", src, "-o", profile / "cache-out",
+                                    "--zoom-level", "1", "--process-threads", "1"], env=env,
+                                   check=True, capture_output=True, timeout=90)
+                    assert len(list(profile.rglob("1/r.*.png"))) == 6
+            result = subprocess.run([*command, "-m", "image", "-w", src, "-s", scope, "-o", output,
+                                     "--process-threads", "1", *flags], env=env, capture_output=True, timeout=90)
+            if result.returncode:
+                raise RuntimeError((name, mode, result.stdout[-600:], result.stderr[-600:]))
+            with Image.open(output) as image:
+                assert image.size == (1536, 1024), (name, mode, image.size)
+                pixels.append(np.array(image.convert("RGBA")))
+        diff = np.count_nonzero(np.any(pixels[0] != pixels[1], axis=2))
+        assert not diff and pixels[0][:, :, 3].any(), (mode, diff)
+        print(f"{mode} matched all 1,572,864 pixels")
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Run with assertions enabled")
@@ -115,7 +249,10 @@ def main():
     parser.add_argument("exe", type=Path)
     parser.add_argument("sample", type=Path)
     parser.add_argument("--jar", type=Path)
+    parser.add_argument("--javafx", help="JavaFX module path for the optional PNG comparisons")
     args = parser.parse_args()
+    if args.javafx and not args.jar:
+        parser.error("--javafx requires --jar")
     with TemporaryDirectory(prefix="mca-entities-") as tmp:
         root = Path(tmp)
         src, dst = root / "source", root / "destination"
@@ -124,6 +261,9 @@ def main():
         compare_filter([args.exe.resolve()], src, root / "rust.csv")
         if args.jar:
             compare_filter(["java", "-jar", args.jar.resolve()], src, root / "java.csv")
+        compare_replacements(args.exe.resolve(), src, root)
+        if args.javafx:
+            compare_maps(args.exe.resolve(), args.jar.resolve(), args.javafx, src, root)
         sample(src)
         ids = set()
         for dx, dz in [(0, 0), (35, -33)]:

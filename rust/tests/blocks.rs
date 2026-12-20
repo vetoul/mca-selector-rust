@@ -284,22 +284,37 @@ fn replacement_updates_only_matching_coordinates_across_layers() -> Result<()> {
 
 #[test]
 fn remap_crossing_indices_without_chaining_rules() -> Result<()> {
-    for (version, padded) in [(2230, false), (2586, true)] {
+    for (version, padded, size, bits) in [
+        (2230, false, 19, 5),
+        (2586, true, 19, 5),
+        (2230, false, 31, 6),
+        (2730, true, 32, 6),
+        (2230, false, 14, 5),
+        (2730, true, 16, 5),
+    ] {
         let temp = tempfile::tempdir()?;
         let src = temp.path().join("src");
         let dst = temp.path().join("dst");
-        let mut words = vec![0u64; if padded { 342 } else { 320 }];
-        let palette = (0..19)
+        let per = 64 / bits;
+        let mut words = vec![
+            0u64;
+            if padded {
+                4096usize.div_ceil(per)
+            } else {
+                bits * 64
+            }
+        ];
+        let palette = (0..size)
             .map(|i| nbt!({"Name":format!("custom:b{i}")}))
             .collect::<Vec<_>>();
         for i in 0..4096 {
             let pos = if padded {
-                i / 12 * 64 + i % 12 * 5
+                i / per * 64 + i % per * bits
             } else {
-                i * 5
+                i * bits
             };
-            for b in 0..5 {
-                words[(pos + b) / 64] |= ((((i % 19) >> b) & 1) as u64) << ((pos + b) % 64);
+            for b in 0..bits {
+                words[(pos + b) / 64] |= ((((i % size) >> b) & 1) as u64) << ((pos + b) % 64);
             }
         }
         let words = LongArray::new(words.into_iter().map(|w| w as i64).collect());
@@ -316,15 +331,25 @@ fn remap_crossing_indices_without_chaining_rules() -> Result<()> {
         let copy = read(&dst, "region")?;
         let sec = &list(get(&copy, "Level").unwrap(), "Sections")[0];
         let palette = list(sec, "Palette");
-        assert_eq!(palette.len(), 18);
+        assert_eq!(palette.len(), size - 1);
         let Some(Value::LongArray(words)) = get(sec, "BlockStates") else {
             panic!()
         };
-        assert_eq!(words.len(), if padded { 342 } else { 320 });
+        assert_eq!(
+            words.len(),
+            if size <= 16 {
+                256
+            } else if padded {
+                342
+            } else {
+                320
+            }
+        );
         for i in 0..4096 {
-            let j = conic_worldmap::decode_block_index(bytemuck::cast_slice(&words[..]), 18, i)
-                .unwrap();
-            let expected = match i % 19 {
+            let j =
+                conic_worldmap::decode_block_index(bytemuck::cast_slice(&words[..]), size - 1, i)
+                    .unwrap();
+            let expected = match i % size {
                 0 => 1,
                 1 => 2,
                 v => v,

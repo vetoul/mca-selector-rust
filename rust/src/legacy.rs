@@ -146,19 +146,28 @@ impl<'a> Section<'a> {
         let Value::ByteArray(blocks) = ids else {
             bail!("invalid Blocks type")
         };
-        ensure!(blocks.len() == 4096, "expected 4096 block IDs");
         let array = |name| -> Result<Option<&'a [i8]>> {
             match tags.get(name) {
                 None => Ok(None),
-                Some(Value::ByteArray(data)) if data.len() == 2048 => Ok(Some(data)),
+                Some(Value::ByteArray(data)) => Ok(Some(data)),
                 _ => bail!("expected 2048 bytes of {name}"),
             }
         };
-        Ok(Some(Self {
-            blocks,
-            data: array("Data")?.context("missing block metadata")?,
-            add: array("Add")?,
-        }))
+        Self::from_arrays(blocks, array("Data")?, array("Add")?).map(Some)
+    }
+    pub(crate) fn from_arrays(
+        blocks: &'a [i8],
+        data: Option<&'a [i8]>,
+        add: Option<&'a [i8]>,
+    ) -> Result<Self> {
+        ensure!(blocks.len() == 4096, "expected 4096 block IDs");
+        let data = data.context("missing block metadata")?;
+        ensure!(data.len() == 2048, "expected 2048 bytes of Data");
+        ensure!(
+            add.is_none_or(|bytes| bytes.len() == 2048),
+            "expected 2048 bytes of Add"
+        );
+        Ok(Self { blocks, data, add })
     }
     /// The low nibble stores metadata. The optional high four ID bits are
     /// significant, so modded block 257 can never be mistaken for stone.

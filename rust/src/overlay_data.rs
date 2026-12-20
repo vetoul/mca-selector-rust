@@ -2,7 +2,6 @@
 use crate::{
     blocks,
     overlay::Metric,
-    query::get,
     region::{LAYERS, Reader},
     selection::Region,
     tags,
@@ -10,6 +9,9 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::Value;
 use std::collections::HashSet;
+
+#[path = "block_count.rs"]
+mod block_count;
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Data {
@@ -84,11 +86,11 @@ impl Data {
         r: Region,
         scope: crate::overlay::Scope<'_>,
     ) -> Result<Box<[i64; 1024]>> {
-        let layer = match self {
-            Self::Blocks(_) => "region",
+        let (layer, mut counter) = match self {
+            Self::Blocks(ids) => ("region", Some(block_count::Counter::new(ids))),
             Self::Trusted(program) => return program.scan(root, r, scope, false),
             Self::Script(program) => return program.overlay_layers(root, r, scope),
-            Self::Path { layer, .. } => layer,
+            Self::Path { layer, .. } => (layer.as_str(), None),
         };
         let dir = root.dir(layer);
         let mut values = Box::new([0; 1024]);
@@ -100,11 +102,12 @@ impl Data {
         for i in reader.scan_order(scope.mask(reader.mask)) {
             scope.check()?;
             let (_, bytes) = reader.decode_view(i, &mut buf, &mut bytes)?;
-            let root: Value = fastnbt::from_bytes(bytes)?;
-            values[i] = match self {
-                Self::Blocks(ids) => count(&root, ids)?,
-                Self::Script(_) | Self::Trusted(_) => unreachable!(),
-                Self::Path { steps, size, .. } => value(&root, steps, *size).unwrap_or(0),
+            values[i] = match (self, &mut counter) {
+                (_, Some(counter)) => counter.count(bytes)?,
+                (Self::Path { steps, size, .. }, None) => {
+                    value(&fastnbt::from_bytes(bytes)?, steps, *size).unwrap_or(0)
+                }
+                _ => unreachable!(),
             };
         }
         Ok(values)
@@ -119,48 +122,4 @@ fn value(node: &Value, steps: &[String], size: bool) -> Option<i64> {
     } else {
         node.as_i64().or_else(|| node.as_f64().map(|x| x as i64))
     }
-}
-
-fn count(root: &Value, ids: &HashSet<String>) -> Result<i64> {
-    let body = get(root, "Level").unwrap_or(root);
-    let mut count = 0;
-    let mut numeric = None;
-    let Some(Value::List(sections)) = get(body, "sections").or_else(|| get(body, "Sections"))
-    else {
-        return Ok(0);
-    };
-    for section in sections {
-        let Value::Compound(t) = section else {
-            bail!("invalid section")
-        };
-        if let Some(data) = crate::legacy::Section::read(t)? {
-            let selected = numeric.get_or_insert_with(|| {
-                let mut flags = [false; 4096];
-                for key in ids.iter().flat_map(|s| crate::legacy::variants(s)) {
-                    flags[*key as usize] = true;
-                }
-                flags
-            });
-            count += (0..4096)
-                .filter(|&i| selected.get(data.state(i) as usize) == Some(&true))
-                .count() as i64;
-            continue;
-        }
-        let Some(states) = blocks::States::read(t)? else {
-            continue;
-        };
-        let hits = states
-            .palette
-            .iter()
-            .map(|state| blocks::name(state).is_some_and(|n| ids.contains(n)))
-            .collect::<Vec<_>>();
-        if hits.iter().all(|&v| v) {
-            count += 4096;
-        } else if hits.iter().any(|&v| v) {
-            for i in 0..4096 {
-                count += i64::from(hits[states.index(i)?]);
-            }
-        }
-    }
-    Ok(count)
 }

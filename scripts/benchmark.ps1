@@ -8,6 +8,10 @@ param(
     [Parameter(ParameterSetName="World")][string]$Query = 'InhabitedTime < 1200',
     [Parameter(ParameterSetName="World")][string]$ImageSelection,
     [Parameter(ParameterSetName="World")][switch]$ActivityOverlay,
+    [Parameter(ParameterSetName="World")]
+    [ValidateSet('Surface','Layer','Caves','Opaque','Unshaded','NoAltitude')]
+    [string]$ImageView='Surface',
+    [Parameter(ParameterSetName="World")][ValidateRange(-64,319)][int]$RenderHeight,
     [Parameter(ParameterSetName="World")][string]$ExportSelection,
     [string]$JavaFxModulePath,
     [int]$Threads = 1,
@@ -39,7 +43,13 @@ void after() {}
 } else {
     $worldPath=(Resolve-Path -LiteralPath $World).Path
 }
-if ($ActivityOverlay -and !$ImageSelection) {throw "ActivityOverlay requires ImageSelection"}
+$hasHeight=$PSBoundParameters.ContainsKey('RenderHeight')
+if (!$ImageSelection -and ($ActivityOverlay -or $hasHeight -or $PSBoundParameters.ContainsKey('ImageView'))) {
+    throw "Image options require ImageSelection"
+}
+if ($ImageView -in 'Layer','Caves' -and !$hasHeight) {
+    throw "Set RenderHeight explicitly for layer and cave comparisons"
+}
 if ($ImageSelection -and $ExportSelection) {throw "Choose one benchmark workload"}
 if ($ChangeFixture) {
     $extension='world'
@@ -109,6 +119,14 @@ function Measure-SelectorRun([string]$program,[string]$output) {
         $info.Environment['LOCALAPPDATA']=$cache.FullName
         $info.Environment['APPDATA']=$cache.FullName
         $mode=@('--mode','image','--selection',$selectionPath)
+        if ($hasHeight) { $mode+=@('--render-height',"$RenderHeight") }
+        switch ($ImageView) {
+            'Layer'      { $mode+='--render-layer-only' }
+            'Caves'      { $mode+='--render-caves' }
+            'Opaque'     { $mode+=@('--render-water-shade','false') }
+            'Unshaded'   { $mode+=@('--render-shade','false') }
+            'NoAltitude' { $mode+=@('--render-height-shade','false') }
+        }
         if ($ActivityOverlay) {
             $mode+=@('--overlay-type','InhabitedTime','--overlay-min-value','0','--overlay-max-value','12000')
         }

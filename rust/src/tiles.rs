@@ -167,7 +167,7 @@ impl Tiles {
         } else {
             format!("v4-region:{}:", layers.region.canonicalize()?.display())
         };
-        let key = format!("{prefix}grid5:{display:?}");
+        let key = format!("{prefix}grid6:{display:?}");
         Ok(Self {
             db,
             layers,
@@ -463,12 +463,8 @@ fn render_levels_inner(
         }
     };
     let options = RenderOptions {
-        shading: display.shading
-            && !matches!(
-                display.view,
-                VerticalView::Layer(_) | VerticalView::Caves(_)
-            ),
-        water: display.water,
+        shading: display.shading,
+        water: display.shading && display.water,
         altitude_shading: display.altitude,
         columns: false,
     };

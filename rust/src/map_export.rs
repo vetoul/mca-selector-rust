@@ -25,23 +25,41 @@ struct Layout {
     rows: BTreeMap<i32, Vec<(Region, Mask)>>,
 }
 impl Layout {
-    fn new(chosen: Selection) -> Result<Self> {
+    fn new(world: &World, chosen: &Selection) -> Result<Self> {
         let mut rows: BTreeMap<i32, Vec<(Region, Mask)>> = BTreeMap::new();
         let mut lo = (i32::MAX, i32::MAX);
         let mut hi = (i32::MIN, i32::MIN);
-        for (r, m) in chosen.regions {
-            rows.entry(r.1).or_default().push((r, m));
+        let mut add = |r: Region, m: Mask, available: bool| {
+            let Some((first, last)) = m.bounds() else {
+                return;
+            };
+            if available {
+                rows.entry(r.1).or_default().push((r, m));
+            }
             let mut include = |i| {
                 let (x, z) = r.chunk(i);
                 lo = (lo.0.min(x), lo.1.min(z));
                 hi = (hi.0.max(x), hi.1.max(z));
             };
-            if let Some((first, last)) = m.bounds() {
-                include(first);
-                include(last);
+            include(first);
+            include(last);
+        };
+        if chosen.inverted {
+            // A complement has no finite edges. Use the generated chunks
+            // that survive the exclusion, as for whole-world export.
+            for (&r, &present) in &world.regions {
+                add(r, present.intersect(chosen.mask(r)), true);
+            }
+        } else {
+            // Positive selections define the canvas before looking at the
+            // terrain. Missing files contribute transparent margins without
+            // scheduling a read. Vacant slots still take an overlay tint.
+            for (&r, &mask) in &chosen.regions {
+                Region::new(r.0, r.1)?;
+                add(r, mask, world.regions.contains_key(&r));
             }
         }
-        ensure!(hi.0 >= lo.0, "no terrain chunks selected");
+        ensure!(hi.0 >= lo.0, "no chunks selected");
         let width = (hi.0 - lo.0 + 1) as usize * 16;
         let height = (hi.1 - lo.1 + 1) as usize * 16;
         ensure!(
@@ -109,7 +127,7 @@ impl Layout {
                 .map(|_| Band::new(scratch, SPOOL_BYTES / extra))
                 .collect();
             pixels.fill(0);
-            for (batch_id, batch) in columns.chunks(workers.len()).enumerate() {
+            for (batch_id, batch) in columns.chunks(workers.len().max(1)).enumerate() {
                 let images = workers
                     .par_iter_mut()
                     .zip(batch.par_iter())
@@ -241,13 +259,13 @@ pub fn export_tracked(
     progress: &WriteProgress,
 ) -> Result<()> {
     progress.save_file(output, |file| {
-        let layout = Layout::new(world.selected(selection))?;
+        let layout = Layout::new(world, selection)?;
         let workers = layout
             .rows
             .values()
             .map(Vec::len)
             .max()
-            .unwrap_or(1)
+            .unwrap_or_default()
             .min(rayon::current_num_threads())
             .min(4);
         let mut workers = (0..workers)
