@@ -1,11 +1,13 @@
 #Requires -Version 7
 param(
     [Parameter(Mandatory)][string]$Jar,
-    [Parameter(Mandatory)][string]$World,
+    [Parameter(Mandatory,ParameterSetName="World")][string]$World,
+    [Parameter(Mandatory,ParameterSetName="Change")][ValidateSet("Timestamp","Script")][string]$ChangeFixture,
+    [Parameter(ParameterSetName="Change")][ValidateRange(1,12)][int]$Side=4,
     [string]$Rust = "$PSScriptRoot/../target/release/mca-selector.exe",
-    [string]$Query = 'InhabitedTime < 1200',
-    [string]$ImageSelection,
-    [string]$ExportSelection,
+    [Parameter(ParameterSetName="World")][string]$Query = 'InhabitedTime < 1200',
+    [Parameter(ParameterSetName="World")][string]$ImageSelection,
+    [Parameter(ParameterSetName="World")][string]$ExportSelection,
     [string]$JavaFxModulePath,
     [int]$Threads = 1,
     [int]$WriteThreads = 4,
@@ -14,11 +16,32 @@ param(
 )
 $ErrorActionPreference='Stop'
 $work=New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ("mca-bench-"+[guid]::NewGuid()))
-$worldPath=(Resolve-Path -LiteralPath $World).Path
 $jarPath=(Resolve-Path -LiteralPath $Jar).Path
 $rustPath=(Resolve-Path -LiteralPath $Rust).Path
+if ($ChangeFixture) {
+    # The original editor changes files in place. Never accept a user world
+    # for these modes. Generate a new corpus and clone it before each launch.
+    $worldPath=Join-Path $work 'shuffled'
+    & $rustPath -m fixture --side $Side -o "$work/input"
+    if ($LASTEXITCODE) {throw "Could not generate test data"}
+    python "$PSScriptRoot/shuffle_fixture.py" "$work/input" $worldPath
+    if ($LASTEXITCODE) {throw "Could not shuffle test data"}
+    $scriptPath=Join-Path $work 'increment.groovy'
+    @'
+import net.querz.mcaselector.io.mca.ChunkData;
+void before() {}
+void apply(ChunkData data) {
+    data.region().getData().putLong("InhabitedTime", data.region().getData().getLong("InhabitedTime") + 1);
+}
+void after() {}
+'@ | Set-Content -Encoding utf8 -LiteralPath $scriptPath
+} else {
+    $worldPath=(Resolve-Path -LiteralPath $World).Path
+}
 if ($ImageSelection -and $ExportSelection) {throw "Choose one benchmark workload"}
-if ($ExportSelection) {
+if ($ChangeFixture) {
+    $extension='world'
+} elseif ($ExportSelection) {
     $selectionPath=(Resolve-Path -LiteralPath $ExportSelection).Path
     $extension='world'
 } elseif ($ImageSelection) {
@@ -63,7 +86,17 @@ function Measure-SelectorRun([string]$program,[string]$output) {
         $info.ArgumentList.Add($jarPath)
     }
     $outputFlag='--output'
-    if ($ExportSelection) {
+    if ($ChangeFixture) {
+        $source=if ($program -eq 'Java') { $output } else { "$output-input" }
+        Copy-Item -LiteralPath $worldPath -Destination $source -Recurse
+        $mode=@('--mode','change','--write-threads',"$WriteThreads",'--world',$source)
+        if ($ChangeFixture -eq 'Timestamp') {
+            $mode+=@('--fields','Timestamp=1710000000')
+        } else {
+            $mode+=@('--script',$scriptPath)
+        }
+        if ($program -eq 'Rust') { $mode+=@('--output',$output) }
+    } elseif ($ExportSelection) {
         $mode=@('--mode','export','--selection',$selectionPath,'--write-threads',"$WriteThreads")
         $outputFlag='--output-world'
     } elseif ($ImageSelection) {
@@ -75,7 +108,8 @@ function Measure-SelectorRun([string]$program,[string]$output) {
     } else {
         $mode=@('--mode','select','--query',$Query)
     }
-    foreach ($param in ($mode+@('--world',$worldPath,$outputFlag,$output,'--process-threads',"$Threads"))) {
+    if (!$ChangeFixture) { $mode+=@('--world',$worldPath,$outputFlag,$output) }
+    foreach ($param in ($mode+@('--process-threads',"$Threads"))) {
         $info.ArgumentList.Add($param)
     }
     $timer=[Diagnostics.Stopwatch]::StartNew()
@@ -102,6 +136,11 @@ $rows=foreach ($i in 0..$Runs) {
     foreach ($program in $order) {
         $result=Measure-SelectorRun $program "$work/$program-$i.$extension"
         if ($i) { $result }
+    }
+    if ($ChangeFixture) {
+        python "$PSScriptRoot/verify_change_benchmark.py" $ChangeFixture $worldPath "$work/Java-$i.world" "$work/Rust-$i.world" "$work/Rust-$i.world-input" $i | ForEach-Object { Write-Host $_ }
+        if ($LASTEXITCODE) {throw "Change mismatch in pair $i"}
+        continue
     }
     if ($ExportSelection) {
         $a=@(Get-WorldFiles "$work/Java-$i.world")
