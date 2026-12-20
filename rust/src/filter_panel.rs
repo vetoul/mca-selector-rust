@@ -139,7 +139,18 @@ impl Studio {
             .flex()
             .flex_col()
             .gap_2()
-            .child(label("CHUNK FILTER"))
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(label("CHUNK FILTER"))
+                    .child(div().flex_1())
+                    .child(button(
+                        cx,
+                        "Edit rules",
+                        Action::Rules(rule_builder::Edit::Open),
+                        false,
+                    )),
+            )
             .child(self.entry(cx, Field::Query))
             .child(
                 row()

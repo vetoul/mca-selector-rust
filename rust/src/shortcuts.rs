@@ -51,6 +51,9 @@ impl Studio {
         if self.world.is_none() {
             return;
         }
+        if field == Field::Query {
+            self.builder = None;
+        }
         self.tools_open = field == Field::Changes;
         self.map.open = field == Field::Low;
         self.tools.offset = None;

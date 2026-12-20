@@ -49,6 +49,8 @@ Use **View → Save view defaults** to remember the two grids, coordinates, stru
 
 Choose **Replace**, **Add** or **Subtract** before running a filter or loading a CSV. The operation preserves inverted selections and applies in a single undo step. **Options** lets you restrict the search to selected chunks or expand matches by a radius. **Grow current selection** expands the existing generated chunks without running the filter.
 
+**Edit rules** opens a visual version of the text filter. Choose a field, comparison and value. Select a condition or group, then use **+ AND**, **+ OR** or **NOT** to build a nested expression. Selecting AND or OR lets you switch the group operator. **Use filter** updates the query text. **Run filter** also starts a scan. **Cancel** leaves the previous text intact. To start over, clear the text before opening the editor. Text-only scripts starting with `Script:` stay in the text editor. Player paths, CSV selections and custom scripts are resolved when you run the filter.
+
 **Options → Export matches** writes the matching chunks to a new folder. **Save copy without matches** creates a new world with those chunks removed. Both commands respect the radius and **Search inside selection**. The dialog shows how many chunks match. Replace, Add and Subtract only affect selection changes. Direct outputs leave the map selection and its undo history alone. Press Esc during the scan to discard the result or cancel the folder dialog before writing.
 
 **View → Java shortcuts** assigns Ctrl+Z to coordinates, Ctrl+Y to structure markers and Ctrl+E to CSV export. Use the sidebar for selection undo and redo in this mode. Text fields and NBT editing keep their own shortcuts. Save view defaults to retain the choice.

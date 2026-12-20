@@ -4,6 +4,7 @@ use super::*;
 pub(super) enum Field {
     Query,
     Radius,
+    RuleValue,
     Changes,
     Sections,
     Name,
@@ -26,6 +27,7 @@ pub(super) struct Editing {
 impl Studio {
     fn text(&mut self, kind: Field) -> &mut String {
         match kind {
+            Field::RuleValue => self.builder.as_mut().expect("open rule editor").value_mut(),
             Field::Query => &mut self.filter.query,
             Field::Radius => &mut self.filter.radius,
             Field::Changes => &mut self.tools.fields,
@@ -51,6 +53,10 @@ impl Studio {
     }
     pub(super) fn entry(&self, cx: &mut Context<Self>, kind: Field) -> impl IntoElement + use<> {
         let (id, value) = match kind {
+            Field::RuleValue => (
+                "rule-value",
+                self.builder.as_ref().expect("open rule editor").value(),
+            ),
             Field::Query => ("query", &self.filter.query),
             Field::Radius => ("radius", &self.filter.radius),
             Field::Changes => ("fields", &self.tools.fields),
@@ -138,7 +144,7 @@ impl Studio {
                         self.act(Action::Filter(filter_panel::Purpose::Select), win, cx)
                     }
                     Field::Changes => self.act(Action::Job(Command::Change), win, cx),
-                    Field::Sections | Field::Name => {}
+                    Field::RuleValue | Field::Sections | Field::Name => {}
                     Field::BitWidth => self.act(Action::Tag(Tool::Split(false)), win, cx),
                     Field::TagIndex => self.act(Action::Tag(Tool::Jump), win, cx),
                     Field::Value => {

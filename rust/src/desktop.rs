@@ -37,6 +37,8 @@ mod preferences;
 mod preview;
 #[path = "preview_timing.rs"]
 mod preview_timing;
+#[path = "rule_builder.rs"]
+mod rule_builder;
 #[path = "screenshot.rs"]
 mod screenshot;
 #[path = "shortcuts.rs"]
@@ -111,6 +113,7 @@ enum Action {
     Sum,
     CopySum,
     Screenshot,
+    Rules(rule_builder::Edit),
     Filter(filter_panel::Purpose),
     CancelFilter,
     IncludeStructures,
@@ -204,6 +207,7 @@ struct Studio {
     last: Option<(f64, f64)>,
     hover: Option<(i32, i32)>,
     filter: filter_panel::Filter,
+    builder: Option<rule_builder::Builder>,
     statistics: Option<(
         mca_selector::overlay::Overlay,
         mca_selector::overlay::Statistics,
@@ -293,6 +297,7 @@ impl Studio {
             last: None,
             hover: None,
             filter: Default::default(),
+            builder: None,
             statistics: None,
             summing: false,
             filtering: None,
@@ -436,6 +441,7 @@ impl Studio {
                         }
                         Ok(Update::Opened(world, history)) => {
                             self.reset_tiles();
+                            self.builder = None;
                             self.filter.within = false;
                             self.filter.mode = Combine::Replace;
                             self.camera.fit(&world);
@@ -541,6 +547,7 @@ impl Studio {
                             self.editing = None;
                             let run = match target {
                                 ScriptTarget::Filter => {
+                                    self.builder = None;
                                     self.filter.query = content;
                                     "Run filter"
                                 }
@@ -727,6 +734,7 @@ impl Studio {
                 }
             }
 
+            Action::Rules(edit) => self.rules(edit),
             Action::Filter(purpose) => self.run_filter(purpose),
             Action::IncludeStructures => self.include_structures(),
             Action::CancelFilter => {
@@ -997,6 +1005,9 @@ impl Studio {
                 "escape" if self.history_open => Some(Action::History),
                 "escape" if self.languages_open => Some(Action::Languages),
                 "escape" if self.filtering.is_some() => Some(Action::CancelFilter),
+                "escape" if !self.map.open && !self.tools_open && self.builder.is_some() => {
+                    self.builder.as_ref().map(|b| Action::Rules(b.escape()))
+                }
                 "escape" => {
                     self.stroke = None;
                     self.drag = None;
@@ -1406,6 +1417,8 @@ impl Render for Studio {
             self.map_panel(legend.counts, cx).into_any_element()
         } else if self.tools_open && loaded {
             self.tool_panel(cx).into_any_element()
+        } else if let Some(editor) = &self.builder {
+            editor.panel(self, cx).into_any_element()
         } else {
             div()
                 .id("sidebar")

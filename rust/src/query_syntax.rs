@@ -1,5 +1,7 @@
 //! Query syntax shared by the text parser and the visual editor.
 //! Parsing never reads a player directory or CSV, or compiles a script.
+use anyhow::{Context, Result, bail, ensure};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Op {
     Eq,
@@ -13,9 +15,8 @@ pub enum Op {
     Any,
 }
 
-use anyhow::{Context, Result, bail, ensure};
-
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FieldSpec {
     pub name: &'static str,
     pub operators: &'static [Op],
