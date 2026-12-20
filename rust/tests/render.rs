@@ -512,3 +512,93 @@ fn disk_order_does_not_change_terrain_or_filtered_overlays() -> Result<()> {
     assert_eq!(a, b);
     Ok(())
 }
+
+#[test]
+fn wide_sparse_image_preserves_each_selected_pixel_across_strip_edges() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("world");
+    let dir = root.join("region");
+    fs::create_dir_all(&dir)?;
+    let mut selected = Selection::default();
+    // A partial first region row, a short final strip, two runs on
+    // the same scanline and 16 completely empty columns of regions.
+    for (r, slots) in [
+        (Region(-9, -1), vec![34, 35, 39, 63, 957, 995, 997]),
+        (Region(8, -1), vec![32, 129, 927, 991, 1022, 1023]),
+    ] {
+        let mut writer = Writer::create(&dir.join(r.name()))?;
+        for slot in slots {
+            let (x, z) = r.chunk(slot);
+            selected.set(x, z, true);
+            writer.push(slot, 1, &fixture::chunk(x, z, true)?)?;
+        }
+        writer.finish()?;
+    }
+    let db = tmp.path().join("cache");
+    let dest = tmp.path().join("wide.png");
+    export_image(
+        &World::open(&root)?,
+        &selected,
+        &dest,
+        &db,
+        Display::default(),
+    )?;
+    let png = image::open(dest)?.into_rgba8();
+    assert_eq!(png.dimensions(), ((18 * 32 - 2) * 16, 31 * 16));
+    let cache = Tiles::open(&root, &db, Default::default())?;
+    let mut visible = 0;
+    for (&r, mask) in &selected.regions {
+        let tile = cache.tile(r)?;
+        for i in mask.indices() {
+            let (x, z) = r.chunk(i);
+            for line in 0..16 {
+                let src = ((i / 32 * 16 + line) * 512 + i % 32 * 16) * 4;
+                let dst = (((z + 31) as usize * 16 + line) * png.width() as usize
+                    + (x + 286) as usize * 16)
+                    * 4;
+                assert_eq!(&png.as_raw()[dst..dst + 64], &tile[src..src + 64]);
+                visible += tile[src..src + 64]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .filter(|p| p[3] != 0)
+                    .count();
+            }
+        }
+    }
+    assert!(visible > 0);
+    assert_eq!(png.pixels().filter(|p| p[3] != 0).count(), visible);
+    Ok(())
+}
+
+#[test]
+fn script_overlay_evaluates_only_selected_chunks_during_image_export() -> Result<()> {
+    use mca_selector::{
+        overlay::{Metric, Overlay},
+        tiles::export_with_overlay,
+    };
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source");
+    fixture::generate(&root, 1, true)?;
+    let w = World::open(&root)?;
+    let db = dir.path().join("cache.db");
+    let mut selected = Selection::default();
+    let script = Overlay::preset(Metric::Script)
+        .with_data(r#"if x == 3 && z == 7 { return 42; } return "unselected";"#)?;
+    let write = |selection: &Selection, name: &str| {
+        export_with_overlay(
+            &w,
+            selection,
+            &dir.path().join(name),
+            &db,
+            Default::default(),
+            Some(script.clone()),
+        )
+    };
+    selected.set(3, 7, true);
+    write(&selected, "one.png")?;
+    selected.set(4, 7, true);
+    assert!(write(&selected, "two.png").is_err());
+    assert!(!dir.path().join("two.png").exists());
+    Ok(())
+}

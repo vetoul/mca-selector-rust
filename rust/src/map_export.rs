@@ -8,7 +8,11 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 use rayon::prelude::*;
-use std::{collections::BTreeMap, io::Write, path::Path};
+use std::{
+    collections::BTreeMap,
+    io::{Read, Seek, Write},
+    path::Path,
+};
 
 const STRIP_BYTES: usize = 16 * 1024 * 1024;
 const MAX_WIDTH: usize = STRIP_BYTES / (16 * 4);
@@ -52,30 +56,38 @@ impl Layout {
             rows,
         })
     }
-    fn copy(&self, pixels: &mut [u8], top: i32, r: Region, mask: Mask, tile: &[u8]) {
-        let end = top + (pixels.len() / (64 * self.width)) as i32;
-        for i in mask.indices() {
-            let (x, z) = r.chunk(i);
-            if z < top || z >= end {
-                continue;
-            }
-            let src = ((i / 32) * WIDTH + i % 32) * 64;
-            let dst = (((z - top) as usize) * self.width + (x - self.left) as usize) * 64;
-            for line in 0..16 {
-                let src = src + line * WIDTH * 4;
-                let dst = dst + line * self.width * 4;
-                pixels[dst..dst + 64].copy_from_slice(&tile[src..src + 64]);
+    // Copy each contiguous run in one operation per scanline, including
+    // complete rows. The source starts at the first local chunk row in-band.
+    fn copy(&self, out: &mut [u8], r: Region, mask: &Mask, start: usize, src: &[u8]) {
+        let pitch = self.width * 4;
+        for (offset, tile_row) in src.as_chunks::<TILE_ROW>().0.iter().enumerate() {
+            let mut bits = selected_columns(mask, start + offset);
+            while bits != 0 {
+                let x = bits.trailing_zeros() as usize;
+                let len = (bits >> x).trailing_ones() as usize;
+                let stop = x + len;
+                bits = if stop == 32 {
+                    0
+                } else {
+                    bits & (u32::MAX << stop)
+                };
+                let dx = (r.0 * 32 + x as i32 - self.left) as usize;
+                for (line, row) in tile_row.as_chunks::<{ WIDTH * 4 }>().0.iter().enumerate() {
+                    let dest = (offset * 16 + line) * pitch + dx * 64;
+                    out[dest..dest + len * 64].copy_from_slice(&row[x * 64..stop * 64]);
+                }
             }
         }
     }
+
     fn write(
         &self,
         out: &mut impl Write,
         workers: &mut [Tiles],
         overlay: Option<Overlay>,
         progress: &WriteProgress,
+        scratch: &Path,
     ) -> Result<()> {
-        // Keep strips chunk-aligned. A strip never crosses a region boundary.
         let strip_rows = (STRIP_BYTES / (self.width * 64))
             .min(32)
             .min(self.height / 16);
@@ -85,34 +97,105 @@ impl Layout {
         progress.layer("PNG", self.height)?;
         while top < bottom {
             progress.check()?;
-            let rows = (32 - top.rem_euclid(32))
-                .min(bottom - top)
-                .min(strip_rows as i32);
-            let strip = &mut pixels[..rows as usize * self.width * 64];
-            strip.fill(0);
-            if let Some(columns) = self.rows.get(&(top >> 5)) {
-                for batch in columns.chunks(workers.len()) {
+            let start = top.rem_euclid(32) as usize;
+            let rows = (32 - start).min((bottom - top) as usize);
+            let columns = self
+                .rows
+                .get(&(top >> 5))
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let extra = rows.div_ceil(strip_rows) - 1;
+            let mut pending: Vec<_> = (0..extra)
+                .map(|_| Band::new(scratch, SPOOL_BYTES / extra))
+                .collect();
+            pixels.fill(0);
+            for (batch_id, batch) in columns.chunks(workers.len()).enumerate() {
+                let images = workers
+                    .par_iter_mut()
+                    .zip(batch.par_iter())
+                    .map(|(tiles, (r, mask))| {
+                        tiles.export_tile(*r, mask, overlay.as_ref(), progress)
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                for (i, ((r, mask), tile)) in batch.iter().zip(images).enumerate() {
                     progress.check()?;
-                    let images = workers
-                        .par_iter_mut()
-                        .zip(batch.par_iter())
-                        .map(|(tiles, (r, _))| {
-                            if overlay.is_some() {
-                                Ok(tiles.render(*r, overlay.clone())?.pixels)
-                            } else {
-                                tiles.tile(*r)
-                            }
-                        })
-                        .collect::<Result<Vec<_>>>()?;
-                    for (&(r, mask), tile) in batch.iter().zip(images) {
-                        self.copy(strip, top, r, mask, &tile);
+                    let area = &tile[start * TILE_ROW..(start + rows) * TILE_ROW];
+                    let mut slices = area.chunks(strip_rows * TILE_ROW);
+                    self.copy(&mut pixels, *r, mask, start, slices.next().unwrap());
+                    for (index, (band, slice)) in pending.iter_mut().zip(slices).enumerate() {
+                        let y = start + (index + 1) * strip_rows;
+                        if (y..y + slice.len() / TILE_ROW).any(|z| selected_columns(mask, z) != 0) {
+                            band.store(batch_id * workers.len() + i, slice)?;
+                        }
                     }
                 }
             }
-            progress.check()?;
-            out.write_all(strip)?;
-            progress.advance(rows as usize * 16);
-            top += rows;
+            let mut flush = |pixels: &[u8], n: usize| -> Result<()> {
+                progress.check()?;
+                out.write_all(&pixels[..n * self.width * 64])?;
+                progress.advance(n * 16);
+                Ok(())
+            };
+            flush(&pixels, rows.min(strip_rows))?;
+            for (index, mut band) in pending.into_iter().enumerate() {
+                let offset = (index + 1) * strip_rows;
+                let n = (rows - offset).min(strip_rows);
+                pixels.fill(0);
+                band.read(n, |column, slice| {
+                    progress.check()?;
+                    let (r, mask) = &columns[column];
+                    self.copy(&mut pixels, *r, mask, start + offset, slice);
+                    Ok(())
+                })?;
+                flush(&pixels, n)?;
+            }
+            top += rows as i32;
+        }
+        Ok(())
+    }
+}
+
+const TILE_ROW: usize = 16 * WIDTH * 4;
+const SPOOL_BYTES: usize = 4 * 1024 * 1024;
+
+fn selected_columns(mask: &Mask, row: usize) -> u32 {
+    (mask.0[row / 2] >> (32 * (row % 2))) as u32
+}
+
+/// PNG order needs all columns of the first band before the next band.
+/// Store only the later pieces of this region row. Each band is sequential
+/// even on disk, and is dropped as soon as its scanlines have been written.
+struct Band {
+    data: tempfile::SpooledTempFile,
+    parts: Vec<(usize, usize)>,
+}
+impl Band {
+    fn new(directory: &Path, limit: usize) -> Self {
+        Self {
+            data: tempfile::spooled_tempfile_in(limit, directory),
+            parts: vec![],
+        }
+    }
+    fn store(&mut self, column: usize, pixels: &[u8]) -> Result<()> {
+        let bytes = lz4_flex::block::compress(pixels);
+        self.data.write_all(&bytes)?;
+        self.parts.push((column, bytes.len()));
+        Ok(())
+    }
+    fn read(
+        &mut self,
+        rows: usize,
+        mut visit: impl FnMut(usize, &[u8]) -> Result<()>,
+    ) -> Result<()> {
+        self.data.rewind()?;
+        let mut bytes = Vec::new();
+        let mut pixels = vec![0; rows * TILE_ROW];
+        for &(column, len) in &self.parts {
+            bytes.resize(len, 0);
+            self.data.read_exact(&mut bytes)?;
+            let n = lz4_flex::block::decompress_into(&bytes, &mut pixels)?;
+            ensure!(n == pixels.len(), "invalid temporary PNG band");
+            visit(column, &pixels)?;
         }
         Ok(())
     }
@@ -176,9 +259,44 @@ pub fn export_tracked(
         encoder.set_compression(png::Compression::Fast);
         let mut png = encoder.write_header()?;
         let mut stream = png.stream_writer_with_size(128 * 1024)?;
-        layout.write(&mut stream, &mut workers, overlay, progress)?;
+        layout.write(
+            &mut stream,
+            &mut workers,
+            overlay,
+            progress,
+            output.parent().unwrap_or_else(|| Path::new(".")),
+        )?;
         stream.finish()?;
         png.finish()?;
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn band_spill_round_trips_non_consecutive_columns_in_order() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let first = (0..TILE_ROW * 3)
+            .map(|i| ((i * 73) ^ (i / 7)) as u8)
+            .collect::<Vec<_>>();
+        let second = vec![42; TILE_ROW * 3];
+        for limit in [1, SPOOL_BYTES] {
+            let mut band = Band::new(dir.path(), limit);
+            band.store(1, &first)?;
+            band.store(512, &second)?;
+            assert_eq!(band.data.is_rolled(), limit == 1);
+            let mut columns = Vec::new();
+            band.read(3, |column, data| {
+                columns.push(column);
+                assert!(data == if column == 1 { &first } else { &second });
+                Ok(())
+            })?;
+            assert_eq!(columns, [1, 512]);
+        }
+        assert_eq!(std::fs::read_dir(dir.path())?.count(), 0);
+        Ok(())
+    }
 }

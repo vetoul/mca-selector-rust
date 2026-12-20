@@ -279,6 +279,29 @@ impl Tiles {
         };
         Ok(Rendered { pixels, values })
     }
+    /// Export needs only the selected overlays. In particular, never
+    /// evaluate a user script on an unselected chunk just to crop it out.
+    pub(crate) fn export_tile(
+        &self,
+        r: Region,
+        mask: &crate::selection::Mask,
+        overlay: Option<&Overlay>,
+        progress: &WriteProgress,
+    ) -> Result<Vec<u8>> {
+        progress.check()?;
+        let mut pixels = self.tile(r)?;
+        if let Some(overlay) = overlay {
+            let scope = crate::overlay::Scope {
+                chunks: Some(mask),
+                output: Some(progress),
+                ..Default::default()
+            };
+            let values = overlay.read_scoped(&self.layers, r, scope)?;
+            overlay.paint(&mut pixels, &values)?;
+        }
+        Ok(pixels)
+    }
+
     pub fn tile(&self, r: Region) -> Result<Vec<u8>> {
         self.tile_at(r, 1)
     }

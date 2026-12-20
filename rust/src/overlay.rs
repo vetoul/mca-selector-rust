@@ -52,6 +52,7 @@ impl Statistics {
 pub(crate) struct Scope<'a> {
     pub chunks: Option<&'a Mask>,
     pub progress: Option<&'a crate::query::Progress>,
+    pub output: Option<&'a crate::write_progress::WriteProgress>,
 }
 
 impl Scope<'_> {
@@ -60,6 +61,9 @@ impl Scope<'_> {
     }
     #[inline]
     pub fn check(&self) -> Result<()> {
+        if let Some(p) = self.output {
+            p.check()?;
+        }
         ensure!(
             !self.progress.is_some_and(crate::query::Progress::cancelled),
             "Overlay scan cancelled"
@@ -281,7 +285,7 @@ impl Overlay {
     ) -> Result<Box<[i64; 1024]>> {
         self.read_scoped(root, r, Scope::default())
     }
-    fn read_scoped(
+    pub(crate) fn read_scoped(
         &self,
         root: &crate::world::Layers,
         r: Region,
@@ -308,6 +312,7 @@ impl Overlay {
                 let scope = Scope {
                     chunks: Some(&mask),
                     progress,
+                    output: None,
                 };
                 scope.check()?;
                 let mut stats = Statistics::default();
