@@ -30,6 +30,7 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 serde_json = { version = "1", optional = true }
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"
+uuid = { version = "1", features = ["v4"] }
 twox-hash = { version = "2", default-features = false, features = ["xxhash32"] }
 gpui = { version = "0.3", optional = true }
 # GPUI exposes offscreen scene readback for Save screenshot through this feature.

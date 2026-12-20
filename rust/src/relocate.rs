@@ -9,6 +9,11 @@ use anyhow::{Context, Result, bail, ensure};
 use fastnbt::Value;
 use std::collections::HashMap;
 
+#[path = "entity_copies.rs"]
+mod copies;
+#[path = "relocate_entities.rs"]
+mod entities;
+
 type Tags = HashMap<String, Value>;
 type Coord = (i32, i32);
 
@@ -16,11 +21,19 @@ pub struct Transfer<'a> {
     pub source: &'a World,
     pub targets: Selection,
     mapping: Mapping,
+    dimensions: Option<(String, String)>,
+    copies: copies::Plan,
     pub(crate) structures: Option<crate::structure_slice::Plan>,
 }
 enum Mapping {
     Translate(Coord),
     Swap(Coord, Coord),
+}
+fn dimensions(src: &World, dst: &World) -> Option<(String, String)> {
+    Some((
+        src.dimensions.get(src.dimension)?.0.clone(),
+        dst.dimensions.get(dst.dimension)?.0.clone(),
+    ))
 }
 impl<'a> Transfer<'a> {
     pub fn import(
@@ -81,8 +94,26 @@ impl<'a> Transfer<'a> {
             source,
             targets,
             structures: None,
+            copies: copies::Plan::default(),
             mapping: Mapping::Translate(delta),
+            dimensions: dimensions(source, dst),
         })
+    }
+    pub(crate) fn cross_dimension(&self) -> bool {
+        self.dimensions
+            .as_ref()
+            .is_some_and(|(src, dst)| src != dst)
+    }
+    pub(crate) fn origins(&self, progress: &crate::operations::WriteProgress) -> Result<Selection> {
+        let mut from = Selection::default();
+        for (&r, m) in &self.targets.regions {
+            progress.check()?;
+            for slot in m.indices() {
+                let (x, z) = self.origin(r.chunk(slot));
+                from.set(x, z, true);
+            }
+        }
+        Ok(from)
     }
     pub fn restrict(&mut self, selection: &Selection) {
         self.targets.clip(selection);
@@ -102,7 +133,9 @@ impl<'a> Transfer<'a> {
             source,
             targets,
             structures: None,
+            copies: copies::Plan::default(),
             mapping: Mapping::Swap(chunks[0], chunks[1]),
+            dimensions: dimensions(source, source),
         })
     }
     pub fn origin(&self, dst: Coord) -> Coord {
@@ -120,7 +153,8 @@ impl<'a> Transfer<'a> {
 }
 
 #[derive(Clone, Copy)]
-struct Offset {
+struct Offset<'a> {
+    dimensions: Option<(&'a str, &'a str)>,
     chunks: Coord,
     blocks: Coord,
     dy: i32,
@@ -198,70 +232,7 @@ fn each(
     }
     Ok(())
 }
-impl Offset {
-    fn entity(&self, t: &mut Tags) -> Result<()> {
-        for key in [
-            "Pos",
-            "Leash",
-            "WanderTarget",
-            "BeamTarget",
-            "HomePos",
-            "SleepingPos",
-            "block_pos",
-            "home_pos",
-            "bound_pos",
-            "treasure_pos",
-            "hive_pos",
-            "flower_pos",
-        ] {
-            if let Some(tag) = t.get_mut(key) {
-                vec3(tag, self.blocks, self.dy)?;
-            }
-        }
-        for (x, z) in [
-            ("xTile", "zTile"),
-            ("TileX", "TileZ"),
-            ("SleepingX", "SleepingZ"),
-            ("TreasurePosX", "TreasurePosZ"),
-            ("HomePosX", "HomePosZ"),
-            ("TravelPosX", "TravelPosZ"),
-            ("BoundX", "BoundZ"),
-            ("AX", "AZ"),
-            ("APX", "APZ"),
-        ] {
-            pair(t, x, z, self.blocks)?;
-        }
-        for y in [
-            "yTile",
-            "TileY",
-            "SleepingY",
-            "TreasurePosY",
-            "HomePosY",
-            "TravelPosY",
-            "BoundY",
-            "AY",
-            "APY",
-        ] {
-            height(t, y, self.dy)?;
-        }
-        if let Some(Value::Compound(brain)) = t.get_mut("Brain")
-            && let Some(Value::Compound(memories)) = brain.get_mut("memories")
-        {
-            for memory in memories.values_mut() {
-                if let Value::Compound(entry) = memory
-                    && let Some(Value::Compound(value)) = entry.get_mut("value")
-                    && let Some(pos) = value.get_mut("pos")
-                {
-                    vec3(pos, self.blocks, self.dy)?;
-                }
-            }
-        }
-        each(t, "Passengers", |e| self.entity(e))?;
-        if let Some(Value::Compound(riding)) = t.get_mut("Riding") {
-            self.entity(riding)?;
-        }
-        Ok(())
-    }
+impl Offset<'_> {
     fn structure(&self, t: &mut Tags) -> Result<()> {
         for key in ["References", "references"] {
             let Some(Value::Compound(refs)) = t.get_mut(key) else {
@@ -337,25 +308,18 @@ impl Offset {
     fn terrain(&self, t: &mut Tags, to: Coord) -> Result<()> {
         t.insert("xPos".into(), Value::Int(to.0));
         t.insert("zPos".into(), Value::Int(to.1));
-        for list in [
-            "TileEntities",
-            "block_entities",
-            "TileTicks",
-            "LiquidTicks",
-            "block_ticks",
-            "fluid_ticks",
-        ] {
+        for list in ["TileEntities", "block_entities"] {
+            each(t, list, |item| self.block_entity(item, 0))?;
+        }
+        for list in ["TileTicks", "LiquidTicks", "block_ticks", "fluid_ticks"] {
             each(t, list, |item| {
                 pair(item, "x", "z", self.blocks)?;
                 height(item, "y", self.dy)?;
-                if let Some(portal) = item.get_mut("ExitPortal") {
-                    vec3(portal, self.blocks, self.dy)?;
-                }
                 Ok(())
             })?;
         }
         for name in ["Entities", "entities"] {
-            each(t, name, |e| self.entity(e))?;
+            each(t, name, |e| self.entity(e, 0))?;
         }
         for name in ["Structures", "structures"] {
             if let Some(Value::Compound(s)) = t.get_mut(name) {
@@ -397,13 +361,17 @@ pub(crate) fn transfer_record(
     to: Coord,
     sections: Option<&Sections>,
     base: Option<&[u8]>,
-    structures: Option<&crate::structure_slice::Plan>,
+    transfer: Option<&Transfer<'_>>,
 ) -> Result<Vec<u8>> {
+    let structures = transfer.and_then(|tr| tr.structures.as_ref());
     let chunks = (
         to.0.checked_sub(from.0).context("offset overflow")?,
         to.1.checked_sub(from.1).context("offset overflow")?,
     );
     let shift = Offset {
+        dimensions: transfer
+            .and_then(|tr| tr.dimensions.as_ref())
+            .map(|(a, b)| (a.as_str(), b.as_str())),
         chunks,
         dy: sections.map_or(0, |s| s.shift * 16),
         blocks: (
@@ -434,6 +402,9 @@ pub(crate) fn transfer_record(
                     .context("missing structure index")?
                     .source(body, slice)?;
             }
+            if let Some(plan) = transfer {
+                plan.copies.update(body)?;
+            }
             shift.terrain(body, to)?;
         }
         "entities" => {
@@ -441,7 +412,10 @@ pub(crate) fn transfer_record(
                 "Position".into(),
                 Value::IntArray(fastnbt::IntArray::new(vec![to.0, to.1])),
             );
-            each(root, "Entities", |e| shift.entity(e))?;
+            if let Some(plan) = transfer {
+                plan.copies.update(root)?;
+            }
+            each(root, "Entities", |e| shift.entity(e, 0))?;
         }
         "poi" => shift.poi(root)?,
         _ => bail!("unknown layer"),

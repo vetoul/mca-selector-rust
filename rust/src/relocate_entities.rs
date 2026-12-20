@@ -1,0 +1,271 @@
+//! Relocate positions inside known entity, item and block-entity layouts.
+//! Never walk arbitrary compounds looking for coordinate-like key names.
+//! Nested inventories, passenger trees and spawn templates can refer to each
+//! other, so every recursive descent shares the same depth limit.
+use super::{Offset, Tags, each, height, pair, vec3};
+use anyhow::{Result, ensure};
+use fastnbt::Value;
+
+pub(super) const MAX_DEPTH: usize = 32;
+fn nested(depth: usize) -> Result<()> {
+    ensure!(depth < MAX_DEPTH, "entity or inventory nesting too deep");
+    Ok(())
+}
+
+fn child<'a>(parent: &'a mut Tags, key: &str) -> Option<&'a mut Tags> {
+    match parent.get_mut(key)? {
+        Value::Compound(child) => Some(child),
+        _ => None,
+    }
+}
+
+fn id(tags: &Tags) -> &str {
+    let name = tags.get("id").and_then(Value::as_str).unwrap_or_default();
+    name.strip_prefix("minecraft:").unwrap_or(name)
+}
+
+impl Offset<'_> {
+    fn positions_at(&self, tags: &mut Tags, names: &[&str]) -> Result<()> {
+        for &name in names {
+            if let Some(pos) = tags.get_mut(name) {
+                vec3(pos, self.blocks, self.dy)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Villager memories and lodestone trackers may refer to a remote
+    /// dimension. A transfer moves only targets in its source dimension.
+    fn global(&self, target: &mut Tags, pos: &str, dimension: &str) -> Result<()> {
+        if !target.contains_key(pos) {
+            return Ok(());
+        }
+        if let Some((from, to)) = self.dimensions
+            && let Some(value) = target.get_mut(dimension)
+        {
+            let Value::String(name) = value else {
+                return Ok(());
+            };
+            if name != from {
+                return Ok(());
+            }
+            if from != to {
+                *name = to.to_owned();
+            }
+        }
+        self.positions_at(target, &[pos])
+    }
+
+    fn memories(&self, tags: &mut Tags) -> Result<()> {
+        let Some(memories) = child(tags, "Brain").and_then(|brain| child(brain, "memories")) else {
+            return Ok(());
+        };
+        for key in [
+            "minecraft:home",
+            "minecraft:job_site",
+            "minecraft:potential_job_site",
+            "minecraft:meeting_point",
+            "minecraft:liked_noteblock",
+            "minecraft:secondary_job_site",
+            "minecraft:sniffer_explored_positions",
+        ] {
+            let Some(memory) = child(memories, key) else {
+                continue;
+            };
+            match memory.get_mut("value") {
+                Some(Value::Compound(target)) => self.global(target, "pos", "dimension")?,
+                Some(Value::List(targets)) => {
+                    for target in targets {
+                        if let Value::Compound(entry) = target {
+                            self.global(entry, "pos", "dimension")?;
+                        }
+                    }
+                }
+                // Before the memory value wrapper, the position was a direct child.
+                None => self.global(memory, "pos", "dimension")?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn entity(&self, t: &mut Tags, depth: usize) -> Result<()> {
+        nested(depth)?;
+        self.positions_at(
+            t,
+            &[
+                "Pos",
+                "WanderTarget",
+                "wander_target",
+                "BeamTarget",
+                "beam_target",
+                "HomePos",
+                "SleepingPos",
+                "block_pos",
+                "home_pos",
+                "bound_pos",
+                "treasure_pos",
+                "hive_pos",
+                "flower_pos",
+                "HivePos",
+                "FlowerPos",
+                "PatrolTarget",
+                "patrol_target",
+            ],
+        )?;
+        for key in ["Leash", "leash"] {
+            if let Some(pos) = t.get_mut(key) {
+                // Four ints identify another entity. Three ints identify a fence.
+                if matches!(&*pos, Value::IntArray(a) if a.len() == 4) {
+                    continue;
+                }
+                vec3(pos, self.blocks, self.dy)?;
+            }
+        }
+        for (x, y, z) in [
+            ("xTile", "yTile", "zTile"),
+            ("TileX", "TileY", "TileZ"),
+            ("SleepingX", "SleepingY", "SleepingZ"),
+            ("TreasurePosX", "TreasurePosY", "TreasurePosZ"),
+            ("HomePosX", "HomePosY", "HomePosZ"),
+            ("TravelPosX", "TravelPosY", "TravelPosZ"),
+            ("BoundX", "BoundY", "BoundZ"),
+            ("AX", "AY", "AZ"),
+            ("APX", "APY", "APZ"),
+        ] {
+            pair(t, x, z, self.blocks)?;
+            height(t, y, self.dy)?;
+        }
+        self.memories(t)?;
+        match id(t) {
+            "shulker_bullet" | "ShulkerBullet" => {
+                for key in ["Owner", "Target"] {
+                    if let Some(target) = child(t, key) {
+                        pair(target, "X", "Z", self.blocks)?;
+                        height(target, "Y", self.dy)?;
+                    }
+                }
+            }
+            "falling_block" | "FallingSand" => {
+                if let Some(data) = child(t, "TileEntityData") {
+                    self.block_entity(data, depth + 1)?;
+                }
+            }
+            "spawner_minecart" | "MinecartSpawner" => self.spawner(t, depth + 1)?,
+            _ => {}
+        }
+        each(t, "Passengers", |e| self.entity(e, depth + 1))?;
+        if let Some(riding) = child(t, "Riding") {
+            self.entity(riding, depth + 1)?;
+        }
+        self.inventory(t, depth + 1)
+    }
+}
+
+impl Offset<'_> {
+    pub(super) fn block_entity(&self, t: &mut Tags, depth: usize) -> Result<()> {
+        nested(depth)?;
+        pair(t, "x", "z", self.blocks)?;
+        height(t, "y", self.dy)?;
+        self.positions_at(t, &["ExitPortal", "exit_portal"])?;
+        match id(t) {
+            "bee_nest" | "beehive" => {
+                self.positions_at(t, &["FlowerPos", "flower_pos"])?;
+                for (list, name) in [("Bees", "EntityData"), ("bees", "entity_data")] {
+                    each(t, list, |entry| {
+                        if let Some(bee) = child(entry, name) {
+                            self.entity(bee, depth + 1)?;
+                        }
+                        Ok(())
+                    })?;
+                }
+            }
+            "mob_spawner" | "spawner" | "MobSpawner" => self.spawner(t, depth + 1)?,
+            _ => {}
+        }
+        // Structure block posX, posY and posZ are relative to the block.
+        self.inventory(t, depth + 1)
+    }
+
+    fn spawner(&self, t: &mut Tags, depth: usize) -> Result<()> {
+        if let Some(data) = child(t, "SpawnData") {
+            if let Some(entity) = child(data, "entity") {
+                self.entity(entity, depth)?;
+            } else {
+                self.entity(data, depth)?;
+            }
+        }
+        each(t, "SpawnPotentials", |entry| {
+            if let Some(entity) = child(entry, "Entity") {
+                self.entity(entity, depth)?;
+            }
+            if let Some(entity) = child(entry, "data").and_then(|v| child(v, "entity")) {
+                self.entity(entity, depth)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn inventory(&self, t: &mut Tags, depth: usize) -> Result<()> {
+        for key in [
+            "Item",
+            "item",
+            "SaddleItem",
+            "ArmorItem",
+            "DecorItem",
+            "body_armor_item",
+        ] {
+            if let Some(item) = child(t, key) {
+                self.item(item, depth)?;
+            }
+        }
+        for key in ["Items", "Inventory", "HandItems", "ArmorItems", "Equipment"] {
+            each(t, key, |item| self.item(item, depth))?;
+        }
+        if let Some(equipment) = child(t, "equipment") {
+            for value in equipment.values_mut() {
+                if let Value::Compound(item) = value {
+                    self.item(item, depth)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Follow only item stack containers. In particular, never search
+    /// minecraft:custom_data or arbitrary tag compounds for positions.
+    fn item(&self, item: &mut Tags, depth: usize) -> Result<()> {
+        nested(depth)?;
+        let compass = id(item) == "compass";
+        let bundle = id(item) == "bundle";
+        if let Some(tag) = child(item, "tag") {
+            if compass {
+                self.global(tag, "LodestonePos", "LodestoneDimension")?;
+            }
+            if let Some(block) = child(tag, "BlockEntityTag") {
+                each(block, "Items", |inner| self.item(inner, depth + 1))?;
+            }
+            if bundle {
+                each(tag, "Items", |inner| self.item(inner, depth + 1))?;
+            }
+        }
+        if let Some(parts) = child(item, "components") {
+            if compass
+                && let Some(target) = child(parts, "minecraft:lodestone_tracker")
+                    .and_then(|tracker| child(tracker, "target"))
+            {
+                self.global(target, "pos", "dimension")?;
+            }
+            each(parts, "minecraft:container", |slot| {
+                if let Some(stack) = child(slot, "item") {
+                    self.item(stack, depth + 1)?;
+                }
+                Ok(())
+            })?;
+            each(parts, "minecraft:bundle_contents", |stack| {
+                self.item(stack, depth + 1)
+            })?;
+        }
+        Ok(())
+    }
+}

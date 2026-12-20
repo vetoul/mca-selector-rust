@@ -3199,6 +3199,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "twox-hash",
+ "uuid",
  "wgpu 29.0.4",
  "windows-sys 0.61.2",
 ]

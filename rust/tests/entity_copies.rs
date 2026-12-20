@@ -1,0 +1,233 @@
+use anyhow::Result;
+use fastnbt::{Value, nbt};
+use mca_selector::{
+    operations::{Edit, apply},
+    query::get,
+    region::{Reader, Writer, encode},
+    sections::Sections,
+    selection::{Region, Selection},
+    world::World,
+};
+use std::{fs, path::Path};
+
+fn put(base: &Path, layer: &str, x: i32, payload: Value) -> Result<()> {
+    let (pos, slot) = Region::at(x, 0);
+    let dir = base.join(layer);
+    fs::create_dir_all(&dir)?;
+    let mut w = Writer::create(&dir.join(pos.name()))?;
+    w.push(slot, 91, &encode(&fastnbt::to_bytes(&payload)?)?)?;
+    w.finish()
+}
+fn actors(base: &Path, x: i32) -> Result<Vec<Value>> {
+    let (pos, slot) = Region::at(x, 0);
+    let mut r = Reader::open(&base.join("entities"), pos)?;
+    let mut bytes = vec![];
+    r.decode(slot, &mut vec![], &mut bytes)?;
+    let doc = fastnbt::from_bytes(&bytes)?;
+    assert_eq!(get(&doc, "Position"), Some(&nbt!([I;x,0])));
+    Ok(list(&doc, "Entities").to_vec())
+}
+fn list<'a>(value: &'a Value, key: &str) -> &'a [Value] {
+    let Some(Value::List(v)) = get(value, key) else {
+        panic!("missing {key}")
+    };
+    v
+}
+fn key(v: &Value) -> &Value {
+    get(v, "UUID").unwrap()
+}
+
+fn linked(base: &Path) -> Result<(World, Selection)> {
+    let mut selection = Selection::default();
+    let left = nbt!([I;-1,2,3,4]);
+    let right = nbt!([I;55,-6,77,8]);
+    let passenger = nbt!({"id":"minecraft:sheep","UUID":[I;9,10,11,12],
+        "Pos":[0.5,49.0,2.5],"leash":right.clone()});
+    let vehicle = nbt!({"id":"minecraft:boat","Pos":[0.5,5.25,2.5],"UUID":left.clone(),
+        "Passengers":[passenger],"mod:custom":{"UUID":right.clone()}});
+    let remote = nbt!({"id":"minecraft:horse","Pos":[512.5,9.0,2.5],"UUID":right,
+        "Leash":{"UUID":left},"Owner":[I;13,14,15,16]});
+    for (x, mob) in [(0, vehicle), (32, remote)] {
+        selection.set(x, 0, true);
+        put(
+            base,
+            "region",
+            x,
+            nbt!({"DataVersion":4242,"xPos":x,"zPos":0}),
+        )?;
+        put(
+            base,
+            "entities",
+            x,
+            nbt!({"DataVersion":4242,"Position":[I;x,0],"Entities":[mob]}),
+        )?;
+    }
+    Ok((World::open(base)?, selection))
+}
+
+fn paste<'a>(source: &'a World, x: i32) -> Edit<'a> {
+    Edit::Paste {
+        source,
+        offset: (x, 0),
+        destination: None,
+        sections: None,
+        overwrite: true,
+    }
+}
+
+#[test]
+fn references_follow_copied_entities_across_region_files() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let base = temp.path().join("src");
+    let (world, selection) = linked(&base)?;
+    let left = &actors(&base, 0)?[0];
+    let right = &actors(&base, 32)?[0];
+    let out = temp.path().join("out");
+    // Clipboard reloads the source separately from the destination.
+    apply(&world, &selection, paste(&World::open(&base)?, -64), &out)?;
+    let a = &actors(&out, -64)?[0];
+    let b = &actors(&out, -32)?[0];
+    let p = &list(a, "Passengers")[0];
+    assert_ne!(key(a), key(left));
+    assert_ne!(key(b), key(right));
+    assert_ne!(key(p), key(&list(left, "Passengers")[0]));
+    assert_ne!(key(a), key(b));
+    assert_eq!(get(p, "leash"), Some(key(b)));
+    assert_eq!(key(get(b, "Leash").unwrap()), key(a));
+    assert_eq!(get(b, "Owner"), get(right, "Owner"));
+    assert_eq!(get(a, "mod:custom"), get(left, "mod:custom"));
+    assert_eq!(&actors(&out, 0)?[0], left);
+    assert_eq!(&actors(&out, 32)?[0], right);
+    assert_eq!(&actors(&base, 0)?[0], left);
+    assert_eq!(&actors(&base, 32)?[0], right);
+    Ok(())
+}
+
+#[test]
+fn overlapping_paste_remaps_only_the_surviving_duplicate_and_swap_keeps_ids() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let base = temp.path().join("src");
+    let (world, selection) = linked(&base)?;
+    let left = &actors(&base, 0)?[0];
+    let right = &actors(&base, 32)?[0];
+    let out = temp.path().join("overlap");
+    apply(&world, &selection, paste(&world, -32), &out)?;
+    let moved = &actors(&out, -32)?[0];
+    let copy = &actors(&out, 0)?[0];
+    assert_eq!(key(moved), key(left));
+    assert_ne!(key(copy), key(right));
+    assert_eq!(get(&list(moved, "Passengers")[0], "leash"), Some(key(copy)));
+    assert_eq!(key(get(copy, "Leash").unwrap()), key(left));
+    assert_eq!(key(&actors(&out, 32)?[0]), key(right));
+    let swap = temp.path().join("swap");
+    apply(&world, &selection, Edit::Swap, &swap)?;
+    assert_eq!(key(&actors(&swap, 32)?[0]), key(left));
+    assert_eq!(key(&actors(&swap, 0)?[0]), key(right));
+    Ok(())
+}
+
+#[test]
+fn vertical_paste_indexes_only_the_selected_vehicle_and_its_passengers() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let base = temp.path().join("src");
+    let (world, _) = linked(&base)?;
+    let mut selection = Selection::default();
+    selection.set(0, 0, true);
+    let out = temp.path().join("out");
+    let slice = Sections::parse("0", 1)?;
+    apply(
+        &world,
+        &selection,
+        Edit::Paste {
+            source: &world,
+            offset: (0, 0),
+            destination: None,
+            sections: Some(&slice),
+            overwrite: true,
+        },
+        &out,
+    )?;
+    let copied = actors(&out, 0)?;
+    assert_eq!(copied.len(), 2);
+    assert_ne!(key(&copied[0]), key(&copied[1]));
+    let original = &list(&copied[0], "Passengers")[0];
+    let child = &list(&copied[1], "Passengers")[0];
+    assert_ne!(key(original), key(child));
+    assert_eq!(get(child, "leash"), get(original, "leash"));
+    assert_eq!(get(child, "Pos"), Some(&nbt!([0.5, 65.0, 2.5])));
+    assert_eq!(actors(&base, 0)?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn legacy_uuid_halves_and_leash_references_preserve_long_tags() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("base");
+    let out = temp.path().join("out");
+    let a = nbt!({"UUIDMost":-1i64,"UUIDLeast":2i64,"Pos":[2.0,5.0,1.0]});
+    let b = nbt!({"UUIDMost":-3i64,"UUIDLeast":4i64,"Pos":[3.0,7.0,1.0],
+        "Leash":{"UUIDMost":-1i64,"UUIDLeast":2i64}});
+    let old = nbt!({"DataVersion":1343,"Level":{"xPos":0,"zPos":0,"Entities":[a,b]}});
+    put(&path, "region", 0, old)?;
+    let world = World::open(&path)?;
+    let mut one = Selection::default();
+    one.set(0, 0, true);
+    apply(&world, &one, paste(&world, 1), &out)?;
+    let mut reader = Reader::open(&out.join("region"), Region(0, 0))?;
+    let mut payload = vec![];
+    reader.decode(1, &mut vec![], &mut payload)?;
+    let root = fastnbt::from_bytes(&payload)?;
+    let pair = list(get(&root, "Level").unwrap(), "Entities");
+    for field in ["UUIDMost", "UUIDLeast"] {
+        let value = get(&pair[0], field).unwrap();
+        assert!(matches!(value, Value::Long(_)));
+        assert_eq!(Some(value), get(get(&pair[1], "Leash").unwrap(), field));
+    }
+    assert_ne!(get(&pair[0], "UUIDMost"), Some(&nbt!(-1i64)));
+    Ok(())
+}
+
+#[test]
+fn reject_ambiguous_ids_before_publication() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("base");
+    let out = temp.path().join("out");
+    let entity = nbt!({"UUID":[I;1,2,3,4],"Pos":[2.0,5.0,1.0]});
+    put(&path, "region", 0, nbt!({"xPos":0,"zPos":0}))?;
+    put(
+        &path,
+        "entities",
+        0,
+        nbt!({"Position":[I;0,0],"Entities":[entity.clone(),entity]}),
+    )?;
+    let world = World::open(&path)?;
+    let mut selection = Selection::default();
+    selection.set(0, 0, true);
+    let error = apply(&world, &selection, paste(&world, 1), &out).unwrap_err();
+    assert!(format!("{error:#}").contains("duplicate entity UUID"));
+    assert!(!out.exists());
+    assert_eq!(actors(&path, 0)?.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn copy_into_another_dimension_at_the_same_coordinates() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let base = temp.path().join("src");
+    let nether = base.join("DIM-1");
+    fs::create_dir_all(nether.join("region"))?;
+    let (world, selection) = linked(&base)?;
+    let dst = World::open_dimension(&base, Some("the_nether"))?;
+    let out = temp.path().join("new-save");
+    apply(&dst, &selection, paste(&world, 0), &out)?;
+    let imported = out.join("DIM-1");
+    let left = &actors(&imported, 0)?[0];
+    let right = &actors(&imported, 32)?[0];
+    assert_ne!(key(left), key(&actors(&base, 0)?[0]));
+    assert_ne!(key(right), key(&actors(&base, 32)?[0]));
+    assert_eq!(key(get(right, "Leash").unwrap()), key(left));
+    assert_eq!(get(&list(left, "Passengers")[0], "leash"), Some(key(right)));
+    assert_eq!(actors(&out, 0)?, actors(&base, 0)?);
+    assert_eq!(actors(&out, 32)?, actors(&base, 32)?);
+    Ok(())
+}

@@ -1,0 +1,187 @@
+use anyhow::Result;
+use fastnbt::{Value, nbt};
+use mca_selector::{
+    operations::{Edit, apply},
+    query::get,
+    region::{Reader, Writer, encode},
+    sections::Sections,
+    selection::{Region, Selection},
+    world::World,
+};
+use std::{fs, path::Path};
+
+fn write(path: &Path, layer: &str, value: Value) -> Result<()> {
+    let dir = path.join(layer);
+    fs::create_dir_all(&dir)?;
+    let mut writer = Writer::create(&dir.join("r.0.0.mca"))?;
+    writer.push(0, 998, &encode(&fastnbt::to_bytes(&value)?)?)?;
+    writer.finish()
+}
+
+fn read(path: &Path, layer: &str, x: i32, z: i32) -> Result<Value> {
+    let (r, i) = Region::at(x, z);
+    let mut reader = Reader::open(&path.join(layer), r)?;
+    assert_eq!(reader.slots[i].timestamp, 998);
+    let mut out = vec![];
+    reader.decode(i, &mut vec![], &mut out)?;
+    Ok(fastnbt::from_bytes(&out)?)
+}
+
+fn stack(x: i32, y: i32, z: i32, dim: &str) -> Value {
+    let compass = nbt!({"id":"minecraft:compass","count":1,"components":{
+        "minecraft:lodestone_tracker":{"target":{"dimension":dim,"pos":[I;x,y,z]},"tracked":1i8},
+        "minecraft:custom_data":{"pos":[I;3,10,8]}
+    }});
+    let remote = nbt!({"id":"minecraft:compass","components":{
+        "minecraft:lodestone_tracker":{"target":{"dimension":"minecraft:the_end","pos":[I;3,10,8]}}
+    }});
+    let bundle =
+        nbt!({"id":"minecraft:bundle","components":{"minecraft:bundle_contents":[compass,remote]}});
+    nbt!({"id":"minecraft:shulker_box","components":{"minecraft:container":[{"slot":5,"item":bundle}]}})
+}
+
+fn mob(x: i32, y: i32, z: i32, dim: &str) -> Value {
+    let pos = nbt!([x as f64 + 0.5, y as f64, z as f64 + 0.5]);
+    let here = nbt!({"pos":[I;x,y,z],"dimension":dim});
+    let elsewhere = nbt!({"pos":[I;3,10,8],"dimension":"minecraft:the_end"});
+    let brains = nbt!({"memories":{
+        "minecraft:sniffer_explored_positions":{"value":[here.clone(),elsewhere]},
+        "minecraft:job_site":{"value":here.clone()},
+        "minecraft:home":here,
+        "mod:history":{"value":{"pos":[I;3,10,8]}}
+    }});
+    let passenger = nbt!({"id":"minecraft:sniffer","Pos":pos.clone(),"Brain":brains,
+                          "leash":[I;1,2,3,4],"equipment":{"mainhand":stack(x,y,z,dim)}});
+    nbt!({"id":"minecraft:pillager","Pos":pos,"Passengers":[passenger],"leash":[I;x,y,z],
+          "PatrolTarget":{"X":x,"Y":y,"Z":z},"Owner":[I;5,6,7,8]})
+}
+
+fn tiles(x: i32, y: i32, z: i32, dim: &str) -> Value {
+    let bee = nbt!({"id":"minecraft:bee","HivePos":{"X":x,"Y":y,"Z":z},"flower_pos":[I;x,y,z]});
+    let hive = nbt!({"id":"minecraft:beehive","x":x,"y":y,"z":z,"FlowerPos":[I;x,y,z],
+        "bees":[{"entity_data":bee.clone(),"ticks_in_hive":123}],
+        "Bees":[{"EntityData":bee}]});
+    let spawn = mob(x, y, z, dim);
+    let spawner = nbt!({"id":"minecraft:mob_spawner","x":x,"y":y,"z":z,
+        "SpawnPotentials":[{"data":{"entity":spawn.clone()}},{"Entity":spawn.clone()}],
+        "SpawnData":{"entity":spawn}});
+    let chest = nbt!({"id":"minecraft:chest","x":x,"y":y,"z":z,"Items":[stack(x,y,z,dim)]});
+    let structure = nbt!({"id":"minecraft:structure_block","x":x,"y":y,"z":z,
+        "posX":3,"posY":10,"posZ":8,"metadata":"3 10 8"});
+    nbt!([hive, spawner, chest, structure])
+}
+
+fn one() -> Selection {
+    let mut selection = Selection::default();
+    selection.set(0, 0, true);
+    selection
+}
+
+#[test]
+fn move_known_positions_once_across_regions_heights_and_dimensions() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let base = temp.path().join("base");
+    let src = temp.path().join("source");
+    let out = temp.path().join("out");
+    let origin = "minecraft:overworld";
+    let destination = "minecraft:the_nether";
+    let source_tiles = tiles(3, 10, 8, origin);
+    let source_entities =
+        nbt!({"DataVersion":4440,"Position":[I;0,0],"Entities":[mob(3,10,8,origin)]});
+    write(
+        &src,
+        "region",
+        nbt!({"DataVersion":4440,"xPos":0,"zPos":0,"yPos":-4,
+        "sections":[{"Y":0i8,"block_states":{"palette":[{"Name":"minecraft:stone"}]}}],
+        "block_entities":source_tiles.clone()}),
+    )?;
+    write(&src, "entities", source_entities.clone())?;
+    fs::create_dir_all(base.join("DIM-1/region"))?;
+    let world = World::open_dimension(&base, Some(destination))?;
+    let source = World::open(&src)?;
+    apply(
+        &world,
+        &one(),
+        Edit::Paste {
+            source: &source,
+            overwrite: false,
+            offset: (-33, 32),
+            destination: None,
+            sections: Some(&Sections::parse(":", 1)?),
+        },
+        &out,
+    )?;
+    let nether = out.join("DIM-1");
+    let terrain = read(&nether, "region", -33, 32)?;
+    let entities = read(&nether, "entities", -33, 32)?;
+    assert_eq!(
+        get(&terrain, "block_entities"),
+        Some(&tiles(-525, 26, 520, destination))
+    );
+    assert_eq!(
+        entities,
+        nbt!({"DataVersion":4440,"Position":[I;-33,32],
+        "Entities":[mob(-525,26,520,destination)]})
+    );
+    assert_eq!(read(&src, "entities", 0, 0)?, source_entities);
+    assert_eq!(
+        get(&read(&src, "region", 0, 0)?, "block_entities"),
+        Some(&source_tiles)
+    );
+    assert_eq!(World::open(&base)?.count, 0);
+    Ok(())
+}
+
+#[test]
+fn legacy_containers_and_projectile_targets_keep_types() -> Result<()> {
+    let payload = |x: i32, z: i32| {
+        let compass = nbt!({"id":"minecraft:compass","tag":{"LodestonePos":{"X":x,"Y":10,"Z":z}}});
+        let container =
+            nbt!({"id":"minecraft:shulker_box","tag":{"BlockEntityTag":{"Items":[compass]}}});
+        let bullet = nbt!({"id":"minecraft:shulker_bullet","Owner":{"X":x,"Y":10,"Z":z,"M":9i64,"L":2i64},
+            "Target":[I;1,2,3,4],"Motion":[1.0,2.0,3.0]});
+        let falling = nbt!({"id":"minecraft:falling_block","TileEntityData":{
+            "id":"minecraft:end_gateway","x":x,"y":10,"z":z,"ExitPortal":{"X":x,"Y":10,"Z":z}}});
+        nbt!({"DataVersion":2567,"Level":{"xPos":x>>4,"zPos":z>>4,
+              "Entities":[{"id":"minecraft:item","Item":container},bullet,falling]}})
+    };
+    let input = fastnbt::to_bytes(&payload(3, 8))?;
+    let output = mca_selector::relocate::translate(&input, "region", (0, 0), (1, -1))?;
+    assert_eq!(fastnbt::from_bytes::<Value>(&output)?, payload(19, -8));
+    Ok(())
+}
+
+#[test]
+fn overflow_in_a_nested_target_rolls_back_the_whole_paste() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("src");
+    let out = temp.path().join("out");
+    let terrain = nbt!({"DataVersion":4440,"xPos":0,"zPos":0});
+    write(&path, "region", terrain.clone())?;
+    let data = nbt!({"DataVersion":4440,"Position":[I;0,0],"Entities":[{
+        "id":"minecraft:item","Item":stack(i32::MAX,10,8,"minecraft:overworld")
+    }]});
+    write(&path, "entities", data.clone())?;
+    let world = World::open(&path)?;
+    let error = apply(
+        &world,
+        &one(),
+        Edit::Paste {
+            source: &world,
+            overwrite: false,
+            offset: (1, 0),
+            destination: None,
+            sections: None,
+        },
+        &out,
+    )
+    .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("coordinate overflow"),
+        "{error:#}"
+    );
+    assert!(!out.exists());
+    assert_eq!(read(&path, "region", 0, 0)?, terrain);
+    assert_eq!(read(&path, "entities", 0, 0)?, data);
+    Ok(())
+}

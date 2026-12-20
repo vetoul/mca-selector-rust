@@ -95,7 +95,7 @@ fn copy_auxiliary(src: &Path, dst: &Path, world: &World, progress: &WriteProgres
     Ok(())
 }
 
-fn maybe_open(world: &World, layer: &str, r: Region) -> Result<Option<Reader>> {
+pub(crate) fn maybe_open(world: &World, layer: &str, r: Region) -> Result<Option<Reader>> {
     let dir = world.layers.dir(layer);
     let reader = if dir.join(r.name()).try_exists()? {
         Some(Reader::open(dir, r)?)
@@ -294,7 +294,10 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
                 .cut(&mut value, layer)?;
             buf = encode_as(&verified(value)?, codec)?;
             new_record = true;
-        } else if origin != destination || (sections.is_some() && slots[i].is_some()) {
+        } else if origin != destination
+            || (slots[i].is_some()
+                && (sections.is_some() || transfer.is_some_and(Transfer::cross_dimension)))
+        {
             let codec = reader.decode(j, &mut buf, &mut nbt)?;
             buf = encode_as(
                 &transfer_record(
@@ -304,7 +307,7 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
                     destination,
                     sections,
                     existing,
-                    transfer.and_then(|tr| tr.structures.as_ref()),
+                    transfer,
                 )?,
                 codec,
             )?;
@@ -508,30 +511,26 @@ fn apply_inner(
             source, overwrite, ..
         } => {
             ensure!(!source.contains(&parent), "destination inside import world");
-            let offset = if let Edit::Paste { offset, .. } = &edit {
-                *offset
-            } else {
-                (0, 0)
+            let (offset, destination, sections) = match &edit {
+                Edit::Paste {
+                    offset,
+                    destination,
+                    sections,
+                    ..
+                } => (*offset, *destination, *sections),
+                _ => ((0, 0), None, None),
             };
             let mut plan =
                 Transfer::import_tracked(world, source, selection, offset, *overwrite, progress)?;
-            if let Edit::Paste {
-                destination: Some(clip),
-                ..
-            } = &edit
-            {
+            if let Some(clip) = destination {
                 plan.restrict(clip);
             }
-            if let Edit::Paste {
-                sections: Some(slice),
-                ..
-            } = &edit
-                && !slice.all()
-            {
+            if let Some(slice) = sections.filter(|s| !s.all()) {
                 plan.structures = Some(crate::structure_slice::Plan::prepare(
                     &plan, world, slice, progress,
                 )?);
             }
+            plan.prepare_entity_copies(world, sections, progress)?;
             Some(plan)
         }
         _ => None,

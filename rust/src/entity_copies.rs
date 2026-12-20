@@ -1,0 +1,260 @@
+//! Track only entities whose originals survive a paste into the same save.
+//! Index before starting parallel region writes so that links to passengers
+//! and to entities in later regions can be resolved in a single write pass.
+use super::{Mapping, Tags, Transfer};
+use crate::{
+    operations::{WriteProgress, maybe_open},
+    sections::{self, Sections},
+    world::World,
+};
+use anyhow::{Context, Result, bail, ensure};
+use fastnbt::Value;
+use rayon::prelude::*;
+use serde::Deserialize;
+use std::collections::HashMap;
+use uuid::Uuid;
+
+#[derive(Default)]
+pub(super) struct Plan(HashMap<Uuid, Uuid>);
+
+// Skip terrain palettes and other unrelated payloads in the planning pass.
+#[derive(Deserialize, Default)]
+struct Actors {
+    #[serde(default, rename = "Entities", alias = "entities")]
+    entities: Vec<Value>,
+}
+#[derive(Deserialize)]
+struct Chunk {
+    #[serde(rename = "Level")]
+    level: Option<Actors>,
+    #[serde(default, rename = "Entities", alias = "entities")]
+    entities: Vec<Value>,
+}
+
+impl Transfer<'_> {
+    pub(crate) fn prepare_entity_copies(
+        &mut self,
+        dst: &World,
+        sections: Option<&Sections>,
+        progress: &WriteProgress,
+    ) -> Result<()> {
+        let Mapping::Translate(offset) = self.mapping else {
+            return Ok(());
+        };
+        let src = self.source;
+        let same_save = src.base == dst.base
+            || src.layers.region == dst.layers.region
+            || src.layers.entities == dst.layers.entities;
+        let same_dimension = src.layers.region == dst.layers.region;
+        if !same_save
+            || (same_dimension && offset == (0, 0) && sections.is_none_or(|s| s.shift == 0))
+        {
+            return Ok(());
+        }
+
+        let from = self.origins(progress)?;
+        progress.layer("entity IDs", from.regions.len())?;
+        let ids = from
+            .regions
+            .par_iter()
+            .map(|(&r, mask)| -> Result<Vec<Uuid>> {
+                progress.check()?;
+                let mut ids = Vec::new();
+                let mut raw = Vec::new();
+                let mut data = Vec::new();
+                let overwritten = self.targets.mask(r);
+                for layer in ["region", "entities"] {
+                    let retained = src.layers.dir(layer) != dst.layers.dir(layer);
+                    let mut eligible = *mask;
+                    if !retained && sections.is_none_or(Sections::all) {
+                        eligible = eligible.intersect(overwritten.inverted());
+                    }
+                    if eligible.is_empty() {
+                        continue;
+                    }
+                    let Some(mut reader) = maybe_open(src, layer, r)? else {
+                        continue;
+                    };
+                    for i in reader.scan_order(eligible) {
+                        progress.check()?;
+                        let (_, bytes) = reader.decode_view(i, &mut raw, &mut data)?;
+                        let chunk: Chunk = fastnbt::from_bytes(bytes)?;
+                        let entities = chunk.level.map_or(chunk.entities, |v| v.entities);
+                        for actor in &entities {
+                            if let Some(slice) = sections {
+                                let y = sections::index(actor, "Entities")?;
+                                if !slice.contains(y)
+                                    || (!retained
+                                        && overwritten.contains(i)
+                                        && slice.contains(y.saturating_sub(slice.shift)))
+                                {
+                                    continue;
+                                }
+                            }
+                            collect(actor, &mut ids, 0)?;
+                        }
+                    }
+                }
+                progress.prepared();
+                Ok(ids)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.copies.0.try_reserve(ids.iter().map(Vec::len).sum())?;
+        for region in ids {
+            progress.check()?;
+            for id in region {
+                progress.check()?;
+                ensure!(
+                    self.copies.0.insert(id, Uuid::new_v4()).is_none(),
+                    "Ambiguous duplicate entity UUID in paste source: {id}"
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+fn parse(value: &Value) -> Option<Uuid> {
+    match value {
+        Value::IntArray(words) if words.len() == 4 => {
+            let mut bytes = [0; 16];
+            for (part, word) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(words.iter()) {
+                *part = word.to_be_bytes();
+            }
+            Some(Uuid::from_bytes(bytes))
+        }
+        Value::String(text) => Uuid::try_parse(text).ok(),
+        _ => None,
+    }
+}
+
+fn halves(t: &Tags, high: &str, low: &str) -> Option<Uuid> {
+    let (Value::Long(a), Value::Long(b)) = (t.get(high)?, t.get(low)?) else {
+        return None;
+    };
+    Some(Uuid::from_u64_pair(*a as u64, *b as u64))
+}
+
+fn collect(value: &Value, ids: &mut Vec<Uuid>, depth: usize) -> Result<()> {
+    ensure!(
+        depth < super::entities::MAX_DEPTH,
+        "passenger nesting too deep"
+    );
+    let Value::Compound(t) = value else {
+        bail!("expected a compound in the entity list")
+    };
+    let mut found = None;
+    if let Some(value) = t.get("UUID") {
+        found = Some(parse(value).context("Malformed entity UUID")?);
+    }
+    if t.contains_key("UUIDMost") || t.contains_key("UUIDLeast") {
+        let old = halves(t, "UUIDMost", "UUIDLeast").context("Incomplete legacy entity UUID")?;
+        ensure!(
+            found.is_none_or(|id| id == old),
+            "Conflicting entity UUID fields"
+        );
+        found = Some(old);
+    }
+    if let Some(id) = found {
+        ids.push(id);
+    }
+    // A passenger belongs to its vehicle even when their Y levels differ.
+    if let Some(Value::List(children)) = t.get("Passengers") {
+        for child in children {
+            collect(child, ids, depth + 1)?;
+        }
+    }
+    if let Some(child) = t.get("Riding") {
+        collect(child, ids, depth + 1)?;
+    }
+    Ok(())
+}
+
+impl Plan {
+    pub(super) fn update(&self, t: &mut Tags) -> Result<()> {
+        if !self.0.is_empty() {
+            for key in ["Entities", "entities"] {
+                super::each(t, key, |entity| self.actor(entity, 0))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn actor(&self, t: &mut Tags, depth: usize) -> Result<()> {
+        ensure!(
+            depth < super::entities::MAX_DEPTH,
+            "passenger nesting too deep"
+        );
+        self.pair(t, "UUIDMost", "UUIDLeast");
+        for key in [
+            "UUID",
+            "Owner",
+            "OwnerUUID",
+            "owner",
+            "Thrower",
+            "thrower",
+            "AngryAt",
+            "angry_at",
+            "LoveCause",
+            "love_cause",
+            "HurtBy",
+            "ConversionPlayer",
+            "Target",
+            "Leash",
+            "leash",
+        ] {
+            if let Some(value) = t.get_mut(key) {
+                self.reference(value);
+            }
+        }
+        for key in ["Trusted", "trusted"] {
+            if let Some(Value::List(ids)) = t.get_mut(key) {
+                for value in ids {
+                    self.reference(value);
+                }
+            }
+        }
+        super::each(t, "Passengers", |child| self.actor(child, depth + 1))?;
+        if let Some(Value::Compound(rider)) = t.get_mut("Riding") {
+            self.actor(rider, depth + 1)?;
+        }
+        Ok(())
+    }
+
+    fn pair(&self, t: &mut Tags, high: &str, low: &str) {
+        if let Some(id) = halves(t, high, low)
+            && let Some(new) = self.0.get(&id)
+        {
+            let (a, b) = new.as_u64_pair();
+            t.insert(high.into(), Value::Long(a as i64));
+            t.insert(low.into(), Value::Long(b as i64));
+        }
+    }
+
+    fn reference(&self, value: &mut Value) {
+        if let Value::Compound(tag) = value {
+            self.pair(tag, "UUIDMost", "UUIDLeast");
+            self.pair(tag, "M", "L");
+            if let Some(id) = tag.get_mut("UUID") {
+                self.replace(id);
+            }
+        } else {
+            self.replace(value);
+        }
+    }
+
+    fn replace(&self, value: &mut Value) {
+        let Some(new) = parse(value).and_then(|id| self.0.get(&id)) else {
+            return;
+        };
+        match value {
+            Value::IntArray(words) => {
+                for (word, bytes) in words.iter_mut().zip(new.as_bytes().as_chunks::<4>().0) {
+                    *word = i32::from_be_bytes(*bytes);
+                }
+            }
+            Value::String(text) => *text = new.to_string(),
+            _ => unreachable!(),
+        }
+    }
+}

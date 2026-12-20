@@ -31,14 +31,7 @@ impl Plan {
         slice: &Sections,
         progress: &crate::operations::WriteProgress,
     ) -> Result<Self> {
-        let mut from = Selection::default();
-        for (&r, m) in &transfer.targets.regions {
-            progress.check()?;
-            for slot in m.indices() {
-                let (x, z) = transfer.origin(r.chunk(slot));
-                from.set(x, z, true);
-            }
-        }
+        let from = transfer.origins(progress)?;
         let import = index(transfer.source, &from, slice, Side::Source, progress)?;
         let remove = index(world, &transfer.targets, slice, Side::Destination, progress)?;
         Ok(Self { import, remove })

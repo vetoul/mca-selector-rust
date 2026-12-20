@@ -36,7 +36,7 @@ enum Role {
     Clear,
 }
 
-fn index(tag: &Value, name: &str) -> Result<i32> {
+pub(crate) fn index(tag: &Value, name: &str) -> Result<i32> {
     let Value::Compound(t) = tag else {
         bail!("expected a compound in {name}")
     };
