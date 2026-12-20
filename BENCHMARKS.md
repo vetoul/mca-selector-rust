@@ -1,5 +1,71 @@
 # Windows performance checks
 
+## Preview 5
+
+The Windows x64 CLI built from `1eb12c5` was compared with an unmodified Java 2.9 JAR. The machine and fixture definitions follow below. For each task the harness ran one warmup pair and five measured pairs, alternating execution order. Each program used one processing worker. Export used four file writers in both cases. Time includes fresh process startup, file reads and writing the result. Peak working sets were sampled every 5 ms. The table reports medians.
+
+| Workload | Rust ms | Java ms | Java / Rust | Rust peak MiB | Java peak MiB |
+|---|---:|---:|---:|---:|---:|
+| Selection, 147,456 generated chunks | 379.86 | 1667.92 | 4.39× | 12.86 | 702.57 |
+| Surface PNG, 16,384 generated chunks | 720.79 | 2864.23 | 3.97× | 26.11 | 674.16 |
+| Surface PNG, 225 full 1.19.4 chunks | 367.56 | 2554.77 | 6.95× | 20.23 | 310.86 |
+| Chunk export, 14,758 selected chunks | 273.37 | 924.52 | 3.38× | 13.42 | 245.27 |
+| Selection, 1,048,576 generated chunks | 2285.76 | 8999.55 | 3.94× | 13.45 | 941.56 |
+
+All 30 pairs, including warmups, produced matching results. The selection checks compared sorted CSVs with 14,758 and 104,849 rows. The PNG checks compared dimensions and every RGBA pixel. The chunk export compared paths and bytes for all 144 output files. OS file caching was warm, and PNG tests used fresh application caches. The small FastAnvil workload is sensitive to startup time. These measurements apply to these CLI workloads only. They do not measure interactive frame rates or arbitrary save files.
+
+### Million-chunk reproduction
+
+This generated world occupies about 4.01 GiB in 1,024 regions. Choose a new output directory. Use the packaged console executable and PowerShell 7.
+
+```powershell
+$rust = "target/package/MCA Selector/mca-selector-cli.exe"
+& $rust -m fixture --side 32 -o target/scale32
+./scripts/benchmark.ps1 -Jar path/to/mcaselector-2.9.jar -World target/scale32 -Rust $rust -Threads 1
+```
+
+In the native interface, a one-worker scan of this world using 128 OR clauses was cancelled after progress was visible. A pre-existing selection of 1,024 chunks remained selected. This was a manual behavior check, separate from the timings.
+
+### Additional compatibility checks
+
+* The independent 1.19.4 verifier decoded 676 records, checked 1,546,603 replacements, four nonempty structure reference types and nine start points. The original fixture digest was checked before the run. The original was never opened for editing.
+* Nine Java and Rust structure-filter CSVs matched, including 80 mineshaft references. An inverted shipwreck test selected 1,018 slots, 670 of which had generated chunks.
+* The generated 1.12.2 check examined 65,536 states and 16,384 replacements. All eight unselected records stayed byte-identical. Java and Rust agreed on four before/after queries.
+* Eight concurrent tile workers opened the same fresh SQLite database in a cold-start regression test. All 60 test databases passed integrity and WAL checks over ten repetitions.
+
+<details>
+<summary>Individual timed runs</summary>
+
+| Workload | Pair | Rust ms / MiB | Java ms / MiB |
+|---|---:|---:|---:|
+| Selection | 1 | 391.56 / 12.86 | 1682.10 / 702.57 |
+| Selection | 2 | 381.56 / 12.86 | 1680.79 / 703.29 |
+| Selection | 3 | 370.15 / 12.86 | 1638.32 / 694.72 |
+| Selection | 4 | 372.37 / 13.43 | 1642.56 / 696.63 |
+| Selection | 5 | 379.86 / 12.88 | 1667.92 / 704.06 |
+| Generated PNG | 1 | 702.02 / 26.09 | 2789.89 / 670.02 |
+| Generated PNG | 2 | 714.65 / 26.11 | 2864.23 / 674.13 |
+| Generated PNG | 3 | 720.79 / 26.10 | 3028.56 / 674.16 |
+| Generated PNG | 4 | 742.83 / 26.41 | 2932.14 / 688.91 |
+| Generated PNG | 5 | 740.41 / 26.28 | 2777.77 / 683.20 |
+| FastAnvil PNG | 1 | 426.65 / 20.18 | 2693.61 / 289.64 |
+| FastAnvil PNG | 2 | 381.88 / 20.42 | 2544.95 / 310.85 |
+| FastAnvil PNG | 3 | 367.56 / 20.23 | 2512.62 / 310.86 |
+| FastAnvil PNG | 4 | 361.74 / 20.14 | 2554.77 / 314.54 |
+| FastAnvil PNG | 5 | 361.93 / 20.43 | 2749.35 / 314.07 |
+| Export | 1 | 278.07 / 13.39 | 975.51 / 235.50 |
+| Export | 2 | 249.15 / 13.41 | 946.08 / 249.18 |
+| Export | 3 | 273.99 / 13.43 | 924.52 / 245.27 |
+| Export | 4 | 245.46 / 13.42 | 914.96 / 247.49 |
+| Export | 5 | 273.37 / 13.42 | 831.26 / 236.51 |
+| Million-chunk selection | 1 | 2285.76 / 13.45 | 9231.90 / 941.56 |
+| Million-chunk selection | 2 | 2276.31 / 13.38 | 8880.86 / 936.54 |
+| Million-chunk selection | 3 | 2320.56 / 13.42 | 8999.55 / 1185.41 |
+| Million-chunk selection | 4 | 2312.70 / 13.45 | 8907.06 / 941.68 |
+| Million-chunk selection | 5 | 2273.50 / 13.45 | 9006.93 / 936.79 |
+
+</details>
+
 ## Preview 4
 
 These results use the packaged Windows x64 CLI built from `30b1ed1` and the unmodified MCA Selector 2.9 JAR. The machine, fixture generation and one-processing-worker protocol are described below. The export also explicitly sets four write workers for both programs. Each workload used a warmup pair followed by five timed pairs in alternating order. Times include process startup and writing the result. Memory is the median of the measured process peaks.
