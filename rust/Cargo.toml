@@ -13,7 +13,7 @@ desktop = ["dep:serde_json", "dep:image", "dep:gpui", "dep:gpui_platform", "dep:
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
-conic-worldmap = { git = "https://github.com/vetoul/conic-worldmap", rev = "c37109197d713536108b9a753d9bc8d402fef623" }
+conic-worldmap = { git = "https://github.com/vetoul/conic-worldmap", rev = "33d5e2bb8cd35649af53f4e1d8727eea4cbd28cb" }
 md-5 = "0.11"
 fastnbt = "2.6"
 fastsnbt = "0.3"

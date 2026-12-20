@@ -148,7 +148,11 @@ pub fn biomes(body: &Value) -> Result<Option<HashSet<i32>>> {
         Some(Value::ByteArray(ids)) if ids.len() == 256 => {
             Some(ids.iter().map(|&n| i32::from(n as u8)).collect())
         }
-        Some(Value::IntArray(ids)) if matches!(ids.len(), 256 | 1024 | 1536) => {
+        // A custom 1.17 dimension can store more than 16 sections. A
+        // membership query depends on the cells, not the dimension's base Y.
+        Some(Value::IntArray(ids))
+            if (64..=64 * 256).contains(&ids.len()) && ids.len().is_multiple_of(64) =>
+        {
             Some(ids.iter().copied().collect())
         }
         _ => bail!("invalid numeric biome array"),

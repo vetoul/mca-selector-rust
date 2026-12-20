@@ -1,0 +1,200 @@
+"""Read pinned FastNBT test chunks and compare Rust and Java on temporary copies.
+
+Use Python 3.10+, nbtlib, NumPy and Pillow. Supply the path to a directory
+containing the files below, or to the pinned fastnbt repository checkout.
+https://github.com/owengage/fastnbt/tree/60c7ee0de70c7ce6bfffc553fe372f834c3b32e9
+"""
+import argparse
+import hashlib
+import io
+import os
+from pathlib import Path
+import struct
+import tempfile
+import zlib
+
+from PIL import Image
+import nbtlib as nbt
+import numpy as np
+
+from validate_anvil import parse, records, REGION
+from validate_scripts import canonical, run
+
+
+BLOBS = {
+    "fastanvil/resources/1.12.chunk": "c557033db76d27c9b8500c6bc6eef7ef2407b4e9",
+    "fastanvil/resources/1.17.0.chunk": "ecf9876ac43527e771cab29e002c91194684f9ca",
+    "fastanvil/resources/1.17.1-custom-heights.chunk": "2df76633408b3032eb2f69757eaab6b27e50d8d4",
+    "fastanvil/resources/1.17.1.chunk": "a26c671d9ba7572f48277e29bf1be3857b57a518",
+    "fastanvil/resources/chunk.nbt": "4eee1b0468fd96e6325a4906ac163d1d70a2306b",
+    "fastanvil/resources/forge-1.20.1.nbt": "c1483fbdace4f462eb66f062fa7b5e41912dc7e8",
+    "fastnbt/src/test/resources/chunk1.14.nbt": "6f19ccfa8860ef4b94c17a5b827c4da11deacfb1",
+}
+
+
+def fixture(data, x, z):
+    """Place the unmodified binary NBT in one 0,0 region."""
+    assert 0 <= x < 32 and 0 <= z < 32
+    payload = b"\x02" + zlib.compress(data)
+    record = struct.pack(">I", len(payload)) + payload
+    sectors = (len(record) + 4095) // 4096
+    header = bytearray(8192)
+    i = x + 32 * z
+    struct.pack_into(">I", header, 4 * i, (2 << 8) + sectors)
+    struct.pack_into(">I", header, 4096 + 4 * i, 1700000000)
+    return header + record.ljust(sectors * 4096, b"\0")
+
+
+def render(cmd, name, src, scope):
+    png = src.parent / (name + ".png")
+    cache = src.parent / (name + "-cache")
+    cache.mkdir()
+    os.environ.update(APPDATA=str(cache), LOCALAPPDATA=str(cache))
+    run(*cmd, "-m", "image", "-s", scope, "-w", src, "--process-threads", "1", "-o", png)
+    with Image.open(png) as image:
+        assert image.size == (16, 16)
+        pixels = np.asarray(image.convert("RGBA"))
+        assert pixels[..., 3].any(), "empty preview"
+        return pixels
+
+
+def verify_tints(src, raw, x, z, scope, rust, java, images):
+    # Java 2.9's ChunkRenderer_20w17a.getBiome returns zero if the array
+    # length differs from 1024. Compare each renderer against the other
+    # with just the grid size or the constant biome ID changed on a copy.
+    root = nbt.File.parse(io.BytesIO(raw))
+    assert set(root["Level"]["Biomes"]) == {19}
+    assert len(root["Level"]["Biomes"]) == 2560
+    for name, cmd, biome, expected in (
+        ("java-id19", java, 19, images[0]),
+        ("rust-id0", rust, 0, images[1]),
+    ):
+        control = src.parent / (name + "-world")
+        run(*rust, "-m", "fixture", "--side", "1", "-o", control)
+        root["Level"]["Biomes"] = nbt.IntArray(np.full(1024, biome, dtype=np.int32))
+        buf = io.BytesIO()
+        root.write(buf)
+        (control / REGION).write_bytes(fixture(buf.getvalue(), x, z))
+        actual = render(cmd, name, control, scope)
+        assert np.array_equal(actual, expected), (name, "unexplained differences")
+    mismatch = np.any(images[0] != images[1], axis=2)
+    assert mismatch.sum() == 117
+    print("117 custom-height pixels differ. Both biome controls match all 256 pixels.")
+
+
+def validate(src, raw, rust, java):
+    expected = nbt.File.parse(io.BytesIO(raw))
+    data = expected.get("Level", expected)
+    x, z = int(data["xPos"]), int(data["zPos"])
+    version = int(expected["DataVersion"])
+    root = src.parent
+    run(*rust, "-m", "fixture", "--side", "1", "-o", src)
+    original = fixture(raw, x, z)
+    (src / REGION).write_bytes(original)
+    scope = root / "scope.csv"
+    row = f"0;0;{x};{z}"
+    scope.write_text(row + "\n", encoding="ascii")
+    dst = root / "changed"
+    run(*rust, "-m", "change", "-s", scope, "-w", src, "-o", dst, "--fields", "InhabitedTime=424242")
+    (idx, timestamp, edited), = records(dst / REGION)
+    assert idx == z * 32 + x and int.from_bytes(timestamp, "big") == 1700000000
+    data["InhabitedTime"] = nbt.Long(424242)
+    actual = parse(edited)
+    assert canonical(actual) == canonical(expected), "Unexpected tag changes"
+    print("Verified one-field change at", x, z, "DataVersion", version, flush=True)
+    if len(data.get("Biomes", [])) == 2560:
+        matches = root / "taiga.csv"
+        run(*rust, "-m", "select", "-w", src, "-q", "Biome contains taiga_hills", "-o", matches)
+        assert matches.read_text().splitlines() == [row]
+    images = []
+    for name, cmd in (("rust", rust), ("java", java)):
+        if not cmd:
+            continue
+        out = root / (name + ".csv")
+        query = f"DataVersion = {version} AND InhabitedTime = 424242"
+        run(*cmd, "-m", "select", "-w", dst, "-q", query, "--process-threads", "1", "-o", out)
+        assert out.read_text().splitlines() == [row], (name, query, out.read_text()[:100])
+        images.append(render(cmd, name, src, scope))
+    assert (src / REGION).read_bytes() == original
+    if len(images) == 2:
+        if len(data.get("Biomes", [])) == 2560:
+            verify_tints(src, raw, x, z, scope, rust, java, images)
+            return
+        mismatch = np.any(images[0] != images[1], axis=2)
+        if mismatch.any():
+            a = tuple(np.argwhere(mismatch)[0])
+            raise AssertionError((int(mismatch.sum()), "different pixels", images[0][a], images[1][a]))
+        print("Selection and all 256 RGBA pixels match Java")
+
+
+def check_columns(root, rust, java):
+    # 1.14.4 stores a biome per column as 256 ints. Adjacent X positions
+    # in each group of four must not inherit the same sampled tint.
+    scope = root / "scope.csv"
+    scope.write_text("0;0;0;0\n", encoding="ascii")
+    src = root / "columns"
+    run(*rust, "-m", "fixture", "--side", "1", "-o", src)
+    section = nbt.Compound({
+        "Y": nbt.Byte(4),
+        "BlockStates": nbt.LongArray(np.zeros(256, np.int64)),
+        "Palette": nbt.List[nbt.Compound]([nbt.Compound({"Name": nbt.String("minecraft:grass_block")})]),
+    })
+    ids = np.tile([4, 19], 128).astype(np.int32)
+    level = nbt.Compound({
+        "Biomes": nbt.IntArray(ids), "xPos": nbt.Int(0), "zPos": nbt.Int(0),
+        "Status": nbt.String("full"), "Sections": nbt.List[nbt.Compound]([section]),
+    })
+    buf = io.BytesIO()
+    nbt.File({"DataVersion": nbt.Int(1976), "Level": level}).write(buf)
+    (src / REGION).write_bytes(fixture(buf.getvalue(), 0, 0))
+    result = render(rust, "columns-rust", src, scope)
+    if java:
+        reference = render(java, "columns-java", src, scope)
+        count = np.any(result != reference, axis=2).sum()
+        assert count == 0, f"1.14.4 biome columns differ in {count} pixels"
+    assert not np.array_equal(result[5, 4], result[5, 5])
+    print("Verified alternating 1.14.4 column tints")
+
+
+def main():
+    if not __debug__:
+        raise RuntimeError("Run with assertions enabled")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("exe", type=Path)
+    parser.add_argument("fixtures", type=Path)
+    parser.add_argument("--jar", type=Path)
+    parser.add_argument("--javafx")
+    args = parser.parse_args()
+    rust = [args.exe.resolve()]
+    java = []
+    if args.jar:
+        java.append("java")
+        if args.javafx:
+            java.extend(["--module-path", args.javafx, "--add-modules", "javafx.controls,javafx.swing"])
+        java.extend(["-jar", args.jar.resolve()])
+    failed = []
+    for relative, blob in BLOBS.items():
+        path = args.fixtures / relative
+        if not path.is_file():
+            path = args.fixtures / path.name
+        raw = path.read_bytes()
+        assert hashlib.sha1(f"blob {len(raw)}\0".encode() + raw).hexdigest() == blob, path
+        print(path.name)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            os.environ.update(APPDATA=tmp, LOCALAPPDATA=tmp)
+            try:
+                validate(root / "sample", raw, rust, java)
+            except Exception as exc:
+                print(type(exc).__name__, str(exc)[-500:])
+                failed.append(path.name)
+        assert raw == path.read_bytes()
+    with tempfile.TemporaryDirectory() as tmp:
+        os.environ.update(APPDATA=tmp, LOCALAPPDATA=tmp)
+        check_columns(Path(tmp), rust, java)
+    if failed:
+        raise SystemExit(f"Failed checks for {failed}")
+
+
+if __name__ == "__main__":
+    main()
