@@ -1,0 +1,370 @@
+//! Typed single-chunk edits. Keep original bytes for an optimistic concurrency check.
+use crate::{
+    region::{LAYERS, Reader},
+    selection::{Region, Selection},
+    world::World,
+};
+use anyhow::{Context, Result, bail, ensure};
+use fastnbt::Value;
+use std::{borrow::Cow, path::PathBuf, sync::Arc};
+
+#[derive(Clone)]
+pub struct Document {
+    pub x: i32,
+    pub z: i32,
+    root: PathBuf,
+    layers: Vec<Layer>,
+}
+#[derive(Clone)]
+struct Layer {
+    name: &'static str,
+    original: Arc<[u8]>,
+    value: Arc<Value>,
+    edited: Option<Arc<[u8]>>,
+}
+
+pub enum Mutation<'a> {
+    Set(&'a str),
+    Insert(&'a str, &'a str),
+    Remove,
+    Rename(&'a str),
+    Shift(isize),
+}
+
+pub fn kind(value: &Value) -> &'static str {
+    match value {
+        Value::Byte(_) => "Byte",
+        Value::Short(_) => "Short",
+        Value::Int(_) => "Int",
+        Value::Long(_) => "Long",
+        Value::Float(_) => "Float",
+        Value::Double(_) => "Double",
+        Value::String(_) => "String",
+        Value::List(_) => "List",
+        Value::Compound(_) => "Compound",
+        Value::IntArray(_) => "Int array",
+        Value::ByteArray(_) => "Byte array",
+        Value::LongArray(_) => "Long array",
+    }
+}
+
+pub fn length(v: &Value) -> Option<usize> {
+    match v {
+        Value::Compound(c) => Some(c.len()),
+        Value::List(l) => Some(l.len()),
+        Value::IntArray(a) => Some(a.len()),
+        Value::LongArray(a) => Some(a.len()),
+        Value::ByteArray(a) => Some(a.len()),
+        _ => None,
+    }
+}
+pub fn keys(v: &Value, start: usize, limit: usize) -> Vec<String> {
+    if let Value::Compound(entries) = v {
+        let mut names = entries.keys().collect::<Vec<_>>();
+        names.sort_unstable();
+        names.into_iter().skip(start).take(limit).cloned().collect()
+    } else {
+        (start..length(v).unwrap_or(0))
+            .take(limit)
+            .map(|n| n.to_string())
+            .collect()
+    }
+}
+fn at(s: &str, n: usize) -> Result<usize> {
+    let i = s.parse::<usize>().context("expected a numeric index")?;
+    ensure!(i < n, "index out of range");
+    Ok(i)
+}
+pub fn child<'a>(parent: &'a Value, key: &str) -> Result<Cow<'a, Value>> {
+    Ok(match parent {
+        Value::Compound(c) => Cow::Borrowed(c.get(key).context("unknown tag")?),
+        Value::List(l) => Cow::Borrowed(&l[at(key, l.len())?]),
+        Value::IntArray(a) => Cow::Owned(Value::Int(a[at(key, a.len())?])),
+        Value::ByteArray(a) => Cow::Owned(Value::Byte(a[at(key, a.len())?])),
+        Value::LongArray(a) => Cow::Owned(Value::Long(a[at(key, a.len())?])),
+        _ => bail!("not a container"),
+    })
+}
+
+fn parse(text: &str) -> Result<Value> {
+    ensure!(text.len() <= 1024 * 1024, "SNBT exceeds 1 MiB");
+    let mut quote = None;
+    let mut escaped = false;
+    let mut depth = 0i32;
+    for c in text.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if let Some(q) = quote {
+            if c == '\\' {
+                escaped = true;
+            } else if c == q {
+                quote = None;
+            }
+        } else if matches!(c, '"' | '\'') {
+            quote = Some(c);
+        } else if matches!(c, '[' | '{') {
+            depth += 1;
+        } else if matches!(c, ']' | '}') {
+            depth -= 1;
+        }
+        ensure!(
+            (0..=64).contains(&depth),
+            "unbalanced or deeply nested SNBT"
+        );
+    }
+    ensure!(depth == 0 && quote.is_none(), "incomplete SNBT");
+    let v: Value = fastsnbt::from_str(text.trim()).context("invalid SNBT")?;
+    validate(&v, 0)?;
+    Ok(v)
+}
+fn validate(v: &Value, depth: usize) -> Result<()> {
+    ensure!(depth <= 96, "tag nesting exceeds 96 levels");
+    match v {
+        Value::List(list) => {
+            for el in list {
+                ensure!(
+                    kind(el) == kind(&list[0]),
+                    "list entries must have a single tag type"
+                );
+                validate(el, depth + 1)?;
+            }
+        }
+        Value::Compound(map) => {
+            for el in map.values() {
+                validate(el, depth + 1)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn container_mut<'a>(root: &'a mut Value, path: &[String]) -> Result<&'a mut Value> {
+    let mut node = root;
+    for key in path {
+        node = match node {
+            Value::Compound(map) => map.get_mut(key).context("unknown tag")?,
+            Value::List(list) => {
+                let i = at(key, list.len())?;
+                &mut list[i]
+            }
+            _ => bail!("cannot traverse this tag"),
+        };
+    }
+    Ok(node)
+}
+fn edit_array<T: Copy>(
+    mut a: Vec<T>,
+    key: &str,
+    change: Mutation<'_>,
+    convert: impl Fn(Value) -> Result<T>,
+) -> Result<Vec<T>> {
+    match change {
+        Mutation::Insert(_, s) => a.push(convert(parse(s)?)?),
+        Mutation::Set(s) => {
+            let i = at(key, a.len())?;
+            a[i] = convert(parse(s)?)?;
+        }
+        Mutation::Remove => {
+            a.remove(at(key, a.len())?);
+        }
+        Mutation::Shift(by) => {
+            let i = at(key, a.len())?;
+            let j = shifted(i, by, a.len())?;
+            a.swap(i, j);
+        }
+        Mutation::Rename(_) => bail!("array entries cannot be renamed"),
+    }
+    Ok(a)
+}
+fn shifted(i: usize, by: isize, len: usize) -> Result<usize> {
+    i.checked_add_signed(by)
+        .filter(|&n| n < len)
+        .context("cannot move past the end")
+}
+fn update(root: &mut Value, path: &[String], change: Mutation<'_>) -> Result<()> {
+    let (node, key) = if matches!(change, Mutation::Insert(..)) {
+        (container_mut(root, path)?, "")
+    } else {
+        let (key, parents) = path.split_last().context("select a tag")?;
+        (container_mut(root, parents)?, key.as_str())
+    };
+    match node {
+        Value::Compound(map) => match change {
+            Mutation::Insert(name, text) => {
+                ensure!(
+                    !name.is_empty() && !map.contains_key(name),
+                    "enter a unique name"
+                );
+                map.insert(name.into(), parse(text)?);
+            }
+            Mutation::Set(text) => {
+                let current = map.get_mut(key).context("missing tag")?;
+                *current = parse(text)?;
+            }
+            Mutation::Rename(name) => {
+                ensure!(
+                    !name.is_empty() && !map.contains_key(name),
+                    "enter a unique name"
+                );
+                let value = map.remove(key).context("missing tag")?;
+                map.insert(name.into(), value);
+            }
+            Mutation::Remove => {
+                map.remove(key).context("missing tag")?;
+            }
+            Mutation::Shift(_) => bail!("compound tags are unordered"),
+        },
+        Value::List(items) => match change {
+            Mutation::Insert(_, text) => items.push(parse(text)?),
+            Mutation::Set(text) => {
+                let i = at(key, items.len())?;
+                items[i] = parse(text)?;
+            }
+            Mutation::Remove => {
+                items.remove(at(key, items.len())?);
+            }
+            Mutation::Shift(by) => {
+                let i = at(key, items.len())?;
+                let j = shifted(i, by, items.len())?;
+                items.swap(i, j);
+            }
+            Mutation::Rename(_) => bail!("list entries cannot be renamed"),
+        },
+        Value::ByteArray(a) => {
+            *a = fastnbt::ByteArray::new(edit_array(a.to_vec(), key, change, |v| match v {
+                Value::Byte(n) => Ok(n),
+                _ => bail!("expected a byte such as 1b"),
+            })?)
+        }
+        Value::IntArray(a) => {
+            *a = fastnbt::IntArray::new(edit_array(a.to_vec(), key, change, |v| match v {
+                Value::Int(n) => Ok(n),
+                _ => bail!("expected an integer"),
+            })?)
+        }
+        Value::LongArray(a) => {
+            *a = fastnbt::LongArray::new(edit_array(a.to_vec(), key, change, |v| match v {
+                Value::Long(n) => Ok(n),
+                _ => bail!("expected a long such as 1L"),
+            })?)
+        }
+        _ => bail!("this tag cannot hold child entries"),
+    }
+    Ok(())
+}
+
+impl Document {
+    pub fn open(world: &World, selection: &Selection) -> Result<Self> {
+        ensure!(
+            world.count_selected(selection) == 1,
+            "Select exactly one existing chunk to inspect"
+        );
+        let selected = world.selected(selection);
+        let (&r, mask) = selected
+            .regions
+            .first_key_value()
+            .context("missing selection")?;
+        let i = mask.indices().next().context("empty selection")?;
+        let (x, z) = r.chunk(i);
+        let mut layers = vec![];
+        for name in LAYERS {
+            let dir = world.root.join(name);
+            if name != "region" && !dir.join(r.name()).try_exists()? {
+                continue;
+            }
+            let mut reader = Reader::open(&dir, r)?;
+            if !reader.mask.contains(i) {
+                ensure!(name != "region", "chunk is no longer available");
+                continue;
+            }
+            let mut data = vec![];
+            reader.decode(i, &mut Vec::new(), &mut data)?;
+            let value: Value = fastnbt::from_bytes(&data)?;
+            ensure!(matches!(value, Value::Compound(_)), "invalid root tag");
+            layers.push(Layer {
+                name,
+                value: Arc::new(value),
+                original: data.into(),
+                edited: None,
+            });
+        }
+        Ok(Self {
+            x,
+            z,
+            root: world.root.clone(),
+            layers,
+        })
+    }
+    pub fn layers(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.layers.iter().map(|l| l.name)
+    }
+    pub fn get(&self, layer: &str, path: &[String]) -> Result<Cow<'_, Value>> {
+        let v = self
+            .layers
+            .iter()
+            .find(|l| l.name == layer)
+            .context("layer absent")?
+            .value
+            .as_ref();
+        let Some((key, parents)) = path.split_last() else {
+            return Ok(Cow::Borrowed(v));
+        };
+        let mut parent = v;
+        for k in parents {
+            let Cow::Borrowed(child) = child(parent, k)? else {
+                bail!("invalid array path")
+            };
+            parent = child;
+        }
+        child(parent, key)
+    }
+    pub fn change(&mut self, layer: &str, path: &[String], mutation: Mutation<'_>) -> Result<()> {
+        let layer = self
+            .layers
+            .iter_mut()
+            .find(|l| l.name == layer)
+            .context("layer absent")?;
+        let mut value = layer.value.as_ref().clone();
+        update(&mut value, path, mutation)?;
+        validate(&value, 0)?;
+        let encoded = fastnbt::to_bytes(&value)?;
+        ensure!(
+            encoded.len() <= 32 * 1024 * 1024,
+            "edited record exceeds 32 MiB"
+        );
+        ensure!(
+            fastnbt::from_bytes::<Value>(&encoded)? == value,
+            "tag did not round-trip"
+        );
+        layer.value = Arc::new(value);
+        layer.edited = Some(encoded.into());
+        Ok(())
+    }
+    pub fn dirty(&self) -> bool {
+        self.layers.iter().any(|l| l.edited.is_some())
+    }
+    pub(crate) fn validate_source(&self, world: &World) -> Result<()> {
+        ensure!(self.root == world.root, "wrong world for edited chunk");
+        ensure!(self.dirty(), "No changes to save");
+        let (r, i) = Region::at(self.x, self.z);
+        for layer in self.layers.iter().filter(|l| l.edited.is_some()) {
+            ensure!(
+                Reader::open(&world.root.join(layer.name), r)?
+                    .mask
+                    .contains(i),
+                "edited chunk disappeared"
+            );
+        }
+        Ok(())
+    }
+    pub(crate) fn replacement(&self, layer: &str, position: (i32, i32)) -> Option<(&[u8], &[u8])> {
+        if position != (self.x, self.z) {
+            return None;
+        }
+        let l = self.layers.iter().find(|l| l.name == layer)?;
+        Some((&l.original, l.edited.as_deref()?))
+    }
+}

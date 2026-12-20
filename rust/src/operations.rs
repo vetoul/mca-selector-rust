@@ -32,6 +32,7 @@ pub enum Edit<'a> {
     },
     Swap,
     Change(&'a Changes),
+    Tags(&'a crate::tags::Document),
 }
 
 fn external_slot(name: &str) -> Option<(Region, usize)> {
@@ -194,7 +195,17 @@ fn rewrite(
             .and_then(|c| c.timestamp)
             .unwrap_or(reader.slots[j].timestamp);
         let mut new_record = false;
-        if cut.contains(i) {
+        if let Edit::Tags(document) = edit
+            && let Some((original, replacement)) = document.replacement(layer, destination)
+        {
+            let codec = reader.decode(j, &mut buf, &mut nbt)?;
+            ensure!(
+                nbt.as_slice() == original,
+                "chunk changed since it was opened"
+            );
+            buf = encode_as(replacement, codec)?;
+            new_record = true;
+        } else if cut.contains(i) {
             let codec = reader.decode(j, &mut buf, &mut nbt)?;
             let mut value = fastnbt::from_bytes(&nbt)?;
             sections
@@ -254,6 +265,9 @@ pub fn apply(world: &World, selection: &Selection, edit: Edit, output: &Path) ->
         !parent.starts_with(world.base.canonicalize()?),
         "destination inside source world"
     );
+    if let Edit::Tags(document) = &edit {
+        document.validate_source(world)?;
+    }
     let transfer = match &edit {
         Edit::Swap => Some(Transfer::swap(world, selection)?),
         Edit::Import { source, overwrite }

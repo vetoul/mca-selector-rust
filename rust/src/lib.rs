@@ -10,5 +10,6 @@ pub mod region;
 pub mod relocate;
 pub mod sections;
 pub mod selection;
+pub mod tags;
 pub mod tiles;
 pub mod world;

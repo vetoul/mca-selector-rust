@@ -15,6 +15,7 @@ anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 conic-worldmap = { git = "https://github.com/vetoul/conic-worldmap", rev = "ad64d63afa51f4e1ccd805de9ea0309aa60adb8f" }
 fastnbt = "2.6"
+fastsnbt = "0.3"
 flate2 = "1"
 libdeflater = "1.27"
 image = { version = "0.25", default-features = false, features = ["png"] }
