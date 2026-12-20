@@ -5,7 +5,7 @@ use crate::selection::{Region, Selection};
 use crate::world::World;
 use anyhow::{Result, ensure};
 pub use conic_worldmap::VerticalView;
-use conic_worldmap::{RenderOptions, RenderRequest, WorldError, render_streamed_levels};
+use conic_worldmap::{RenderOptions, RenderRequest, WorldError, render_streamed_in_order};
 use rayon::prelude::*;
 
 #[derive(Debug, Clone, Copy)]
@@ -372,17 +372,17 @@ pub(crate) fn render_levels(
         columns: false,
     };
     let request = RenderRequest::new(r.0 * 512 + 256, r.1 * 512 + 256, 512, 512);
-    let result = render_streamed_levels(
+    let result = render_streamed_in_order(
         version,
         &request,
         &options,
         display.view,
         levels,
+        // The first logical slot above still determines the color mapping,
+        // even when a different chunk occurs first on disk.
+        reader.scan_order(reader.mask).map(|i| r.chunk(i)),
         |x, z, out| {
             let (_, i) = Region::at(x, z);
-            if !reader.mask.contains(i) {
-                return Ok(false);
-            }
             if i == first {
                 std::mem::swap(out, &mut initial);
             } else {

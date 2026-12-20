@@ -470,3 +470,45 @@ fn distant_views_evict_old_previews_without_displacing_detail() -> Result<()> {
     assert_eq!(counts()?, (0, 8191));
     Ok(())
 }
+
+#[test]
+fn disk_order_does_not_change_terrain_or_filtered_overlays() -> Result<()> {
+    use mca_selector::{
+        overlay::{Metric, Overlay},
+        query::Query,
+        region::Reader,
+    };
+    let tmp = tempfile::tempdir()?;
+    let first = tmp.path().join("sequential");
+    fixture::generate(&first, 1, true)?;
+    let scattered = tmp.path().join("scattered");
+    let dir = scattered.join("region");
+    fs::create_dir_all(&dir)?;
+    let r = Region(0, 0);
+    let mut reader = Reader::open(&first.join("region"), r)?;
+    let mut writer = Writer::create(&dir.join(r.name()))?;
+    let mut data = Vec::new();
+    // An odd multiplier is a bijection modulo the 1024 logical slots.
+    for n in 0..1024 {
+        let i = (n * 317 + 11) % 1024;
+        reader.raw(i, &mut data)?;
+        writer.push(i, reader.slots[i].timestamp, &data)?;
+    }
+    writer.finish()?;
+    let cache = tmp.path().join("cache");
+    let a = Tiles::open(&first, &cache, Display::default())?;
+    let b = Tiles::open(&scattered, &cache, Display::default())?;
+    for stride in [1, 2, 4, 8, 16] {
+        let render = |tiles: &Tiles| {
+            tiles.render_at(r, Some(Overlay::preset(Metric::InhabitedTime)), stride)
+        };
+        let (linear, shuffled) = (render(&a)?, render(&b)?);
+        assert!(linear.values == shuffled.values);
+        assert!(linear.pixels == shuffled.pixels, "stride {stride}");
+    }
+    let query = Query::parse("Circle contains 8;9;5 OR InhabitedTime < 1200")?;
+    let a = query.run(&World::open(&first)?, None)?;
+    let b = query.run(&World::open(&scattered)?, None)?;
+    assert_eq!(a, b);
+    Ok(())
+}

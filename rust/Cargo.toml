@@ -14,7 +14,7 @@ desktop = ["dep:async-channel", "dep:clipboard-win", "dep:cesu8", "dep:dunce", "
 async-channel = { version = "2.5", optional = true }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
-conic-worldmap = { git = "https://github.com/vetoul/conic-worldmap", rev = "0a2f41920fbf5361a238af327ce21f464938dae3" }
+conic-worldmap = { git = "https://github.com/vetoul/conic-worldmap", rev = "3789d581a7f9eff753d3aa0af9dbad66573bc0ca" }
 md-5 = "0.11"
 fastnbt = "2.6"
 fastsnbt = "0.3"
