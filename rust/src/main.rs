@@ -106,6 +106,9 @@ struct Args {
     selection: Option<PathBuf>,
     #[arg(long, short, default_value_t = 0)]
     radius: i32,
+    /// In select mode only, add all chunks linked via matching structure starts.
+    #[arg(long, requires = "mode")]
+    include_structures: bool,
     /// Write one PNG cache level (1, 2, 4, 8, 16 or 32). Omit to write all six.
     #[arg(long, requires = "output")]
     zoom_level: Option<usize>,
@@ -194,6 +197,10 @@ fn main() -> Result<()> {
 }
 
 fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
+    anyhow::ensure!(
+        !args.include_structures || args.mode == Some(Mode::Select),
+        "--include-structures requires select mode. Review the output CSV before editing."
+    );
     match args.mode {
         Some(Mode::PrintTranslationKeys) => return language::print_keys(std::io::stdout().lock()),
         Some(Mode::PrintMissingTranslations) => {
@@ -435,6 +442,13 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
         {
             selected.clip(mask);
         }
+    }
+    if args.include_structures {
+        selected = mca_selector::structures::include_connected(
+            filter_world,
+            &selected,
+            &Default::default(),
+        )?;
     }
     log.event(format_args!(
         "selection regions={} inverted={}",

@@ -105,6 +105,7 @@ enum Action {
     Filter,
     CancelFilter,
     Grow,
+    IncludeStructures,
     Within,
     Combine(Combine),
     FilterOptions,
@@ -670,6 +671,7 @@ impl Studio {
 
             Action::Filter => self.run_filter(false),
             Action::Grow => self.run_filter(true),
+            Action::IncludeStructures => self.include_structures(),
             Action::CancelFilter => {
                 if let Some(scan) = &self.filtering {
                     scan.cancel();

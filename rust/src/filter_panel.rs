@@ -91,6 +91,26 @@ impl Studio {
             },
         );
     }
+    pub(super) fn include_structures(&mut self) {
+        if self.busy {
+            return;
+        }
+        let Some(world) = self.world.clone() else {
+            return;
+        };
+        if self.count == 0 {
+            self.error = true;
+            self.status = "Select chunks on the map first".into();
+            return;
+        }
+        let seed = self.selected.clone();
+        let progress = Arc::new(Progress::default());
+        self.filtering = Some(progress.clone());
+        self.start("Reading structure references…", move || {
+            let found = mca_selector::structures::include_connected(&world, &seed, &progress)?;
+            Ok(Update::Selection(seed, found))
+        });
+    }
     pub(super) fn filter_controls(&self, cx: &mut Context<Self>) -> Div {
         let options = self.filter.options;
         let changed = self.filter.within || self.filter.radius != "0";
@@ -129,6 +149,12 @@ impl Studio {
                     self.filter.within,
                 ))
                 .child(button(cx, "Grow current selection", Action::Grow, false))
+                .child(button(
+                    cx,
+                    "Include linked structures",
+                    Action::IncludeStructures,
+                    false,
+                ))
                 .child(button(
                     cx,
                     "Load filter script…",

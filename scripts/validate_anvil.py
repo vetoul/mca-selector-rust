@@ -162,6 +162,47 @@ def verify_partial_import(exe, src, work):
     print(f"Verified {chunks} partial imports, {pieces} pieces, {entrances} entrances and {references} references")
 
 
+def verify_connected(exe, src, work):
+    # An independent set-based fixed point. Only accept links to a real
+    # start in this copy, with exactly the same structure key.
+    starts, references = {}, []
+    for slot, _, raw in records(src / REGION):
+        data = parse(raw).get("structures", {})
+        pos = ((slot // 32) << 32) | (slot % 32)
+        for name, meta in data.get("starts", {}).items():
+            if meta.get("id") and meta["id"] != "INVALID":
+                starts[(name, pos)] = slot
+        for name, ids in data.get("References", {}).items():
+            references.extend((slot, (name, int(i))) for i in ids)
+    links = [{src_slot, starts[key]} for src_slot, key in references if key in starts]
+    assert links
+
+    def row(slot):
+        return f"0;0;{slot % 32};{slot // 32}"
+
+    seeds = set(starts.values())
+    seeds.update(min(pair) for pair in links)
+    largest = 0
+    for seed in sorted(seeds):
+        expected = {seed}
+        while True:
+            previous = len(expected)
+            for pair in links:
+                if expected.intersection(pair):
+                    expected.update(pair)
+            if len(expected) == previous:
+                break
+        largest = max(largest, len(expected))
+        selection = work / "seed.csv"
+        selection.write_text(row(seed) + "\n")
+        result = work / f"expanded-{seed}.csv"
+        subprocess.run([exe.resolve(), "-m", "select", "-w", src, "-s", selection,
+                        "--include-structures", "-o", result], check=True, stdout=subprocess.DEVNULL)
+        assert set(result.read_text().splitlines()) == {row(slot) for slot in expected}, seed
+    assert largest > 1
+    print(f"Verified {len(seeds)} structure expansions, largest component {largest} chunks")
+
+
 def verify_structures(exe, src, work):
     # A structure may touch many chunks but has just one map marker.
     refs, starts = {}, {}
@@ -204,6 +245,7 @@ def main():
             subprocess.run([args.exe.resolve(), "-m", "change", "-w", src, "-q", "Status = full",
                             "--fields", fields, "-o", work / dest], check=True)
         verify_structures(args.exe, src, work)
+        verify_connected(args.exe, src, work)
         verify_block_sum(args.exe, src, work)
         verify_partial_import(args.exe, src, work)
         assert (src / REGION).read_bytes() == payload

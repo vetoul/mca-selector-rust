@@ -1,5 +1,9 @@
 //! Reference arrays describe a structure's footprint. Starts describe the
 //! individual points to mark on the map. Decode only the requested subtree.
+#[path = "structure_selection.rs"]
+mod selection;
+pub use selection::include_connected;
+
 use crate::{region::Reader, selection::Region};
 use anyhow::{Context, Result, ensure};
 use fastnbt::LongArray;
