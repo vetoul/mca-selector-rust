@@ -217,6 +217,7 @@ impl Stroke {
 pub struct Scene {
     pub camera: Camera,
     pub tiles: Vec<Tile>,
+    pub points: Vec<(i32, i32, u32)>,
     pub preview: Option<Rect>,
     pub paste: Option<(Arc<Selection>, (i32, i32))>,
     pub grid: bool,
@@ -303,6 +304,20 @@ impl Scene {
                     }
                 }
             }
+        }
+        for (x, z, tint) in self.points {
+            let (a, b) = pos(x, z);
+            let (x, y) = ((a + s / 2.).round(), (b + s / 2.).round());
+            let r = (s / 2.).clamp(2., 5.).round();
+            quad(
+                win,
+                x - r - 1.,
+                y - r - 1.,
+                r * 2. + 2.,
+                r * 2. + 2.,
+                0x07131fff,
+            );
+            quad(win, x - r, y - r, r * 2., r * 2., (tint << 8) | 255);
         }
         if let Some((chunks, (dx, dz))) = self.paste {
             let (x0, z0) = cam.at((0., 0.));

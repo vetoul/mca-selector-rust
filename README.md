@@ -8,7 +8,7 @@ A native Windows editor for Java Edition Anvil worlds, written in Rust. This is 
 
 Open **MCA Selector.exe**, then choose **Open world** or **Try sample world**. The sample is generated locally. Choose a folder containing a Java save, a dimension directory or a standalone region directory. Use **Switch dimension** when multiple dimensions are present.
 
-Use **View → Save view defaults** to remember the grid, coordinates, terrain height and mode, shading and overlay across restarts. The local settings database is separate from the terrain cache. It excludes world paths, selections and editing commands.
+Use **View → Save view defaults** to remember the grid, coordinates, structure visibility, terrain height and mode, shading and overlay across restarts. The local settings database is separate from the terrain cache. It excludes world paths, selections and editing commands.
 
 | Control | Effect |
 |---|---|
@@ -19,6 +19,7 @@ Use **View → Save view defaults** to remember the grid, coordinates, terrain h
 | Ctrl+G, Ctrl+0 | Jump to coordinates, reset zoom to 100% |
 | E | Open or close view settings |
 | K | Cycle block coordinates through Dynamic, Edge, Grid and Off. Dynamic puts labels on the edges when zoomed out. |
+| M | Show structure starts. The View panel lists visible types and counts. Toggle individual types or restore all of them. |
 | N | Cycle overlay metrics |
 | F, G, H | Fit the world, toggle the grid, toggle the activity overlay |
 | Ctrl+A, I, C, Ctrl+Z | Select all, invert, clear, undo |
@@ -65,7 +66,7 @@ Use `mca-selector-cli.exe` from the Windows package. Run `--help` for options. T
 
 * `--process-threads` controls Rayon workers. `--write-threads` limits concurrent region file syncs to 1–128 (default 4). Output publication waits for the write queue to drain. Use `--output-world` as an alias for `--output` when exporting chunks.
 * Filters include coordinates, DataVersion, InhabitedTime, LastUpdate, Timestamp (epoch seconds or local `YYYY-MM-DD HH:MM:SS`), Compression, LightPopulated, Border, Circle, Selection, PlayerLocation, PlayerSpawn, Status, Palette, Biome, Structures, Entities, #Entities, #ProtoEntities and #TileEntities. Use parentheses, AND, OR, !, numeric comparisons, contains, !contains and intersects. Some filters only cover modern storage layouts.
-* `Structures contains mineshaft` follows nonempty reference arrays and selects a structure's footprint. Use `StructureStarts contains mineshaft` for its starting chunks. The CLI selection mode includes matching vacant slots in sparse regions for CSV compatibility. The desktop filter and data operations are limited to generated terrain.
+* `Structures contains mineshaft` follows nonempty reference arrays and selects a structure's footprint. Use `StructureStarts contains mineshaft` for its starting chunks. Some starts are in partly generated chunks that have no visible terrain. The map displays colored dots at low zoom and letter badges at high zoom. A plus indicates multiple starts in one chunk. Hover to read the identifiers. The CLI selection mode includes matching vacant slots in sparse regions for CSV compatibility. The desktop filter and data operations are limited to generated terrain.
 * Player filters read UUID-named files, for example `PlayerLocation contains "WorldCopy/playerdata;minecraft:overworld"`. Numeric dimensions such as `-1` are supported.
 * CSV uses the original semicolon-separated format with optional `inverted` header. `--radius` expands a finite selection by up to 128 chunks.
 * Import fills absent chunks unless `--overwrite` is specified. Use `--source-selection` for the source and `--selection` to restrict destinations. The two dimensions can be set independently with `--source-dimension` and `--dimension`. X and Z offsets are in chunks.

@@ -29,6 +29,7 @@ pub enum Update {
 pub enum Message {
     Job(Result<Update>),
     Tile(u64, Region, Result<Image>),
+    Markers(u64, Region, Result<mca_selector::structures::Markers>),
 }
 
 pub fn open(path: PathBuf) -> Result<Update> {
@@ -328,6 +329,7 @@ pub fn run(
 }
 
 pub struct Image {
+    pub markers: Option<mca_selector::structures::Markers>,
     pub image: Arc<RenderImage>,
     pub values: Option<Box<[i64; 1024]>>,
 }
@@ -348,6 +350,7 @@ pub fn render(
     }
     let bitmap = image::RgbaImage::from_raw(512, 512, rgba).context("invalid map pixels")?;
     Ok(Image {
+        markers: None,
         image: Arc::new(RenderImage::new([image::Frame::new(bitmap)])),
         values,
     })

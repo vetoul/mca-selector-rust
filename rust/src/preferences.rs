@@ -27,6 +27,10 @@ pub(super) struct Defaults {
     high: i64,
     data: String,
     active: bool,
+    #[serde(default)]
+    structures: bool,
+    #[serde(default)]
+    hidden: std::collections::BTreeSet<String>,
 }
 
 impl Defaults {
@@ -52,6 +56,8 @@ impl Defaults {
             high: overlay.high,
             data: map.data.clone(),
             active: map.active,
+            structures: map.structures,
+            hidden: map.hidden.clone(),
         })
     }
     fn restore(self) -> Result<(Settings, Display, i32, bool)> {
@@ -76,6 +82,8 @@ impl Defaults {
         let mut settings = Settings {
             coordinates: Coordinates::parse(&self.coordinates)?,
             active: self.active,
+            structures: self.structures,
+            hidden: self.hidden,
             data: self.data,
             low: self.low.to_string(),
             high: self.high.to_string(),
@@ -101,6 +109,8 @@ impl Defaults {
         Ok(text.map(|s| serde_json::from_str(&s)).transpose()?)
     }
     fn write(&self, path: &Path) -> Result<()> {
+        let body = serde_json::to_string(self)?;
+        ensure!(body.len() <= 65536, "Too many saved filters");
         let mut db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(2))?;
         let txn = db.transaction()?;
@@ -108,7 +118,7 @@ impl Defaults {
         txn.execute(
             "INSERT INTO preferences(key,body) VALUES('map-v1',?1)
             ON CONFLICT(key) DO UPDATE SET body=excluded.body",
-            [serde_json::to_string(self)?],
+            [body],
         )?;
         txn.commit()?;
         Ok(())
@@ -134,17 +144,18 @@ mod tests {
         let path = tmp.path().join("defaults.sqlite");
         assert!(Defaults::read(&path)?.is_none());
         assert!(!path.exists());
-        let mut map = Settings {
+        let map = Settings {
             coordinates: Coordinates::Edge,
+            structures: true,
+            hidden: ["monument".into()].into(),
             active: true,
             open: true,
             overlay: Overlay::preset(Metric::Blocks),
             data: "stone,dirt".into(),
             low: "15".into(),
             high: "400".into(),
-            ..Default::default()
+            jump: "16 32".into(),
         };
-        map.jump = "16 32".into();
         let display = Display {
             view: VerticalView::Caves(-16),
             altitude: false,
@@ -154,6 +165,7 @@ mod tests {
         let (a, b, height, grid) = Defaults::read(&path)?.unwrap().restore()?;
         assert_eq!(a.overlay, map.parsed()?);
         assert_eq!(a.coordinates, Coordinates::Edge);
+        assert!(a.structures && a.hidden.contains("monument"));
         assert!(!a.open && a.active && !grid && !b.altitude);
         assert_eq!(a.jump, Settings::default().jump);
         assert_eq!((b.view, height), (display.view, -16));

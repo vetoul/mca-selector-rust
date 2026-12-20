@@ -15,11 +15,15 @@ pub(super) enum Control {
     Altitude,
     Refresh,
     Coordinates,
+    Markers,
+    AllMarkers,
     Save,
 }
 pub(super) struct Settings {
     pub open: bool,
     pub coordinates: Coordinates,
+    pub structures: bool,
+    pub hidden: std::collections::BTreeSet<String>,
     pub active: bool,
     pub overlay: Overlay,
     pub data: String,
@@ -32,6 +36,8 @@ impl Default for Settings {
         Self {
             open: false,
             coordinates: Coordinates::Off,
+            structures: false,
+            hidden: Default::default(),
             active: false,
             overlay: Overlay::preset(Metric::InhabitedTime),
             data: String::new(),
@@ -134,6 +140,20 @@ impl Studio {
                     return;
                 }
             },
+            Control::Markers => {
+                self.map.structures = !self.map.structures;
+                self.status = if self.map.structures {
+                    "Showing structure starts"
+                } else {
+                    "Structure markers hidden"
+                }
+                .into();
+                return;
+            }
+            Control::AllMarkers => {
+                self.map.hidden.clear();
+                return;
+            }
             Control::Coordinates => {
                 self.map.coordinates = self.map.coordinates.next();
                 self.status = format!("Block coordinates   ·   {}", self.map.coordinates.name());
@@ -161,7 +181,11 @@ impl Studio {
         }
         self.reset_tiles(win);
     }
-    pub(super) fn map_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn map_panel(
+        &self,
+        counts: std::collections::BTreeMap<String, usize>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let divider = || div().h(px(1.)).bg(rgb(EDGE)).my_1();
         let hint = |s: &'static str| div().text_size(px(12.)).text_color(rgb(MUTED)).child(s);
         div()
@@ -217,6 +241,8 @@ impl Studio {
                                     .child(self.map.coordinates.name()),
                             ),
                     )
+                    .child(divider())
+                    .child(self.structure_controls(counts, cx))
                     .child(divider())
                     .child(label("CHUNK OVERLAY"))
                     .child(

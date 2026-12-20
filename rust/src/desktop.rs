@@ -22,6 +22,8 @@ mod coordinates;
 mod inputs;
 #[path = "map_controls.rs"]
 mod map_controls;
+#[path = "markers.rs"]
+mod markers;
 #[path = "preferences.rs"]
 mod preferences;
 #[path = "tag_editor.rs"]
@@ -152,6 +154,7 @@ struct Studio {
     cache_clear: CacheClear,
     epoch: u64,
     pending: HashSet<(u64, Region)>,
+    scanning: HashSet<(u64, Region)>,
     images: HashMap<Region, jobs::Image>,
     failed: HashSet<Region>,
 }
@@ -199,6 +202,7 @@ impl Studio {
             cache_clear: CacheClear::Idle,
             epoch: 0,
             pending: Default::default(),
+            scanning: Default::default(),
             images: Default::default(),
             failed: Default::default(),
         };
@@ -368,6 +372,18 @@ impl Studio {
                         }
                     }
                 }
+                Message::Markers(epoch, r, result) => {
+                    self.scanning.remove(&(epoch, r));
+                    if self.epoch == epoch
+                        && let Some(image) = self.images.get_mut(&r)
+                    {
+                        image.markers = Some(result.unwrap_or_else(|e| {
+                            self.error = true;
+                            self.status = format!("Structures {}, {}   /   {e:#}", r.0, r.1);
+                            Default::default()
+                        }));
+                    }
+                }
                 Message::Tile(epoch, r, result) => {
                     self.pending.remove(&(epoch, r));
                     if self.epoch != epoch {
@@ -456,6 +472,7 @@ impl Studio {
         Scene {
             camera: self.camera,
             tiles,
+            points: Vec::new(),
             preview: self.drag,
             paste: self
                 .tools
@@ -760,6 +777,7 @@ impl Studio {
                     Some(Action::Map(Control::Focus))
                 }
                 "e" if self.world.is_some() => Some(Action::Map(Control::Panel)),
+                "m" if !k.modifiers.control => Some(Action::Map(Control::Markers)),
                 "k" if !k.modifiers.control => Some(Action::Map(Control::Coordinates)),
                 "g" => Some(Action::Grid),
                 "n" if !k.modifiers.control => Some(Action::Map(Control::Cycle)),
@@ -883,15 +901,16 @@ impl Render for Studio {
         self.camera.height = (f32::from(sz.height) - 96.).max(1.) as f64;
         self.poll(window, cx);
         if let Some(editor) = &self.inspector {
-            if self.busy || !self.pending.is_empty() {
+            if self.busy || !self.pending.is_empty() || !self.scanning.is_empty() {
                 window.request_animation_frame();
             }
             return self.tag_panel(editor, cx);
         }
-        let scene = self.scene(window);
+        let mut scene = self.scene(window);
+        let legend = self.marker_layer(&mut scene);
         let overview = scene.tiles.len() > MAX_IMAGES;
         let loaded = self.world.is_some();
-        if self.busy || !self.pending.is_empty() {
+        if self.busy || !self.pending.is_empty() || !self.scanning.is_empty() {
             window.request_animation_frame();
         }
         let world_name = self
@@ -931,7 +950,15 @@ impl Render for Studio {
                             .map(|v| format!("{}  {}      ", o.metric.name(), v[i]))
                     })
                     .unwrap_or_default();
-                format!("{prefix}Chunk  {x}, {z}       Region  {}, {}", r.0, r.1)
+                let names = if overview {
+                    String::new()
+                } else {
+                    self.hovered_markers(r, i)
+                };
+                format!(
+                    "{names}{prefix}Chunk  {x}, {z}       Region  {}, {}",
+                    r.0, r.1
+                )
             })
             .unwrap_or_else(|| "Scroll to zoom   ·   Shift-drag to paint".into());
         let status = if !self.pending.is_empty() && !self.error && !self.busy {
@@ -967,7 +994,9 @@ impl Render for Studio {
                 .size_full(),
             );
         if loaded {
-            map = map.children(self.map.coordinates.render(self.camera));
+            map = map
+                .children(self.map.coordinates.render(self.camera))
+                .children(legend.labels);
         } else {
             map = map.child(
                 div()
@@ -1064,7 +1093,7 @@ impl Render for Studio {
             .child(button(cx, "Fit", Action::Fit, false));
         let divider = || div().h(px(1.)).bg(rgb(EDGE)).my_1();
         let side = if self.map.open && loaded {
-            self.map_panel(cx).into_any_element()
+            self.map_panel(legend.counts, cx).into_any_element()
         } else if self.tools_open && loaded {
             self.tool_panel(cx).into_any_element()
         } else {
