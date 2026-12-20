@@ -40,6 +40,8 @@ const LABELS: &[(&str, &str)] = &[
     ("Shade", "dialog.settings.rendering.shade"),
     ("Clear cache", "menu.view.clear_cache"),
     ("Reset zoom", "menu.view.reset_zoom"),
+    ("Chunk grid", "menu.view.chunk_grid"),
+    ("Region grid", "menu.view.region_grid"),
     ("Region mode", "menu.view.region_grid"),
     ("Chunk mode", "menu.view.chunk_grid"),
     ("region", "status.region"),

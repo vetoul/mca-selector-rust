@@ -5,6 +5,10 @@ use mca_selector::{
 };
 use std::sync::Arc;
 
+#[path = "grid.rs"]
+mod grid;
+pub use grid::Grid;
+
 #[derive(Clone, Copy)]
 pub struct Camera {
     pub x: f64,
@@ -258,7 +262,7 @@ pub struct Scene {
     pub points: Vec<(i32, i32, u32)>,
     pub preview: Option<Rect>,
     pub paste: Option<(Arc<Selection>, (i32, i32))>,
-    pub grid: bool,
+    pub grid: Grid,
     pub hover: Option<(i32, i32)>,
 }
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
@@ -304,16 +308,6 @@ impl Scene {
                 let alpha = 54 + tile.present.len() * 160 / 1024;
                 quad(win, x, y, edge, edge, 0x376f_7400 | alpha);
             }
-            if self.grid && s >= 4. {
-                let line = if s < 8. { 0x06141e1c } else { 0x06141e36 };
-                for n in 1..32 {
-                    quad(win, (x + s * n as f32).round(), y, 1., edge, line);
-                    quad(win, x, (y + s * n as f32).round(), edge, 1., line);
-                }
-            }
-            if self.grid {
-                outline(win, x, y, edge, edge, 0xc3ebe956);
-            }
             let mask = tile.selected;
             if mask.is_empty() {
                 continue;
@@ -346,6 +340,7 @@ impl Scene {
                 }
             }
         }
+        self.grid.paint(win, cam, (left, top), (width, height));
         for (x, z, tint) in self.points {
             let (a, b) = pos(x, z);
             let (x, y) = ((a + s / 2.).round(), (b + s / 2.).round());

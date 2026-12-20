@@ -1,6 +1,6 @@
 use crate::{
     jobs::{self, Command, Message, ScriptTarget, Update},
-    viewport::{self, Camera, Rect, Scene, Stroke, Tile},
+    viewport::{self, Camera, Grid, Rect, Scene, Stroke, Tile},
 };
 use gpui::{prelude::*, *};
 use mca_selector::tiles::{Display, VerticalView};
@@ -113,6 +113,8 @@ enum Action {
     Brush,
     Box,
     Grid,
+    ChunkGrid,
+    RegionGrid,
     ClearCache,
     Heat(bool),
     Map(Control),
@@ -180,7 +182,7 @@ struct Studio {
     undo: VecDeque<Arc<Selection>>,
     redo: Vec<Arc<Selection>>,
     stroke: Option<Stroke>,
-    grid: bool,
+    grid: Grid,
     map: Settings,
     display: Display,
     height: i32,
@@ -267,7 +269,7 @@ impl Studio {
             undo: Default::default(),
             redo: Default::default(),
             stroke: None,
-            grid: true,
+            grid: Grid::both(true),
             map: Default::default(),
             display: Display::default(),
             height: 56,
@@ -821,7 +823,9 @@ impl Studio {
                 sel.inverted = !sel.inverted;
                 self.change(sel);
             }
-            Action::Grid => self.grid = !self.grid,
+            Action::Grid => self.grid = Grid::both(!self.grid.visible()),
+            Action::ChunkGrid => self.grid.chunks = !self.grid.chunks,
+            Action::RegionGrid => self.grid.regions = !self.grid.regions,
             Action::ClearCache => {
                 if !self.busy
                     && let Some(w) = &self.world
@@ -992,6 +996,8 @@ impl Studio {
                 "e" if self.world.is_some() => Some(Action::Map(Control::Panel)),
                 "m" if !k.modifiers.control => Some(Action::Map(Control::Markers)),
                 "k" if !k.modifiers.control => Some(Action::Map(Control::Coordinates)),
+                "t" if k.modifiers.control => Some(Action::ChunkGrid),
+                "r" if k.modifiers.control => Some(Action::RegionGrid),
                 "g" => Some(Action::Grid),
                 "n" if !k.modifiers.control => Some(Action::Map(Control::Cycle)),
                 "0" if k.modifiers.control => Some(Action::Map(Control::ResetZoom)),
@@ -1374,7 +1380,7 @@ impl Render for Studio {
                     Action::Pan,
                     self.pointer == PointerMode::Pan,
                 ))
-                .child(button(cx, "Grid", Action::Grid, self.grid))
+                .child(button(cx, "Grid", Action::Grid, self.grid.visible()))
                 .child(button(cx, "−", Action::Zoom(1. / 1.4), false))
                 .child(
                     div()

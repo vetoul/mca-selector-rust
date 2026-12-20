@@ -227,6 +227,28 @@ impl Studio {
                             )),
                     )
                     .child(divider())
+                    .child(
+                        row()
+                            .child(button(
+                                cx,
+                                "Chunk grid",
+                                Action::ChunkGrid,
+                                self.grid.chunks,
+                            ))
+                            .child(div().flex_1())
+                            .child(hint("Ctrl+T")),
+                    )
+                    .child(
+                        row()
+                            .child(button(
+                                cx,
+                                "Region grid",
+                                Action::RegionGrid,
+                                self.grid.regions,
+                            ))
+                            .child(div().flex_1())
+                            .child(hint("Ctrl+R")),
+                    )
                     .child(label("BLOCK COORDINATES"))
                     .child(
                         row()

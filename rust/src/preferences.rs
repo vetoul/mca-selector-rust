@@ -1,6 +1,6 @@
 //! Explicit desktop defaults. A preset contains display options only. Never
 //! persist world paths, selections, pasted data, filters or pending changes.
-use super::{Settings, Studio, VerticalView, coordinates::Coordinates};
+use super::{Grid, Settings, Studio, VerticalView, coordinates::Coordinates};
 use anyhow::{Result, bail, ensure};
 use mca_selector::{
     overlay::Metric,
@@ -15,7 +15,10 @@ use std::{
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Defaults {
+    // Older installations shared this switch between both grids.
     grid: bool,
+    #[serde(default)]
+    chunk_grid: Option<bool>,
     coordinates: String,
     view: String,
     height: i32,
@@ -34,7 +37,7 @@ pub(super) struct Defaults {
 }
 
 impl Defaults {
-    pub fn capture(map: &Settings, display: Display, height: i32, grid: bool) -> Result<Self> {
+    pub fn capture(map: &Settings, display: Display, height: i32, grid: Grid) -> Result<Self> {
         ensure!(
             map.overlay.metric != Metric::Script,
             "Switch overlays before saving. Scripts are session only."
@@ -42,7 +45,8 @@ impl Defaults {
         let overlay = map.parsed()?;
         ensure!(map.data.len() <= 4096, "Overlay data exceeds 4096 bytes");
         Ok(Self {
-            grid,
+            grid: grid.regions,
+            chunk_grid: Some(grid.chunks),
             coordinates: map.coordinates.name().into(),
             view: match display.view {
                 VerticalView::Surface => "top",
@@ -64,7 +68,7 @@ impl Defaults {
             hidden: map.hidden.clone(),
         })
     }
-    fn restore(self) -> Result<(Settings, Display, i32, bool)> {
+    fn restore(self) -> Result<(Settings, Display, i32, Grid)> {
         ensure!(
             (-2048..=2047).contains(&self.height),
             "Invalid saved height"
@@ -99,7 +103,15 @@ impl Defaults {
             "Scripts are session only"
         );
         settings.overlay = settings.parsed()?;
-        Ok((settings, display, self.height, self.grid))
+        Ok((
+            settings,
+            display,
+            self.height,
+            Grid {
+                regions: self.grid,
+                chunks: self.chunk_grid.unwrap_or(self.grid),
+            },
+        ))
     }
     fn path() -> Result<PathBuf> {
         Ok(cache_path()?.with_file_name("settings.sqlite"))
@@ -196,26 +208,62 @@ mod tests {
         };
         Defaults::store(&path, "language", "ja_JP")?;
         assert!(Defaults::read(&path)?.is_none());
-        Defaults::capture(&map, display, -16, false)?.write(&path)?;
+        Defaults::capture(
+            &map,
+            display,
+            -16,
+            Grid {
+                chunks: true,
+                regions: false,
+            },
+        )?
+        .write(&path)?;
         let lang = Defaults::read_language(&path)?.unwrap();
         assert_eq!(crate::language::LANGUAGES[lang].code, "ja_JP");
         let (a, b, height, grid) = Defaults::read(&path)?.unwrap().restore()?;
         assert_eq!(a.overlay, map.parsed()?);
         assert_eq!(a.coordinates, Coordinates::Edge);
         assert!(a.structures && a.hidden.contains("monument"));
-        assert!(!a.open && a.active && !grid && !b.altitude);
+        assert!(!a.open && a.active && !grid.regions && grid.chunks && !b.altitude);
         assert_eq!(a.jump, Settings::default().jump);
         assert_eq!((b.view, height), (display.view, -16));
-        Defaults::capture(&Settings::default(), Display::default(), 56, true)?.write(&path)?;
+        Defaults::capture(
+            &Settings::default(),
+            Display::default(),
+            56,
+            Grid::both(true),
+        )?
+        .write(&path)?;
         let (a, b, _, grid) = Defaults::read(&path)?.unwrap().restore()?;
-        assert!(!a.active && grid);
+        assert!(!a.active && grid == Grid::both(true));
         assert_eq!(b.view, VerticalView::Surface);
         Ok(())
     }
     #[test]
+    fn saved_single_grid_option_restores_both_grids() -> Result<()> {
+        for on in [true, false] {
+            let settings =
+                Defaults::capture(&Settings::default(), Display::default(), 56, Grid::both(on))?;
+            let mut json = serde_json::to_value(settings)?;
+            json.as_object_mut().unwrap().remove("chunk_grid");
+            assert_eq!(
+                serde_json::from_value::<Defaults>(json)?.restore()?.3,
+                Grid::both(on)
+            );
+        }
+        Ok(())
+    }
+    #[test]
     fn reject_corrupt_preferences_before_installing() -> Result<()> {
-        let defaults =
-            || Defaults::capture(&Settings::default(), Display::default(), 56, true).unwrap();
+        let defaults = || {
+            Defaults::capture(
+                &Settings::default(),
+                Display::default(),
+                56,
+                Grid::both(true),
+            )
+            .unwrap()
+        };
         let mut s = defaults();
         s.height = i32::MAX;
         assert!(s.restore().is_err());

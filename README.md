@@ -12,7 +12,7 @@ Open **MCA Selector.exe**, then choose **Open world** or **Try sample world**. T
 
 Choose **Language** in the toolbar to switch between 19 locales. Narrow windows show the current two-letter code in its place. This preference is saved separately from the map view. Use `"MCA Selector.exe" --locale de_DE` to override it for one launch. The main map, selection and transfer controls have translations. Advanced settings, NBT editing, diagnostics and some dialogs still use English. Query syntax and NBT identifiers do not change with the interface language.
 
-Use **View → Save view defaults** to remember the grid, coordinates, structure visibility, terrain height and mode, shading and overlay across restarts. The local settings database is separate from the terrain cache. It excludes world paths, selections and editing commands.
+Use **View → Save view defaults** to remember the two grids, coordinates, structure visibility, terrain height and mode, shading and overlay across restarts. The local settings database is separate from the terrain cache. It excludes world paths, selections and editing commands.
 
 | Control | Effect |
 |---|---|
@@ -26,7 +26,8 @@ Use **View → Save view defaults** to remember the grid, coordinates, structure
 | K | Cycle block coordinates through Dynamic, Edge, Grid and Off. Dynamic puts labels on the edges when zoomed out. |
 | M | Show structure starts. The View panel lists visible types and counts. Toggle individual types or restore all of them. |
 | N | Cycle overlay metrics |
-| F, G, H | Fit the world, toggle the grid, toggle the activity overlay |
+| F, G, H | Fit the world, toggle both grids, toggle the activity overlay |
+| Ctrl+T, Ctrl+R | Toggle the chunk grid and region grid independently in **View**. Chunk lines appear at four pixels per chunk or closer. |
 | Ctrl+A, I, C, Ctrl+Z | Select all, invert, clear, undo |
 | Ctrl+Y or Ctrl+Shift+Z | Redo a selection change |
 | Shift+I | Invert within regions containing selected chunks |
