@@ -1,5 +1,105 @@
 # Windows performance checks
 
+## Windows preview 12
+
+The packaged Windows x64 executables and benchmark script were built from `4d8672f`. Each workload used unmodified Java 2.9 and the extracted Rust CLI with one processing worker and four writers for file operations. A warmup preceded five timed pairs, alternating launch order. Medians include process startup and output. Peak working sets were sampled every 5 ms. Image runs used fresh application caches. The OS file cache was shared across runs and could evict portions of the 16 GiB fixture.
+
+| Workload | Rust ms | Java ms | Java / Rust | Rust peak MiB | Java peak MiB |
+|---|---:|---:|---:|---:|---:|
+| Selection, 147,456 generated chunks | 355.65 | 1601.34 | 4.50× | 12.99 | 698.59 |
+| Surface PNG, 16,384 generated chunks | 710.84 | 2856.65 | 4.02× | 26.41 | 677.35 |
+| Surface PNG, 225 full 1.19.4 chunks | 365.84 | 2576.57 | 7.04× | 20.68 | 313.85 |
+| Chunk export, 14,758 selected chunks | 263.17 | 908.47 | 3.45× | 13.54 | 235.46 |
+| Selection, 1,048,576 generated chunks | 2105.29 | 8920.16 | 4.24× | 13.50 | 1181.59 |
+| Selection, 4,194,304 generated chunks | 11423.55 | 62208.33 | 5.45× | 15.48 | 943.66 |
+| Selection, 147,456 shuffled chunks | 347.33 | 1628.69 | 4.69× | 13.00 | 703.31 |
+| Surface PNG, 16,384 shuffled chunks | 701.29 | 2817.71 | 4.02× | 26.57 | 677.91 |
+| Set timestamps, 16,384 shuffled chunks | 161.83 | 989.90 | 6.12× | 13.62 | 570.68 |
+| Increment InhabitedTime by script, 16,384 shuffled chunks | 491.00 | 1517.71 | 3.09× | 16.07 | 458.08 |
+| Smooth activity PNG, 16,384 generated chunks | 773.61 | 3048.29 | 3.94× | 26.48 | 687.59 |
+
+All 66 pairs including warmups agreed on the checked results. Selections matched by sorted CSV rows, including 419,428 rows in the largest result. The 144 exported files matched by relative path and SHA-256. Images matched by dimensions and decoded RGBA pixels. The new smooth activity case covers all 4,194,304 pixels in a 2,048 × 2,048 export, with InhabitedTime ranging from 0 to 12,000 ticks. The CLI uses smooth overlays by default. The earlier wide-image development comparison below used the per-chunk style.
+
+For the two changes, fresh copies of identical shuffled regions were prepared before timing. Java modified its disposable copy in place. Rust produced a separate world. An independent reader checked every timestamp and typed NBT tree against the intended change, level.dat, and the untouched Rust input. The timestamp operation preserved Rust's original compressed records. Generated chunks have one section each. Launch time is especially significant for the small real-world image. These are measurements of specific CLI tasks on this machine.
+
+To reproduce the new image comparison use the same four-by-four generated terrain world, full selection and JavaFX modules as the surface comparison. The edit commands generate their own inputs. See the preceding preview's change setup for dependencies.
+
+```powershell
+$rust = "target/package/MCA Selector/mca-selector-cli.exe"
+./scripts/benchmark.ps1 -Rust $rust -Jar $jar -World $world -ImageSelection $selection -JavaFxModulePath $mods -ActivityOverlay -Threads 1
+./scripts/benchmark.ps1 -Rust $rust -Jar $jar -ChangeFixture Timestamp -Side 4 -Threads 1 -WriteThreads 4
+./scripts/benchmark.ps1 -Rust $rust -Jar $jar -ChangeFixture Script -Side 4 -Threads 1 -WriteThreads 4
+```
+
+### Desktop and validation
+
+On a separate fresh profile, the extracted Windows desktop indexed the 4,194,304 generated chunks in 411 ms using 32 workers. The first terrain was ready at 539 ms, with all 4,096 tiles ready at 4.38 s and no failures. Peak working set through readiness was 129.43 MiB. The 95th percentile interval between GPUI render callbacks was 45.92 ms and the longest was 126.52 ms. A drag selected 4,064,256 chunks. Ctrl+0 preserved that count and reached the next callback in 2.04 ms, excluding subsequent tile loading and screen presentation. This single desktop check is separate from the paired CLI runs.
+
+The release build passed 132 desktop-feature tests and 96 in the overlapping CLI-only suite. Two GPU tests and three Java clipboard checks passed separately. The smooth overlay was saved and restored after a desktop restart. Six extra image comparisons against Java matched all 6,162,432 decoded RGBA pixels. Independent validation also covered filters, three-layer edits, tag types, lighting and legacy saves. The documented Java 2.9 xPos, uniform-palette and custom-height discrepancies remain outside these timed tasks.
+
+<details>
+<summary>Paired measurements in milliseconds and MiB</summary>
+
+| Workload | Pair | Rust ms / MiB | Java ms / MiB |
+|---|---:|---:|---:|
+| Selection | 1 | 432.88 / 12.98 | 1669.48 / 699.76 |
+| Selection | 2 | 355.35 / 13.00 | 1590.60 / 692.23 |
+| Selection | 3 | 347.41 / 12.99 | 1626.99 / 704.84 |
+| Selection | 4 | 355.65 / 13.00 | 1601.34 / 693.80 |
+| Selection | 5 | 357.49 / 12.99 | 1585.93 / 698.59 |
+| Generated PNG | 1 | 757.01 / 26.21 | 2858.35 / 682.86 |
+| Generated PNG | 2 | 705.14 / 26.57 | 2813.82 / 674.35 |
+| Generated PNG | 3 | 737.26 / 26.26 | 2892.27 / 707.75 |
+| Generated PNG | 4 | 710.84 / 26.41 | 2856.65 / 677.35 |
+| Generated PNG | 5 | 698.77 / 26.44 | 2825.40 / 669.67 |
+| FastAnvil PNG | 1 | 394.52 / 20.61 | 2575.02 / 314.38 |
+| FastAnvil PNG | 2 | 365.84 / 20.71 | 2597.41 / 314.39 |
+| FastAnvil PNG | 3 | 335.39 / 22.16 | 2576.57 / 313.85 |
+| FastAnvil PNG | 4 | 331.89 / 20.67 | 2576.06 / 313.82 |
+| FastAnvil PNG | 5 | 367.54 / 20.68 | 2634.34 / 305.22 |
+| Export | 1 | 280.82 / 13.52 | 983.63 / 233.82 |
+| Export | 2 | 263.17 / 13.54 | 873.09 / 235.46 |
+| Export | 3 | 246.29 / 13.55 | 908.47 / 241.39 |
+| Export | 4 | 279.12 / 13.55 | 882.50 / 231.77 |
+| Export | 5 | 244.18 / 13.53 | 932.94 / 237.47 |
+| Million-chunk selection | 1 | 2094.39 / 13.39 | 9064.16 / 1182.90 |
+| Million-chunk selection | 2 | 2062.21 / 15.07 | 8920.16 / 937.91 |
+| Million-chunk selection | 3 | 2105.29 / 13.50 | 8808.89 / 1183.69 |
+| Million-chunk selection | 4 | 2320.52 / 15.05 | 8679.86 / 1181.59 |
+| Million-chunk selection | 5 | 2162.84 / 13.46 | 9249.71 / 944.57 |
+| Four-million-chunk selection | 1 | 11164.62 / 15.48 | 57590.75 / 948.96 |
+| Four-million-chunk selection | 2 | 12414.82 / 17.07 | 60511.86 / 949.48 |
+| Four-million-chunk selection | 3 | 11161.85 / 15.73 | 62208.33 / 941.74 |
+| Four-million-chunk selection | 4 | 11778.39 / 15.46 | 62287.42 / 943.66 |
+| Four-million-chunk selection | 5 | 11423.55 / 15.46 | 63279.24 / 736.73 |
+| Shuffled selection | 1 | 341.80 / 13.00 | 1596.09 / 697.01 |
+| Shuffled selection | 2 | 372.38 / 13.02 | 1917.26 / 706.25 |
+| Shuffled selection | 3 | 361.45 / 13.00 | 1748.69 / 703.31 |
+| Shuffled selection | 4 | 347.33 / 12.99 | 1628.69 / 706.94 |
+| Shuffled selection | 5 | 335.80 / 13.00 | 1578.08 / 696.81 |
+| Shuffled PNG | 1 | 714.58 / 26.59 | 2799.27 / 682.36 |
+| Shuffled PNG | 2 | 710.43 / 26.32 | 2817.71 / 677.39 |
+| Shuffled PNG | 3 | 701.29 / 26.31 | 2855.25 / 675.15 |
+| Shuffled PNG | 4 | 690.56 / 26.68 | 2791.19 / 680.18 |
+| Shuffled PNG | 5 | 698.26 / 26.57 | 2851.52 / 677.91 |
+| Timestamp | 1 | 161.83 / 13.64 | 989.90 / 566.10 |
+| Timestamp | 2 | 233.85 / 13.62 | 991.98 / 572.77 |
+| Timestamp | 3 | 212.85 / 13.61 | 980.36 / 570.68 |
+| Timestamp | 4 | 158.41 / 13.62 | 1140.52 / 579.76 |
+| Timestamp | 5 | 161.67 / 13.62 | 979.31 / 566.91 |
+| Script | 1 | 493.94 / 16.07 | 1504.60 / 438.40 |
+| Script | 2 | 618.99 / 16.07 | 1556.59 / 510.29 |
+| Script | 3 | 482.06 / 16.07 | 1517.71 / 458.08 |
+| Script | 4 | 472.03 / 16.10 | 1502.13 / 437.07 |
+| Script | 5 | 491.00 / 16.06 | 1552.45 / 463.96 |
+| Smooth activity PNG | 1 | 762.44 / 26.62 | 2988.93 / 685.44 |
+| Smooth activity PNG | 2 | 760.36 / 26.37 | 3179.03 / 705.32 |
+| Smooth activity PNG | 3 | 799.08 / 26.29 | 3033.89 / 687.59 |
+| Smooth activity PNG | 4 | 773.61 / 26.48 | 3048.29 / 682.98 |
+| Smooth activity PNG | 5 | 786.25 / 26.49 | 3392.52 / 694.79 |
+
+</details>
+
 ## Preview 12 development checks
 
 ### Wide image export
