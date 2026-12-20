@@ -1,0 +1,121 @@
+"""Compare maps, selected coordinates and edited records on two public regions.
+
+Use Python 3.10+, NumPy, nbtlib 2.0.4 and Pillow. Pass the assets directory
+from Wurstmineberg/rust-anvil (MIT) at the revision below. All CLI and Java
+inputs are temporary copies. No test saves are distributed with the app.
+https://github.com/wurstmineberg/rust-anvil/tree/8e76a37d0bf1e804b7d1cd1ef5ebca0abc56daba/assets
+"""
+
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import tempfile
+
+import nbtlib
+from PIL import Image
+
+from validate_anvil import parse, records
+from validate_scripts import canonical, run
+
+# rx, rz, minimum ticks, expected matches, SHA-256 of the entire source file
+SAMPLES = [
+    (11, -5, 900, 82, "f573c042356f686a6fab84a7d709dd0b8b4beb1bfd6403cd3f117ac38f598048"),
+    (8, -9, 120000, 814, "4677fd69ca37c27a2f226ccd6bf9f3f372ae79cb7c4ca63727eebc7416c92c6e"),
+]
+
+
+def inspect(path, rx, rz, threshold):
+    rows, slots = set(), set()
+    for i, _, raw in records(path):
+        chunk = parse(raw)
+        level = chunk.get("Level", chunk)
+        x, z = rx * 32 + i % 32, rz * 32 + i // 32
+        assert (level["xPos"], level["zPos"]) == (x, z)
+        if level["InhabitedTime"] >= threshold:
+            rows.add(f"{rx};{rz};{x};{z}")
+            slots.add(i)
+    return rows, slots
+
+
+def check_map(root, src, scope, tool, name, threshold, expected):
+    cache = root / f"{name}-cache"
+    cache.mkdir()
+    os.environ.update(APPDATA=str(cache), LOCALAPPDATA=str(cache))
+    csv = root / f"{name}.csv"
+    png = root / f"{name}.png"
+    common = ["-w", src, "--process-threads", "1"]
+    run(*tool, *common, "-m", "select", "-q", f"InhabitedTime >= {threshold}", "-o", csv)
+    assert sorted(csv.read_text(encoding="utf-8").splitlines()) == sorted(expected), name
+    run(*tool, *common, "-m", "image", "-s", scope, "-o", png)
+    with Image.open(png) as image:
+        assert image.size == (512, 512)
+        pixels = image.convert("RGBA")
+        assert pixels.getbbox()
+        return pixels.tobytes()
+
+
+def check_writes(root, src, relative, rust, slots):
+    compact = root / "compact"
+    edited = root / "edited"
+    run(*rust, "-m", "compact", "-w", src, "-o", compact)
+    run(*rust, "-m", "change", "-w", src, "-s", root / "rust.csv",
+        "--fields", "InhabitedTime=424242", "-o", edited)
+    old = list(records(src / relative))
+    assert len(old) == 1024 and list(records(compact / relative)) == old
+    for before, after in zip(old, records(edited / relative), strict=True):
+        i, _, raw = before
+        if i not in slots:
+            assert before == after, i
+            continue
+        assert before[:2] == after[:2], i
+        expected = parse(raw)
+        level = expected.get("Level", expected)
+        level["InhabitedTime"] = nbtlib.Long(424242)
+        assert canonical(parse(after[2])) == canonical(expected), i
+
+
+def verify(args, root, rust, java, rx, rz, threshold, count, digest):
+    relative = Path("region") / f"r.{rx}.{rz}.mca"
+    original = args.assets / relative.name
+    data = original.read_bytes()
+    assert hashlib.sha256(data).hexdigest() == digest, original
+    src = root / "input"
+    (src / relative).parent.mkdir(parents=True)
+    (src / relative).write_bytes(data)
+    scope = root / "all.csv"
+    scope.write_text(f"{rx};{rz}\n", encoding="ascii")
+    expected, slots = inspect(src / relative, rx, rz, threshold)
+    assert len(slots) == count
+    pixels = check_map(root, src, scope, rust, "rust", threshold, expected)
+    if java:
+        reference = check_map(root, src, scope, java, "java", threshold, expected)
+        assert reference == pixels, f"{relative} differs from Java"
+    check_writes(root, src, relative, rust, slots)
+    assert original.read_bytes() == (src / relative).read_bytes() == data
+    print(relative.name, count, "edits,", 1024 - count, "untouched, 1024 compacted,",
+          "262144 matching RGBA pixels" if java else "rendered without Java comparison")
+
+
+def main():
+    if not __debug__:
+        raise RuntimeError("Run with assertions enabled")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("exe", type=Path)
+    parser.add_argument("assets", type=Path)
+    parser.add_argument("--jar", type=Path)
+    parser.add_argument("--javafx")
+    args = parser.parse_args()
+    java = []
+    if args.jar:
+        java = ["java"]
+        if args.javafx:
+            java.extend(["--module-path", args.javafx, "--add-modules", "javafx.controls,javafx.swing"])
+        java.extend(["-jar", args.jar.resolve()])
+    for sample in SAMPLES:
+        with tempfile.TemporaryDirectory() as tmp:
+            verify(args, Path(tmp), [args.exe.resolve()], java, *sample)
+
+
+if __name__ == "__main__":
+    main()
