@@ -75,7 +75,9 @@ pub enum Update {
     Cancelled,
 }
 pub enum Message {
+    Fields(Result<mca_selector::changes::fields::Current>),
     Job(Result<Update>),
+    Writing(Arc<operations::WriteProgress>),
     Tiles(u64, Vec<(Region, Result<Image>)>),
     Markers(u64, Region, Result<mca_selector::structures::Markers>),
 }
@@ -102,7 +104,24 @@ fn reload(previous: &World) -> Result<Update> {
     Ok(Update::Reloaded(Arc::new(world)))
 }
 
-pub fn save_document(world: Arc<World>, document: mca_selector::tags::Document) -> Result<Update> {
+fn save_copy(
+    tx: &async_channel::Sender<Message>,
+    world: &World,
+    selection: &Selection,
+    edit: Edit,
+    path: &Path,
+) -> Result<()> {
+    let progress = Arc::new(operations::WriteProgress::default());
+    tx.try_send(Message::Writing(progress.clone()))
+        .map_err(|_| anyhow::anyhow!("Editor closed before save"))?;
+    operations::apply_tracked(world, selection, edit, path, 4, &progress)
+}
+
+pub fn save_document(
+    world: Arc<World>,
+    document: mca_selector::tags::Document,
+    tx: &async_channel::Sender<Message>,
+) -> Result<Update> {
     anyhow::ensure!(document.dirty(), "No tag changes to save");
     let Some(path) = rfd::FileDialog::new()
         .set_title("Save as a new world outside the original")
@@ -113,7 +132,7 @@ pub fn save_document(world: Arc<World>, document: mca_selector::tags::Document) 
     };
     let mut selection = Selection::default();
     selection.set(document.x, document.z, true);
-    operations::apply(&world, &selection, Edit::Tags(&document), &path)?;
+    save_copy(tx, &world, &selection, Edit::Tags(&document), &path)?;
     Ok(Update::SavedTags(path))
 }
 
@@ -226,6 +245,7 @@ pub fn run(
     display: tiles::Display,
     tools: Tools,
     overlay: Option<Overlay>,
+    tx: &async_channel::Sender<Message>,
 ) -> Result<Update> {
     let dialog = rfd::FileDialog::new();
     match action {
@@ -372,11 +392,12 @@ pub fn run(
             overlay,
         )?,
         Command::Export | Command::ExportMatches => {
-            operations::apply(&w, &selection, Edit::Export, &path)?
+            save_copy(tx, &w, &selection, Edit::Export, &path)?
         }
         Command::Paste => {
             let source = tools.clipboard.context("Missing source")?;
-            operations::apply(
+            save_copy(
+                tx,
                 &w,
                 &source.chunks,
                 Edit::Paste {
@@ -389,19 +410,21 @@ pub fn run(
                 &path,
             )?;
         }
-        Command::Change => operations::apply(
+        Command::Change => save_copy(
+            tx,
             &w,
             &selection,
             Edit::Change(&changes.context("Missing fields")?),
             &path,
         )?,
-        Command::Swap => operations::apply(&w, &selection, Edit::Swap, &path)?,
+        Command::Swap => save_copy(tx, &w, &selection, Edit::Swap, &path)?,
         Command::Compact => {
             let all = Selection {
                 inverted: true,
                 ..Default::default()
             };
-            operations::apply(
+            save_copy(
+                tx,
                 &w,
                 if count == 0 { &all } else { &selection },
                 Edit::Compact,
@@ -409,7 +432,7 @@ pub fn run(
             )?;
         }
         Command::Delete | Command::TrimMatches => {
-            operations::apply(&w, &selection, Edit::Delete, &path)?
+            save_copy(tx, &w, &selection, Edit::Delete, &path)?
         }
         _ => unreachable!(),
     }

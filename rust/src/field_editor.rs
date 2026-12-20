@@ -1,19 +1,9 @@
 //! Staged field edits. Nothing here writes world data or creates output paths.
 use super::*;
 use anyhow::ensure;
-use mca_selector::changes::fields::{FIELDS, Input, Row};
+use mca_selector::changes::fields::{CODECS, Current, FIELDS, Input, Row};
 
 const PAGE: usize = 5;
-const CODECS: &[&str] = &[
-    "ZLIB",
-    "GZIP",
-    "LZ4",
-    "UNCOMPRESSED",
-    "ZLIB_EXT",
-    "GZIP_EXT",
-    "LZ4_EXT",
-    "UNCOMPRESSED_EXT",
-];
 
 #[derive(Clone, Copy)]
 pub(super) enum Edit {
@@ -25,6 +15,7 @@ pub(super) enum Edit {
     Select(usize),
     Remove,
     Value(&'static str),
+    UseCurrent,
     Use,
 }
 
@@ -227,6 +218,10 @@ impl Draft {
                     .child(command(cx, "Remove field", Edit::Remove, false)),
             )
             .child(div().h(px(1.)).my_1().bg(rgb(EDGE)))
+            .when(
+                studio.count == 1 && Current::supports(selected.field.name),
+                |d| d.child(studio.stored_value(selected.field.name, cx)),
+            )
             .child(label("VALUE"))
             .child(studio.entry(cx, Field::ChangeValue))
             .when(!values.is_empty(), |d| {
@@ -313,6 +308,17 @@ impl Studio {
         match edit {
             Edit::Open => self.changes = Some(Draft::open(&self.tools.fields)?),
             Edit::Cancel => self.changes = None,
+            Edit::UseCurrent => {
+                if let Some(draft) = &self.changes
+                    && draft.editing_value()
+                {
+                    let name = draft.rows[draft.selected].field.name;
+                    let value = self.current_value(name).map(str::to_owned);
+                    if let (Some(value), Some(draft)) = (value, &mut self.changes) {
+                        *draft.value_mut() = value;
+                    }
+                }
+            }
             Edit::Use => {
                 if let Some(draft) = &self.changes {
                     self.tools.fields = Row::command(&draft.rows, self.tools.force)?;

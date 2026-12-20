@@ -23,6 +23,8 @@ use std::{
 mod coordinates;
 #[path = "field_editor.rs"]
 mod field_editor;
+#[path = "field_preview.rs"]
+mod field_preview;
 #[path = "filter_panel.rs"]
 mod filter_panel;
 #[path = "history_panel.rs"]
@@ -41,6 +43,8 @@ mod preview;
 mod preview_timing;
 #[path = "rule_builder.rs"]
 mod rule_builder;
+#[path = "save_status.rs"]
+mod save_status;
 #[path = "screenshot.rs"]
 mod screenshot;
 #[path = "shortcuts.rs"]
@@ -120,7 +124,7 @@ enum Action {
     Rules(rule_builder::Edit),
     Fields(field_editor::Edit),
     Filter(filter_panel::Purpose),
-    CancelFilter,
+    CancelJob,
     IncludeStructures,
     Within,
     Combine(Combine),
@@ -215,6 +219,7 @@ struct Studio {
     filter: filter_panel::Filter,
     builder: Option<rule_builder::Builder>,
     changes: Option<field_editor::Draft>,
+    field_preview: field_preview::Preview,
     statistics: Option<(
         mca_selector::overlay::Overlay,
         mca_selector::overlay::Statistics,
@@ -227,6 +232,7 @@ struct Studio {
     tx: async_channel::Sender<Message>,
     inbox: VecDeque<Message>,
     progress_timer: bool,
+    writing: Option<Arc<mca_selector::operations::WriteProgress>>,
     busy: bool,
     cache_clear: CacheClear,
     epoch: u64,
@@ -248,7 +254,7 @@ impl Studio {
         cx: &mut Context<Self>,
     ) -> Self {
         // Only the UI schedules work. The number of outstanding messages is
-        // bounded by tile batches, two marker jobs and one foreground command.
+        // bounded by tile batches, two marker jobs, a field preview and one foreground command.
         let (tx, rx) = async_channel::unbounded();
         cx.spawn(async move |this, cx| {
             while let Ok(message) = rx.recv().await {
@@ -286,6 +292,7 @@ impl Studio {
             tx,
             inbox: VecDeque::new(),
             progress_timer: false,
+            writing: None,
             world: None,
             camera: Camera::default(),
             bounds: Default::default(),
@@ -307,6 +314,7 @@ impl Studio {
             filter: Default::default(),
             builder: None,
             changes: None,
+            field_preview: Default::default(),
             statistics: None,
             summing: false,
             filtering: None,
@@ -405,10 +413,15 @@ impl Studio {
     fn poll(&mut self, cx: &mut Context<Self>) {
         while let Some(msg) = self.inbox.pop_front() {
             match msg {
+                Message::Writing(progress) => self.writing = Some(progress),
                 Message::Job(result) => {
                     self.busy = false;
                     self.cache_clear = CacheClear::Idle;
                     self.error = false;
+                    if self.writing.take().is_some_and(|p| p.cancelled()) {
+                        self.status = "Save cancelled".into();
+                        continue;
+                    }
                     let summing = std::mem::take(&mut self.summing);
                     if self.filtering.take().is_some_and(|p| p.cancelled()) {
                         self.status = if summing {
@@ -588,6 +601,7 @@ impl Studio {
                         }
                     }
                 }
+                Message::Fields(result) => self.field_preview.complete(result),
                 Message::Markers(epoch, r, result) => {
                     self.scanning.remove(&(epoch, r));
                     if self.epoch == epoch
@@ -684,8 +698,9 @@ impl Studio {
         let display = self.display;
         let tools = self.tools.clone();
         let overlay = self.map.current();
+        let tx = self.tx.clone();
         self.start(label, move || {
-            jobs::run(cmd, world, selection, display, tools, overlay)
+            jobs::run(cmd, world, selection, display, tools, overlay, &tx)
         });
     }
     fn act(&mut self, action: Action, win: &mut Window, cx: &mut Context<Self>) {
@@ -751,7 +766,10 @@ impl Studio {
             Action::Fields(edit) => self.fields(edit),
             Action::Filter(purpose) => self.run_filter(purpose),
             Action::IncludeStructures => self.include_structures(),
-            Action::CancelFilter => {
+            Action::CancelJob => {
+                if let Some(p) = &self.writing {
+                    p.cancel();
+                }
                 if let Some(scan) = &self.filtering {
                     scan.cancel();
                 }
@@ -1023,7 +1041,9 @@ impl Studio {
     }
     fn key(&mut self, e: &KeyDownEvent, win: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
-        if self.editing.is_some() {
+        if k.key == "escape" && self.writing.is_some() {
+            self.act(Action::CancelJob, win, cx);
+        } else if self.editing.is_some() {
             self.type_key(k, win, cx);
         } else if self.inspector.is_some() {
             match k.key.as_str() {
@@ -1039,7 +1059,7 @@ impl Studio {
                 "f5" if self.world.is_some() => Some(Action::Job(Command::Reload)),
                 "escape" if self.history_open => Some(Action::History),
                 "escape" if self.languages_open => Some(Action::Languages),
-                "escape" if self.filtering.is_some() => Some(Action::CancelFilter),
+                "escape" if self.filtering.is_some() => Some(Action::CancelJob),
                 "escape"
                     if self.tools_open && self.tools.offset.is_none() && self.changes.is_some() =>
                 {
@@ -1180,9 +1200,27 @@ impl Render for Studio {
         self.camera.width = (f32::from(sz.width) - panel_width()).max(1.) as f64;
         self.camera.height = (f32::from(sz.height) - 96.).max(1.) as f64;
         self.poll(cx);
+        // Scans and writes update an atomic counter between completion messages.
+        // Redraw their status at most ten times per second when otherwise idle.
+        if (self.filtering.is_some() || self.writing.is_some()) && !self.progress_timer {
+            self.progress_timer = true;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(100))
+                    .await;
+                let _ = this.update(cx, |studio, cx| {
+                    studio.progress_timer = false;
+                    if studio.filtering.is_some() || studio.writing.is_some() {
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
         if let Some(editor) = &self.inspector {
             return self.tag_panel(editor, cx);
         }
+        self.load_field_preview();
         let mut scene = self.scene();
         let legend = self.marker_layer(&mut scene);
         let overview = scene.coverage.is_some();
@@ -1198,23 +1236,6 @@ impl Render for Studio {
                 self.failed.len(),
                 self.pending.len(),
             );
-        }
-        // Scans update an atomic counter between completion messages.
-        // Redraw their status at most ten times per second when otherwise idle.
-        if self.filtering.is_some() && !self.progress_timer {
-            self.progress_timer = true;
-            cx.spawn(async move |this, cx| {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(100))
-                    .await;
-                let _ = this.update(cx, |studio, cx| {
-                    studio.progress_timer = false;
-                    if studio.filtering.is_some() {
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
         }
         let (regions, total) = self
             .world
@@ -1256,7 +1277,9 @@ impl Render for Studio {
                 )
             })
             .unwrap_or_else(|| tr("Scroll to zoom   ·   Shift-drag to paint").into());
-        let status = if let Some(scan) = &self.filtering {
+        let status = if let Some(status) = self.save_status() {
+            status
+        } else if let Some(scan) = &self.filtering {
             if scan.cancelled() {
                 "Cancelling…".into()
             } else if scan.completed() == 0 {
@@ -1487,8 +1510,8 @@ impl Render for Studio {
                     .when(self.error, |d| d.text_color(rgb(0xffaaaa)))
                     .child(tr(&status).to_owned()),
             )
-            .when(self.filtering.is_some(), |bar| {
-                bar.child(button(cx, "Cancel  ·  Esc", Action::CancelFilter, false))
+            .when(self.filtering.is_some() || self.can_cancel_save(), |bar| {
+                bar.child(button(cx, "Cancel  ·  Esc", Action::CancelJob, false))
             })
             .when(loaded, |d| {
                 d.child(div().child(info))

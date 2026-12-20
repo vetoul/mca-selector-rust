@@ -365,8 +365,9 @@ impl Studio {
             }
             Tool::Save => {
                 let doc = state.doc.clone();
+                let tx = self.tx.clone();
                 self.start("Saving edited copy…", move || {
-                    jobs::save_document(world, doc)
+                    jobs::save_document(world, doc, &tx)
                 });
             }
             _ => match state.apply(tool, &mut self.tags) {
@@ -423,6 +424,9 @@ impl Studio {
             .bg(rgb(PANEL))
             .flex_none()
             .child(div().flex_1())
+            .when(self.can_cancel_save(), |d| {
+                d.child(button(cx, "Cancel  ·  Esc", Action::CancelJob, false))
+            })
             .child(button(cx, close, Action::Tag(Tool::Close), false))
             .child(button(
                 cx,
@@ -688,7 +692,10 @@ impl Studio {
                     .text_size(px(13.))
                     .truncate()
                     .text_color(rgb(if self.error { 0xffaaaa } else { ACCENT }))
-                    .child(self.status.clone()),
+                    .child(
+                        self.save_status()
+                            .unwrap_or_else(|| tr(&self.status).to_owned()),
+                    ),
             )
             .into_any_element()
     }
