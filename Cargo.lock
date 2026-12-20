@@ -2880,6 +2880,7 @@ dependencies = [
  "image",
  "libdeflater",
  "lz4_flex",
+ "png",
  "pollster",
  "rayon",
  "rfd",

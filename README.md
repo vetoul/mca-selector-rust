@@ -46,7 +46,7 @@ Use `mca-selector-cli.exe` from the Windows package. Run `--help` for options. T
 * Swap requires exactly two existing chunks. Horizontal moves translate known positions in terrain, entities, structure data and POI, including external records. Maps, commands, UUIDs, unknown mod tags and records outside the selection stay unchanged. Avoid duplicating entities within a world.
 * Change supports InhabitedTime, LastUpdate, LightPopulated, TerrainPopulated, isLightOn, DataVersion, Status, Timestamp, Compression, Biome, RemoveLightingInfo, DeleteEntities, ForceBlend and PreventRetrogen. Use a numeric biome ID for older arrays. Use `--force` to create missing scalar fields. Changing a DataVersion number does not migrate a chunk.
 * Compact repacks all region files into a fresh copy. Unmodified chunk payloads retain their encoded bytes and timestamps.
-* Image supports `--render-height`, `--render-layer-only`, `--render-caves` and shading flags. The current limit is 64 megapixels per PNG.
+* Image supports `--render-height`, `--render-layer-only`, `--render-caves` and shading flags. PNG output is streamed in strips of at most 16 MiB. The limits are 262,144 pixels wide and 4,294,967,296 pixels total. Large images may exceed the limits of other viewers.
 
 ## Development and verification
 

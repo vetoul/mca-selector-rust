@@ -55,6 +55,69 @@ fn streamed_surface_matches_original_renderer_and_sparse_exports() -> Result<()>
 }
 
 #[test]
+fn external_payload_change_invalidates_tile_without_touching_region() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let dir = root.join("region");
+    fs::create_dir(&dir)?;
+    let mut writer = Writer::create(&dir.join("r.0.0.mca"))?;
+    writer.push(0, 88, &[0, 0, 0, 1, 130])?;
+    writer.finish()?;
+    let path = dir.join("c.0.0.mcc");
+    let tiles = Tiles::open(root, &root.join("cache"), Display::default())?;
+    let r = Region(0, 0);
+    fs::write(&path, &fixture::chunk(0, 0, false)?[5..])?;
+    let flat = tiles.tile(r)?;
+    assert!(tiles.tile(r)? == flat);
+    fs::write(&path, &fixture::chunk(0, 0, true)?[5..])?;
+    assert!(tiles.tile(r)? != flat);
+    fs::remove_file(&path)?;
+    assert!(tiles.tile(r).is_err());
+    Ok(())
+}
+
+#[test]
+fn stream_sparse_negative_map_across_strip_and_region_boundaries() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let dir = root.join("region");
+    fs::create_dir(&dir)?;
+    let mut s = Selection::default();
+    let points = [(-1, -1), (0, 0), (2, 17), (511, 32)];
+    for (x, z) in points {
+        s.set(x, z, true);
+    }
+    for (&r, m) in &s.regions {
+        let mut writer = Writer::create(&dir.join(r.name()))?;
+        for i in m.indices() {
+            let (x, z) = r.chunk(i);
+            writer.push(i, 8, &fixture::chunk(x, z, true)?)?;
+        }
+        writer.finish()?;
+    }
+    let out = root.join("sparse.png");
+    export_image(
+        &World::open(root)?,
+        &s,
+        &out,
+        &root.join("cache"),
+        Display::default(),
+    )?;
+    let im = image::open(&out)?.into_rgba8();
+    assert_eq!(im.dimensions(), (8208, 544));
+    for (x, z) in points {
+        for d in [0, 15] {
+            assert_eq!(
+                im.get_pixel(((x + 1) * 16 + d) as u32, ((z + 1) * 16 + d) as u32)[3],
+                255
+            );
+        }
+    }
+    assert_eq!(im.get_pixel(3100, 300)[3], 0);
+    Ok(())
+}
+
+#[test]
 fn standalone_region_layers_caves_and_changed_files() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path();

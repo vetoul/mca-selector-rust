@@ -2,6 +2,7 @@ pub mod changes;
 pub mod fixture;
 #[cfg(feature = "desktop")]
 pub mod gpu;
+mod map_export;
 pub mod operations;
 pub mod query;
 pub mod region;

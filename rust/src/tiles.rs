@@ -1,9 +1,7 @@
+pub use crate::map_export::export_image;
 use crate::region::Reader;
-use crate::{
-    selection::{Region, Selection},
-    world::World,
-};
-use anyhow::{Context, Result, ensure};
+use crate::selection::Region;
+use anyhow::{Result, ensure};
 pub use conic_worldmap::VerticalView;
 use conic_worldmap::{RenderOptions, RenderRequest, WorldError, render_streamed};
 
@@ -24,7 +22,7 @@ impl Default for Display {
         }
     }
 }
-use image::RgbaImage;
+
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
     fs,
@@ -61,6 +59,29 @@ fn fingerprint(path: &Path) -> Result<String> {
     ))
 }
 
+fn matches_stamp(saved: &str, current: &str, region_path: &Path, r: Region) -> Result<bool> {
+    let mut parts = saved.split('|');
+    if parts.next() != Some(current) {
+        return Ok(false);
+    }
+    for part in parts {
+        let Some((slot, stamp)) = part.split_once('=') else {
+            return Ok(false);
+        };
+        let Ok(i) = slot.parse::<usize>() else {
+            return Ok(false);
+        };
+        if i >= 1024 {
+            return Ok(false);
+        }
+        let (x, z) = r.chunk(i);
+        if fingerprint(&region_path.with_file_name(format!("c.{x}.{z}.mcc")))? != stamp {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 impl Tiles {
     pub fn open(root: &Path, db: &Path, display: Display) -> Result<Self> {
         let db = Connection::open(db)?;
@@ -76,7 +97,7 @@ impl Tiles {
             ) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS oldest_tile ON tiles(saved);",
         )?;
-        let key = format!("v2:{}:{display:?}", root.canonicalize()?.display());
+        let key = format!("v3:{}:{display:?}", root.canonicalize()?.display());
         Ok(Self {
             db,
             root: root.to_owned(),
@@ -87,23 +108,25 @@ impl Tiles {
     pub fn tile(&self, r: Region) -> Result<Vec<u8>> {
         let path = self.root.join("region").join(r.name());
         let stamp = fingerprint(&path)?;
-        let row: Option<Vec<u8>> = self
+        let row: Option<(String, Vec<u8>)> = self
             .db
             .query_row(
-                "SELECT data FROM tiles WHERE world=?1 AND x=?2 AND z=?3 AND stamp=?4",
-                params![self.key, r.0, r.1, stamp],
-                |row| row.get(0),
+                "SELECT stamp,data FROM tiles WHERE world=?1 AND x=?2 AND z=?3",
+                params![self.key, r.0, r.1],
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        if let Some(data) = row
+        if let Some((saved, data)) = row
+            && matches_stamp(&saved, &stamp, &path, r)?
             && let Ok(pixels) = lz4_flex::block::decompress(&data, BYTES)
             && pixels.len() == BYTES
         {
             return Ok(pixels);
         }
-        let pixels = render(&self.root, r, self.display)?;
+        let mut stamp = stamp;
+        let pixels = render(&self.root, r, self.display, &mut stamp)?;
         ensure!(
-            stamp == fingerprint(&path)?,
+            matches_stamp(&stamp, &fingerprint(&path)?, &path, r)?,
             "region changed while rendering"
         );
         let packed = lz4_flex::block::compress(&pixels);
@@ -124,7 +147,7 @@ impl Tiles {
     }
 }
 
-fn render(root: &Path, r: Region, display: Display) -> Result<Vec<u8>> {
+fn render(root: &Path, r: Region, display: Display, stamp: &mut String) -> Result<Vec<u8>> {
     #[derive(serde::Deserialize)]
     struct Version {
         #[serde(rename = "DataVersion", default)]
@@ -136,7 +159,14 @@ fn render(root: &Path, r: Region, display: Display) -> Result<Vec<u8>> {
     };
     let mut buf = Vec::new();
     let mut initial = Vec::new();
-    reader.decode(first, &mut buf, &mut initial)?;
+    let mut decode = |i: usize, reader: &mut Reader, out: &mut Vec<u8>| -> Result<()> {
+        if reader.decode(i, &mut buf, out)? & 128 != 0 {
+            let value = fingerprint(&reader.external(i))?;
+            stamp.push_str(&format!("|{i}={value}"));
+        }
+        Ok(())
+    };
+    decode(first, &mut reader, &mut initial)?;
     let version = fastnbt::from_bytes::<Version>(&initial)?.version;
     let options = RenderOptions {
         shading: display.shading
@@ -157,57 +187,10 @@ fn render(root: &Path, r: Region, display: Display) -> Result<Vec<u8>> {
         if i == first {
             std::mem::swap(out, &mut initial);
         } else {
-            reader
-                .decode(i, &mut buf, out)
+            decode(i, &mut reader, out)
                 .map_err(|err| WorldError::Region(format!("chunk {x},{z}: {err:#}")))?;
         }
         Ok(true)
     })?;
     Ok(result.pixels)
-}
-
-pub fn export_image(
-    world: &World,
-    selection: &Selection,
-    output: &Path,
-    db: &Path,
-    display: Display,
-) -> Result<()> {
-    ensure!(!output.try_exists()?, "output already exists");
-    let chosen = world.selected(selection);
-    let mut lo = (i32::MAX, i32::MAX);
-    let mut hi = (i32::MIN, i32::MIN);
-    for (&r, m) in &chosen.regions {
-        for i in m.indices() {
-            let (x, z) = r.chunk(i);
-            lo = (lo.0.min(x), lo.1.min(z));
-            hi = (hi.0.max(x), hi.1.max(z));
-        }
-    }
-    ensure!(hi.0 >= lo.0, "no terrain chunks selected");
-    let w = (hi.0 - lo.0 + 1) as u64 * 16;
-    let h = (hi.1 - lo.1 + 1) as u64 * 16;
-    ensure!(
-        w * h <= 64 * 1024 * 1024,
-        "PNG exceeds 64 megapixels. Export a smaller area."
-    );
-    let mut output_image = RgbaImage::new(w as u32, h as u32);
-    let pixels: &mut [u8] = output_image.as_mut();
-    let tiles = Tiles::open(&world.root, db, display)?;
-    for (&r, m) in &chosen.regions {
-        let tile = tiles.tile(r)?;
-        for i in m.indices() {
-            let (x, z) = r.chunk(i);
-            for row in 0..16 {
-                let src = (((i / 32) * 16 + row) * WIDTH + (i % 32) * 16) * 4;
-                let dst =
-                    (((z - lo.1) as usize * 16 + row) * w as usize + (x - lo.0) as usize * 16) * 4;
-                pixels[dst..dst + 64].copy_from_slice(&tile[src..src + 64]);
-            }
-        }
-    }
-    let mut tmp = tempfile::NamedTempFile::new_in(output.parent().context("invalid image path")?)?;
-    output_image.write_to(&mut tmp, image::ImageFormat::Png)?;
-    tmp.persist_noclobber(output)?;
-    Ok(())
 }
