@@ -6,6 +6,30 @@ use wgpu as w;
 const TILE_BYTES: u64 = 512 * 512 * 4;
 const MAX_SPARE: usize = 4;
 
+static OVERLAY: std::sync::OnceLock<Option<Heat>> = std::sync::OnceLock::new();
+
+/// Request a shared compute device for a multi-batch view. Never make a
+/// terrain worker or the event loop wait for the driver to compile shaders.
+pub fn warm_overlay_pipeline() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static REQUESTED: AtomicBool = AtomicBool::new(false);
+    if REQUESTED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("overlay-init".into())
+        .spawn(|| {
+            let device = std::panic::catch_unwind(Heat::new)
+                .ok()
+                .and_then(Result::ok);
+            let _ = OVERLAY.set(device);
+        });
+}
+
+pub(crate) fn ready() -> Option<&'static Heat> {
+    OVERLAY.get().and_then(Option::as_ref)
+}
+
 /// A submission owns the buffers until mapping completes. Workers only
 /// take the pool lock to borrow or return an idle set.
 struct Buffers {
@@ -134,6 +158,36 @@ impl Heat {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires a Direct3D 12 device"]
+    fn first_overlay_matches_the_shared_pipeline_after_initialization() -> Result<()> {
+        use crate::overlay::{Metric, Overlay};
+        let overlay = Overlay::parse(Metric::InhabitedTime, "0", "6000", Some((2. / 3., 0.875)))?;
+        let values = std::array::from_fn(|i| ((i * 73) % 12000) as i64);
+        let tile = (0..TILE_BYTES)
+            .map(|i| ((i * 47) ^ (i >> 11)) as u8)
+            .collect::<Vec<_>>();
+        let mut before = tile.clone();
+        assert!(ready().is_none());
+        overlay.paint(&mut before, &values)?;
+        for _ in 0..8 {
+            warm_overlay_pipeline();
+        }
+        let start = std::time::Instant::now();
+        while OVERLAY.get().is_none() && start.elapsed() < std::time::Duration::from_secs(15) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let gpu = ready().expect("shared Direct3D 12 pipeline");
+        let mut after = tile.clone();
+        overlay.paint(&mut after, &values)?;
+        ensure!(
+            before == after,
+            "The first composited frame differs from hardware output"
+        );
+        let direct = gpu.blend(&tile, &values.map(|v| overlay.color(v)))?;
+        ensure!(before == direct, "Different pixels during startup");
+        Ok(())
+    }
     #[test]
     #[ignore = "requires a Direct3D 12 device"]
     fn export_matches_gpu_at_every_tint_and_alpha() -> Result<()> {

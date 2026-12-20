@@ -416,15 +416,11 @@ impl Overlay {
             return Ok(());
         }
         #[cfg(feature = "desktop")]
+        if stride == 1
+            && let Some(gpu) = crate::gpu::ready()
+            && gpu.blend_in_place(pixels, &colors).is_ok()
         {
-            use crate::gpu::Heat;
-            static GPU: std::sync::OnceLock<Option<Heat>> = std::sync::OnceLock::new();
-            if stride == 1
-                && let Some(gpu) = GPU.get_or_init(|| Heat::new().ok())
-                && gpu.blend_in_place(pixels, &colors).is_ok()
-            {
-                return Ok(());
-            }
+            return Ok(());
         }
         blend_selected(pixels, &colors, &Mask::FULL, stride);
         Ok(())

@@ -124,6 +124,16 @@ impl Studio {
             });
         }
         if let Some(p) = plan {
+            // A single batch can finish on the CPU before device startup.
+            // Large views keep rendering while wgpu initializes in parallel.
+            if p.stride == 1
+                && self.map.active
+                && !self.map.overlay.smooth
+                && visible.len() > workers
+                && !queue.is_empty()
+            {
+                mca_selector::gpu::warm_overlay_pipeline();
+            }
             for group in queue.chunks(p.batch) {
                 let (tx, root, epoch, overlay, display, regions) = (
                     self.tx.clone(),
