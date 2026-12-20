@@ -1,5 +1,55 @@
 # Windows performance checks
 
+## Preview 4
+
+These results use the packaged Windows x64 CLI built from `30b1ed1` and the unmodified MCA Selector 2.9 JAR. The machine, fixture generation and one-processing-worker protocol are described below. The export also explicitly sets four write workers for both programs. Each workload used a warmup pair followed by five timed pairs in alternating order. Times include process startup and writing the result. Memory is the median of the measured process peaks.
+
+| Workload | Rust ms | Java ms | Java / Rust | Rust peak MiB | Java peak MiB |
+|---|---:|---:|---:|---:|---:|
+| Selection, 147,456 generated chunks | 361.63 | 1631.28 | 4.51× | 12.84 | 699.85 |
+| Surface PNG, 16,384 generated chunks | 696.50 | 2810.34 | 4.03× | 26.20 | 678.45 |
+| Surface PNG, 225 full 1.19.4 chunks | 373.85 | 2547.74 | 6.81× | 20.39 | 314.57 |
+| Chunk export, 14,758 selected chunks | 274.99 | 884.03 | 3.21× | 13.39 | 233.05 |
+
+All 24 pairs including warmups matched. The checks compare sorted selection rows, every decoded RGBA pixel and the relative path and bytes of all 144 exported files. These are CLI measurements on two generated fixtures and one public test region. The small 1.19.4 render is sensitive to startup cost. These figures cannot establish interactive frame rates or speed on arbitrary saves.
+
+### Export and data integrity
+
+With a fresh temporary output per run, the first Rust export median was 1,124.72 ms. A bounded file sync queue reduced that to 862.03 ms. Reopening the staged files for header validation accounted for 674 ms of a diagnostic run in the Windows temporary directory. The current build reads back the headers on the original file handles and still waits for all region sync calls to complete before publication. The diagnostic run is separate from the timed results.
+
+For reproduction, use the selection fixture described below. Run the following with a fresh CSV path.
+
+```powershell
+$rust = "target/package/MCA Selector/mca-selector-cli.exe"
+& $rust -m select -w target/bench-world -q "InhabitedTime < 1200" -o target/export.csv --process-threads 1
+./scripts/benchmark.ps1 -Jar path/to/mcaselector-2.9.jar -Rust $rust -World target/bench-world -Threads 1 -WriteThreads 4 -ExportSelection target/export.csv
+```
+
+The independent fixture verifier checked all 676 records, the 225 selected full chunks and 1,546,603 changed block states. Cache image comparisons were separate. Across the 16 generated terrain regions and one public 1.19.4 region, 85 of 85 PNGs at zoom levels 1 through 16 matched the original Java pixels. At level 32 Java 2.9 rendered just one occupied pixel in each tile. After applying the [coordinate fix](https://github.com/Querz/mcaselector/pull/640) to Java, all 102 decoded images matched Rust. No patched JAR was used for performance comparisons.
+
+| Workload | Pair | Rust ms / MiB | Java ms / MiB |
+|---|---:|---:|---:|
+| Selection | 1 | 355.13 / 12.82 | 1616.13 / 694.79 |
+| Selection | 2 | 361.63 / 12.85 | 1631.28 / 706.61 |
+| Selection | 3 | 386.50 / 12.85 | 1800.74 / 699.85 |
+| Selection | 4 | 355.77 / 12.84 | 1633.74 / 702.17 |
+| Selection | 5 | 367.85 / 12.84 | 1595.25 / 695.95 |
+| Generated PNG | 1 | 722.42 / 26.20 | 2726.91 / 674.84 |
+| Generated PNG | 2 | 711.85 / 26.02 | 2893.34 / 680.67 |
+| Generated PNG | 3 | 696.50 / 26.07 | 2810.34 / 678.45 |
+| Generated PNG | 4 | 696.45 / 26.20 | 2743.04 / 673.92 |
+| Generated PNG | 5 | 689.44 / 26.21 | 2897.60 / 685.25 |
+| FastAnvil PNG | 1 | 360.56 / 19.95 | 2571.08 / 291.05 |
+| FastAnvil PNG | 2 | 373.85 / 20.09 | 2547.74 / 345.84 |
+| FastAnvil PNG | 3 | 350.56 / 21.64 | 2489.86 / 314.57 |
+| FastAnvil PNG | 4 | 387.51 / 20.39 | 2609.39 / 314.89 |
+| FastAnvil PNG | 5 | 382.50 / 20.52 | 2540.99 / 312.92 |
+| Export | 1 | 249.99 / 13.41 | 840.84 / 233.05 |
+| Export | 2 | 274.99 / 13.39 | 893.39 / 231.14 |
+| Export | 3 | 278.45 / 13.37 | 1071.47 / 236.93 |
+| Export | 4 | 288.49 / 13.37 | 848.81 / 230.85 |
+| Export | 5 | 251.30 / 13.59 | 884.03 / 240.58 |
+
 ## Staged filter evaluation
 
 This comparison uses the preview 3 CLI and a release build with staged filter evaluation. As with the Java comparison, the OS cache was warm, each process had one worker, order alternated and the reported values are medians of five pairs after a warmup. CSV files were byte-identical in all six pairs per query. Each test includes process startup. These numbers compare two Rust builds.
