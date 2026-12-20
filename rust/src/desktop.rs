@@ -24,7 +24,7 @@ const MUTED: u32 = 0x9eafbe;
 const ACCENT: u32 = 0x63e2c3;
 const MAX_IMAGES: usize = 64;
 
-pub fn launch(path: Option<PathBuf>) {
+pub fn launch(path: Option<PathBuf>, dimension: Option<String>) {
     gpui_platform::application().run(move |cx| {
         let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
         let options = WindowOptions {
@@ -37,7 +37,7 @@ pub fn launch(path: Option<PathBuf>) {
             ..Default::default()
         };
         let task = cx.open_window(options, move |window, cx| {
-            cx.new(|cx| Studio::new(path, window, cx))
+            cx.new(|cx| Studio::new(path, dimension, window, cx))
         });
         cx.spawn(async move |cx| {
             if let Err(err) = task.await {
@@ -104,7 +104,12 @@ struct Studio {
 }
 
 impl Studio {
-    fn new(path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        path: Option<PathBuf>,
+        dimension: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (tx, rx) = mpsc::channel();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
@@ -138,7 +143,12 @@ impl Studio {
             failed: Default::default(),
         };
         if let Some(p) = path {
-            studio.start("Opening world", move || jobs::open(p));
+            studio.start("Opening world", move || {
+                Ok(Update::Opened(Arc::new(World::open_dimension(
+                    &p,
+                    dimension.as_deref(),
+                )?)))
+            });
         }
         studio
     }
@@ -287,6 +297,7 @@ impl Studio {
         match action {
             Action::Job(cmd) => {
                 let label = match cmd {
+                    Command::Dimension => "Switching dimension…",
                     Command::Demo => "Preparing generated terrain…",
                     Command::Open => "Opening world…",
                     Command::Filter => "Filtering chunks…",
@@ -554,7 +565,7 @@ impl Render for Studio {
         let world_name = self
             .world
             .as_ref()
-            .and_then(|w| w.root.file_name())
+            .and_then(|w| w.base.file_name())
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "No world open".into());
         let (regions, total) = self
@@ -695,7 +706,26 @@ impl Render for Studio {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(label("WORLD"))
+            .child(row().child(label("WORLD")).child(div().flex_1()).when(
+                self.world.as_ref().is_some_and(|w| w.dimensions.len() > 1),
+                |d| {
+                    d.child(button(
+                        cx,
+                        "Switch dimension",
+                        Action::Job(Command::Dimension),
+                        false,
+                    ))
+                },
+            ))
+            .when_some(self.world.as_ref(), |d, w| {
+                d.child(
+                    div()
+                        .truncate()
+                        .text_color(rgb(ACCENT))
+                        .text_size(px(12.))
+                        .child(w.dimensions[w.dimension].0.clone()),
+                )
+            })
             .child(
                 div()
                     .truncate()

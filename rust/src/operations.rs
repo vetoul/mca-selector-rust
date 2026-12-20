@@ -17,11 +17,12 @@ pub enum Edit<'a> {
     Change(&'a Changes),
 }
 
-fn copy_auxiliary(src: &Path, dst: &Path, root: bool) -> Result<()> {
+fn copy_auxiliary(src: &Path, dst: &Path, dimension: &Path) -> Result<()> {
     for item in fs::read_dir(src)? {
         let item = item?;
         let name = item.file_name();
-        if root && (name == "session.lock" || LAYERS.iter().any(|&layer| name == layer)) {
+        if name == "session.lock" || (src == dimension && LAYERS.iter().any(|&layer| name == layer))
+        {
             continue;
         }
         let target = dst.join(name);
@@ -29,7 +30,7 @@ fn copy_auxiliary(src: &Path, dst: &Path, root: bool) -> Result<()> {
         if ty.is_dir() {
             ensure!(!item.path().is_symlink(), "linked directory in source");
             fs::create_dir(&target)?;
-            copy_auxiliary(&item.path(), &target, false)?;
+            copy_auxiliary(&item.path(), &target, dimension)?;
         } else {
             ensure!(ty.is_file(), "link or special file in source");
             fs::copy(item.path(), target)?;
@@ -144,13 +145,13 @@ pub fn apply(world: &World, selection: &Selection, edit: Edit, output: &Path) ->
         .unwrap_or(Path::new("."))
         .canonicalize()?;
     ensure!(
-        !parent.starts_with(world.root.canonicalize()?),
+        !parent.starts_with(world.base.canonicalize()?),
         "destination inside source world"
     );
     let mut roots = vec![world.root.as_path()];
     if let Edit::Import { source, .. } = &edit {
         ensure!(
-            !parent.starts_with(source.root.canonicalize()?),
+            !parent.starts_with(source.base.canonicalize()?),
             "destination inside import world"
         );
         roots.push(&source.root);
@@ -158,11 +159,14 @@ pub fn apply(world: &World, selection: &Selection, edit: Edit, output: &Path) ->
     let stage = tempfile::Builder::new()
         .prefix(".mca-stage-")
         .tempdir_in(&parent)?;
-    if !matches!(edit, Edit::Export) {
-        copy_auxiliary(&world.root, stage.path(), true)?;
-    }
+    let data = if matches!(edit, Edit::Export) {
+        stage.path().to_owned()
+    } else {
+        copy_auxiliary(&world.base, stage.path(), &world.root)?;
+        stage.path().join(world.root.strip_prefix(&world.base)?)
+    };
     for layer in LAYERS {
-        let dst = stage.path().join(layer);
+        let dst = data.join(layer);
         let mut regions = BTreeSet::new();
         for root in &roots {
             let dir = root.join(layer);

@@ -32,6 +32,8 @@ struct Args {
     mode: Option<Mode>,
     #[arg(long, short)]
     world: Option<PathBuf>,
+    #[arg(long)]
+    dimension: Option<String>,
     #[arg(long, short)]
     output: Option<PathBuf>,
     #[arg(long, short)]
@@ -78,14 +80,17 @@ fn main() -> Result<()> {
     }
     #[cfg(feature = "desktop")]
     if args.mode.is_none() {
-        desktop::launch(args.world);
+        desktop::launch(args.world, args.dimension);
         return Ok(());
     }
     let output = || args.output.as_deref().context("--output required");
     if args.mode == Some(Mode::Fixture) {
         return fixture::generate(output()?, args.side, args.terrain);
     }
-    let world = World::open(args.world.as_deref().context("--world required")?)?;
+    let world = World::open_dimension(
+        args.world.as_deref().context("--world required")?,
+        args.dimension.as_deref(),
+    )?;
     if args.mode == Some(Mode::Scan) {
         println!("{} regions | {} chunks", world.regions.len(), world.count);
         return Ok(());
@@ -119,7 +124,11 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let limit = args.selection.as_deref().map(Selection::load).transpose()?;
-    let source = args.source_world.as_deref().map(World::open).transpose()?;
+    let source = args
+        .source_world
+        .as_deref()
+        .map(|p| World::open_dimension(p, args.dimension.as_deref()))
+        .transpose()?;
     let filter_world = if args.mode == Some(Mode::Import) {
         source.as_ref().context("--source-world required")?
     } else {

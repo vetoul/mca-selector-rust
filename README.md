@@ -1,7 +1,68 @@
 # MCA Selector
 
-Independent native Rust implementation of [Querz/MCA Selector](https://github.com/Querz/mcaselector). This project is in development. Work only with disposable copies of worlds and keep backups.
+A native Windows editor for Java Edition Anvil worlds, written in Rust. This is an independent, in-development rewrite of [Querz/MCA Selector](https://github.com/Querz/mcaselector). The desktop app uses GPUI with Direct3D, wgpu compute for activity shading, Rayon for background work and SQLite for terrain tiles.
 
-The Windows desktop app uses GPUI, wgpu, Rayon and SQLite. Terrain rendering uses a [fork of conic-worldmap](https://github.com/vetoul/conic-worldmap) with a fix for unbounded empty region entries. The renderer incorporates MCA Selector's color mappings. See [Querz's MIT notice](licenses/mca-selector.txt) and [Broken-Deer's MIT notice](licenses/conic-worldmap.txt).
+**Use closed, disposable copies.** The current editor always creates a new output. Keep an independent backup. A world being saved by Minecraft or a server can change between reads. Game compatibility has not been validated across all supported versions.
 
-Build with stable Rust and the Windows MSVC toolchain using `cargo build --release`. The Cargo package is `mca-selector`. The Windows display name is **MCA Selector**.
+## Windows preview
+
+Open **MCA Selector.exe**, then choose **Open world** or **Try sample world**. The sample is generated locally. Choose a folder containing a Java save, a dimension directory or a standalone region directory. Use **Switch dimension** when multiple dimensions are present.
+
+| Control | Effect |
+|---|---|
+| Left drag, right drag | Add or subtract chunks. At low zoom, select whole regions. |
+| Scroll wheel, middle drag | Zoom around the pointer, pan |
+| F, G, H | Fit the world, toggle the grid, toggle the activity overlay |
+| Ctrl+A, I, C, Ctrl+Z | Select all, invert, clear, undo |
+| Page Up, Page Down | Raise or lower the Y limit |
+| Top, Layer, Caves | Show the surface, one horizontal slice, or the first floor below a roof and gap |
+| Click filter, type or paste, Enter | Replace the filter and run it |
+
+The activity overlay uses inhabited ticks from 0 to 12,000. PNG export uses terrain with the current height and shading settings. It excludes interface overlays and leaves gaps between selected chunks transparent. The preview switches to region coverage when more than 64 regions are visible. Zoom in to load terrain. Cached terrain and the sample live under `%LOCALAPPDATA%\MCA Selector`.
+
+**Export chunks** produces region files for importing. **Save copy without selection** produces a new world directory with selected records omitted in the active dimension. Select a new, unused output name outside the input directory.
+
+## Command line
+
+Use `mca-selector-cli.exe` from the Windows package. Run `--help` for options. These examples assume you have a closed working copy called `WorldCopy` and unused output names.
+
+```powershell
+./mca-selector-cli.exe -m scan -w WorldCopy
+./mca-selector-cli.exe -m select -w WorldCopy -q 'InhabitedTime < "1 minute" AND Status = full' -o short.csv
+./mca-selector-cli.exe -m image -w WorldCopy -s short.csv --render-height 64 -o map.png
+./mca-selector-cli.exe -m export -w WorldCopy -s short.csv -o Selected
+./mca-selector-cli.exe -m delete -w WorldCopy -s short.csv -o Trimmed
+./mca-selector-cli.exe -m import -w Trimmed --source-world Selected -o Restored
+./mca-selector-cli.exe -m change -w WorldCopy -s short.csv --fields "InhabitedTime=1200,Compression=ZLIB" -o Edited
+./mca-selector-cli.exe -m compact -w WorldCopy -o Compacted
+./mca-selector-cli.exe -m cache -w WorldCopy --dimension the_nether
+```
+
+* Filters include coordinates, DataVersion, InhabitedTime, LastUpdate, Timestamp (epoch seconds), Compression, LightPopulated, Border, Circle, Selection, Status, Palette, Biome, Structures, Entities, #Entities, #ProtoEntities and #TileEntities. Use parentheses, AND, OR, !, numeric comparisons, contains, !contains and intersects. Some filters only cover modern storage layouts.
+* CSV uses the original semicolon-separated format with optional `inverted` header. `--radius` expands a finite selection by up to 128 chunks.
+* Import fills absent chunks at their original coordinates unless `--overwrite` is specified. An import selection applies to source coordinates.
+* Change supports InhabitedTime, LastUpdate, LightPopulated, TerrainPopulated, isLightOn, DataVersion, Status, Timestamp, Compression, Biome, RemoveLightingInfo, DeleteEntities, ForceBlend and PreventRetrogen. Use a numeric biome ID for older arrays. Use `--force` to create missing scalar fields. Changing a DataVersion number does not migrate a chunk.
+* Compact repacks all region files into a fresh copy. Unmodified chunk payloads retain their encoded bytes and timestamps.
+* Image supports `--render-height`, `--render-layer-only`, `--render-caves` and shading flags. The current limit is 64 megapixels per PNG.
+
+## Development and verification
+
+Use stable Rust with the MSVC x64 toolchain, Visual Studio C++ build tools and a Windows SDK. Run the following in PowerShell 7.
+
+```powershell
+cargo build --locked --release
+cargo test --locked --release
+cargo test --locked --release --lib -- --ignored --nocapture
+cargo clippy --release --locked --all-targets -- -D warnings
+./scripts/package.ps1
+```
+
+The ignored test needs a Direct3D 12 adapter. The package is written to `target/package/MCA-Selector-Windows-x64.zip`. The Cargo binary is `target/release/mca-selector.exe`. Use `--no-default-features` for a CLI-only build. See [measurements and reproduction](BENCHMARKS.md).
+
+## Coverage and limitations
+
+The automated suite uses synthetic fixtures. Independent checks include Java 2.9 CSV comparisons, cross-codec reads, renderer pixel comparisons, malformed regions, external records, staged outputs and cross-dimension preservation. The executable is a preview. Known gaps include offsets and partial-section import, clipboard placement, the general NBT tree editor, scripted filters, some older block and biome mappings, advanced overlays, preferences, translations and broad real-save testing. Do not use it as the only copy of a world.
+
+## Attribution
+
+[Querz/MCA Selector](https://github.com/Querz/mcaselector) supplies the reference behavior, formats and the original color mapping data. [Broken-Deer's conic-worldmap](https://github.com/conic-apps/conic-worldmap) supplies the rendering core and mappings. Our [fork](https://github.com/vetoul/conic-worldmap/tree/mca-selector-streaming) adds streaming NBT input, vertical views, parser limits and cache fixes. See the [Querz](licenses/mca-selector.txt) and [Conic](licenses/conic-worldmap.txt) MIT notices. The package includes third-party dependency notices. This independent project is unaffiliated with Mojang, Microsoft and the upstream maintainers.

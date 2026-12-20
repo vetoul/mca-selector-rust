@@ -46,6 +46,7 @@ pub fn demo() -> Result<Update> {
 pub enum Command {
     Open,
     Demo,
+    Dimension,
     Load,
     Save,
     Export,
@@ -79,6 +80,13 @@ pub fn run(
         _ => {}
     }
     let w = world.context("Open a world first")?;
+    if matches!(action, Command::Dimension) {
+        let next = (w.dimension + 1) % w.dimensions.len();
+        return Ok(Update::Opened(Arc::new(World::open_dimension(
+            &w.base,
+            Some(&w.dimensions[next].0),
+        )?)));
+    }
     if matches!(action, Command::Filter) {
         return Ok(Update::Selection(Query::parse(&query)?.run(&w, None)?));
     }

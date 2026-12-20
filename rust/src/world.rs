@@ -12,7 +12,12 @@ use std::{
 
 #[derive(Debug)]
 pub struct World {
+    /// Directory containing level.dat, or the chosen standalone map.
+    pub base: PathBuf,
+    /// Directory containing region, entities and poi for the current dimension.
     pub root: PathBuf,
+    pub dimensions: Vec<(String, PathBuf)>,
+    pub dimension: usize,
     pub regions: BTreeMap<Region, Mask>,
     pub count: u64,
 }
@@ -27,15 +32,80 @@ pub fn positions(dir: &Path) -> Result<Vec<Region>> {
     out.sort_unstable();
     Ok(out)
 }
+fn collect_dimensions(
+    dir: &Path,
+    ns: &str,
+    prefix: &str,
+    out: &mut Vec<(String, PathBuf)>,
+) -> Result<()> {
+    ensure!(prefix.len() < 512, "dimension path too long");
+    for item in fs::read_dir(dir)? {
+        let item = item?;
+        if !item.file_type()?.is_dir() || item.path().is_symlink() {
+            continue;
+        }
+        let name = format!("{prefix}{}", item.file_name().to_string_lossy());
+        if item.path().join("region").is_dir() {
+            out.push((format!("{ns}:{name}"), item.path()));
+        } else {
+            collect_dimensions(&item.path(), ns, &format!("{name}/"), out)?;
+        }
+    }
+    Ok(())
+}
 impl World {
     pub fn open(path: &Path) -> Result<Self> {
-        let root =
+        Self::open_dimension(path, None)
+    }
+    pub fn open_dimension(path: &Path, requested: Option<&str>) -> Result<Self> {
+        let path = path.canonicalize()?;
+        let base =
             if path.file_name().is_some_and(|n| n == "region") && !path.join("region").is_dir() {
-                path.parent().unwrap_or(path)
+                path.parent().unwrap_or(&path).to_owned()
             } else {
                 path
+            };
+        let mut dimensions = Vec::new();
+        for (id, dir) in [
+            ("minecraft:overworld", ""),
+            ("minecraft:the_nether", "DIM-1"),
+            ("minecraft:the_end", "DIM1"),
+        ] {
+            let dim = base.join(dir);
+            if dim.join("region").is_dir() {
+                dimensions.push((id.to_string(), dim));
             }
-            .to_owned();
+        }
+        let custom = base.join("dimensions");
+        if custom.is_dir() {
+            for ns in fs::read_dir(&custom)? {
+                let ns = ns?;
+                if ns.file_type()?.is_dir() {
+                    collect_dimensions(
+                        &ns.path(),
+                        &ns.file_name().to_string_lossy(),
+                        "",
+                        &mut dimensions,
+                    )?;
+                }
+            }
+        }
+        dimensions.sort_by_key(|(id, _)| (id != "minecraft:overworld", id.clone()));
+        dimensions.dedup_by(|a, b| a.0 == b.0);
+        ensure!(
+            !dimensions.is_empty(),
+            "No Java region data found in {}",
+            base.display()
+        );
+        let dimension = if let Some(id) = requested {
+            dimensions
+                .iter()
+                .position(|(name, _)| name == id || name.strip_prefix("minecraft:") == Some(id))
+                .ok_or_else(|| anyhow::anyhow!("unknown dimension {id}"))?
+        } else {
+            0
+        };
+        let root = dimensions[dimension].1.clone();
         let dir = root.join("region");
         ensure!(dir.is_dir(), "No region folder in {}", root.display());
         let positions = positions(&dir)?;
@@ -45,6 +115,9 @@ impl World {
             .collect::<Result<BTreeMap<_, _>>>()?;
         let count = regions.values().map(|m| m.len() as u64).sum();
         Ok(Self {
+            base,
+            dimension,
+            dimensions,
             root,
             regions,
             count,

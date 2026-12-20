@@ -15,6 +15,19 @@ The baseline is [MCA Selector 2.9](https://github.com/Querz/mcaselector/releases
 
 The median wall time ratio was 4.68× on this workload before linking the desktop interface. All 14,758 rows matched for each pair. The fixture's independent check is `(193*x + 317*z) mod 12000 < 1200` with Euclidean remainder over both coordinates in -192 through 191.
 
+## Desktop-linked executable
+
+After integrating GPUI and the renderer, the CLI in commit e009b58 was remeasured on the same files. The median ratio was 4.25× with one processing worker. All 14,758 rows matched on every run. This measurement includes desktop libraries linked into the command-line executable. No window or GPU device is created in selection mode.
+
+| Run | Rust ms | Java ms | Rust peak MiB | Java peak MiB |
+|---|---:|---:|---:|---:|
+| 1 | 379.74 | 1593.01 | 12.68 | 698.03 |
+| 2 | 346.82 | 1643.37 | 12.70 | 703.85 |
+| 3 | 381.45 | 1582.73 | 12.66 | 702.97 |
+| 4 | 348.28 | 1611.67 | 12.70 | 702.25 |
+| 5 | 374.39 | 1569.67 | 12.66 | 700.50 |
+| Median | 374.39 | 1593.01 | 12.68 | 702.25 |
+
 ## Reproduce with PowerShell 7
 
 ```powershell
@@ -28,3 +41,11 @@ Use a new fixture path or reuse the existing fixture for further measurements. T
 ## Parallel baseline anomaly
 
 One four-worker run of the Java release emitted 14,637 rows. All 121 missing entries belonged to region (2, 4). Another run stalled around 45% with multiple process threads in fastutil lookups inside Selection.merge at line 437. The process was stopped after collecting a Java thread dump. The upstream issue appears intermittent. No four-worker time ratio is claimed. The Rust CSVs checked against the fixture formula agreed with it.
+
+## Additional checks
+
+The [upstream merge fix](https://github.com/Querz/mcaselector/pull/636) was also applied to a separate local copy of the Java release. All 12 measured four-worker comparisons plus a warmup completed with the expected CSV. This modified JAR was excluded from the performance comparison.
+
+A separate synthetic 1,024-chunk world was edited in eight ways. For each of GZIP, ZLIB, LZ4 and uncompressed encoding, 64 records were written inline and then in a separate trial as external MCC payloads. Java 2.9 read the expected 64 changed inhabited times for all eight cases. The Rust check additionally tested the codec, timestamp and biome.
+
+On a generated 16-region terrain fixture, streaming NBT from a single open file per tile took 685 ms to export a 2,048 × 2,048 PNG, down from 1,287 ms using the original per-chunk lookup in the Rust renderer. The images were byte-identical. Both SQLite caches started empty. This was a single exploratory pair, separate from the Java comparison.
