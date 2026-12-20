@@ -141,6 +141,14 @@ The native [Rhai](https://github.com/rhaiscript/rhai) engine runs a fresh scope 
 
 Filters return booleans and overlays return integers. Both have read-only access to `region`, `entities` and `poi`. Missing layers and missing child nodes evaluate to `()`. Use `x` and `z` for chunk coordinates. Inline filters support `Custom = "return region.getInt(\"DataVersion\") == 3465"` and `!=`. For changes, `--change-script` runs once per selected coordinate with data. The script can read and edit existing `region`, `entities` and `poi` records together. Each write is visible to later statements. Use `?.` to skip a missing layer. For example, `data.entities()?.getData()?.putLong("ticks", region.getLong("InhabitedTime"))` copies a terrain value to an existing entity record. Use the field names `Custom`, `CustomEntities` and `CustomPOI` for inline edits to the corresponding layer, for example `--fields 'Custom="region.putLong(\"InhabitedTime\", 19);",CustomEntities="entities.remove(\"extra\");"'`. Each inline change sees only its own layer. Use typed scalar setters, such as `putByte`, `putInt`, `putString`, or `remove` on compounds. An error aborts the new copy. Check that your edited tags make sense for the target game version.
 
+The script host accepts `var` and `def` bindings, `null` for absent nodes, scalar tag constructors and `valueOf`. Use a typed getter such as `getLongTag` to test for a specific stored type. Numeric scalar getters such as `getInt` convert a number using Java narrowing rules. A missing or incompatible scalar now stops the operation. Call `getIntOrDefault("counter", 0)` if absence is expected. `containsNumber`, `contains("field", Tag.Type.INT)`, list `contains`, compound `containsValue` and copying a scalar with `put` are supported. For example, the following filter checks the first section of a chunk with a modern biome palette.
+
+```groovy
+var sections = region.getListTag("sections");
+var palette = sections?.get(0)?.getCompoundTag("biomes")?.getListTag("palette");
+return palette != null && palette.contains(StringTag.valueOf("minecraft:plains"));
+```
+
 For Java command lines, `--script` aliases the change script in change mode and the filter script elsewhere. The loader accepts the original editor's imports, empty before/after hooks and a single `boolean filter(ChunkData data)`, `void apply(ChunkData data)` or `int get(ChunkData data)` wrapper around a compatible expression. For example, `return data.region().getData().getInt("DataVersion") > 3000;` works in a filter. General Groovy, JVM libraries, shared state and nonempty lifecycle hooks are unsupported. Scripts are limited to 64 KiB of UTF-8, 50,000 engine operations per chunk and 1 MiB of edits per script invocation across all layers of a chunk.
 
 The standalone filter and change templates support the [region callback](https://github.com/Querz/mcaselector/wiki/Chunk-Filter#boolean-matchesregionint-x-int-z) documented after Java 2.9. The callback receives signed **region** coordinates. Each region spans 32 × 32 chunks. In this example it runs the chunk filter only west of region X zero.
@@ -197,6 +205,8 @@ Run `python scripts/validate_filters.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar
 Run `python scripts/validate_lighting.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar` for 27 generated chunks including stale and missing lighting flags. Java and Rust select the same six chunks. The script independently verifies normal changes, forced changes, lighting removal, all unrelated tags, timestamps and the original file.
 
 For the generated 1.12.2 fixture, run `python scripts/validate_legacy.py "target/package/MCA Selector/mca-selector-cli.exe" PATH_TO_MCA_SELECTOR_2.9.jar` with the same Python dependencies. It checks 65,536 block states, all timestamps, unselected payloads, numeric biome changes and four selection queries against the Java CLI. Omit the JAR for a Rust-only check.
+
+Use `python scripts/validate_script_tags.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar` for five more filters and a change script on 512 selected chunks. The [upstream custom-filter tutorial](https://github.com/Querz/mcaselector/wiki/Custom-Filter-Tutorial) describes the palette lookup. The script verifies both versions against the expected selection and all 1,024 typed chunk trees.
 
 Run `python scripts/validate_scripts.py "target/package/MCA Selector/mca-selector-cli.exe" PATH_TO_MCA_SELECTOR_2.9.jar` for six inline filters, file-based filtering, typed NBT edits, unselected payload checks and a scripted image comparison on generated data. A four-region fixture also verifies 512 selected chunks, 1,024 changed chunks and three untouched files for the region callback. Only temporary copies receive edits.
 

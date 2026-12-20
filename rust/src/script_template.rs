@@ -149,3 +149,109 @@ pub(super) fn parse(text: &str, purpose: Option<Purpose>) -> Result<Template<'_>
         region,
     })
 }
+
+/// Recognize a deliberately small set of Groovy tokens outside strings and
+/// comments. The compiler still rejects unsupported classes and declarations.
+pub(super) fn native_body(body: &str) -> Result<std::borrow::Cow<'_, str>> {
+    use std::borrow::Cow;
+    if !["var", "def", "new", "null", ".valueOf"]
+        .iter()
+        .any(|s| body.contains(s))
+    {
+        return Ok(Cow::Borrowed(body));
+    }
+    fn word(input: &str) -> &str {
+        let n = input
+            .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+            .unwrap_or(input.len());
+        &input[..n]
+    }
+    let mut output = String::with_capacity(body.len());
+    let mut rest = body;
+    while !rest.is_empty() {
+        let next = skip(rest)?;
+        output.push_str(&rest[..rest.len() - next.len()]);
+        rest = next;
+        let Some(c) = rest.chars().next() else { break };
+        if matches!(c, '"' | '\'' | '\x60') {
+            let mut it = rest[1..].char_indices();
+            let mut end = rest.len();
+            while let Some((i, inner)) = it.next() {
+                if inner == '\\' {
+                    it.next();
+                } else if inner == c {
+                    end = i + 2;
+                    break;
+                }
+            }
+            output.push_str(&rest[..end]);
+            rest = &rest[end..];
+            continue;
+        }
+        let name = word(rest);
+        if name.is_empty() {
+            output.push(c);
+            rest = &rest[c.len_utf8()..];
+            continue;
+        }
+        rest = &rest[name.len()..];
+        let next = rest.trim_start();
+        let after = word(next);
+        let class = |s: &str| {
+            matches!(
+                s,
+                "StringTag"
+                    | "ByteTag"
+                    | "ShortTag"
+                    | "IntTag"
+                    | "LongTag"
+                    | "FloatTag"
+                    | "DoubleTag"
+            )
+        };
+        match name {
+            "var" | "def"
+                if !after.is_empty() && next[after.len()..].trim_start().starts_with('=') =>
+            {
+                output.push_str("let")
+            }
+            "null" => output.push_str("()"),
+            "new" if class(after) && next[after.len()..].trim_start().starts_with('(') => (),
+            t if class(t)
+                && rest
+                    .strip_prefix(".valueOf")
+                    .is_some_and(|tail| tail.trim_start().starts_with('(')) =>
+            {
+                output.push_str(t);
+                rest = &rest[".valueOf".len()..];
+            }
+            _ => output.push_str(name),
+        }
+    }
+    Ok(Cow::Owned(output))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn groovy_bindings_and_constructors_never_change_literals_or_comments() -> Result<()> {
+        let src = r#"// new StringTag("null")
+var a = "var a = null; \"def b = new LongTag(1)\"";
+def café = new StringTag(a); /* def text = null */
+let default_tag = StringTag.valueOf(a);
+return café != null;"#;
+        assert_eq!(
+            native_body(src)?,
+            r#"// new StringTag("null")
+let a = "var a = null; \"def b = new LongTag(1)\"";
+let café =  StringTag(a); /* def text = null */
+let default_tag = StringTag(a);
+return café != ();"#
+        );
+        assert_eq!(native_body("let var=1; var == 1")?, "let var=1; var == 1");
+        assert_eq!(native_body("new File(name)")?, "new File(name)");
+        Ok(())
+    }
+}

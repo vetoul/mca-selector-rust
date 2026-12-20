@@ -403,3 +403,72 @@ fn sparse_sidecars_keep_external_codecs_and_records_outside_terrain() -> Result<
     }
     Ok(())
 }
+
+#[test]
+fn typed_accessors_check_tag_identity_and_convert_numeric_values() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let w = create(&tmp.path().join("src"))?;
+    for text in [
+        r#"var p = region.getListTag("sections").getCompound(0).getCompound("biomes").getList("palette"); return p.contains(new StringTag("minecraft:plains"))"#,
+        r#"def n = region.getLongTag("InhabitedTime"); return n.asByte() == -11 && n.asLong() == 245 && n.getType().id == 4"#,
+        r#"region.contains("old", Tag.Type.INT) && region.contains("old", 3) && region.containsNumber("old") && region.getIntTag("InhabitedTime") == null"#,
+        r#"region.getNumberTag("old").getType().isNumber && region.getNumberTag("sections") == null && region.getIntOrDefault("sections", 33) == 33"#,
+        r#"region.getLongOrDefault("old", 7) == 42 && region.getBooleanOrDefault("absent", true) && !region.getBooleanOrDefault("xPos", true)"#,
+        r#"region.getStringOrDefault("old", "default") == "default" && region.getFloatOrDefault("old", 0.0) == 42.0"#,
+        r#"region.getList("sections").get(0).getByteTag("Y").asInt() == 3 && region.getByte("DataVersion") == -119"#,
+        r#"region.containsValue(IntTag.valueOf(42)) && !region.containsValue(LongTag.valueOf(42))"#,
+        r#"region.getCompoundTag("Heightmaps").getLongArrayTag("MOTION_BLOCKING").getIntOrDefault(0,0) == 1024"#,
+        r#"region.getOrDefault("missing", StringTag.valueOf("ok")).getValue() == "ok""#,
+        r#"let s="var some = null; new StringTag"; s=="var some = null; new StringTag" && !region.containsKey("new StringTag")"#,
+    ] {
+        assert!(filter(&w, text)?, "{text}");
+    }
+    Ok(())
+}
+
+#[test]
+fn typed_mutations_snapshot_values_and_abort_on_invalid_tags() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let w = create(&tmp.path().join("src"))?;
+    let out = tmp.path().join("out");
+    let all = Selection {
+        inverted: true,
+        ..Default::default()
+    };
+    let original = fs::read(w.root.join("region/r.0.0.mca"))?;
+    for bad in [
+        r#"region.put("xPos", IntTag.valueOf(99));"#,
+        r#"region.put("invalid", region.get("sections"));"#,
+        r#"region.put("n", new ByteTag(128));"#,
+        r#"region.putInt("n", region.getInt("missing"));"#,
+        r#"region.putString("text", region.getString("DataVersion"));"#,
+    ] {
+        let cmd = Changes::parse(
+            &format!(r#"Script: region.putInt("step", 1); {bad}"#),
+            false,
+        )?;
+        assert!(apply(&w, &all, Edit::Change(&cmd), &out).is_err(), "{bad}");
+        assert!(!out.exists());
+    }
+    let cmd = Changes::parse(
+        r#"Script:
+        def num = region.getIntTag("old");
+        if region.containsValue(num) {
+            region.put("snapshot", num);
+            region.put("old", LongTag.valueOf(10));
+            region.put("name", new StringTag("var n = null"));
+        }
+    "#,
+        false,
+    )?;
+    apply(&w, &all, Edit::Change(&cmd), &out)?;
+    let data = load(&out, "region")?;
+    assert_eq!(get(&data, "snapshot"), Some(&Value::Int(42)));
+    assert_eq!(get(&data, "old"), Some(&Value::Long(10)));
+    assert_eq!(
+        get(&data, "name"),
+        Some(&Value::String("var n = null".into()))
+    );
+    assert_eq!(original, fs::read(w.root.join("region/r.0.0.mca"))?);
+    Ok(())
+}

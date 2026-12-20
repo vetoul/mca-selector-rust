@@ -10,6 +10,8 @@ use std::{
     sync::{Arc, LazyLock, Mutex},
 };
 
+#[path = "script_tags.rs"]
+mod access;
 #[path = "script_template.rs"]
 mod template;
 pub(crate) use template::Purpose;
@@ -79,24 +81,6 @@ impl Node {
         let mut new = self.clone();
         new.path.push(key.to_owned());
         Ok(Dynamic::from(new))
-    }
-    fn integer(&self, key: &str) -> i64 {
-        self.read(|v| tags::child(v, key).ok()?.as_i64())
-            .flatten()
-            .unwrap_or(0)
-    }
-    fn double(&self, key: &str) -> f64 {
-        self.read(|v| {
-            let t = tags::child(v, key).ok()?;
-            t.as_f64().or_else(|| t.as_i64().map(|n| n as f64))
-        })
-        .flatten()
-        .unwrap_or(0.)
-    }
-    fn string(&self, key: &str) -> String {
-        self.read(|v| Some(tags::child(v, key).ok()?.as_str()?.to_owned()))
-            .flatten()
-            .unwrap_or_default()
     }
     fn write(&self, key: &str, value: Option<Value>) -> Outcome<()> {
         let Root::Edit(doc) = &self.root else {
@@ -179,7 +163,6 @@ static ENGINE: LazyLock<Engine> = LazyLock::new(|| {
             n.read(scalar).unwrap_or(Dynamic::UNIT)
         })
         .register_fn("remove", |n: &mut Node, key: &str| n.write(key, None))
-        .register_fn("getBoolean", |n: &mut Node, key: &str| n.integer(key) != 0)
         .register_fn("putBoolean", |n: &mut Node, key: &str, v: bool| {
             n.write(key, Some(Value::Byte(i8::from(v))))
         })
@@ -217,16 +200,7 @@ static ENGINE: LazyLock<Engine> = LazyLock::new(|| {
         e.register_fn(name, |n: &mut Node, key: &str| n.child(key))
             .register_fn(name, |n: &mut Node, i: i64| n.child(&i.to_string()));
     }
-    for name in ["getByte", "getShort", "getInt", "getLong"] {
-        e.register_fn(name, |n: &mut Node, key: &str| n.integer(key))
-            .register_fn(name, |n: &mut Node, i: i64| n.integer(&i.to_string()));
-    }
-    for name in ["getFloat", "getDouble"] {
-        e.register_fn(name, |n: &mut Node, key: &str| n.double(key))
-            .register_fn(name, |n: &mut Node, i: i64| n.double(&i.to_string()));
-    }
-    e.register_fn("getString", |n: &mut Node, k: &str| n.string(k))
-        .register_fn("getString", |n: &mut Node, i: i64| n.string(&i.to_string()));
+    access::register(&mut e);
     for (i, layer) in LAYERS.iter().enumerate() {
         e.register_fn(*layer, move |input: &mut Chunk| input.0[i].clone());
     }
@@ -253,6 +227,7 @@ struct Chunk([Dynamic; 3]);
 pub(crate) struct Program {
     source: String,
     ast: AST,
+    tag_types: bool,
     region: Option<AST>,
 }
 impl PartialEq for Program {
@@ -278,12 +253,13 @@ impl Program {
         let template = template::parse(text, purpose)?;
         let compile = |body: &str| {
             ENGINE
-                .compile(body)
+                .compile(template::native_body(body)?.as_ref())
                 .map_err(|err| anyhow::anyhow!("Invalid script: {err}"))
         };
         Ok(Self {
             source: text.to_owned(),
             ast: compile(template.body)?,
+            tag_types: template.body.contains("Tag"),
             region: template
                 .region
                 .map(compile)
@@ -307,6 +283,9 @@ impl Program {
     }
     fn evaluate(&self, roots: [Option<Root>; 3], pos: (i32, i32)) -> Result<Dynamic> {
         let mut scope = Scope::new();
+        if self.tag_types {
+            scope.push_constant("Tag", access::Tag);
+        }
         let data = Chunk(roots.map(|root| {
             root.map_or(Dynamic::UNIT, |root| {
                 Dynamic::from(Node {
