@@ -41,6 +41,13 @@ def generate(source):
         ]):
             for block in blocks:
                 masks[block] = masks.get(block, 0) | (1 << bit)
+        # Some point releases share one table across the grass rename.
+        # FastAnvil's 1.19.4 region uses grass with the short_grass table.
+        for old, new in [("grass", "short_grass"), ("grass_path", "dirt_path")]:
+            a, b = f"minecraft:{old}", f"minecraft:{new}"
+            if a in masks or b in masks:
+                masks.setdefault(a, masks.get(b))
+                masks.setdefault(b, masks[a])
         columns.append(masks)
 
     rows = [" ".join(map(str, VERSIONS))]

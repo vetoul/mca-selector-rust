@@ -382,7 +382,7 @@ minecraft:diorite_slab APPPPPPPPPPPPP
 minecraft:diorite_stairs APPPPPPPPPPPPP
 minecraft:diorite_wall APPPPPPPPPPPPP
 minecraft:dirt `PPPPPPPPPPPPP
-minecraft:dirt_path AAAAPPPPPPPPPP
+minecraft:dirt_path `PPPPPPPPPPPPP
 minecraft:dispenser `PPPPPPPPPPPPP
 minecraft:dragon_egg PPPPPPPPPPPPPP
 minecraft:dragon_head BBBBBBBBBBBBBB
@@ -446,9 +446,9 @@ minecraft:granite `PPPPPPPPPPPPP
 minecraft:granite_slab APPPPPPPPPPPPP
 minecraft:granite_stairs APPPPPPPPPPPPP
 minecraft:granite_wall APPPPPPPPPPPPP
-minecraft:grass BBBBBBBAAAAAAA
+minecraft:grass BBBBBBBBBBBBBB
 minecraft:grass_block `PPPPPPPPPPPPP
-minecraft:grass_path `PPPAAAAAAAAAA
+minecraft:grass_path `PPPPPPPPPPPPP
 minecraft:gravel `PPPPPPPPPPPPP
 minecraft:gray_banner PPPPPPPPPPPPPP
 minecraft:gray_bed PPPPPPPPPPPPPP
@@ -1000,7 +1000,7 @@ minecraft:sea_pickle NNNNNNNNNNNNNN
 minecraft:seagrass ^NNNNNNNNNNNNN
 minecraft:shelf_mushroom AAAAAAAAAAAABB
 minecraft:short_dry_grass AAAAAAAABBBBBB
-minecraft:short_grass AAAAAAABBBBBBB
+minecraft:short_grass BBBBBBBBBBBBBB
 minecraft:shroomlight AAAPPPPPPPPPPP
 minecraft:shulker_box `PPPPPPPPPPPPP
 minecraft:sign `AAAAAAAAAAAAA

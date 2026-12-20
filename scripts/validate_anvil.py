@@ -1,0 +1,108 @@
+"""Check a copy of the pinned FastAnvil 1.19.4 region using an independent reader.
+
+Requires Python 3.10+, nbtlib 2.0.4 and NumPy. The fixture belongs to the
+MIT-licensed owengage/fastnbt project. It is not distributed with the app.
+https://github.com/owengage/fastnbt/blob/60c7ee0de70c7ce6bfffc553fe372f834c3b32e9/fastanvil/resources/1.19.4.mca
+"""
+
+import argparse
+import hashlib
+import io
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import zlib
+
+import nbtlib
+import numpy as np
+
+SHA256 = "62fb4e7738ab53af93d99f54d4544474aa086ccc01601af4cff002bae1dccd90"
+REGION = Path("region/r.0.0.mca")
+
+
+def records(path):
+    data = path.read_bytes()
+    for i in range(1024):
+        offset = int.from_bytes(data[4 * i:4 * i + 3], "big") * 4096
+        if not offset:
+            continue
+        end = offset + 4 + int.from_bytes(data[offset:offset + 4], "big")
+        raw = data[offset:end]
+        assert raw[4] == 2
+        timestamp = data[4096 + i * 4:4100 + i * 4]
+        yield i, timestamp, raw
+
+
+def parse(raw):
+    return nbtlib.File.parse(io.BytesIO(zlib.decompress(raw[5:])))
+
+
+def states(section):
+    entry = section["block_states"]
+    # Compare the state including properties. The lookup uses NumPy rather
+    # than the Rust reader or the application's remapping code.
+    palette = np.array([json.dumps(block.unpack(), sort_keys=True) for block in entry["palette"]], object)
+    if len(palette) == 1:
+        return np.repeat(palette, 4096)
+    bits = max(4, (len(palette) - 1).bit_length())
+    per = 64 // bits
+    words = np.asarray(entry["data"], dtype=np.uint64)
+    assert len(words) == (4096 + per - 1) // per
+    shifts = np.arange(per, dtype=np.uint64) * bits
+    indices = ((words[:, None] >> shifts) & (2**bits - 1)).flatten()[:4096]
+    return palette[indices]
+
+
+def verify(base, heights, gold):
+    total = selected = changed = 0
+    stone = json.dumps({"Name": "minecraft:stone"})
+    replacement = json.dumps({"Name": "minecraft:gold_block"})
+    for src, repaired, edited in zip(records(base), records(heights), records(gold), strict=True):
+        # The fixture already has correct heightmaps. A no-op repair must
+        # preserve every compressed record, including generation-stage chunks.
+        assert src == repaired, f"changed heightmap at slot {src[0]}"
+        assert src[:2] == edited[:2]
+        before = parse(src[2])
+        total += 1
+        if before["Status"] not in ("full", "minecraft:full"):
+            assert src == edited
+            continue
+        selected += 1
+        after = parse(edited[2])
+        for old, new in zip(before["sections"], after["sections"], strict=True):
+            assert old["Y"] == new["Y"]
+            assert ("block_states" in old) == ("block_states" in new)
+            if "block_states" in old:
+                original = states(old)
+                expected = np.where(original == stone, replacement, original)
+                changed += int(np.count_nonzero(original == stone))
+                assert np.array_equal(expected, states(new)), (src[0], old["Y"])
+    assert (total, selected, changed) == (676, 225, 1546603)
+    print(f"Verified {total} records, {selected} selected chunks, {changed:,} replacements")
+
+
+def main():
+    if not __debug__:
+        raise RuntimeError("Run with assertions enabled")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("exe", type=Path)
+    parser.add_argument("fixture", type=Path)
+    args = parser.parse_args()
+    payload = args.fixture.read_bytes()
+    if hashlib.sha256(payload).hexdigest() != SHA256:
+        raise ValueError("Only the pinned test fixture is accepted")
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        src = work / "fixture"
+        (src / REGION).parent.mkdir(parents=True)
+        (src / REGION).write_bytes(payload)
+        for dest, fields in [("heights", "FixHeightmaps=1"), ("gold", "ReplaceBlocks=stone=gold_block")]:
+            subprocess.run([args.exe.resolve(), "-m", "change", "-w", src, "-q", "Status = full",
+                            "--fields", fields, "-o", work / dest], check=True)
+        assert (src / REGION).read_bytes() == payload
+        verify(src / REGION, work / "heights" / REGION, work / "gold" / REGION)
+
+
+if __name__ == "__main__":
+    main()

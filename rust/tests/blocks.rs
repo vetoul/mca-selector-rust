@@ -254,3 +254,22 @@ fn heightmaps_pack_all_columns_and_distinguish_fluids_and_leaves() -> Result<()>
     }
     Ok(())
 }
+
+#[test]
+fn prior_grass_name_in_1194_contributes_to_surface_only() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let src = temp.path().join("src");
+    let dst = temp.path().join("dst");
+    let section = |y: i8, name: &str| nbt!({"Y":y,"block_states":{"palette":[{"Name":name}]}});
+    store(
+        &src,
+        "region",
+        nbt!({"DataVersion":3337,"yPos":-4,"sections":[section(-1,"minecraft:stone"),section(0,"minecraft:grass")]}),
+    )?;
+    edit(&src, &dst, "FixHeightmaps=true")?;
+    let copy = read(&dst, "region")?;
+    let maps = get(&copy, "Heightmaps").unwrap();
+    assert_eq!(column(maps, "WORLD_SURFACE", 193, true), 80);
+    assert_eq!(column(maps, "MOTION_BLOCKING", 193, true), 64);
+    Ok(())
+}
