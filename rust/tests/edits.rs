@@ -79,6 +79,39 @@ fn copy_on_write_and_three_layer_integrity() -> Result<()> {
 }
 
 #[test]
+fn keep_unmanaged_files_but_remove_deleted_external_records() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("base");
+    let dir = src.join("region");
+    fs::create_dir_all(dir.join("backups"))?;
+    fs::create_dir(src.join("poi"))?;
+    let mut writer = Writer::create(&dir.join("r.0.0.mca"))?;
+    writer.push(0, 123, &[0, 0, 0, 1, 130])?;
+    writer.finish()?;
+    fs::write(dir.join("c.0.0.mcc"), &fixture::chunk(0, 0, false)?[5..])?;
+    let files = [
+        "region/c.0.1.mcc",
+        "region/r.0.0.mca.bak",
+        "region/backups/r.0.0.mca",
+        "poi/readme.txt",
+    ];
+    for name in files {
+        fs::write(src.join(name), name)?;
+    }
+    let out = tmp.path().join("result");
+    let mut sel = Selection::default();
+    sel.set(0, 0, true);
+    apply(&World::open(&src)?, &sel, Edit::Delete, &out)?;
+    assert_eq!(World::open(&out)?.count, 0);
+    assert!(!out.join("region/c.0.0.mcc").exists());
+    for name in files {
+        assert_eq!(fs::read_to_string(out.join(name))?, name);
+    }
+    assert!(dir.join("c.0.0.mcc").exists());
+    Ok(())
+}
+
+#[test]
 fn missing_external_record_aborts_publication() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let dir = temp.path().join("region");

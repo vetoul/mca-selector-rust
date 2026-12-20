@@ -32,23 +32,61 @@ pub enum Edit<'a> {
     Change(&'a Changes),
 }
 
-fn copy_auxiliary(src: &Path, dst: &Path, dimension: &Path) -> Result<()> {
+fn external_slot(name: &str) -> Option<(Region, usize)> {
+    let (x, z) = name
+        .strip_prefix("c.")?
+        .strip_suffix(".mcc")?
+        .split_once('.')?;
+    let (x, z) = (x.parse::<i32>().ok()?, z.parse::<i32>().ok()?);
+    (format!("c.{x}.{z}.mcc") == name).then(|| Region::at(x, z))
+}
+
+/// Preserve files that the Anvil writer does not own. External payloads are handled
+/// by rewrite only if the original header actually points to the .mcc file.
+fn copy_auxiliary(src: &Path, dst: &Path, world: &World) -> Result<()> {
+    let active_layer = LAYERS.iter().any(|layer| src == world.root.join(layer));
     for item in fs::read_dir(src)? {
         let item = item?;
         let name = item.file_name();
-        if name == "session.lock" || (src == dimension && LAYERS.iter().any(|&layer| name == layer))
+        let ty = item.file_type()?;
+        let path = item.path();
+        ensure!(
+            !path.is_symlink() && (ty.is_file() || ty.is_dir()),
+            "link or special file in source: {}",
+            path.display()
+        );
+        if (src == world.base && name == "session.lock")
+            || (src == world.root && LAYERS.iter().any(|&layer| name == layer))
         {
             continue;
         }
+        if active_layer
+            && ty.is_file()
+            && let Some(file) = name.to_str()
+        {
+            if Region::parse(file).is_some() {
+                continue;
+            }
+            if let Some((r, i)) = external_slot(file)
+                && src.join(r.name()).try_exists()?
+            {
+                let mut file = Reader::open(src, r)?;
+                if file.mask.contains(i) && file.raw(i, &mut Vec::new())? & 128 != 0 {
+                    continue;
+                }
+            }
+        }
         let target = dst.join(name);
-        let ty = item.file_type()?;
+        ensure!(
+            !target.try_exists()?,
+            "output conflicts with an existing auxiliary file {}",
+            path.display()
+        );
         if ty.is_dir() {
-            ensure!(!item.path().is_symlink(), "linked directory in source");
             fs::create_dir(&target)?;
-            copy_auxiliary(&item.path(), &target, dimension)?;
+            copy_auxiliary(&path, &target, world)?;
         } else {
-            ensure!(ty.is_file(), "link or special file in source");
-            fs::copy(item.path(), target)?;
+            fs::copy(path, target)?;
         }
     }
     Ok(())
@@ -216,7 +254,7 @@ pub fn apply(world: &World, selection: &Selection, edit: Edit, output: &Path) ->
     let data = if matches!(edit, Edit::Export) {
         stage.path().to_owned()
     } else {
-        copy_auxiliary(&world.base, stage.path(), &world.root)?;
+        copy_auxiliary(&world.base, stage.path(), world)?;
         stage.path().join(world.root.strip_prefix(&world.base)?)
     };
     for layer in LAYERS {
@@ -231,7 +269,8 @@ pub fn apply(world: &World, selection: &Selection, edit: Edit, output: &Path) ->
         {
             regions.extend(plan.targets.regions.keys().copied());
         }
-        if regions.is_empty() && layer != "region" {
+        let preserve = !matches!(edit, Edit::Export) && dir.is_dir();
+        if !preserve && regions.is_empty() && layer != "region" {
             continue;
         }
         fs::create_dir(&dst)?;
@@ -239,6 +278,9 @@ pub fn apply(world: &World, selection: &Selection, edit: Edit, output: &Path) ->
             rewrite(world, r, layer, &dst, selection, &edit, transfer.as_ref())
                 .with_context(|| format!("{layer}/{}", r.name()))
         })?;
+        if preserve {
+            copy_auxiliary(&dir, &dst, world)?;
+        }
     }
     ensure!(
         !output.try_exists()?,
