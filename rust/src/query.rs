@@ -7,7 +7,29 @@ use anyhow::{Context, Result, bail, ensure};
 use fastnbt::Value;
 use rayon::prelude::*;
 use serde::Deserialize;
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::HashSet,
+    path::Path,
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+};
+
+/// One scan per progress handle. Cancellation discards the entire partial result.
+#[derive(Default)]
+pub struct Progress {
+    stopped: AtomicBool,
+    finished: AtomicUsize,
+}
+impl Progress {
+    pub fn cancel(&self) {
+        self.stopped.store(true, Ordering::Relaxed);
+    }
+    pub fn cancelled(&self) -> bool {
+        self.stopped.load(Ordering::Relaxed)
+    }
+    pub fn completed(&self) -> usize {
+        self.finished.load(Ordering::Relaxed)
+    }
+}
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -609,24 +631,42 @@ impl Query {
         Ok(Self { expr, needs })
     }
     pub fn run(&self, world: &World, limit: Option<&Selection>) -> Result<Selection> {
-        self.run_inner(world, limit, false)
+        self.run_inner(world, limit, false, None)
+    }
+    pub fn run_with_progress(
+        &self,
+        world: &World,
+        limit: Option<&Selection>,
+        progress: &Progress,
+    ) -> Result<Selection> {
+        self.run_inner(world, limit, false, Some(progress))
     }
     /// Include empty coordinates for interchange with Java selection files.
     /// Editing and rendering operate on present terrain only.
     pub fn select(&self, world: &World, limit: Option<&Selection>) -> Result<Selection> {
-        self.run_inner(world, limit, true)
+        self.run_inner(world, limit, true, None)
     }
     fn run_inner(
         &self,
         world: &World,
         limit: Option<&Selection>,
         all_slots: bool,
+        progress: Option<&Progress>,
     ) -> Result<Selection> {
+        let check = || -> Result<()> {
+            ensure!(
+                !progress.is_some_and(Progress::cancelled),
+                "Filter cancelled"
+            );
+            Ok(())
+        };
+        check()?;
         let include_vacant = all_slots && (self.needs.positions || self.expr.vacant(0, 0));
         let hits = world
             .regions
             .par_iter()
             .map(|(&pos, &mask)| -> Result<_> {
+                check()?;
                 let within = limit.map_or(Mask::FULL, |l| l.mask(pos));
                 let mut selected = Mask::default();
                 if include_vacant && mask != Mask::FULL {
@@ -649,6 +689,7 @@ impl Query {
                 let (mut buf, mut nbt) = (Vec::new(), Vec::new());
                 let n = &self.needs;
                 for i in mask.indices() {
+                    check()?;
                     let (x, z) = pos.chunk(i);
                     let mut rec = Record {
                         x,
@@ -749,7 +790,15 @@ impl Query {
                 }
                 Ok((pos, selected))
             })
+            .inspect(|result| {
+                if result.is_ok()
+                    && let Some(state) = progress
+                {
+                    state.finished.fetch_add(1, Ordering::Relaxed);
+                }
+            })
             .collect::<Result<Vec<_>>>()?;
+        check()?;
         Ok(Selection {
             regions: hits.into_iter().filter(|(_, m)| !m.is_empty()).collect(),
             inverted: false,

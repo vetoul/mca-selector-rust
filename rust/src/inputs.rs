@@ -3,6 +3,7 @@ use super::*;
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Field {
     Query,
+    Radius,
     Changes,
     Sections,
     Name,
@@ -25,7 +26,8 @@ pub(super) struct Editing {
 impl Studio {
     fn text(&mut self, kind: Field) -> &mut String {
         match kind {
-            Field::Query => &mut self.query,
+            Field::Query => &mut self.filter.query,
+            Field::Radius => &mut self.filter.radius,
             Field::Changes => &mut self.tools.fields,
             Field::Sections => &mut self.tools.sections,
             Field::Name => &mut self.tags.name,
@@ -49,7 +51,8 @@ impl Studio {
     }
     pub(super) fn entry(&self, cx: &mut Context<Self>, kind: Field) -> impl IntoElement + use<> {
         let (id, value) = match kind {
-            Field::Query => ("query", &self.query),
+            Field::Query => ("query", &self.filter.query),
+            Field::Radius => ("radius", &self.filter.radius),
             Field::Changes => ("fields", &self.tools.fields),
             Field::Sections => ("sections", &self.tools.sections),
             Field::Name => ("tag-name", &self.tags.name),
@@ -121,7 +124,7 @@ impl Studio {
             }
             "enter" => {
                 match edit.field {
-                    Field::Query => self.act(Action::Job(Command::Filter), win, cx),
+                    Field::Query | Field::Radius => self.act(Action::Filter, win, cx),
                     Field::Changes => self.act(Action::Job(Command::Change), win, cx),
                     Field::Sections | Field::Name => {}
                     Field::BitWidth => self.act(Action::Tag(Tool::Split(false)), win, cx),

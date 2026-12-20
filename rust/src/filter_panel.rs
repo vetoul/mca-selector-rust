@@ -1,0 +1,197 @@
+//! Desktop query state and its cancellable background job. Selection history
+//! receives a single completed mask, never a partially processed batch.
+use super::*;
+use mca_selector::query::{Progress, Query};
+
+#[derive(Clone)]
+pub(super) struct Filter {
+    pub query: String,
+    pub radius: String,
+    pub within: bool,
+    pub options: bool,
+}
+impl Default for Filter {
+    fn default() -> Self {
+        Self {
+            query: "InhabitedTime < 1200".into(),
+            radius: "0".into(),
+            within: false,
+            options: false,
+        }
+    }
+}
+impl Filter {
+    fn execute(
+        &self,
+        world: &World,
+        selection: &Selection,
+        progress: &Progress,
+        expand_only: bool,
+    ) -> anyhow::Result<Selection> {
+        let radius = self
+            .radius
+            .trim()
+            .parse::<i32>()
+            .ok()
+            .filter(|r| (0..=128).contains(r))
+            .ok_or_else(|| anyhow::anyhow!("Enter a radius between 0 and 128 chunks"))?;
+        let limit = (self.within && !expand_only).then_some(selection);
+        if limit.is_some() || expand_only {
+            anyhow::ensure!(
+                world.count_selected(selection) > 0,
+                "Select chunks on the map first"
+            );
+        }
+        let mut matches = if expand_only {
+            anyhow::ensure!(
+                radius > 0,
+                "Enter a radius above zero to grow the selection"
+            );
+            world.selected(selection)
+        } else {
+            Query::parse(&self.query)?.run_with_progress(world, limit, progress)?
+        };
+        if radius != 0 {
+            matches = matches.expand_while(radius, || !progress.cancelled())?;
+            if let Some(mask) = limit {
+                matches.clip(mask);
+            }
+            matches = world.selected(&matches);
+        }
+        Ok(matches)
+    }
+}
+impl Studio {
+    pub(super) fn run_filter(&mut self, expand_only: bool) {
+        if self.busy {
+            return;
+        }
+        let Some(world) = self.world.clone() else {
+            return;
+        };
+        let filter = self.filter.clone();
+        let selection = self.selected.clone();
+        let progress = Arc::new(Progress::default());
+        self.filtering = Some(progress.clone());
+        self.start(
+            if expand_only {
+                "Growing selection…"
+            } else {
+                "Filtering chunks…"
+            },
+            move || {
+                let found = filter.execute(&world, &selection, &progress, expand_only)?;
+                Ok(Update::Selection(found))
+            },
+        );
+    }
+    pub(super) fn filter_controls(&self, cx: &mut Context<Self>) -> Div {
+        let options = self.filter.options;
+        let changed = self.filter.within || self.filter.radius != "0";
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(label("CHUNK FILTER"))
+            .child(self.entry(cx, Field::Query))
+            .child(
+                row()
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(button(cx, "Run filter", Action::Filter, false)),
+                    )
+                    .child(button(
+                        cx,
+                        "Options",
+                        Action::FilterOptions,
+                        options || changed,
+                    )),
+            );
+        if options {
+            panel = panel
+                .child(
+                    row()
+                        .child(label("RADIUS IN CHUNKS"))
+                        .child(div().flex_1())
+                        .child(div().w(px(64.)).child(self.entry(cx, Field::Radius))),
+                )
+                .child(button(
+                    cx,
+                    "Search inside selection",
+                    Action::Within,
+                    self.filter.within,
+                ))
+                .child(button(cx, "Grow current selection", Action::Grow, false));
+        } else if changed {
+            panel = panel.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(ACCENT))
+                    .truncate()
+                    .child(format!(
+                        "{}   ·   Radius {}",
+                        if self.filter.within {
+                            "Selection only"
+                        } else {
+                            "Whole world"
+                        },
+                        self.filter.radius
+                    )),
+            );
+        }
+        panel
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Filter, Progress, Query, Selection, World};
+    use anyhow::Result;
+    use mca_selector::fixture;
+    #[test]
+    fn scope_survives_radius_and_cancellation() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("region-test");
+        fixture::generate(&path, 2, false)?;
+        let w = World::open(&path)?;
+        let mut limit = Selection::default();
+        limit.set(-1, 0, true);
+        limit.set(0, 0, true);
+        let mut f = Filter {
+            query: "xPos = 0 AND zPos = 0".into(),
+            radius: "1".into(),
+            within: true,
+            options: true,
+        };
+        let track = Progress::default();
+        assert_eq!(f.execute(&w, &limit, &track, false)?, limit);
+        assert_eq!(track.completed(), w.regions.len());
+        let expanded = f.execute(&w, &limit, &Progress::default(), true)?;
+        assert_eq!(w.count_selected(&expanded), 8);
+        f.within = false;
+        assert_eq!(
+            w.count_selected(&f.execute(&w, &limit, &Progress::default(), false)?),
+            5
+        );
+        let mut inverted = Selection {
+            inverted: true,
+            ..Default::default()
+        };
+        inverted.set(0, 0, false);
+        assert_eq!(
+            w.count_selected(&f.execute(&w, &inverted, &Progress::default(), true)?),
+            w.count
+        );
+        f.radius = "129".into();
+        assert!(f.execute(&w, &limit, &Progress::default(), false).is_err());
+        track.cancel();
+        assert!(
+            Query::parse(&f.query)?
+                .run_with_progress(&w, None, &track)
+                .is_err()
+        );
+        assert!(limit.expand_while(16, || !track.cancelled()).is_err());
+        Ok(())
+    }
+}

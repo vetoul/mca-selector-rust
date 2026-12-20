@@ -125,6 +125,10 @@ impl Selection {
         self.inverted ^ self.regions.get(&r).is_some_and(|m| m.contains(i))
     }
     pub fn expand(&self, radius: i32) -> Result<Self> {
+        self.expand_while(radius, || true)
+    }
+    pub fn expand_while(&self, radius: i32, active: impl Fn() -> bool) -> Result<Self> {
+        ensure!(active(), "Expansion cancelled");
         if radius == 0 {
             return Ok(self.clone());
         }
@@ -145,6 +149,7 @@ impl Selection {
         let mut spans: Vec<(i32, i32)> = Vec::new();
         for (rz, regions) in rows {
             for line in 0..32 {
+                ensure!(active(), "Expansion cancelled");
                 spans.clear();
                 for &(rx, mask) in &regions {
                     let mut row = (mask.0[line / 2] >> (32 * (line % 2))) as u32;

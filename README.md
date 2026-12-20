@@ -30,7 +30,9 @@ Use **View → Save view defaults** to remember the grid, coordinates, structure
 | Ctrl+E | Inspect the single selected chunk in the NBT editor |
 | Page Up, Page Down | Raise or lower the Y limit |
 | Top, Layer, Caves | Show the surface, one horizontal slice, or the first floor below a roof and gap |
-| Click filter, type or paste, Enter | Replace the filter and run it |
+| Click filter, type or paste, Enter | Replace the filter and run it. Esc during a scan cancels it and discards partial results. |
+| Filter options | Expand matches by 0 to 128 chunks, or search inside the current selection. With both options enabled, expansion stays inside the selection. |
+| Grow current selection | Expand the selected area by the chosen radius. Works with inverted selections. |
 
 **View** accepts block coordinates such as `120, -40`, chunk addresses such as `c 9 -8` and region addresses such as `r -1 0`. The default activity range is 0 to 12,000 inhabited ticks. Switch metrics with **Next** and choose custom minimum and maximum values. Hover over terrain for the underlying value. PNG export includes the active data overlay, height and shading settings. It omits the grid and selection outlines and leaves gaps between selected chunks transparent. The preview switches to region coverage when more than 64 regions are visible. Zoom in to load terrain. **View** also lets you build or clear the terrain cache for selected regions, or for the active dimension if there is no selection. Clearing evicts all stored terrain views of the affected regions. Visible tiles render again immediately. The SQLite cache holds up to 2,048 tiles. Cached terrain and the sample live under `%LOCALAPPDATA%\MCA Selector`.
 

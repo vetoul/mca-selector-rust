@@ -18,6 +18,8 @@ use std::{
 
 #[path = "coordinates.rs"]
 mod coordinates;
+#[path = "filter_panel.rs"]
+mod filter_panel;
 #[path = "inputs.rs"]
 mod inputs;
 #[path = "map_controls.rs"]
@@ -77,6 +79,11 @@ pub fn launch(path: Option<PathBuf>, dimension: Option<String>) {
 #[derive(Clone, Copy)]
 enum Action {
     Job(Command),
+    Filter,
+    CancelFilter,
+    Grow,
+    Within,
+    FilterOptions,
     Pan,
     Brush,
     Box,
@@ -144,7 +151,8 @@ struct Studio {
     drag: Option<Rect>,
     last: Option<(f64, f64)>,
     hover: Option<(i32, i32)>,
-    query: String,
+    filter: filter_panel::Filter,
+    filtering: Option<Arc<mca_selector::query::Progress>>,
     editing: Option<Editing>,
     status: String,
     error: bool,
@@ -194,7 +202,8 @@ impl Studio {
             drag: None,
             last: None,
             hover: None,
-            query: "InhabitedTime < 1200".into(),
+            filter: Default::default(),
+            filtering: None,
             editing: None,
             status: "Choose a Java Edition save to begin".into(),
             error: false,
@@ -244,6 +253,9 @@ impl Studio {
         self.failed.clear();
     }
     fn apply(&mut self, selection: Arc<Selection>) {
+        if let Some(scan) = &self.filtering {
+            scan.cancel();
+        }
         self.count = self
             .world
             .as_ref()
@@ -287,9 +299,14 @@ impl Studio {
                     self.busy = false;
                     self.cache_clear = CacheClear::Idle;
                     self.error = false;
+                    if self.filtering.take().is_some_and(|p| p.cancelled()) {
+                        self.status = "Filter cancelled".into();
+                        continue;
+                    }
                     match result {
                         Ok(Update::Opened(world)) => {
                             self.reset_tiles(win);
+                            self.filter.within = false;
                             self.camera.fit(&world);
                             self.status = "World ready".into();
                             self.world = Some(world);
@@ -488,12 +505,20 @@ impl Studio {
         self.editing = None;
         self.focus.focus(win, cx);
         match action {
+            Action::Filter => self.run_filter(false),
+            Action::Grow => self.run_filter(true),
+            Action::CancelFilter => {
+                if let Some(scan) = &self.filtering {
+                    scan.cancel();
+                }
+            }
+            Action::Within => self.filter.within = !self.filter.within,
+            Action::FilterOptions => self.filter.options = !self.filter.options,
             Action::Job(cmd) => {
                 let label = match cmd {
                     Command::Dimension => "Switching dimension…",
                     Command::Demo => "Preparing generated terrain…",
                     Command::Open => "Opening world…",
-                    Command::Filter => "Filtering chunks…",
                     Command::Load => "Loading selection…",
                     Command::Save => "Saving selection…",
                     Command::Image => "Writing image…",
@@ -506,16 +531,12 @@ impl Studio {
                     Command::Warm => "Caching terrain…",
                     Command::Change => "Applying changes to a new copy…",
                 };
-                let (world, selection, query) = (
-                    self.world.clone(),
-                    self.selected.clone(),
-                    self.query.clone(),
-                );
+                let (world, selection) = (self.world.clone(), self.selected.clone());
                 let display = self.display;
                 let tools = self.tools.clone();
                 let overlay = self.map.current();
                 self.start(label, move || {
-                    jobs::run(cmd, world, selection, query, display, tools, overlay)
+                    jobs::run(cmd, world, selection, display, tools, overlay)
                 });
             }
             Action::Map(control) => self.control(control, win),
@@ -760,6 +781,7 @@ impl Studio {
             }
         } else {
             let action = match k.key.as_str() {
+                "escape" if self.filtering.is_some() => Some(Action::CancelFilter),
                 "escape" => {
                     self.stroke = None;
                     self.drag = None;
@@ -961,9 +983,19 @@ impl Render for Studio {
                 )
             })
             .unwrap_or_else(|| "Scroll to zoom   ·   Shift-drag to paint".into());
-        let status = if !self.pending.is_empty() && !self.error && !self.busy {
+        let status = if let Some(scan) = &self.filtering {
+            if scan.cancelled() {
+                "Cancelling…".into()
+            } else if scan.completed() == 0 {
+                self.status.clone()
+            } else if scan.completed() == regions {
+                "Finishing selection…".into()
+            } else {
+                format!("Filtering   ·   {} / {regions} regions", scan.completed())
+            }
+        } else if !self.pending.is_empty() && !self.error && !self.busy {
             "Rendering terrain…".to_string()
-        } else if overview && !self.busy && !self.error {
+        } else if overview && !self.busy && !self.error && self.status == "World ready" {
             "Region coverage   /   Zoom in for terrain".into()
         } else {
             self.status.clone()
@@ -1127,6 +1159,7 @@ impl Render for Studio {
                             .truncate()
                             .text_color(rgb(ACCENT))
                             .text_size(px(12.))
+                            .flex_none()
                             .child(w.dimensions[w.dimension].0.clone()),
                     )
                 })
@@ -1135,6 +1168,7 @@ impl Render for Studio {
                         .truncate()
                         .text_size(px(19.))
                         .font_weight(FontWeight::SEMIBOLD)
+                        .flex_none()
                         .child(world_name),
                 )
                 .child(
@@ -1173,13 +1207,19 @@ impl Render for Studio {
                         })),
                 )
                 .child(
-                    div().w_full().h(px(5.)).rounded_full().bg(rgb(EDGE)).child(
-                        div()
-                            .h_full()
-                            .rounded_full()
-                            .bg(rgb(ACCENT))
-                            .w(relative(coverage)),
-                    ),
+                    div()
+                        .w_full()
+                        .flex_none()
+                        .h(px(5.))
+                        .rounded_full()
+                        .bg(rgb(EDGE))
+                        .child(
+                            div()
+                                .h_full()
+                                .rounded_full()
+                                .bg(rgb(ACCENT))
+                                .w(relative(coverage)),
+                        ),
                 )
                 .child(
                     row()
@@ -1195,14 +1235,7 @@ impl Render for Studio {
                         .child(button(cx, "Save CSV", Action::Job(Command::Save), false)),
                 )
                 .child(divider())
-                .child(label("CHUNK FILTER"))
-                .child(self.entry(cx, Field::Query))
-                .child(button(
-                    cx,
-                    "Select matching chunks",
-                    Action::Job(Command::Filter),
-                    false,
-                ))
+                .child(self.filter_controls(cx))
                 .child(divider())
                 .child(label("MAP LAYER"))
                 .child(
@@ -1312,6 +1345,9 @@ impl Render for Studio {
                     .when(self.error, |d| d.text_color(rgb(0xffaaaa)))
                     .child(status),
             )
+            .when(self.filtering.is_some(), |bar| {
+                bar.child(button(cx, "Cancel  ·  Esc", Action::CancelFilter, false))
+            })
             .child(div().child(info))
             .child(
                 div()

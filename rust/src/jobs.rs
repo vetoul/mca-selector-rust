@@ -4,7 +4,6 @@ use mca_selector::{
     fixture,
     operations::{self, Changes, Edit},
     overlay::Overlay,
-    query::Query,
     selection::{Region, Selection},
     tiles::{self, Tiles},
     world::World,
@@ -72,7 +71,6 @@ pub enum Command {
     Export,
     Delete,
     Image,
-    Filter,
     Source,
     Paste,
     Compact,
@@ -155,7 +153,6 @@ pub fn run(
     action: Command,
     world: Option<Arc<World>>,
     selection: Arc<Selection>,
-    query: String,
     display: tiles::Display,
     tools: Tools,
     overlay: Option<Overlay>,
@@ -184,9 +181,6 @@ pub fn run(
             &w.base,
             Some(&w.dimensions[next].0),
         )?)));
-    }
-    if matches!(action, Command::Filter) {
-        return Ok(Update::Selection(Query::parse(&query)?.run(&w, None)?));
     }
     if matches!(action, Command::Source) {
         let Some(path) = dialog
