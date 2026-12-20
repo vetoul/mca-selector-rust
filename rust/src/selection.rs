@@ -1,0 +1,194 @@
+use anyhow::{Context, Result, ensure};
+use std::{
+    collections::BTreeMap,
+    io::{BufRead, Write},
+    path::Path,
+};
+
+/// Both coordinates are in regions. Slots use Minecraft's z * 32 + x order.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct Region(pub i32, pub i32);
+
+impl Region {
+    pub fn new(x: i32, z: i32) -> Result<Self> {
+        ensure!(
+            x.unsigned_abs() <= 4_000_000 && z.unsigned_abs() <= 4_000_000,
+            "region outside supported block coordinates"
+        );
+        Ok(Self(x, z))
+    }
+    pub fn at(x: i32, z: i32) -> (Self, usize) {
+        (Self(x >> 5, z >> 5), ((z & 31) * 32 + (x & 31)) as usize)
+    }
+    pub fn chunk(self, i: usize) -> (i32, i32) {
+        (self.0 * 32 + (i % 32) as i32, self.1 * 32 + (i / 32) as i32)
+    }
+    pub fn name(self) -> String {
+        format!("r.{}.{}.mca", self.0, self.1)
+    }
+    pub fn parse(name: &str) -> Option<Self> {
+        let (x, z) = name
+            .strip_prefix("r.")?
+            .strip_suffix(".mca")?
+            .split_once('.')?;
+        let r = Self::new(x.parse().ok()?, z.parse().ok()?).ok()?;
+        (r.name() == name).then_some(r)
+    }
+}
+
+#[derive(Debug, Copy, Clone, Default, Eq, PartialEq)]
+pub struct Mask(pub [u64; 16]);
+
+impl Mask {
+    pub const FULL: Self = Self([u64::MAX; 16]);
+    pub fn contains(&self, i: usize) -> bool {
+        self.0[i / 64] & (1 << (i % 64)) != 0
+    }
+    pub fn set(&mut self, i: usize, on: bool) {
+        let bit = 1 << (i % 64);
+        if on {
+            self.0[i / 64] |= bit
+        } else {
+            self.0[i / 64] &= !bit
+        }
+    }
+    pub fn len(&self) -> u32 {
+        self.0.iter().map(|n| n.count_ones()).sum()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0 == [0; 16]
+    }
+    pub fn inverted(self) -> Self {
+        Self(self.0.map(|n| !n))
+    }
+    pub fn intersect(self, other: Self) -> Self {
+        Self(std::array::from_fn(|i| self.0[i] & other.0[i]))
+    }
+    pub fn indices(self) -> impl Iterator<Item = usize> {
+        self.0.into_iter().enumerate().flat_map(|(word, mut n)| {
+            std::iter::from_fn(move || {
+                if n == 0 {
+                    return None;
+                }
+                let bit = n.trailing_zeros() as usize;
+                n &= n - 1;
+                Some(word * 64 + bit)
+            })
+        })
+    }
+}
+
+/// Only deviations from the global selection are stored, even for inverted CSVs.
+#[derive(Default, Debug, Clone, Eq, PartialEq)]
+pub struct Selection {
+    pub inverted: bool,
+    pub regions: BTreeMap<Region, Mask>,
+}
+
+impl Selection {
+    pub fn mask(&self, r: Region) -> Mask {
+        let mask = self.regions.get(&r).copied().unwrap_or_default();
+        if self.inverted { mask.inverted() } else { mask }
+    }
+    pub fn set_mask(&mut self, r: Region, mask: Mask) {
+        let value = if self.inverted { mask.inverted() } else { mask };
+        if value.is_empty() {
+            self.regions.remove(&r);
+        } else {
+            self.regions.insert(r, value);
+        }
+    }
+    pub fn set(&mut self, x: i32, z: i32, on: bool) {
+        let (r, i) = Region::at(x, z);
+        let mask = self.regions.entry(r).or_default();
+        mask.set(i, on != self.inverted);
+        if mask.is_empty() {
+            self.regions.remove(&r);
+        }
+    }
+    pub fn contains(&self, x: i32, z: i32) -> bool {
+        let (r, i) = Region::at(x, z);
+        self.inverted ^ self.regions.get(&r).is_some_and(|m| m.contains(i))
+    }
+    pub fn expand(&self, radius: i32) -> Result<Self> {
+        if radius == 0 {
+            return Ok(self.clone());
+        }
+        ensure!(
+            !self.inverted && (1..=128).contains(&radius),
+            "expected a non-inverted selection and radius 1..128"
+        );
+        let mut out = self.clone();
+        for (&r, mask) in &self.regions {
+            for i in mask.indices() {
+                let (x, z) = r.chunk(i);
+                for dz in -radius..=radius {
+                    let dx =
+                        (((10 * radius + 3).pow(2) - 100 * dz * dz) as u32).isqrt() as i32 / 10;
+                    for xx in x - dx..=x + dx {
+                        out.set(xx, z + dz, true);
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+    pub fn load(path: &Path) -> Result<Self> {
+        Self::read(std::io::BufReader::new(std::fs::File::open(path)?))
+    }
+    pub fn read(reader: impl BufRead) -> Result<Self> {
+        let mut selection = Self::default();
+        for (line_no, line) in reader.lines().enumerate() {
+            let line = line?;
+            let s = line.trim_start_matches('\u{feff}').trim();
+            if s.is_empty() {
+                continue;
+            }
+            if line_no == 0 && s == "inverted" {
+                selection.inverted = true;
+                continue;
+            }
+            let numbers = s
+                .split(';')
+                .map(|n| n.trim().parse::<i32>())
+                .collect::<Result<Vec<_>, _>>()
+                .with_context(|| format!("invalid coordinate on CSV line {}", line_no + 1))?;
+            match numbers.as_slice() {
+                &[rx, rz] => {
+                    selection.regions.insert(Region::new(rx, rz)?, Mask::FULL);
+                }
+                &[rx, rz, x, z] => {
+                    let (r, i) = Region::at(x, z);
+                    ensure!(
+                        r == Region::new(rx, rz)?,
+                        "chunk outside its region on CSV line {}",
+                        line_no + 1
+                    );
+                    selection.regions.entry(r).or_default().set(i, true);
+                }
+                _ => anyhow::bail!(
+                    "expected two or four coordinates on CSV line {}",
+                    line_no + 1
+                ),
+            }
+        }
+        Ok(selection)
+    }
+    pub fn write(&self, mut out: impl Write) -> Result<()> {
+        if self.inverted {
+            writeln!(out, "inverted")?;
+        }
+        for (&r, mask) in &self.regions {
+            if *mask == Mask::FULL {
+                writeln!(out, "{};{}", r.0, r.1)?;
+            } else {
+                for i in mask.indices() {
+                    let (x, z) = r.chunk(i);
+                    writeln!(out, "{};{};{x};{z}", r.0, r.1)?;
+                }
+            }
+        }
+        out.flush()?;
+        Ok(())
+    }
+}

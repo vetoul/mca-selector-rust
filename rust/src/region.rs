@@ -1,0 +1,234 @@
+use crate::selection::{Mask, Region};
+use anyhow::{Context, Result, bail, ensure};
+use flate2::read::{GzDecoder, ZlibDecoder};
+use std::{
+    fs::File,
+    io::{Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+};
+
+pub const SECTOR: usize = 4096;
+const LIMIT: usize = 32 * 1024 * 1024;
+pub const LAYERS: [&str; 3] = ["region", "poi", "entities"];
+
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Entry {
+    pub sector: u32,
+    pub sectors: u8,
+    pub timestamp: u32,
+}
+
+pub struct Reader {
+    pub pos: Region,
+    pub path: PathBuf,
+    pub mask: Mask,
+    pub slots: Box<[Entry; 1024]>,
+    file: File,
+}
+
+fn be(bytes: &[u8]) -> u32 {
+    u32::from_be_bytes(bytes[..4].try_into().unwrap())
+}
+
+impl Reader {
+    pub fn open(dir: &Path, pos: Region) -> Result<Self> {
+        let path = dir.join(pos.name());
+        Self::open_file(&path, pos).with_context(|| format!("reading {}", path.display()))
+    }
+    fn open_file(path: &Path, pos: Region) -> Result<Self> {
+        let mut file = File::open(path)?;
+        let size = file.metadata()?.len();
+        let mut header = [0; SECTOR * 2];
+        file.read_exact(&mut header)?;
+        let mut slots = Box::new([Entry::default(); 1024]);
+        let mut ranges = Vec::with_capacity(1024);
+        let mut mask = Mask::default();
+        for (i, slot) in slots.iter_mut().enumerate() {
+            let loc = be(&header[4 * i..]);
+            if loc == 0 {
+                continue;
+            }
+            let start = loc >> 8;
+            let count = loc as u8;
+            let end = start + count as u32;
+            ensure!(
+                start >= 2 && count > 0 && u64::from(end) * SECTOR as u64 <= size,
+                "invalid sector range in slot {i}"
+            );
+            *slot = Entry {
+                sector: start,
+                sectors: count,
+                timestamp: be(&header[SECTOR + 4 * i..]),
+            };
+            ranges.push((start, end));
+            mask.set(i, true);
+        }
+        ranges.sort_unstable();
+        ensure!(
+            ranges.windows(2).all(|p| p[0].1 <= p[1].0),
+            "overlapping chunk sectors"
+        );
+        Ok(Self {
+            pos,
+            path: path.to_owned(),
+            mask,
+            slots,
+            file,
+        })
+    }
+    pub fn external(&self, i: usize) -> PathBuf {
+        let (x, z) = self.pos.chunk(i);
+        self.path.with_file_name(format!("c.{x}.{z}.mcc"))
+    }
+    /// Reads a complete allocated record including padding, preserving payload bytes on copies.
+    pub fn raw(&mut self, i: usize, buf: &mut Vec<u8>) -> Result<u8> {
+        let slot = self.slots[i];
+        ensure!(slot.sectors > 0, "empty slot {i}");
+        self.file
+            .seek(SeekFrom::Start(slot.sector as u64 * SECTOR as u64))?;
+        buf.resize(slot.sectors as usize * SECTOR, 0);
+        self.file.read_exact(buf)?;
+        let length = be(buf) as usize;
+        ensure!(
+            length > 0 && length <= buf.len() - 4,
+            "invalid payload length in {} slot {i}",
+            self.path.display()
+        );
+        let method = buf[4];
+        ensure!(
+            matches!(method & 127, 1..=4),
+            "unknown compression {method} in slot {i}"
+        );
+        if method & 128 != 0 {
+            ensure!(
+                length == 1 && self.external(i).is_file(),
+                "invalid external chunk at slot {i}"
+            );
+        }
+        Ok(method)
+    }
+    pub fn decode(&mut self, i: usize, buf: &mut Vec<u8>, out: &mut Vec<u8>) -> Result<u8> {
+        let method = self.raw(i, buf)?;
+        let external;
+        let body = if method & 128 != 0 {
+            let mut data = Vec::new();
+            File::open(self.external(i))?
+                .take(LIMIT as u64 + 1)
+                .read_to_end(&mut data)?;
+            ensure!(data.len() <= LIMIT, "oversized external record");
+            external = data;
+            &external[..]
+        } else {
+            &buf[5..4 + be(buf) as usize]
+        };
+        out.clear();
+        match method & 127 {
+            1 => {
+                GzDecoder::new(body)
+                    .take(LIMIT as u64 + 1)
+                    .read_to_end(out)?;
+            }
+            2 => {
+                ZlibDecoder::new(body)
+                    .take(LIMIT as u64 + 1)
+                    .read_to_end(out)?;
+            }
+            3 => out.extend_from_slice(body),
+            4 => decode_lz4(body, out)?,
+            _ => unreachable!(),
+        }
+        ensure!(out.len() <= LIMIT, "decompressed NBT exceeds 32 MiB");
+        Ok(method)
+    }
+}
+
+// Java LZ4BlockOutputStream uses little-endian lengths and a seeded xxHash.
+fn decode_lz4(mut input: &[u8], out: &mut Vec<u8>) -> Result<()> {
+    while input.len() >= 21 {
+        ensure!(&input[..8] == b"LZ4Block", "missing LZ4Block signature");
+        let le = |i| u32::from_le_bytes(input[i..i + 4].try_into().unwrap());
+        let (token, size, len, hash) = (input[8], le(9) as usize, le(13) as usize, le(17));
+        input = &input[21..];
+        if size == 0 && len == 0 {
+            ensure!(hash == 0 && input.is_empty(), "invalid LZ4 terminator");
+            return Ok(());
+        }
+        ensure!(
+            len > 0
+                && size > 0
+                && size <= input.len()
+                && len <= 1 << (10 + (token & 15))
+                && out.len() + len <= LIMIT,
+            "invalid LZ4 size"
+        );
+        let start = out.len();
+        match token & 240 {
+            16 if size == len => out.extend_from_slice(&input[..size]),
+            32 => {
+                out.resize(start + len, 0);
+                ensure!(
+                    lz4_flex::block::decompress_into(&input[..size], &mut out[start..])? == len,
+                    "LZ4 length mismatch"
+                );
+            }
+            _ => bail!("invalid LZ4 encoding"),
+        }
+        let checksum = twox_hash::XxHash32::oneshot(0x9747b28c, &out[start..]);
+        ensure!(
+            checksum == hash || checksum & 0x0fff_ffff == hash,
+            "bad LZ4 checksum"
+        );
+        input = &input[size..];
+    }
+    bail!("truncated LZ4 stream")
+}
+
+/// Output is written only in a private staging directory.
+pub struct Writer {
+    file: std::io::BufWriter<File>,
+    header: Box<[u8; 8192]>,
+    next: u32,
+}
+impl Writer {
+    pub fn create(path: &Path) -> Result<Self> {
+        let mut file = std::io::BufWriter::with_capacity(256 * 1024, File::create_new(path)?);
+        file.write_all(&[0; 8192])?;
+        Ok(Self {
+            file,
+            header: Box::new([0; 8192]),
+            next: 2,
+        })
+    }
+    pub fn push(&mut self, i: usize, timestamp: u32, raw: &[u8]) -> Result<()> {
+        let count = raw.len().div_ceil(SECTOR);
+        ensure!(
+            (1..=255).contains(&count) && self.next < 1 << 24 && be(&self.header[4 * i..]) == 0,
+            "invalid region write"
+        );
+        let loc = (self.next << 8) | count as u32;
+        self.header[4 * i..4 * i + 4].copy_from_slice(&loc.to_be_bytes());
+        self.header[SECTOR + 4 * i..SECTOR + 4 * i + 4].copy_from_slice(&timestamp.to_be_bytes());
+        self.file.write_all(raw)?;
+        self.file
+            .write_all(&[0; SECTOR][..count * SECTOR - raw.len()])?;
+        self.next += count as u32;
+        Ok(())
+    }
+    pub fn finish(mut self) -> Result<()> {
+        self.file.rewind()?;
+        self.file.write_all(self.header.as_ref())?;
+        self.file.flush()?;
+        self.file.get_ref().sync_all()?;
+        Ok(())
+    }
+}
+
+pub fn encode(nbt: &[u8]) -> Result<Vec<u8>> {
+    let mut encoder =
+        flate2::write::ZlibEncoder::new(vec![0, 0, 0, 0, 2], flate2::Compression::fast());
+    encoder.write_all(nbt)?;
+    let mut raw = encoder.finish()?;
+    let len = (raw.len() - 4) as u32;
+    raw[..4].copy_from_slice(&len.to_be_bytes());
+    Ok(raw)
+}
