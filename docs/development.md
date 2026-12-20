@@ -1,0 +1,28 @@
+[MCA Selector](../README.md)
+
+# Build on Windows
+
+Use stable Rust with the MSVC x64 toolchain, Visual Studio C++ build tools and a Windows SDK. Run the following in PowerShell 7.
+
+```powershell
+cargo build --locked --release
+cargo test --locked --release
+cargo test --locked --release --lib -- --ignored --nocapture
+cargo clippy --release --locked --all-targets -- -D warnings
+./scripts/package.ps1
+```
+
+The GPU tests need a Direct3D 12 adapter. The package is written to `target/package/MCA-Selector-Windows-x64.zip`. The Cargo binary is `target/release/mca-selector.exe`. Use `--no-default-features` for a CLI-only build. See [measurements and reproduction](benchmarks.md).
+
+## Project layout
+
+- `rust/src` contains the GPUI app, CLI and shared world operations.
+- `rust/tests` covers file formats, filters, editing and data integrity.
+- `rust/data` contains translation catalogs and version-specific lookup tables.
+- `scripts` contains the Windows packaging, benchmark and independent verification tools.
+
+## Test changes
+
+Run `cargo test --locked --release --no-default-features` for the CLI-only configuration. Use temporary fixtures or copies with separate backups for world edits. The [validation guide](testing.md) covers independent NBT checks and comparisons against Java 2.9.
+
+See [credits](credits.md) for the source and licenses of the generated tables.

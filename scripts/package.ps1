@@ -21,7 +21,9 @@ try {
     }
     $reported=& (Join-Path $out 'mca-selector-cli.exe') --version
     if ($LASTEXITCODE -or $reported -ne "MCA Selector $version") { throw 'CLI version mismatch' }
-    Copy-Item -LiteralPath 'README.md','LICENSE','BENCHMARKS.md' -Destination $out
+    Copy-Item -LiteralPath 'README.md','LICENSE' -Destination $out
+    $docs=New-Item -ItemType Directory -Force -Path (Join-Path $out 'docs')
+    Copy-Item -Path 'docs/*.md' -Destination $docs -Force
     $licenses=New-Item -ItemType Directory -Force -Path (Join-Path $out 'licenses')
     Copy-Item -Path 'licenses/*.txt' -Destination $licenses -Force
     & "$PSScriptRoot/notices.ps1" -OutputFile (Join-Path $out 'THIRD-PARTY.txt')

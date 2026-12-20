@@ -1,4 +1,4 @@
-"""Independently verify the desktop field editor example in README.md."""
+"""Independently verify the desktop field editor example in docs/testing.md."""
 import argparse
 from pathlib import Path
 

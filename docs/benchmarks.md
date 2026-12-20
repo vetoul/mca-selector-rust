@@ -1,0 +1,140 @@
+# Windows benchmarks
+
+[Back to MCA Selector](../README.md) · [Test guide](testing.md) · [Earlier measurements](benchmark-history.md)
+
+These results cover the Windows x64 command-line tools from [`a4a49fd`](https://github.com/vetoul/mca-selector-rust/commit/a4a49fd) and unmodified MCA Selector 2.9. This Rust build is newer than the public [Windows preview](https://github.com/vetoul/mca-selector-rust/releases/tag/v0.1.0-preview.13). See the [preview 13 measurements](benchmark-history.md#windows-preview-13) for that download.
+
+## Results
+
+All 78 pairs, including warmups, agreed on the checked outputs. For the largest selection each tool returned 419,428 rows from 4,194,304 generated chunks. The Rust median was 11.33 seconds with a peak working set of 16.16 MiB. Java took 33.39 seconds with 741.01 MiB.
+
+| Workload | Rust ms | Java ms | Java / Rust | Rust peak MiB | Java peak MiB |
+|---|---:|---:|---:|---:|---:|
+| Selection, 147,456 generated chunks | 351.98 | 1606.09 | 4.56× | 12.96 | 701.99 |
+| Surface PNG, 16,384 generated chunks | 707.81 | 2806.23 | 3.96× | 26.52 | 704.66 |
+| Surface PNG, 225 full 1.19.4 chunks | 347.17 | 2571.09 | 7.41× | 20.69 | 311.79 |
+| Chunk export, 14,758 selected chunks | 272.39 | 900.51 | 3.31× | 13.57 | 237.19 |
+| Selection, 1,048,576 generated chunks | 2091.15 | 8845.85 | 4.23× | 13.36 | 1184.69 |
+| Selection, 4,194,304 generated chunks | 11333.19 | 33385.61 | 2.95× | 16.16 | 741.01 |
+| Selection, 147,456 shuffled chunks | 360.50 | 1710.46 | 4.74× | 12.98 | 703.73 |
+| Surface PNG, 16,384 shuffled chunks | 708.36 | 3020.74 | 4.26× | 26.41 | 705.45 |
+| Set timestamps, 16,384 shuffled chunks | 166.85 | 953.48 | 5.71× | 12.36 | 570.63 |
+| Increment InhabitedTime by script, 16,384 shuffled chunks | 474.46 | 1534.63 | 3.23× | 16.02 | 436.43 |
+| Smooth activity PNG, 16,384 generated chunks | 770.68 | 3022.20 | 3.92× | 26.59 | 689.21 |
+| Surface PNG, rust-anvil r.11.-5 | 191.51 | 1675.58 | 8.75× | 21.03 | 338.96 |
+| Surface PNG, rust-anvil r.8.-9 | 425.53 | 2910.50 | 6.84× | 22.98 | 463.82 |
+
+## Method
+
+- Windows 11 Pro, Core i9-14900K, 64 GiB RAM, RTX 4090, JDK 24. Each pair used the same machine, fixture, operation, one processing worker and four writers for file operations.
+- Times cover startup through process exit. Each workload ran one warmup pair followed by five timed pairs, alternating launch order. The table reports medians. The harness samples peak working set every 5 ms. It excludes the operating system's shared filesystem cache.
+- The default selection was `InhabitedTime < 1200`. The harness compares CSV rows, decoded image pixels or exported and edited records as appropriate. Image runs start with fresh application caches. Change runs use separate disposable copies of generated fixtures.
+- OS cache state can affect large scans. Both programs ran the largest workload faster here than in the previous series. Compare the two programs within a run. These CLI results cannot predict interactive frame times or every modded world.
+
+<details>
+<summary>All timed pairs in milliseconds and MiB</summary>
+
+| Workload | Pair | Rust ms / MiB | Java ms / MiB |
+|---|---:|---:|---:|
+| Selection | 1 | 342.94 / 12.96 | 1628.73 / 697.38 |
+| Selection | 2 | 351.98 / 12.96 | 1588.92 / 705.32 |
+| Selection | 3 | 384.64 / 12.96 | 1579.93 / 701.99 |
+| Selection | 4 | 352.55 / 12.96 | 1727.36 / 702.25 |
+| Selection | 5 | 344.79 / 12.97 | 1606.09 / 695.46 |
+| Generated PNG | 1 | 709.42 / 26.40 | 2803.21 / 710.79 |
+| Generated PNG | 2 | 847.81 / 26.52 | 2849.81 / 670.84 |
+| Generated PNG | 3 | 691.35 / 26.52 | 2846.23 / 705.65 |
+| Generated PNG | 4 | 707.81 / 26.26 | 2806.23 / 704.66 |
+| Generated PNG | 5 | 694.90 / 26.54 | 2773.99 / 682.50 |
+| FastAnvil PNG | 1 | 356.51 / 20.66 | 2574.80 / 311.79 |
+| FastAnvil PNG | 2 | 333.74 / 20.71 | 2513.76 / 296.79 |
+| FastAnvil PNG | 3 | 347.17 / 20.63 | 2592.56 / 315.31 |
+| FastAnvil PNG | 4 | 378.36 / 20.69 | 2425.35 / 290.19 |
+| FastAnvil PNG | 5 | 329.79 / 21.91 | 2571.09 / 313.62 |
+| Export | 1 | 272.39 / 13.55 | 897.36 / 232.97 |
+| Export | 2 | 282.59 / 13.57 | 900.51 / 245.65 |
+| Export | 3 | 250.36 / 13.54 | 888.54 / 237.19 |
+| Export | 4 | 255.08 / 13.57 | 959.88 / 245.74 |
+| Export | 5 | 274.04 / 13.58 | 1070.03 / 236.07 |
+| Million-chunk selection | 1 | 2071.15 / 13.36 | 8816.29 / 1184.99 |
+| Million-chunk selection | 2 | 2091.15 / 13.36 | 9021.51 / 1184.77 |
+| Million-chunk selection | 3 | 2076.77 / 13.36 | 8928.42 / 1183.93 |
+| Million-chunk selection | 4 | 2182.50 / 13.46 | 8845.85 / 1184.69 |
+| Million-chunk selection | 5 | 2178.96 / 13.46 | 8698.35 / 940.36 |
+| Four-million-chunk selection | 1 | 11397.95 / 16.17 | 33656.23 / 739.75 |
+| Four-million-chunk selection | 2 | 11394.74 / 16.16 | 33385.61 / 739.52 |
+| Four-million-chunk selection | 3 | 11333.19 / 15.31 | 34040.20 / 741.01 |
+| Four-million-chunk selection | 4 | 10884.71 / 16.32 | 31819.23 / 747.89 |
+| Four-million-chunk selection | 5 | 10760.91 / 15.77 | 32113.90 / 746.29 |
+| Shuffled selection | 1 | 368.57 / 12.98 | 1694.10 / 695.91 |
+| Shuffled selection | 2 | 354.43 / 14.43 | 1706.29 / 703.73 |
+| Shuffled selection | 3 | 355.94 / 14.49 | 1710.46 / 703.75 |
+| Shuffled selection | 4 | 360.50 / 12.98 | 1735.76 / 704.45 |
+| Shuffled selection | 5 | 378.12 / 12.98 | 1734.16 / 702.29 |
+| Shuffled PNG | 1 | 708.36 / 26.54 | 3035.67 / 707.27 |
+| Shuffled PNG | 2 | 706.99 / 26.27 | 3099.74 / 707.78 |
+| Shuffled PNG | 3 | 728.34 / 26.41 | 3020.74 / 683.23 |
+| Shuffled PNG | 4 | 692.72 / 26.54 | 2938.36 / 692.08 |
+| Shuffled PNG | 5 | 723.57 / 26.27 | 3011.08 / 705.45 |
+| Timestamp | 1 | 166.85 / 12.36 | 1059.75 / 568.48 |
+| Timestamp | 2 | 155.85 / 13.62 | 945.17 / 570.63 |
+| Timestamp | 3 | 180.54 / 13.59 | 953.48 / 572.52 |
+| Timestamp | 4 | 157.71 / 12.36 | 974.68 / 570.80 |
+| Timestamp | 5 | 173.89 / 12.35 | 930.72 / 568.77 |
+| Script | 1 | 474.46 / 15.99 | 1557.18 / 425.03 |
+| Script | 2 | 463.56 / 16.02 | 1510.64 / 440.25 |
+| Script | 3 | 476.46 / 16.02 | 1508.68 / 427.26 |
+| Script | 4 | 569.63 / 16.07 | 1536.51 / 436.43 |
+| Script | 5 | 467.02 / 16.02 | 1534.63 / 455.78 |
+| Smooth activity PNG | 1 | 761.80 / 26.59 | 3245.67 / 706.61 |
+| Smooth activity PNG | 2 | 770.68 / 26.45 | 2978.56 / 689.21 |
+| Smooth activity PNG | 3 | 753.48 / 26.60 | 3092.15 / 684.30 |
+| Smooth activity PNG | 4 | 773.78 / 26.65 | 3022.20 / 697.95 |
+| Smooth activity PNG | 5 | 799.56 / 26.58 | 3003.67 / 686.38 |
+| Unpadded PNG | 1 | 191.51 / 21.00 | 1675.58 / 337.12 |
+| Unpadded PNG | 2 | 185.60 / 22.20 | 1669.35 / 332.99 |
+| Unpadded PNG | 3 | 191.44 / 22.15 | 1693.66 / 364.15 |
+| Unpadded PNG | 4 | 218.73 / 20.97 | 1741.46 / 344.02 |
+| Unpadded PNG | 5 | 198.87 / 21.03 | 1655.57 / 338.96 |
+| Modern PNG | 1 | 418.33 / 22.98 | 2900.86 / 462.18 |
+| Modern PNG | 2 | 436.14 / 22.67 | 2843.96 / 469.26 |
+| Modern PNG | 3 | 445.36 / 25.12 | 3011.68 / 463.82 |
+| Modern PNG | 4 | 425.53 / 23.04 | 2910.50 / 467.71 |
+| Modern PNG | 5 | 422.54 / 22.62 | 2990.09 / 418.50 |
+
+</details>
+
+## Import safety and speed
+
+A separate zero-offset import used 16,384 generated terrain chunks, four processing workers, two writers and a fresh destination containing one empty region file outside the import area. Java 2.9 skips destinations with no region files. Six timed runs per build followed a warmup. Each trial checked region names, slots, timestamps and decoded NBT, reusing verified file hashes when outputs matched exactly.
+
+| Build | Median ms |
+|---|---:|
+| Preview 13 | 71.00 |
+| Current Rust build with entity ID checks | 87.29 |
+| Java 2.9 | 1,313.00 |
+
+The extra ID scan costs time on this fixture, which has no live entities. It prevents a paste from a cloned save from reusing IDs. Separate tests verify passenger and leash references. A Rust-only comparison kept the ID scan enabled and measured the effect of streaming fully allocated region files.
+
+| Physical sector order | Before streaming | With streaming |
+|---|---:|---:|
+| Sequential | 87.96 ms | 87.58 ms |
+| Shuffled | 157.93 ms | 81.60 ms |
+
+These are medians of 14 alternating pairs after a warmup, comparing [`5f50268`](https://github.com/vetoul/mca-selector-rust/commit/5f50268) with [`a4a49fd`](https://github.com/vetoul/mca-selector-rust/commit/a4a49fd). The sequential ranges overlap. Streaming requires a full selection, no free sectors and no pending changes to the records in that layer.
+
+## Reproduce
+
+Use new output paths. Run from the repository root in PowerShell 7 with the reference JAR available locally. The import check needs Python, NumPy and nbtlib.
+
+```powershell
+cargo build --release --locked
+$exe = "target/release/mca-selector.exe"
+$jar = "path/to/mcaselector-2.9.jar"
+& $exe -m fixture --side 12 -o target/bench-world
+./scripts/benchmark.ps1 -Jar $jar -World target/bench-world -Threads 1
+& $exe -m fixture --side 4 --terrain -o target/bench-isles
+python scripts/benchmark_import.py $exe $jar target/bench-isles
+```
+
+Use `--side 32` and `--side 64` for the larger selections. Pass `-TimeoutSeconds 180` for the largest world. Allow at least 17 GiB of free space for that fixture. To compare import implementations, generate a shuffled copy with `scripts/shuffle_fixture.py`, then supply `--baseline PATH_TO_EARLIER_RUST_EXE --baseline-only --runs 14` to the import check.

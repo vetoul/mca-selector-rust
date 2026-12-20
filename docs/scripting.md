@@ -1,0 +1,70 @@
+[MCA Selector](../README.md)
+
+# Scripts
+
+## Native scripts
+
+The native [Rhai](https://github.com/rhaiscript/rhai) engine runs a fresh scope for each generated chunk. Use reviewed local scripts only. Choose **Options → Load filter script**, **Tools → Load change script** or **View → Script → Load overlay script**. Review the file in your text editor before choosing the run, save or apply button. Script overlays last for the session.
+
+```powershell
+./mca-selector-cli.exe -m select -w WorldCopy --filter-script visits.rhai -o visits.csv
+./mca-selector-cli.exe -m change -w WorldCopy -s visits.csv --change-script update.rhai -o NewWorld
+./mca-selector-cli.exe -m image -w WorldCopy --overlay-type Script --overlay-script count.rhai --overlay-min-value 0 --overlay-max-value 32 -o counts.png
+```
+
+| File | Example content |
+| --- | --- |
+| visits.rhai | `region.getLong("InhabitedTime") < 1200` |
+| update.rhai | `region.putLong("InhabitedTime", 12345);` |
+| count.rhai | `region.getList("sections")?.size() ?? 0` |
+
+Filters return booleans and overlays return integers. Both have read-only access to `region`, `entities` and `poi`. Missing layers and missing child nodes evaluate to `()`. Use `x` and `z` for chunk coordinates. Inline filters support `Custom = "return region.getInt(\"DataVersion\") == 3465"` and `!=`. For changes, `--change-script` runs once per selected coordinate with data. The script can read and edit existing `region`, `entities` and `poi` records together. Each write is visible to later statements. Use `?.` to skip a missing layer. For example, `data.entities()?.getData()?.putLong("ticks", region.getLong("InhabitedTime"))` copies a terrain value to an existing entity record. Use the field names `Custom`, `CustomEntities` and `CustomPOI` for inline edits to the corresponding layer, for example `--fields 'Custom="region.putLong(\"InhabitedTime\", 19);",CustomEntities="entities.remove(\"extra\");"'`. Each inline change sees only its own layer. Use typed scalar setters, such as `putByte`, `putInt`, `putString`, or `remove` on compounds. An error aborts the new copy. Check that your edited tags make sense for the target game version.
+
+## NBT values
+
+The script host accepts `var` and `def` bindings, `null` for absent nodes, scalar tag constructors and `valueOf`. Use a typed getter such as `getLongTag` to test for a specific stored type. Numeric scalar getters such as `getInt` convert a number using Java narrowing rules. A missing or incompatible scalar now stops the operation. Call `getIntOrDefault("counter", 0)` if absence is expected. `containsNumber`, `contains("field", Tag.Type.INT)`, list `contains`, compound `containsValue` and copying a scalar with `put` are supported. For example, the following filter checks the first section of a chunk with a modern biome palette.
+
+```groovy
+var sections = region.getListTag("sections");
+var palette = sections?.get(0)?.getCompoundTag("biomes")?.getListTag("palette");
+return palette != null && palette.contains(StringTag.valueOf("minecraft:plains"));
+```
+
+## Compatibility with Java scripts
+
+For Java command lines, `--script` aliases the change script in change mode and the filter script elsewhere. The loader accepts the original editor's imports, empty before/after hooks and a single `boolean filter(ChunkData data)`, `void apply(ChunkData data)` or `int get(ChunkData data)` wrapper around a compatible expression. For example, `return data.region().getData().getInt("DataVersion") > 3000;` works in a filter. For scripts using Groovy libraries, shared state or nonempty lifecycle hooks, see **Trusted Groovy scripts on the CLI** below. Native scripts are limited to 64 KiB of UTF-8, 50,000 engine operations per chunk and 1 MiB of edits per script invocation across all layers of a chunk.
+
+The standalone filter and change templates support the [region callback](https://github.com/Querz/mcaselector/wiki/Chunk-Filter#boolean-matchesregionint-x-int-z) documented after Java 2.9. The callback receives signed **region** coordinates. Each region spans 32 × 32 chunks. In this example it runs the chunk filter only west of region X zero.
+
+```groovy
+boolean matchesRegion(int x, int z) {
+    return x < 0;
+}
+
+boolean filter(ChunkData data) {
+    return data.region().getData().getLong("InhabitedTime") < 1200;
+}
+```
+
+A false result skips decoding the region. A change operation copies the excluded region file intact. A callback error stops the operation and discards the staged output. The callback runs in its own scope with only `x` and `z` and the normal engine limits. It cannot access chunk data. Inline Custom clauses and overlays do not accept this callback.
+
+## Trusted Groovy scripts on the CLI
+
+Available in the current source. The published Windows preview 13 uses the native script engine.
+
+Use this option only for a jar and scripts you have reviewed and trust. **They run with your account's permissions**, including file and network access. A script can modify files itself, even in a selection operation. Work on disposable copies with independent backups. MCA Selector can discard its own staged output if a script fails. It cannot undo the script's own side effects.
+
+The desktop and normal CLI use the native engine. To run existing standalone Groovy programs with imports, shared fields and lifecycle hooks, supply a local [MCA Selector 2.9 jar](https://github.com/Querz/mcaselector/releases/tag/2.9) and Java via `JAVA_HOME` or `PATH`. This option uses the jar's [Apache Groovy](https://groovy-lang.org/) runtime and Querz chunk API. The ZIP does not include Java or the jar.
+
+```powershell
+$jar = 'C:\Tools\mcaselector-2.9.jar'
+./mca-selector-cli.exe -m select -w WorldCopy --trusted-groovy-jar $jar --filter-script visits.groovy -o visits.csv
+./mca-selector-cli.exe -m change -w WorldCopy -s visits.csv --trusted-groovy-jar $jar --change-script update.groovy -o NewWorld
+./mca-selector-cli.exe -m sum -w WorldCopy --trusted-groovy-jar $jar --overlay-type Script --overlay-script count.groovy
+```
+
+The option applies only to files passed explicitly with `--filter-script`, `--change-script`, `--overlay-script` or `--script`. Inline queries and fields stay on the native engine. A file extension never enables Groovy. Each file gets its own headless process and binding. The input limit is 64 KiB of UTF-8 per script. The JVM heap limit is 512 MiB. The native operation and edit budgets do not apply.
+
+* Filters and changes call optional `before()` once, `matchesRegion(int x, int z)` per included region, and `after()` once following successful processing. Check for missing layers, including empty coordinates within the selected regions. Use `boolean filter(ChunkData data)` or `void apply(ChunkData data)`. Output records must remain compounds. The adapter supports updating existing records, timestamps and compression. Removing a record requires a separate delete operation.
+* Overlays use `int get(ChunkData data)` on selected generated terrain. Use a function independent of region order. Overlay scans may request regions in any order.
+* Standard script output goes to stderr. The adapter transfers chunk contents in memory. It does not initialize the Java desktop or its current-world configuration. Scripts that depend on that application state, JavaFX or additional libraries may need changes.

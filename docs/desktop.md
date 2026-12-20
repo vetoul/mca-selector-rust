@@ -1,0 +1,115 @@
+[MCA Selector](../README.md)
+
+# Desktop guide
+
+This guide follows the source tree. If you downloaded a preview, use the guide that came with it for version-specific behavior.
+
+## Open a world
+
+Open **MCA Selector.exe**, then choose **Open world** or **Try sample world**. The sample is generated locally. Choose a folder containing a Java save, a dimension directory or a standalone region directory. Use **Switch dimension** when multiple dimensions are present.
+
+**Open recent** (Ctrl+Shift+O or the arrow beside **Open world**) remembers the last ten opened world paths and dimensions in `%LOCALAPPDATA%\MCA Selector\recent.sqlite`. Choose **Clear** in that panel to forget the list. Entries stay local and are accessed only when you open one. The app never automatically reopens the last world.
+
+Choose **Language** in the toolbar to switch between 19 locales. Narrow windows show the current two-letter code in its place. This preference is saved separately from the map view. Use `"MCA Selector.exe" --locale de_DE` to override it for one launch. Translations cover the main map, selection, transfers, structure markers and NBT editor controls. Some advanced settings, dialogs and diagnostics still use English. Query syntax and NBT identifiers do not change with the interface language.
+
+Use **View → Save view defaults** to remember the two grids, coordinates, structure visibility, terrain height and mode, shading and overlay across restarts. The local settings database is separate from the terrain cache. It excludes world paths, selections and editing commands.
+
+## Protect your saves
+
+**Use closed, disposable copies.** The current editor always creates a new output. Keep an independent backup. A world being saved by Minecraft or a server can change between reads. Game compatibility has not been validated across all supported versions.
+
+When the world opens, the editor records the size and modification time of `level.dat` and the active dimension’s terrain, entity and POI region files, including external chunk files. World edits and exports recheck this information before staging and before publishing. Imports check both worlds. A changed terrain chunk mask also stops the operation when the region is read. If a change is reported, close other editors, reload with **F5** and review the selection. These checks can miss writes that preserve metadata and the same occupied slots. They cannot prevent concurrent writes.
+
+When copying large files such as other dimensions or mod data, the status bar shows MiB for each file of at least 16 MiB. Esc can interrupt a copy while the file is still being transferred.
+
+## Keyboard and mouse shortcuts
+
+| Control | Effect |
+|---|---|
+| Left drag, right drag | Add or subtract chunks. At low zoom, select whole regions. |
+| B or Shift + left or right drag | B toggles the brush. Paint or erase a continuous freehand stroke. Esc cancels the stroke. |
+| Scroll wheel, middle drag | Zoom around the pointer, pan |
+| WASD or arrow keys, Shift | Pan, hold Shift for larger steps |
+| Ctrl+P | Save a PNG of the current map view, including visible selections, coordinates, markers and grids. |
+| Ctrl+G, Ctrl+0 | Jump to coordinates, reset zoom to 100% |
+| E | Open or close view settings |
+| F5 | Reindex the open dimension and refresh the map. Retains the camera, selection masks and undo history. Counts adjust to the new terrain. |
+| K | Cycle block coordinates through Dynamic, Edge, Grid and Off. Dynamic puts labels on the edges when zoomed out. |
+| M | Show structure starts. The View panel lists visible types and counts. Toggle individual types or restore all of them. |
+| N | Cycle enabled preset types and terrain. Without presets, cycle the built-in metrics. |
+| O | Cycle the enabled presets for the current metric |
+| F, G, H | Fit the world, toggle both grids, toggle the activity overlay |
+| Ctrl+T, Ctrl+R | Toggle the chunk grid and region grid independently in **View**. Chunk lines appear at four pixels per chunk or closer. |
+| Ctrl+A, I, C, Ctrl+Z | Select all, invert, clear, undo |
+| Ctrl+Y or Ctrl+Shift+Z | Redo a selection change |
+| Shift+I | Invert within regions containing selected chunks |
+| Ctrl+C, Ctrl+V | Copy existing chunks, then place them in the current world or another open world |
+| Drag preview, arrow keys, Esc | Position the import, nudge one chunk, cancel placement |
+| Ctrl+E or Ctrl+B | Inspect the single selected chunk in the NBT editor |
+| Ctrl+I, Ctrl+S | Open or save a selection CSV |
+| Ctrl+Shift+I, Ctrl+Shift+E | Choose an import folder or export selected chunks |
+| Ctrl+U, Ctrl+Shift+U, Ctrl+L | Invert, invert within selected regions or clear |
+| Ctrl+F, Ctrl+N, Ctrl+H | Focus the query, field changes or overlay controls |
+| Ctrl+D, Ctrl+M | Save a new world with the selection removed or two chunks swapped |
+| Ctrl+K, Ctrl+Shift+K, Ctrl+J | Clear cached tiles for visible regions, this dimension or selected regions |
+| Page Up, Page Down | Raise or lower the Y limit |
+| Top, Layer, Caves | Show the surface, one horizontal slice, or the first floor below a roof and gap |
+| Click filter, type or paste, Enter | Replace the filter and run it. Esc during a scan cancels it and discards partial results. |
+| Filter options | Expand matches by 0 to 128 chunks, or search inside the current selection. With both options enabled, expansion stays inside the selection. |
+| Grow current selection | Expand the selected area by the chosen radius. Works with inverted selections. |
+
+**View → Java shortcuts** assigns Ctrl+Z to coordinates, Ctrl+Y to structure markers and Ctrl+E to CSV export. Use the sidebar for selection undo and redo in this mode. Text fields and NBT editing keep their own shortcuts. Save view defaults to retain the choice.
+
+## Select and filter chunks
+
+Choose **Replace**, **Add** or **Subtract** before running a filter or loading a CSV. The operation preserves inverted selections and applies in a single undo step. **Options** lets you restrict the search to selected chunks or expand matches by a radius. **Grow current selection** expands the existing generated chunks without running the filter.
+
+To adjust a numeric threshold, run a single condition on the whole dimension, then change its value or comparison. The desktop remembers the most recent eligible field in memory, with a 32 MiB limit on column storage. Eligible fields are InhabitedTime, LastUpdate, DataVersion, LightPopulated, Compression, Border, xPos, yPos and zPos. A search inside the current selection can reuse that index. A restricted search never widens the scan to build one. Larger indexes are discarded. Opening a world, reloading it or clearing cached tiles also discards this index. Before returning results the editor checks file metadata against the opened world. Direct filter exports and trims always run a fresh query.
+
+**Edit rules** opens a visual version of the text filter. Choose a field, comparison and value. Select a condition or group, then use **+ AND**, **+ OR** or **NOT** to build a nested expression. Selecting AND or OR lets you switch the group operator. **Use filter** updates the query text. **Run filter** also starts a scan. **Cancel** leaves the previous text intact. To start over, clear the text before opening the editor. Text-only scripts starting with `Script:` stay in the text editor. Player paths, CSV selections and custom scripts are resolved when you run the filter.
+
+**Options → Export matches** writes the matching chunks to a new folder. **Save copy without matches** creates a new world with those chunks removed. Both commands respect the radius and **Search inside selection**. The dialog shows how many chunks match. Replace, Add and Subtract only affect selection changes. Direct outputs leave the map selection and its undo history alone. Press Esc during the scan to discard the result or cancel the folder dialog before writing.
+
+## Navigate and style the map
+
+**View** accepts block coordinates such as `120, -40`, chunk addresses such as `c 9 -8` and region addresses such as `r -1 0`. The default activity range is 0 to 12,000 inhabited ticks. Switch metrics with **Next** and choose custom minimum and maximum values. **Smooth overlay** switches to a continuous blue-to-red heatmap at half opacity. **Save view defaults** remembers the choice. Hover over terrain for the underlying value.
+
+**Overlay presets** let you compare different ranges or block lists. Under **View**, choose **Next** to browse every metric. Choose **Hues** to set custom gradient endpoints from 0 to 1. Use **Apply overlay** to preview changes or **Add preset** to keep the range in your list. Pick a saved range to apply it. Use the square on its left to include or exclude it from keyboard rotation and × to remove it. The current range stays on screen when you remove a preset. **Save view defaults** stores the list for the next session. The list holds up to 64 presets within the 64 KiB settings limit. Scripts stay out of saved settings.
+
+**View → Low detail zoom level** chooses when to show occupied chunks directly from the region headers. The default is 16 blocks per pixel, or one pixel per chunk. At 1, occupied chunks are shown even at close range. Choose × to keep rendering terrain. An active overlay uses terrain so you can inspect its values. Enter a six-digit RGB color such as `#367287` and choose a solid or checkered background. **Save view defaults** remembers your display choices.
+
+At distant zoom levels, partial selections and paste previews use transparent masks. Below 0.75 pixels per chunk, each sample represents a 2 × 2 area. Below 0.375 it represents a 4 × 4 area. The desktop reuses identical masks within a 16 MiB pixel budget. At the limit, additional regions use average coverage.
+
+**View → Save screenshot** captures the current frame at display resolution. It can include partial previews during loading. The app reads only its own GPU scene and crops away the toolbar and sidebar. **Save PNG** exports the selected terrain at full block resolution instead. This PNG export includes the active data overlay, height and shading settings. It omits the grid and selection outlines and leaves gaps between selected chunks transparent. The background pattern and low-detail view only affect the desktop and screenshots.
+
+The map samples terrain and activity at up to 16 blocks per pixel across as many as 8,192 visible regions. Above this limit or below eight pixels per region, the map switches to a coverage image capped at 4 MiB. Fit includes even widely separated outposts. On sparse maps, blue marks occupied regions and green marks selected regions. In region mode, Ctrl+click a location or hover over it and press Ctrl+0 to jump to 100% zoom. Zoom in to 64 visible regions or fewer for full detail and structure markers.
+
+**View** also lets you build or clear the terrain cache for selected regions, or for the active dimension if there is no selection. Clearing evicts all stored terrain views of the affected regions. Visible tiles render again immediately. The SQLite cache holds up to 2,048 detail tiles and 8,192 small previews independently. Cached terrain and the sample live under `%LOCALAPPDATA%\MCA Selector`.
+
+For **Sum selection**, select chunks, enable **Activity**, then open **View**. Choose an overlay and apply any changes. The sum uses raw values before the gradient is applied and shows the minimum, maximum and number of generated chunks. **Copy total** copies the decimal integer. Press **Esc** to cancel a scan. Changing the selection discards the result. The CLI prints only the total. Omit both the query and CSV to cover the whole dimension. Negative values and totals beyond 64 bits are supported. Errors decoding selected data stop the scan.
+
+## Copy and import chunks
+
+**Tools** opens the copy and edit panel. Use **Import folder** to load a source at its original coordinates or copy a selection and press **Ctrl+V** to center it on the map. The gold area shows the source footprint. Set **Source sections** to an inclusive range or leave `:` to import all. The Y controls shift content by 16 blocks per step. Press **Ctrl+V** again to save a new world. Overwrite is off by default. **Limit to selection** clips the destination. On Windows, Ctrl+C copies a selection as CSV with a local reference for pasting between native windows. Large selections use a short summary in place of the CSV. The latest copied source path, dimension and region masks are stored in `%LOCALAPPDATA%\MCA Selector\clipboard.sqlite`. Source paths are never read from clipboard text. The source world must stay available and closed. The same panel can swap two selected chunks, apply field changes and compact a world.
+
+On Windows, **Tools → Copy for Java** places a single MCA Selector 2.9 selection on the clipboard. It includes the local paths of the source dimension's region, POI and entity folders. Only use it when you intend to share those paths. In the Java editor, paste as usual. For the other direction, copy in Java and use **Tools → Paste from Java**. Select the matching source world or dimension when prompted. Rust decodes region masks and ignores all incoming path data. It bounds the selection to generated terrain, then lets you position the import. The Java format is limited to 32 MiB and 200,000 regions. Use selection CSV for other releases and larger transfers.
+
+See [import behavior](cli.md#import-and-swap) for vertical slices, structures, entity IDs and dimension changes.
+
+## Edit fields and NBT
+
+**Tools → Edit fields** opens the current change command as a list. Choose **Add field**, select a field and enter a value. A new field starts blank. Selecting the same field again reopens its row. With exactly one existing terrain chunk selected, the editor shows its coordinates and stored value for timestamps, compression, status, version, time counters and population or lighting flags. **Use current** copies that value to the draft. **Missing** means the tag is absent. **Remove field** drops a row from the draft. **Use fields** validates the whole list and updates the text command. **Cancel** leaves the command unchanged. Choose **Save edited copy** or press Enter in the command box to pick a new output folder for the selected chunks. Use the text editor for standalone scripts.
+
+**Edit chunk NBT** opens terrain and any available POI and entity records. Double-click a container to open it or a scalar to edit it. Drag indexed rows to reorder a list or array. Drop a named tag onto a sibling compound to move it inside, or onto **Parent** to move it back up. A duplicate destination name cancels the move. The editor shows 10 entries at a time. Edit scalars using SNBT syntax such as `123L`, `1b`, or `"minecraft:full"`. Use **Set value** to stage a change. You can add, rename and delete named tags, and append or reorder indexed items. **Ctrl+Z** undoes a staged change. **Ctrl+S** saves a separate world. The editor checks binary round trips and detects changed source records. It cannot validate arbitrary Minecraft or mod schemas.
+
+Long arrays open as signed **Raw** words. Choose a bit width from 1 to 64, then **Padded** for independent words or **Overlap** for a continuous bit stream. Index zero starts at the low bit of the first word. The table shows all complete fields, including any unused slots in the last word. For example, a 37-word padded heightmap at 9 bits has 256 logical columns and three spare slots. **Go to index** jumps directly to a zero-based array position. Enter a decimal value and use **Set field** to change those bits. Page Up and Page Down move between pages.
+
+## Save and export
+
+**Export chunks** produces region files for importing. **Save copy without selection** produces a new world directory with selected records omitted in the active dimension. Select a new, unused output name outside the input directory.
+
+When saving a world or exporting chunks, the status bar shows the layer and number of prepared region files. Choose **Cancel** or press **Esc** to stop before the final rename. Allow the editor to finish removing temporary files. A cancelled save keeps the original selection or NBT draft and never publishes the copy. Once the final rename begins, cancellation is disabled.
+
+**Save PNG**, **Save CSV** and **Build cache** also accept Esc. PNG progress counts image rows. CSV and cache progress count regions. Cancelling leaves no partial exported image or CSV. Completed terrain tiles remain available in the cache. Attempting to close the window during an output operation keeps the editor open for cleanup. Closing with unsaved NBT changes offers to keep the draft or discard it.
+
+[Command line](cli.md) · [Scripts](scripting.md) · [Known limitations](testing.md#known-limitations)
