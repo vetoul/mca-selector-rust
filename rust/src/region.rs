@@ -249,11 +249,56 @@ impl Writer {
 }
 
 pub fn encode(nbt: &[u8]) -> Result<Vec<u8>> {
-    let mut encoder =
-        flate2::write::ZlibEncoder::new(vec![0, 0, 0, 0, 2], flate2::Compression::fast());
-    encoder.write_all(nbt)?;
-    let mut raw = encoder.finish()?;
-    let len = (raw.len() - 4) as u32;
-    raw[..4].copy_from_slice(&len.to_be_bytes());
+    encode_as(nbt, 2)
+}
+
+/// Returns the length, compression byte and body. External records are split
+/// into an MCA stub and an MCC body by the staging writer.
+pub fn encode_as(nbt: &[u8], method: u8) -> Result<Vec<u8>> {
+    ensure!(nbt.len() <= LIMIT, "edited NBT exceeds 32 MiB");
+    let header = vec![0, 0, 0, 0, method];
+    let mut raw = match method & 127 {
+        1 => {
+            let mut encoder = flate2::write::GzEncoder::new(header, flate2::Compression::fast());
+            encoder.write_all(nbt)?;
+            encoder.finish()?
+        }
+        2 => {
+            let mut encoder = flate2::write::ZlibEncoder::new(header, flate2::Compression::fast());
+            encoder.write_all(nbt)?;
+            encoder.finish()?
+        }
+        3 => {
+            let mut bytes = header;
+            bytes.extend_from_slice(nbt);
+            bytes
+        }
+        4 => {
+            let mut bytes = header;
+            for block in nbt.chunks(65536) {
+                let packed = lz4_flex::block::compress(block);
+                let (token, body) = if packed.len() < block.len() {
+                    (0x26, packed.as_slice())
+                } else {
+                    (0x16, block)
+                };
+                let hash = twox_hash::XxHash32::oneshot(0x9747b28c, block) & 0x0fff_ffff;
+                bytes.extend_from_slice(b"LZ4Block");
+                bytes.push(token);
+                bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
+                bytes.extend_from_slice(&(block.len() as u32).to_le_bytes());
+                bytes.extend_from_slice(&hash.to_le_bytes());
+                bytes.extend_from_slice(body);
+            }
+            bytes.extend_from_slice(b"LZ4Block");
+            bytes.push(0x16);
+            bytes.extend_from_slice(&[0; 12]);
+            bytes
+        }
+        _ => bail!("unsupported compression {method}"),
+    };
+    ensure!(raw.len() - 5 <= LIMIT, "compressed record exceeds 32 MiB");
+    let length = (raw.len() - 4) as u32;
+    raw[..4].copy_from_slice(&length.to_be_bytes());
     Ok(raw)
 }

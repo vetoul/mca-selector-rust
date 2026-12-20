@@ -7,6 +7,7 @@ publish = false
 
 [features]
 default = ["desktop"]
+windowed = ["desktop"]
 desktop = ["dep:gpui", "dep:gpui_platform", "dep:rfd", "dep:wgpu", "dep:pollster", "dep:bytemuck"]
 
 [dependencies]

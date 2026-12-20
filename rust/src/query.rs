@@ -207,7 +207,7 @@ impl Parser {
         }
     }
 }
-fn duration(s: &str) -> Result<i64> {
+pub(crate) fn duration(s: &str) -> Result<i64> {
     if let Ok(n) = s.parse() {
         return Ok(n);
     }
@@ -237,7 +237,7 @@ fn duration(s: &str) -> Result<i64> {
     }
     Ok(ticks)
 }
-fn compression(v: &str) -> Result<i64> {
+pub(crate) fn compression(v: &str) -> Result<i64> {
     if let Ok(i) = v.parse::<i8>() {
         return Ok(i.into());
     }

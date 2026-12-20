@@ -1,11 +1,11 @@
 //! Copy-on-write operations on a closed, offline world. The original is never opened for writing.
+pub use crate::changes::Changes;
 use crate::{
-    region::{LAYERS, Reader, Writer, encode},
+    region::{LAYERS, Reader, SECTOR, Writer, encode_as},
     selection::{Mask, Region, Selection},
     world::{World, positions},
 };
-use anyhow::{Context, Result, bail, ensure};
-use fastnbt::Value;
+use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
 use std::{collections::BTreeSet, fs, path::Path};
 
@@ -15,56 +15,6 @@ pub enum Edit<'a> {
     Compact,
     Import { source: &'a World, overwrite: bool },
     Change(&'a Changes),
-}
-
-pub struct Changes(Vec<(&'static str, Value)>, bool);
-impl Changes {
-    pub fn parse(s: &str, force: bool) -> Result<Self> {
-        let mut changes = Vec::new();
-        for clause in s.split(',') {
-            let (field, value) = clause.split_once('=').context("expected field=value")?;
-            let v = value.trim().trim_matches('"');
-            let pair = match field.trim().to_ascii_lowercase().as_str() {
-                "inhabitedtime" => ("InhabitedTime", Value::Long(v.parse()?)),
-                "lastupdate" => ("LastUpdate", Value::Long(v.parse()?)),
-                "lightpopulated" => ("LightPopulated", Value::Byte(v.parse()?)),
-                "terrainpopulated" => ("TerrainPopulated", Value::Byte(v.parse()?)),
-                "islighton" => ("isLightOn", Value::Byte(v.parse()?)),
-                "dataversion" => ("DataVersion", Value::Int(v.parse()?)),
-                "status" if !v.is_empty() => ("Status", Value::String(v.to_owned())),
-                name => bail!("unsupported field or value for {name}"),
-            };
-            changes.push(pair);
-        }
-        Ok(Self(changes, force))
-    }
-    fn apply(&self, nbt: &[u8]) -> Result<Option<Vec<u8>>> {
-        let mut root: Value = fastnbt::from_bytes(nbt)?;
-        let Value::Compound(ref mut map) = root else {
-            bail!("expected a compound")
-        };
-        let mut changed = false;
-        for (name, value) in &self.0 {
-            let tags = if *name == "DataVersion" {
-                &mut *map
-            } else if let Some(Value::Compound(level)) = map.get_mut("Level") {
-                level
-            } else {
-                &mut *map
-            };
-            if tags.contains_key(*name) || self.1 {
-                tags.insert(name.to_string(), value.clone());
-                changed = true;
-            }
-        }
-        if !changed {
-            return Ok(None);
-        }
-        let encoded = fastnbt::to_bytes(&root)?;
-        let decoded: Value = fastnbt::from_bytes(&encoded)?;
-        ensure!(decoded == root, "edited chunk failed NBT round trip");
-        Ok(Some(encode(&encoded)?))
-    }
 }
 
 fn copy_auxiliary(src: &Path, dst: &Path, root: bool) -> Result<()> {
@@ -144,24 +94,36 @@ fn rewrite(
             continue;
         }
         .context("missing selected region")?;
-        let mut method;
-        if let Edit::Change(changes) = edit
-            && layer == "region"
-            && selected.contains(i)
-        {
-            method = reader.decode(i, &mut buf, &mut nbt)?;
-            if let Some(raw) = changes.apply(&nbt)? {
-                method = 2;
-                buf = raw;
+        let change = match edit {
+            Edit::Change(c) if selected.contains(i) => Some(*c),
+            _ => None,
+        };
+        let stamp = change
+            .and_then(|c| c.timestamp)
+            .unwrap_or(reader.slots[i].timestamp);
+        let mut new_record = false;
+        if let Some(changes) = change.filter(|c| c.needs_nbt(layer)) {
+            let old = reader.decode(i, &mut buf, &mut nbt)?;
+            let edited = changes.apply(&nbt, layer)?;
+            let codec = changes.codec.unwrap_or(old);
+            if edited.is_some() || codec != old {
+                buf = encode_as(edited.as_deref().unwrap_or(&nbt), codec)?;
+                new_record = true;
             }
         } else {
-            method = reader.raw(i, &mut buf)?;
+            reader.raw(i, &mut buf)?;
         }
-        if method & 128 != 0 {
+        if buf[4] & 128 != 0 || buf.len() > 255 * SECTOR {
             let ext = reader.external(i);
-            fs::copy(&ext, dst.join(ext.file_name().unwrap()))?;
+            let target = dst.join(ext.file_name().unwrap());
+            if new_record {
+                fs::write(target, &buf[5..])?;
+                buf = vec![0, 0, 0, 1, buf[4] | 128];
+            } else {
+                fs::copy(&ext, target)?;
+            }
         }
-        writer.push(i, reader.slots[i].timestamp, &buf)?;
+        writer.push(i, stamp, &buf)?;
     }
     writer.finish()?;
     let check = Reader::open(dst, r)?;
