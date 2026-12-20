@@ -44,7 +44,7 @@ pub(crate) fn external_coords(name: &str) -> Option<(i32, i32)> {
 }
 
 impl Files {
-    fn read(path: &Path, progress: Option<&WriteProgress>) -> Result<Self> {
+    fn read(path: &Path, check: &impl Fn() -> Result<()>) -> Result<Self> {
         let mut files = Self::default();
         let entries = match fs::read_dir(path) {
             Ok(entries) => entries,
@@ -52,9 +52,7 @@ impl Files {
             Err(e) => return Err(e.into()),
         };
         for entry in entries {
-            if let Some(p) = progress {
-                p.check()?;
-            }
+            check()?;
             let entry = entry?;
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
@@ -86,8 +84,8 @@ impl Revision {
             ..Self::default()
         };
         for (files, name) in result.layers.iter_mut().zip(LAYERS) {
-            *files =
-                Files::read(layers.dir(name), None).with_context(|| format!("Indexing {name}"))?;
+            *files = Files::read(layers.dir(name), &|| Ok(()))
+                .with_context(|| format!("Indexing {name}"))?;
         }
         Ok(result)
     }
@@ -99,18 +97,22 @@ impl Revision {
 
 impl World {
     pub(crate) fn check_revision(&self, progress: &WriteProgress) -> Result<()> {
-        progress.check()?;
+        self.check_revision_while(|| progress.check())
+    }
+
+    pub(crate) fn check_revision_while(&self, check: impl Fn() -> Result<()>) -> Result<()> {
+        check()?;
         ensure!(
             self.revision.level == Stamp::level(&self.base)?,
-            "level.dat changed. Reload the world before saving."
+            "level.dat changed. Reload the world before continuing."
         );
         for (expected, name) in self.revision.layers.iter().zip(LAYERS) {
             let path = self.layers.dir(name);
-            let current = Files::read(path, Some(progress))
+            let current = Files::read(path, &check)
                 .with_context(|| format!("Checking {}", path.display()))?;
             ensure!(
                 expected == &current,
-                "Files changed in {}. Reload the world before saving.",
+                "Files changed in {}. Reload the world before continuing.",
                 path.display()
             );
         }

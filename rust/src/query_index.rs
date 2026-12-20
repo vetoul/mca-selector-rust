@@ -1,0 +1,264 @@
+//! Keep one numeric column for the open desktop world. Never reuse results
+//! across reloads or run a wider scan just to populate this index.
+use super::{Expr, Mask, Op, Phase, Progress, Query, Region, Selection, Test, World};
+use anyhow::{Result, ensure};
+use rayon::prelude::*;
+use std::sync::{Arc, Mutex, Weak};
+
+const LIMIT: usize = 32 * 1024 * 1024;
+type Row = [i64; 1024];
+
+#[derive(Default)]
+pub struct FilterIndex {
+    saved: Mutex<Option<Arc<Snapshot>>>,
+}
+
+struct Snapshot {
+    world: Weak<World>,
+    field: String,
+    data: Data,
+}
+
+struct Data {
+    rows: Vec<(Region, Column)>,
+    bytes: usize,
+}
+
+// Offsets are relative to the smallest occupied value. The representation
+// is lossless, even for the full signed i64 range and negative positions.
+enum Column {
+    Constant(i64),
+    Bytes(i64, Box<[u8; 1024]>),
+    Shorts(i64, Box<[u16; 1024]>),
+    Ints(i64, Box<[u32; 1024]>),
+    Full(Box<Row>),
+}
+
+impl Column {
+    fn pack(mask: Mask, row: Box<Row>) -> Self {
+        let (mut low, mut high) = (i64::MAX, i64::MIN);
+        for i in mask.indices() {
+            low = low.min(row[i]);
+            high = high.max(row[i]);
+        }
+        // Unoccupied entries may wrap and are never read. The mask is
+        // immutable within one open World.
+        let delta = |i: usize| row[i].wrapping_sub(low);
+        match high.abs_diff(low) {
+            0 => Self::Constant(low),
+            1..=255 => Self::Bytes(low, Box::new(std::array::from_fn(|i| delta(i) as u8))),
+            256..=65535 => Self::Shorts(low, Box::new(std::array::from_fn(|i| delta(i) as u16))),
+            65536..=4294967295 => {
+                Self::Ints(low, Box::new(std::array::from_fn(|i| delta(i) as u32)))
+            }
+            _ => Self::Full(row),
+        }
+    }
+
+    fn heap_bytes(&self) -> usize {
+        match self {
+            Self::Constant(_) => 0,
+            Self::Bytes(..) => 1024,
+            Self::Shorts(..) => 2048,
+            Self::Ints(..) => 4096,
+            Self::Full(_) => 8192,
+        }
+    }
+
+    fn select(&self, mask: Mask, op: Op, threshold: i64) -> Mask {
+        fn collect(mask: Mask, op: Op, threshold: i64, value: impl Fn(usize) -> i64) -> Mask {
+            let mut result = Mask::default();
+            for i in mask.indices() {
+                result.set(i, op.compare(value(i), threshold));
+            }
+            result
+        }
+        match self {
+            Self::Constant(v) => {
+                if op.compare(*v, threshold) {
+                    mask
+                } else {
+                    Mask::default()
+                }
+            }
+            Self::Bytes(base, row) => collect(mask, op, threshold, |i| *base + i64::from(row[i])),
+            Self::Shorts(base, row) => collect(mask, op, threshold, |i| *base + i64::from(row[i])),
+            Self::Ints(base, row) => collect(mask, op, threshold, |i| *base + i64::from(row[i])),
+            Self::Full(row) => collect(mask, op, threshold, |i| row[i]),
+        }
+    }
+}
+
+pub(super) struct Capture<'a> {
+    pub field: &'a str,
+    pub op: Op,
+    pub threshold: i64,
+    data: Mutex<Option<Data>>,
+}
+impl Capture<'_> {
+    pub fn add(&self, region: Region, mask: Mask, row: Box<Row>) {
+        let packed = Column::pack(mask, row);
+        let mut guard = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(data) = guard.as_mut() {
+            data.bytes += packed.heap_bytes();
+            if data.bytes > LIMIT {
+                // Keep the actual query running even if the index cannot fit.
+                *guard = None;
+            } else {
+                data.rows.push((region, packed));
+            }
+        }
+    }
+}
+
+impl FilterIndex {
+    pub fn clear(&self) {
+        *self.saved.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    pub fn bytes(&self) -> usize {
+        self.saved
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map_or(0, |s| s.data.bytes)
+    }
+
+    /// An index is only used for adjusting a selection. Direct export and
+    /// trim queries continue to use Query::run_with_progress.
+    pub fn select(
+        &self,
+        query: &Query,
+        world: &Arc<World>,
+        limit: Option<&Selection>,
+        progress: &Progress,
+    ) -> Result<Selection> {
+        let Expr::Test(Phase::Metadata, Test::Number(field, op, threshold)) = &query.expr else {
+            return query.run_with_progress(world, limit, progress);
+        };
+        let check = || {
+            ensure!(!progress.cancelled(), "Filter cancelled");
+            Ok(())
+        };
+        check()?;
+        let owner = Arc::downgrade(world);
+        let snapshot = self.saved.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(saved) = snapshot
+            && owner.ptr_eq(&saved.world)
+            && saved.field == *field
+        {
+            progress
+                .indexed
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            let hits = saved
+                .data
+                .rows
+                .par_iter()
+                .map(|(region, column)| -> Result<_> {
+                    check()?;
+                    let mut mask = world.regions[region];
+                    if let Some(only) = limit {
+                        mask = mask.intersect(only.mask(*region));
+                    }
+                    let selected = column.select(mask, *op, *threshold);
+                    progress.finish_region();
+                    Ok((*region, selected))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            // Empty region files have no column.
+            for _ in hits.len()..world.regions.len() {
+                progress.finish_region();
+            }
+            world.check_revision_while(check)?;
+            check()?;
+            return Ok(Selection {
+                inverted: false,
+                regions: hits
+                    .into_iter()
+                    .filter(|(_, mask)| !mask.is_empty())
+                    .collect(),
+            });
+        }
+
+        let bytes = world
+            .regions
+            .len()
+            .saturating_mul(size_of::<(Region, Column)>());
+        if limit.is_some() || bytes > LIMIT {
+            return query.run_with_progress(world, limit, progress);
+        }
+        // Release the old field before allocating the next one.
+        self.clear();
+        let capture = Capture {
+            field,
+            op: *op,
+            threshold: *threshold,
+            data: Mutex::new(Some(Data {
+                rows: Vec::with_capacity(world.regions.len()),
+                bytes,
+            })),
+        };
+        let result = query.run_inner(world, None, false, Some(progress), Some(&capture))?;
+        world.check_revision_while(check)?;
+        check()?;
+        if let Some(data) = capture.data.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            *self.saved.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(Snapshot {
+                world: owner,
+                field: field.clone(),
+                data,
+            }));
+        }
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packed_columns_preserve_signed_extremes_and_holes() {
+        for (low, high, bytes) in [
+            (i64::MIN, i64::MIN, 0),
+            (i64::MAX - 255, i64::MAX, 1024),
+            (-129, 127, 2048),
+            (i64::MIN, i64::MIN + 65535, 2048),
+            (-32768, 32768, 4096),
+            (-2147483648, 2147483647, 4096),
+            (i64::MIN, i64::MAX, 8192),
+        ] {
+            let mut row = Box::new([0; 1024]);
+            let mut mask = Mask::default();
+            mask.set(0, true);
+            mask.set(1023, true);
+            row[0] = low;
+            row[1023] = high;
+            let column = Column::pack(mask, row);
+            assert_eq!(column.heap_bytes(), bytes);
+            for op in [Op::Eq, Op::Ne, Op::Gt, Op::Ge, Op::Lt, Op::Le] {
+                for threshold in [low, high, 0] {
+                    let mut expected = Mask::default();
+                    expected.set(0, op.compare(low, threshold));
+                    expected.set(1023, op.compare(high, threshold));
+                    assert_eq!(column.select(mask, op, threshold), expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn budget_overflow_discards_all_rows() {
+        let capture = Capture {
+            field: "lastupdate",
+            op: Op::Lt,
+            threshold: 5,
+            data: Mutex::new(Some(Data {
+                rows: Vec::new(),
+                bytes: LIMIT - 10,
+            })),
+        };
+        let mut row = Box::new([0; 1024]);
+        row[0] = 9;
+        capture.add(Region(0, 0), Mask::FULL, row);
+        assert!(capture.data.into_inner().unwrap().is_none());
+    }
+}

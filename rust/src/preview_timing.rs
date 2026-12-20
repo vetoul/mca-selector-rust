@@ -22,6 +22,9 @@ impl Timing {
             done: false,
         }
     }
+    pub fn trace(&self) -> crate::trace::Trace {
+        self.log.clone()
+    }
     pub fn transition(&mut self, name: &'static str) {
         self.transition = Some((name, Instant::now()));
     }

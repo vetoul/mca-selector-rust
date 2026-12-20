@@ -458,6 +458,7 @@ impl Studio {
                             if let Some(t) = &mut self.timing {
                                 t.indexed(&world);
                             }
+                            self.filter.index.clear();
                             self.world = Some(world);
                             self.apply(self.selected.clone());
                             self.hover = None;
@@ -490,6 +491,7 @@ impl Studio {
                             if let Some(t) = &mut self.timing {
                                 t.indexed(&world);
                             }
+                            self.filter.index.clear();
                             self.world = Some(world);
                             self.apply(Arc::default());
                             self.undo.clear();
@@ -566,6 +568,7 @@ impl Studio {
                             self.status = "Selection updated".into();
                         }
                         Ok(Update::Cleared(count)) => {
+                            self.filter.index.clear();
                             self.reset_tiles();
                             self.status = format!(
                                 "Cleared {count} cached tile{}",

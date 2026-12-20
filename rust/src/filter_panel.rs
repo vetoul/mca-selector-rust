@@ -1,7 +1,7 @@
 //! Desktop query state and its cancellable background job. Selection history
 //! receives a single completed mask, never a partially processed batch.
 use super::*;
-use mca_selector::query::{Progress, Query};
+use mca_selector::query::{FilterIndex, Progress, Query};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Purpose {
@@ -13,6 +13,7 @@ pub(super) enum Purpose {
 
 #[derive(Clone)]
 pub(super) struct Filter {
+    pub index: Arc<FilterIndex>,
     pub query: String,
     pub radius: String,
     pub within: bool,
@@ -22,6 +23,7 @@ pub(super) struct Filter {
 impl Default for Filter {
     fn default() -> Self {
         Self {
+            index: Arc::default(),
             query: "InhabitedTime < 1200".into(),
             radius: "0".into(),
             within: false,
@@ -33,7 +35,7 @@ impl Default for Filter {
 impl Filter {
     fn execute(
         &self,
-        world: &World,
+        world: &Arc<World>,
         selection: &Selection,
         progress: &Progress,
         purpose: Purpose,
@@ -60,7 +62,12 @@ impl Filter {
             );
             world.selected(selection)
         } else {
-            Query::parse(&self.query)?.run_with_progress(world, limit, progress)?
+            let query = Query::parse(&self.query)?;
+            if purpose == Purpose::Select {
+                self.index.select(&query, world, limit, progress)?
+            } else {
+                query.run_with_progress(world, limit, progress)?
+            }
         };
         if radius != 0 {
             matches = matches.expand_while(radius, || !progress.cancelled())?;
@@ -93,6 +100,7 @@ impl Studio {
             return;
         };
         let filter = self.filter.clone();
+        let trace = self.timing.as_ref().map(|t| t.trace());
         let selection = self.selected.clone();
         let progress = Arc::new(Progress::default());
         self.filtering = Some(progress.clone());
@@ -103,7 +111,18 @@ impl Studio {
                 "Filtering chunks…"
             },
             move || {
+                let start = std::time::Instant::now();
                 let found = filter.execute(&world, &selection, &progress, purpose)?;
+                if purpose == Purpose::Select
+                    && let Some(trace) = trace
+                {
+                    trace.event(format_args!(
+                        "desktop_filter elapsed_ms={:.2} indexed={} column_bytes={}",
+                        start.elapsed().as_secs_f64() * 1000.,
+                        progress.used_index(),
+                        filter.index.bytes()
+                    ));
+                }
                 Ok(match purpose {
                     Purpose::Export => Update::FilteredOutput(Command::ExportMatches, found),
                     Purpose::Trim => Update::FilteredOutput(Command::TrimMatches, found),
@@ -237,12 +256,13 @@ mod tests {
     use super::{Combine, Filter, Progress, Purpose, Query, Selection, World};
     use anyhow::Result;
     use mca_selector::fixture;
+    use std::sync::Arc;
     #[test]
     fn scope_survives_radius_and_cancellation() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let path = tmp.path().join("region-test");
         fixture::generate(&path, 2, false)?;
-        let w = World::open(&path)?;
+        let w = Arc::new(World::open(&path)?);
         let mut limit = Selection::default();
         limit.set(-1, 0, true);
         limit.set(0, 0, true);
@@ -252,6 +272,7 @@ mod tests {
             within: true,
             mode: Combine::Replace,
             options: true,
+            index: Arc::default(),
         };
         let track = Progress::default();
         assert_eq!(f.execute(&w, &limit, &track, Purpose::Select)?, limit);
@@ -302,7 +323,7 @@ mod tests {
         let tmp = tempfile::tempdir()?;
         let source = tmp.path().join("source");
         fixture::generate(&source, 2, false)?;
-        let w = World::open(&source)?;
+        let w = Arc::new(World::open(&source)?);
         let mut map = Selection::default();
         map.set(-1, 0, true);
         map.set(5, 5, true);

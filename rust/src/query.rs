@@ -21,6 +21,7 @@ use std::{
 pub struct Progress {
     stopped: AtomicBool,
     finished: AtomicUsize,
+    indexed: AtomicBool,
 }
 impl Progress {
     pub(crate) fn finish_region(&self) {
@@ -31,6 +32,9 @@ impl Progress {
     }
     pub fn cancelled(&self) -> bool {
         self.stopped.load(Ordering::Relaxed)
+    }
+    pub fn used_index(&self) -> bool {
+        self.indexed.load(Ordering::Relaxed)
     }
     pub fn completed(&self) -> usize {
         self.finished.load(Ordering::Relaxed)
@@ -52,6 +56,10 @@ struct Fields {
     Status: Option<String>,
     Level: Option<Box<Fields>>,
 }
+
+#[path = "query_index.rs"]
+mod index;
+pub use index::FilterIndex;
 
 #[path = "query_syntax.rs"]
 pub mod syntax;
@@ -581,7 +589,7 @@ impl Query {
         Ok(Self { expr, needs })
     }
     pub fn run(&self, world: &World, limit: Option<&Selection>) -> Result<Selection> {
-        self.run_inner(world, limit, false, None)
+        self.run_inner(world, limit, false, None, None)
     }
     pub fn run_with_progress(
         &self,
@@ -589,12 +597,12 @@ impl Query {
         limit: Option<&Selection>,
         progress: &Progress,
     ) -> Result<Selection> {
-        self.run_inner(world, limit, false, Some(progress))
+        self.run_inner(world, limit, false, Some(progress), None)
     }
     /// Include empty coordinates for interchange with Java selection files.
     /// Editing and rendering operate on present terrain only.
     pub fn select(&self, world: &World, limit: Option<&Selection>) -> Result<Selection> {
-        self.run_inner(world, limit, true, None)
+        self.run_inner(world, limit, true, None, None)
     }
     fn run_inner(
         &self,
@@ -602,6 +610,7 @@ impl Query {
         limit: Option<&Selection>,
         all_slots: bool,
         progress: Option<&Progress>,
+        capture: Option<&index::Capture>,
     ) -> Result<Selection> {
         let check = || -> Result<()> {
             ensure!(
@@ -674,6 +683,7 @@ impl Query {
                 let mut sidecar = None;
                 let mut poi_file = None;
                 let (mut buf, mut nbt) = (Vec::new(), Vec::new());
+                let mut values = capture.map(|_| Box::new([0i64; 1024]));
                 for i in file.scan_order(pending) {
                     check()?;
                     let (x, z) = pos.chunk(i);
@@ -696,6 +706,12 @@ impl Query {
                     rec.method = method;
                     if n.fields {
                         rec.fields = fastnbt::from_bytes(bytes)?;
+                    }
+                    if let (Some(index), Some(row)) = (capture, &mut values) {
+                        let v = rec.number(index.field);
+                        row[i] = v;
+                        selected.set(i, index.op.compare(v, index.threshold));
+                        continue;
                     }
                     if (n.fields || n.method)
                         && let Some(hit) = self.expr.evaluate(&rec, Phase::Metadata)?
@@ -753,6 +769,9 @@ impl Query {
                             .evaluate(&rec, Phase::Full)?
                             .context("incomplete filter evaluation")?,
                     );
+                }
+                if let (Some(index), Some(row)) = (capture, values) {
+                    index.add(pos, mask, row);
                 }
                 Ok((pos, selected))
             })
