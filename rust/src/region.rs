@@ -19,6 +19,7 @@ pub struct Entry {
 }
 
 struct Header {
+    size: u64,
     mask: Mask,
     slots: Box<[Entry; 1024]>,
     order: Vec<u16>,
@@ -32,6 +33,7 @@ pub struct Reader {
     order: Vec<u16>,
     file: std::io::BufReader<File>,
     cursor: u64,
+    size: u64,
     decoder: Option<Decompressor>,
 }
 
@@ -46,7 +48,12 @@ impl Reader {
     }
     fn open_file(path: &Path, pos: Region) -> Result<Self> {
         let mut file = File::open(path)?;
-        let Header { mask, slots, order } = Self::header(&mut file)?;
+        let Header {
+            size,
+            mask,
+            slots,
+            order,
+        } = Self::header(&mut file)?;
         Ok(Self {
             pos,
             path: path.to_owned(),
@@ -55,6 +62,7 @@ impl Reader {
             order,
             file: std::io::BufReader::with_capacity(256 * 1024, file),
             cursor: 8192,
+            size,
             decoder: None,
         })
     }
@@ -81,7 +89,7 @@ impl Reader {
             let count = loc as u8;
             let end = start + count as u32;
             ensure!(
-                start >= 2 && count > 0 && u64::from(end) * SECTOR as u64 <= size,
+                start >= 2 && count > 0 && u64::from(end) <= size.div_ceil(SECTOR as u64),
                 "invalid sector range in slot {i}"
             );
             *slot = Entry {
@@ -102,7 +110,31 @@ impl Reader {
             }),
             "overlapping chunk sectors"
         );
-        Ok(Header { mask, slots, order })
+        // Some third-party writers omit zero padding after the last
+        // compressed stream. Accept only a complete length-prefixed record
+        // and only when the last allocated sector actually begins in the file.
+        if let Some(&last) = order.last() {
+            let entry = slots[last as usize];
+            let start = u64::from(entry.sector) * SECTOR as u64;
+            if start + u64::from(entry.sectors) * SECTOR as u64 > size {
+                file.seek(std::io::SeekFrom::Start(start))?;
+                let mut prefix = [0u8; 5];
+                file.read_exact(&mut prefix)
+                    .context("truncated final record prefix")?;
+                let n = u64::from(be(&prefix));
+                ensure!(
+                    n > 0 && n + 4 <= size - start,
+                    "truncated final record at slot {last}"
+                );
+                file.seek(std::io::SeekFrom::Start(2 * SECTOR as u64))?;
+            }
+        }
+        Ok(Header {
+            size,
+            mask,
+            slots,
+            order,
+        })
     }
 
     /// A detached list (at most 2 KiB) lets callers decode with the same
@@ -128,10 +160,17 @@ impl Reader {
                 .seek_relative(offset as i64 - self.cursor as i64)?;
         }
         self.cursor = offset;
-        Ok(slot.sectors as usize * SECTOR)
+        Ok(self.record_size(slot))
     }
 
-    /// Reads a complete allocated record including padding, preserving payload bytes on copies.
+    fn record_size(&self, slot: Entry) -> usize {
+        let available = self
+            .size
+            .saturating_sub(u64::from(slot.sector) * SECTOR as u64);
+        available.min(u64::from(slot.sectors) * SECTOR as u64) as usize
+    }
+
+    /// Reads the record with all available padding, preserving payload bytes on copies.
     pub fn raw(&mut self, i: usize, buf: &mut Vec<u8>) -> Result<u8> {
         buf.resize(self.position_record(i)?, 0);
         self.file.read_exact(buf)?;
@@ -139,9 +178,10 @@ impl Reader {
         self.record_header(i, buf)
     }
     fn record_header(&self, i: usize, buf: &[u8]) -> Result<u8> {
+        ensure!(buf.len() >= 5, "truncated record header at slot {i}");
         let length = be(buf) as usize;
         ensure!(
-            length > 0 && length <= self.slots[i].sectors as usize * SECTOR - 4,
+            length > 0 && length <= self.record_size(self.slots[i]).saturating_sub(4),
             "invalid payload length in {} slot {i}",
             self.path.display()
         );
@@ -463,6 +503,51 @@ pub fn encode_as(nbt: &[u8], method: u8) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn accept_missing_final_padding_but_never_supply_payload_bytes() -> Result<()> {
+        use crate::write_progress::WriteProgress;
+        let temp = tempfile::tempdir()?;
+        let src = temp.path().join("r.0.0.mca");
+        let dst = tempfile::tempdir()?;
+        for sectors in [0, 1, 65] {
+            let body = vec![67u8; sectors * SECTOR + 181];
+            let raw = encode_as(&body, 3)?;
+            let mut writer = Writer::create(&src)?;
+            writer.push(921, 100, &encode_as(&[6; 14], 3)?)?;
+            writer.push(0, 101, &raw)?;
+            writer.finish()?;
+            let data = std::fs::read(&src)?;
+            let start = 3 * SECTOR;
+            let end = start + raw.len();
+            for n in [start, start + 1, start + 4, end - 1] {
+                std::fs::write(&src, &data[..n])?;
+                assert!(
+                    Reader::open(temp.path(), Region(0, 0)).is_err(),
+                    "accepted {n} of {end}"
+                );
+            }
+            for n in [end, end + 101, data.len()] {
+                std::fs::write(&src, &data[..n])?;
+                let mut reader = Reader::open(temp.path(), Region(0, 0))?;
+                let mut scratch = vec![];
+                let mut out = vec![];
+                for slot in [0, 921, 0] {
+                    let (_, decoded) = reader.decode_view(slot, &mut scratch, &mut out)?;
+                    assert_eq!(decoded, if slot == 0 { body.as_slice() } else { &[6; 14] });
+                }
+                reader.decode(0, &mut scratch, &mut out)?;
+                assert_eq!(out, body);
+                assert_eq!(&scratch, &data[start..n]);
+                let replica = reader.copy_intact(dst.path(), &WriteProgress::default())?;
+                drop(replica);
+                let copied = dst.path().join("r.0.0.mca");
+                assert_eq!(std::fs::read(&copied)?, &data[..n]);
+                std::fs::remove_file(copied)?;
+            }
+            std::fs::remove_file(&src)?;
+        }
+        Ok(())
+    }
     #[test]
     fn scans_borrow_without_changing_original_record_edits() -> Result<()> {
         let temp = tempfile::tempdir()?;
