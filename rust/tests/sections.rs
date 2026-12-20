@@ -197,3 +197,113 @@ fn delete_ranges_retain_biomes_and_reject_invalid_requests() -> Result<()> {
     assert!(!overflow.exists());
     Ok(())
 }
+
+fn grid_world(path: &Path, size: usize, from: i8, marker: i32) -> Result<World> {
+    let dir = path.join("region");
+    fs::create_dir_all(&dir)?;
+    let mut writer = Writer::create(&dir.join("r.0.0.mca"))?;
+    let cells = (0..size).map(|i| marker + i as i32).collect::<Vec<_>>();
+    let level = nbt!({"DataVersion":if size==1536 {2694} else {2586},
+         "Level":{"xPos":0,"zPos":0,"Biomes":fastnbt::IntArray::new(cells),
+          "Sections":[{"Y":from,"Palette":[{"Name":"minecraft:stone"}],"source":marker}]}});
+    writer.push(0, 42, &encode(&fastnbt::to_bytes(&level)?)?)?;
+    writer.finish()?;
+    World::open(path)
+}
+
+#[test]
+fn three_dimensional_biome_rows_follow_partial_transfers() -> Result<()> {
+    for (size, bottom, source_y, dy) in [
+        (1024, 0, 6, -3),
+        (1024, 0, 0, 15),
+        (1536, -4, -2, 2),
+        (1536, -4, 0, -4),
+    ] {
+        let tmp = tempfile::tempdir()?;
+        let src = grid_world(&tmp.path().join("src"), size, source_y, 10000)?;
+        let dst = grid_world(&tmp.path().join("dst"), size, 10, 20000)?;
+        let range = Sections::parse(&source_y.to_string(), dy)?;
+        for x in [0, 1] {
+            let out = tmp.path().join(format!("world{x}"));
+            apply(
+                &dst,
+                &selected(),
+                Edit::Paste {
+                    source: &src,
+                    offset: (x, 0),
+                    destination: None,
+                    overwrite: true,
+                    sections: Some(&range),
+                },
+                &out,
+            )?;
+            let root = read(&out, "region", x)?;
+            let body = get(&root, "Level").unwrap();
+            let Some(Value::IntArray(cells)) = get(body, "Biomes") else {
+                panic!()
+            };
+            assert_eq!(cells.len(), size);
+            for (i, &v) in cells.iter().enumerate() {
+                let y = i as i32 / 64 + bottom;
+                let expected = if y == i32::from(source_y) + dy {
+                    10000 + i as i32 - 64 * dy
+                } else if x == 0 {
+                    20000 + i as i32
+                } else {
+                    0
+                };
+                assert_eq!(v, expected, "cell {i} in {size} grid, offset {dy}");
+            }
+            let moved = list(body, "Sections")
+                .iter()
+                .find(|s| get(s, "source") == Some(&nbt!(10000)))
+                .unwrap();
+            assert_eq!(get(moved, "Y"), Some(&nbt!(source_y + dy as i8)));
+        }
+    }
+    Ok(())
+}
+#[test]
+fn legacy_grid_conflicts_and_out_of_height_shifts_abort_staging() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let src = grid_world(&tmp.path().join("src"), 1024, 0, 10000)?;
+    let dst = grid_world(&tmp.path().join("dst"), 1024, 2, 20000)?;
+    let before = fs::read(dst.root.join("region/r.0.0.mca"))?;
+    for (size, dy) in [(1024, -1), (1024, 16), (256, 0), (1000, 0)] {
+        let other = grid_world(
+            &tmp.path().join(format!("test-{size}-{dy}")),
+            size,
+            0,
+            10000,
+        )?;
+        let range = Sections::parse("0", dy)?;
+        let out = tmp.path().join("output");
+        assert!(
+            apply(
+                &dst,
+                &selected(),
+                Edit::Paste {
+                    source: &other,
+                    offset: (0, 0),
+                    destination: None,
+                    overwrite: true,
+                    sections: Some(&range)
+                },
+                &out
+            )
+            .is_err()
+        );
+        assert!(!out.exists());
+    }
+    let clear = Changes::parse("DeleteSections=0", false)?;
+    let out = tmp.path().join("cleared");
+    apply(&src, &selected(), Edit::Change(&clear), &out)?;
+    let input = read(&src.root, "region", 0)?;
+    let copy = read(&out, "region", 0)?;
+    assert_eq!(
+        get(get(&input, "Level").unwrap(), "Biomes"),
+        get(get(&copy, "Level").unwrap(), "Biomes")
+    );
+    assert_eq!(before, fs::read(dst.root.join("region/r.0.0.mca"))?);
+    Ok(())
+}

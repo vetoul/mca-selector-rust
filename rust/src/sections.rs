@@ -79,7 +79,13 @@ fn base_y(tags: &Tags) -> Result<i32> {
     Ok(tags
         .get("yPos")
         .and_then(Value::as_i64)
-        .unwrap_or(0)
+        .unwrap_or(
+            if matches!(tags.get("Biomes"),Some(Value::IntArray(b)) if b.len()==1536) {
+                -4
+            } else {
+                0
+            },
+        )
         .try_into()?)
 }
 pub(crate) fn invalidate(t: &mut Tags) {
@@ -98,7 +104,68 @@ pub(crate) fn invalidate(t: &mut Tags) {
     }
 }
 
+// In 1.15–1.17, each consecutive 4 × 4 × 4 biome grid describes a
+// 16-block-high section. Earlier 256-column maps have no vertical component.
+const BIOME_CELLS: usize = 64;
+fn biome_layers(t: &Tags) -> Result<Option<usize>> {
+    match t.get("Biomes") {
+        None => Ok(None),
+        Some(Value::ByteArray(b)) if b.len() == 256 => Ok(None),
+        Some(Value::IntArray(b)) if b.len() == 256 => Ok(None),
+        Some(Value::IntArray(b)) if matches!(b.len(), 1024 | 1536) => {
+            Ok(Some(b.len() / BIOME_CELLS))
+        }
+        _ => bail!("unsupported legacy biome array shape"),
+    }
+}
 impl Sections {
+    fn move_biomes(&self, t: &mut Tags) -> Result<()> {
+        let Some(layers) = biome_layers(t)? else {
+            return Ok(());
+        };
+        let bottom = base_y(t)?;
+        let Some(Value::IntArray(biomes)) = t.get_mut("Biomes") else {
+            unreachable!()
+        };
+        let mut moved = vec![0; biomes.len()];
+        for (i, src) in biomes.as_chunks::<BIOME_CELLS>().0.iter().enumerate() {
+            let y = bottom
+                .checked_add(i as i32)
+                .context("invalid biome height")?;
+            let j = i as i32 + self.shift;
+            if self.contains(y) && (0..layers as i32).contains(&j) {
+                let start = j as usize * BIOME_CELLS;
+                moved[start..start + BIOME_CELLS].copy_from_slice(src);
+            }
+        }
+        *biomes = fastnbt::IntArray::new(moved);
+        Ok(())
+    }
+    fn merge_biomes(&self, s: &Tags, d: &mut Tags, bottom: i32) -> Result<()> {
+        let layers = biome_layers(s)?;
+        ensure!(
+            layers == biome_layers(d)?,
+            "incompatible legacy biome grids"
+        );
+        if layers.is_none() {
+            return Ok(());
+        }
+        let (Some(Value::IntArray(src)), Some(Value::IntArray(dst))) =
+            (s.get("Biomes"), d.get_mut("Biomes"))
+        else {
+            unreachable!()
+        };
+        for (i, row) in dst.as_chunks_mut::<BIOME_CELLS>().0.iter_mut().enumerate() {
+            let y = bottom
+                .checked_add(i as i32)
+                .context("invalid biome height")?;
+            if !self.included(y, Role::Destination) {
+                let start = i * BIOME_CELLS;
+                row.copy_from_slice(&src[start..start + BIOME_CELLS]);
+            }
+        }
+        Ok(())
+    }
     pub fn parse(input: &str, shift: i32) -> Result<Self> {
         ensure!(
             (-255..=255).contains(&shift),
@@ -175,10 +242,9 @@ impl Sections {
             return Ok(changed);
         }
         if layer == "region" && role != Role::Clear {
-            ensure!(
-                !matches!(t.get("Biomes"),Some(Value::IntArray(v)) if v.len()>256),
-                "section import does not handle legacy 3D biome arrays"
-            );
+            if role == Role::Source {
+                self.move_biomes(t)?;
+            }
             if !self.all() {
                 for key in ["structures", "Structures"] {
                     if let Some(Value::Compound(tags)) = t.get(key) {
@@ -192,6 +258,12 @@ impl Sections {
                 }
             }
         }
+        let legacy_limits = if layer == "region" && role == Role::Source {
+            let bottom = base_y(t)?;
+            biome_layers(t)?.map(|n| bottom..bottom.saturating_add(n as i32))
+        } else {
+            None
+        };
         for &name in LISTS {
             let Some(value) = t.get_mut(name) else {
                 continue;
@@ -214,6 +286,18 @@ impl Sections {
                     let Value::Compound(section) = &mut entry else {
                         bail!("invalid section")
                     };
+                    if let Some(limits) = &legacy_limits
+                        && !limits.contains(&y.checked_add(dy).context("section overflow")?)
+                    {
+                        // Edge sections containing only lighting are discarded on relight.
+                        if section
+                            .keys()
+                            .all(|k| matches!(k.as_str(), "Y" | "BlockLight" | "SkyLight"))
+                        {
+                            continue;
+                        }
+                        bail!("terrain section {y} would leave its legacy biome grid");
+                    }
                     if dy != 0 {
                         section.insert(
                             "Y".into(),
@@ -308,6 +392,7 @@ impl Sections {
         if layer == "region" {
             let bottom = base_y(s)?;
             ensure!(bottom == base_y(d)?, "different dimension minimum heights");
+            self.merge_biomes(s, d, bottom)?;
             for &name in INDEXED {
                 if let Some(Value::List(rows)) = s.remove(name) {
                     let Value::List(to) = d
