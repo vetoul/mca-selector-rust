@@ -87,7 +87,8 @@ mod world_paths;
 use inputs::{Editing, Field};
 use map_controls::{Control, Settings};
 use tag_editor::{Editor, Tool};
-use ui_language::{panel_width, tr};
+use ui_language::panel_width;
+pub(crate) use ui_language::tr;
 
 const BASE: u32 = 0x10171f;
 const PANEL: u32 = 0x18212b;
@@ -419,11 +420,11 @@ impl Studio {
         self.status = label.to_owned();
         self.error = false;
         let tx = self.tx.clone();
-        std::thread::spawn(move || {
+        std::thread::spawn(ui_language::worker(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("Background task failed")));
             let _ = tx.try_send(Message::Job(result));
-        });
+        }));
     }
     fn reset_tiles(&mut self) {
         self.epoch += 1;

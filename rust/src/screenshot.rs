@@ -72,7 +72,8 @@ impl Studio {
             let image = frame.context("Could not render the map screenshot")?;
             let crop = Crop::new(bounds, scale, image.dimensions())?;
             let Some(path) = rfd::FileDialog::new()
-                .add_filter("PNG screenshot", &["png"])
+                .set_title(tr("Save screenshot"))
+                .add_filter("PNG", &["png"])
                 .set_file_name("map-view.png")
                 .save_file()
             else {

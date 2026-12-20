@@ -1,3 +1,4 @@
+use crate::desktop::tr;
 use crate::input_paths::InputPaths;
 use anyhow::{Context, Result};
 use gpui::RenderImage;
@@ -23,8 +24,8 @@ pub enum ScriptTarget {
 
 pub fn load_script(target: ScriptTarget) -> Result<Update> {
     let Some(path) = rfd::FileDialog::new()
-        .set_title("Open a local script")
-        .add_filter("NBT scripts", &["rhai", "groovy", "txt"])
+        .set_title(tr("Open a local script"))
+        .add_filter("Rhai / Groovy / TXT", &["rhai", "groovy", "txt"])
         .pick_file()
     else {
         return Ok(Update::Cancelled);
@@ -146,8 +147,8 @@ pub fn save_document(
 ) -> Result<Update> {
     anyhow::ensure!(document.dirty(), "No tag changes to save");
     let Some(path) = rfd::FileDialog::new()
-        .set_title("Save as a new world outside the original")
-        .set_file_name("Edited chunk")
+        .set_title(tr("Save as a new world outside the original"))
+        .set_file_name(tr("Edited chunk"))
         .save_file()
     else {
         return Ok(Update::Cancelled);
@@ -298,7 +299,8 @@ pub fn load_selection(
     progress: &mca_selector::query::Progress,
 ) -> Result<Update> {
     let Some(path) = rfd::FileDialog::new()
-        .add_filter("MCA selection", &["csv"])
+        .set_title(tr("Load CSV"))
+        .add_filter("MCA Selector CSV", &["csv"])
         .pick_file()
     else {
         return Ok(Update::Cancelled);
@@ -325,7 +327,7 @@ pub fn run(
     match action {
         Command::Open => {
             return world_dialog(tools.saves_folder.as_deref())
-                .set_title("Open a Java world or region directory")
+                .set_title(tr("Open a Java world or region directory"))
                 .pick_folder()
                 .map_or(Ok(Update::Cancelled), open);
         }
@@ -342,7 +344,7 @@ pub fn run(
     }
     if matches!(action, Command::Source) {
         let Some(path) = world_dialog(tools.saves_folder.as_deref())
-            .set_title("Choose a source world or dimension")
+            .set_title(tr("Choose a source world or dimension"))
             .pick_folder()
         else {
             return Ok(Update::Cancelled);
@@ -403,48 +405,50 @@ pub fn run(
     };
     let path = match action {
         Command::Save => dialog
-            .add_filter("MCA selection", &["csv"])
+            .set_title(tr("Save CSV"))
+            .add_filter("MCA Selector CSV", &["csv"])
             .set_file_name("selection.csv")
             .save_file(),
         Command::Image => dialog
-            .add_filter("PNG map", &["png"])
+            .set_title(tr("Save PNG"))
+            .add_filter("PNG", &["png"])
             .set_file_name("map.png")
             .save_file(),
         Command::ExportMatches | Command::TrimMatches => {
-            let measure = if count == 1 {
-                "matching chunk"
-            } else {
-                "matching chunks"
-            };
             let (title, name) = if matches!(action, Command::ExportMatches) {
                 (
-                    format!("Export {count} {measure} to a new folder"),
-                    "Matching chunks",
+                    tr("Export matching chunks to a new folder ({count})"),
+                    tr("Matching chunks"),
                 )
             } else {
                 (
-                    format!("Save a new world without {count} {measure}"),
-                    "Trimmed world",
+                    tr("Save a new world without matching chunks ({count})"),
+                    tr("Trimmed world"),
                 )
             };
-            dialog.set_title(title).set_file_name(name).save_file()
+            dialog
+                .set_title(title.replace("{count}", &count.to_string()))
+                .set_file_name(name)
+                .save_file()
         }
         Command::Export => dialog
-            .set_title("Choose a new directory name for selected chunks")
-            .set_file_name("Selected chunks")
+            .set_title(tr("Choose a new directory name for selected chunks"))
+            .set_file_name(tr("Selected chunks"))
             .save_file(),
         Command::Paste | Command::Change | Command::Swap | Command::Compact => dialog
-            .set_title("Save as a new world outside the original")
+            .set_title(tr("Save as a new world outside the original"))
             .set_file_name(match action {
-                Command::Paste => "Imported world",
-                Command::Swap => "Swapped world",
-                Command::Compact => "Compacted world",
-                _ => "Edited world",
+                Command::Paste => tr("Imported world"),
+                Command::Swap => tr("Swapped world"),
+                Command::Compact => tr("Compacted world"),
+                _ => tr("Edited world"),
             })
             .save_file(),
         Command::Delete => dialog
-            .set_title("Choose a new directory for the world without selected chunks")
-            .set_file_name("Trimmed world")
+            .set_title(tr(
+                "Choose a new directory for the world without selected chunks",
+            ))
+            .set_file_name(tr("Trimmed world"))
             .save_file(),
         _ => unreachable!(),
     };

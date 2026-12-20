@@ -1,5 +1,5 @@
-//! The GPUI event loop owns the active language. Map workers and CLI
-//! operations keep language-independent keys and never touch UI state.
+//! The GPUI event loop owns the active language. Dialog workers take an
+//! immutable snapshot. Map workers and the CLI use language-independent keys.
 use super::*;
 use crate::language::LANGUAGES;
 use std::cell::RefCell;
@@ -169,15 +169,25 @@ impl Text {
     }
 }
 
-thread_local! {static CURRENT:RefCell<Text>=RefCell::new(Text::default());}
+thread_local! {static CURRENT: RefCell<Arc<Text>> = RefCell::default();}
+
+/// Capture now, on the UI thread. Each job runs on a fresh thread, so
+/// this copy cannot affect another job or a subsequent language change.
+pub(super) fn worker<T>(job: impl FnOnce() -> T) -> impl FnOnce() -> T {
+    let snapshot = CURRENT.with_borrow(Arc::clone);
+    move || {
+        CURRENT.set(snapshot);
+        job()
+    }
+}
 
 pub(super) fn set(index: usize) {
-    CURRENT.with_borrow_mut(|t| *t = Text::load(index));
+    CURRENT.set(Arc::new(Text::load(index)));
 }
 pub(super) fn current() -> usize {
     CURRENT.with_borrow(|t| t.index)
 }
-pub(super) fn tr(value: &str) -> &str {
+pub(crate) fn tr(value: &str) -> &str {
     CURRENT
         .with_borrow(|t| t.labels.get(value).copied())
         .unwrap_or(value)
@@ -248,6 +258,67 @@ impl Studio {
 mod tests {
     use super::{LABELS, LANGUAGES, Text};
     use std::collections::HashSet;
+    #[test]
+    fn background_dialogs_use_the_language_at_launch() {
+        use super::{current, set, tr, worker};
+        for (index, language) in LANGUAGES.iter().enumerate() {
+            set(index);
+            let job = worker(move || {
+                assert_eq!(current(), index);
+                for key in [
+                    "Edited chunk",
+                    "Matching chunks",
+                    "Selected chunks",
+                    "Trimmed world",
+                    "Imported world",
+                    "Swapped world",
+                    "Compacted world",
+                    "Edited world",
+                ] {
+                    let suggestion = tr(key);
+                    assert_eq!(suggestion.trim(), suggestion);
+                    assert!(!suggestion.is_empty() && !suggestion.ends_with('.'));
+                    assert!(!suggestion.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']));
+                    assert!(!suggestion.chars().any(char::is_control));
+                    if index != 0 {
+                        assert_ne!(suggestion, key);
+                    }
+                }
+                for key in [
+                    "Open a Java world or region directory",
+                    "Choose a source world or dimension",
+                    "Choose the source world or dimension for the Java selection",
+                    "Save as a new world outside the original",
+                    "Choose a new directory name for selected chunks",
+                    "Choose a new directory for the world without selected chunks",
+                    "Open a local script",
+                    "Load CSV",
+                    "Save CSV",
+                    "Save PNG",
+                    "Save screenshot",
+                    "Export matching chunks to a new folder ({count})",
+                    "Save a new world without matching chunks ({count})",
+                ] {
+                    let title = tr(key);
+                    assert!(!title.trim().is_empty() && !title.contains('\0'));
+                    if index == 0 {
+                        assert_eq!(title, key);
+                    } else {
+                        assert_ne!(title, key, "{} {key}", language.code);
+                    }
+                    assert_eq!(
+                        title.matches("{count}").count(),
+                        key.matches("{count}").count()
+                    );
+                }
+            });
+            let next = (index + 1) % LANGUAGES.len();
+            set(next);
+            std::thread::spawn(job).join().unwrap();
+            assert_eq!(current(), next);
+        }
+    }
+
     #[test]
     fn keep_input_syntax_in_translated_hints() {
         for (source, tokens) in [
