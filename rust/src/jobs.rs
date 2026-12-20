@@ -4,7 +4,7 @@ use mca_selector::{
     fixture,
     operations::{self, Changes, Edit},
     overlay::Overlay,
-    selection::{Region, Selection},
+    selection::{Combine, Region, Selection},
     tiles::{self, Tiles},
     world::World,
 };
@@ -57,7 +57,7 @@ pub fn load_script(target: ScriptTarget) -> Result<Update> {
 pub enum Update {
     Script(ScriptTarget, String, String),
     Opened(Arc<World>),
-    Selection(Selection),
+    Selection(Arc<Selection>, Selection),
     Copied(Clipboard),
     Published(crate::clipboard::Publication),
     Placement(Clipboard),
@@ -108,7 +108,7 @@ pub enum Command {
     Open,
     Demo,
     Dimension,
-    Load,
+    Load(Combine),
     Save,
     Export,
     Delete,
@@ -208,11 +208,12 @@ pub fn run(
                 .map_or(Ok(Update::Cancelled), open);
         }
         Command::Demo => return demo(),
-        Command::Load => {
+        Command::Load(mode) => {
             let Some(p) = dialog.add_filter("MCA selection", &["csv"]).pick_file() else {
                 return Ok(Update::Cancelled);
             };
-            return Ok(Update::Selection(Selection::load(&p)?));
+            let merged = selection.combine(Selection::load(&p)?, mode);
+            return Ok(Update::Selection(selection, merged));
         }
         _ => {}
     }

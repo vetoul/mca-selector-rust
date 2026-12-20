@@ -8,6 +8,7 @@ pub(super) struct Filter {
     pub query: String,
     pub radius: String,
     pub within: bool,
+    pub mode: Combine,
     pub options: bool,
 }
 impl Default for Filter {
@@ -16,6 +17,7 @@ impl Default for Filter {
             query: "InhabitedTime < 1200".into(),
             radius: "0".into(),
             within: false,
+            mode: Combine::Replace,
             options: false,
         }
     }
@@ -58,7 +60,11 @@ impl Filter {
             }
             matches = world.selected(&matches);
         }
-        Ok(matches)
+        Ok(if expand_only {
+            matches
+        } else {
+            selection.combine(matches, self.mode)
+        })
     }
 }
 impl Studio {
@@ -81,7 +87,7 @@ impl Studio {
             },
             move || {
                 let found = filter.execute(&world, &selection, &progress, expand_only)?;
-                Ok(Update::Selection(found))
+                Ok(Update::Selection(selection, found))
             },
         );
     }
@@ -152,7 +158,7 @@ impl Studio {
 
 #[cfg(test)]
 mod tests {
-    use super::{Filter, Progress, Query, Selection, World};
+    use super::{Combine, Filter, Progress, Query, Selection, World};
     use anyhow::Result;
     use mca_selector::fixture;
     #[test]
@@ -168,6 +174,7 @@ mod tests {
             query: "xPos = 0 AND zPos = 0".into(),
             radius: "1".into(),
             within: true,
+            mode: Combine::Replace,
             options: true,
         };
         let track = Progress::default();
@@ -189,6 +196,12 @@ mod tests {
             w.count_selected(&f.execute(&w, &inverted, &Progress::default(), true)?),
             w.count
         );
+        f.mode = Combine::Subtract;
+        f.radius = "0".into();
+        let removed = f.execute(&w, &limit, &Progress::default(), false)?;
+        assert!(removed.contains(-1, 0) && !removed.contains(0, 0));
+        f.mode = Combine::Add;
+        assert_eq!(f.execute(&w, &removed, &Progress::default(), false)?, limit);
         f.radius = "129".into();
         assert!(f.execute(&w, &limit, &Progress::default(), false).is_err());
         track.cancel();

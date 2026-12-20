@@ -5,7 +5,7 @@ use crate::{
 use gpui::{prelude::*, *};
 use mca_selector::tiles::{Display, VerticalView};
 use mca_selector::{
-    selection::{Region, Selection},
+    selection::{Combine, Region, Selection},
     world::World,
 };
 use std::{
@@ -84,6 +84,7 @@ enum Action {
     CancelFilter,
     Grow,
     Within,
+    Combine(Combine),
     FilterOptions,
     Pan,
     Brush,
@@ -308,6 +309,7 @@ impl Studio {
                         Ok(Update::Opened(world)) => {
                             self.reset_tiles(win);
                             self.filter.within = false;
+                            self.filter.mode = Combine::Replace;
                             self.camera.fit(&world);
                             self.status = "World ready".into();
                             self.world = Some(world);
@@ -371,7 +373,13 @@ impl Studio {
                             self.editing = None;
                             self.status = format!("Saved {}", path.display());
                         }
-                        Ok(Update::Selection(s)) => {
+                        Ok(Update::Selection(original, s)) => {
+                            if !Arc::ptr_eq(&original, &self.selected) {
+                                self.status =
+                                    "Selection changed while loading. Kept the current selection."
+                                        .into();
+                                continue;
+                            }
                             self.change(s);
                             self.status = "Selection updated".into();
                         }
@@ -543,6 +551,7 @@ impl Studio {
                     scan.cancel();
                 }
             }
+            Action::Combine(mode) => self.filter.mode = mode,
             Action::Within => self.filter.within = !self.filter.within,
             Action::FilterOptions => self.filter.options = !self.filter.options,
             Action::Job(cmd) => {
@@ -550,7 +559,7 @@ impl Studio {
                     Command::Dimension => "Switching dimension…",
                     Command::Demo => "Preparing generated terrain…",
                     Command::Open => "Opening world…",
-                    Command::Load => "Loading selection…",
+                    Command::Load(_) => "Loading selection…",
                     Command::Save => "Saving selection…",
                     Command::Image => "Writing image…",
                     Command::Delete => "Creating trimmed copy…",
@@ -897,7 +906,7 @@ fn button(
     name: &'static str,
     action: Action,
     active: bool,
-) -> impl IntoElement {
+) -> impl IntoElement + use<> {
     div()
         .id(name)
         .flex_none()
@@ -1260,9 +1269,27 @@ impl Render for Studio {
                         .child(button(cx, "Undo", Action::Undo, false))
                         .child(button(cx, "Redo", Action::Redo, false)),
                 )
+                .child(label("APPLY FILTER OR CSV"))
+                .child(
+                    row().gap(px(5.)).children(
+                        [
+                            ("Replace", Combine::Replace),
+                            ("Add", Combine::Add),
+                            ("Subtract", Combine::Subtract),
+                        ]
+                        .map(|(name, mode)| {
+                            button(cx, name, Action::Combine(mode), self.filter.mode == mode)
+                        }),
+                    ),
+                )
                 .child(
                     row()
-                        .child(button(cx, "Load CSV", Action::Job(Command::Load), false))
+                        .child(button(
+                            cx,
+                            "Load CSV",
+                            Action::Job(Command::Load(self.filter.mode)),
+                            false,
+                        ))
                         .child(button(cx, "Save CSV", Action::Job(Command::Save), false)),
                 )
                 .child(divider())

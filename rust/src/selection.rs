@@ -92,6 +92,15 @@ impl Mask {
     }
 }
 
+/// How an incoming CSV or completed filter affects the current mask.
+#[derive(Debug, Copy, Clone, Default, Eq, PartialEq)]
+pub enum Combine {
+    #[default]
+    Replace,
+    Add,
+    Subtract,
+}
+
 /// Only deviations from the global selection are stored, even for inverted CSVs.
 #[derive(Default, Debug, Clone, Eq, PartialEq)]
 pub struct Selection {
@@ -100,6 +109,35 @@ pub struct Selection {
 }
 
 impl Selection {
+    pub fn combine(&self, mut incoming: Self, mode: Combine) -> Self {
+        match mode {
+            Combine::Replace => incoming,
+            Combine::Subtract => {
+                incoming.inverted = !incoming.inverted;
+                incoming.clip(self);
+                incoming
+            }
+            // Only exclusions that were absent from both masks survive.
+            Combine::Add if self.inverted => {
+                let mut result = self.clone();
+                result.regions.retain(|&r, excluded| {
+                    *excluded = excluded.intersect(incoming.mask(r).inverted());
+                    !excluded.is_empty()
+                });
+                result
+            }
+            Combine::Add => {
+                for (&r, selected) in &self.regions {
+                    let mut merged = incoming.mask(r);
+                    for (dst, src) in merged.0.iter_mut().zip(selected.0) {
+                        *dst |= src;
+                    }
+                    incoming.set_mask(r, merged);
+                }
+                incoming
+            }
+        }
+    }
     pub fn mask(&self, r: Region) -> Mask {
         let mask = self.regions.get(&r).copied().unwrap_or_default();
         if self.inverted { mask.inverted() } else { mask }
