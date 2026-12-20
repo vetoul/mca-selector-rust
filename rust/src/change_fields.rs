@@ -1,8 +1,11 @@
 //! Typed choices for the native field editor. Keep the text command as the
 //! interchange format and validate it with the same parser as CLI changes.
 use super::Changes;
+#[path = "current_fields.rs"]
+mod current;
 use crate::blocks::split;
 use anyhow::{Context, Result, ensure};
+pub use current::{CODECS, Current};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Input {

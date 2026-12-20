@@ -2,7 +2,7 @@ use crate::{
     region::Reader,
     selection::{Mask, Region, Selection},
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
 use std::{
     collections::BTreeMap,
@@ -211,10 +211,33 @@ impl World {
     }
     pub fn selected(&self, selection: &Selection) -> Selection {
         let mut out = Selection::default();
-        for (&r, &mask) in &self.regions {
-            out.set_mask(r, mask.intersect(selection.mask(r)));
+        // For a few selected chunks, membership lookups avoid walking
+        // every indexed region when opening Tools or the NBT inspector.
+        if !selection.inverted && selection.regions.len() < self.regions.len() {
+            for (&r, &mask) in &selection.regions {
+                if let Some(present) = self.regions.get(&r) {
+                    out.set_mask(r, mask.intersect(*present));
+                }
+            }
+        } else {
+            for (&r, &mask) in &self.regions {
+                out.set_mask(r, mask.intersect(selection.mask(r)));
+            }
         }
         out
+    }
+    pub(crate) fn single_chunk(&self, selection: &Selection) -> Result<(Region, usize)> {
+        ensure!(
+            self.count_selected(selection) == 1,
+            "Select exactly one existing chunk to inspect"
+        );
+        let selected = self.selected(selection);
+        let (&r, mask) = selected
+            .regions
+            .first_key_value()
+            .context("missing selection")?;
+        let i = mask.indices().next().context("empty selection")?;
+        Ok((r, i))
     }
     pub fn count_selected(&self, selection: &Selection) -> u64 {
         let n: u64 = selection

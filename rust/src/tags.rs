@@ -312,16 +312,7 @@ fn relocate_row(root: &mut Value, path: &[String], from: usize, to: Option<usize
 
 impl Document {
     pub fn open(world: &World, selection: &Selection) -> Result<Self> {
-        ensure!(
-            world.count_selected(selection) == 1,
-            "Select exactly one existing chunk to inspect"
-        );
-        let selected = world.selected(selection);
-        let (&r, mask) = selected
-            .regions
-            .first_key_value()
-            .context("missing selection")?;
-        let i = mask.indices().next().context("empty selection")?;
+        let (r, i) = world.single_chunk(selection)?;
         let (x, z) = r.chunk(i);
         let mut layers = vec![];
         for name in LAYERS {
