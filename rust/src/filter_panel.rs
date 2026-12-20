@@ -122,7 +122,13 @@ impl Studio {
                     Action::Within,
                     self.filter.within,
                 ))
-                .child(button(cx, "Grow current selection", Action::Grow, false));
+                .child(button(cx, "Grow current selection", Action::Grow, false))
+                .child(button(
+                    cx,
+                    "Load filter script…",
+                    Action::Script(ScriptTarget::Filter),
+                    false,
+                ));
         } else if changed {
             panel = panel.child(
                 div()

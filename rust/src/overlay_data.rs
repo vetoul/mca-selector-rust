@@ -14,6 +14,7 @@ use std::{collections::HashSet, path::Path};
 #[derive(Debug, PartialEq)]
 pub(crate) enum Data {
     Blocks(HashSet<String>),
+    Script(Box<crate::script::Program>),
     Path {
         layer: String,
         steps: Vec<String>,
@@ -28,6 +29,9 @@ impl Data {
             Metric::Blocks => Ok(Self::Blocks(
                 input.split(',').map(blocks::id).collect::<Result<_>>()?,
             )),
+            Metric::Script => Ok(Self::Script(Box::new(crate::script::Program::compile(
+                input,
+            )?))),
             Metric::Path => {
                 let (layer, tail) = input
                     .split_once('/')
@@ -76,6 +80,7 @@ impl Data {
     pub fn read(&self, root: &Path, r: Region) -> Result<Box<[i64; 1024]>> {
         let layer = match self {
             Self::Blocks(_) => "region",
+            Self::Script(program) => return program.overlay(root, r),
             Self::Path { layer, .. } => layer,
         };
         let dir = root.join(layer);
@@ -90,6 +95,7 @@ impl Data {
             let root: Value = fastnbt::from_bytes(bytes)?;
             values[i] = match self {
                 Self::Blocks(ids) => count(&root, ids)?,
+                Self::Script(_) => unreachable!(),
                 Self::Path { steps, size, .. } => value(&root, steps, *size).unwrap_or(0),
             };
         }

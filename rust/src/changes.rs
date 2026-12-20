@@ -9,6 +9,7 @@ type Tags = HashMap<String, Value>;
 
 #[derive(Default)]
 pub struct Changes {
+    scripts: HashMap<&'static str, crate::script::Program>,
     fields: Vec<(&'static str, Value)>,
     force: bool,
     pub(crate) replacements: Option<Replacements>,
@@ -56,6 +57,11 @@ impl Changes {
             force,
             ..Default::default()
         };
+        if let Some(text) = s.trim_start().strip_prefix("Script:") {
+            out.scripts
+                .insert("region", crate::script::Program::compile(text)?);
+            return Ok(out);
+        }
         for clause in split(s, ',')? {
             let (field, value) = clause.split_once('=').context("expected field=value")?;
             let v = value.trim();
@@ -99,6 +105,18 @@ impl Changes {
                             .push(name.strip_prefix("minecraft:").unwrap_or(name).to_owned());
                     }
                 }
+                name @ ("custom" | "customentities" | "custompoi") => {
+                    let layer = match name {
+                        "customentities" => "entities",
+                        "custompoi" => "poi",
+                        _ => "region",
+                    };
+                    let program = crate::script::Program::compile(&v.replace("\\\"", "\""))?;
+                    ensure!(
+                        out.scripts.insert(layer, program).is_none(),
+                        "only one script per layer"
+                    );
+                }
                 "replaceblocks" => {
                     ensure!(out.replacements.is_none(), "specify ReplaceBlocks once");
                     out.replacements = Some(Replacements::parse(&v.replace("\\\"", "\""))?);
@@ -113,7 +131,8 @@ impl Changes {
         Ok(out)
     }
     pub(crate) fn needs_nbt(&self, layer: &str) -> bool {
-        self.codec.is_some()
+        self.scripts.contains_key(layer)
+            || self.codec.is_some()
             || (layer != "entities" && self.replacements.is_some())
             || (layer == "region" && (self.fix_status || self.fix_heights))
             || self.clear.is_some()
@@ -134,12 +153,15 @@ impl Changes {
         chunk: (i32, i32),
         terrain: Option<&[u8]>,
     ) -> Result<Option<Vec<u8>>> {
-        if self.clear.is_none()
+        let script = self.scripts.get(layer);
+        if script.is_none()
+            && self.clear.is_none()
             && ((layer == "poi" && terrain.is_none()) || (layer == "entities" && !self.entities))
         {
             return Ok(None);
         }
-        if !self.fix_status
+        if script.is_none()
+            && !self.fix_status
             && !self.fix_heights
             && self.replacements.is_none()
             && self.fields.is_empty()
@@ -158,6 +180,11 @@ impl Changes {
             Some(sections) => sections.clear(&mut root, layer)?,
             None => false,
         };
+        if let Some(program) = script {
+            let (value, edited) = program.change(layer, root, chunk)?;
+            root = value;
+            changed |= edited;
+        }
         let Value::Compound(ref mut map) = root else {
             bail!("expected a compound")
         };

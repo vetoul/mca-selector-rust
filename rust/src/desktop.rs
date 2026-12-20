@@ -1,5 +1,5 @@
 use crate::{
-    jobs::{self, Command, Message, Update},
+    jobs::{self, Command, Message, ScriptTarget, Update},
     viewport::{self, Camera, Rect, Scene, Stroke, Tile},
 };
 use gpui::{prelude::*, *};
@@ -79,6 +79,7 @@ pub fn launch(path: Option<PathBuf>, dimension: Option<String>) {
 #[derive(Clone, Copy)]
 enum Action {
     Job(Command),
+    Script(ScriptTarget),
     Filter,
     CancelFilter,
     Grow,
@@ -381,6 +382,31 @@ impl Studio {
                                 if count == 1 { "" } else { "s" }
                             );
                         }
+                        Ok(Update::Script(target, content, name)) => {
+                            self.editing = None;
+                            let run = match target {
+                                ScriptTarget::Filter => {
+                                    self.filter.query = content;
+                                    "Run filter"
+                                }
+                                ScriptTarget::Change => {
+                                    self.tools.fields = content;
+                                    "Save edited copy"
+                                }
+                                ScriptTarget::Overlay => {
+                                    if self.map.overlay.metric
+                                        != mca_selector::overlay::Metric::Script
+                                    {
+                                        self.status =
+                                            "Switch back to Script and load the file again".into();
+                                        continue;
+                                    }
+                                    self.map.data = content;
+                                    "Apply overlay"
+                                }
+                            };
+                            self.status = format!("Loaded {name}  ·  Choose {run} to run it");
+                        }
                         Ok(Update::Done(msg)) => self.status = msg,
                         Ok(Update::Cancelled) => self.status = "Ready".into(),
                         Err(e) => {
@@ -470,8 +496,10 @@ impl Studio {
                     );
                     rayon::spawn(move || {
                         let result =
-                            std::panic::catch_unwind(|| jobs::render(&root, r, overlay, display))
-                                .unwrap_or_else(|_| Err(anyhow::anyhow!("Renderer failed")));
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                                jobs::render(&root, r, overlay, display)
+                            }))
+                            .unwrap_or_else(|_| Err(anyhow::anyhow!("Renderer failed")));
                         let _ = tx.send(Message::Tile(epoch, r, result));
                     });
                 }
@@ -505,6 +533,9 @@ impl Studio {
         self.editing = None;
         self.focus.focus(win, cx);
         match action {
+            Action::Script(target) => {
+                self.start("Loading script…", move || jobs::load_script(target))
+            }
             Action::Filter => self.run_filter(false),
             Action::Grow => self.run_filter(true),
             Action::CancelFilter => {

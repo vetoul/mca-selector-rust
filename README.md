@@ -81,8 +81,28 @@ Use `mca-selector-cli.exe` from the Windows package. Run `--help` for options. T
 * `--fields 'DeleteSections="-4:-1,3"'` clears blocks and associated records while retaining modern section biomes. `DeleteStructureReference` removes matching references and starts. Quote comma-separated field values.
 * Compact repacks all region files into a fresh copy by default. Supply `--selection` or `--query` to repack only regions touched by that selection. In the desktop app, select chunks before choosing **Compact selected regions**. Files outside the operation keep their exact bytes, including unused sectors. Unmodified chunk payloads retain their encoded bytes and timestamps.
 * Cache without an output directory warms SQLite. With `--output` it writes a new folder of region PNGs under the Java world identifier. Set `--zoom-level` to 1, 2, 4, 8, 16 or 32 to select one scale, or omit it for all six. At zoom 32 each pixel samples the first column of a 2 × 2 chunk area. Java 2.9 has a coordinate bug at that level. Cache operations accept `--selection` and `--query`.
-* Image overlays support InhabitedTime, Timestamp, LastUpdate, DataVersion, AverageHeight, #Entities, #TileEntities, #Blocks and Path. Set both endpoints. For #Blocks enter a comma-separated list such as `stone,deepslate`. Path reads a number, an array element or a collection count, for example `region/sections/[0]/Y`, `entities/Entities.size` or `poi/Sections/0/Records.size`. Missing values read as zero. Use `--overlay-data` on the CLI. CLI hue options `--overlay-min-hue` and `--overlay-max-hue` use the range 0 to 1.
+* Image overlays support InhabitedTime, Timestamp, LastUpdate, DataVersion, AverageHeight, #Entities, #TileEntities, #Blocks, Path and Script. Set both endpoints. For #Blocks enter a comma-separated list such as `stone,deepslate`. Path reads a number, an array element or a collection count, for example `region/sections/[0]/Y`, `entities/Entities.size` or `poi/Sections/0/Records.size`. Missing values read as zero. Use `--overlay-data` on the CLI. CLI hue options `--overlay-min-hue` and `--overlay-max-hue` use the range 0 to 1.
 * Image supports `--render-height`, `--render-layer-only`, `--render-caves` and shading flags. PNG output is streamed in strips of at most 16 MiB. The limits are 262,144 pixels wide and 4,294,967,296 pixels total. Large images may exceed the limits of other viewers.
+
+### Scripts
+
+The native [Rhai](https://github.com/rhaiscript/rhai) engine runs a fresh scope for each generated chunk. Use reviewed local scripts only. Choose **Options → Load filter script**, **Tools → Load change script** or **View → Script → Load overlay script**. Review the file in your text editor before choosing the run, save or apply button. Script overlays last for the session.
+
+```powershell
+./mca-selector-cli.exe -m select -w WorldCopy --filter-script visits.rhai -o visits.csv
+./mca-selector-cli.exe -m change -w WorldCopy -s visits.csv --change-script update.rhai -o NewWorld
+./mca-selector-cli.exe -m image -w WorldCopy --overlay-type Script --overlay-script count.rhai --overlay-min-value 0 --overlay-max-value 32 -o counts.png
+```
+
+| File | Example content |
+| --- | --- |
+| visits.rhai | `region.getLong("InhabitedTime") < 1200` |
+| update.rhai | `region.putLong("InhabitedTime", 12345);` |
+| count.rhai | `region.getList("sections")?.size() ?? 0` |
+
+Filters return booleans and overlays return integers. Both have read-only access to `region`, `entities` and `poi`. Missing layers and missing child nodes evaluate to `()`. Use `x` and `z` for chunk coordinates. Inline filters support `Custom = "return region.getInt(\"DataVersion\") == 3465"` and `!=`. For changes, `--change-script` targets terrain. Use the field names `Custom`, `CustomEntities` and `CustomPOI` for inline edits to the corresponding layer, for example `--fields 'Custom="region.putLong(\"InhabitedTime\", 19);",CustomEntities="entities.remove(\"extra\");"'`. Each change script sees only its own layer. Use typed scalar setters, such as `putByte`, `putInt`, `putString`, or `remove` on compounds. An error aborts the new copy. Check that your edited tags make sense for the target game version.
+
+For Java command lines, `--script` aliases the change script in change mode and the filter script elsewhere. The loader accepts the original editor's imports, empty before/after hooks and a single `boolean filter(ChunkData data)`, `void apply(ChunkData data)` or `int get(ChunkData data)` wrapper around a compatible expression. For example, `return data.region().getData().getInt("DataVersion") > 3000;` works in a filter. General Groovy, JVM libraries, shared state and nonempty lifecycle hooks are unsupported. Scripts are limited to 64 KiB of UTF-8, 50,000 engine operations per chunk and 1 MiB of edits per layer per chunk.
 
 ## Development and verification
 
@@ -104,7 +124,9 @@ The Cargo suite uses synthetic fixtures. For an independent check with the [Fast
 
 For the generated 1.12.2 fixture, run `python scripts/validate_legacy.py "target/package/MCA Selector/mca-selector-cli.exe" PATH_TO_MCA_SELECTOR_2.9.jar` with the same Python dependencies. It checks 65,536 block states, all timestamps, unselected payloads, numeric biome changes and four selection queries against the Java CLI. Omit the JAR for a Rust-only check.
 
-Independent checks include Java 2.9 CSV comparisons, cross-codec reads, renderer pixel comparisons, malformed regions, external records, staged outputs and cross-dimension preservation. The executable is a preview. Known gaps include cross-boundary structures outside the selection, direct Java clipboard interchange, scripted filters, some older block and biome mappings, scripted overlays, translations and broad real-save testing. Do not use it as the only copy of a world.
+Run `python scripts/validate_scripts.py "target/package/MCA Selector/mca-selector-cli.exe" PATH_TO_MCA_SELECTOR_2.9.jar` for six inline filters, file-based filtering, typed NBT edits, unselected payload checks and a scripted image comparison on generated data. Only temporary copies receive edits.
+
+Independent checks include Java 2.9 CSV comparisons, cross-codec reads, renderer pixel comparisons, malformed regions, external records, staged outputs and cross-dimension preservation. The executable is a preview. Known gaps include cross-boundary structures outside the selection, direct Java clipboard interchange, full Groovy compatibility, some older block and biome mappings, translations and broad real-save testing. Do not use it as the only copy of a world.
 
 ## Attribution
 

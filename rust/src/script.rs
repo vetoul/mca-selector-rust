@@ -1,0 +1,413 @@
+//! Native NBT expression host. Compile once, then use fresh variables per
+//! chunk and share the immutable syntax tree across Rayon workers.
+use crate::{region::Reader, selection::Region, tags};
+use anyhow::{Context, Result, ensure};
+use fastnbt::Value;
+use rhai::{AST, Dynamic, Engine, EvalAltResult, Scope};
+use std::{
+    io::Read,
+    path::Path,
+    sync::{Arc, LazyLock, Mutex},
+};
+
+type Outcome<T> = std::result::Result<T, Box<EvalAltResult>>;
+
+#[derive(Clone)]
+enum Root {
+    Read(Arc<Value>),
+    Edit(Arc<Mutex<Document>>),
+}
+/// Load text only after an explicit file choice. Never interpret paths in a query.
+pub fn read_file(path: &Path) -> Result<String> {
+    let file = std::fs::File::open(path).with_context(|| format!("Open {}", path.display()))?;
+    ensure!(file.metadata()?.is_file(), "Expected a regular script file");
+    let mut bytes = vec![];
+    file.take(65540).read_to_end(&mut bytes)?;
+    let text = std::str::from_utf8(&bytes)
+        .context("Expected UTF-8 script text")?
+        .trim_start_matches('\u{feff}');
+    ensure!(
+        text.len() <= 65536 && !text.trim().is_empty(),
+        "Expected a script up to 64 KiB"
+    );
+    ensure!(!text.contains('\0'), "Script contains a NUL byte");
+    Ok(text.to_owned())
+}
+
+struct Document {
+    terrain: bool,
+    entities: bool,
+    root: Value,
+    dirty: bool,
+    written: usize,
+}
+
+#[derive(Clone)]
+struct Node {
+    root: Root,
+    path: Vec<String>,
+}
+
+fn visit<R>(tag: &Value, path: &[String], f: impl FnOnce(&Value) -> R) -> Option<R> {
+    if let Some((first, rest)) = path.split_first() {
+        let next = tags::child(tag, first).ok()?;
+        visit(&next, rest, f)
+    } else {
+        Some(f(tag))
+    }
+}
+impl Node {
+    fn read<R>(&self, f: impl FnOnce(&Value) -> R) -> Option<R> {
+        match &self.root {
+            Root::Read(value) => visit(value, &self.path, f),
+            Root::Edit(doc) => visit(&doc.lock().ok()?.root, &self.path, f),
+        }
+    }
+    fn child(&self, key: &str) -> Outcome<Dynamic> {
+        if self.path.len() >= 64 || key.len() > 1024 {
+            return Err("NBT path too long".into());
+        }
+        if !self.read(|v| tags::child(v, key).is_ok()).unwrap_or(false) {
+            return Ok(Dynamic::UNIT);
+        }
+        let mut new = self.clone();
+        new.path.push(key.to_owned());
+        Ok(Dynamic::from(new))
+    }
+    fn integer(&self, key: &str) -> i64 {
+        self.read(|v| tags::child(v, key).ok()?.as_i64())
+            .flatten()
+            .unwrap_or(0)
+    }
+    fn double(&self, key: &str) -> f64 {
+        self.read(|v| {
+            let t = tags::child(v, key).ok()?;
+            t.as_f64().or_else(|| t.as_i64().map(|n| n as f64))
+        })
+        .flatten()
+        .unwrap_or(0.)
+    }
+    fn string(&self, key: &str) -> String {
+        self.read(|v| Some(tags::child(v, key).ok()?.as_str()?.to_owned()))
+            .flatten()
+            .unwrap_or_default()
+    }
+    fn write(&self, key: &str, value: Option<Value>) -> Outcome<()> {
+        let Root::Edit(doc) = &self.root else {
+            return Err("NBT is read-only during a query or overlay".into());
+        };
+        if key.len() > 1024 {
+            return Err("Tag name too long".into());
+        }
+        let mut data = doc.lock().map_err(|_| "NBT editing failed")?;
+        let top = self.path.is_empty();
+        let level = self.path.len() == 1 && self.path[0] == "Level";
+        if (data.terrain
+            && ((top || level) && matches!(key, "xPos" | "zPos") || top && key == "Level"))
+            || (data.entities && top && key == "Position")
+        {
+            return Err("Use import or swap to relocate chunks".into());
+        }
+        data.written += key.len()
+            + 16
+            + match &value {
+                Some(Value::String(s)) => s.len(),
+                _ => 0,
+            };
+        if data.written > 1024 * 1024 {
+            return Err("Script exceeds 1 MiB of changes per chunk".into());
+        }
+        let mut node = &mut data.root;
+        for step in &self.path {
+            node = match node {
+                Value::Compound(m) => m.get_mut(step),
+                Value::List(l) => step.parse::<usize>().ok().and_then(|i| l.get_mut(i)),
+                _ => None,
+            }
+            .ok_or("Parent no longer exists")?;
+        }
+        let Value::Compound(tags) = node else {
+            return Err("Changes require a compound".into());
+        };
+        let changed = if let Some(value) = value {
+            if tags.get(key) == Some(&value) {
+                false
+            } else {
+                tags.insert(key.into(), value);
+                true
+            }
+        } else {
+            tags.remove(key).is_some()
+        };
+        data.dirty |= changed;
+        Ok(())
+    }
+}
+
+static ENGINE: LazyLock<Engine> = LazyLock::new(|| {
+    let mut e = Engine::new();
+    e.set_max_operations(50000)
+        .set_max_variables(96)
+        .set_max_call_levels(16)
+        .set_max_expr_depths(64, 32)
+        .set_max_functions(16)
+        .set_max_string_size(65536)
+        .set_max_array_size(4096)
+        .set_max_map_size(1024)
+        .disable_symbol("eval")
+        .disable_symbol("print")
+        .disable_symbol("debug");
+    e.register_type_with_name::<Node>("NBT")
+        .register_fn("size", |n: &mut Node| {
+            n.read(tags::length).flatten().unwrap_or(0) as i64
+        })
+        .register_fn("isEmpty", |n: &mut Node| {
+            n.read(tags::length).flatten().unwrap_or(0) == 0
+        })
+        .register_fn("containsKey", |n: &mut Node, k: &str| {
+            n.read(|v| crate::query::get(v, k).is_some())
+                .unwrap_or(false)
+        })
+        .register_fn("getData", |n: &mut Node| n.clone())
+        .register_fn("getValue", |n: &mut Node| {
+            n.read(scalar).unwrap_or(Dynamic::UNIT)
+        })
+        .register_fn("remove", |n: &mut Node, key: &str| n.write(key, None))
+        .register_fn("getBoolean", |n: &mut Node, key: &str| n.integer(key) != 0)
+        .register_fn("putBoolean", |n: &mut Node, key: &str, v: bool| {
+            n.write(key, Some(Value::Byte(i8::from(v))))
+        })
+        .register_fn("putString", |n: &mut Node, key: &str, v: &str| {
+            n.write(key, Some(Value::String(v.to_owned())))
+        })
+        .register_fn("putLong", |n: &mut Node, key: &str, v: i64| {
+            n.write(key, Some(Value::Long(v)))
+        })
+        .register_fn("putDouble", |n: &mut Node, key: &str, v: f64| {
+            n.write(key, Some(Value::Double(v)))
+        })
+        .register_fn("putFloat", |n: &mut Node, key: &str, v: f64| {
+            n.write(key, Some(Value::Float(v as f32)))
+        });
+    macro_rules! put {
+        ($name:literal,$kind:ident) => {
+            e.register_fn($name, |n: &mut Node, key: &str, v: i64| {
+                let v = v.try_into().map_err(|_| "NBT integer overflow")?;
+                n.write(key, Some(Value::$kind(v)))
+            });
+        };
+    }
+    put!("putByte", Byte);
+    put!("putShort", Short);
+    put!("putInt", Int);
+    for name in [
+        "get",
+        "getCompound",
+        "getList",
+        "getByteArray",
+        "getLongArray",
+        "getIntArray",
+    ] {
+        e.register_fn(name, |n: &mut Node, key: &str| n.child(key))
+            .register_fn(name, |n: &mut Node, i: i64| n.child(&i.to_string()));
+    }
+    for name in ["getByte", "getShort", "getInt", "getLong"] {
+        e.register_fn(name, |n: &mut Node, key: &str| n.integer(key))
+            .register_fn(name, |n: &mut Node, i: i64| n.integer(&i.to_string()));
+    }
+    for name in ["getFloat", "getDouble"] {
+        e.register_fn(name, |n: &mut Node, key: &str| n.double(key))
+            .register_fn(name, |n: &mut Node, i: i64| n.double(&i.to_string()));
+    }
+    e.register_fn("getString", |n: &mut Node, k: &str| n.string(k))
+        .register_fn("getString", |n: &mut Node, i: i64| n.string(&i.to_string()));
+    for (i, layer) in LAYERS.iter().enumerate() {
+        e.register_fn(*layer, move |input: &mut Chunk| input.0[i].clone());
+    }
+    e
+});
+fn scalar(v: &Value) -> Dynamic {
+    if matches!(v, Value::Double(_) | Value::Float(_)) {
+        Dynamic::from_float(v.as_f64().unwrap())
+    } else if let Some(i) = v.as_i64() {
+        Dynamic::from_int(i)
+    } else if let Some(s) = v.as_str() {
+        Dynamic::from(s.to_owned())
+    } else {
+        Dynamic::UNIT
+    }
+}
+
+const LAYERS: [&str; 3] = ["region", "entities", "poi"];
+#[derive(Clone)]
+struct Chunk([Dynamic; 3]);
+
+#[derive(Debug)]
+pub(crate) struct Program {
+    source: String,
+    ast: AST,
+}
+impl PartialEq for Program {
+    fn eq(&self, other: &Self) -> bool {
+        self.source == other.source
+    }
+}
+
+impl Program {
+    pub fn compile(text: &str) -> Result<Self> {
+        ensure!(
+            !text.trim().is_empty() && text.len() <= 65536,
+            "expected an expression up to 64 KiB"
+        );
+        let source = normalize(text)?;
+        let ast = ENGINE
+            .compile(&source)
+            .map_err(|err| anyhow::anyhow!("Invalid script: {err}"))?;
+        Ok(Self { source, ast })
+    }
+    pub fn mentions(&self, layer: &str) -> bool {
+        self.source.contains(layer)
+    }
+    fn evaluate(&self, roots: [Option<Root>; 3], pos: (i32, i32)) -> Result<Dynamic> {
+        let mut scope = Scope::new();
+        let data = Chunk(roots.map(|root| {
+            root.map_or(Dynamic::UNIT, |root| {
+                Dynamic::from(Node {
+                    root,
+                    path: Vec::new(),
+                })
+            })
+        }));
+        for (name, value) in LAYERS.iter().zip(&data.0) {
+            scope.push_dynamic(*name, value.clone());
+        }
+        scope
+            .push("data", data)
+            .push("x", i64::from(pos.0))
+            .push("z", i64::from(pos.1));
+        ENGINE
+            .eval_ast_with_scope::<Dynamic>(&mut scope, &self.ast)
+            .map_err(|err| anyhow::anyhow!("Script at chunk {}, {}: {err}", pos.0, pos.1))
+    }
+    pub fn test(
+        &self,
+        region: &Arc<Value>,
+        entities: Option<&Arc<Value>>,
+        poi: Option<&Arc<Value>>,
+        pos: (i32, i32),
+    ) -> Result<bool> {
+        self.evaluate(
+            [Some(region), entities, poi].map(|opt| opt.map(|v| Root::Read(v.clone()))),
+            pos,
+        )?
+        .try_cast::<bool>()
+        .context("Filter script must return a boolean")
+    }
+    pub fn change(&self, layer: &str, value: Value, pos: (i32, i32)) -> Result<(Value, bool)> {
+        let doc = Arc::new(Mutex::new(Document {
+            terrain: layer == "region",
+            entities: layer == "entities",
+            root: value,
+            dirty: false,
+            written: 0,
+        }));
+        let roots = LAYERS.map(|name| (name == layer).then(|| Root::Edit(doc.clone())));
+        let _ = self.evaluate(roots, pos)?;
+        let doc = Arc::try_unwrap(doc)
+            .map_err(|_| anyhow::anyhow!("Script held an unfinished edit"))?
+            .into_inner()
+            .map_err(|_| anyhow::anyhow!("Script interrupted"))?;
+        Ok((doc.root, doc.dirty))
+    }
+    pub fn overlay(&self, path: &Path, r: Region) -> Result<Box<[i64; 1024]>> {
+        let mut values = Box::new([0; 1024]);
+        let mut regions = Reader::open(&path.join("region"), r)?;
+        let mut entities = sidecar(path, r, "entities", self.mentions("entities"))?;
+        let mut poi = sidecar(path, r, "poi", self.mentions("poi"))?;
+        let (mut buf, mut bytes) = (Vec::new(), Vec::new());
+        for i in regions.mask.indices() {
+            let mut load = |reader: Option<&mut Reader>| -> Result<_> {
+                let Some(file) = reader.filter(|f| f.mask.contains(i)) else {
+                    return Ok(None);
+                };
+                let (_, slice) = file.decode_view(i, &mut buf, &mut bytes)?;
+                Ok(Some(Root::Read(Arc::new(fastnbt::from_bytes(slice)?))))
+            };
+            values[i] = self
+                .evaluate(
+                    [
+                        load(Some(&mut regions))?,
+                        load(entities.as_mut())?,
+                        load(poi.as_mut())?,
+                    ],
+                    r.chunk(i),
+                )?
+                .try_cast::<i64>()
+                .context("Overlay script must return an integer")?;
+        }
+        Ok(values)
+    }
+}
+pub(crate) fn sidecar(root: &Path, r: Region, name: &str, needed: bool) -> Result<Option<Reader>> {
+    let dir = root.join(name);
+    if needed && dir.join(r.name()).try_exists()? {
+        Ok(Some(Reader::open(&dir, r)?))
+    } else {
+        Ok(None)
+    }
+}
+
+// Accept simple MCA script entry points. Reject extra methods and imports
+// instead of silently ignoring arbitrary Groovy initialization or callbacks.
+fn normalize(text: &str) -> Result<String> {
+    let mut body = text.trim();
+    while body.starts_with("import ") {
+        let (line, tail) = body
+            .split_once(';')
+            .context("Expected a terminated import")?;
+        ensure!(
+            matches!(
+                line.trim(),
+                "import net.querz.nbt.*" | "import net.querz.mcaselector.io.mca.ChunkData"
+            ),
+            "Unsupported script import"
+        );
+        body = tail.trim();
+    }
+    // Java's editor creates these two empty callbacks by default.
+    // Never discard a nonempty lifecycle hook.
+    if let Some(tail) = body.strip_prefix("void before()") {
+        body = tail
+            .trim_start()
+            .strip_prefix('{')
+            .and_then(|s| s.trim_start().strip_prefix('}'))
+            .context("Only empty before() hooks are supported")?
+            .trim_start();
+    }
+    if let Some((content, tail)) = body.rsplit_once("void after()")
+        && tail.trim_start().starts_with('{')
+    {
+        ensure!(
+            tail.trim_start()[1..].trim() == "}",
+            "Only empty after() hooks are supported"
+        );
+        body = content.trim_end();
+    }
+    for header in [
+        "boolean filter(ChunkData data)",
+        "int get(ChunkData data)",
+        "void apply(ChunkData data)",
+    ] {
+        if let Some(content) = body.strip_prefix(header) {
+            body = content
+                .trim()
+                .strip_prefix('{')
+                .and_then(|s| s.strip_suffix('}'))
+                .context("Expected one script function body")?
+                .trim();
+            break;
+        }
+    }
+    ensure!(!body.is_empty(), "Empty script body");
+    Ok(body.to_owned())
+}

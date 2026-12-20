@@ -1,3 +1,4 @@
+use crate::script::{self, Program};
 use crate::{
     region::Reader,
     selection::{Mask, Region, Selection},
@@ -7,6 +8,7 @@ use anyhow::{Context, Result, bail, ensure};
 use fastnbt::Value;
 use rayon::prelude::*;
 use serde::Deserialize;
+use std::sync::Arc;
 use std::{
     collections::HashSet,
     path::Path,
@@ -89,6 +91,7 @@ impl Op {
 enum Test {
     Number(String, Op, i64),
     Names(String, Op, Vec<String>),
+    Custom(bool, Box<Program>),
     Circle(bool, Vec<(i32, i32, i32)>),
     Selection(bool, Selection),
 }
@@ -117,6 +120,7 @@ struct Needs {
     starts: bool,
     full: bool,
     entities: bool,
+    poi: bool,
     palette: bool,
     biomes: bool,
 }
@@ -215,6 +219,13 @@ impl Parser {
         let value = self.take()?;
         let contains = matches!(op, Op::All | Op::None);
         match field.as_str() {
+            "custom" => {
+                ensure!(matches!(op, Op::Eq | Op::Ne), "Custom expects = or !=");
+                Ok(Test::Custom(
+                    op == Op::Eq,
+                    Box::new(Program::compile(&value)?),
+                ))
+            }
             "circle" => {
                 ensure!(contains, "Circle expects contains or !contains");
                 let mut circles = Vec::new();
@@ -367,8 +378,9 @@ struct Record<'a> {
     stamp: u32,
     method: u8,
     fields: Fields,
-    root: Option<Value>,
-    entities: Option<Value>,
+    root: Option<Arc<Value>>,
+    entities: Option<Arc<Value>>,
+    poi: Option<Arc<Value>>,
     references: HashSet<String>,
     starts: Vec<String>,
     legacy_blocks: Option<HashSet<u16>>,
@@ -377,12 +389,12 @@ struct Record<'a> {
 }
 impl Record<'_> {
     fn body(&self) -> Option<&Value> {
-        self.root.as_ref().map(|r| get(r, "Level").unwrap_or(r))
+        self.root.as_deref().map(|r| get(r, "Level").unwrap_or(r))
     }
     fn entries(&self) -> &[Value] {
         list(
             self.entities
-                .as_ref()
+                .as_deref()
                 .or_else(|| self.body())
                 .and_then(|r| get(r, "Entities")),
         )
@@ -467,6 +479,7 @@ impl Test {
         match self {
             Self::Selection(..) | Self::Circle(..) => Phase::Position,
             Self::Number(s, ..) if s == "timestamp" => Phase::Header,
+            Self::Custom(..) => Phase::Full,
             Self::Number(s, ..) if s.starts_with('#') => Phase::Full,
             Self::Names(s, ..) if matches!(s.as_str(), "structures" | "structurestarts") => {
                 Phase::Structures
@@ -489,6 +502,7 @@ impl Test {
     }
     fn matches(&self, r: &Record) -> bool {
         match self {
+            Test::Custom(..) => unreachable!("script evaluation is fallible"),
             Test::Number(field, op, v) => op.compare(r.number(field), *v),
             Test::Circle(..) | Test::Selection(..) => self.position(r.x, r.z),
             Test::Names(field, op, wanted) => {
@@ -563,6 +577,7 @@ impl Expr {
             Self::And(a, b) => a.vacant(x, z) && b.vacant(x, z),
             Self::Or(a, b) => a.vacant(x, z) || b.vacant(x, z),
             Self::Test(_, test) => match test {
+                Test::Custom(..) => false,
                 Test::Names(_, op, _) => matches!(op, Op::Ne | Op::None),
                 Test::Number(field, op, value) => match field.as_str() {
                     "border" => op.compare(9, *value),
@@ -576,21 +591,30 @@ impl Expr {
     }
     /// None means the result depends on data we have not read yet. Either
     /// operand may decide AND or OR, regardless of the user's clause order.
-    fn evaluate(&self, r: &Record, available: Phase) -> Option<bool> {
-        match self {
-            Self::Test(required, test) => (*required <= available).then(|| test.matches(r)),
-            Self::Not(a) => a.evaluate(r, available).map(|v| !v),
-            Self::And(a, b) => match a.evaluate(r, available) {
+    fn evaluate(&self, r: &Record, available: Phase) -> Result<Option<bool>> {
+        Ok(match self {
+            Self::Test(required, _) if *required > available => None,
+            Self::Test(_, Test::Custom(on, program)) => Some(
+                *on == program.test(
+                    r.root.as_ref().context("Missing script input")?,
+                    r.entities.as_ref(),
+                    r.poi.as_ref(),
+                    (r.x, r.z),
+                )?,
+            ),
+            Self::Test(_, test) => Some(test.matches(r)),
+            Self::Not(a) => a.evaluate(r, available)?.map(|v| !v),
+            Self::And(a, b) => match a.evaluate(r, available)? {
                 Some(false) => Some(false),
-                Some(true) => b.evaluate(r, available),
-                None => b.evaluate(r, available).filter(|v| !*v),
+                Some(true) => b.evaluate(r, available)?,
+                None => b.evaluate(r, available)?.filter(|v| !*v),
             },
-            Self::Or(a, b) => match a.evaluate(r, available) {
+            Self::Or(a, b) => match a.evaluate(r, available)? {
                 Some(true) => Some(true),
-                Some(false) => b.evaluate(r, available),
-                None => b.evaluate(r, available).filter(|v| *v),
+                Some(false) => b.evaluate(r, available)?,
+                None => b.evaluate(r, available)?.filter(|v| *v),
             },
-        }
+        })
     }
     fn needs(&self, n: &mut Needs) {
         match self {
@@ -611,6 +635,10 @@ impl Expr {
             }
             Self::Test(Phase::Full, t) => {
                 n.full = true;
+                if let Test::Custom(_, program) = t {
+                    n.entities |= program.mentions("entities");
+                    n.poi |= program.mentions("poi");
+                }
                 n.palette |= matches!(t,Test::Names(k,..) if k=="palette");
                 n.biomes |= matches!(t,Test::Names(k,..) if k=="biome");
                 n.entities |= matches!(t,Test::Names(k,..)|Test::Number(k,..) if k=="entities"||k=="#entities");
@@ -621,6 +649,15 @@ impl Expr {
 
 impl Query {
     pub fn parse(s: &str) -> Result<Self> {
+        if let Some(text) = s.trim_start().strip_prefix("Script:") {
+            let expr = Expr::Test(
+                Phase::Full,
+                Test::Custom(true, Box::new(Program::compile(text)?)),
+            );
+            let mut needs = Needs::default();
+            expr.needs(&mut needs);
+            return Ok(Self { expr, needs });
+        }
         let mut p = Parser {
             words: tokenize(s)?.into_iter().peekable(),
         };
@@ -686,6 +723,7 @@ impl Query {
                 }
                 let mut region = None;
                 let mut sidecar = None;
+                let mut poi_file = None;
                 let (mut buf, mut nbt) = (Vec::new(), Vec::new());
                 let n = &self.needs;
                 for i in mask.indices() {
@@ -700,13 +738,14 @@ impl Query {
                         fields: Fields::default(),
                         root: None,
                         entities: None,
+                        poi: None,
                         references: HashSet::new(),
                         starts: Vec::new(),
                         legacy_blocks: None,
                         legacy_biomes: None,
                     };
                     if n.positions
-                        && let Some(hit) = self.expr.evaluate(&rec, Phase::Position)
+                        && let Some(hit) = self.expr.evaluate(&rec, Phase::Position)?
                     {
                         selected.set(i, hit);
                         continue;
@@ -717,7 +756,7 @@ impl Query {
                     };
                     rec.stamp = file.slots[i].timestamp;
                     if n.timestamps
-                        && let Some(hit) = self.expr.evaluate(&rec, Phase::Header)
+                        && let Some(hit) = self.expr.evaluate(&rec, Phase::Header)?
                     {
                         selected.set(i, hit);
                         continue;
@@ -735,7 +774,7 @@ impl Query {
                         rec.fields = fastnbt::from_bytes(bytes)?;
                     }
                     if (n.fields || n.method)
-                        && let Some(hit) = self.expr.evaluate(&rec, Phase::Metadata)
+                        && let Some(hit) = self.expr.evaluate(&rec, Phase::Metadata)?
                     {
                         selected.set(i, hit);
                         continue;
@@ -747,12 +786,12 @@ impl Query {
                         rec.starts = crate::structures::starts(bytes)?;
                     }
                     if (n.starts || n.references)
-                        && let Some(hit) = self.expr.evaluate(&rec, Phase::Structures)
+                        && let Some(hit) = self.expr.evaluate(&rec, Phase::Structures)?
                     {
                         selected.set(i, hit);
                         continue;
                     }
-                    rec.root = Some(fastnbt::from_bytes(bytes)?);
+                    rec.root = Some(Arc::new(fastnbt::from_bytes(bytes)?));
                     if n.palette
                         && let Some(body) = rec.body()
                     {
@@ -765,26 +804,29 @@ impl Query {
                         rec.legacy_biomes = crate::legacy::biomes(body)
                             .with_context(|| format!("Biomes in chunk {x},{z}"))?;
                     }
-                    if n.entities {
-                        if sidecar.is_none() {
-                            let dir = world.root.join("entities");
-                            sidecar = Some(if dir.join(pos.name()).try_exists()? {
-                                Some(Reader::open(&dir, pos)?)
-                            } else {
-                                None
-                            });
-                        }
-                        if let Some(Some(reader)) = &mut sidecar
-                            && reader.mask.contains(i)
-                        {
-                            let (_, bytes) = reader.decode_view(i, &mut buf, &mut nbt)?;
-                            rec.entities = Some(fastnbt::from_bytes(bytes)?);
+                    if n.entities || n.poi {
+                        for (name, needed, file, dst) in [
+                            ("entities", n.entities, &mut sidecar, &mut rec.entities),
+                            ("poi", n.poi, &mut poi_file, &mut rec.poi),
+                        ] {
+                            if !needed {
+                                continue;
+                            }
+                            if file.is_none() {
+                                *file = Some(script::sidecar(&world.root, pos, name, true)?);
+                            }
+                            if let Some(Some(reader)) = file
+                                && reader.mask.contains(i)
+                            {
+                                let (_, bytes) = reader.decode_view(i, &mut buf, &mut nbt)?;
+                                *dst = Some(Arc::new(fastnbt::from_bytes(bytes)?));
+                            }
                         }
                     }
                     selected.set(
                         i,
                         self.expr
-                            .evaluate(&rec, Phase::Full)
+                            .evaluate(&rec, Phase::Full)?
                             .context("incomplete filter evaluation")?,
                     );
                 }

@@ -276,11 +276,28 @@ impl Studio {
                     )
                     .when(self.map.overlay.metric.default_data().is_some(), |panel| {
                         let blocks = self.map.overlay.metric == Metric::Blocks;
+                        let script = self.map.overlay.metric == Metric::Script;
                         panel
-                            .child(label(if blocks { "BLOCK IDS" } else { "NBT PATH" }))
+                            .child(label(if blocks {
+                                "BLOCK IDS"
+                            } else if script {
+                                "SCRIPT"
+                            } else {
+                                "NBT PATH"
+                            }))
                             .child(self.entry(cx, Field::OverlayData))
+                            .when(script, |p| {
+                                p.child(button(
+                                    cx,
+                                    "Load overlay script…",
+                                    Action::Script(ScriptTarget::Overlay),
+                                    false,
+                                ))
+                            })
                             .child(hint(if blocks {
                                 "Separate block IDs with commas."
+                            } else if script {
+                                "Return an integer using region, entities, poi, x or z."
                             } else {
                                 "Use region, entities or poi. Add .size to count entries."
                             }))

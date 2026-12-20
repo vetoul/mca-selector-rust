@@ -43,6 +43,18 @@ struct Args {
     output: Option<PathBuf>,
     #[arg(long, short)]
     query: Option<String>,
+    /// MCA Selector alias for --change-script in change mode or --filter-script elsewhere.
+    #[arg(long,conflicts_with_all=["filter_script","change_script"],requires="mode")]
+    script: Option<PathBuf>,
+    /// Load a UTF-8 boolean expression to select chunks.
+    #[arg(long, conflicts_with = "query", requires = "mode")]
+    filter_script: Option<PathBuf>,
+    /// Load a UTF-8 script that edits the terrain layer in change mode.
+    #[arg(long, conflicts_with = "fields", requires = "mode")]
+    change_script: Option<PathBuf>,
+    /// Read the integer expression for a Script overlay from a UTF-8 file.
+    #[arg(long, conflicts_with = "overlay_data", requires = "overlay_type")]
+    overlay_script: Option<PathBuf>,
     #[arg(long, short)]
     selection: Option<PathBuf>,
     #[arg(long, short, default_value_t = 0)]
@@ -110,7 +122,42 @@ struct Args {
 }
 
 fn main() -> Result<()> {
-    let args = Args::parse();
+    let mut args = Args::parse();
+    use mca_selector::script::read_file;
+    if let Some(path) = args.script.take() {
+        if args.mode == Some(Mode::Change) {
+            anyhow::ensure!(args.fields.is_none(), "Choose --fields or --script");
+            args.change_script = Some(path);
+        } else {
+            anyhow::ensure!(args.query.is_none(), "Choose --query or --script");
+            args.filter_script = Some(path);
+        }
+    }
+    if let Some(path) = &args.filter_script {
+        anyhow::ensure!(
+            !matches!(args.mode, Some(Mode::Scan | Mode::Fixture)),
+            "Filter scripts need a selection operation"
+        );
+        args.query = Some(format!("Script: {}", read_file(path)?));
+    }
+    if let Some(path) = &args.change_script {
+        anyhow::ensure!(
+            args.mode == Some(Mode::Change),
+            "--change-script requires change mode"
+        );
+        args.fields = Some(format!("Script: {}", read_file(path)?));
+    }
+    if let Some(path) = &args.overlay_script {
+        anyhow::ensure!(
+            args.mode == Some(Mode::Image)
+                && args
+                    .overlay_type
+                    .as_ref()
+                    .is_some_and(|m| m.eq_ignore_ascii_case("Script")),
+            "Use --overlay-type Script in image mode"
+        );
+        args.overlay_data = Some(read_file(path)?);
+    }
     anyhow::ensure!(
         args.zoom_level.is_none() || args.mode == Some(Mode::Cache),
         "--zoom-level requires cache mode"

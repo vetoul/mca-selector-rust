@@ -1,0 +1,173 @@
+use anyhow::Result;
+use fastnbt::{Value, nbt};
+use mca_selector::{
+    operations::{Changes, Edit, apply},
+    overlay::{Metric, Overlay},
+    query::{Query, get},
+    region::{Reader, Writer, encode},
+    selection::{Region, Selection},
+    world::World,
+};
+use std::{fs, path::Path};
+
+fn create(path: &Path) -> Result<World> {
+    for (layer, tag) in [
+        (
+            "region",
+            nbt!({"DataVersion":3465,"xPos":0,"zPos":0,"InhabitedTime":245i64,
+            "sections":[{"Y":3i8,"biomes":{"palette":["minecraft:stone","minecraft:plains"]}}],
+            "Heightmaps":{"MOTION_BLOCKING":[L;1024i64,1i64]},"old":42}),
+        ),
+        (
+            "entities",
+            nbt!({"DataVersion":3465,"Entities":[{"id":"minecraft:pig"}]}),
+        ),
+        (
+            "poi",
+            nbt!({"DataVersion":3465,"Sections":{"2":{"Valid":1i8}}}),
+        ),
+    ] {
+        let dir = path.join(layer);
+        fs::create_dir_all(&dir)?;
+        let mut w = Writer::create(&dir.join("r.0.0.mca"))?;
+        w.push(0, 812, &encode(&fastnbt::to_bytes(&tag)?)?)?;
+        w.finish()?;
+    }
+    World::open(path)
+}
+fn load(path: &Path, layer: &str) -> Result<Value> {
+    let mut reader = Reader::open(&path.join(layer), Region(0, 0))?;
+    let mut data = vec![];
+    reader.decode(0, &mut vec![], &mut data)?;
+    Ok(fastnbt::from_bytes(&data)?)
+}
+fn filter(w: &World, script: &str) -> Result<bool> {
+    let q = format!("Custom = \"{}\"", script.replace('"', "\\\""));
+    Ok(Query::parse(&q)?.run(w, None)?.contains(0, 0))
+}
+#[test]
+fn getters_and_custom_overlay_cover_three_layers() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let w = create(&tmp.path().join("src"))?;
+    for text in [
+        r#"return region.getInt("DataVersion") == 3465"#,
+        r#"region.getLong("InhabitedTime") + x + z == 245"#,
+        r#"return region.getList("sections").get(0).getCompound("biomes").getList("palette").size() == 2;"#,
+        r#"entities.getList("Entities").getCompound(0).getString("id") == "minecraft:pig""#,
+        r#"poi.getCompound("Sections").getCompound("2").getBoolean("Valid")"#,
+        r#"region.getCompound("Heightmaps").getLongArray("MOTION_BLOCKING").getLong(1) == 1"#,
+        r#"boolean filter(ChunkData data) { return data.region()?.getData()?.getInt("DataVersion") > 1234; }"#,
+        r#"let total=0; for i in 0..4 {total+=i;} total==6"#,
+    ] {
+        assert!(filter(&w, text)?, "{text}");
+    }
+    assert!(!filter(&w, r#"region.containsKey("Level")"#)?);
+    let custom=Overlay::preset(Metric::Script).with_data(r#"int get(ChunkData data) {return data.entities().getData().getList("Entities").size() + poi.size() + region.getLong("InhabitedTime");}"#)?;
+    assert_eq!(custom.read(&w.root, Region(0, 0))?[0], 248);
+    Ok(())
+}
+
+#[test]
+fn script_changes_are_typed_isolated_and_verified() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let w = create(&tmp.path().join("src"))?;
+    let out = tmp.path().join("out");
+    let mut selection = Selection::default();
+    selection.set(0, 0, true);
+    let change = Changes::parse(
+        r#"Custom="region.putLong(\"InhabitedTime\", 19); region.putInt(\"count\", region.getLong(\"InhabitedTime\") + 2); region.remove(\"old\");",CustomEntities="entities.getList(\"Entities\").get(0).putString(\"id\", \"minecraft:cow\")",CustomPOI="poi.getCompound(\"Sections\").getCompound(\"2\").putBoolean(\"Valid\", false)""#,
+        false,
+    )?;
+    apply(&w, &selection, Edit::Change(&change), &out)?;
+    let value = load(&out, "region")?;
+    assert_eq!(get(&value, "InhabitedTime"), Some(&Value::Long(19)));
+    assert_eq!(get(&value, "count"), Some(&Value::Int(21)));
+    assert_eq!(get(&value, "old"), None);
+    let after = World::open(&out)?;
+    assert!(filter(
+        &after,
+        r#"entities.getList("Entities").getCompound(0).getString("id") == "minecraft:cow""#
+    )?);
+    assert!(!filter(
+        &after,
+        r#"poi.getCompound("Sections").getCompound("2").getBoolean("Valid")"#
+    )?);
+    assert_eq!(get(&load(&w.root, "region")?, "old"), Some(&Value::Int(42)));
+    Ok(())
+}
+
+#[test]
+fn invalid_and_excessive_scripts_abort_cleanly() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let w = create(&tmp.path().join("src"))?;
+    for text in [
+        r#"region.putInt("xPos",2); true"#,
+        "loop {}",
+        "42",
+        "unknown(1)",
+        r#"import "file" as thing;"#,
+    ] {
+        assert!(filter(&w, text).is_err(), "{text}");
+    }
+    let out = tmp.path().join("failed");
+    let selection = Selection {
+        inverted: true,
+        ..Default::default()
+    };
+    let change = Changes::parse(
+        r#"Custom="region.putInt(\"new\",1); region.putByte(\"out\",256);""#,
+        false,
+    )?;
+    assert!(apply(&w, &selection, Edit::Change(&change), &out).is_err());
+    assert!(!out.exists());
+    assert_eq!(get(&load(&w.root, "region")?, "new"), None);
+    Ok(())
+}
+
+#[test]
+fn script_files_preserve_precision_and_reject_invalid_inputs() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let w = create(&tmp.path().join("src"))?;
+    let path = tmp.path().join("pick.groovy");
+    let read = || mca_selector::script::read_file(&path);
+    for bytes in [vec![], vec![0xff], vec![0], vec![b'a'; 65537]] {
+        fs::write(&path, bytes)?;
+        assert!(read().is_err());
+    }
+    let template = r#"
+        import net.querz.mcaselector.io.mca.ChunkData;
+        import net.querz.nbt.*;
+        void before() {}
+        boolean filter(ChunkData data) {
+            return data.region().getData().getInt("DataVersion")==3465;
+        }
+        void after() { }
+    "#;
+    fs::write(&path, format!("\u{feff}{template}"))?;
+    let text = format!("Script: {}", read()?);
+    assert!(Query::parse(&text)?.select(&w, None)?.contains(0, 0));
+    assert!(Query::parse(&text.replace("before() {}", "before() {doSomething();}")).is_err());
+    assert!(Query::parse(&text.replace("after() { }", "after() {doSomething();}")).is_err());
+    assert_eq!(Metric::Script.read(&w.root, Region(0, 0))?[0], 1);
+    let selected = Selection {
+        inverted: true,
+        ..Default::default()
+    };
+    let output = tmp.path().join("new");
+    for command in [
+        r#"Script: region.putInt("xPos",5)"#,
+        r#"Script: region.remove("zPos")"#,
+        r#"CustomEntities="entities.remove(\"Position\")""#,
+    ] {
+        let c = Changes::parse(command, false)?;
+        assert!(apply(&w, &selected, Edit::Change(&c), &output).is_err());
+        assert!(!output.exists());
+    }
+    let c = Changes::parse(r#"Script: region.putDouble("fraction", 1.125)"#, false)?;
+    apply(&w, &selected, Edit::Change(&c), &output)?;
+    assert!(filter(
+        &World::open(&output)?,
+        r#"region.get("fraction").getValue()==1.125"#
+    )?);
+    Ok(())
+}

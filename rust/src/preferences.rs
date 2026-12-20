@@ -35,6 +35,10 @@ pub(super) struct Defaults {
 
 impl Defaults {
     pub fn capture(map: &Settings, display: Display, height: i32, grid: bool) -> Result<Self> {
+        ensure!(
+            map.overlay.metric != Metric::Script,
+            "Switch overlays before saving. Scripts are session only."
+        );
         let overlay = map.parsed()?;
         ensure!(map.data.len() <= 4096, "Overlay data exceeds 4096 bytes");
         Ok(Self {
@@ -90,6 +94,10 @@ impl Defaults {
             overlay: mca_selector::overlay::Overlay::preset(Metric::parse(&self.metric)?),
             ..Settings::default()
         };
+        ensure!(
+            settings.overlay.metric != Metric::Script,
+            "Scripts are session only"
+        );
         settings.overlay = settings.parsed()?;
         Ok((settings, display, self.height, self.grid))
     }

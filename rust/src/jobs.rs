@@ -13,7 +13,49 @@ use std::{
     sync::Arc,
 };
 
+#[derive(Clone, Copy)]
+pub enum ScriptTarget {
+    Filter,
+    Change,
+    Overlay,
+}
+
+pub fn load_script(target: ScriptTarget) -> Result<Update> {
+    let Some(path) = rfd::FileDialog::new()
+        .set_title("Open a local script")
+        .add_filter("NBT scripts", &["rhai", "groovy", "txt"])
+        .pick_file()
+    else {
+        return Ok(Update::Cancelled);
+    };
+    let source = mca_selector::script::read_file(&path)?;
+    // Parse now to report syntax errors. Evaluation is always a separate action.
+    let content = match target {
+        ScriptTarget::Filter => {
+            let query = format!("Script: {source}");
+            mca_selector::query::Query::parse(&query)?;
+            query
+        }
+        ScriptTarget::Change => {
+            let fields = format!("Script: {source}");
+            Changes::parse(&fields, false)?;
+            fields
+        }
+        ScriptTarget::Overlay => {
+            Overlay::preset(mca_selector::overlay::Metric::Script).with_data(&source)?;
+            source
+        }
+    };
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    Ok(Update::Script(target, content, name))
+}
+
 pub enum Update {
+    Script(ScriptTarget, String, String),
     Opened(Arc<World>),
     Selection(Selection),
     Copied(Clipboard),

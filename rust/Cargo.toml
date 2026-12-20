@@ -24,6 +24,7 @@ jiff = "0.2"
 png = "0.18"
 lz4_flex = "0.11"
 rayon = "1"
+rhai = { version = "1.27", features = ["sync", "only_i64", "no_module", "no_time", "no_closure", "no_custom_syntax"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde_json = { version = "1", optional = true }
 serde = { version = "1", features = ["derive"] }

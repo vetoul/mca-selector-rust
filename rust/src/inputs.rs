@@ -81,6 +81,11 @@ impl Studio {
                 text.replace_range(..start, "…");
             }
         }
+        let mut text = text.replace(['\r', '\n', '\t'], " ");
+        if let Some((end, _)) = text.char_indices().nth(160) {
+            text.truncate(end);
+            text.push('…');
+        }
         div()
             .id(id)
             .on_click(cx.listener(move |this, _, win, cx| this.act(Action::Edit(kind), win, cx)))
@@ -190,8 +195,13 @@ impl Studio {
                     } else {
                         value.chars().count()
                     };
-                    if input.chars().take(4097).count() + existing > 4096 {
-                        self.status = "Input exceeds 4,096 characters".into();
+                    let multiline = matches!(
+                        edit.field,
+                        Field::Query | Field::Changes | Field::OverlayData
+                    );
+                    let max = if multiline { 65544 } else { 4096 };
+                    if input.chars().take(max + 1).count() + existing > max {
+                        self.status = format!("Input exceeds {max} characters");
                         self.error = true;
                         self.editing = Some(edit);
                         return;
@@ -201,7 +211,12 @@ impl Studio {
                         edit.cursor = 0;
                         edit.replace = false;
                     }
-                    let fragment: String = input.chars().filter(|c| !c.is_control()).collect();
+                    let fragment: String = input
+                        .chars()
+                        .filter(|c| {
+                            !c.is_control() || (multiline && matches!(c, '\n' | '\r' | '\t'))
+                        })
+                        .collect();
                     value.insert_str(edit.cursor, &fragment);
                     edit.cursor += fragment.len();
                 }

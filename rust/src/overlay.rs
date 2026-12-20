@@ -22,9 +22,10 @@ pub enum Metric {
     AverageHeight,
     Blocks,
     Path,
+    Script,
 }
 impl Metric {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::InhabitedTime,
         Self::LastUpdate,
         Self::Timestamp,
@@ -34,6 +35,7 @@ impl Metric {
         Self::AverageHeight,
         Self::Blocks,
         Self::Path,
+        Self::Script,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -46,6 +48,7 @@ impl Metric {
             Self::AverageHeight => "AverageHeight",
             Self::Blocks => "#Blocks",
             Self::Path => "Path",
+            Self::Script => "Script",
         }
     }
     pub fn parse(name: &str) -> Result<Self> {
@@ -70,13 +73,14 @@ impl Metric {
             Self::Entities | Self::BlockEntities => (0, 64),
             Self::AverageHeight => (-64, 320),
             Self::Blocks => (0, 16384),
-            Self::Path => (0, 24),
+            Self::Path | Self::Script => (0, 24),
         }
     }
     pub fn default_data(self) -> Option<&'static str> {
         match self {
             Self::Blocks => Some("stone"),
             Self::Path => Some("region/sections.size"),
+            Self::Script => Some(r#"region.getList("sections")?.size() ?? 0"#),
             _ => None,
         }
     }

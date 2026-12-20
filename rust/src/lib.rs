@@ -15,6 +15,7 @@ mod players;
 pub mod query;
 pub mod region;
 pub mod relocate;
+pub mod script;
 pub mod sections;
 pub mod selection;
 mod structure_slice;

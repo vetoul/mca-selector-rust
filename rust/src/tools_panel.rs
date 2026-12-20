@@ -137,6 +137,12 @@ impl Studio {
                     .child(self.entry(cx, Field::Changes))
                     .child(button(
                         cx,
+                        "Load change script…",
+                        Action::Script(ScriptTarget::Change),
+                        false,
+                    ))
+                    .child(button(
+                        cx,
                         "Create missing fields",
                         Action::Force,
                         self.tools.force,
