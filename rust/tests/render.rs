@@ -424,3 +424,49 @@ fn custom_overlay_data_reads_paths_counts_and_export_pixels() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn distant_views_evict_old_previews_without_displacing_detail() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("large");
+    fixture::generate(&root, 1, false)?;
+    let db = tmp.path().join("map.sqlite");
+    let mut cache = Tiles::open(&root, &db, Display::default())?;
+    let region = Region(0, 0);
+    let detail = cache.tile(region)?;
+    let overview = cache.render_at(region, None, 16)?.pixels;
+    let mut sql = rusqlite::Connection::open(&db)?;
+    let tx = sql.transaction()?;
+    {
+        let mut add=tx.prepare("INSERT OR REPLACE INTO previews(world,x,z,stamp,data) VALUES('other',?1,0,'time',X'01')")?;
+        for x in 0..8192 {
+            add.execute([x])?;
+        }
+        add.execute([1])?;
+    }
+    tx.commit()?;
+    let counts = || -> rusqlite::Result<(i64, i64)> {
+        sql.query_row(
+            "SELECT (SELECT count(*) FROM tiles),(SELECT count(*) FROM previews)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+    };
+    assert_eq!(counts()?, (1, 8191));
+    assert_eq!(
+        sql.query_row(
+            "SELECT count(*) FROM previews WHERE world <> 'other' OR x = 0",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        0
+    );
+    assert_eq!(detail, cache.tile(region)?);
+    assert_eq!(overview, cache.render_at(region, None, 16)?.pixels);
+    assert_eq!(counts()?, (1, 8192));
+    let mut selection = Selection::default();
+    selection.set(0, 0, true);
+    assert_eq!(cache.clear(&selection)?, 2);
+    assert_eq!(counts()?, (0, 8191));
+    Ok(())
+}

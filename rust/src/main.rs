@@ -54,8 +54,8 @@ enum Mode {
 struct Args {
     #[arg(long, short)]
     mode: Option<Mode>,
-    /// Write CLI timings to the local app data directory.
-    #[arg(long, requires = "mode")]
+    /// Write CLI or desktop timings to the local app data directory.
+    #[arg(long)]
     debug: bool,
     /// Translation locale, for example de_DE or zh_TW.
     #[arg(long)]
@@ -268,7 +268,12 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
     #[cfg(feature = "desktop")]
     if args.mode.is_none() {
         let language = args.locale.as_deref().map(language::index).transpose()?;
-        desktop::launch(args.world, args.dimension, language);
+        desktop::launch(
+            args.world,
+            args.dimension,
+            language,
+            log.enabled().then(|| log.clone()),
+        );
         return Ok(());
     }
     anyhow::ensure!(

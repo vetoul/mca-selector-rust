@@ -32,6 +32,8 @@ mod markers;
 mod preferences;
 #[path = "preview.rs"]
 mod preview;
+#[path = "preview_timing.rs"]
+mod preview_timing;
 #[path = "statistics.rs"]
 mod statistics;
 #[path = "tag_editor.rs"]
@@ -53,7 +55,12 @@ const MUTED: u32 = 0x9eafbe;
 const ACCENT: u32 = 0x63e2c3;
 use preview::{MAX_DETAIL, MAX_TERRAIN};
 
-pub fn launch(path: Option<PathBuf>, dimension: Option<String>, language: Option<usize>) {
+pub fn launch(
+    path: Option<PathBuf>,
+    dimension: Option<String>,
+    language: Option<usize>,
+    trace: Option<crate::trace::Trace>,
+) {
     gpui_platform::application().run(move |cx| {
         let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
         let options = WindowOptions {
@@ -66,7 +73,7 @@ pub fn launch(path: Option<PathBuf>, dimension: Option<String>, language: Option
             ..Default::default()
         };
         let task = cx.open_window(options, move |window, cx| {
-            cx.new(|cx| Studio::new(path, dimension, language, window, cx))
+            cx.new(|cx| Studio::new(path, dimension, language, trace, window, cx))
         });
         cx.spawn(async move |cx| {
             if let Err(err) = task.await {
@@ -162,6 +169,7 @@ struct Studio {
     grab: Option<(i32, i32)>,
     world: Option<Arc<World>>,
     mask_cache: Rc<std::cell::RefCell<viewport::MaskCache>>,
+    timing: Option<preview_timing::Timing>,
     visible: viewport::Visible,
     camera: Camera,
     bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -206,6 +214,7 @@ impl Studio {
         path: Option<PathBuf>,
         dimension: Option<String>,
         language: Option<usize>,
+        trace: Option<crate::trace::Trace>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -220,6 +229,7 @@ impl Studio {
             tools_open: false,
             recent: crate::recent::list().unwrap_or_default(),
             mask_cache: Default::default(),
+            timing: trace.map(preview_timing::Timing::new),
             visible: Default::default(),
             history_open: false,
             languages_open: false,
@@ -371,6 +381,9 @@ impl Studio {
                                 formatted(world.count),
                                 tr("chunks")
                             );
+                            if let Some(t) = &mut self.timing {
+                                t.indexed(&world);
+                            }
                             self.world = Some(world);
                             self.apply(self.selected.clone());
                             self.hover = None;
@@ -397,6 +410,9 @@ impl Studio {
                                         "World ready   ·   Could not update recent worlds   ·   {e}"
                                     );
                                 }
+                            }
+                            if let Some(t) = &mut self.timing {
+                                t.indexed(&world);
                             }
                             self.world = Some(world);
                             self.apply(Arc::default());
@@ -1096,6 +1112,15 @@ impl Render for Studio {
         let legend = self.marker_layer(&mut scene);
         let overview = scene.tiles.len() > MAX_TERRAIN;
         let loaded = self.world.is_some();
+        if loaded && let Some(t) = &mut self.timing {
+            t.frame(
+                window,
+                scene.tiles.len(),
+                self.ready_tiles,
+                self.failed.len(),
+                self.pending.len(),
+            );
+        }
         if self.busy || !self.pending.is_empty() || !self.scanning.is_empty() {
             window.request_animation_frame();
         }

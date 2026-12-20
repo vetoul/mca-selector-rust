@@ -127,7 +127,16 @@ impl Tiles {
                 saved INTEGER NOT NULL, data BLOB NOT NULL,
                 PRIMARY KEY(world,x,z)
             ) WITHOUT ROWID;
-            CREATE INDEX IF NOT EXISTS oldest_tile ON tiles(saved);",
+            CREATE INDEX IF NOT EXISTS oldest_tile ON tiles(saved);
+            CREATE TABLE IF NOT EXISTS previews(
+                id INTEGER PRIMARY KEY, world TEXT NOT NULL,
+                x INTEGER NOT NULL, z INTEGER NOT NULL, stamp TEXT NOT NULL,
+                data BLOB NOT NULL, UNIQUE(world,x,z)
+            ) STRICT;
+            CREATE TRIGGER IF NOT EXISTS evict_previews AFTER INSERT ON previews
+            BEGIN
+                DELETE FROM previews WHERE id <= NEW.id - 8192;
+            END;",
             );
             match result {
                 Ok(()) => break,
@@ -168,15 +177,18 @@ impl Tiles {
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut count = 0;
-        {
-            let mut scan =
-                txn.prepare("SELECT world,x,z FROM tiles WHERE substr(world,1,length(?1))=?1")?;
+        for table in ["tiles", "previews"] {
+            let mut scan = txn.prepare(&format!(
+                "SELECT world,x,z FROM {table} WHERE substr(world,1,length(?1))=?1"
+            ))?;
             let rows = scan
                 .query_map([&self.prefix], |row| {
                     Ok((row.get::<_, String>(0)?, Region(row.get(1)?, row.get(2)?)))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            let mut delete = txn.prepare("DELETE FROM tiles WHERE world=?1 AND x=?2 AND z=?3")?;
+            let mut delete = txn.prepare(&format!(
+                "DELETE FROM {table} WHERE world=?1 AND x=?2 AND z=?3"
+            ))?;
             for (key, r) in rows {
                 if !selection.mask(r).is_empty() {
                     count += delete.execute(params![key, r.0, r.1])?;
@@ -264,13 +276,18 @@ impl Tiles {
         };
         let path = self.layers.region.join(r.name());
         let stamp = fingerprint(&path)?;
+        // Keep small distant views in a separate FIFO. A scan over a
+        // multi-million chunk world must not evict the detail cache.
+        let coarse = stride >= 8;
+        let lookup = if coarse {
+            "SELECT stamp,data FROM previews WHERE world=?1 AND x=?2 AND z=?3"
+        } else {
+            "SELECT stamp,data FROM tiles WHERE world=?1 AND x=?2 AND z=?3"
+        };
         let row: Option<(String, Vec<u8>)> = self
             .db
-            .query_row(
-                "SELECT stamp,data FROM tiles WHERE world=?1 AND x=?2 AND z=?3",
-                params![key, r.0, r.1],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
+            .prepare_cached(lookup)?
+            .query_row(params![key, r.0, r.1], |row| Ok((row.get(0)?, row.get(1)?)))
             .optional()?;
         if let Some((saved, data)) = row
             && matches_stamp(&saved, &stamp, &path, r)?
@@ -287,6 +304,16 @@ impl Tiles {
             "region changed while rendering"
         );
         let packed = lz4_flex::block::compress(&pixels);
+        if coarse {
+            // The insertion trigger expires old row IDs with one index
+            // range scan. Replacing a key gives the new data a fresh ID.
+            self.db
+                .prepare_cached(
+                    "INSERT OR REPLACE INTO previews(world,x,z,stamp,data) VALUES(?,?,?,?,?)",
+                )?
+                .execute(params![key, r.0, r.1, stamp, packed])?;
+            return Ok(pixels);
+        }
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64;
         self.db.execute(
             "INSERT OR REPLACE INTO tiles(world,x,z,stamp,saved,data) VALUES(?,?,?,?,?,?)",

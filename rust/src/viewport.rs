@@ -32,7 +32,7 @@ impl Camera {
             self.scale = (self.width / ((b.0 - a.0 + 1) as f64))
                 .min(self.height / ((b.1 - a.1 + 1) as f64))
                 * 0.94;
-            self.scale = self.scale.clamp(0.4, 40.);
+            self.scale = self.scale.clamp(0.25, 40.);
         }
     }
     pub fn at(&self, p: (f64, f64)) -> (f64, f64) {
@@ -45,9 +45,14 @@ impl Camera {
         let (x, z) = self.at(p);
         (x.floor() as i32, z.floor() as i32)
     }
+    pub fn region_bounds(self) -> [i32; 4] {
+        let (x0, z0) = self.at((0., 0.));
+        let (x1, z1) = self.at((self.width, self.height));
+        [x0, z0, x1, z1].map(|n| (n / 32.).floor() as i32)
+    }
     pub fn zoom(&mut self, p: (f64, f64), factor: f64) {
         let (x, z) = self.at(p);
-        self.scale = (self.scale * factor).clamp(0.4, 160.);
+        self.scale = (self.scale * factor).clamp(0.25, 160.);
         let (a, b) = self.at(p);
         self.x += x - a;
         self.z += z - b;
@@ -66,15 +71,20 @@ pub struct Visible {
 
 impl Visible {
     pub fn get(&mut self, cam: Camera, world: &Arc<World>) -> &[(Region, Mask)] {
-        let (x0, z0) = cam.at((0., 0.));
-        let (x1, z1) = cam.at((cam.width, cam.height));
-        let key = [x0, z0, x1, z1, cam.x, cam.z].map(|n| (n / 32.).floor() as i32);
+        let [left, top, right, bottom] = cam.region_bounds();
+        let key = [
+            left,
+            top,
+            right,
+            bottom,
+            (cam.x / 32.).floor() as i32,
+            (cam.z / 32.).floor() as i32,
+        ];
         if self.key == Some(key) && self.world.as_ptr() == Arc::as_ptr(world) {
             return &self.entries;
         }
         self.world = Arc::downgrade(world);
         self.key = Some(key);
-        let [left, top, right, bottom, _, _] = key;
         let mut visible = Vec::with_capacity(self.entries.len());
         for x in left..=right {
             for (&region, mask) in world.regions.range(Region(x, top)..=Region(x, bottom)) {

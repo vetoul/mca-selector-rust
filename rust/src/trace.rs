@@ -7,8 +7,9 @@ use std::{
     time::Instant,
 };
 
+#[derive(Clone)]
 pub struct Trace {
-    file: Option<File>,
+    file: Option<std::sync::Arc<File>>,
     started: Instant,
 }
 
@@ -18,7 +19,7 @@ impl Trace {
             let path = mca_selector::tiles::cache_path()?.with_file_name("cli.log");
             let file = OpenOptions::new().append(true).create(true).open(&path)?;
             eprintln!("Debug log at {}", path.display());
-            Some(file)
+            Some(std::sync::Arc::new(file))
         } else {
             None
         };
@@ -27,8 +28,12 @@ impl Trace {
             started: Instant::now(),
         })
     }
+    #[cfg(feature = "desktop")]
+    pub fn enabled(&self) -> bool {
+        self.file.is_some()
+    }
     pub fn event(&self, text: std::fmt::Arguments<'_>) {
-        if let Some(mut file) = self.file.as_ref() {
+        if let Some(mut file) = self.file.as_deref() {
             let line = format!(
                 "{} pid={} +{:.3}ms {text}\n",
                 jiff::Timestamp::now(),

@@ -17,12 +17,12 @@ pub(super) enum Layer {
 struct Key {
     mask: Mask,
     layer: Layer,
-    half: bool,
+    shift: u32,
 }
 
 impl Key {
     fn size(self) -> usize {
-        if self.half { 16 } else { 32 }
+        32 >> self.shift
     }
 
     fn render(self) -> RenderImage {
@@ -38,12 +38,12 @@ impl Key {
             Layer::Paste => 172,
         };
         let mut data = image::RgbaImage::from_pixel(side as u32, side as u32, image::Rgba(bgra));
-        if self.half {
+        if self.shift != 0 {
             // Below one pixel per chunk, retain coverage without aliasing
-            // out isolated chunks. Aggregate each group of four samples.
+            // out isolated chunks. Aggregate a 2x2 or 4x4 cell of chunks.
             for i in self.mask.indices() {
-                let pixel = (i / 64) * 16 + (i % 32) / 2;
-                data.as_mut()[4 * pixel + 3] += alpha / 4;
+                let pixel = ((i >> (5 + self.shift)) * side) + ((i % 32) >> self.shift);
+                data.as_mut()[4 * pixel + 3] += alpha >> (2 * self.shift);
             }
         } else {
             bgra[3] = alpha;
@@ -99,7 +99,13 @@ impl MaskCache {
         let key = Key {
             mask,
             layer,
-            half: scale < 0.75,
+            shift: if scale < 0.375 {
+                2
+            } else if scale < 0.75 {
+                1
+            } else {
+                0
+            },
         };
         if let Some(image) = self.texture(key)
             && win
@@ -136,7 +142,7 @@ impl MaskCache {
 mod tests {
     use super::*;
     #[test]
-    fn partial_masks_keep_coverage_in_both_resolutions() {
+    fn partial_masks_keep_coverage_at_each_resolution() {
         let mut mask = Mask::default();
         for i in [0, 1, 32, 33, 62, 1023] {
             mask.set(i, true);
@@ -145,7 +151,7 @@ mod tests {
             let key = Key {
                 mask,
                 layer,
-                half: false,
+                shift: 0,
             };
             let full = key.render();
             let pixels = full.as_bytes(0).unwrap();
@@ -153,7 +159,20 @@ mod tests {
             for i in 0..1024 {
                 assert_eq!(pixels[4 * i + 3], if mask.contains(i) { alpha } else { 0 });
             }
-            let small = Key { half: true, ..key }.render();
+            let tiny = Key { shift: 2, ..key }.render();
+            let pixels = tiny.as_bytes(0).unwrap();
+            assert_eq!(pixels.len(), 256);
+            for i in 0..64 {
+                assert_eq!(
+                    pixels[4 * i + 3],
+                    match i {
+                        0 => 4 * (alpha / 16),
+                        7 | 63 => alpha / 16,
+                        _ => 0,
+                    }
+                );
+            }
+            let small = Key { shift: 1, ..key }.render();
             let pixels = small.as_bytes(0).unwrap();
             assert_eq!(pixels.len(), 1024);
             for i in 0..256 {
@@ -175,7 +194,7 @@ mod tests {
         let mut key = Key {
             mask: Mask::FULL,
             layer: Layer::Selection,
-            half: false,
+            shift: 0,
         };
         let a = cache.texture(key).unwrap();
         assert!(Arc::ptr_eq(&a, &cache.texture(key).unwrap()));
