@@ -1,5 +1,67 @@
 # Windows performance checks
 
+## Preview 7
+
+The packaged Windows x64 CLI was built from `b7f711b`. Each task used the unmodified MCA Selector 2.9 JAR, one warmup pair and five timed pairs in alternating order on the same machine. Both programs used one processing worker. The export test allowed four file writers in each program. The medians below include startup and all output writes. The harness sampled peak working sets every 5 ms.
+
+| Workload | Rust ms | Java ms | Java / Rust | Rust peak MiB | Java peak MiB |
+|---|---:|---:|---:|---:|---:|
+| Selection, 147,456 generated chunks | 380.72 | 1661.81 | 4.36× | 12.96 | 697.58 |
+| Surface PNG, 16,384 generated chunks | 709.52 | 2896.91 | 4.08× | 26.38 | 686.38 |
+| Surface PNG, 225 full 1.19.4 chunks | 355.30 | 2594.43 | 7.30× | 20.32 | 311.61 |
+| Chunk export, 14,758 selected chunks | 251.30 | 869.69 | 3.46× | 13.49 | 235.62 |
+| Selection, 1,048,576 generated chunks | 2299.14 | 8911.02 | 3.88× | 13.60 | 941.72 |
+
+All 30 pairs, including warmups, produced the same outputs. The checks compared sorted selections with 14,758 and 104,849 CSV rows, every RGBA pixel in both PNG workloads and all relative paths and bytes across the 144 exported files. The OS file cache was warm. Each PNG run got a fresh application cache. Startup affects the small 1.19.4 fixture substantially. The CLI results cover these specific workloads. They do not establish general performance or interactive frame rates for arbitrary worlds.
+
+### Desktop checks
+
+The Windows release build was tested with German and Japanese labels on the generated 16,384-chunk island map. Switching languages preserved the loaded map and persisted the language separately from view settings. The shader check ran on the RTX 4090.
+
+The optional Java interoperability test exercised the JDK 24 Windows data transfer implementation in memory, using the format ID registered by Rust. Six selections crossed the format boundary in both directions, including inverted masks, 512 partially selected regions and Unicode folder names. No live clipboard data was used. An end-to-end paste between two running editors is still unverified.
+
+### Integrity checks
+
+* The 1.19.4 verifier checked all 676 records including 1,546,603 changed blocks, heightmaps, starts and references. The partial-height import test covered 288 mineshaft pieces, six entrances and 44 references.
+* The generated 1.12.2 check examined 65,536 block states, 16,384 replacements and four Java selection comparisons.
+* Six inline scripts and one script file produced the same selection as Java. An independent reader confirmed the 85 selected terrain records received the expected long value. All 939 unselected payloads retained their exact bytes in Rust. Java re-encoded them with equivalent NBT. The scripted DataVersion overlay and the native metric produced identical PNG files.
+* Seven pinned FastNBT samples, including a 640-block world and Forge terrain, preserved pristine records byte-for-byte and restored intentionally damaged maps. A contradictory custom-height column stopped publication. Six renders matched Java exactly. The remaining 117 different pixels were explained by the reference renderer's custom-height biome fallback. See README.md for the control cases.
+* The split-directory tests compared a selection and three region files byte-for-byte with Java 2.9 and exercised late failures and rollback. Structure-reference tests agreed on the eight- and nine-chunk boundary in both directions. All 19 translation tables and both translation reports matched Java line-for-line.
+* The release builds passed 75 desktop tests and 60 headless tests, including shared library checks. The GPU check and optional AWT check ran separately.
+
+<details>
+<summary>Individual timed runs</summary>
+
+| Workload | Pair | Rust ms / MiB | Java ms / MiB |
+|---|---:|---:|---:|
+| Selection | 1 | 399.81 / 12.93 | 1661.81 / 705.10 |
+| Selection | 2 | 365.48 / 12.96 | 1655.57 / 703.18 |
+| Selection | 3 | 362.64 / 12.94 | 1776.48 / 694.17 |
+| Selection | 4 | 394.47 / 12.97 | 1740.77 / 697.58 |
+| Selection | 5 | 380.72 / 12.98 | 1621.67 / 695.02 |
+| Generated PNG | 1 | 693.47 / 26.39 | 2839.63 / 686.38 |
+| Generated PNG | 2 | 716.90 / 26.19 | 3350.03 / 696.50 |
+| Generated PNG | 3 | 708.71 / 26.18 | 2823.14 / 673.91 |
+| Generated PNG | 4 | 727.27 / 26.38 | 2898.44 / 678.50 |
+| Generated PNG | 5 | 709.52 / 26.60 | 2896.91 / 705.05 |
+| FastAnvil PNG | 1 | 352.50 / 21.69 | 2567.48 / 294.03 |
+| FastAnvil PNG | 2 | 355.30 / 21.79 | 2594.43 / 316.91 |
+| FastAnvil PNG | 3 | 383.42 / 20.27 | 2559.24 / 311.61 |
+| FastAnvil PNG | 4 | 377.90 / 20.32 | 2796.89 / 304.85 |
+| FastAnvil PNG | 5 | 355.23 / 20.25 | 2622.70 / 343.79 |
+| Export | 1 | 251.30 / 13.48 | 895.04 / 229.95 |
+| Export | 2 | 247.24 / 13.49 | 869.69 / 231.94 |
+| Export | 3 | 291.29 / 13.50 | 865.56 / 235.62 |
+| Export | 4 | 250.92 / 13.49 | 1174.39 / 244.04 |
+| Export | 5 | 254.75 / 13.47 | 850.34 / 236.01 |
+| Million-chunk selection | 1 | 2289.71 / 13.52 | 8885.17 / 1184.08 |
+| Million-chunk selection | 2 | 2299.14 / 13.54 | 9019.64 / 1184.07 |
+| Million-chunk selection | 3 | 2245.38 / 13.66 | 8911.02 / 934.78 |
+| Million-chunk selection | 4 | 2416.06 / 13.60 | 8809.30 / 941.72 |
+| Million-chunk selection | 5 | 2372.87 / 13.66 | 9200.45 / 937.60 |
+
+</details>
+
 ## Preview 6
 
 The packaged Windows x64 CLI was built from `5858bdb`. Each task used the unmodified MCA Selector 2.9 JAR, one warmup pair and five timed pairs in alternating order on the same machine. Both programs used one processing worker. The export test allowed four file writers in each program. The medians below include startup and all output writes. The harness sampled peak working sets every 5 ms.
