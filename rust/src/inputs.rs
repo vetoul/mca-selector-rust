@@ -14,6 +14,7 @@ pub(super) enum Field {
     TagIndex,
     Jump,
     MapColor,
+    Hue(usize),
     Low,
     High,
     OverlayData,
@@ -47,6 +48,7 @@ impl Studio {
             Field::Low => &mut self.map.low,
             Field::High => &mut self.map.high,
             Field::MapColor => &mut self.map.style.color,
+            Field::Hue(i) => &mut self.map.hues.as_mut().expect("custom hues enabled")[i],
             Field::Jump => &mut self.map.jump,
         }
     }
@@ -80,6 +82,10 @@ impl Studio {
             Field::OverlayData => ("overlay-data", &self.map.data),
             Field::Low => ("low", &self.map.low),
             Field::High => ("high", &self.map.high),
+            Field::Hue(i) => (
+                if i == 0 { "low-hue" } else { "high-hue" },
+                &self.map.hues.as_ref().expect("custom hues enabled")[i],
+            ),
             Field::MapColor => ("low-detail-color", &self.map.style.color),
             Field::Jump => ("jump", &self.map.jump),
         };
@@ -169,7 +175,7 @@ impl Studio {
                             self.act(Action::Tag(Tool::Set), win, cx)
                         }
                     }
-                    Field::Low | Field::High | Field::OverlayData => {
+                    Field::Low | Field::High | Field::Hue(_) | Field::OverlayData => {
                         self.act(Action::Map(Control::Apply), win, cx)
                     }
                     Field::Jump => self.act(Action::Map(Control::Go), win, cx),

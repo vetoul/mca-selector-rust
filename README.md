@@ -30,7 +30,8 @@ Use **View → Save view defaults** to remember the two grids, coordinates, stru
 | F5 | Reindex the open dimension and refresh the map. Retains the camera, selection masks and undo history. Counts adjust to the new terrain. |
 | K | Cycle block coordinates through Dynamic, Edge, Grid and Off. Dynamic puts labels on the edges when zoomed out. |
 | M | Show structure starts. The View panel lists visible types and counts. Toggle individual types or restore all of them. |
-| N | Cycle overlay metrics |
+| N | Cycle enabled preset types and terrain. Without presets, cycle the built-in metrics. |
+| O | Cycle the enabled presets for the current metric |
 | F, G, H | Fit the world, toggle both grids, toggle the activity overlay |
 | Ctrl+T, Ctrl+R | Toggle the chunk grid and region grid independently in **View**. Chunk lines appear at four pixels per chunk or closer. |
 | Ctrl+A, I, C, Ctrl+Z | Select all, invert, clear, undo |
@@ -60,6 +61,8 @@ Choose **Replace**, **Add** or **Subtract** before running a filter or loading a
 **View → Java shortcuts** assigns Ctrl+Z to coordinates, Ctrl+Y to structure markers and Ctrl+E to CSV export. Use the sidebar for selection undo and redo in this mode. Text fields and NBT editing keep their own shortcuts. Save view defaults to retain the choice.
 
 **View** accepts block coordinates such as `120, -40`, chunk addresses such as `c 9 -8` and region addresses such as `r -1 0`. The default activity range is 0 to 12,000 inhabited ticks. Switch metrics with **Next** and choose custom minimum and maximum values. **Smooth overlay** switches to a continuous blue-to-red heatmap at half opacity. **Save view defaults** remembers the choice. Hover over terrain for the underlying value.
+
+**Overlay presets** let you compare different ranges or block lists. Under **View**, choose **Next** to browse every metric. Choose **Hues** to set custom gradient endpoints from 0 to 1. Use **Apply overlay** to preview changes or **Add preset** to keep the range in your list. Pick a saved range to apply it. Use the square on its left to include or exclude it from keyboard rotation and × to remove it. The current range stays on screen when you remove a preset. **Save view defaults** stores the list for the next session. The list holds up to 64 presets within the 64 KiB settings limit. Scripts stay out of saved settings.
 
 **View → Low detail zoom level** chooses when to show occupied chunks directly from the region headers. The default is 16 blocks per pixel, or one pixel per chunk. At 1, occupied chunks are shown even at close range. Choose × to keep rendering terrain. An active overlay uses terrain so you can inspect its values. Enter a six-digit RGB color such as `#367287` and choose a solid or checkered background. **Save view defaults** remembers your display choices.
 

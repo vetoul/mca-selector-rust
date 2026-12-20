@@ -37,6 +37,10 @@ pub(super) struct Defaults {
     #[serde(default)]
     smooth_overlay: bool,
     #[serde(default)]
+    hues: Option<(f32, f32)>,
+    #[serde(default)]
+    presets: Vec<super::overlay_presets::Preset>,
+    #[serde(default)]
     structures: bool,
     #[serde(default)]
     hidden: std::collections::BTreeSet<String>,
@@ -74,6 +78,8 @@ impl Defaults {
             data: map.data.clone(),
             active: map.active,
             smooth_overlay: overlay.smooth,
+            presets: map.presets.clone(),
+            hues: overlay.hues(),
             structures: map.structures,
             hidden: map.hidden.clone(),
         })
@@ -98,8 +104,11 @@ impl Defaults {
             altitude: self.altitude,
         };
         self.style.validate()?;
+        super::overlay_presets::validate(&self.presets)?;
         let mut settings = Settings {
             style: self.style,
+            presets: self.presets,
+            hues: super::overlay_presets::hue_fields(self.hues),
             java_keys: self.java_keys,
             coordinates: Coordinates::parse(&self.coordinates)?,
             active: self.active,
@@ -203,7 +212,7 @@ mod tests {
         let path = tmp.path().join("defaults.sqlite");
         assert!(Defaults::read(&path)?.is_none());
         assert!(!path.exists());
-        let map = Settings {
+        let mut map = Settings {
             style: super::super::map_style::Style {
                 level: 8,
                 color: "#123456".into(),
@@ -220,7 +229,12 @@ mod tests {
             low: "15".into(),
             high: "400".into(),
             jump: "16 32".into(),
+            presets: vec![],
+            preset_page: 0,
+            hues: Some(["0.875".into(), "0.12".into()]),
         };
+        map.remember()?;
+        map.presets[0].enabled = false;
         let display = Display {
             view: VerticalView::Caves(-16),
             altitude: false,
@@ -243,6 +257,8 @@ mod tests {
         let (a, b, height, grid) = Defaults::read(&path)?.unwrap().restore()?;
         assert_eq!(a.overlay, map.parsed()?);
         assert_eq!(a.style, map.style);
+        assert_eq!(a.hues, map.hues);
+        assert_eq!(a.presets, map.presets);
         assert_eq!(a.coordinates, Coordinates::Edge);
         assert!(a.overlay.smooth);
         assert!(a.structures && a.hidden.contains("monument"));

@@ -11,6 +11,14 @@ pub(super) enum Control {
     Cycle,
     Apply,
     Smooth,
+    Hues,
+    Remember,
+    Range,
+    Group,
+    Choose(usize),
+    Toggle(usize),
+    Remove(usize),
+    Page(usize),
     Shading,
     Water,
     Altitude,
@@ -32,6 +40,9 @@ pub(super) struct Settings {
     pub hidden: std::collections::BTreeSet<String>,
     pub active: bool,
     pub overlay: Overlay,
+    pub presets: Vec<overlay_presets::Preset>,
+    pub preset_page: usize,
+    pub hues: Option<[String; 2]>,
     pub data: String,
     pub low: String,
     pub high: String,
@@ -48,6 +59,9 @@ impl Default for Settings {
             hidden: Default::default(),
             active: false,
             overlay: Overlay::preset(Metric::InhabitedTime),
+            presets: Vec::new(),
+            preset_page: 0,
+            hues: None,
             data: String::new(),
             low: "0".into(),
             high: "12000".into(),
@@ -57,7 +71,18 @@ impl Default for Settings {
 }
 impl Settings {
     pub fn parsed(&self) -> anyhow::Result<Overlay> {
-        let overlay = Overlay::parse(self.overlay.metric, &self.low, &self.high, None)?
+        let hues = match &self.hues {
+            None => None,
+            Some([a, b]) => {
+                let hue = |v: &str| {
+                    v.trim()
+                        .parse::<f32>()
+                        .map_err(|_| anyhow::anyhow!("Set both hues from 0 to 1"))
+                };
+                Some((hue(a)?, hue(b)?))
+            }
+        };
+        let overlay = Overlay::parse(self.overlay.metric, &self.low, &self.high, hues)?
             .with_smoothing(self.overlay.smooth);
         if overlay.metric.default_data().is_some() {
             overlay.with_data(&self.data)
@@ -137,12 +162,68 @@ impl Studio {
             Control::Cycle => {
                 let overlay = Overlay::preset(self.map.overlay.metric.next())
                     .with_smoothing(self.map.overlay.smooth);
-                self.map.data = overlay.metric.default_data().unwrap_or_default().into();
-                self.map.low = overlay.low.to_string();
-                self.map.high = overlay.high.to_string();
-                self.map.active = true;
+                let data = overlay.metric.default_data().unwrap_or_default().into();
                 self.status = format!("Overlay   ·   {}", overlay.metric.name());
-                self.map.overlay = overlay;
+                self.map.install(overlay, data);
+            }
+            Control::Page(page) => {
+                self.map.preset_page = page;
+                return;
+            }
+            Control::Toggle(i) => {
+                if let Some(p) = self.map.presets.get_mut(i) {
+                    p.enabled = !p.enabled;
+                }
+                return;
+            }
+            Control::Remove(i) => {
+                if i < self.map.presets.len() {
+                    self.map.presets.remove(i);
+                }
+                return;
+            }
+            Control::Range | Control::Group | Control::Choose(_) | Control::Remember => {
+                let previous = self.map.current();
+                let result = match control {
+                    Control::Remember => self.map.remember(),
+                    Control::Choose(i) => self.map.choose(i),
+                    Control::Range => {
+                        let Some(i) = self.map.next_range() else {
+                            return;
+                        };
+                        self.map.choose(i)
+                    }
+                    _ => match self.map.next_group() {
+                        Some(i) => self.map.choose(i),
+                        None => {
+                            self.map.active = false;
+                            Ok(())
+                        }
+                    },
+                };
+                if let Err(e) = result {
+                    self.error = true;
+                    self.status = e.to_string();
+                    return;
+                }
+                self.status = if self.map.active {
+                    let o = &self.map.overlay;
+                    format!("{}   ·   {} – {}", o.metric.name(), o.low, o.high)
+                } else {
+                    tr("Terrain").into()
+                };
+                self.reveal_preset();
+                if previous == self.map.current() {
+                    return;
+                }
+            }
+            Control::Hues => {
+                self.map.hues = if self.map.hues.is_some() {
+                    None
+                } else {
+                    Some(["0.6666667".into(), "0".into()])
+                };
+                return self.control(Control::Apply);
             }
             Control::Apply => match self.map.parsed() {
                 Ok(overlay) => {
@@ -359,7 +440,7 @@ impl Studio {
                                 "Use region, entities or poi. Add .size to count entries."
                             }))
                     })
-                    .child(button(cx, "Smooth overlay", Action::Map(Control::Smooth), self.map.overlay.smooth))
+                    .child(self.hue_panel(cx))
                     .child(label("MINIMUM"))
                     .child(self.entry(cx, Field::Low))
                     .child(label("MAXIMUM"))
@@ -374,6 +455,7 @@ impl Studio {
                             ))
                             .child(button(cx, "Turn off", Action::Heat(false), false)),
                     )
+                    .child(self.preset_panel(cx))
                     .when(self.map.active, |d| d.child(self.sum_panel(cx)))
                     .child(divider())
                     .child(label("TERRAIN SHADING"))

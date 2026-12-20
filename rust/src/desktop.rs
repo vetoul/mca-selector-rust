@@ -37,6 +37,10 @@ mod map_controls;
 mod map_style;
 #[path = "markers.rs"]
 mod markers;
+#[path = "overlay_controls.rs"]
+mod overlay_controls;
+#[path = "overlay_presets.rs"]
+mod overlay_presets;
 #[path = "preferences.rs"]
 mod preferences;
 #[path = "preview.rs"]
@@ -1105,7 +1109,9 @@ impl Studio {
                 "m" => Some(Action::Map(Control::Markers)),
                 "k" => Some(Action::Map(Control::Coordinates)),
                 "g" => Some(Action::Grid),
+                "n" if !self.map.presets.is_empty() => Some(Action::Map(Control::Group)),
                 "n" => Some(Action::Map(Control::Cycle)),
+                "o" if self.world.is_some() && self.map.active => Some(Action::Map(Control::Range)),
                 "up" | "w" => Some(Action::Map(Control::Move(0, -1, k.modifiers.shift))),
                 "down" | "s" => Some(Action::Map(Control::Move(0, 1, k.modifiers.shift))),
                 "left" | "a" => Some(Action::Map(Control::Move(-1, 0, k.modifiers.shift))),

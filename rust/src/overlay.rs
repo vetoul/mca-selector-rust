@@ -10,7 +10,7 @@ use crate::{
     selection::{Mask, Region, Selection},
 };
 use anyhow::{Result, ensure};
-use serde::{Deserialize, de::IgnoredAny};
+use serde::{Deserialize, Serialize, de::IgnoredAny};
 use std::{path::Path, sync::Arc};
 
 /// Exact raw overlay statistics. A signed 128-bit accumulator has room
@@ -75,7 +75,7 @@ impl Scope<'_> {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Metric {
     #[default]
     InhabitedTime,
@@ -276,6 +276,9 @@ impl Overlay {
             hues,
             data: None,
         })
+    }
+    pub fn hues(&self) -> Option<(f32, f32)> {
+        self.hues
     }
     pub fn with_smoothing(mut self, smooth: bool) -> Self {
         self.smooth = smooth;
