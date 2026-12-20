@@ -51,18 +51,9 @@ struct Fields {
     Level: Option<Box<Fields>>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Op {
-    Eq,
-    Ne,
-    Lt,
-    Gt,
-    Le,
-    Ge,
-    All,
-    None,
-    Any,
-}
+#[path = "query_syntax.rs"]
+pub mod syntax;
+use syntax::{Op, Rule};
 impl Op {
     fn names(
         self,
@@ -132,105 +123,27 @@ pub struct Query {
     needs: Needs,
 }
 
-fn tokenize(s: &str) -> Result<Vec<String>> {
-    let mut p = s.chars().peekable();
-    let mut tokens = Vec::new();
-    while let Some(c) = p.next() {
-        if c.is_whitespace() {
-            continue;
-        }
-        let mut token = String::new();
-        if c == '"' {
-            loop {
-                match p.next() {
-                    Some('"') => break,
-                    Some('\\') if p.peek() == Some(&'"') => token.push(p.next().unwrap()),
-                    Some(c) => token.push(c),
-                    None => bail!("unterminated quote"),
-                }
+impl Rule {
+    fn compile(self) -> Result<Expr> {
+        Ok(match self {
+            Rule::And(a, b) => Expr::And(Box::new(a.compile()?), Box::new(b.compile()?)),
+            Rule::Or(a, b) => Expr::Or(Box::new(a.compile()?), Box::new(b.compile()?)),
+            Rule::Not(inner) => Expr::Not(Box::new(inner.compile()?)),
+            Rule::Check(field, op, value) => {
+                let test = Test::compile(field.name.to_ascii_lowercase(), op, value)?;
+                Expr::Test(test.phase(), test)
             }
-        } else {
-            token.push(c);
-            if "<>!".contains(c) && p.peek() == Some(&'=') {
-                token.push(p.next().unwrap());
-            } else if !"()=<>".contains(c) {
-                while p
-                    .peek()
-                    .is_some_and(|c| !c.is_whitespace() && !"()=<>!\"".contains(*c))
-                {
-                    token.push(p.next().unwrap());
-                }
-            }
-        }
-        tokens.push(token);
-        ensure!(tokens.len() <= 512, "query too long");
+        })
     }
-    Ok(tokens)
 }
-
-struct Parser {
-    words: std::iter::Peekable<std::vec::IntoIter<String>>,
-}
-impl Parser {
-    fn take(&mut self) -> Result<String> {
-        self.words.next().context("incomplete filter")
-    }
-    fn eat(&mut self, s: &str) -> bool {
-        if self.words.peek().is_some_and(|t| t.eq_ignore_ascii_case(s)) {
-            self.words.next();
-            true
-        } else {
-            false
-        }
-    }
-    fn expr(&mut self, min: u8) -> Result<Expr> {
-        let mut left = if self.eat("!") || self.eat("not") {
-            Expr::Not(Box::new(self.expr(3)?))
-        } else if self.eat("(") {
-            let e = self.expr(0)?;
-            ensure!(self.eat(")"), "expected closing parenthesis");
-            e
-        } else {
-            let test = self.predicate()?;
-            Expr::Test(test.phase(), test)
-        };
-        loop {
-            if min <= 2 && self.eat("AND") {
-                left = Expr::And(Box::new(left), Box::new(self.expr(3)?))
-            } else if min <= 1 && self.eat("OR") {
-                left = Expr::Or(Box::new(left), Box::new(self.expr(2)?))
-            } else {
-                break;
-            }
-        }
-        Ok(left)
-    }
-    fn predicate(&mut self) -> Result<Test> {
-        let field = self.take()?.to_ascii_lowercase();
-        let op = match self.take()?.to_ascii_lowercase().as_str() {
-            "=" => Op::Eq,
-            "!=" | "≠" => Op::Ne,
-            "<" => Op::Lt,
-            ">" => Op::Gt,
-            "<=" | "≤" => Op::Le,
-            ">=" | "≥" => Op::Ge,
-            "contains" | "⊃" => Op::All,
-            "!contains" | "⊅" => Op::None,
-            "intersects" | "∩" => Op::Any,
-            s => bail!("invalid comparator {s}"),
-        };
-        let value = self.take()?;
-        let contains = matches!(op, Op::All | Op::None);
+impl Test {
+    fn compile(field: String, op: Op, value: String) -> Result<Self> {
         match field.as_str() {
-            "custom" => {
-                ensure!(matches!(op, Op::Eq | Op::Ne), "Custom expects = or !=");
-                Ok(Test::Custom(
-                    op == Op::Eq,
-                    Box::new(Program::compile(&value)?),
-                ))
-            }
+            "custom" => Ok(Test::Custom(
+                op == Op::Eq,
+                Box::new(Program::compile(&value)?),
+            )),
             "circle" => {
-                ensure!(contains, "Circle expects contains or !contains");
                 let mut circles = Vec::new();
                 for spec in value.split(',') {
                     let v = spec
@@ -242,25 +155,15 @@ impl Parser {
                 }
                 Ok(Test::Circle(op == Op::All, circles))
             }
-            "playerlocation" | "playerspawn" => {
-                ensure!(contains, "Player filters expect contains or !contains");
-                Ok(Test::Selection(
-                    op == Op::All,
-                    crate::players::load(&value, field == "playerspawn")?,
-                ))
-            }
-            "selection" => {
-                ensure!(contains, "Selection expects contains or !contains");
-                Ok(Test::Selection(
-                    op == Op::All,
-                    Selection::load(Path::new(&value))?,
-                ))
-            }
+            "playerlocation" | "playerspawn" => Ok(Test::Selection(
+                op == Op::All,
+                crate::players::load(&value, field == "playerspawn")?,
+            )),
+            "selection" => Ok(Test::Selection(
+                op == Op::All,
+                Selection::load(Path::new(&value))?,
+            )),
             "palette" | "biome" | "status" | "entities" | "structures" | "structurestarts" => {
-                ensure!(
-                    matches!(op, Op::Eq | Op::Ne | Op::All | Op::None | Op::Any),
-                    "invalid text comparison"
-                );
                 let names: Vec<_> = value
                     .split(',')
                     .map(|n| {
@@ -278,7 +181,6 @@ impl Parser {
             "inhabitedtime" | "lastupdate" | "dataversion" | "timestamp" | "xpos" | "ypos"
             | "zpos" | "lightpopulated" | "compression" | "#tileentities" | "#entities"
             | "#protoentities" | "border" => {
-                ensure!(!contains && op != Op::Any, "invalid numeric comparison");
                 let number = match field.as_str() {
                     "inhabitedtime" | "lastupdate" => duration(&value)?,
                     "compression" => compression(&value)?,
@@ -661,11 +563,7 @@ impl Query {
             expr.needs(&mut needs);
             return Ok(Self { expr, needs });
         }
-        let mut p = Parser {
-            words: tokenize(s)?.into_iter().peekable(),
-        };
-        let expr = p.expr(0)?;
-        ensure!(p.words.next().is_none(), "unexpected trailing query text");
+        let expr = Rule::parse(s)?.compile()?;
         let mut needs = Needs::default();
         expr.needs(&mut needs);
         Ok(Self { expr, needs })
