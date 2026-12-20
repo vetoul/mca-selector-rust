@@ -1,5 +1,65 @@
 # Windows performance checks
 
+## Preview 6
+
+The packaged Windows x64 CLI was built from `5858bdb`. Each task used the unmodified MCA Selector 2.9 JAR, one warmup pair and five timed pairs in alternating order on the same machine. Both programs used one processing worker. The export test allowed four file writers in each program. The medians below include startup and all output writes. The harness sampled peak working sets every 5 ms.
+
+| Workload | Rust ms | Java ms | Java / Rust | Rust peak MiB | Java peak MiB |
+|---|---:|---:|---:|---:|---:|
+| Selection, 147,456 generated chunks | 373.10 | 1648.04 | 4.42× | 12.88 | 699.62 |
+| Surface PNG, 16,384 generated chunks | 703.44 | 2834.20 | 4.03× | 26.32 | 681.86 |
+| Surface PNG, 225 full 1.19.4 chunks | 378.61 | 2514.75 | 6.64× | 20.28 | 314.63 |
+| Chunk export, 14,758 selected chunks | 282.51 | 924.89 | 3.27× | 13.39 | 244.55 |
+| Selection, 1,048,576 generated chunks | 2163.68 | 9083.40 | 4.20× | 13.45 | 939.36 |
+
+All 30 pairs, including warmups, produced the same outputs. The checks compared sorted selections with 14,758 and 104,849 CSV rows, every RGBA pixel in both PNG workloads and all relative paths and bytes across the 144 exported files. The OS file cache was warm. Each PNG run got a fresh application cache. Startup affects the small 1.19.4 fixture substantially. The CLI results cover these specific workloads. They do not establish general performance or interactive frame rates for arbitrary worlds.
+
+### Desktop checks
+
+On the generated 1,048,576-chunk fixture, Windows displayed the whole terrain and activity map at 4% zoom. In a development run, a separate process polled a fresh SQLite cache every 100 ms. All 1,024 terrain previews had been written 1.96 seconds after launch, including monitoring overhead. The peak process working set through that point was 90.82 MiB. This single observation covers cache population. It excludes later zoom and overlay work. At 11% and 31% zoom, hovering over chunk (124, −115) reported the expected 11,477 inhabited ticks. A later build corrected stale hover text after Fit and refreshed all tiles at the destination resolution.
+
+The desktop test also subtracted 1,634 matches from a full selection of 16,384 generated chunks. A native script added the same 1,634 chunks back. One undo step returned to 14,750 selected chunks.
+
+### Integrity checks
+
+* The 1.19.4 verifier checked all 676 records including 1,546,603 changed blocks, heightmaps, starts and references. The partial-height import test covered 288 mineshaft pieces, six entrances and 44 references.
+* The generated 1.12.2 check examined 65,536 block states, 16,384 replacements and four Java selection comparisons.
+* Six inline scripts and one script file produced the same selection as Java. An independent reader confirmed the 85 selected terrain records received the expected long value. All 939 unselected payloads retained their exact bytes in Rust. Java re-encoded them with equivalent NBT. The scripted DataVersion overlay and the native metric produced identical PNG files.
+* The multiresolution preview test checked rendered pixels against exported cache images and verified tint values and chunk indices at strides of 1, 2, 4, 8 and 16 blocks.
+
+<details>
+<summary>Individual timed runs</summary>
+
+| Workload | Pair | Rust ms / MiB | Java ms / MiB |
+|---|---:|---:|---:|
+| Selection | 1 | 385.02 / 12.88 | 1646.22 / 699.62 |
+| Selection | 2 | 360.00 / 12.87 | 1631.62 / 704.64 |
+| Selection | 3 | 358.23 / 12.88 | 1659.65 / 698.57 |
+| Selection | 4 | 378.76 / 12.90 | 1648.04 / 709.96 |
+| Selection | 5 | 373.10 / 12.88 | 1659.26 / 698.22 |
+| Generated PNG | 1 | 703.44 / 26.32 | 2866.85 / 674.47 |
+| Generated PNG | 2 | 693.58 / 26.14 | 2834.00 / 682.82 |
+| Generated PNG | 3 | 703.37 / 26.18 | 2834.20 / 683.66 |
+| Generated PNG | 4 | 712.87 / 26.32 | 2885.87 / 681.86 |
+| Generated PNG | 5 | 712.73 / 26.34 | 2746.46 / 667.78 |
+| FastAnvil PNG | 1 | 381.93 / 20.52 | 2611.30 / 328.37 |
+| FastAnvil PNG | 2 | 378.61 / 20.24 | 2597.52 / 314.63 |
+| FastAnvil PNG | 3 | 377.74 / 20.19 | 2514.75 / 312.77 |
+| FastAnvil PNG | 4 | 394.00 / 20.54 | 2507.26 / 292.04 |
+| FastAnvil PNG | 5 | 377.92 / 20.28 | 2471.50 / 316.62 |
+| Export | 1 | 282.51 / 13.39 | 924.89 / 228.84 |
+| Export | 2 | 289.44 / 13.38 | 967.07 / 245.10 |
+| Export | 3 | 280.17 / 14.45 | 911.35 / 233.34 |
+| Export | 4 | 252.17 / 13.38 | 1029.99 / 248.82 |
+| Export | 5 | 411.82 / 13.44 | 899.89 / 244.55 |
+| Million-chunk selection | 1 | 2156.55 / 13.49 | 8851.86 / 934.19 |
+| Million-chunk selection | 2 | 2184.48 / 13.45 | 8942.10 / 1183.27 |
+| Million-chunk selection | 3 | 2141.43 / 13.39 | 9083.40 / 731.25 |
+| Million-chunk selection | 4 | 2186.59 / 13.45 | 9181.66 / 939.36 |
+| Million-chunk selection | 5 | 2163.68 / 13.58 | 9271.54 / 940.22 |
+
+</details>
+
 ## Preview 5
 
 The Windows x64 CLI built from `1eb12c5` was compared with an unmodified Java 2.9 JAR. The machine and fixture definitions follow below. For each task the harness ran one warmup pair and five measured pairs, alternating execution order. Each program used one processing worker. Export used four file writers in both cases. Time includes fresh process startup, file reads and writing the result. Peak working sets were sampled every 5 ms. The table reports medians.
