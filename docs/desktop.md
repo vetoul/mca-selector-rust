@@ -36,6 +36,8 @@ When the world opens, the editor records the size and modification time of `leve
 
 When copying large files such as other dimensions or mod data, the status bar shows MiB for each file of at least 16 MiB. Esc can interrupt a copy while the file is still being transferred.
 
+Use **Save CSV** (Ctrl+S) to keep a selection. The app warns before closing, switching worlds or dimensions, or changing the terrain folder if the selection is unsaved. Choose **Keep open** or **Cancel** to go back and save it. Loading a CSV in **Replace** mode or undoing back to the saved selection clears the warning. A merge or subtraction that changes the selection needs a new save. **F5** keeps your selection and undo history.
+
 ## Keyboard and mouse shortcuts
 
 | Control | Effect |
@@ -86,7 +88,7 @@ Choose **Replace**, **Add** or **Subtract** before running a filter or loading a
 
 During a scan, the status bar shows the current operation and how many regions have been checked. **Linking structures** means all regions have been read and the editor is following the links between them. Press **Esc** to discard the pending result.
 
-To adjust a numeric threshold, run a single condition on the whole dimension, then change its value or comparison. The desktop remembers the most recent eligible field in memory, with a 32 MiB limit on column storage. Regions with missing chunks only store values for generated chunks. Eligible fields are InhabitedTime, LastUpdate, DataVersion, LightPopulated, Compression, Border, xPos, yPos and zPos. A search inside the current selection can reuse that index. A restricted search never widens the scan to build one. Larger indexes are discarded. Opening a world, reloading it or clearing cached tiles also discards this index. Before returning results the editor checks file metadata against the opened world. Direct filter exports and trims always run a fresh query.
+To adjust a numeric threshold, run a single condition on the whole dimension, then change its value or comparison. The desktop remembers the most recent eligible field in memory, with a 32 MiB limit on column storage. Regions with missing chunks only store values for generated chunks. Eligible fields are InhabitedTime, LastUpdate, DataVersion, LightPopulated, Compression, Border, xPos, yPos, zPos, #Entities, #TileEntities and #ProtoEntities. For entity counts, a separate entity record takes precedence over the embedded list in terrain. A search inside the current selection can reuse that index. A restricted search never widens the scan to build one. Larger indexes are discarded. Opening a world, reloading it or clearing cached tiles also discards this index. Before returning results the editor checks file metadata against the opened world. Direct filter exports and trims always run a fresh query.
 
 **Edit rules** opens a visual version of the text filter. Choose a field, comparison and value. Select a condition or group, then use **+ AND**, **+ OR** or **NOT** to build a nested expression. Selecting AND or OR lets you switch the group operator. **Use filter** updates the query text. **Run filter** also starts a scan. **Cancel** leaves the previous text intact. To start over, clear the text before opening the editor. Text-only scripts starting with `Script:` stay in the text editor. Player paths, CSV selections and custom scripts are resolved when you run the filter.
 

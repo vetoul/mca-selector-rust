@@ -1,6 +1,6 @@
 use crate::{
     jobs::{self, Command, Message, ScriptTarget, Update},
-    viewport::{self, Camera, Grid, Rect, Scene, Stroke, Tile},
+    viewport::{self, Camera, Grid, Rect, Scene, SelectionEdit, Stroke, Tile},
 };
 // Keep Rust's unit-test attribute unambiguous when GPUI exports its own.
 #[cfg(test)]
@@ -211,6 +211,17 @@ enum Action {
     Move(i32, i32),
 }
 
+impl Action {
+    fn replaces_world(self) -> bool {
+        matches!(
+            self,
+            Self::OpenRecent(_)
+                | Self::Job(Command::Open | Command::Demo | Command::Dimension)
+                | Self::Map(Control::Path(world_paths::Layer::Terrain, _))
+        )
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum PointerMode {
     Select,
@@ -239,9 +250,11 @@ struct Studio {
     camera: Camera,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     selected: Arc<Selection>,
+    saved_selection: Option<Arc<Selection>>,
+    opening_from: Option<std::sync::Weak<Selection>>,
     count: u64,
-    undo: VecDeque<Arc<Selection>>,
-    redo: Vec<Arc<Selection>>,
+    undo: VecDeque<SelectionEdit>,
+    redo: Vec<SelectionEdit>,
     stroke: Option<Stroke>,
     grid: Grid,
     map: Settings,
@@ -358,6 +371,8 @@ impl Studio {
             camera: Camera::default(),
             bounds: Default::default(),
             selected: Arc::default(),
+            saved_selection: None,
+            opening_from: None,
             count: 0,
             undo: Default::default(),
             redo: Default::default(),
@@ -419,29 +434,30 @@ impl Studio {
         self.failed.clear();
     }
     fn apply(&mut self, selection: Arc<Selection>) {
+        self.swap_selection(&mut SelectionEdit::Replace(selection));
+    }
+    fn swap_selection(&mut self, edit: &mut SelectionEdit) {
         if let Some(scan) = &self.scan {
             scan.progress.cancel();
         }
-        self.count = self
-            .world
-            .as_ref()
-            .map_or(0, |w| w.count_selected(&selection));
+        edit.swap(&mut self.selected, &mut self.count, self.world.as_deref());
         if self.count == 0 {
             self.tools.limit = false;
         }
         self.statistics = None;
-        self.selected = selection;
     }
     fn change(&mut self, s: Selection) {
-        if *self.selected == s {
-            return;
+        if *self.selected != s {
+            self.record(SelectionEdit::Replace(Arc::new(s)));
         }
+    }
+    fn record(&mut self, mut edit: SelectionEdit) {
         self.redo.clear();
-        self.undo.push_back(self.selected.clone());
+        self.swap_selection(&mut edit);
+        self.undo.push_back(edit);
         if self.undo.len() > 20 {
             self.undo.pop_front();
         }
-        self.apply(Arc::new(s));
     }
     fn begin_placement(&mut self) {
         if let Some(clip) = self.tools.clipboard.as_ref() {
@@ -463,6 +479,7 @@ impl Studio {
         while let Some(msg) = self.inbox.pop_front() {
             match msg {
                 Message::Job(result) => {
+                    let opening_from = self.opening_from.take();
                     self.busy = false;
                     let clear = std::mem::replace(&mut self.cache_clear, CacheClear::Idle);
                     self.error = false;
@@ -506,6 +523,16 @@ impl Studio {
                             self.status = "Ready".into();
                         }
                         Ok(Update::Opened(world, history)) => {
+                            if opening_from
+                                .is_some_and(|s| s.as_ptr() != Arc::as_ptr(&self.selected))
+                                && self.unsaved_selection()
+                            {
+                                self.status =
+                                    "Selection changed while loading. Kept the current selection."
+                                        .into();
+                                continue;
+                            }
+                            self.saved_selection = None;
                             self.reset_tiles();
                             self.builder = None;
                             self.changes = None;
@@ -580,15 +607,16 @@ impl Studio {
                         Ok(Update::FilteredOutput(command, matches)) => {
                             self.run_job(command, Arc::new(matches));
                         }
+                        Ok(Update::SavedSelection(snapshot, path)) => {
+                            // Edits made while the CSV was being written remain unsaved.
+                            self.saved_selection = Some(snapshot);
+                            self.status = format!("Saved {}", path.display());
+                        }
+                        Ok(Update::LoadedSelection(original, s)) => {
+                            self.accept_selection(original, s, true);
+                        }
                         Ok(Update::Selection(original, s)) => {
-                            if !Arc::ptr_eq(&original, &self.selected) {
-                                self.status =
-                                    "Selection changed while loading. Kept the current selection."
-                                        .into();
-                                continue;
-                            }
-                            self.change(s);
-                            self.status = "Selection updated".into();
+                            self.accept_selection(original, s, false);
                         }
                         Ok(Update::Cleared(count)) => self.cache_cleared(clear, count),
                         Ok(Update::Script(target, content, name)) => {
@@ -696,6 +724,17 @@ impl Studio {
         self.poll_cache_clear();
     }
 
+    fn accept_selection(&mut self, original: Arc<Selection>, next: Selection, from_csv: bool) {
+        if !Arc::ptr_eq(&original, &self.selected) {
+            self.status = "Selection changed while loading. Kept the current selection.".into();
+            return;
+        }
+        self.change(next);
+        if from_csv {
+            self.saved_selection = Some(self.selected.clone());
+        }
+        self.status = "Selection updated".into();
+    }
     fn accept_index(&mut self, world: Arc<World>) {
         if let Some(t) = &mut self.timing {
             t.indexed(&world, self.processing.writers);
@@ -777,6 +816,21 @@ impl Studio {
         });
     }
     fn act(&mut self, action: Action, win: &mut Window, cx: &mut Context<Self>) {
+        if action.replaces_world() {
+            if self.busy {
+                return;
+            }
+            if self.unsaved_selection() {
+                self.confirm_open(action, win, cx);
+                return;
+            }
+        }
+        self.dispatch(action, win, cx);
+    }
+    fn dispatch(&mut self, action: Action, win: &mut Window, cx: &mut Context<Self>) {
+        if action.replaces_world() {
+            self.opening_from = Some(Arc::downgrade(&self.selected));
+        }
         self.editing = None;
         self.jump_anchor = None;
         self.focus.focus(win, cx);
@@ -943,15 +997,15 @@ impl Studio {
                 self.hover = None;
             }
             Action::Undo => {
-                if let Some(prev) = self.undo.pop_back() {
-                    self.redo.push(self.selected.clone());
-                    self.apply(prev);
+                if let Some(mut prev) = self.undo.pop_back() {
+                    self.swap_selection(&mut prev);
+                    self.redo.push(prev);
                 }
             }
             Action::Redo => {
-                if let Some(next) = self.redo.pop() {
-                    self.undo.push_back(self.selected.clone());
-                    self.apply(next);
+                if let Some(mut next) = self.redo.pop() {
+                    self.swap_selection(&mut next);
+                    self.undo.push_back(next);
                 }
             }
             Action::InvertRegions => {
@@ -967,11 +1021,7 @@ impl Studio {
                 }
             }
             Action::Clear => self.change(Selection::default()),
-            Action::Invert => {
-                let mut sel = (*self.selected).clone();
-                sel.inverted = !sel.inverted;
-                self.change(sel);
-            }
+            Action::Invert => self.record(SelectionEdit::Invert),
             Action::Grid => self.grid = Grid::both(!self.grid.visible()),
             Action::ChunkGrid => self.grid.chunks = !self.grid.chunks,
             Action::RegionGrid => self.grid.regions = !self.grid.regions,
@@ -1105,16 +1155,15 @@ impl Studio {
         self.last = None;
         self.grab = None;
         if let Some(stroke) = self.stroke.take()
-            && let Some(sel) = stroke.finish(&self.selected)
+            && let Some(edit) = stroke.finish(&self.selected)
         {
-            self.change(sel);
+            self.record(edit);
         }
         if let Some(rect) = self.drag.take()
             && let Some(w) = &self.world
+            && let Some(edit) = rect.finish(&self.selected, w)
         {
-            let mut sel = (*self.selected).clone();
-            rect.apply(&mut sel, w);
-            self.change(sel);
+            self.record(edit);
         }
         cx.notify();
     }
@@ -1596,4 +1645,67 @@ impl Render for Studio {
             .child(bottom)
             .into_any_element()
     }
+}
+
+// Exercise the same capture, paint and history paths as the desktop.
+#[cfg(test)]
+#[gpui::test]
+fn pointer_edits_share_undo_with_inversion_and_clear(cx: &mut gpui::TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("copy");
+    mca_selector::fixture::generate(&path, 1, false).unwrap();
+    let w = Arc::new(World::open(&path).unwrap());
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut app = Studio::empty(None, window, cx);
+        app.world = Some(w.clone());
+        // Leave the only terrain tile pending. This exercises painting
+        // before tiles arrive without waking GPUI's deterministic test
+        // scheduler from a real Rayon thread.
+        app.pending.insert((app.epoch, Region(0, 0)));
+        app.camera.x = 16.5;
+        app.camera.z = 16.5;
+        app.camera.scale = 12.;
+        app.map.java_keys = false;
+        app
+    });
+    let state = |cx: &mut gpui::VisualTestContext| {
+        view.read_with(cx, |app, _| {
+            assert_eq!(app.count, w.count_selected(&app.selected));
+            (app.count, app.undo.len(), app.redo.len())
+        })
+    };
+    let at = |dx: f32, dz: f32| {
+        view.read_with(cx, |app, _| {
+            let origin = app.bounds.get().origin;
+            gpui::point(
+                origin.x + px(app.camera.width as f32 / 2. + dx * 12.),
+                origin.y + px(app.camera.height as f32 / 2. + dz * 12.),
+            )
+        })
+    };
+    let (a, b) = (at(-3., -1.), at(3., 1.));
+    let drag = |cx: &mut gpui::VisualTestContext, button| {
+        cx.simulate_mouse_down(a, button, Default::default());
+        cx.simulate_mouse_move(b, button, Default::default());
+        cx.simulate_mouse_up(b, button, Default::default());
+    };
+    drag(cx, MouseButton::Left);
+    assert_eq!(state(cx), (21, 1, 0));
+    drag(cx, MouseButton::Left);
+    assert_eq!(state(cx), (21, 1, 0));
+    cx.simulate_keystrokes("b");
+    drag(cx, MouseButton::Right);
+    assert_eq!(state(cx), (14, 2, 0));
+    cx.simulate_keystrokes("i c");
+    assert_eq!(state(cx), (0, 4, 0));
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(state(cx), (1010, 3, 1));
+    cx.simulate_keystrokes("ctrl-z ctrl-z");
+    assert_eq!(state(cx), (21, 1, 3));
+    cx.simulate_keystrokes("ctrl-y ctrl-shift-z");
+    assert_eq!(state(cx), (1010, 3, 1));
+    cx.simulate_keystrokes("ctrl-z ctrl-z ctrl-z");
+    assert_eq!(state(cx), (0, 0, 4));
+    drag(cx, MouseButton::Left);
+    assert_eq!(state(cx), (7, 1, 0));
 }

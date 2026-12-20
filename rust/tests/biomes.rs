@@ -240,3 +240,38 @@ fn invalid_biome_sentinel_does_not_turn_unsigned_ids_negative() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn selective_palette_queries_match_full_nbt_across_formats() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let old = nbt!({"DataVersion":1343,"Level":{"Biomes":ByteArray::new(vec![-1;256]),
+        "Sections":[{"Y":0i8,"Blocks":ByteArray::new(vec![1;4096]),"Data":ByteArray::new(vec![0;2048])}]}});
+    let classic = nbt!({"DataVersion":2730,"Level":{"Biomes":IntArray::new(vec![1;1024]),
+        "Sections":[{"Y":0i8,"Palette":[{"Name":"minecraft:stone"},{"Name":"custom:rock"}]}]}});
+    let modern = nbt!({"DataVersion":3465,"sections":[
+        {"Y":0i8,"block_states":{"palette":[{"Name":"minecraft:stone","Properties":{"axis":"x"}},{"id":"custom:rock"}]},"biomes":{"palette":["minecraft:plains"]}},
+        {"Y":1i8,"block_states":{"palette":[{"":"minecraft:stone"}]},"biomes":{"palette":["minecraft:windswept_hills"]}}
+    ]});
+    let strings = nbt!({"DataVersion":5000,"sections":[{"block_states":{"palette":["custom:rock","minecraft:stone"]},"biomes":{"palette":["minecraft:windswept_hills"]}}]});
+    let world = write(tmp.path(), &[old, classic, modern, strings])?;
+    for (filter, expected) in [
+        ("Palette contains stone", 4),
+        ("Biome contains -1", 1),
+        ("Biome contains 3", 2),
+        ("Biome contains plains", 2),
+        ("Palette = \"stone,custom:rock\"", 3),
+        ("Palette contains custom:rock AND Biome = plains", 1),
+        (
+            "Palette contains stone AND Biome intersects \"plains,windswept_hills\"",
+            3,
+        ),
+    ] {
+        let filtered = Query::parse(filter)?.run(&world, None)?;
+        // A list count in the same expression requires the full record.
+        let full =
+            Query::parse(&format!("({filter}) AND #TileEntities >= 0"))?.run(&world, None)?;
+        assert_eq!(filtered, full, "{filter}");
+        assert_eq!(world.count_selected(&filtered), expected, "{filter}");
+    }
+    Ok(())
+}

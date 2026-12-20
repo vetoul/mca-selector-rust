@@ -200,7 +200,9 @@ impl FilterIndex {
         limit: Option<&Selection>,
         progress: &Progress,
     ) -> Result<Selection> {
-        let Expr::Test(Phase::Metadata, Test::Number(field, op, threshold)) = &query.expr else {
+        let Expr::Test(Phase::Metadata | Phase::Counts, Test::Number(field, op, threshold)) =
+            &query.expr
+        else {
             return query.run_with_progress(world, limit, progress);
         };
         let check = || {

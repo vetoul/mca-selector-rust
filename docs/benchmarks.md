@@ -127,6 +127,23 @@ $opts = @{ Jar=$jar; Rust=$exe; World=$world; ImageSelection=$csv; JavaFxModuleP
 ./scripts/benchmark.ps1 @opts -ImageView Opaque
 ```
 
+## Entity, biome and palette searches
+
+These runs use the same [six-region sample](testing.md#imports-and-split-worlds), with 1,967 terrain chunks and 201 separate entity records. Both CLIs scanned the same copy using one worker. Each row gives the median of five timed pairs after one warmup pair, alternating launch order. All 24 pairs matched the selected CSV rows. The times include process startup. The Windows CLI had SHA-256 `135093db96b09532c998fc31e3e0599cc5ecff1df12fda0a82aa230dbacd71bf`.
+
+| Query | Matches | Rust ms | Java 2.9 ms | Rust peak MiB | Java peak MiB |
+|---|---:|---:|---:|---:|---:|
+| `#Entities > 0` | 201 | 109.17 | 1,031.15 | 13.62 | 394.05 |
+| `Entities contains pig` | 8 | 108.23 | 1,029.01 | 13.66 | 399.63 |
+| `Biome contains plains` | 258 | 106.36 | 1,053.51 | 13.78 | 399.39 |
+| `Palette contains "diamond_ore"` | 964 | 148.31 | 1,052.38 | 16.16 | 397.34 |
+
+Run each query with the same `$world`, `$jar` and `$exe` as above. Use single quotes around the query in PowerShell to preserve the double quotes required by Java for block names with underscores.
+
+```powershell
+./scripts/benchmark.ps1 -World $world -Jar $jar -Rust $exe -Threads 1 -Query 'Palette contains "diamond_ore"'
+```
+
 ## Import safety and speed
 
 A separate zero-offset import used 16,384 generated terrain chunks, four processing workers, two writers and a fresh destination containing one empty region file outside the import area. Java 2.9 skips destinations with no region files. Six timed runs per build followed a warmup. Each trial checked region names, slots, timestamps and decoded NBT, reusing verified file hashes when outputs matched exactly.
@@ -222,6 +239,8 @@ $env:MCA_SELECTOR_SCALE_FIXTURE = (Resolve-Path target/scale-world).Path # gener
 $env:RAYON_NUM_THREADS = '12'
 cargo test --release --locked --no-default-features --test filter_index time_threshold_edits -- --ignored --nocapture
 ```
+
+On the six-region [MCWorldLib sample](testing.md#imports-and-split-worlds), adjusting `#Entities` with six workers took a median 0.234 ms with the index and 17.355 ms with a new scan. The index occupied 2,207 bytes. After a warmup, ten threshold changes alternated execution order. The test compares every selected coordinate and checks the number of matches against independently counted entity lists. To repeat it, point `MCA_SELECTOR_ENTITY_FIXTURE` at a copy of the sample, set `RAYON_NUM_THREADS` to 6 and run `cargo test --release --locked --test filter_index time_entity_thresholds -- --ignored --nocapture`.
 
 ## Clearing the map cache
 

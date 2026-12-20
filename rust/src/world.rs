@@ -318,15 +318,30 @@ impl World {
         Ok((r, i))
     }
     pub fn count_selected(&self, selection: &Selection) -> u64 {
-        let n: u64 = selection
-            .regions
-            .iter()
-            .map(|(r, m)| {
-                self.regions
-                    .get(r)
-                    .map_or(0, |a| a.intersect(*m).len() as u64)
-            })
-            .sum();
+        // CSVs can be much larger or smaller than the loaded dimension.
+        // Use lookups for sparse intersections and merge comparable maps
+        // in key order to avoid one tree search per region on a broad edit.
+        let (small, large) = if self.regions.len() < selection.regions.len() {
+            (&self.regions, &selection.regions)
+        } else {
+            (&selection.regions, &self.regions)
+        };
+        let n: u64 = if small.len() <= large.len() / 8 {
+            small
+                .iter()
+                .filter_map(|(r, m)| large.get(r).map(|a| u64::from(a.intersect(*m).len())))
+                .sum()
+        } else {
+            let mut rest = large.iter().peekable();
+            let mut count = 0;
+            for (r, m) in small {
+                while rest.next_if(|(key, _)| *key < r).is_some() {}
+                if let Some((_, a)) = rest.next_if(|(key, _)| *key == r) {
+                    count += u64::from(a.intersect(*m).len());
+                }
+            }
+            count
+        };
         if selection.inverted {
             self.count - n
         } else {

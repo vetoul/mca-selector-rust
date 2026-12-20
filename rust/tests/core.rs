@@ -289,3 +289,51 @@ fn selection_filters_accept_java_equality_and_previous_native_aliases() -> Resul
     }
     Ok(())
 }
+
+#[test]
+fn selection_counts_agree_for_sparse_dense_and_external_regions() {
+    let mut w = World {
+        base: Default::default(),
+        root: Default::default(),
+        layers: Default::default(),
+        revision: Default::default(),
+        dimensions: vec![],
+        dimension: 0,
+        regions: Default::default(),
+        count: 0,
+    };
+    for extent in [0, 1, 8, 16, 63, 255] {
+        w.regions = (0..extent)
+            .map(|i| {
+                (
+                    Region(i / 5 - 7, i % 5 - 3),
+                    Mask([0x5555_aaaa_8888_4777u64.rotate_right(i as u32); 16]),
+                )
+            })
+            .collect();
+        w.count = w.regions.values().map(|m| u64::from(m.len())).sum();
+        for size in [0, 1, 2, 7, 8, 9, 32, 128, 256, 4096] {
+            let mut selected = Selection::default();
+            for i in -2..size - 2 {
+                let r = Region(i / 5 - 7, i % 5 - 3);
+                selected.set_mask(
+                    r,
+                    Mask([0xec01_a825_427c_4191u64.rotate_left(i as u32); 16]),
+                );
+            }
+            for inverted in [false, true] {
+                selected.inverted = inverted;
+                let exact = w
+                    .regions
+                    .iter()
+                    .map(|(&r, m)| u64::from(m.intersect(selected.mask(r)).len()))
+                    .sum::<u64>();
+                assert_eq!(
+                    w.count_selected(&selected),
+                    exact,
+                    "world={extent}, csv={size}, inverted={inverted}"
+                );
+            }
+        }
+    }
+}

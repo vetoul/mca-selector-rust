@@ -65,6 +65,8 @@ pub enum Update {
     History(Vec<crate::recent::Recent>),
     Reloaded(Arc<World>, Option<Result<Vec<crate::recent::Recent>>>),
     Selection(Arc<Selection>, Selection),
+    LoadedSelection(Arc<Selection>, Selection),
+    SavedSelection(Arc<Selection>, PathBuf),
     FilteredOutput(Command, Selection),
     Copied(Clipboard),
     Published(crate::clipboard::Publication),
@@ -314,7 +316,11 @@ pub fn run(
             let Some(p) = dialog.add_filter("MCA selection", &["csv"]).pick_file() else {
                 return Ok(Update::Cancelled);
             };
-            let merged = selection.combine(Selection::load(&p)?, mode);
+            let loaded = Selection::load(&p)?;
+            if mode == Combine::Replace {
+                return Ok(Update::LoadedSelection(selection, loaded));
+            }
+            let merged = selection.combine(loaded, mode);
             return Ok(Update::Selection(selection, merged));
         }
         _ => {}
@@ -367,6 +373,12 @@ pub fn run(
         anyhow::ensure!(
             tools.clipboard.is_some() && tools.offset.is_some(),
             "Place copied chunks on the map first"
+        );
+    } else if matches!(action, Command::Save) {
+        // Imported CSV masks can include locations outside the current world.
+        anyhow::ensure!(
+            selection.inverted || !selection.regions.is_empty(),
+            "Select chunks on the map first"
         );
     } else if !matches!(action, Command::Compact) {
         anyhow::ensure!(count > 0, "Select chunks on the map first");
@@ -433,7 +445,10 @@ pub fn run(
         return Ok(Update::Cancelled);
     };
     match action {
-        Command::Save => selection.save_csv(&path, progress)?,
+        Command::Save => {
+            selection.save_csv(&path, progress)?;
+            return Ok(Update::SavedSelection(selection, path));
+        }
         Command::Image => tiles::export_tracked(
             &w,
             &selection,

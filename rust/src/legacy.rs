@@ -206,18 +206,21 @@ pub fn palette(body: &Value) -> Result<Option<HashSet<u16>>> {
     Ok(seen)
 }
 
-pub fn biomes(body: &Value) -> Result<Option<HashSet<i32>>> {
-    Ok(match get(body, "Biomes") {
+pub fn biomes(grid: Option<&Value>) -> Result<Option<HashSet<i32>>> {
+    Ok(match grid {
         None => None,
-        Some(Value::ByteArray(ids)) if ids.len() == 256 => {
-            Some(ids.iter().map(|&n| i32::from(n as u8)).collect())
-        }
+        Some(Value::ByteArray(ids)) if ids.len() == 256 => Some(
+            ids.chunk_by(|a, b| a == b)
+                .map(|run| i32::from(run[0] as u8))
+                .collect(),
+        ),
         // A custom 1.17 dimension can store more than 16 sections. A
         // membership query depends on the cells, not the dimension's base Y.
         Some(Value::IntArray(ids))
             if (64..=64 * 256).contains(&ids.len()) && ids.len().is_multiple_of(64) =>
         {
-            Some(ids.iter().copied().collect())
+            // Large vertical runs commonly repeat the same biome ID.
+            Some(ids.chunk_by(|a, b| a == b).map(|run| run[0]).collect())
         }
         _ => bail!("invalid numeric biome array"),
     })

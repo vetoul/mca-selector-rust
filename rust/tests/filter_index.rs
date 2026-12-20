@@ -29,6 +29,9 @@ fn hot_numeric_filters_match_fresh_scans_and_restricted_results() -> Result<()> 
         ("Compression", "= ZLIB", "!= ZLIB"),
         ("LightPopulated", "= 1", "= 0"),
         ("Border", "= 0", "!= 0"),
+        ("#Entities", "= 0", "> 0"),
+        ("#ProtoEntities", "= 0", "!= 0"),
+        ("#TileEntities", "< 1", ">= 1"),
     ] {
         let first = Query::parse(&format!("{field} {a}"))?;
         let next = Query::parse(&format!("{field} {b}"))?;
@@ -93,6 +96,85 @@ fn sparse_index_keeps_original_slots_when_filtering_inside_a_selection() -> Resu
             assert_eq!(cached, query.run(&world, Some(&subset))?);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn entity_thresholds_use_the_correct_layer_and_invalidate_on_file_changes() -> Result<()> {
+    use fastnbt::nbt;
+    use mca_selector::region::{Writer, encode};
+    let tmp = tempfile::tempdir()?;
+    let region = tmp.path().join("region");
+    let entities = tmp.path().join("entities");
+    fs::create_dir(&region)?;
+    fs::create_dir(&entities)?;
+    let r = Region(-1, 0);
+    let mut terrain = Writer::create(&region.join(r.name()))?;
+    let mut separate = Writer::create(&entities.join(r.name()))?;
+    let payload = |v| -> Result<_> { encode(&fastnbt::to_bytes(&v)?) };
+    terrain.push(
+        0,
+        10,
+        &payload(nbt!({"Level":{"Entities":[{"id":"cow"},{"id":"pig"}],"TileEntities":[{}]}}))?,
+    )?;
+    terrain.push(
+        64,
+        11,
+        &payload(nbt!({"Entities":[{"id":"cow"}],"entities":[{},{}],"block_entities":[{},{},{}]}))?,
+    )?;
+    terrain.push(1023, 12, &payload(nbt!({"entities":[{}]}))?)?;
+    separate.push(64, 13, &payload(nbt!({"Entities":[]}))?)?;
+    separate.push(1023, 14, &payload(nbt!({"Entities":[{"id":"minecraft:cat","Passengers":[{"id":"minecraft:llama"}],"Items":[{"id":"minecraft:stone"}]}]}))?)?;
+    terrain.finish()?;
+    separate.finish()?;
+    let world = Arc::new(World::open(tmp.path())?);
+    let cache = FilterIndex::default();
+    for (field, expected) in [
+        ("#TileEntities", [1, 3, 0]),
+        ("#ProtoEntities", [0, 2, 1]),
+        ("#Entities", [2, 0, 1]),
+    ] {
+        for value in 0..=3 {
+            let q = Query::parse(&format!("{field} = {value}"))?;
+            let p = Progress::default();
+            let hits = cache.select(&q, &world, None, &p)?;
+            assert_eq!(p.used_index(), value > 0);
+            assert_eq!(hits, q.run(&world, None)?);
+            for (slot, n) in [0, 64, 1023].into_iter().zip(expected) {
+                let (x, z) = r.chunk(slot);
+                assert_eq!(hits.contains(x, z), value == n, "{field} slot {slot}");
+            }
+        }
+    }
+    let q = |s: &str| -> Result<_> { Query::parse(s)?.run(&world, None) };
+    // Only top-level entities match. A passenger never adds a second
+    // match and an explicit empty sidecar suppresses the embedded cow.
+    for (filter, total) in [
+        ("Entities contains cow", 1),
+        ("Entities contains llama", 0),
+        ("Entities = \"pig,cow\"", 1),
+        ("Entities contains cat AND #Entities = 1", 1),
+        ("#TileEntities = 3 AND #Entities = 0", 1),
+        ("#ProtoEntities > 0 OR Entities contains cow", 3),
+    ] {
+        let narrow = q(filter)?;
+        let full = q(&format!("({filter}) AND Palette !contains bedrock"))?;
+        assert_eq!(narrow, full, "{filter}");
+        assert_eq!(world.count_selected(&narrow), total, "{filter}");
+    }
+    let mixed = q("#Entities > 0 AND #ProtoEntities > 0")?;
+    assert_eq!(world.count_selected(&mixed), 1);
+    assert_eq!(mixed, q("#Entities > 0 AND Entities contains cat")?);
+    fs::remove_file(entities.join(r.name()))?;
+    let stale = cache
+        .select(
+            &Query::parse("#Entities = 1")?,
+            &world,
+            None,
+            &Progress::default(),
+        )
+        .unwrap_err();
+    assert!(stale.to_string().contains("Reload"));
     Ok(())
 }
 
@@ -178,6 +260,66 @@ fn time_threshold_edits() -> Result<()> {
         elapsed.sort_by(f64::total_cmp);
         eprintln!(
             "Median {:.2} ms, max {:.2} ms",
+            (elapsed[4] + elapsed[5]) / 2.,
+            elapsed[9]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a copy of the MCWorldLib fixture at MCA_SELECTOR_ENTITY_FIXTURE"]
+fn time_entity_thresholds() -> Result<()> {
+    let path = std::env::var_os("MCA_SELECTOR_ENTITY_FIXTURE").unwrap();
+    let world = Arc::new(World::open(path.as_ref())?);
+    assert_eq!(world.count, 1967);
+    let cache = FilterIndex::default();
+    let mut times = [vec![], vec![]];
+    // Counts above each threshold come from the separate NBT reader.
+    for (round, (limit, expected)) in [
+        (0, 201),
+        (1, 84),
+        (2, 49),
+        (3, 25),
+        (4, 12),
+        (5, 5),
+        (6, 3),
+        (7, 2),
+        (9, 1),
+        (21, 0),
+        (0, 201),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let q = Query::parse(&format!("#Entities > {limit}"))?;
+        let mut results = [Selection::default(), Selection::default()];
+        for which in [round % 2, 1 - round % 2] {
+            let p = Progress::default();
+            let start = std::time::Instant::now();
+            results[which] = if which == 0 {
+                q.run_with_progress(&world, None, &p)?
+            } else {
+                cache.select(&q, &world, None, &p)?
+            };
+            let ms = start.elapsed().as_secs_f64() * 1000.;
+            assert_eq!(p.used_index(), round > 0 && which == 1);
+            if round > 0 {
+                times[which].push(ms);
+            }
+        }
+        assert_eq!(world.count_selected(&results[0]), expected);
+        assert_eq!(results[0], results[1]);
+    }
+    eprintln!(
+        "{} workers, {} bytes",
+        rayon::current_num_threads(),
+        cache.bytes()
+    );
+    for (name, mut elapsed) in ["fresh", "indexed"].into_iter().zip(times) {
+        elapsed.sort_by(f64::total_cmp);
+        eprintln!(
+            "{name} median {:.3} ms, max {:.3} ms",
             (elapsed[4] + elapsed[5]) / 2.,
             elapsed[9]
         );

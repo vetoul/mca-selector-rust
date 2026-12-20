@@ -4,13 +4,14 @@
 mod smooth;
 
 use crate::{
+    entity_lists::EntityLists,
     overlay_data::Data,
     query::{duration, timestamp},
     region::Reader,
     selection::{Mask, Region, Selection},
 };
 use anyhow::{Result, ensure};
-use serde::{Deserialize, Serialize, de::IgnoredAny};
+use serde::{Deserialize, Serialize};
 use std::{path::Path, sync::Arc};
 
 /// Exact raw overlay statistics. A signed 128-bit accumulator has room
@@ -191,12 +192,11 @@ impl Metric {
             values[i] = match self {
                 Self::AverageHeight => crate::heights::average(data)?,
                 Self::Entities | Self::BlockEntities => {
-                    let fields: Counts = fastnbt::from_bytes(data)?;
-                    let counts = fields.level.as_deref().unwrap_or(&fields);
+                    let counts = EntityLists::terrain(data, false)?;
                     if self == Self::Entities {
-                        counts.entities.len() as i64
+                        counts.entities
                     } else {
-                        counts.blocks.len() as i64
+                        counts.blocks
                     }
                 }
                 _ => {
@@ -212,16 +212,6 @@ impl Metric {
         }
         Ok(values)
     }
-}
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct Counts {
-    #[serde(rename = "Entities")]
-    entities: Vec<IgnoredAny>,
-    #[serde(rename = "block_entities", alias = "TileEntities")]
-    blocks: Vec<IgnoredAny>,
-    #[serde(rename = "Level")]
-    level: Option<Box<Counts>>,
 }
 #[derive(Deserialize, Default)]
 #[serde(default)]

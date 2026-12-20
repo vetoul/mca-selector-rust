@@ -1,0 +1,337 @@
+//! Reversible selection changes. Store just the toggled bits for pointer edits.
+//! A replaced selection remains a snapshot, shared with any running jobs.
+use super::{Mask, Region, Selection, World};
+use std::sync::Arc;
+
+pub enum SelectionEdit {
+    Replace(Arc<Selection>),
+    Invert,
+    Toggle(Vec<(Region, Mask)>),
+}
+
+impl SelectionEdit {
+    pub(super) fn paint(
+        base: &Selection,
+        add: bool,
+        regions: impl Iterator<Item = (Region, Mask)>,
+    ) -> Option<Self> {
+        let mut changes = Vec::new();
+        for (r, paint) in regions {
+            let current = base.mask(r);
+            let changed = paint.intersect(if add { current.inverted() } else { current });
+            if !changed.is_empty() {
+                changes.push((r, changed));
+            }
+        }
+        (!changes.is_empty()).then_some(Self::Toggle(changes))
+    }
+
+    // For a large region erase, keep the remaining selection. Both sets are
+    // ordered, so a single merge also preserves CSV entries outside the world.
+    pub(super) fn erase_regions(
+        base: &Selection,
+        regions: impl Iterator<Item = (Region, Mask)>,
+    ) -> Option<Self> {
+        let mut removing = regions.map(|(r, _)| r).peekable();
+        let kept = base
+            .regions
+            .iter()
+            .filter_map(|(&r, &mask)| {
+                while removing.next_if(|key| *key < r).is_some() {}
+                (removing.peek() != Some(&r)).then_some((r, mask))
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        (kept.len() != base.regions.len()).then(|| {
+            Self::Replace(Arc::new(Selection {
+                regions: kept,
+                inverted: base.inverted,
+            }))
+        })
+    }
+
+    /// Apply or undo this edit. Counts use the live region masks because
+    /// reloading the same world can add or remove chunks between edits.
+    pub fn swap(&mut self, selection: &mut Arc<Selection>, count: &mut u64, world: Option<&World>) {
+        match self {
+            Self::Replace(other) => {
+                std::mem::swap(selection, other);
+                *count = world.map_or(0, |w| w.count_selected(selection));
+            }
+            Self::Invert => {
+                let selected = Arc::make_mut(selection);
+                selected.inverted = !selected.inverted;
+                *count = world.map_or(0, |w| w.count - *count);
+            }
+            Self::Toggle(changes) => {
+                // Keep job snapshots immutable and invalidate weak overview
+                // and field preview caches even with a single strong owner.
+                let selected = Arc::make_mut(selection);
+                for &(r, bits) in changes.iter() {
+                    let before = selected.mask(r);
+                    let after = Mask(std::array::from_fn(|i| before.0[i] ^ bits.0[i]));
+                    if let Some(present) = world.and_then(|w| w.regions.get(&r)) {
+                        *count -= u64::from(before.intersect(*present).len());
+                        *count += u64::from(after.intersect(*present).len());
+                    }
+                    selected.set_mask(r, after);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::viewport::Rect;
+
+    impl Rect {
+        // Previous drag implementation as an independent scalar reference.
+        fn scalar(self, selection: &mut Selection, world: &World) {
+            let (x0, z0, x1, z1) = self.bounds();
+            for (&r, present) in world
+                .regions
+                .range(Region(x0 >> 5, i32::MIN)..=Region(x1 >> 5, i32::MAX))
+            {
+                if r.1 < z0 >> 5 || r.1 > z1 >> 5 {
+                    continue;
+                }
+                if self.whole {
+                    selection.set_mask(
+                        r,
+                        if self.add {
+                            Mask::FULL
+                        } else {
+                            Mask::default()
+                        },
+                    );
+                    continue;
+                }
+                let mut mask = selection.mask(r);
+                for i in present.indices() {
+                    let (x, z) = r.chunk(i);
+                    if x >= x0 && x <= x1 && z >= z0 && z <= z1 {
+                        mask.set(i, self.add);
+                    }
+                }
+                selection.set_mask(r, mask);
+            }
+        }
+    }
+    fn world(side: i32) -> World {
+        World {
+            base: Default::default(),
+            root: Default::default(),
+            layers: Default::default(),
+            revision: Default::default(),
+            dimensions: vec![],
+            dimension: 0,
+            count: (side as u64 * 2).pow(2) * 1024,
+            regions: (-side..side)
+                .flat_map(|x| (-side..side).map(move |z| (Region(x, z), Mask::FULL)))
+                .collect(),
+        }
+    }
+    #[test]
+    fn drag_and_undo_agree_with_slots_across_edges_and_gaps() {
+        let mut w = world(2);
+        w.regions.remove(&Region(-1, 0));
+        w.regions
+            .insert(Region(0, 0), Mask([0x5288_466a_ee0f_f032; 16]));
+        w.count = w.regions.values().map(|m| u64::from(m.len())).sum();
+        for inverted in [false, true] {
+            let mut selected = Arc::new(Selection {
+                inverted,
+                regions: [
+                    (Region(0, 0), Mask([0xaaaa_5555; 16])),
+                    (Region(-2, 1), Mask::FULL),
+                ]
+                .into(),
+            });
+            let mut count = w.count_selected(&selected);
+            for whole in [false, true] {
+                for add in [true, false] {
+                    for (start, end) in [
+                        ((0, 0), (0, 0)),
+                        ((31, 31), (31, 31)),
+                        ((-1, -1), (1, 1)),
+                        ((32, -33), (-33, 32)),
+                        ((-50, 6), (61, 6)),
+                        ((15, -48), (15, 40)),
+                        ((-32, -32), (31, 31)),
+                        ((-3, 2), (-8, 6)),
+                        ((i32::MAX, i32::MIN), (i32::MIN, i32::MAX)),
+                    ] {
+                        let rect = Rect {
+                            start,
+                            end,
+                            add,
+                            whole,
+                        };
+                        let old = selected.clone();
+                        let mut expected = (*old).clone();
+                        rect.scalar(&mut expected, &w);
+                        let Some(mut edit) = rect.finish(&selected, &w) else {
+                            assert_eq!(*selected, expected);
+                            continue;
+                        };
+                        assert_ne!(*old, expected);
+                        edit.swap(&mut selected, &mut count, Some(&w));
+                        assert_eq!(*selected, expected);
+                        assert_eq!(count, w.count_selected(&expected));
+                        assert!(rect.finish(&selected, &w).is_none());
+                        edit.swap(&mut selected, &mut count, Some(&w));
+                        assert_eq!(selected, old);
+                        assert_eq!(count, w.count_selected(&old));
+                        edit.swap(&mut selected, &mut count, Some(&w));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn region_sweep_preserves_off_world_csv_and_clipped_chunks() {
+        let mut w = world(4);
+        w.regions.remove(&Region(-2, 0));
+        w.count -= 1024;
+        for inverted in [false, true] {
+            let mut original = Selection {
+                inverted,
+                ..Default::default()
+            };
+            for x in -5..6 {
+                for z in -5..6 {
+                    original
+                        .regions
+                        .insert(Region(x, z), Mask([0x8181_8181_8181_8181; 16]));
+                }
+            }
+            let drag = Rect {
+                start: (-91, -95),
+                end: (150, 150),
+                whole: true,
+                add: inverted,
+            };
+            let mut expected = original.clone();
+            drag.scalar(&mut expected, &w);
+            let mut selected = Arc::new(original.clone());
+            let mut count = w.count_selected(&original);
+            let mut edit = drag.finish(&original, &w).unwrap();
+            assert!(matches!(edit, SelectionEdit::Replace(_)));
+            edit.swap(&mut selected, &mut count, Some(&w));
+            assert_eq!(*selected, expected);
+            assert_eq!(count, w.count_selected(&selected));
+            assert!(drag.finish(&selected, &w).is_none());
+            edit.swap(&mut selected, &mut count, Some(&w));
+            assert_eq!(*selected, original);
+            assert_eq!(count, w.count_selected(&original));
+        }
+    }
+
+    #[test]
+    fn undo_uses_reloaded_masks_and_preserves_job_snapshots() {
+        let mut w = world(2);
+        let mut selected = Arc::<Selection>::default();
+        let mut count = 0;
+        let drag = Rect {
+            start: (-1, -2),
+            end: (3, 3),
+            add: true,
+            whole: false,
+        };
+        let mut paint = drag.finish(&selected, &w).unwrap();
+        let mut invert = SelectionEdit::Invert;
+        let mut replace = SelectionEdit::Replace(Arc::default());
+        let cache = Arc::downgrade(&selected);
+        paint.swap(&mut selected, &mut count, Some(&w));
+        assert!(cache.upgrade().is_none());
+        assert_eq!(count, 30);
+        let snapshot = selected.clone();
+        invert.swap(&mut selected, &mut count, Some(&w));
+        assert_eq!(count, w.count - 30);
+        replace.swap(&mut selected, &mut count, Some(&w));
+        assert_eq!(count, 0);
+        w.regions.remove(&Region(0, 0));
+        w.count -= 1024;
+        replace.swap(&mut selected, &mut count, Some(&w));
+        assert_eq!(count, w.count - 14);
+        invert.swap(&mut selected, &mut count, Some(&w));
+        assert_eq!(count, 14);
+        assert_eq!(selected, snapshot);
+        paint.swap(&mut selected, &mut count, Some(&w));
+        assert_eq!(count, 0);
+        assert_eq!(*selected, Selection::default());
+        assert_eq!(w.count_selected(&snapshot), 14);
+        assert!(snapshot.contains(3, 3));
+    }
+
+    #[test]
+    #[ignore = "manual timing of pointer edits over a 4M chunk world"]
+    fn time_selection_edits() {
+        use std::{hint::black_box, time::Instant};
+        let w = world(32);
+        for add in [false, true] {
+            let base = Selection {
+                regions: if add {
+                    Default::default()
+                } else {
+                    w.regions.clone()
+                },
+                inverted: false,
+            };
+            let initial = w.count_selected(&base);
+            for (width, height, whole) in [
+                (1, 1, false),
+                (400, 200, false),
+                (960, 540, false),
+                (1024, 1024, true),
+                (1536, 1536, true),
+                (2048, 2048, true),
+            ] {
+                let start = (-width / 2, -height / 2);
+                let rect = Rect {
+                    start,
+                    end: (start.0 + width - 1, start.1 + height - 1),
+                    add,
+                    whole,
+                };
+                let mut selected = Arc::new(base.clone());
+                let mut n = initial;
+                let mut scalar = Vec::new();
+                let mut delta = Vec::new();
+                for _ in 0..41 {
+                    let t = Instant::now();
+                    let mut expected = black_box(&base).clone();
+                    rect.scalar(&mut expected, &w);
+                    assert_ne!(expected, base);
+                    let count: u64 = expected
+                        .regions
+                        .iter()
+                        .map(|(r, m)| {
+                            w.regions
+                                .get(r)
+                                .map_or(0, |a| u64::from(a.intersect(*m).len()))
+                        })
+                        .sum();
+                    scalar.push(t.elapsed());
+                    let t = Instant::now();
+                    let mut edit = rect.finish(black_box(&selected), &w).unwrap();
+                    edit.swap(&mut selected, &mut n, Some(&w));
+                    delta.push(t.elapsed());
+                    assert_eq!(*selected, expected);
+                    assert_eq!(n, count);
+                    edit.swap(&mut selected, &mut n, Some(&w));
+                    assert_eq!(n, initial);
+                    assert_eq!(*selected, base);
+                }
+                scalar.sort_unstable();
+                delta.sort_unstable();
+                eprintln!(
+                    "{width}x{height} add={add} whole={whole} previous={:?} changed_masks={:?}",
+                    scalar[20], delta[20]
+                );
+            }
+        }
+    }
+}

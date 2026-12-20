@@ -226,6 +226,10 @@ pub struct Tile {
     pub selected: Mask,
     pub image: Option<Arc<RenderImage>>,
 }
+#[path = "selection_edit.rs"]
+mod selection_edit;
+pub use selection_edit::SelectionEdit;
+
 #[derive(Clone, Copy)]
 pub struct Rect {
     pub start: (i32, i32),
@@ -245,35 +249,56 @@ impl Rect {
             b.max(d) | mask,
         )
     }
-    pub fn apply(self, selection: &mut Selection, world: &World) {
+    pub fn finish(self, base: &Selection, world: &World) -> Option<SelectionEdit> {
         let (x0, z0, x1, z1) = self.bounds();
-        for (&r, present) in world
+        let regions = world
             .regions
-            .range(Region(x0 >> 5, i32::MIN)..=Region(x1 >> 5, i32::MAX))
-        {
-            if r.1 < z0 >> 5 || r.1 > z1 >> 5 {
-                continue;
-            }
-            if self.whole {
-                selection.set_mask(
-                    r,
-                    if self.add {
-                        Mask::FULL
-                    } else {
-                        Mask::default()
-                    },
-                );
-                continue;
-            }
-            let mut mask = selection.mask(r);
-            for i in present.indices() {
-                let (x, z) = r.chunk(i);
-                if x >= x0 && x <= x1 && z >= z0 && z <= z1 {
-                    mask.set(i, self.add);
+            .range(Region(x0 >> 5, z0 >> 5)..=Region(x1 >> 5, z1 >> 5))
+            .filter_map(|(&r, &present)| {
+                if r.1 < z0 >> 5 || r.1 > z1 >> 5 {
+                    return None;
                 }
+                // Region selections include empty slots in the CSV. Chunk
+                // selections only change occupied slots, even on the edges.
+                let paint = if self.whole {
+                    Mask::FULL
+                } else {
+                    let (x, z) = r.chunk(0);
+                    let left = x0.saturating_sub(x).max(0);
+                    let right = x1.saturating_sub(x).min(31);
+                    let top = z0.saturating_sub(z).max(0) as usize;
+                    let bottom = z1.saturating_sub(z).min(31) as usize;
+                    let columns = (u32::MAX << left) & (u32::MAX >> (31 - right));
+                    let mut rows = [0u32; 32];
+                    rows[top..=bottom].fill(columns);
+                    present.intersect(Mask(std::array::from_fn(|i| {
+                        u64::from(rows[2 * i]) | (u64::from(rows[2 * i + 1]) << 32)
+                    })))
+                };
+                Some((r, paint))
+            });
+        if self.whole && base.regions.is_empty() {
+            // The first overview drag can cover the entire world. Keep the
+            // previous empty state for undo instead of a second set of masks.
+            if self.add == base.inverted {
+                return None;
             }
-            selection.set_mask(r, mask);
+            let next = Selection {
+                inverted: base.inverted,
+                regions: regions.collect(),
+            };
+            return (!next.regions.is_empty()).then(|| SelectionEdit::Replace(Arc::new(next)));
         }
+        if self.whole && self.add == base.inverted {
+            let area = (i64::from(x1 >> 5) - i64::from(x0 >> 5) + 1)
+                * (i64::from(z1 >> 5) - i64::from(z0 >> 5) + 1);
+            let n = base.regions.len();
+            // Avoid scanning a large selection to erase a small rectangle.
+            if area >= n.div_ceil(2) as i64 && world.regions.len() <= n.saturating_mul(4) {
+                return SelectionEdit::erase_regions(base, regions);
+            }
+        }
+        SelectionEdit::paint(base, self.add, regions)
     }
 }
 
@@ -371,16 +396,8 @@ impl Stroke {
             current.intersect(paint.inverted())
         }
     }
-    pub fn finish(self, base: &Selection) -> Option<Selection> {
-        let mut next = None;
-        for &r in self.touched.regions.keys() {
-            let current = base.mask(r);
-            let new = self.preview(r, current);
-            if new != current {
-                next.get_or_insert_with(|| base.clone()).set_mask(r, new);
-            }
-        }
-        next
+    pub fn finish(self, base: &Selection) -> Option<SelectionEdit> {
+        SelectionEdit::paint(base, self.add, self.touched.regions.into_iter())
     }
 }
 
@@ -708,21 +725,31 @@ mod tests {
         };
         let mut stroke = Stroke::new((-5, 0), false, true, &world);
         stroke.extend((5, 10), &world);
-        let drawn = stroke.finish(&Selection::default()).unwrap();
+        let apply = |stroke: Stroke, base: &Selection| {
+            let mut next = Arc::new(base.clone());
+            let mut count = world.count_selected(base);
+            stroke
+                .finish(base)
+                .unwrap()
+                .swap(&mut next, &mut count, Some(&world));
+            assert_eq!(count, world.count_selected(&next));
+            Arc::unwrap_or_clone(next)
+        };
+        let drawn = apply(stroke, &Selection::default());
         assert_eq!(world.count_selected(&drawn), 11);
         for i in 0..=10 {
             assert!(drawn.contains(i - 5, i))
         }
         let mut remove = Stroke::new((5, 10), false, false, &world);
         remove.extend((-5, 0), &world);
-        assert_eq!(remove.finish(&drawn).unwrap(), Selection::default());
+        assert_eq!(apply(remove, &drawn), Selection::default());
         let all = Selection {
             inverted: true,
             ..Default::default()
         };
         let mut regions = Stroke::new((-60, 1), true, false, &world);
         regions.extend((33, 4), &world);
-        let erased = regions.finish(&all).unwrap();
+        let erased = apply(regions, &all);
         assert_eq!(world.count_selected(&erased), 0);
         assert!(erased.contains(33, 4));
         assert!(

@@ -237,7 +237,13 @@ mod tests {
         let stroke = Stroke::new((58000 * 32, 30000 * 32), true, true, &w);
         assert!(highlight(Some(&stroke)));
         assert!(!highlight(None));
-        let selected = stroke.finish(&selection).unwrap();
+        let mut selected = Arc::new(selection);
+        let mut count = w.count_selected(&selected);
+        stroke
+            .finish(&selected)
+            .unwrap()
+            .swap(&mut selected, &mut count, Some(&w));
+        assert_eq!(count, w.count_selected(&selected));
         let (image, _) = raster(c, &w, &selected, None, [0x123456, 0x654321]);
         assert!(image.pixels().any(|p| p[3] >= 242));
     }

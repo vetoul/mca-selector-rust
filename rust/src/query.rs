@@ -1,3 +1,4 @@
+use crate::entity_lists::EntityLists;
 use crate::lighting::LightFlag;
 use crate::script::{self, Program};
 use crate::{
@@ -57,6 +58,9 @@ struct Fields {
     Level: Option<Box<Fields>>,
 }
 
+#[path = "query_palettes.rs"]
+mod palettes;
+
 #[path = "query_index.rs"]
 mod index;
 pub use index::FilterIndex;
@@ -112,6 +116,7 @@ enum Phase {
     Header,
     Metadata,
     Structures,
+    Counts,
     Full,
 }
 #[derive(Default)]
@@ -122,12 +127,42 @@ struct Needs {
     fields: bool,
     references: bool,
     starts: bool,
-    full: bool,
+    script: bool,
+    counts: bool,
     entities: bool,
+    entity_names: bool,
     poi: bool,
     palette: bool,
     biomes: bool,
 }
+
+/// Additional data to read if the earlier, cheaper tests are inconclusive.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Payload {
+    None,
+    Lists,
+    Palettes,
+    Full,
+}
+
+impl Needs {
+    fn payload(&self) -> Payload {
+        if self.script {
+            return Payload::Full;
+        }
+        match (
+            self.palette || self.biomes,
+            self.counts || self.entity_names,
+        ) {
+            (false, false) => Payload::None,
+            (false, true) => Payload::Lists,
+            (true, false) => Payload::Palettes,
+            // A mixed query would otherwise parse the same chunk twice.
+            (true, true) => Payload::Full,
+        }
+    }
+}
+
 pub struct Query {
     expr: Expr,
     needs: Needs,
@@ -293,6 +328,8 @@ struct Record<'a> {
     stamp: u32,
     method: u8,
     fields: Fields,
+    lists: Option<EntityLists>,
+    palettes: Option<Box<palettes::Palettes>>,
     root: Option<Arc<Value>>,
     entities: Option<Arc<Value>>,
     poi: Option<Arc<Value>>,
@@ -305,6 +342,13 @@ struct Record<'a> {
 impl Record<'_> {
     fn body(&self) -> Option<&Value> {
         self.root.as_deref().map(|r| get(r, "Level").unwrap_or(r))
+    }
+    fn grid(&self) -> Option<&Value> {
+        if let Some(p) = &self.palettes {
+            p.grid.as_ref()
+        } else {
+            self.body().and_then(|v| get(v, "Biomes"))
+        }
     }
     fn entries(&self) -> &[Value] {
         list(
@@ -333,6 +377,9 @@ impl Record<'_> {
             "xpos" => f.xPos.unwrap_or(self.x).into(),
             "zpos" => f.zPos.unwrap_or(self.z).into(),
             "ypos" => f.yPos.unwrap_or_default().into(),
+            "#entities" if let Some(c) = &self.lists => c.entities,
+            "#tileentities" if let Some(c) = &self.lists => c.blocks,
+            "#protoentities" if let Some(c) = &self.lists => c.proto,
             "#entities" => self.entries().len() as i64,
             "#tileentities" => list(
                 self.body()
@@ -366,6 +413,23 @@ impl Record<'_> {
                 out.insert(short(s));
             }
             return out;
+        }
+        if field == "entities"
+            && let Some(c) = &self.lists
+        {
+            return c.names.iter().map(|s| short(s)).collect();
+        }
+        if let Some(p) = &self.palettes {
+            let entries = if field == "biome" {
+                &p.biomes
+            } else {
+                &p.blocks
+            };
+            return entries
+                .iter()
+                .filter_map(crate::blocks::name)
+                .map(short)
+                .collect();
         }
         let Some(body) = self.body() else { return out };
         match field {
@@ -402,7 +466,7 @@ impl Test {
             Self::Selection(..) | Self::Circle(..) => Phase::Position,
             Self::Number(s, ..) if s == "timestamp" => Phase::Header,
             Self::Custom(..) => Phase::Full,
-            Self::Number(s, ..) if s.starts_with('#') => Phase::Full,
+            Self::Number(s, ..) if s.starts_with('#') => Phase::Counts,
             Self::Names(s, ..) if matches!(s.as_str(), "structures" | "structurestarts") => {
                 Phase::Structures
             }
@@ -463,14 +527,7 @@ impl Test {
                     let resolve = |s: &str| {
                         match crate::legacy::biome_id(s) {
                             // In byte columns the invalid sentinel occupies 0xff.
-                            Some(-1)
-                                if matches!(
-                                    r.body().and_then(|v| get(v, "Biomes")),
-                                    Some(Value::ByteArray(_))
-                                ) =>
-                            {
-                                Some(255)
-                            }
+                            Some(-1) if matches!(r.grid(), Some(Value::ByteArray(_))) => Some(255),
                             id => id,
                         }
                     };
@@ -487,10 +544,15 @@ impl Test {
                 let found = r.names(field);
                 if field == "biome" {
                     let version = r
-                        .root
-                        .as_deref()
-                        .and_then(|v| get(v, "DataVersion"))
-                        .and_then(Value::as_i64)
+                        .palettes
+                        .as_ref()
+                        .map(|p| p.version)
+                        .or_else(|| {
+                            r.root
+                                .as_deref()
+                                .and_then(|v| get(v, "DataVersion"))
+                                .and_then(Value::as_i64)
+                        })
                         .unwrap_or_default();
                     return op.names(
                         wanted,
@@ -581,15 +643,22 @@ impl Expr {
                 n.references |= matches!(t, Test::Names(s,..) if s=="structures");
                 n.starts |= matches!(t, Test::Names(s,..) if s=="structurestarts");
             }
+            Self::Test(Phase::Counts, t) => {
+                n.counts = true;
+                n.entities |= matches!(t, Test::Number(k,..) if k=="#entities");
+            }
             Self::Test(Phase::Full, t) => {
-                n.full = true;
                 if let Test::Custom(_, program) = t {
+                    n.script = true;
                     n.entities |= program.mentions("entities");
                     n.poi |= program.mentions("poi");
                 }
                 n.palette |= matches!(t,Test::Names(k,..) if k=="palette");
                 n.biomes |= matches!(t,Test::Names(k,..) if k=="biome");
-                n.entities |= matches!(t,Test::Names(k,..)|Test::Number(k,..) if k=="entities"||k=="#entities");
+                if matches!(t,Test::Names(k,..) if k=="entities") {
+                    n.entity_names = true;
+                    n.entities = true;
+                }
             }
         }
     }
@@ -646,6 +715,7 @@ impl Query {
             Ok(())
         };
         check()?;
+        let payload = self.needs.payload();
         let include_vacant = all_slots && (self.needs.positions || self.expr.vacant(0, 0));
         let hits = world
             .regions
@@ -682,6 +752,8 @@ impl Query {
                     method: 0,
                     world,
                     fields: Fields::default(),
+                    lists: None,
+                    palettes: None,
                     root: None,
                     entities: None,
                     poi: None,
@@ -721,19 +793,22 @@ impl Query {
                         selected.set(i, hit);
                         continue;
                     }
-                    let (method, bytes) = if n.fields || n.full || n.references || n.starts {
-                        file.decode_view(i, &mut buf, &mut nbt)
-                            .with_context(|| format!("chunk {x},{z}"))?
-                    } else if n.method {
-                        (file.raw(i, &mut buf)?, &[][..])
-                    } else {
-                        (0, &[][..])
-                    };
+                    let (method, bytes) =
+                        if n.fields || payload != Payload::None || n.references || n.starts {
+                            file.decode_view(i, &mut buf, &mut nbt)
+                                .with_context(|| format!("chunk {x},{z}"))?
+                        } else if n.method {
+                            (file.raw(i, &mut buf)?, &[][..])
+                        } else {
+                            (0, &[][..])
+                        };
                     rec.method = method;
                     if n.fields {
                         rec.fields = fastnbt::from_bytes(bytes)?;
                     }
-                    if let (Some(index), Some(row)) = (capture, &mut values) {
+                    if !n.counts
+                        && let (Some(index), Some(row)) = (capture, &mut values)
+                    {
                         let v = rec.number(index.field);
                         row[i] = v;
                         selected.set(i, index.op.compare(v, index.threshold));
@@ -757,17 +832,27 @@ impl Query {
                         selected.set(i, hit);
                         continue;
                     }
-                    rec.root = Some(Arc::new(fastnbt::from_bytes(bytes)?));
+                    match payload {
+                        Payload::None => bail!("incomplete filter evaluation"),
+                        Payload::Lists => {
+                            rec.lists = Some(EntityLists::terrain(bytes, n.entity_names)?)
+                        }
+                        Payload::Palettes => {
+                            rec.palettes = palettes::Palettes::read(bytes, n.palette).map(Box::new)
+                        }
+                        Payload::Full => {}
+                    }
+                    if rec.lists.is_none() && rec.palettes.is_none() {
+                        rec.root = Some(Arc::new(fastnbt::from_bytes(bytes)?));
+                    }
                     if n.palette
                         && let Some(body) = rec.body()
                     {
                         rec.legacy_blocks = crate::legacy::palette(body)
                             .with_context(|| format!("Palette in chunk {x},{z}"))?;
                     }
-                    if n.biomes
-                        && let Some(body) = rec.body()
-                    {
-                        rec.legacy_biomes = crate::legacy::biomes(body)
+                    if n.biomes {
+                        rec.legacy_biomes = crate::legacy::biomes(rec.grid())
                             .with_context(|| format!("Biomes in chunk {x},{z}"))?;
                     }
                     if n.entities || n.poi {
@@ -785,9 +870,17 @@ impl Query {
                                 && reader.mask.contains(i)
                             {
                                 let (_, bytes) = reader.decode_view(i, &mut buf, &mut nbt)?;
-                                *dst = Some(Arc::new(fastnbt::from_bytes(bytes)?));
+                                if let Some(c) = &mut rec.lists {
+                                    debug_assert_eq!(name, "entities");
+                                    c.use_sidecar(bytes, n.entity_names)?;
+                                } else {
+                                    *dst = Some(Arc::new(fastnbt::from_bytes(bytes)?));
+                                }
                             }
                         }
+                    }
+                    if let (Some(index), Some(row)) = (capture, &mut values) {
+                        row[i] = rec.number(index.field);
                     }
                     selected.set(
                         i,
