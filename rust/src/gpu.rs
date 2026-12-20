@@ -1,11 +1,25 @@
 //! Off-screen Direct3D 12 compute. GPUI composites finished tiles on its native renderer.
 use anyhow::{Result, ensure};
-use wgpu::{self as w, util::DeviceExt};
+use std::sync::Mutex;
+use wgpu as w;
+
+const TILE_BYTES: u64 = 512 * 512 * 4;
+const MAX_SPARE: usize = 4;
+
+/// A submission owns the buffers until mapping completes. Workers only
+/// take the pool lock to borrow or return an idle set.
+struct Buffers {
+    terrain: w::Buffer,
+    values: w::Buffer,
+    read: w::Buffer,
+    bind: w::BindGroup,
+}
 
 pub struct Heat {
     device: w::Device,
     queue: w::Queue,
     pipeline: w::ComputePipeline,
+    pool: Mutex<Vec<Buffers>>,
     pub adapter: String,
 }
 impl Heat {
@@ -33,21 +47,12 @@ impl Heat {
             device,
             queue,
             pipeline,
+            pool: Mutex::default(),
             adapter: adapter.get_info().name,
         })
     }
-    pub fn blend(&self, pixels: &[u8], colors: &[u32; 1024]) -> Result<Vec<u8>> {
-        ensure!(pixels.len() == 512 * 512 * 4, "wrong tile dimensions");
-        let input = |data: &[u8]| {
-            self.device
-                .create_buffer_init(&w::util::BufferInitDescriptor {
-                    label: None,
-                    contents: data,
-                    usage: w::BufferUsages::STORAGE,
-                })
-        };
-        let size = pixels.len() as u64;
-        let output = |usage| {
+    fn buffers(&self) -> Buffers {
+        let allocate = |size, usage| {
             self.device.create_buffer(&w::BufferDescriptor {
                 label: None,
                 size,
@@ -55,10 +60,13 @@ impl Heat {
                 mapped_at_creation: false,
             })
         };
-        let terrain = input(pixels);
-        let values = input(bytemuck::cast_slice(colors));
-        let result = output(w::BufferUsages::STORAGE | w::BufferUsages::COPY_SRC);
-        let read = output(w::BufferUsages::COPY_DST | w::BufferUsages::MAP_READ);
+        use w::BufferUsages as Usage;
+        let terrain = allocate(
+            TILE_BYTES,
+            Usage::STORAGE | Usage::COPY_DST | Usage::COPY_SRC,
+        );
+        let values = allocate(4096, Usage::STORAGE | Usage::COPY_DST);
+        let read = allocate(TILE_BYTES, Usage::COPY_DST | Usage::MAP_READ);
         let bind = self.device.create_bind_group(&w::BindGroupDescriptor {
             label: None,
             layout: &self.pipeline.get_bind_group_layout(0),
@@ -71,20 +79,36 @@ impl Heat {
                     binding: 1,
                     resource: values.as_entire_binding(),
                 },
-                w::BindGroupEntry {
-                    binding: 2,
-                    resource: result.as_entire_binding(),
-                },
             ],
         });
+        Buffers {
+            terrain,
+            values,
+            read,
+            bind,
+        }
+    }
+    pub fn blend(&self, pixels: &[u8], colors: &[u32; 1024]) -> Result<Vec<u8>> {
+        let mut result = pixels.to_vec();
+        self.blend_in_place(&mut result, colors)?;
+        Ok(result)
+    }
+    pub fn blend_in_place(&self, pixels: &mut [u8], colors: &[u32; 1024]) -> Result<()> {
+        ensure!(pixels.len() == TILE_BYTES as usize, "wrong tile dimensions");
+        let cached = self.pool.lock().unwrap_or_else(|e| e.into_inner()).pop();
+        let buffers = cached.unwrap_or_else(|| self.buffers());
+        self.queue.write_buffer(&buffers.terrain, 0, pixels);
+        self.queue
+            .write_buffer(&buffers.values, 0, bytemuck::cast_slice(colors));
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &bind, &[]);
+            pass.set_bind_group(0, &buffers.bind, &[]);
             pass.dispatch_workgroups(64, 64, 1);
         }
-        encoder.copy_buffer_to_buffer(&result, 0, &read, 0, size);
+        let read = &buffers.read;
+        encoder.copy_buffer_to_buffer(&buffers.terrain, 0, read, 0, TILE_BYTES);
         self.queue.submit([encoder.finish()]);
         let (tx, rx) = std::sync::mpsc::channel();
         read.slice(..).map_async(w::MapMode::Read, move |status| {
@@ -92,9 +116,13 @@ impl Heat {
         });
         self.device.poll(w::PollType::wait_indefinitely())?;
         rx.recv()??;
-        let bytes = read.slice(..).get_mapped_range().to_vec();
+        pixels.copy_from_slice(&read.slice(..).get_mapped_range());
         read.unmap();
-        Ok(bytes)
+        let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
+        if pool.len() < MAX_SPARE {
+            pool.push(buffers);
+        }
+        Ok(())
     }
 }
 
@@ -116,6 +144,47 @@ mod tests {
         assert!(output[4] < output[6]);
         assert!(output[64] > output[66]);
         assert_eq!(output[67], 255);
+        assert!(gpu.blend_in_place(&mut [], &colors).is_err());
+        let clock = std::time::Instant::now();
+        for _ in 0..100 {
+            let next = gpu.blend(&tile, &colors)?;
+            assert!(next == output);
+        }
+        eprintln!("100 sequential blends {:?}", clock.elapsed());
+        // Distinct terrain and colors catch accidental reuse of in-flight buffers.
+        let mut cases = Vec::new();
+        for worker in 0..3 {
+            let mut palette = colors;
+            palette.fill(overlay.color(worker * 5000));
+            let mut pixels = tile.clone();
+            pixels[7] = 64 * (worker as u8 + 1);
+            let expected = gpu.blend(&pixels, &palette)?;
+            assert_eq!(expected[7], pixels[7]);
+            cases.push((pixels, palette, expected));
+        }
+        let clock = std::time::Instant::now();
+        std::thread::scope(|scope| {
+            let jobs: Vec<_> = cases
+                .iter()
+                .map(|(pixels, palette, expected)| {
+                    let gpu = &gpu;
+                    scope.spawn(move || -> Result<()> {
+                        for _ in 0..50 {
+                            let mut next = pixels.clone();
+                            gpu.blend_in_place(&mut next, palette)?;
+                            assert!(&next == expected);
+                        }
+                        Ok(())
+                    })
+                })
+                .collect();
+            for job in jobs {
+                job.join().unwrap()?;
+            }
+            Ok::<(), anyhow::Error>(())
+        })?;
+        eprintln!("150 blends from 3 workers {:?}", clock.elapsed());
+        assert!(gpu.pool.lock().unwrap().len() <= MAX_SPARE);
         Ok(())
     }
 }

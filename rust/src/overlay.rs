@@ -257,9 +257,8 @@ impl Overlay {
             static GPU: std::sync::OnceLock<Option<Heat>> = std::sync::OnceLock::new();
             if stride == 1
                 && let Some(gpu) = GPU.get_or_init(|| Heat::new().ok())
-                && let Ok(output) = gpu.blend(pixels, &colors)
+                && gpu.blend_in_place(pixels, &colors).is_ok()
             {
-                pixels.copy_from_slice(&output);
                 return Ok(());
             }
         }
