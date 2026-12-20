@@ -160,10 +160,11 @@ fn single_state_and_invalid_packing() -> Result<()> {
         ),
     )?;
     edit(&src, &dst, "ReplaceBlocks=stone=dirt")?;
-    assert_eq!(
-        read(&dst, "region")?,
-        modern(nbt!({"palette":["minecraft:dirt"]}))
-    );
+    let result = read(&dst, "region")?;
+    let expected = modern(nbt!({"palette":["minecraft:dirt"]}));
+    assert_eq!(list(&result, "sections"), list(&expected, "sections"));
+    let heights = get(&result, "Heightmaps").unwrap();
+    assert_eq!(column(heights, "WORLD_SURFACE", 255, true), 80);
     let bad = temp.path().join("bad");
     let out = temp.path().join("bad-copy");
     store(
@@ -180,6 +181,76 @@ fn single_state_and_invalid_packing() -> Result<()> {
         "ReplaceBlocks=\"foo=stone,foo=dirt\"",
     ] {
         assert!(Changes::parse(field, false).is_err(), "{field}");
+    }
+    Ok(())
+}
+fn column(maps: &Value, name: &str, i: usize, padded: bool) -> u16 {
+    let Some(Value::LongArray(data)) = get(maps, name) else {
+        panic!("missing {name}")
+    };
+    assert_eq!(data.len(), if padded { 37 } else { 36 });
+    let base = if padded {
+        i / 7 * 64 + i % 7 * 9
+    } else {
+        i * 9
+    };
+    (0..9)
+        .map(|b| (((data[(base + b) / 64] >> ((base + b) % 64)) & 1) as u16) << b)
+        .sum()
+}
+
+#[test]
+fn heightmaps_pack_all_columns_and_distinguish_fluids_and_leaves() -> Result<()> {
+    for version in [1631, 2230, 2586, 3465] {
+        let temp = tempfile::tempdir()?;
+        let src = temp.path().join("src");
+        let dst = temp.path().join("dst");
+        let mut words = vec![0i64; 256];
+        for i in 0..256 {
+            let y = i % 14;
+            words[y * 16 + i / 16] |= 1 << ((i % 16) * 4);
+            words[(y + 1) * 16 + i / 16] |= (if i % 2 == 0 { 2 } else { 3 }) << ((i % 16) * 4);
+        }
+        let data = LongArray::new(words);
+        let palette = nbt!([{"Name":"minecraft:air"},{"Name":"minecraft:stone"},{"Name":"minecraft:water"},{"Name":"minecraft:oak_leaves"}]);
+        let modern = version >= 2834;
+        let terrain = if modern {
+            nbt!({"DataVersion":version,"yPos":-4,"sections":[{"Y":-1i8,"block_states":{"palette":palette,"data":data}}]})
+        } else {
+            nbt!({"DataVersion":version,"Level":{"Sections":[{"Y":3i8,"Palette":palette,"BlockStates":data}]}})
+        };
+        store(&src, "region", terrain)?;
+        let metric = mca_selector::overlay::Metric::AverageHeight.read(&src, Region(-1, 0))?;
+        assert_eq!(
+            metric[31],
+            (0..256)
+                .map(|i| i % 14 + if modern { -15 } else { 49 })
+                .sum::<i64>()
+                / 256
+        );
+        edit(&src, &dst, "FixHeightmaps=1")?;
+        let result = read(&dst, "region")?;
+        let maps = get(get(&result, "Level").unwrap_or(&result), "Heightmaps").unwrap();
+        for i in 0..256 {
+            let top = 50 + (i % 14) as u16;
+            let padded = version >= 2529;
+            assert_eq!(column(maps, "WORLD_SURFACE", i, padded), top);
+            assert_eq!(column(maps, "MOTION_BLOCKING", i, padded), top);
+            assert_eq!(
+                column(maps, "OCEAN_FLOOR", i, padded),
+                top - u16::from(i % 2 == 0)
+            );
+            assert_eq!(
+                column(maps, "MOTION_BLOCKING_NO_LEAVES", i, padded),
+                top - u16::from(i % 2 == 1)
+            );
+        }
+        let again = temp.path().join("again");
+        edit(&dst, &again, "FixHeightmaps=true")?;
+        assert_eq!(
+            fs::read(dst.join("region/r.-1.0.mca"))?,
+            fs::read(again.join("region/r.-1.0.mca"))?
+        );
     }
     Ok(())
 }

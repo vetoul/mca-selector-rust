@@ -13,6 +13,7 @@ pub struct Changes {
     force: bool,
     pub(crate) replacements: Option<Replacements>,
     fix_status: bool,
+    fix_heights: bool,
     pub(crate) timestamp: Option<u32>,
     pub(crate) codec: Option<u8>,
     biome: Option<String>,
@@ -102,6 +103,7 @@ impl Changes {
                     ensure!(out.replacements.is_none(), "specify ReplaceBlocks once");
                     out.replacements = Some(Replacements::parse(&v.replace("\\\"", "\""))?);
                 }
+                "fixheightmaps" => out.fix_heights = flag(v)?,
                 "fixstatus" => out.fix_status = flag(v)?,
                 "forceblend" => out.blend = flag(v)?,
                 "preventretrogen" => out.retrogen = flag(v)?,
@@ -113,7 +115,7 @@ impl Changes {
     pub(crate) fn needs_nbt(&self, layer: &str) -> bool {
         self.codec.is_some()
             || (layer != "entities" && self.replacements.is_some())
-            || (layer == "region" && self.fix_status)
+            || (layer == "region" && (self.fix_status || self.fix_heights))
             || self.clear.is_some()
             || (layer == "entities" && self.entities)
             || (layer == "region"
@@ -138,6 +140,7 @@ impl Changes {
             return Ok(None);
         }
         if !self.fix_status
+            && !self.fix_heights
             && self.replacements.is_none()
             && self.fields.is_empty()
             && self.clear.is_none()
@@ -212,8 +215,13 @@ impl Changes {
                 .into();
                 changed = true;
             }
-            if let Some(rules) = &self.replacements {
-                changed |= rules.replace(body, version, chunk, legacy)?;
+            let replaced = match &self.replacements {
+                Some(rules) => rules.replace(body, version, chunk, legacy)?,
+                None => false,
+            };
+            changed |= replaced;
+            if self.fix_heights || replaced {
+                changed |= crate::heights::repair(body, version, self.fix_heights)?;
             }
             changed |= self.sections(body, legacy, version)?;
             changed |= remove_structures(body, &self.structures);

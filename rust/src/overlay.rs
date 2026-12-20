@@ -18,15 +18,17 @@ pub enum Metric {
     DataVersion,
     Entities,
     BlockEntities,
+    AverageHeight,
 }
 impl Metric {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::InhabitedTime,
         Self::LastUpdate,
         Self::Timestamp,
         Self::DataVersion,
         Self::Entities,
         Self::BlockEntities,
+        Self::AverageHeight,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -36,6 +38,7 @@ impl Metric {
             Self::DataVersion => "DataVersion",
             Self::Entities => "#Entities",
             Self::BlockEntities => "#TileEntities",
+            Self::AverageHeight => "AverageHeight",
         }
     }
     pub fn parse(name: &str) -> Result<Self> {
@@ -55,6 +58,7 @@ impl Metric {
             Self::Timestamp => (1577836800, 1893456000),
             Self::DataVersion => (0, 5000),
             Self::Entities | Self::BlockEntities => (0, 64),
+            Self::AverageHeight => (-64, 320),
         }
     }
     fn value(self, s: &str) -> Result<i64> {
@@ -85,6 +89,7 @@ impl Metric {
                 .unwrap_or(&mut region);
             reader.decode(i, &mut buf, &mut data)?;
             values[i] = match self {
+                Self::AverageHeight => crate::heights::average(&data)?,
                 Self::Entities | Self::BlockEntities => {
                     let fields: Counts = fastnbt::from_bytes(&data)?;
                     let counts = fields.level.as_deref().unwrap_or(&fields);
