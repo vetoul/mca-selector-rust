@@ -398,3 +398,32 @@ fn prior_grass_name_in_1194_contributes_to_surface_only() -> Result<()> {
     assert_eq!(column(maps, "MOTION_BLOCKING", 193, true), 64);
     Ok(())
 }
+
+#[test]
+fn unresolved_mod_blocks_abort_only_if_they_can_change_a_height() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let section = |y: i8, id: &str| nbt!({"Y":y,"block_states":{"palette":[{"Name":id}] }});
+    for (cover, safe) in [("stone", true), ("water", false), ("oak_leaves", false)] {
+        let src = tmp.path().join(cover);
+        let dst = tmp.path().join(format!("{cover}-fixed"));
+        let replaced = tmp.path().join(format!("{cover}-replaced"));
+        let terrain = nbt!({"DataVersion":3465,"yPos":-4,"sections":[
+            section(0,"mod:ore"),section(1,&format!("minecraft:{cover}"))],
+            "Heightmaps":{"WORLD_SURFACE":[L;7]}});
+        store(&src, "region", terrain.clone())?;
+        let result = edit(&src, &dst, "FixHeightmaps=true");
+        if safe {
+            result?;
+            let fixed = read(&dst, "region")?;
+            let heights = get(&fixed, "Heightmaps").unwrap();
+            assert_eq!(column(heights, "WORLD_SURFACE", 255, true), 96);
+        } else {
+            assert!(format!("{:#}", result.unwrap_err()).contains("mod:ore"));
+            assert!(!dst.exists());
+        }
+        edit(&src, &replaced, &format!("ReplaceBlocks={cover}=air"))?;
+        assert!(get(&read(&replaced, "region")?, "Heightmaps").is_none());
+        assert_eq!(read(&src, "region")?, terrain);
+    }
+    Ok(())
+}
