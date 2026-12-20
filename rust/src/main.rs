@@ -1,5 +1,7 @@
 #![cfg_attr(all(windows, feature = "windowed"), windows_subsystem = "windows")]
 #[cfg(feature = "desktop")]
+mod clipboard;
+#[cfg(feature = "desktop")]
 mod desktop;
 #[cfg(feature = "desktop")]
 mod jobs;

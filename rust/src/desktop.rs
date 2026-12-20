@@ -88,6 +88,7 @@ enum Action {
     Vertical(i32),
     Tools,
     Copy,
+    ClipboardPaste,
     Paste,
     CancelPaste,
     Original,
@@ -226,7 +227,23 @@ impl Studio {
         }
         self.apply(Arc::new(s));
     }
-    fn poll(&mut self, win: &mut Window) {
+    fn begin_placement(&mut self) {
+        if let Some(clip) = self.tools.clipboard.as_ref() {
+            self.pan = false;
+            self.map.open = false;
+            self.tools_open = true;
+            self.error = false;
+            self.tools.offset = Some((
+                self.camera.x.floor() as i32 - clip.center.0,
+                self.camera.z.floor() as i32 - clip.center.1,
+            ));
+            self.status = "Drag to position   ·   Ctrl+V to save   ·   Esc to cancel".into();
+        } else {
+            self.status = "Copy chunks first with Ctrl+C".into();
+            self.error = true;
+        }
+    }
+    fn poll(&mut self, win: &mut Window, cx: &mut Context<Self>) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 Message::Job(result) => {
@@ -248,6 +265,32 @@ impl Studio {
                             self.hover = None;
                             self.drag = None;
                             self.last = None;
+                        }
+                        Ok(Update::Published(publication)) => {
+                            let count = formatted(publication.clip.count);
+                            self.tools.clipboard = Some(publication.clip);
+                            self.tools.reset_import();
+                            self.tools.offset = None;
+                            match publication.item {
+                                Ok((text, metadata)) => {
+                                    cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(
+                                        text, metadata,
+                                    ));
+                                    self.status =
+                                        format!("Copied {count} chunks   ·   Ctrl+V to place");
+                                }
+                                Err(e) => {
+                                    self.status = format!(
+                                        "Copied {count} chunks in this window only   ·   {e}"
+                                    );
+                                    self.error = true;
+                                }
+                            }
+                        }
+                        Ok(Update::Placement(clip)) => {
+                            self.tools.clipboard = Some(clip);
+                            self.tools.reset_import();
+                            self.begin_placement();
                         }
                         Ok(Update::Copied(clip)) => {
                             self.editing = None;
@@ -406,42 +449,28 @@ impl Studio {
             }
             Action::Copy => {
                 if let Some(w) = self.world.clone() {
-                    let sel = self.selected.clone();
-                    match jobs::Clipboard::copy(w, &sel) {
-                        Ok(clip) => {
-                            self.status = format!(
-                                "Copied {} chunks   ·   Ctrl+V to place",
-                                formatted(clip.count)
-                            );
-                            self.tools.clipboard = Some(clip);
-                            self.tools.reset_import();
-                            self.tools.offset = None;
-                            self.error = false;
-                        }
-                        Err(e) => {
-                            self.status = e.to_string();
-                            self.error = true;
-                        }
-                    }
+                    let selected = self.selected.clone();
+                    self.start("Copying selected chunks…", move || {
+                        crate::clipboard::publish(w, &selected)
+                    });
                 }
             }
-            Action::Paste => {
+            Action::ClipboardPaste | Action::Paste => {
                 if self.tools.offset.is_some() {
                     self.act(Action::Job(Command::Paste), win, cx);
-                } else if let Some(clip) = self.tools.clipboard.as_ref() {
-                    self.pan = false;
-                    self.map.open = false;
-                    self.tools_open = true;
-                    self.error = false;
-                    self.tools.offset = Some((
-                        self.camera.x.floor() as i32 - clip.center.0,
-                        self.camera.z.floor() as i32 - clip.center.1,
-                    ));
-                    self.status =
-                        "Drag to position   ·   Ctrl+V to save   ·   Esc to cancel".into();
-                } else {
-                    self.status = "Copy chunks first with Ctrl+C".into();
+                } else if self.world.is_none() {
+                    self.status = "Open a destination world before pasting".into();
                     self.error = true;
+                } else if matches!(action, Action::ClipboardPaste)
+                    && let Some(token) = cx
+                        .read_from_clipboard()
+                        .and_then(|item| crate::clipboard::ticket(item.metadata()?))
+                {
+                    self.start("Loading copied chunks…", move || {
+                        crate::clipboard::restore(token)
+                    });
+                } else {
+                    self.begin_placement();
                 }
             }
             Action::Original => {
@@ -598,7 +627,7 @@ impl Studio {
                     self.tools.offset.map(|_| Action::CancelPaste)
                 }
                 "c" if k.modifiers.control => Some(Action::Copy),
-                "v" if k.modifiers.control => Some(Action::Paste),
+                "v" if k.modifiers.control => Some(Action::ClipboardPaste),
                 "up" if self.tools.offset.is_some() => Some(Action::Move(0, -1)),
                 "down" if self.tools.offset.is_some() => Some(Action::Move(0, 1)),
                 "left" if self.tools.offset.is_some() => Some(Action::Move(-1, 0)),
@@ -719,7 +748,7 @@ impl Render for Studio {
         let sz = window.viewport_size();
         self.camera.width = (f32::from(sz.width) - 272.).max(1.) as f64;
         self.camera.height = (f32::from(sz.height) - 96.).max(1.) as f64;
-        self.poll(window);
+        self.poll(window, cx);
         if let Some(editor) = &self.inspector {
             if self.busy || !self.pending.is_empty() {
                 window.request_animation_frame();

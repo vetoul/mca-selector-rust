@@ -18,6 +18,8 @@ pub enum Update {
     Opened(Arc<World>),
     Selection(Selection),
     Copied(Clipboard),
+    Published(crate::clipboard::Publication),
+    Placement(Clipboard),
     Inspected(mca_selector::tags::Document),
     SavedTags(PathBuf),
     Done(String),
@@ -97,11 +99,9 @@ impl Clipboard {
                 x1 = x1.max(x);
                 z1 = z1.max(z);
             };
-            if *m == mca_selector::selection::Mask::FULL {
-                include(0);
-                include(1023);
-            } else {
-                m.indices().for_each(include);
+            if let Some((first, last)) = m.bounds() {
+                include(first);
+                include(last);
             }
         }
         anyhow::ensure!(count > 0, "Select chunks on the map first");
