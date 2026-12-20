@@ -1,6 +1,7 @@
 mod blocks;
 pub mod cache_export;
 pub mod changes;
+mod copy_file;
 pub mod fixture;
 #[cfg(feature = "desktop")]
 pub mod gpu;

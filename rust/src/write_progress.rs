@@ -209,6 +209,56 @@ mod tests {
     }
 
     #[test]
+    fn cancel_during_a_single_large_auxiliary_file() -> Result<()> {
+        use crate::{
+            fixture,
+            operations::{Edit, apply_tracked},
+            selection::Selection,
+            world::World,
+        };
+        use std::fs;
+        let tmp = tempfile::tempdir()?;
+        let source = tmp.path().join("world");
+        fixture::generate(&source, 1, false)?;
+        let external = source.join("other 大区");
+        fs::create_dir(&external)?;
+        let path = external.join("a large backup.dat");
+        fs::File::create(&path)?.set_len(17 * 1024 * 1024 + 3)?;
+        let world = World::open(&source)?;
+        let dst = tmp.path().join("copy");
+        let progress = stop_after_first();
+        let result = apply_tracked(
+            &world,
+            &Selection::default(),
+            Edit::Compact,
+            &dst,
+            1,
+            &progress,
+        );
+        assert!(progress.cancelled(), "{result:?}");
+        assert!(result.is_err());
+        let done = progress.done.load(Ordering::Relaxed);
+        assert!(
+            done > 0 && done < 18,
+            "copied {done} MiB before cancellation"
+        );
+        assert_eq!(fs::read_dir(tmp.path())?.count(), 1);
+        assert_eq!(path.metadata()?.len(), 17 * 1024 * 1024 + 3);
+        apply_tracked(
+            &world,
+            &Selection::default(),
+            Edit::Compact,
+            &dst,
+            1,
+            &WriteProgress::default(),
+        )?;
+        let copied = dst.join(path.strip_prefix(&source)?);
+        assert_eq!(copied.metadata()?.len(), path.metadata()?.len());
+        assert_eq!(copied.metadata()?.modified()?, path.metadata()?.modified()?);
+        Ok(())
+    }
+
+    #[test]
     fn interrupted_image_and_csv_leave_no_partial_output() -> Result<()> {
         use crate::{fixture, selection::Selection, tiles, world::World};
         let dir = tempfile::tempdir()?;

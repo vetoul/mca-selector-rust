@@ -56,6 +56,7 @@ fn sparse_and_inverted_lookup_match_direct_intersection() {
         base: Default::default(),
         root: Default::default(),
         layers: Default::default(),
+        revision: Default::default(),
         dimensions: vec![],
         dimension: 0,
         count: 2049,

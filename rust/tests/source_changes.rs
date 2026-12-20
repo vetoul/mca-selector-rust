@@ -1,0 +1,134 @@
+//! All mutations here simulate updates to disposable sources only.
+use anyhow::Result;
+use mca_selector::{
+    fixture,
+    operations::{Edit, apply},
+    region::Writer,
+    selection::Selection,
+    world::World,
+};
+use std::{
+    fs,
+    path::Path,
+    time::{Duration, SystemTime},
+};
+
+fn all() -> Selection {
+    Selection {
+        inverted: true,
+        ..Default::default()
+    }
+}
+
+fn refused(world: &World, edit: Edit, output: &Path) -> Result<()> {
+    let err = apply(world, &all(), edit, output).expect_err("stale edit was published");
+    assert!(format!("{err:#}").contains("Reload the world"), "{err:#}");
+    assert!(!output.exists());
+    for entry in fs::read_dir(output.parent().unwrap())? {
+        assert!(
+            !entry?
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".mca-stage-")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn detect_additions_removals_and_same_size_changes_in_all_layers() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("generated");
+    let dst = tmp.path().join("output");
+    fixture::generate(&src, 1, false)?;
+    for layer in ["region", "entities", "poi"] {
+        let dir = src.join(layer);
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("r.-2.1.mca");
+        let before = World::open(&src)?;
+        let mut w = Writer::create(&path)?;
+        w.push(31, 7, &fixture::chunk(-33, 32, false)?)?;
+        w.finish()?;
+        refused(&before, Edit::Delete, &dst)?;
+        let loaded = World::open(&src)?;
+        let f = fs::File::options().write(true).open(&path)?;
+        f.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000))?;
+        drop(f);
+        refused(&loaded, Edit::Compact, &dst)?;
+        let loaded = World::open(&src)?;
+        fs::remove_file(&path)?;
+        refused(&loaded, Edit::Export, &dst)?;
+    }
+    let loaded = World::open(&src)?;
+    fs::write(src.join("level.dat"), b"changed metadata")?;
+    refused(&loaded, Edit::Delete, &dst)?;
+    Ok(())
+}
+
+#[test]
+fn import_checks_both_sources_and_external_payloads() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("source/region");
+    let base = tmp.path().join("base");
+    let dst = tmp.path().join("out");
+    fs::create_dir_all(&src)?;
+    fs::create_dir_all(base.join("region"))?;
+    let mut w = Writer::create(&src.join("r.0.0.mca"))?;
+    w.push(0, 13, &[0, 0, 0, 1, 130])?;
+    w.finish()?;
+    let payload = src.join("c.0.0.mcc");
+    fs::write(&payload, &fixture::chunk(0, 0, false)?[5..])?;
+    let source = World::open(&src)?;
+    let world = World::open(&base)?;
+    fs::write(&payload, &fixture::chunk(0, 0, true)?[5..])?;
+    refused(
+        &world,
+        Edit::Import {
+            source: &source,
+            overwrite: false,
+        },
+        &dst,
+    )?;
+    let refreshed = World::open(&src)?;
+    let edit = || Edit::Import {
+        source: &refreshed,
+        overwrite: false,
+    };
+    // A destination previously indexed as empty must never replace new chunks.
+    let mut w = Writer::create(&base.join("region/r.0.0.mca"))?;
+    w.push(0, 27, &fixture::chunk(0, 0, false)?)?;
+    w.finish()?;
+    refused(&world, edit(), &dst)?;
+    let current = World::open(&base)?;
+    apply(&current, &all(), edit(), &dst)?;
+    assert_eq!(
+        fs::read(base.join("region/r.0.0.mca"))?,
+        fs::read(dst.join("region/r.0.0.mca"))?
+    );
+    Ok(())
+}
+
+#[test]
+fn a_mask_change_is_detected_even_if_file_length_and_time_are_restored() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().join("src/region");
+    fs::create_dir_all(&dir)?;
+    let file = dir.join("r.0.0.mca");
+    let mut w = Writer::create(&file)?;
+    w.push(0, 45, &fixture::chunk(0, 0, false)?)?;
+    w.finish()?;
+    let loaded = World::open(&dir)?;
+    let stamp = file.metadata()?.modified()?;
+    let mut bytes = fs::read(&file)?;
+    bytes.copy_within(0..4, 4);
+    bytes[..4].fill(0);
+    fs::write(&file, &bytes)?;
+    fs::File::options()
+        .write(true)
+        .open(&file)?
+        .set_modified(stamp)?;
+    assert_eq!(file.metadata()?.modified()?, stamp);
+    refused(&loaded, Edit::Delete, &tmp.path().join("out"))?;
+    assert_eq!(fs::read(file)?, bytes);
+    Ok(())
+}

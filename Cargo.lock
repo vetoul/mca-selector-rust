@@ -3168,7 +3168,7 @@ dependencies = [
 
 [[package]]
 name = "mca-selector"
-version = "0.1.0-preview.12"
+version = "0.1.0-preview.13"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -3200,6 +3200,7 @@ dependencies = [
  "tempfile",
  "twox-hash",
  "wgpu 29.0.4",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

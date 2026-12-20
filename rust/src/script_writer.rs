@@ -62,7 +62,12 @@ impl Layer {
         Ok(doc)
     }
 
-    fn write(&mut self, slot: usize, document: Option<(Value, bool)>) -> Result<()> {
+    fn write(
+        &mut self,
+        slot: usize,
+        document: Option<(Value, bool)>,
+        progress: &WriteProgress,
+    ) -> Result<()> {
         let changed = match document {
             Some((value, true)) => {
                 self.raw = encode_as(&verified(value)?, self.raw[4])?;
@@ -82,6 +87,7 @@ impl Layer {
             self.reader.pos.chunk(slot),
             &mut self.raw,
             changed,
+            progress,
         )?;
         self.writer
             .push(slot, self.reader.slots[slot].timestamp, &self.raw)
@@ -116,7 +122,7 @@ fn rewrite(
         // A script never creates records. A disjoint or skipped region is
         // copied verbatim without reading any compressed NBT.
         if reader.mask.intersect(selected).is_empty() {
-            outputs.push(reader.copy_intact(&dir, || progress.check())?);
+            outputs.push(reader.copy_intact(&dir, progress)?);
             continue;
         }
         let run = match enabled {
@@ -124,7 +130,7 @@ fn rewrite(
             None => *enabled.insert(program.matches_region(r)?),
         };
         if !run {
-            outputs.push(reader.copy_intact(&dir, || progress.check())?);
+            outputs.push(reader.copy_intact(&dir, progress)?);
             continue;
         }
         let writer = Writer::create(&dir.join(r.name()))?;
@@ -169,7 +175,7 @@ fn rewrite(
         };
         for (layer, value) in layers.iter_mut().zip(results) {
             if let Some(file) = layer.as_mut().filter(|l| l.reader.mask.contains(i)) {
-                file.write(i, value)?;
+                file.write(i, value, progress)?;
             }
         }
     }

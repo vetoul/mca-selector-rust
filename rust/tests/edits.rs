@@ -192,6 +192,10 @@ fn missing_external_record_aborts_publication() -> Result<()> {
     assert!(!out.exists());
     let body = fixture::chunk(-1, 0, false)?;
     fs::write(dir.join("c.-1.0.mcc"), &body[5..])?;
+    let changed = apply(&world, &selection, Edit::Export, &out).unwrap_err();
+    assert!(changed.to_string().contains("Reload the world"));
+    assert!(!out.exists());
+    let world = World::open(temp.path())?;
     apply(&world, &selection, Edit::Export, &out)?;
     assert_eq!(fs::read(out.join("region/c.-1.0.mcc"))?, &body[5..]);
     assert_eq!(

@@ -4,6 +4,10 @@ A native Windows editor for Java Edition Anvil worlds, written in Rust. This is 
 
 **Use closed, disposable copies.** The current editor always creates a new output. Keep an independent backup. A world being saved by Minecraft or a server can change between reads. Game compatibility has not been validated across all supported versions.
 
+When the world opens, the editor records the size and modification time of `level.dat` and the active dimension’s terrain, entity and POI region files, including external chunk files. World edits and exports recheck this information before staging and before publishing. Imports check both worlds. A changed terrain chunk mask also stops the operation when the region is read. If a change is reported, close other editors, reload with **F5** and review the selection. These checks can miss writes that preserve metadata and the same occupied slots. They cannot prevent concurrent writes.
+
+When copying large files such as other dimensions or mod data, the status bar shows MiB for each file of at least 16 MiB. Esc can interrupt a copy while the file is still being transferred.
+
 ## Windows preview
 
 Open **MCA Selector.exe**, then choose **Open world** or **Try sample world**. The sample is generated locally. Choose a folder containing a Java save, a dimension directory or a standalone region directory. Use **Switch dimension** when multiple dimensions are present.

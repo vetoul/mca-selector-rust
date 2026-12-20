@@ -148,6 +148,7 @@ mod tests {
             base: Default::default(),
             root: Default::default(),
             layers: Default::default(),
+            revision: Default::default(),
             dimensions: vec![],
             dimension: 0,
             count: 3072,

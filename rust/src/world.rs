@@ -10,6 +10,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[path = "revision.rs"]
+mod revision;
+pub use revision::Revision;
+pub(crate) use revision::external_coords;
+
 /// Minecraft normally keeps all three layers below the dimension folder.
 /// CLI callers can instead point each layer at its own directory.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -86,6 +91,7 @@ pub struct World {
     /// Directory containing region, entities and poi for the current dimension.
     pub root: PathBuf,
     pub layers: Layers,
+    pub revision: Revision,
     pub dimensions: Vec<(String, PathBuf)>,
     pub dimension: usize,
     pub regions: BTreeMap<Region, Mask>,
@@ -186,7 +192,8 @@ impl World {
         let layers = Layers::resolve(&root, paths)?;
         let dir = &layers.region;
         ensure!(dir.is_dir(), "No region folder in {}", root.display());
-        let positions = positions(dir)?;
+        let revision = Revision::read(&base, &layers)?;
+        let positions = revision.terrain().collect::<Vec<_>>();
         let regions = positions
             .par_iter()
             .map(|&r| Ok((r, Reader::open(dir, r)?.mask)))
@@ -198,6 +205,7 @@ impl World {
             dimensions,
             root,
             layers,
+            revision,
             regions,
             count,
         })

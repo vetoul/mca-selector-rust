@@ -41,15 +41,6 @@ pub enum Edit<'a> {
     Tags(&'a crate::tags::Document),
 }
 
-fn external_slot(name: &str) -> Option<(Region, usize)> {
-    let (x, z) = name
-        .strip_prefix("c.")?
-        .strip_suffix(".mcc")?
-        .split_once('.')?;
-    let (x, z) = (x.parse::<i32>().ok()?, z.parse::<i32>().ok()?);
-    (format!("c.{x}.{z}.mcc") == name).then(|| Region::at(x, z))
-}
-
 /// Preserve files that the Anvil writer does not own. External payloads are handled
 /// by rewrite only if the original header actually points to the .mcc file.
 fn copy_auxiliary(src: &Path, dst: &Path, world: &World, progress: &WriteProgress) -> Result<()> {
@@ -78,12 +69,13 @@ fn copy_auxiliary(src: &Path, dst: &Path, world: &World, progress: &WriteProgres
             if Region::parse(file).is_some() {
                 continue;
             }
-            if let Some((r, i)) = external_slot(file)
-                && src.join(r.name()).try_exists()?
-            {
-                let mut file = Reader::open(src, r)?;
-                if file.mask.contains(i) && file.raw(i, &mut Vec::new())? & 128 != 0 {
-                    continue;
+            if let Some((x, z)) = crate::world::external_coords(file) {
+                let (r, i) = Region::at(x, z);
+                if src.join(r.name()).try_exists()? {
+                    let mut file = Reader::open(src, r)?;
+                    if file.mask.contains(i) && file.raw(i, &mut Vec::new())? & 128 != 0 {
+                        continue;
+                    }
                 }
             }
         }
@@ -97,7 +89,7 @@ fn copy_auxiliary(src: &Path, dst: &Path, world: &World, progress: &WriteProgres
             fs::create_dir(&target)?;
             copy_auxiliary(&path, &target, world, progress)?;
         } else {
-            fs::copy(path, target)?;
+            crate::copy_file::auxiliary(&path, &target, progress)?;
         }
     }
     Ok(())
@@ -105,11 +97,19 @@ fn copy_auxiliary(src: &Path, dst: &Path, world: &World, progress: &WriteProgres
 
 fn maybe_open(world: &World, layer: &str, r: Region) -> Result<Option<Reader>> {
     let dir = world.layers.dir(layer);
-    if dir.join(r.name()).try_exists()? {
-        Ok(Some(Reader::open(dir, r)?))
+    let reader = if dir.join(r.name()).try_exists()? {
+        Some(Reader::open(dir, r)?)
     } else {
-        Ok(None)
+        None
+    };
+    if layer == "region" {
+        ensure!(
+            reader.as_ref().map(|file| &file.mask) == world.regions.get(&r),
+            "{} changed. Reload the world before saving.",
+            r.name()
+        );
     }
+    Ok(reader)
 }
 fn mask(reader: &Option<Reader>) -> Mask {
     reader.as_ref().map_or(Mask::default(), |r| r.mask)
@@ -123,6 +123,7 @@ fn store_external(
     destination: (i32, i32),
     buf: &mut Vec<u8>,
     new_record: bool,
+    progress: &WriteProgress,
 ) -> Result<()> {
     if buf[4] & 128 != 0 || buf.len() > 255 * SECTOR {
         let ext = reader.external(slot);
@@ -131,7 +132,7 @@ fn store_external(
             fs::write(target, &buf[5..])?;
             *buf = vec![0, 0, 0, 1, buf[4] | 128];
         } else {
-            fs::copy(&ext, target)?;
+            crate::copy_file::external(&ext, &target, progress)?;
         }
     }
     Ok(())
@@ -178,9 +179,7 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
         }
     };
     if untouched {
-        return base
-            .map(|file| file.copy_intact(dst, || progress.check()))
-            .transpose();
+        return base.map(|file| file.copy_intact(dst, progress)).transpose();
     }
     let mut incoming: HashMap<Region, Option<Reader>> = HashMap::new();
     let mut slots = Box::new([None; 1024]);
@@ -328,7 +327,7 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
         } else {
             reader.raw(j, &mut buf)?;
         }
-        store_external(reader, j, dst, destination, &mut buf, new_record)?;
+        store_external(reader, j, dst, destination, &mut buf, new_record, progress)?;
         writer.push(i, stamp, &buf)?;
     }
     let mut file = writer.seal()?;
@@ -487,6 +486,18 @@ fn apply_inner(
         .unwrap_or(Path::new("."))
         .canonicalize()?;
     ensure!(!world.contains(&parent), "destination inside source world");
+    let check_inputs = || -> Result<()> {
+        world.check_revision(progress)?;
+        if let Edit::Import { source, .. } | Edit::Paste { source, .. } = &edit
+            && !std::ptr::eq(world, *source)
+        {
+            source
+                .check_revision(progress)
+                .context("Checking import source")?;
+        }
+        Ok(())
+    };
+    check_inputs()?;
     if let Edit::Tags(document) = &edit {
         document.validate_source(world)?;
     }
@@ -549,6 +560,7 @@ fn apply_inner(
             writers,
             progress,
         )?;
+        check_inputs()?;
         progress.publishing()?;
         return stage.finish();
     }
@@ -591,6 +603,7 @@ fn apply_inner(
             copy_auxiliary(dir, &dst, world, progress)?;
         }
     }
+    check_inputs()?;
     progress.publishing()?;
     stage.finish()
 }

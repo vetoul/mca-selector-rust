@@ -163,7 +163,7 @@ impl Reader {
     pub(crate) fn copy_intact(
         mut self,
         dst: &Path,
-        check: impl Fn() -> Result<()>,
+        progress: &crate::write_progress::WriteProgress,
     ) -> Result<File> {
         let meta = self.file.get_ref().metadata()?;
         let mut slots = self.order.iter().copied().map(usize::from).peekable();
@@ -173,7 +173,7 @@ impl Reader {
         let mut bytes = vec![0u8; 64 * SECTOR];
         let mut offset = 0;
         while offset < meta.len() {
-            check()?;
+            progress.check()?;
             let count = (meta.len() - offset).min(bytes.len() as u64) as usize;
             self.file.read_exact(&mut bytes[..count])?;
             if offset == 0 {
@@ -195,9 +195,10 @@ impl Reader {
                 ensure!(record.len() >= 5, "Truncated record header");
                 if self.record_header(i, record)? & 128 != 0 {
                     let external = self.external(i);
-                    std::fs::copy(
+                    crate::copy_file::external(
                         &external,
-                        dst.join(external.file_name().context("Invalid external path")?),
+                        &dst.join(external.file_name().context("Invalid external path")?),
+                        progress,
                     )?;
                 }
                 slots.next();

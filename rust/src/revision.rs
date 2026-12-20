@@ -1,0 +1,119 @@
+//! Detect stale offline edits without hashing or decoding the whole world.
+//! Directory entries already contain length and write time on Windows.
+//! This is a guard against accidental changes, not a filesystem snapshot.
+use super::{Layers, Region, World};
+use crate::{region::LAYERS, write_progress::WriteProgress};
+use anyhow::{Context, Result, ensure};
+use std::{fs, io::ErrorKind, path::Path, time::SystemTime};
+
+#[derive(Debug, PartialEq, Eq)]
+struct Stamp {
+    bytes: u64,
+    written: SystemTime,
+}
+impl Stamp {
+    fn new(meta: fs::Metadata) -> Result<Self> {
+        ensure!(meta.is_file(), "Expected a regular file");
+        Ok(Self {
+            bytes: meta.len(),
+            written: meta.modified()?,
+        })
+    }
+    fn level(base: &Path) -> Result<Option<Self>> {
+        match fs::symlink_metadata(base.join("level.dat")) {
+            Ok(meta) => Ok(Some(Self::new(meta)?)),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+}
+
+#[derive(Default, Debug, PartialEq, Eq)]
+struct Files {
+    regions: Vec<(Region, Stamp)>,
+    external: Vec<((i32, i32), Stamp)>,
+}
+
+pub(crate) fn external_coords(name: &str) -> Option<(i32, i32)> {
+    let (x, z) = name
+        .strip_prefix("c.")?
+        .strip_suffix(".mcc")?
+        .split_once('.')?;
+    let (x, z) = (x.parse::<i32>().ok()?, z.parse::<i32>().ok()?);
+    (format!("c.{x}.{z}.mcc") == name).then_some((x, z))
+}
+
+impl Files {
+    fn read(path: &Path, progress: Option<&WriteProgress>) -> Result<Self> {
+        let mut files = Self::default();
+        let entries = match fs::read_dir(path) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(files),
+            Err(e) => return Err(e.into()),
+        };
+        for entry in entries {
+            if let Some(p) = progress {
+                p.check()?;
+            }
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let stamp =
+                || Stamp::new(entry.metadata()?).with_context(|| format!("Checking {name}"));
+            if let Some(r) = Region::parse(name) {
+                files.regions.push((r, stamp()?));
+            } else if let Some(c) = external_coords(name) {
+                files.external.push((c, stamp()?));
+            }
+        }
+        files.regions.sort_unstable_by_key(|(r, _)| *r);
+        files.external.sort_unstable_by_key(|(c, _)| *c);
+        Ok(files)
+    }
+}
+
+/// The metadata corresponding to the loaded dimension and its three Anvil layers.
+#[derive(Default, Debug)]
+pub struct Revision {
+    level: Option<Stamp>,
+    layers: [Files; 3],
+}
+
+impl Revision {
+    pub(super) fn read(base: &Path, layers: &Layers) -> Result<Self> {
+        let mut result = Self {
+            level: Stamp::level(base)?,
+            ..Self::default()
+        };
+        for (files, name) in result.layers.iter_mut().zip(LAYERS) {
+            *files =
+                Files::read(layers.dir(name), None).with_context(|| format!("Indexing {name}"))?;
+        }
+        Ok(result)
+    }
+
+    pub(super) fn terrain(&self) -> impl ExactSizeIterator<Item = Region> + '_ {
+        self.layers[0].regions.iter().map(|(r, _)| *r)
+    }
+}
+
+impl World {
+    pub(crate) fn check_revision(&self, progress: &WriteProgress) -> Result<()> {
+        progress.check()?;
+        ensure!(
+            self.revision.level == Stamp::level(&self.base)?,
+            "level.dat changed. Reload the world before saving."
+        );
+        for (expected, name) in self.revision.layers.iter().zip(LAYERS) {
+            let path = self.layers.dir(name);
+            let current = Files::read(path, Some(progress))
+                .with_context(|| format!("Checking {}", path.display()))?;
+            ensure!(
+                expected == &current,
+                "Files changed in {}. Reload the world before saving.",
+                path.display()
+            );
+        }
+        Ok(())
+    }
+}
