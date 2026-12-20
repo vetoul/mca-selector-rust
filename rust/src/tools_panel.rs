@@ -148,6 +148,14 @@ impl Studio {
                     .child(label("CHANGE CHUNK DATA"))
                     .child(hint("Enter field=value pairs, separated by commas."))
                     .child(self.entry(cx, Field::Changes))
+                    .when(self.tools.offset.is_none(), |d| {
+                        d.child(button(
+                            cx,
+                            "Edit fields",
+                            Action::Fields(field_editor::Edit::Open),
+                            false,
+                        ))
+                    })
                     .child(button(
                         cx,
                         "Load change script…",

@@ -58,6 +58,14 @@ impl Studio {
         self.map.open = field == Field::Low;
         self.tools.offset = None;
         self.grab = None;
+        if field == Field::Changes
+            && let Some(draft) = &self.changes
+        {
+            if draft.editing_value() {
+                self.edit(Field::ChangeValue);
+            }
+            return;
+        }
         self.edit(field);
         let index = match field {
             Field::Query => 0,

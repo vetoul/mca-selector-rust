@@ -21,6 +21,8 @@ use std::{
 
 #[path = "coordinates.rs"]
 mod coordinates;
+#[path = "field_editor.rs"]
+mod field_editor;
 #[path = "filter_panel.rs"]
 mod filter_panel;
 #[path = "history_panel.rs"]
@@ -44,6 +46,8 @@ mod screenshot;
 #[path = "shortcuts.rs"]
 mod shortcuts;
 use shortcuts::Scope;
+#[path = "sidebar.rs"]
+mod sidebar;
 #[path = "statistics.rs"]
 mod statistics;
 #[path = "tag_editor.rs"]
@@ -114,6 +118,7 @@ enum Action {
     CopySum,
     Screenshot,
     Rules(rule_builder::Edit),
+    Fields(field_editor::Edit),
     Filter(filter_panel::Purpose),
     CancelFilter,
     IncludeStructures,
@@ -208,6 +213,7 @@ struct Studio {
     hover: Option<(i32, i32)>,
     filter: filter_panel::Filter,
     builder: Option<rule_builder::Builder>,
+    changes: Option<field_editor::Draft>,
     statistics: Option<(
         mca_selector::overlay::Overlay,
         mca_selector::overlay::Statistics,
@@ -298,6 +304,7 @@ impl Studio {
             hover: None,
             filter: Default::default(),
             builder: None,
+            changes: None,
             statistics: None,
             summing: false,
             filtering: None,
@@ -442,6 +449,7 @@ impl Studio {
                         Ok(Update::Opened(world, history)) => {
                             self.reset_tiles();
                             self.builder = None;
+                            self.changes = None;
                             self.filter.within = false;
                             self.filter.mode = Combine::Replace;
                             self.camera.fit(&world);
@@ -552,6 +560,7 @@ impl Studio {
                                     "Run filter"
                                 }
                                 ScriptTarget::Change => {
+                                    self.changes = None;
                                     self.tools.fields = content;
                                     "Save edited copy"
                                 }
@@ -735,6 +744,7 @@ impl Studio {
             }
 
             Action::Rules(edit) => self.rules(edit),
+            Action::Fields(edit) => self.fields(edit),
             Action::Filter(purpose) => self.run_filter(purpose),
             Action::IncludeStructures => self.include_structures(),
             Action::CancelFilter => {
@@ -1005,6 +1015,11 @@ impl Studio {
                 "escape" if self.history_open => Some(Action::History),
                 "escape" if self.languages_open => Some(Action::Languages),
                 "escape" if self.filtering.is_some() => Some(Action::CancelFilter),
+                "escape"
+                    if self.tools_open && self.tools.offset.is_none() && self.changes.is_some() =>
+                {
+                    self.changes.as_ref().map(|d| Action::Fields(d.escape()))
+                }
                 "escape" if !self.map.open && !self.tools_open && self.builder.is_some() => {
                     self.builder.as_ref().map(|b| Action::Rules(b.escape()))
                 }
@@ -1173,22 +1188,11 @@ impl Render for Studio {
             })
             .detach();
         }
-        let world_name = self
-            .world
-            .as_ref()
-            .and_then(|w| w.base.file_name())
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| tr("No world open").into());
         let (regions, total) = self
             .world
             .as_ref()
             .map(|w| (w.regions.len(), w.count))
             .unwrap_or_default();
-        let coverage = if total == 0 {
-            0.
-        } else {
-            self.count as f32 / total as f32
-        };
         let info = self
             .hover
             .map(|(x, z)| {
@@ -1406,7 +1410,6 @@ impl Render for Studio {
                 .child(button(cx, "+", Action::Zoom(1.4), false))
                 .child(button(cx, "Fit", Action::Fit, false))
             });
-        let divider = || div().h(px(1.)).bg(rgb(EDGE)).my_1();
         let side = if self.languages_open {
             self.languages(cx).into_any_element()
         } else if !self.recent.is_empty() && (self.history_open || !loaded) {
@@ -1416,223 +1419,17 @@ impl Render for Studio {
         } else if self.map.open && loaded {
             self.map_panel(legend.counts, cx).into_any_element()
         } else if self.tools_open && loaded {
-            self.tool_panel(cx).into_any_element()
+            if let Some(draft) = &self.changes
+                && self.tools.offset.is_none()
+            {
+                draft.panel(self, cx).into_any_element()
+            } else {
+                self.tool_panel(cx).into_any_element()
+            }
         } else if let Some(editor) = &self.builder {
             editor.panel(self, cx).into_any_element()
         } else {
-            div()
-                .id("sidebar")
-                .track_scroll(&self.scroll[0])
-                .overflow_y_scroll()
-                .h_full()
-                .w(px(panel_width()))
-                .flex_none()
-                .bg(rgb(PANEL))
-                .border_r_1()
-                .border_color(rgb(EDGE))
-                .p_4()
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(row().child(label("WORLD")).child(div().flex_1()).when(
-                    self.world.as_ref().is_some_and(|w| w.dimensions.len() > 1),
-                    |d| {
-                        d.child(button(
-                            cx,
-                            "Switch dimension",
-                            Action::Job(Command::Dimension),
-                            false,
-                        ))
-                    },
-                ))
-                .when_some(self.world.as_ref(), |d, w| {
-                    d.child(
-                        div()
-                            .truncate()
-                            .text_color(rgb(ACCENT))
-                            .text_size(px(12.))
-                            .flex_none()
-                            .child(w.dimensions[w.dimension].0.clone()),
-                    )
-                })
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(px(19.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .flex_none()
-                        .child(world_name),
-                )
-                .child(
-                    div()
-                        .text_color(rgb(MUTED))
-                        .text_size(px(13.))
-                        .child(format!(
-                            "{} {}   ·   {} {}",
-                            formatted(regions as u64),
-                            tr(if regions == 1 { "region" } else { "regions" }),
-                            formatted(total),
-                            tr(if total == 1 { "chunk" } else { "chunks" })
-                        )),
-                )
-                .child(divider())
-                .child(
-                    row().child(label("SELECTION")).child(div().flex_1()).child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(ACCENT))
-                            .child(format!("{:.1}%", coverage * 100.)),
-                    ),
-                )
-                .child(
-                    row()
-                        .child(
-                            div()
-                                .text_size(px(28.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(formatted(self.count)),
-                        )
-                        .child(div().text_color(rgb(MUTED)).child(tr(if self.count == 1 {
-                            "chunk"
-                        } else {
-                            "chunks"
-                        }))),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .flex_none()
-                        .h(px(5.))
-                        .rounded_full()
-                        .bg(rgb(EDGE))
-                        .child(
-                            div()
-                                .h_full()
-                                .rounded_full()
-                                .bg(rgb(ACCENT))
-                                .w(relative(coverage)),
-                        ),
-                )
-                .child(
-                    row()
-                        .gap(px(4.))
-                        .flex_wrap()
-                        .child(button(cx, "Invert", Action::Invert, false))
-                        .child(button(cx, "Clear", Action::Clear, false))
-                        .child(button(cx, "Undo", Action::Undo, false))
-                        .child(button(cx, "Redo", Action::Redo, false)),
-                )
-                .child(label("APPLY FILTER OR CSV"))
-                .child(
-                    row().gap(px(5.)).flex_wrap().children(
-                        [
-                            ("Replace", Combine::Replace),
-                            ("Add", Combine::Add),
-                            ("Subtract", Combine::Subtract),
-                        ]
-                        .map(|(name, mode)| {
-                            button(cx, name, Action::Combine(mode), self.filter.mode == mode)
-                        }),
-                    ),
-                )
-                .child(
-                    row()
-                        .child(button(
-                            cx,
-                            "Load CSV",
-                            Action::Job(Command::Load(self.filter.mode)),
-                            false,
-                        ))
-                        .child(button(cx, "Save CSV", Action::Job(Command::Save), false)),
-                )
-                .child(divider())
-                .child(self.filter_controls(cx))
-                .child(divider())
-                .child(label("MAP LAYER"))
-                .child(
-                    row()
-                        .child(button(cx, "Terrain", Action::Heat(false), !self.map.active))
-                        .child(button(
-                            cx,
-                            if self.map.overlay.metric
-                                == mca_selector::overlay::Metric::InhabitedTime
-                            {
-                                "Activity"
-                            } else {
-                                self.map.overlay.metric.name()
-                            },
-                            Action::Heat(true),
-                            self.map.active,
-                        )),
-                )
-                .child(
-                    row()
-                        .child(button(
-                            cx,
-                            "Top",
-                            Action::View(VerticalView::Surface),
-                            matches!(self.display.view, VerticalView::Surface),
-                        ))
-                        .child(button(
-                            cx,
-                            "Layer",
-                            Action::View(VerticalView::Layer(self.height)),
-                            matches!(self.display.view, VerticalView::Layer(_)),
-                        ))
-                        .child(button(
-                            cx,
-                            "Caves",
-                            Action::View(VerticalView::Caves(self.height)),
-                            matches!(self.display.view, VerticalView::Caves(_)),
-                        )),
-                )
-                .child(
-                    row()
-                        .child(button(cx, "−16", Action::Height(-16), false))
-                        .child(button(cx, "−1", Action::Height(-1), false))
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_center()
-                                .child(format!("Y {}", self.height)),
-                        )
-                        .child(button(cx, "+1", Action::Height(1), false))
-                        .child(button(cx, "+16", Action::Height(16), false)),
-                )
-                .when(self.map.active, |d| {
-                    d.child(
-                        row()
-                            .text_size(px(12.))
-                            .child(
-                                div()
-                                    .text_color(rgb(0x84bcff))
-                                    .child(self.map.overlay.low.to_string()),
-                            )
-                            .child(div().flex_1())
-                            .child(
-                                div()
-                                    .text_color(rgb(0xffbe65))
-                                    .child(self.map.overlay.high.to_string()),
-                            ),
-                    )
-                })
-                .child(div().flex_1())
-                .child(
-                    row()
-                        .child(button(
-                            cx,
-                            "Export chunks",
-                            Action::Job(Command::Export),
-                            false,
-                        ))
-                        .child(button(cx, "Save PNG", Action::Job(Command::Image), false)),
-                )
-                .child(button(
-                    cx,
-                    "Save copy without selection",
-                    Action::Job(Command::Delete),
-                    false,
-                ))
+            self.sidebar(regions, total, sz.height < px(910.), cx)
                 .into_any_element()
         };
         let bottom = row()

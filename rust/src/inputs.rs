@@ -6,6 +6,7 @@ pub(super) enum Field {
     Radius,
     RuleValue,
     Changes,
+    ChangeValue,
     Sections,
     Name,
     Value,
@@ -31,6 +32,11 @@ impl Studio {
             Field::Query => &mut self.filter.query,
             Field::Radius => &mut self.filter.radius,
             Field::Changes => &mut self.tools.fields,
+            Field::ChangeValue => self
+                .changes
+                .as_mut()
+                .expect("open field editor")
+                .value_mut(),
             Field::Sections => &mut self.tools.sections,
             Field::Name => &mut self.tags.name,
             Field::Value => &mut self.tags.value,
@@ -60,6 +66,10 @@ impl Studio {
             Field::Query => ("query", &self.filter.query),
             Field::Radius => ("radius", &self.filter.radius),
             Field::Changes => ("fields", &self.tools.fields),
+            Field::ChangeValue => (
+                "change-value",
+                self.changes.as_ref().expect("open field editor").value(),
+            ),
             Field::Sections => ("sections", &self.tools.sections),
             Field::Name => ("tag-name", &self.tags.name),
             Field::Value => ("tag-value", &self.tags.value),
@@ -144,7 +154,7 @@ impl Studio {
                         self.act(Action::Filter(filter_panel::Purpose::Select), win, cx)
                     }
                     Field::Changes => self.act(Action::Job(Command::Change), win, cx),
-                    Field::RuleValue | Field::Sections | Field::Name => {}
+                    Field::RuleValue | Field::ChangeValue | Field::Sections | Field::Name => {}
                     Field::BitWidth => self.act(Action::Tag(Tool::Split(false)), win, cx),
                     Field::TagIndex => self.act(Action::Tag(Tool::Jump), win, cx),
                     Field::Value => {
@@ -210,7 +220,7 @@ impl Studio {
                     };
                     let multiline = matches!(
                         edit.field,
-                        Field::Query | Field::Changes | Field::OverlayData
+                        Field::Query | Field::Changes | Field::ChangeValue | Field::OverlayData
                     );
                     let max = if multiline { 65544 } else { 4096 };
                     if input.chars().take(max + 1).count() + existing > max {
