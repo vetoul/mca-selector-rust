@@ -50,7 +50,7 @@ A false result skips decoding the region. A change operation copies the excluded
 
 ## Trusted Groovy scripts on the CLI
 
-Available in the current source. The published Windows preview 13 uses the native script engine.
+The optional Groovy runtime is available from Windows preview 14 onward.
 
 Use this option only for a jar and scripts you have reviewed and trust. **They run with your account's permissions**, including file and network access. A script can modify files itself, even in a selection operation. Work on disposable copies with independent backups. MCA Selector can discard its own staged output if a script fails. It cannot undo the script's own side effects.
 

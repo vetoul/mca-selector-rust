@@ -2,7 +2,7 @@
 
 [Back to MCA Selector](../README.md) · [Test guide](testing.md) · [Earlier measurements](benchmark-history.md)
 
-The first table covers the Windows x64 command-line tools from [`a4a49fd`](https://github.com/vetoul/mca-selector-rust/commit/a4a49fd) and unmodified MCA Selector 2.9. This Rust build is newer than the public [Windows preview](https://github.com/vetoul/mca-selector-rust/releases/tag/v0.1.0-preview.13). See the [preview 13 measurements](benchmark-history.md#windows-preview-13) for that download.
+The tables identify the builds used in each comparison. See [large selections and field edits](#large-selection-and-field-edits) for the most recent paired tests and [earlier measurements](benchmark-history.md#windows-preview-13) for preview 13. The first table compares the Windows x64 CLI from [`a4a49fd`](https://github.com/vetoul/mca-selector-rust/commit/a4a49fd) with unmodified MCA Selector 2.9.
 
 ## Results
 
