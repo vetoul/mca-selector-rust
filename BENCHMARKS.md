@@ -15,6 +15,12 @@ All 24 copies passed checks for record locations by logical slot, timestamps, un
 
 Build both commits with `cargo build --release --locked --no-default-features`, retaining a separate executable for each. Generate and shuffle the Bench fixture as described below. With NumPy and nbtlib installed, run `python scripts/benchmark_edits.py BEFORE_EXE AFTER_EXE Shuffled`.
 
+### Distant overview
+
+A CPU-only experiment built a synthetic index of 65,536 full regions with every tenth region selected. The 1,008 × 724 viewport moved one chunk per sample, forcing 51 coverage redraws. A separate 10,000 repeated lookups used a fixed camera. The initial rasterizer took 4.750 ms at the median and 4.892 ms at the 95th percentile. Walking the ordered world and selection indexes together and skipping unnecessary mask counts reduced those figures to 2.469 ms and 2.589 ms. The unchanged-frame cache returned an image reference in about 9 ns on average. This excludes world indexing, GPUI painting, texture upload and presentation. Run `cargo test --locked --release --bin mca-selector coverage_cost -- --ignored --nocapture` to repeat the current implementation.
+
+A separate Windows desktop test used two generated chunks in regions (-58,000, -30,000) and (58,000, 30,000). Fit initially showed neither chunk. After the zoom and coverage changes, both appeared, clicking one selected it, dragging across both selected the pair, and Undo restored the single selection. Hovering the southeast marker and pressing Ctrl+0 centered the terrain at chunk (1,856,016, 960,016). Fit retained the selection.
+
 ## Windows preview 10
 
 The published x64 executables were built from `0038f26`. The table shows medians over five timed process pairs after a warmup pair. Launch order alternated. The Rust CLI and unmodified Java 2.9 used the same inputs on this PC, one processing worker and four file writers for chunk export. Times include startup and writing output. Peak working set was sampled at 5 ms intervals. Each image used a fresh application cache. Windows managed the filesystem cache, including the 16 GiB world.

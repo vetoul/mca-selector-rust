@@ -3,7 +3,7 @@
 //! at distant scales to retain closer tiles during zoom transitions.
 use super::*;
 
-pub(super) const MAX_TERRAIN: usize = 8192;
+use viewport::{Coverage, MAX_TERRAIN, TERRAIN_SCALE};
 pub(super) const MAX_DETAIL: usize = 64;
 const DETAIL_WORKERS: usize = 3;
 const PIXELS: usize = 512 * 512;
@@ -50,11 +50,22 @@ impl Plan {
 }
 
 impl Studio {
-    pub(super) fn preview_tiles(&mut self) -> Vec<Tile> {
+    pub(super) fn preview_tiles(&mut self) -> (Vec<Tile>, Option<Coverage>) {
         let Some(w) = &self.world else {
-            return vec![];
+            return (vec![], None);
         };
-        let visible = self.visible.get(self.camera, w);
+        let visible = if self.camera.scale < TERRAIN_SCALE {
+            None
+        } else {
+            Some(self.visible.get(self.camera, w))
+        };
+        let Some(visible) = visible.filter(|v| v.len() <= MAX_TERRAIN) else {
+            self.ready_tiles = 0;
+            let coverage =
+                self.coverage_cache
+                    .get(self.camera, w, &self.selected, self.stroke.as_ref());
+            return (vec![], Some(coverage));
+        };
         let plan = Plan::new(visible.len(), self.camera.scale);
         let workers = plan.map_or(0, |p| {
             p.workers(rayon::current_num_threads(), self.map.active)
@@ -123,7 +134,7 @@ impl Studio {
                 });
             }
         }
-        tiles
+        (tiles, None)
     }
 }
 

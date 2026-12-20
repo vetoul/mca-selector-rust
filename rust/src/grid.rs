@@ -27,7 +27,11 @@ impl Grid {
         let half = f64::from(extent) * 0.5;
         let first = ((center - half / scale) / step as f64).ceil() as i64;
         let end = ((center + half / scale) / step as f64).ceil() as i64;
-        let end = if chunks || self.regions { end } else { first };
+        let end = if chunks || (self.regions && scale >= 0.125) {
+            end
+        } else {
+            first
+        };
         (first..end).map(move |index| {
             let chunk = index * step;
             let position = half + (chunk as f64 - center) * scale;
@@ -86,6 +90,7 @@ mod tests {
     fn grid_cost_scales_with_screen_edges_and_preserves_world_precision() {
         let grid = Grid::both(true);
         assert_eq!(grid.lines(0., 0.25, 1024.).count(), 128);
+        assert_eq!(grid.lines(0., 0.00001, 4096.).count(), 0);
         let lines = grid.lines(1_850_000.125, 160., 160.).collect::<Vec<_>>();
         assert_eq!(lines, [(60., 0x06141e36)]);
         assert_eq!(grid.lines(0., 0.5, 16.).next().unwrap().1 & 255, 39);

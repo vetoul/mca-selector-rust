@@ -5,11 +5,18 @@ use mca_selector::{
 };
 use std::sync::Arc;
 
+#[path = "coverage.rs"]
+mod coverage;
+pub use coverage::{Coverage, CoverageCache};
+
+pub const MAX_TERRAIN: usize = 8192;
+pub const TERRAIN_SCALE: f64 = 0.25;
+
 #[path = "grid.rs"]
 mod grid;
 pub use grid::Grid;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Camera {
     pub x: f64,
     pub z: f64,
@@ -29,6 +36,25 @@ impl Default for Camera {
     }
 }
 impl Camera {
+    fn min_scale(self) -> f64 {
+        // Keep chunk coordinates and paste offsets representable even
+        // when the viewport stretches far beyond both world borders.
+        (self.width.max(self.height) / 1_000_000_000.).max(1e-6)
+    }
+    pub fn constrain(&mut self) {
+        self.scale = self.scale.clamp(self.min_scale(), 160.);
+        self.x = self.x.clamp(-128_000_032., 128_000_032.);
+        self.z = self.z.clamp(-128_000_032., 128_000_032.);
+    }
+    pub fn percentage(self) -> String {
+        let p = self.scale * 100. / 16.;
+        match p {
+            ..0.01 => "<0.01%".into(),
+            ..0.1 => format!("{p:.2}%"),
+            ..1. => format!("{p:.1}%"),
+            _ => format!("{p:.0}%"),
+        }
+    }
     pub fn fit(&mut self, world: &World) {
         if let Some((a, b)) = world.chunk_bounds() {
             self.x = (a.0 + b.0 + 1) as f64 * 0.5;
@@ -36,7 +62,7 @@ impl Camera {
             self.scale = (self.width / ((b.0 - a.0 + 1) as f64))
                 .min(self.height / ((b.1 - a.1 + 1) as f64))
                 * 0.94;
-            self.scale = self.scale.clamp(0.25, 40.);
+            self.scale = self.scale.clamp(self.min_scale(), 40.);
         }
     }
     pub fn at(&self, p: (f64, f64)) -> (f64, f64) {
@@ -49,6 +75,53 @@ impl Camera {
         let (x, z) = self.at(p);
         (x.floor() as i32, z.floor() as i32)
     }
+    /// A region in the overview can occupy less than one screen pixel.
+    /// Let the full marker act as a target and focus a real chunk in it.
+    pub fn pick(&self, p: (f64, f64), world: &World) -> (i32, i32) {
+        let cell = self.chunk_at(p);
+        if self.scale >= TERRAIN_SCALE {
+            return cell;
+        }
+        let (r, i) = Region::at(cell.0, cell.1);
+        if world.regions.get(&r).is_some_and(|mask| mask.contains(i)) {
+            return cell;
+        }
+        let reach =
+            (coverage::marker_size(world) * 0.5 + 1.).max(self.width.max(self.height) / 1024. + 1.);
+        let lo = self.chunk_at((p.0 - reach, p.1 - reach));
+        let hi = self.chunk_at((p.0 + reach, p.1 + reach));
+        let (x, z) = self.at(p);
+        let mut hit = None;
+        let mut distance = f64::INFINITY;
+        for (&r, mask) in world
+            .regions
+            .range(Region(lo.0 >> 5, i32::MIN)..=Region(hi.0 >> 5, i32::MAX))
+        {
+            if r.1 < lo.1 >> 5 || r.1 > hi.1 >> 5 {
+                continue;
+            }
+            let dx = f64::from(r.0) * 32. + 16. - x;
+            let dz = f64::from(r.1) * 32. + 16. - z;
+            let d = dx * dx + dz * dz;
+            if d < distance
+                && let Some(first) = mask.indices().next()
+            {
+                distance = d;
+                hit = Some(r.chunk(first));
+            }
+        }
+        hit.unwrap_or(cell)
+    }
+
+    pub fn reset_zoom(&mut self, focus: Option<(i32, i32)>) {
+        if self.scale < TERRAIN_SCALE
+            && let Some((x, z)) = focus
+        {
+            self.x = f64::from(x) + 0.5;
+            self.z = f64::from(z) + 0.5;
+        }
+        self.scale = 16.;
+    }
     pub fn region_bounds(self) -> [i32; 4] {
         let (x0, z0) = self.at((0., 0.));
         let (x1, z1) = self.at((self.width, self.height));
@@ -56,10 +129,11 @@ impl Camera {
     }
     pub fn zoom(&mut self, p: (f64, f64), factor: f64) {
         let (x, z) = self.at(p);
-        self.scale = (self.scale * factor).clamp(0.25, 160.);
+        self.scale = (self.scale * factor).clamp(self.min_scale(), 160.);
         let (a, b) = self.at(p);
         self.x += x - a;
         self.z += z - b;
+        self.constrain();
     }
 }
 
@@ -90,14 +164,19 @@ impl Visible {
         self.world = Arc::downgrade(world);
         self.key = Some(key);
         let mut visible = Vec::with_capacity(self.entries.len());
-        for x in left..=right {
+        'columns: for x in left..=right {
             for (&region, mask) in world.regions.range(Region(x, top)..=Region(x, bottom)) {
                 let dx = region.0 as f64 * 32. + 16. - cam.x;
                 let dz = region.1 as f64 * 32. + 16. - cam.z;
                 visible.push(((dx * dx + dz * dz) as i64, region, mask));
+                if visible.len() > MAX_TERRAIN {
+                    break 'columns;
+                }
             }
         }
-        visible.sort_unstable_by_key(|&(distance, r, _)| (distance, r));
+        if visible.len() <= MAX_TERRAIN {
+            visible.sort_unstable_by_key(|&(distance, r, _)| (distance, r));
+        }
         self.entries.clear();
         self.entries
             .extend(visible.into_iter().map(|(_, r, mask)| (r, *mask)));
@@ -169,6 +248,21 @@ impl Rect {
     }
 }
 
+fn on_line(a: (i32, i32), b: (i32, i32), p: (i32, i32)) -> bool {
+    let dx = i64::from(b.0) - i64::from(a.0);
+    let dz = i64::from(b.1) - i64::from(a.1);
+    let x = i64::from(p.0) - i64::from(a.0);
+    let z = i64::from(p.1) - i64::from(a.1);
+    if !(0.min(dx)..=0.max(dx)).contains(&x) || !(0.min(dz)..=0.max(dz)).contains(&z) {
+        return false;
+    }
+    if dx.abs() >= dz.abs() {
+        dx == 0 || z.abs() == (x.abs() * dz.abs() + dx.abs() / 2) / dx.abs()
+    } else {
+        x.abs() == (z.abs() * dx.abs() + dz.abs() / 2) / dz.abs()
+    }
+}
+
 /// Keep only the cells touched by this stroke. Preview masks are combined on
 /// visible tiles. A completed stroke creates one undo step independent of the
 /// number of pointer events received during the drag.
@@ -198,6 +292,17 @@ impl Stroke {
             (target.0 as i64 - x as i64).abs(),
             -(target.1 as i64 - z as i64).abs(),
         );
+        // At distant zoom a single pointer move can cross millions of
+        // empty regions. Check occupied cells against the same rounded
+        // Bresenham line when the world is sparser than the stroke.
+        if self.whole && dx.max(-dz) > 2048 && dx.max(-dz) as usize > world.regions.len() {
+            for &r in world.regions.keys() {
+                if on_line((x, z), target, (r.0, r.1)) {
+                    self.touched.set_mask(r, Mask::FULL);
+                }
+            }
+            return;
+        }
         let mut error = dx + dz;
         let step_x = if x < target.0 { 1 } else { -1 };
         let step_z = if z < target.1 { 1 } else { -1 };
@@ -259,6 +364,7 @@ pub struct Scene {
     pub mask_cache: std::rc::Rc<std::cell::RefCell<MaskCache>>,
     pub camera: Camera,
     pub tiles: Vec<Tile>,
+    pub coverage: Option<Coverage>,
     pub points: Vec<(i32, i32, u32)>,
     pub preview: Option<Rect>,
     pub paste: Option<(Arc<Selection>, (i32, i32))>,
@@ -293,6 +399,9 @@ impl Scene {
             quad(win, x + w - 1., y, 1., h, color);
             quad(win, x, y + h - 1., w, 1., color);
         };
+        if let Some(coverage) = self.coverage {
+            let _ = win.paint_image(b, b, Default::default(), coverage.image, 0, false);
+        }
         for tile in self.tiles {
             let r = tile.region;
             let (x, y) = pos(r.0 * 32, r.1 * 32);
@@ -368,7 +477,17 @@ impl Scene {
                     continue;
                 }
                 let (x, y) = pos(r.0 * 32 + dx, r.1 * 32 + dz);
-                if *mask == Mask::FULL {
+                if s < TERRAIN_SCALE as f32 {
+                    let side = edge.max(3.);
+                    quad(
+                        win,
+                        x + (edge - side) / 2.,
+                        y + (edge - side) / 2.,
+                        side,
+                        side,
+                        0xffb537bb,
+                    );
+                } else if *mask == Mask::FULL {
                     quad(win, x, y, edge, edge, 0xffb53784);
                     outline(win, x, y, edge, edge, 0xffd386ff);
                 } else if s < 4. {
@@ -416,7 +535,15 @@ impl Scene {
                 pos(x, z)
             };
             let len = if whole { edge } else { s };
-            outline(win, l, t, len, len, 0xfffffff0);
+            let pad = (4. - len).max(0.) / 2.;
+            outline(
+                win,
+                l - pad,
+                t - pad,
+                len + 2. * pad,
+                len + 2. * pad,
+                0xfffffff0,
+            );
         }
         masks.finish();
     }
@@ -533,6 +660,66 @@ mod tests {
         };
         w = Arc::new(next);
         assert!(visible.get(cam, &w).is_empty());
+    }
+
+    #[test]
+    fn fit_keeps_remote_outposts_on_screen() {
+        let world = World {
+            base: Default::default(),
+            root: Default::default(),
+            layers: Default::default(),
+            dimensions: vec![],
+            dimension: 0,
+            count: 2048,
+            regions: [
+                (Region(-58000, -30000), Mask::FULL),
+                (Region(58000, 30000), Mask::FULL),
+            ]
+            .into(),
+        };
+        let mut camera = Camera::default();
+        camera.fit(&world);
+        let [left, top, right, bottom] = camera.region_bounds();
+        for r in world.regions.keys() {
+            assert!(
+                (left..=right).contains(&r.0) && (top..=bottom).contains(&r.1),
+                "{r:?} outside {:?}",
+                camera.region_bounds()
+            );
+        }
+    }
+
+    #[test]
+    fn sparse_stroke_agrees_with_incremental_brush_in_all_directions() {
+        let mut world = World {
+            base: Default::default(),
+            root: Default::default(),
+            layers: Default::default(),
+            dimensions: vec![],
+            dimension: 0,
+            count: 0,
+            regions: Default::default(),
+        };
+        for x in -7..=7 {
+            for z in -7..=7 {
+                world.regions.insert(Region(x, z), Mask::FULL);
+            }
+        }
+        for &Region(x, z) in world.regions.keys() {
+            let mut stroke = Stroke::new((0, 0), true, true, &world);
+            stroke.extend((32 * x, 32 * z), &world);
+            for &r in world.regions.keys() {
+                assert_eq!(
+                    stroke.touched.regions.contains_key(&r),
+                    on_line((0, 0), (x, z), (r.0, r.1))
+                );
+            }
+        }
+        let mut far = Stroke::new((-16_000_000, -8_000_000), true, true, &world);
+        far.extend((16_000_000, 8_000_000), &world);
+        assert!(far.touched.regions.contains_key(&Region(0, 0)));
+        assert!(far.touched.regions.contains_key(&Region(-4, -2)));
+        assert!(!far.touched.regions.contains_key(&Region(-4, 2)));
     }
 
     #[test]

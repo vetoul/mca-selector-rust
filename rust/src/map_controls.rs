@@ -103,8 +103,7 @@ impl Studio {
                 return;
             }
             Control::ResetZoom => {
-                self.hover = None;
-                self.camera.scale = 16.;
+                self.camera.reset_zoom(self.hover.take());
                 return;
             }
             Control::Go => {

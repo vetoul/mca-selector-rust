@@ -67,7 +67,7 @@ const EDGE: u32 = 0x2d3945;
 const FG: u32 = 0xe7eef6;
 const MUTED: u32 = 0x9eafbe;
 const ACCENT: u32 = 0x63e2c3;
-use preview::{MAX_DETAIL, MAX_TERRAIN};
+use preview::MAX_DETAIL;
 
 pub fn launch(
     path: Option<PathBuf>,
@@ -196,6 +196,7 @@ struct Studio {
     mask_cache: Rc<std::cell::RefCell<viewport::MaskCache>>,
     timing: Option<preview_timing::Timing>,
     visible: viewport::Visible,
+    coverage_cache: viewport::CoverageCache,
     camera: Camera,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     selected: Arc<Selection>,
@@ -278,6 +279,7 @@ impl Studio {
             mask_cache: Default::default(),
             timing: trace.map(preview_timing::Timing::new),
             visible: Default::default(),
+            coverage_cache: Default::default(),
             history_open: false,
             languages_open: false,
             grab: None,
@@ -640,11 +642,13 @@ impl Studio {
     }
 
     fn scene(&mut self) -> Scene {
-        let tiles = self.preview_tiles();
+        self.camera.constrain();
+        let (tiles, coverage) = self.preview_tiles();
         Scene {
             mask_cache: self.mask_cache.clone(),
             camera: self.camera,
             tiles,
+            coverage,
             points: Vec::new(),
             preview: self.drag,
             paste: self
@@ -907,6 +911,15 @@ impl Studio {
         }
         cx.notify();
     }
+    fn hit(&self, p: (f64, f64)) -> (i32, i32) {
+        if self.tools.offset.is_none()
+            && let Some(world) = &self.world
+        {
+            self.camera.pick(p, world)
+        } else {
+            self.camera.chunk_at(p)
+        }
+    }
     fn down(&mut self, e: &MouseDownEvent, win: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(win, cx);
         self.editing = None;
@@ -914,11 +927,20 @@ impl Studio {
         if self.world.is_none() {
             return;
         }
+        if self.camera.scale < viewport::TERRAIN_SCALE
+            && e.modifiers.control
+            && e.button == MouseButton::Left
+            && self.tools.offset.is_none()
+        {
+            self.camera.reset_zoom(Some(self.hit(p)));
+            self.hover = None;
+            cx.notify();
+            return;
+        }
         if self.pointer == PointerMode::Pan || e.button == MouseButton::Middle {
             self.last = Some(p);
         } else {
-            let (x, z) = self.camera.at(p);
-            let cell = (x.floor() as i32, z.floor() as i32);
+            let cell = self.hit(p);
             if let Some((dx, dz)) = self.tools.offset {
                 if e.button == MouseButton::Left {
                     self.grab = Some((cell.0 - dx, cell.1 - dz));
@@ -953,8 +975,7 @@ impl Studio {
             return;
         }
         let p = viewport::local(e.position, self.bounds.get());
-        let (x, z) = self.camera.at(p);
-        let cell = (x.floor() as i32, z.floor() as i32);
+        let cell = self.hit(p);
         if e.pressed_button.is_none() {
             self.stroke = None;
             self.grab = None;
@@ -976,7 +997,11 @@ impl Studio {
         } else if self.hover == Some(cell) {
             return;
         }
-        self.hover = Some(self.camera.chunk_at(p));
+        self.hover = Some(if self.last.is_some() {
+            self.camera.chunk_at(p)
+        } else {
+            cell
+        });
         cx.notify();
     }
     fn up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -1160,12 +1185,15 @@ impl Render for Studio {
         }
         let mut scene = self.scene();
         let legend = self.marker_layer(&mut scene);
-        let overview = scene.tiles.len() > MAX_TERRAIN;
+        let overview = scene.coverage.is_some();
         let loaded = self.world.is_some();
         if loaded && let Some(t) = &mut self.timing {
             t.frame(
                 window,
-                scene.tiles.len(),
+                scene
+                    .coverage
+                    .as_ref()
+                    .map_or(scene.tiles.len(), |c| c.regions),
                 self.ready_tiles,
                 self.failed.len(),
                 self.pending.len(),
@@ -1251,6 +1279,12 @@ impl Render for Studio {
             && self.map.current().as_ref() == Some(overlay)
         {
             format!("{}   ·   {}", tr("Sum selection"), stats.sum)
+        } else if self.camera.scale < viewport::TERRAIN_SCALE
+            && !self.busy
+            && !self.error
+            && self.status == "World ready"
+        {
+            "Region coverage   ·   Ctrl+click to zoom to terrain".into()
         } else if overview && !self.busy && !self.error && self.status == "World ready" {
             "Region coverage   /   Zoom in for terrain".into()
         } else {
@@ -1278,7 +1312,7 @@ impl Render for Studio {
                 let p = viewport::local(e.position, this.bounds.get());
                 let delta = f32::from(e.delta.pixel_delta(px(24.)).y) as f64;
                 this.camera.zoom(p, (delta * 0.006).clamp(-1., 1.).exp());
-                this.hover = Some(this.camera.chunk_at(p));
+                this.hover = Some(this.hit(p));
                 cx.notify();
             }))
             .child(
@@ -1405,7 +1439,7 @@ impl Render for Studio {
                         .text_size(px(13.))
                         .w(px(46.))
                         .text_center()
-                        .child(format!("{:.0}%", self.camera.scale * 100. / 16.)),
+                        .child(self.camera.percentage()),
                 )
                 .child(button(cx, "+", Action::Zoom(1.4), false))
                 .child(button(cx, "Fit", Action::Fit, false))
