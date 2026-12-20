@@ -323,11 +323,12 @@ impl Studio {
             let _ = tx.try_send(Message::Job(result));
         });
     }
-    fn reset_tiles(&mut self, window: &mut Window) {
+    fn reset_tiles(&mut self) {
         self.epoch += 1;
-        for (_, image) in self.images.drain() {
-            let _ = window.drop_image(image.image);
-        }
+        // GPUI 0.3 tracks RenderImage via Weak and reclaims unused atlas
+        // entries together at frame end. Explicit per-image drops repeatedly
+        // scan all resident tiles, stalling jumps from large overviews.
+        self.images.clear();
         // Older requests occupy their worker slots until they return.
         self.failed.clear();
     }
@@ -372,7 +373,7 @@ impl Studio {
             self.error = true;
         }
     }
-    fn poll(&mut self, win: &mut Window, cx: &mut Context<Self>) {
+    fn poll(&mut self, cx: &mut Context<Self>) {
         while let Some(msg) = self.inbox.pop_front() {
             match msg {
                 Message::Job(result) => {
@@ -399,7 +400,7 @@ impl Studio {
                             }
                         }
                         Ok(Update::Reloaded(world)) => {
-                            self.reset_tiles(win);
+                            self.reset_tiles();
                             self.status = format!(
                                 "{}   ·   {} {}",
                                 tr("Reload"),
@@ -419,7 +420,7 @@ impl Studio {
                             self.status = "Ready".into();
                         }
                         Ok(Update::Opened(world, history)) => {
-                            self.reset_tiles(win);
+                            self.reset_tiles();
                             self.filter.within = false;
                             self.filter.mode = Combine::Replace;
                             self.camera.fit(&world);
@@ -511,7 +512,7 @@ impl Studio {
                             self.status = "Selection updated".into();
                         }
                         Ok(Update::Cleared(count)) => {
-                            self.reset_tiles(win);
+                            self.reset_tiles();
                             self.status = format!(
                                 "Cleared {count} cached tile{}",
                                 if count == 1 { "" } else { "s" }
@@ -571,11 +572,10 @@ impl Studio {
                         }
                         match result {
                             Ok(image) => {
-                                if let Some(old) = self.images.insert(r, image) {
-                                    let _ = win.drop_image(old.image);
-                                    if let Some(new) = self.images.get_mut(&r) {
-                                        new.markers = old.markers;
-                                    }
+                                if let Some(old) = self.images.insert(r, image)
+                                    && let Some(new) = self.images.get_mut(&r)
+                                {
+                                    new.markers = old.markers;
                                 }
                             }
                             Err(e) => {
@@ -604,8 +604,8 @@ impl Studio {
         }
     }
 
-    fn scene(&mut self, win: &mut Window) -> Scene {
-        let tiles = self.preview_tiles(win);
+    fn scene(&mut self) -> Scene {
+        let tiles = self.preview_tiles();
         Scene {
             mask_cache: self.mask_cache.clone(),
             camera: self.camera,
@@ -633,6 +633,14 @@ impl Studio {
             Action::History | Action::OpenRecent(_) | Action::ClearHistory
         ) {
             self.history_open = false;
+        }
+        if let Some(t) = &mut self.timing {
+            match action {
+                Action::Map(Control::ResetZoom) => t.transition("reset_zoom"),
+                Action::Fit => t.transition("fit"),
+                Action::Heat(_) => t.transition("overlay"),
+                _ => {}
+            }
         }
         match action {
             Action::History => self.history_open = !self.history_open,
@@ -708,7 +716,7 @@ impl Studio {
                     jobs::run(cmd, world, selection, display, tools, overlay)
                 });
             }
-            Action::Map(control) => self.control(control, win),
+            Action::Map(control) => self.control(control),
             Action::Tools => {
                 self.map.open = false;
                 self.tools_open = !self.tools_open;
@@ -845,13 +853,13 @@ impl Studio {
             }
             Action::Heat(on) if self.map.active != on => {
                 self.map.active = on;
-                self.reset_tiles(win);
+                self.reset_tiles();
             }
             Action::Heat(_) => {}
             Action::View(view) => {
                 if self.display.view != view {
                     self.display.view = view;
-                    self.reset_tiles(win);
+                    self.reset_tiles();
                 }
             }
             Action::Height(step) => {
@@ -861,7 +869,7 @@ impl Studio {
                     VerticalView::Caves(_) => VerticalView::Caves(self.height),
                     _ => VerticalView::Below(self.height),
                 };
-                self.reset_tiles(win);
+                self.reset_tiles();
             }
             Action::Box => self.pointer = PointerMode::Select,
             Action::Brush => self.pointer = PointerMode::Brush,
@@ -1131,11 +1139,11 @@ impl Render for Studio {
         let sz = window.viewport_size();
         self.camera.width = (f32::from(sz.width) - panel_width()).max(1.) as f64;
         self.camera.height = (f32::from(sz.height) - 96.).max(1.) as f64;
-        self.poll(window, cx);
+        self.poll(cx);
         if let Some(editor) = &self.inspector {
             return self.tag_panel(editor, cx);
         }
-        let mut scene = self.scene(window);
+        let mut scene = self.scene();
         let legend = self.marker_layer(&mut scene);
         let overview = scene.tiles.len() > MAX_TERRAIN;
         let loaded = self.world.is_some();

@@ -126,13 +126,12 @@ impl MaskCache {
         ));
     }
 
-    pub(super) fn finish(&mut self, win: &mut Window) {
+    pub(super) fn finish(&mut self) {
         self.entries.retain(|key, entry| {
             if std::mem::take(&mut entry.used) {
                 return true;
             }
             self.bytes -= 4 * key.size().pow(2);
-            let _ = win.drop_image(entry.image.clone());
             false
         });
     }

@@ -50,7 +50,7 @@ impl Plan {
 }
 
 impl Studio {
-    pub(super) fn preview_tiles(&mut self, win: &mut Window) -> Vec<Tile> {
+    pub(super) fn preview_tiles(&mut self) -> Vec<Tile> {
         let Some(w) = &self.world else {
             return vec![];
         };
@@ -71,14 +71,8 @@ impl Studio {
             let other_lod = self.images.values().any(|img| img.stride != p.stride);
             if other_lod || self.images.len() + self.pending.len() + visible.len() > capacity {
                 let [left, top, right, bottom] = self.camera.region_bounds();
-                self.images.retain(|r, img| {
-                    if (left..=right).contains(&r.0) && (top..=bottom).contains(&r.1) {
-                        true
-                    } else {
-                        let _ = win.drop_image(img.image.clone());
-                        false
-                    }
-                });
+                self.images
+                    .retain(|r, _| (left..=right).contains(&r.0) && (top..=bottom).contains(&r.1));
             }
         }
         for &(r, present) in visible {
@@ -90,8 +84,8 @@ impl Studio {
                         extra -= surplus;
                         self.ready_tiles += usize::from(img.stride == p.stride);
                         image = Some(img.image.clone());
-                    } else if let Some(old) = self.images.remove(&r) {
-                        let _ = win.drop_image(old.image);
+                    } else {
+                        self.images.remove(&r);
                     }
                 }
                 if can_queue

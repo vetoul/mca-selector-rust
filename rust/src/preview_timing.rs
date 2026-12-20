@@ -5,6 +5,7 @@ use std::time::Instant;
 
 pub(super) struct Timing {
     log: crate::trace::Trace,
+    transition: Option<(&'static str, Instant)>,
     last: Option<Instant>,
     frames: Vec<f64>,
     first: bool,
@@ -14,11 +15,15 @@ impl Timing {
     pub fn new(log: crate::trace::Trace) -> Self {
         Self {
             log,
+            transition: None,
             last: None,
             frames: vec![],
             first: true,
             done: false,
         }
+    }
+    pub fn transition(&mut self, name: &'static str) {
+        self.transition = Some((name, Instant::now()));
     }
     pub fn indexed(&mut self, w: &World) {
         self.log.event(format_args!(
@@ -41,6 +46,16 @@ impl Timing {
         failed: usize,
         pending: usize,
     ) {
+        if let Some((name, start)) = self.transition.take() {
+            let prep_ms = start.elapsed().as_secs_f64() * 1000.;
+            let log = self.log.clone();
+            window.on_next_frame(move |_, _| {
+                let next_ms = start.elapsed().as_secs_f64() * 1000.;
+                log.event(format_args!(
+                    "view_change action={name} visible={visible} prep_ms={prep_ms:.2} next_ms={next_ms:.2}"
+                ));
+            });
+        }
         if self.done {
             return;
         }

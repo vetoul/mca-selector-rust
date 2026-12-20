@@ -80,6 +80,17 @@ On earlier builds of this same fixture with an empty terrain cache, three previe
 
 </details>
 
+## Desktop zoom test after preview 8
+
+Opening the 4,096-region fixture exposed a long pause when zooming straight to full detail. To reproduce, open the generated 64 × 64 region world with `--debug`, allow every region to load, press **Ctrl+0**, wait for full resolution, press **F** and repeat. For this comparison both Windows release builds used the same populated cache, 1,280 × 820 window and camera center. The first build used the per-image cleanup path at `0532878` with the same timing hooks as the second.
+
+| Rust build | Reset 1 | Reset 2 | Return to overview |
+|---|---:|---:|---:|
+| Explicit image release for every region | 11,212.67 ms | 11,391.01 ms | 3.91 ms |
+| GPUI frame-end image release | 1.27 ms | 2.65 ms | 3.55 ms |
+
+The desktop now releases its own image handles in a batch. GPUI can clear unused texture entries at frame end, avoiding repeated scans of every resident image. The table uses `view_change next_ms` in the debug log. It measures from the command handler to the next GPUI frame callback after preparing the changed view. Full-detail rendering continues asynchronously. These observations describe the UI stall on this machine, independent of CLI performance and monitor refresh.
+
 ## Preview 7
 
 The packaged Windows x64 CLI was built from `b7f711b`. Each task used the unmodified MCA Selector 2.9 JAR, one warmup pair and five timed pairs in alternating order on the same machine. Both programs used one processing worker. The export test allowed four file writers in each program. The medians below include startup and all output writes. The harness sampled peak working sets every 5 ms.

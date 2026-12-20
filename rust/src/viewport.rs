@@ -418,7 +418,7 @@ impl Scene {
             let len = if whole { edge } else { s };
             outline(win, l, t, len, len, 0xfffffff0);
         }
-        masks.finish(win);
+        masks.finish();
     }
 }
 

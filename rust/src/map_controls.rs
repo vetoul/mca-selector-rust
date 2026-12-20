@@ -79,7 +79,7 @@ fn location(text: &str) -> anyhow::Result<(f64, f64)> {
     Ok((convert(x)?, convert(z)?))
 }
 impl Studio {
-    pub(super) fn control(&mut self, control: Control, win: &mut Window) {
+    pub(super) fn control(&mut self, control: Control) {
         self.error = false;
         match control {
             Control::Panel | Control::Focus => {
@@ -180,7 +180,7 @@ impl Studio {
                 self.status = "Refreshing visible tiles".into();
             }
         }
-        self.reset_tiles(win);
+        self.reset_tiles();
     }
     pub(super) fn map_panel(
         &self,
