@@ -39,6 +39,25 @@ impl Reader {
     }
     fn open_file(path: &Path, pos: Region) -> Result<Self> {
         let mut file = File::open(path)?;
+        let (mask, slots) = Self::header(&mut file)?;
+        Ok(Self {
+            pos,
+            path: path.to_owned(),
+            mask,
+            slots,
+            file: std::io::BufReader::with_capacity(256 * 1024, file),
+            cursor: 8192,
+            decoder: None,
+        })
+    }
+
+    /// Read back a freshly sealed region without reopening it by path.
+    pub(crate) fn verify_staged(file: &mut File) -> Result<Mask> {
+        file.rewind()?;
+        Ok(Self::header(file)?.0)
+    }
+
+    fn header(file: &mut File) -> Result<(Mask, Box<[Entry; 1024]>)> {
         let size = file.metadata()?.len();
         let mut header = [0; SECTOR * 2];
         file.read_exact(&mut header)?;
@@ -70,15 +89,7 @@ impl Reader {
             ranges.windows(2).all(|p| p[0].1 <= p[1].0),
             "overlapping chunk sectors"
         );
-        Ok(Self {
-            pos,
-            path: path.to_owned(),
-            mask,
-            slots,
-            file: std::io::BufReader::with_capacity(256 * 1024, file),
-            cursor: 8192,
-            decoder: None,
-        })
+        Ok((mask, slots))
     }
     pub fn external(&self, i: usize) -> PathBuf {
         let (x, z) = self.pos.chunk(i);
@@ -283,7 +294,12 @@ pub struct Writer {
 }
 impl Writer {
     pub fn create(path: &Path) -> Result<Self> {
-        let mut file = std::io::BufWriter::with_capacity(256 * 1024, File::create_new(path)?);
+        let handle = File::options()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(path)?;
+        let mut file = std::io::BufWriter::with_capacity(256 * 1024, handle);
         file.write_all(&[0; 8192])?;
         Ok(Self {
             file,

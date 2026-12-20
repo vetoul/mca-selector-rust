@@ -283,12 +283,12 @@ fn rewrite(
         }
         writer.push(i, stamp, &buf)?;
     }
-    let file = writer.seal()?;
-    let check = Reader::open(dst, r)?;
+    let mut file = writer.seal()?;
+    let check = Reader::verify_staged(&mut file)?;
     ensure!(
-        check.mask.len() == keep.len() + add.len()
-            && check.mask.intersect(keep) == keep
-            && check.mask.intersect(add) == add,
+        check.len() == keep.len() + add.len()
+            && check.intersect(keep) == keep
+            && check.intersect(add) == add,
         "region output failed verification"
     );
     Ok(Some(file))
