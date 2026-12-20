@@ -1,0 +1,270 @@
+//! Launch arguments and Explorer drops share the ordinary world and CSV jobs.
+//! Resolve paths on a worker. Even a metadata lookup can block on a network share.
+use super::*;
+use anyhow::{Context as _, Result, ensure};
+use std::path::Path;
+
+pub struct Startup {
+    path: PathBuf,
+    dimension: Option<String>,
+    inputs: crate::input_paths::InputPaths,
+    selection: Option<PathBuf>,
+    query: Option<String>,
+    radius: i32,
+}
+
+impl Startup {
+    pub(crate) fn from_args(args: crate::Args) -> Result<Option<Self>> {
+        let Some(path) = args.world else {
+            ensure!(
+                args.selection.is_none()
+                    && args.query.is_none()
+                    && args.radius == 0
+                    && args.dimension.is_none(),
+                "Specify --world to open a selection, dimension or filter in the desktop editor"
+            );
+            return Ok(None);
+        };
+        ensure!(
+            (0..=128).contains(&args.radius),
+            "Enter a radius between 0 and 128 chunks"
+        );
+        Ok(Some(Self {
+            path,
+            dimension: args.dimension,
+            inputs: args.inputs,
+            selection: args.selection,
+            query: args.query,
+            radius: args.radius,
+        }))
+    }
+}
+
+// An Anvil file identifies its terrain directory. It does not restrict the map
+// to one region. Reject mixed worlds and never treat POI/entity data as terrain.
+fn world_path(paths: &[PathBuf]) -> Result<&Path> {
+    let first = paths.first().context("Drop a Java world folder")?;
+    if paths.len() == 1 && first.is_dir() {
+        return Ok(first);
+    }
+    let parent = first.parent().context("Drop a Java world folder")?;
+    ensure!(
+        paths.iter().all(|p| p.parent() == Some(parent)),
+        "Drop files from a single world directory"
+    );
+    if paths.len() == 1 && first.file_name().is_some_and(|n| n == "level.dat") && first.is_file() {
+        return Ok(parent);
+    }
+    if parent.file_name().is_some_and(|n| n == "region")
+        && paths.iter().all(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .and_then(Region::parse)
+                .is_some()
+                && p.is_file()
+        })
+    {
+        return Ok(parent);
+    }
+    if paths.len() <= 3
+        && paths
+            .iter()
+            .any(|p| p.file_name().is_some_and(|n| n == "region"))
+        && paths.iter().all(|p| {
+            matches!(
+                p.file_name().and_then(|n| n.to_str()),
+                Some("region" | "poi" | "entities")
+            ) && p.is_dir()
+        })
+    {
+        return Ok(parent);
+    }
+    anyhow::bail!("Drop a Java world, its region directory or terrain region files")
+}
+
+impl Studio {
+    pub(super) fn open_startup(&mut self, startup: Startup) {
+        if let Some(query) = startup.query {
+            self.filter.query = query;
+        }
+        self.filter.radius = startup.radius.to_string();
+        self.filter.options = startup.radius != 0;
+        self.start("Opening world…", move || {
+            jobs::open_layers(
+                &startup.path,
+                startup.dimension.as_deref(),
+                &startup.inputs,
+                startup.selection,
+            )
+        });
+    }
+
+    pub(super) fn load_csv(&mut self, path: PathBuf, mode: Combine) {
+        let original = self.selected.clone();
+        self.start_scan(ScanKind::Load, move |progress| {
+            jobs::read_selection(&path, mode, original, progress)
+        });
+    }
+
+    pub(super) fn drop_files(
+        &mut self,
+        files: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy || files.paths().is_empty() || self.inspector.is_some() {
+            return;
+        }
+        if let [path] = files.paths()
+            && path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
+        {
+            if self.world.is_some() {
+                self.load_csv(path.clone(), self.filter.mode);
+            } else {
+                self.error = true;
+                self.status = tr("Open a Java world or region directory").into();
+            }
+        } else {
+            let files = files.clone();
+            self.guard_open(window, cx, move |s, _, _| {
+                s.opening_from = Some(Arc::downgrade(&s.selected));
+                s.start("Opening world…", move || {
+                    jobs::open(world_path(files.paths())?.to_owned())
+                });
+            });
+        }
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+    use std::fs;
+
+    #[test]
+    fn desktop_arguments_keep_paths_and_filters_together() {
+        let parse = |args: &[&str]| Startup::from_args(crate::Args::try_parse_from(args).unwrap());
+        assert!(parse(&["app"]).unwrap().is_none());
+        assert!(parse(&["app", "-s", "unbound.csv"]).is_err());
+        assert!(parse(&["app", "-w", "world", "-r", "129"]).is_err());
+        let launch = parse(&[
+            "app",
+            "-w",
+            "A world",
+            "--dimension",
+            "the_nether",
+            "--region",
+            "terrain",
+            "-s",
+            "A selection.csv",
+            "-q",
+            "xPos < 1",
+            "-r",
+            "4",
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(launch.path, Path::new("A world"));
+        assert_eq!(launch.dimension.as_deref(), Some("the_nether"));
+        assert_eq!(launch.inputs.region.as_deref(), Some(Path::new("terrain")));
+        assert_eq!(
+            launch.selection.as_deref(),
+            Some(Path::new("A selection.csv"))
+        );
+        assert_eq!(launch.query.as_deref(), Some("xPos < 1"));
+        assert_eq!(launch.radius, 4);
+    }
+
+    #[test]
+    fn explorer_files_resolve_one_world_without_guessing_across_layers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let world = tmp.path().join("世界 1");
+        let terrain = world.join("region");
+        let poi = world.join("poi");
+        let entities = world.join("entities");
+        for folder in [&terrain, &poi, &entities] {
+            fs::create_dir_all(folder).unwrap();
+            fs::write(folder.join("r.-1.0.mca"), []).unwrap();
+        }
+        fs::write(world.join("level.dat"), []).unwrap();
+        fs::write(terrain.join("r.3.2.mca"), []).unwrap();
+        assert_eq!(world_path(std::slice::from_ref(&world)).unwrap(), world);
+        assert_eq!(world_path(&[world.join("level.dat")]).unwrap(), world);
+        assert_eq!(
+            world_path(&[poi.clone(), terrain.clone(), entities.clone()]).unwrap(),
+            world
+        );
+        let a = terrain.join("r.-1.0.mca");
+        assert_eq!(
+            world_path(&[a.clone(), terrain.join("r.3.2.mca")]).unwrap(),
+            terrain
+        );
+        assert!(world_path(&[a.clone(), poi.join("r.-1.0.mca")]).is_err());
+        assert!(world_path(&[entities.join("r.-1.0.mca")]).is_err());
+        assert!(world_path(&[terrain.join("r.0.7.mca")]).is_err());
+        assert!(world_path(&[a, terrain.join("bad.csv")]).is_err());
+        assert!(world_path(&[poi, entities]).is_err());
+    }
+
+    #[gpui::test]
+    fn external_drops_respect_unsaved_selection(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|window, cx| Studio::empty(None, window, cx));
+        let drop_file = |cx: &mut VisualTestContext, path: &str| {
+            let position = point(px(450.), px(290.));
+            let paths = ExternalPaths([PathBuf::from(path)].into_iter().collect());
+            cx.simulate_event(FileDropEvent::Entered { position, paths });
+            cx.simulate_event(FileDropEvent::Pending { position });
+            cx.simulate_event(FileDropEvent::Submit { position });
+            cx.simulate_event(FileDropEvent::Ended);
+        };
+        drop_file(cx, "sample.CSV");
+        view.update(cx, |s, _| {
+            assert!(s.error && !s.busy);
+            let mut edit = Selection::default();
+            edit.set(0, 0, true);
+            s.change(edit);
+        });
+        drop_file(cx, "other world");
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        view.read_with(cx, |s, _| {
+            assert!(!s.busy && s.opening_from.is_none());
+            assert!(s.selected.contains(0, 0) && s.unsaved_selection());
+        });
+    }
+
+    #[gpui::test]
+    fn csv_modes_and_errors_preserve_the_last_saved_snapshot(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("one.csv");
+        let (view, cx) = cx.add_window_view(|window, cx| Studio::empty(None, window, cx));
+        view.update(cx, |s, cx| {
+            let mut read = |s: &mut Studio, mode, text: &str| {
+                fs::write(&path, text).unwrap();
+                let result =
+                    jobs::read_selection(&path, mode, s.selected.clone(), &Default::default());
+                s.inbox.push_back(Message::Job(result));
+                s.poll(cx);
+            };
+            read(s, Combine::Replace, "0;0;1;2\n");
+            assert!(s.selected.contains(1, 2) && !s.unsaved_selection());
+            read(s, Combine::Add, "-1;0;-1;1\n");
+            assert!(
+                s.selected.contains(1, 2) && s.selected.contains(-1, 1) && s.unsaved_selection()
+            );
+            read(s, Combine::Subtract, "-1;0;-1;1\n");
+            assert!(
+                s.selected.contains(1, 2) && !s.selected.contains(-1, 1) && !s.unsaved_selection()
+            );
+            let before = s.selected.clone();
+            read(s, Combine::Replace, "0;0;3;4\ninvalid\n");
+            assert!(s.error && Arc::ptr_eq(&before, &s.selected));
+            assert_eq!(s.undo.len(), 3);
+        });
+    }
+}

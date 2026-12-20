@@ -91,6 +91,7 @@ struct Args {
     /// Export entities into this new directory.
     #[arg(long, requires = "output")]
     output_entities: Option<PathBuf>,
+    /// Filter expression. With a desktop world, prefill the filter without running it.
     #[arg(long, short)]
     query: Option<String>,
     /// MCA Selector alias for --change-script in change mode or --filter-script elsewhere.
@@ -109,6 +110,7 @@ struct Args {
     /// Read the integer expression for a Script overlay from a UTF-8 file.
     #[arg(long, conflicts_with = "overlay_data", requires = "overlay_type")]
     overlay_script: Option<PathBuf>,
+    /// Input CSV. With a desktop world, load this selection after the map opens.
     #[arg(long, short, visible_alias = "input")]
     selection: Option<PathBuf>,
     #[arg(long, short, default_value_t = 0)]
@@ -309,11 +311,7 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
     if args.mode.is_none() {
         let language = args.locale.as_deref().map(language::index).transpose()?;
         desktop::launch(
-            args.world.map(|path| desktop::Startup {
-                path,
-                dimension: args.dimension,
-                inputs: args.inputs,
-            }),
+            desktop::Startup::from_args(args)?,
             language,
             limits,
             log.enabled().then(|| log.clone()),

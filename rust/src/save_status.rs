@@ -22,7 +22,18 @@ impl Studio {
 
     /// Opening a different terrain index clears the selection and its entire
     /// undo stack. Confirmation applies only to the selection shown then.
-    pub(super) fn confirm_open(&self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn guard_open(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        open: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        if self.busy || self.inspector.is_some() {
+            return;
+        }
+        if !self.unsaved_selection() {
+            return open(self, window, cx);
+        }
         let selection = Arc::downgrade(&self.selected);
         let answer = window.prompt(
             PromptLevel::Warning,
@@ -37,8 +48,11 @@ impl Studio {
         cx.spawn_in(window, async move |this, cx| {
             if answer.await == Ok(1) {
                 let _ = this.update_in(cx, |s, win, cx| {
-                    if !s.busy && selection.as_ptr() == Arc::as_ptr(&s.selected) {
-                        s.dispatch(action, win, cx);
+                    if !s.busy
+                        && s.inspector.is_none()
+                        && selection.as_ptr() == Arc::as_ptr(&s.selected)
+                    {
+                        open(s, win, cx);
                     }
                 });
             }
@@ -319,11 +333,15 @@ mod tests {
             let mut fresh = Selection::default();
             fresh.set(77, 77, true);
             app.change(fresh);
-            deliver(&mut app, Update::Opened(world.clone(), Ok(vec![])), cx);
+            deliver(
+                &mut app,
+                Update::Opened(world.clone(), Ok(vec![]), None),
+                cx,
+            );
             assert!(app.selected.contains(77, 77));
             assert!(app.unsaved_selection());
             app.opening_from = Some(Arc::downgrade(&app.selected));
-            deliver(&mut app, Update::Opened(world, Ok(vec![])), cx);
+            deliver(&mut app, Update::Opened(world, Ok(vec![]), None), cx);
             assert!(!app.unsaved_selection());
             assert!(app.saved_selection.is_none() && app.undo.is_empty());
             app

@@ -62,7 +62,11 @@ pub enum Update {
         mca_selector::overlay::Statistics,
     ),
     Script(ScriptTarget, String, String),
-    Opened(Arc<World>, Result<Vec<crate::recent::Recent>>),
+    Opened(
+        Arc<World>,
+        Result<Vec<crate::recent::Recent>>,
+        Option<PathBuf>,
+    ),
     History(Vec<crate::recent::Recent>),
     Reloaded(Arc<World>, Option<Result<Vec<crate::recent::Recent>>>),
     Selection(Arc<Selection>, Selection),
@@ -93,13 +97,18 @@ pub enum Message {
 }
 
 fn open_dimension(path: &Path, dimension: Option<&str>) -> Result<Update> {
-    open_layers(path, dimension, &InputPaths::default())
+    open_layers(path, dimension, &InputPaths::default(), None)
 }
 
-pub fn open_layers(path: &Path, dimension: Option<&str>, inputs: &InputPaths) -> Result<Update> {
+pub fn open_layers(
+    path: &Path,
+    dimension: Option<&str>,
+    inputs: &InputPaths,
+    selection: Option<PathBuf>,
+) -> Result<Update> {
     let world = Arc::new(World::open_layers(path, dimension, inputs.paths())?);
     let recent = crate::recent::record(&world);
-    Ok(Update::Opened(world, recent))
+    Ok(Update::Opened(world, recent, selection))
 }
 
 pub fn open(path: PathBuf) -> Result<Update> {
@@ -305,7 +314,22 @@ pub fn load_selection(
     else {
         return Ok(Update::Cancelled);
     };
-    let loaded = Selection::load_tracked(&path, progress)?;
+    read_selection(&path, mode, selection, progress)
+}
+
+pub fn read_selection(
+    path: &Path,
+    mode: Combine,
+    selection: Arc<Selection>,
+    progress: &mca_selector::query::Progress,
+) -> Result<Update> {
+    let loaded = Selection::load_tracked(path, progress).with_context(|| {
+        format!(
+            "{} {}",
+            tr("Load CSV"),
+            path.file_name().unwrap_or_default().to_string_lossy()
+        )
+    })?;
     if mode == Combine::Replace {
         return Ok(Update::LoadedSelection(selection, loaded));
     }

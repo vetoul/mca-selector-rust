@@ -109,11 +109,9 @@ pub fn load_limits() -> Limits {
     })
 }
 
-pub struct Startup {
-    pub path: PathBuf,
-    pub dimension: Option<String>,
-    pub inputs: crate::input_paths::InputPaths,
-}
+#[path = "open_files.rs"]
+mod open_files;
+pub use open_files::Startup;
 
 pub fn launch(
     startup: Option<Startup>,
@@ -320,9 +318,7 @@ impl Studio {
             ui_language::set(i);
         }
         if let Some(startup) = startup {
-            studio.start("Opening world", move || {
-                jobs::open_layers(&startup.path, startup.dimension.as_deref(), &startup.inputs)
-            });
+            studio.open_startup(startup);
         }
         studio
     }
@@ -530,7 +526,7 @@ impl Studio {
                             self.history_open = false;
                             self.status = "Ready".into();
                         }
-                        Ok(Update::Opened(world, history)) => {
+                        Ok(Update::Opened(world, history, csv)) => {
                             if opening_from
                                 .is_some_and(|s| s.as_ptr() != Arc::as_ptr(&self.selected))
                                 && self.unsaved_selection()
@@ -563,6 +559,9 @@ impl Studio {
                             self.hover = None;
                             self.drag = None;
                             self.last = None;
+                            if let Some(path) = csv {
+                                self.load_csv(path, Combine::Replace);
+                            }
                         }
                         Ok(Update::Published(publication)) => {
                             let count = formatted(publication.clip.count);
@@ -824,13 +823,7 @@ impl Studio {
     }
     fn act(&mut self, action: Action, win: &mut Window, cx: &mut Context<Self>) {
         if action.replaces_world() {
-            if self.busy {
-                return;
-            }
-            if self.unsaved_selection() {
-                self.confirm_open(action, win, cx);
-                return;
-            }
+            return self.guard_open(win, cx, move |s, win, cx| s.dispatch(action, win, cx));
         }
         self.dispatch(action, win, cx);
     }
@@ -863,7 +856,7 @@ impl Studio {
             Action::OpenRecent(index) => {
                 if let Some(entry) = self.recent.get(index).cloned() {
                     self.start("Opening world…", move || {
-                        jobs::open_layers(&entry.path, Some(&entry.dimension), &entry.inputs)
+                        jobs::open_layers(&entry.path, Some(&entry.dimension), &entry.inputs, None)
                     });
                 }
             }
@@ -1644,6 +1637,12 @@ impl Render for Studio {
             .font_family("Segoe UI")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
+            .when(!self.busy, |root| {
+                root.drag_over::<ExternalPaths>(|style, _, _, _| {
+                    style.border_2().border_color(rgb(ACCENT))
+                })
+                .on_drop(cx.listener(Self::drop_files))
+            })
             .when(self.scroll_drag.is_some(), |root| {
                 root.on_mouse_move(cx.listener(Self::move_scrollbar))
             })
