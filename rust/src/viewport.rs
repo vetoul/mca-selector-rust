@@ -79,6 +79,7 @@ pub fn local(p: Point<Pixels>, bounds: Bounds<Pixels>) -> (f64, f64) {
 pub struct Tile {
     pub region: Region,
     pub present: Mask,
+    pub selected: Mask,
     pub image: Option<Arc<RenderImage>>,
 }
 #[derive(Clone, Copy)]
@@ -132,10 +133,90 @@ impl Rect {
     }
 }
 
+/// Keep only the cells touched by this stroke. Preview masks are combined on
+/// visible tiles. A completed stroke creates one undo step independent of the
+/// number of pointer events received during the drag.
+pub struct Stroke {
+    last: (i32, i32),
+    whole: bool,
+    add: bool,
+    touched: Selection,
+}
+impl Stroke {
+    pub fn new(cell: (i32, i32), whole: bool, add: bool, world: &World) -> Self {
+        let mut stroke = Self {
+            last: cell,
+            whole,
+            add,
+            touched: Selection::default(),
+        };
+        stroke.extend(cell, world);
+        stroke
+    }
+    pub fn extend(&mut self, cell: (i32, i32), world: &World) {
+        let shift = if self.whole { 5 } else { 0 };
+        let (mut x, mut z) = (self.last.0 >> shift, self.last.1 >> shift);
+        let target = (cell.0 >> shift, cell.1 >> shift);
+        self.last = cell;
+        let (dx, dz) = (
+            (target.0 as i64 - x as i64).abs(),
+            -(target.1 as i64 - z as i64).abs(),
+        );
+        let mut error = dx + dz;
+        let step_x = if x < target.0 { 1 } else { -1 };
+        let step_z = if z < target.1 { 1 } else { -1 };
+        loop {
+            if self.whole {
+                let r = Region(x, z);
+                if world.regions.contains_key(&r) {
+                    self.touched.set_mask(r, Mask::FULL)
+                }
+            } else {
+                let (r, i) = Region::at(x, z);
+                if world.regions.get(&r).is_some_and(|m| m.contains(i)) {
+                    self.touched.set(x, z, true)
+                }
+            }
+            if (x, z) == target {
+                break;
+            }
+            let twice = 2 * error;
+            if twice >= dz {
+                error += dz;
+                x += step_x
+            }
+            if twice <= dx {
+                error += dx;
+                z += step_z
+            }
+        }
+    }
+    pub fn preview(&self, r: Region, current: Mask) -> Mask {
+        let Some(paint) = self.touched.regions.get(&r) else {
+            return current;
+        };
+        if self.add {
+            Mask(std::array::from_fn(|i| current.0[i] | paint.0[i]))
+        } else {
+            current.intersect(paint.inverted())
+        }
+    }
+    pub fn finish(self, base: &Selection) -> Option<Selection> {
+        let mut next = None;
+        for &r in self.touched.regions.keys() {
+            let current = base.mask(r);
+            let new = self.preview(r, current);
+            if new != current {
+                next.get_or_insert_with(|| base.clone()).set_mask(r, new);
+            }
+        }
+        next
+    }
+}
+
 pub struct Scene {
     pub camera: Camera,
     pub tiles: Vec<Tile>,
-    pub selected: Arc<Selection>,
     pub preview: Option<Rect>,
     pub paste: Option<(Arc<Selection>, (i32, i32))>,
     pub grid: bool,
@@ -183,16 +264,17 @@ impl Scene {
                 let alpha = 54 + tile.present.len() * 160 / 1024;
                 quad(win, x, y, edge, edge, 0x376f_7400 | alpha);
             }
-            if self.grid && s >= 10. {
+            if self.grid && s >= 4. {
+                let line = if s < 8. { 0x06141e1c } else { 0x06141e36 };
                 for n in 1..32 {
-                    quad(win, (x + s * n as f32).round(), y, 1., edge, 0x06141e36);
-                    quad(win, x, (y + s * n as f32).round(), edge, 1., 0x06141e36);
+                    quad(win, (x + s * n as f32).round(), y, 1., edge, line);
+                    quad(win, x, (y + s * n as f32).round(), edge, 1., line);
                 }
             }
             if self.grid {
                 outline(win, x, y, edge, edge, 0xc3ebe956);
             }
-            let mask = self.selected.mask(r);
+            let mask = tile.selected;
             if mask.is_empty() {
                 continue;
             }
@@ -278,6 +360,41 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn freehand_stroke_is_continuous_and_invertible_across_region_zero() {
+        let world = World {
+            base: Default::default(),
+            root: Default::default(),
+            dimensions: vec![],
+            dimension: 0,
+            count: 2048,
+            regions: [(Region(-1, 0), Mask::FULL), (Region(0, 0), Mask::FULL)].into(),
+        };
+        let mut stroke = Stroke::new((-5, 0), false, true, &world);
+        stroke.extend((5, 10), &world);
+        let drawn = stroke.finish(&Selection::default()).unwrap();
+        assert_eq!(world.count_selected(&drawn), 11);
+        for i in 0..=10 {
+            assert!(drawn.contains(i - 5, i))
+        }
+        let mut remove = Stroke::new((5, 10), false, false, &world);
+        remove.extend((-5, 0), &world);
+        assert_eq!(remove.finish(&drawn).unwrap(), Selection::default());
+        let all = Selection {
+            inverted: true,
+            ..Default::default()
+        };
+        let mut regions = Stroke::new((-60, 1), true, false, &world);
+        regions.extend((33, 4), &world);
+        let erased = regions.finish(&all).unwrap();
+        assert_eq!(world.count_selected(&erased), 0);
+        assert!(erased.contains(33, 4));
+        assert!(
+            Stroke::new((0, 0), false, true, &world)
+                .finish(&all)
+                .is_none()
+        );
+    }
     #[test]
     fn anchored_zoom_and_region_drag() {
         let mut cam = Camera::default();

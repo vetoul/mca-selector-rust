@@ -11,12 +11,15 @@ Open **MCA Selector.exe**, then choose **Open world** or **Try sample world**. T
 | Control | Effect |
 |---|---|
 | Left drag, right drag | Add or subtract chunks. At low zoom, select whole regions. |
+| B or Shift + left or right drag | B toggles the brush. Paint or erase a continuous freehand stroke. Esc cancels the stroke. |
 | Scroll wheel, middle drag | Zoom around the pointer, pan |
 | WASD or arrow keys, Shift | Pan, hold Shift for larger steps |
 | Ctrl+G, Ctrl+0 | Jump to coordinates, reset zoom to 100% |
 | N | Cycle overlay metrics |
 | F, G, H | Fit the world, toggle the grid, toggle the activity overlay |
 | Ctrl+A, I, C, Ctrl+Z | Select all, invert, clear, undo |
+| Ctrl+Y or Ctrl+Shift+Z | Redo a selection change |
+| Shift+I | Invert within regions containing selected chunks |
 | Ctrl+C, Ctrl+V | Copy existing chunks, then place them in the current world or another open world |
 | Drag preview, arrow keys, Esc | Position the import, nudge one chunk, cancel placement |
 | Ctrl+E | Inspect the single selected chunk in the NBT editor |

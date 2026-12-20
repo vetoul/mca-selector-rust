@@ -1,6 +1,6 @@
 use crate::{
     jobs::{self, Command, Message, Update},
-    viewport::{self, Camera, Rect, Scene, Tile},
+    viewport::{self, Camera, Rect, Scene, Stroke, Tile},
 };
 use gpui::{prelude::*, *};
 use mca_selector::tiles::{Display, VerticalView};
@@ -72,6 +72,7 @@ pub fn launch(path: Option<PathBuf>, dimension: Option<String>) {
 enum Action {
     Job(Command),
     Pan,
+    Brush,
     Box,
     Grid,
     Heat(bool),
@@ -79,6 +80,8 @@ enum Action {
     View(VerticalView),
     Height(i32),
     Undo,
+    Redo,
+    InvertRegions,
     Clear,
     Invert,
     Fit,
@@ -98,6 +101,13 @@ enum Action {
     Move(i32, i32),
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum PointerMode {
+    Select,
+    Brush,
+    Pan,
+}
+
 struct Studio {
     focus: FocusHandle,
     tools: jobs::Tools,
@@ -112,11 +122,13 @@ struct Studio {
     selected: Arc<Selection>,
     count: u64,
     undo: VecDeque<Arc<Selection>>,
+    redo: Vec<Arc<Selection>>,
+    stroke: Option<Stroke>,
     grid: bool,
     map: Settings,
     display: Display,
     height: i32,
-    pan: bool,
+    pointer: PointerMode,
     drag: Option<Rect>,
     last: Option<(f64, f64)>,
     hover: Option<(i32, i32)>,
@@ -159,11 +171,13 @@ impl Studio {
             selected: Arc::default(),
             count: 0,
             undo: Default::default(),
+            redo: Default::default(),
+            stroke: None,
             grid: true,
             map: Default::default(),
             display: Display::default(),
             height: 56,
-            pan: false,
+            pointer: PointerMode::Select,
             drag: None,
             last: None,
             hover: None,
@@ -221,6 +235,10 @@ impl Studio {
         self.selected = selection;
     }
     fn change(&mut self, s: Selection) {
+        if *self.selected == s {
+            return;
+        }
+        self.redo.clear();
         self.undo.push_back(self.selected.clone());
         if self.undo.len() > 20 {
             self.undo.pop_front();
@@ -229,7 +247,7 @@ impl Studio {
     }
     fn begin_placement(&mut self) {
         if let Some(clip) = self.tools.clipboard.as_ref() {
-            self.pan = false;
+            self.pointer = PointerMode::Select;
             self.map.open = false;
             self.tools_open = true;
             self.error = false;
@@ -257,6 +275,8 @@ impl Studio {
                             self.world = Some(world);
                             self.apply(Arc::default());
                             self.undo.clear();
+                            self.redo.clear();
+                            self.stroke = None;
                             self.tools.offset = None;
                             self.tools.reset_import();
                             self.tools_open = false;
@@ -299,7 +319,7 @@ impl Studio {
                             self.tools.reset_import();
                             self.map.open = false;
                             self.tools_open = true;
-                            self.pan = false;
+                            self.pointer = PointerMode::Select;
                             self.status = "Source ready at original coordinates".into();
                         }
                         Ok(Update::Inspected(doc)) => {
@@ -388,6 +408,10 @@ impl Studio {
                 tiles.push(Tile {
                     region: r,
                     present: w.regions[&r],
+                    selected: {
+                        let mask = self.selected.mask(r);
+                        self.stroke.as_ref().map_or(mask, |s| s.preview(r, mask))
+                    },
                     image: if detail { image } else { None },
                 });
             }
@@ -395,7 +419,6 @@ impl Studio {
         Scene {
             camera: self.camera,
             tiles,
-            selected: self.selected.clone(),
             preview: self.drag,
             paste: self
                 .tools
@@ -506,7 +529,26 @@ impl Studio {
                 .zoom((self.camera.width / 2., self.camera.height / 2.), f),
             Action::Undo => {
                 if let Some(prev) = self.undo.pop_back() {
+                    self.redo.push(self.selected.clone());
                     self.apply(prev);
+                }
+            }
+            Action::Redo => {
+                if let Some(next) = self.redo.pop() {
+                    self.undo.push_back(self.selected.clone());
+                    self.apply(next);
+                }
+            }
+            Action::InvertRegions => {
+                if let Some(world) = &self.world {
+                    let mut sel = Selection::default();
+                    for (&r, &present) in &world.regions {
+                        let current = self.selected.mask(r);
+                        if !current.intersect(present).is_empty() {
+                            sel.set_mask(r, present.intersect(current.inverted()));
+                        }
+                    }
+                    self.change(sel);
                 }
             }
             Action::Clear => self.change(Selection::default()),
@@ -536,8 +578,9 @@ impl Studio {
                 };
                 self.reset_tiles(win);
             }
-            Action::Box => self.pan = false,
-            Action::Pan => self.pan = true,
+            Action::Box => self.pointer = PointerMode::Select,
+            Action::Brush => self.pointer = PointerMode::Brush,
+            Action::Pan => self.pointer = PointerMode::Pan,
         }
         cx.notify();
     }
@@ -548,7 +591,7 @@ impl Studio {
         if self.world.is_none() {
             return;
         }
-        if self.pan || e.button == MouseButton::Middle {
+        if self.pointer == PointerMode::Pan || e.button == MouseButton::Middle {
             self.last = Some(p);
         } else {
             let (x, z) = self.camera.at(p);
@@ -559,6 +602,20 @@ impl Studio {
                 }
                 return;
             }
+            if e.modifiers.shift || self.pointer == PointerMode::Brush {
+                if let Some(world) = &self.world {
+                    self.stroke = Some(Stroke::new(
+                        cell,
+                        self.camera.scale < 4.,
+                        e.button == MouseButton::Left,
+                        world,
+                    ));
+                }
+                self.drag = None;
+                cx.notify();
+                return;
+            }
+            self.stroke = None;
             self.drag = Some(Rect {
                 start: cell,
                 end: cell,
@@ -576,6 +633,7 @@ impl Studio {
         let (x, z) = self.camera.at(p);
         let cell = (x.floor() as i32, z.floor() as i32);
         if e.pressed_button.is_none() {
+            self.stroke = None;
             self.grab = None;
             self.last = None;
             self.drag = None;
@@ -588,6 +646,8 @@ impl Studio {
             && self.tools.offset.is_some()
         {
             self.tools.offset = Some((cell.0 - x, cell.1 - z));
+        } else if let (Some(stroke), Some(world)) = (&mut self.stroke, &self.world) {
+            stroke.extend(cell, world);
         } else if let Some(d) = &mut self.drag {
             d.end = cell;
         } else if self.hover == Some(cell) {
@@ -599,6 +659,11 @@ impl Studio {
     fn up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.last = None;
         self.grab = None;
+        if let Some(stroke) = self.stroke.take()
+            && let Some(sel) = stroke.finish(&self.selected)
+        {
+            self.change(sel);
+        }
         if let Some(rect) = self.drag.take()
             && let Some(w) = &self.world
         {
@@ -622,6 +687,7 @@ impl Studio {
         } else {
             let action = match k.key.as_str() {
                 "escape" => {
+                    self.stroke = None;
                     self.drag = None;
                     self.last = None;
                     self.tools.offset.map(|_| Action::CancelPaste)
@@ -653,8 +719,15 @@ impl Studio {
                 }
                 "pageup" => Some(Action::Height(1)),
                 "pagedown" => Some(Action::Height(-1)),
+                "b" if !k.modifiers.control => Some(if self.pointer == PointerMode::Brush {
+                    Action::Box
+                } else {
+                    Action::Brush
+                }),
                 "h" => Some(Action::Heat(!self.map.active)),
                 "f" => Some(Action::Fit),
+                "z" if k.modifiers.control && k.modifiers.shift => Some(Action::Redo),
+                "y" if k.modifiers.control => Some(Action::Redo),
                 "z" if k.modifiers.control => Some(Action::Undo),
                 "o" if k.modifiers.control => Some(Action::Job(Command::Open)),
                 "a" if k.modifiers.control => {
@@ -664,6 +737,7 @@ impl Studio {
                     });
                     None
                 }
+                "i" if k.modifiers.shift => Some(Action::InvertRegions),
                 "i" => Some(Action::Invert),
                 "c" => Some(Action::Clear),
                 "+" | "=" => Some(Action::Zoom(1.4)),
@@ -800,7 +874,7 @@ impl Render for Studio {
                     .unwrap_or_default();
                 format!("{prefix}Chunk  {x}, {z}       Region  {}, {}", r.0, r.1)
             })
-            .unwrap_or_else(|| "Scroll to zoom   ·   Middle drag to pan".into());
+            .unwrap_or_else(|| "Scroll to zoom   ·   Shift-drag to paint".into());
         let status = if !self.pending.is_empty() && !self.error && !self.busy {
             "Rendering terrain…".to_string()
         } else if overview && !self.busy && !self.error {
@@ -898,8 +972,24 @@ impl Render for Studio {
                     ))
             })
             .child(div().flex_1())
-            .child(button(cx, "Select", Action::Box, !self.pan))
-            .child(button(cx, "Pan", Action::Pan, self.pan))
+            .child(button(
+                cx,
+                "Select",
+                Action::Box,
+                self.pointer == PointerMode::Select,
+            ))
+            .child(button(
+                cx,
+                "Brush",
+                Action::Brush,
+                self.pointer == PointerMode::Brush,
+            ))
+            .child(button(
+                cx,
+                "Pan",
+                Action::Pan,
+                self.pointer == PointerMode::Pan,
+            ))
             .child(button(cx, "Grid", Action::Grid, self.grid))
             .child(button(cx, "−", Action::Zoom(1. / 1.4), false))
             .child(
@@ -1003,9 +1093,11 @@ impl Render for Studio {
                 )
                 .child(
                     row()
+                        .gap(px(4.))
                         .child(button(cx, "Invert", Action::Invert, false))
                         .child(button(cx, "Clear", Action::Clear, false))
-                        .child(button(cx, "Undo", Action::Undo, false)),
+                        .child(button(cx, "Undo", Action::Undo, false))
+                        .child(button(cx, "Redo", Action::Redo, false)),
                 )
                 .child(
                     row()
