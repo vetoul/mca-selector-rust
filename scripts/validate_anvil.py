@@ -82,6 +82,56 @@ def verify(base, heights, gold):
     print(f"Verified {total} records, {selected} selected chunks, {changed:,} replacements")
 
 
+def verify_partial_import(exe, src, work):
+    # Move only negative Y sections to a new region in a new world copy.
+    # Check references independently of the implementation's structure index.
+    output = work / "underground"
+    subprocess.run([exe.resolve(), "-m", "import", "-w", src, "--source-world", src,
+                    "--x-offset", "-32", "--z-offset", "32", "--sections=-4:-1",
+                    "--y-offset", "1", "-o", output], check=True)
+    assert (output / REGION).read_bytes() == (src / REGION).read_bytes()
+    layer = output / "region/r.-1.1.mca"
+    delta = [-512, 16, 512] * 2
+    anchors = {(21, 7), (15, 19)}
+    pieces = entrances = references = chunks = 0
+    for old, new in zip(records(src / REGION), records(layer), strict=True):
+        assert old[:2] == new[:2]
+        chunks += 1
+        source, moved = parse(old[2]), parse(new[2])
+        x, z = old[0] % 32, old[0] // 32
+        assert moved["xPos"] == x - 32 and moved["zPos"] == z + 32
+        expected = [s for s in source.get("sections", []) if -4 <= s["Y"] < 0]
+        for a, b in zip(expected, moved.get("sections", []), strict=True):
+            assert int(a["Y"]) + 1 == b["Y"]
+            if "block_states" in a:
+                assert np.array_equal(states(a), states(b)), (x, z, a["Y"])
+        before = source.get("structures", {})
+        after = moved.get("structures", {})
+        name = "minecraft:mineshaft"
+        points = after.get("starts", {})
+        if (x, z) in anchors:
+            assert list(points) == [name]
+            start = points[name]
+            assert (start["ChunkX"], start["ChunkZ"]) == (x - 32, z + 32)
+            previous = before["starts"][name]["Children"]
+            for a, b in zip(previous, start["Children"], strict=True):
+                assert np.array_equal(np.asarray(a["BB"]) + delta, b["BB"])
+                pieces += 1
+                for u, v in zip(a.get("Entrances", []), b.get("Entrances", []), strict=True):
+                    assert np.array_equal(np.asarray(u) + delta, v)
+                    entrances += 1
+        else:
+            assert not points
+        incoming = set(map(int, before.get("References", {}).get(name, [])))
+        wanted = {((z0 + 32) << 32) | ((x0 - 32) & 0xffffffff)
+                  for x0, z0 in anchors if ((z0 << 32) | x0) in incoming}
+        found = {(k, int(n)) for k, arr in after.get("References", {}).items() for n in arr}
+        assert found == {(name, coord) for coord in wanted}
+        references += len(found)
+    assert (chunks, pieces, entrances, references) == (676, 288, 6, 44)
+    print(f"Verified {chunks} partial imports, {pieces} pieces, {entrances} entrances and {references} references")
+
+
 def verify_structures(exe, src, work):
     # A structure may touch many chunks but has just one map marker.
     refs, starts = {}, {}
@@ -124,6 +174,7 @@ def main():
             subprocess.run([args.exe.resolve(), "-m", "change", "-w", src, "-q", "Status = full",
                             "--fields", fields, "-o", work / dest], check=True)
         verify_structures(args.exe, src, work)
+        verify_partial_import(args.exe, src, work)
         assert (src / REGION).read_bytes() == payload
         verify(src / REGION, work / "heights" / REGION, work / "gold" / REGION)
 

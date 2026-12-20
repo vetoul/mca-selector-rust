@@ -85,6 +85,21 @@ pub(crate) fn starts(data: &[u8]) -> Result<Vec<String>> {
     Ok(ids)
 }
 
+#[derive(Deserialize)]
+struct RawPoints {
+    #[serde(alias = "Starts")]
+    starts: Option<BTreeMap<String, fastnbt::Value>>,
+}
+pub(crate) fn raw_starts(data: &[u8]) -> Result<BTreeMap<String, fastnbt::Value>> {
+    let root: Root<RawPoints> = fastnbt::from_bytes(data)?;
+    Ok(root
+        .level
+        .and_then(|b| b.structures)
+        .or(root.structures)
+        .and_then(|t| t.starts)
+        .unwrap_or_default())
+}
+
 pub type Markers = BTreeMap<usize, Vec<String>>;
 
 pub fn read(root: &Path, region: Region) -> Result<Markers> {

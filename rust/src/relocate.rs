@@ -16,6 +16,7 @@ pub struct Transfer<'a> {
     pub source: &'a World,
     pub targets: Selection,
     mapping: Mapping,
+    pub(crate) structures: Option<crate::structure_slice::Plan>,
 }
 enum Mapping {
     Translate(Coord),
@@ -60,6 +61,7 @@ impl<'a> Transfer<'a> {
         Ok(Self {
             source,
             targets,
+            structures: None,
             mapping: Mapping::Translate(delta),
         })
     }
@@ -80,6 +82,7 @@ impl<'a> Transfer<'a> {
         Ok(Self {
             source,
             targets,
+            structures: None,
             mapping: Mapping::Swap(chunks[0], chunks[1]),
         })
     }
@@ -241,7 +244,10 @@ impl Offset {
         Ok(())
     }
     fn structure(&self, t: &mut Tags) -> Result<()> {
-        if let Some(Value::Compound(refs)) = t.get_mut("References") {
+        for key in ["References", "references"] {
+            let Some(Value::Compound(refs)) = t.get_mut(key) else {
+                continue;
+            };
             for value in refs.values_mut() {
                 if let Value::LongArray(a) = value {
                     for coord in a.iter_mut() {
@@ -270,18 +276,33 @@ impl Offset {
         Ok(())
     }
     fn piece(&self, t: &mut Tags) -> Result<()> {
-        if let Some(Value::IntArray(bb)) = t.get_mut("BB") {
-            ensure!(bb.len() == 6, "invalid structure bounding box");
-            for i in [0, 3] {
-                add(&mut bb[i], self.blocks.0)?;
-                add(&mut bb[i + 1], self.dy)?;
-                add(&mut bb[i + 2], self.blocks.1)?;
+        if let Some(Value::List(entrances)) = t.get_mut("Entrances") {
+            for entry in entrances {
+                let Value::IntArray(bb) = entry else {
+                    bail!("invalid structure entrance")
+                };
+                self.box_offset(bb)?;
             }
         }
+        if let Some(Value::IntArray(bb)) = t.get_mut("BB") {
+            self.box_offset(bb)?;
+        }
+        self.positions(t)
+    }
+    fn box_offset(&self, bb: &mut [i32]) -> Result<()> {
+        ensure!(bb.len() == 6, "invalid structure bounding box");
+        for i in [0, 3] {
+            add(&mut bb[i], self.blocks.0)?;
+            add(&mut bb[i + 1], self.dy)?;
+            add(&mut bb[i + 2], self.blocks.1)?;
+        }
+        Ok(())
+    }
+    fn positions(&self, t: &mut Tags) -> Result<()> {
         for (x, z) in [("TPX", "TPZ"), ("PosX", "PosZ"), ("source_x", "source_z")] {
             pair(t, x, z, self.blocks)?;
         }
-        for y in ["TPY", "PosY", "source_ground_y"] {
+        for y in ["TPY", "PosY", "source_ground_y", "source_y"] {
             height(t, y, self.dy)?;
         }
         if let Some(pos) = t.get_mut("Pos") {
@@ -289,6 +310,7 @@ impl Offset {
         }
         each(t, "junctions", |j| {
             height(j, "source_ground_y", self.dy)?;
+            height(j, "source_y", self.dy)?;
             pair(j, "source_x", "source_z", self.blocks)
         })?;
         Ok(())
@@ -347,7 +369,7 @@ impl Offset {
     }
 }
 pub fn translate(data: &[u8], layer: &str, from: Coord, to: Coord) -> Result<Vec<u8>> {
-    transfer_record(data, layer, from, to, None, None)
+    transfer_record(data, layer, from, to, None, None, None)
 }
 pub(crate) fn transfer_record(
     data: &[u8],
@@ -356,6 +378,7 @@ pub(crate) fn transfer_record(
     to: Coord,
     sections: Option<&Sections>,
     base: Option<&[u8]>,
+    structures: Option<&crate::structure_slice::Plan>,
 ) -> Result<Vec<u8>> {
     let chunks = (
         to.0.checked_sub(from.0).context("offset overflow")?,
@@ -383,6 +406,13 @@ pub(crate) fn transfer_record(
             } else {
                 root
             };
+            if let Some(slice) = sections
+                && !slice.all()
+            {
+                structures
+                    .context("missing structure index")?
+                    .source(body, slice)?;
+            }
             shift.terrain(body, to)?;
         }
         "entities" => {
@@ -397,6 +427,19 @@ pub(crate) fn transfer_record(
     }
     if let (Some(slice), Some(other)) = (sections, base) {
         let mut destination: Value = fastnbt::from_bytes(other)?;
+        if layer == "region" && !slice.all() {
+            let Value::Compound(root) = &mut destination else {
+                bail!("invalid destination root")
+            };
+            let body = if let Some(Value::Compound(t)) = root.get_mut("Level") {
+                t
+            } else {
+                root
+            };
+            structures
+                .context("missing structure index")?
+                .destination(body, slice)?;
+        }
         slice.merge(&mut value, &mut destination, layer)?;
         value = destination;
     }

@@ -241,22 +241,8 @@ impl Sections {
             }
             return Ok(changed);
         }
-        if layer == "region" && role != Role::Clear {
-            if role == Role::Source {
-                self.move_biomes(t)?;
-            }
-            if !self.all() {
-                for key in ["structures", "Structures"] {
-                    if let Some(Value::Compound(tags)) = t.get(key) {
-                        ensure!(
-                            !tags
-                                .values()
-                                .any(|v| matches!(v,Value::Compound(m) if !m.is_empty())),
-                            "cannot split a chunk with structure metadata"
-                        );
-                    }
-                }
-            }
+        if layer == "region" && role == Role::Source {
+            self.move_biomes(t)?;
         }
         let legacy_limits = if layer == "region" && role == Role::Source {
             let bottom = base_y(t)?;
@@ -393,6 +379,7 @@ impl Sections {
             let bottom = base_y(s)?;
             ensure!(bottom == base_y(d)?, "different dimension minimum heights");
             self.merge_biomes(s, d, bottom)?;
+            crate::structure_slice::merge(s, d)?;
             for &name in INDEXED {
                 if let Some(Value::List(rows)) = s.remove(name) {
                     let Value::List(to) = d

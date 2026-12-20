@@ -249,7 +249,15 @@ fn rewrite(
         } else if origin != destination || (sections.is_some() && slots[i].is_some()) {
             let codec = reader.decode(j, &mut buf, &mut nbt)?;
             buf = encode_as(
-                &transfer_record(&nbt, layer, origin, destination, sections, existing)?,
+                &transfer_record(
+                    &nbt,
+                    layer,
+                    origin,
+                    destination,
+                    sections,
+                    existing,
+                    transfer.and_then(|tr| tr.structures.as_ref()),
+                )?,
                 codec,
             )?;
             new_record = true;
@@ -398,6 +406,14 @@ pub fn apply_with_writers(
             } = &edit
             {
                 plan.restrict(clip);
+            }
+            if let Edit::Paste {
+                sections: Some(slice),
+                ..
+            } = &edit
+                && !slice.all()
+            {
+                plan.structures = Some(crate::structure_slice::Plan::prepare(&plan, world, slice)?);
             }
             Some(plan)
         }

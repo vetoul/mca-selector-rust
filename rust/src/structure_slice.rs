@@ -1,0 +1,315 @@
+//! Partial imports must consider starts before translating structure reference
+//! arrays. A reference does not itself carry a Y coordinate. Index only the
+//! selected starts that survive extraction, and the destination starts removed
+//! by this overwrite. Keep unselected destinations outside the transfer intact.
+use crate::{
+    query::get, region::Reader, relocate::Transfer, sections::Sections, selection::Selection,
+    world::World,
+};
+use anyhow::{Context, Result, bail, ensure};
+use fastnbt::{IntArray, LongArray, Value};
+use rayon::prelude::*;
+use std::collections::{HashMap, HashSet};
+
+type Tags = HashMap<String, Value>;
+type Starts = HashMap<i64, Vec<String>>;
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Side {
+    Source,
+    Destination,
+}
+
+pub(crate) struct Plan {
+    import: Starts,
+    remove: Starts,
+}
+
+fn packed((x, z): (i32, i32)) -> i64 {
+    (i64::from(z) << 32) | i64::from(x as u32)
+}
+
+impl Plan {
+    pub fn prepare(transfer: &Transfer, world: &World, slice: &Sections) -> Result<Self> {
+        let mut from = Selection::default();
+        for (&r, m) in &transfer.targets.regions {
+            for slot in m.indices() {
+                let (x, z) = transfer.origin(r.chunk(slot));
+                from.set(x, z, true);
+            }
+        }
+        let import = index(transfer.source, &from, slice, Side::Source)?;
+        let remove = index(world, &transfer.targets, slice, Side::Destination)?;
+        Ok(Self { import, remove })
+    }
+
+    pub fn source(&self, t: &mut Tags, slice: &Sections) -> Result<()> {
+        filter(t, slice, Side::Source, &self.import)
+    }
+    pub fn destination(&self, t: &mut Tags, slice: &Sections) -> Result<()> {
+        filter(t, slice, Side::Destination, &self.remove)
+    }
+}
+
+fn index(world: &World, which: &Selection, slice: &Sections, side: Side) -> Result<Starts> {
+    let dir = world.root.join("region");
+    let regions = which
+        .regions
+        .par_iter()
+        .map(|(&region, selected)| -> Result<_> {
+            let mut out = Vec::new();
+            let Some(mask) = world.regions.get(&region) else {
+                return Ok(out);
+            };
+            let included = mask.intersect(*selected);
+            if included.is_empty() {
+                return Ok(out);
+            }
+            let mut file = Reader::open(&dir, region)?;
+            let (mut buf, mut data) = (Vec::new(), Vec::new());
+            for slot in included.indices() {
+                let (_, bytes) = file.decode_view(slot, &mut buf, &mut data)?;
+                let names = crate::structures::raw_starts(bytes)?;
+                let mut affected = vec![];
+                for (key, mut start) in names {
+                    if invalid(&start) {
+                        continue;
+                    }
+                    let keep = retain(&mut start, slice, side)
+                        .with_context(|| format!("structure {key} in {:?} slot {slot}", region))?;
+                    if keep == (side == Side::Source) {
+                        affected.push(key);
+                    }
+                }
+                if !affected.is_empty() {
+                    out.push((packed(region.chunk(slot)), affected));
+                }
+            }
+            Ok(out)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(regions.into_iter().flatten().collect())
+}
+
+fn bounds(value: &Value) -> Result<[i32; 6]> {
+    let Some(Value::IntArray(bb)) = get(value, "BB") else {
+        bail!("structure piece missing a bounding box")
+    };
+    let data: [i32; 6] = bb[..]
+        .try_into()
+        .context("invalid structure bounding box length")?;
+    ensure!(
+        (0..3).all(|i| data[i] <= data[i + 3]),
+        "reversed structure bounding box"
+    );
+    Ok(data)
+}
+fn included(bb: [i32; 6], slice: &Sections, side: Side) -> Result<bool> {
+    let start = bb[1].div_euclid(16);
+    let end = bb[4].div_euclid(16);
+    ensure!(end - start <= 256, "invalid structure height");
+    Ok((start..=end).any(|y| match side {
+        Side::Source => slice.contains(y),
+        Side::Destination => !slice.contains(y - slice.shift),
+    }))
+}
+fn invalid(tag: &Value) -> bool {
+    get(tag, "id").and_then(Value::as_str) == Some("INVALID")
+}
+
+fn fit_bounds(start: &mut Tags) -> Result<()> {
+    if !start.contains_key("BB") {
+        return Ok(());
+    }
+    let Some(Value::List(children)) = start.get("Children") else {
+        return Ok(());
+    };
+    let Some(first) = children.first() else {
+        return Ok(());
+    };
+    let mut overall = bounds(first)?;
+    for child in &children[1..] {
+        let bb = bounds(child)?;
+        for i in 0..3 {
+            overall[i] = overall[i].min(bb[i]);
+            overall[i + 3] = overall[i + 3].max(bb[i + 3]);
+        }
+    }
+    start.insert(
+        "BB".into(),
+        Value::IntArray(IntArray::new(overall.to_vec())),
+    );
+    Ok(())
+}
+
+fn retain(start: &mut Value, slice: &Sections, side: Side) -> Result<bool> {
+    if invalid(start) {
+        return Ok(side == Side::Destination);
+    }
+    let enclosing = get(start, "BB").map(|_| bounds(start)).transpose()?;
+    let Value::Compound(t) = start else {
+        bail!("invalid structure start")
+    };
+    let items = match t.get_mut("Children") {
+        Some(Value::List(items)) if !items.is_empty() => items,
+        Some(Value::List(_)) | None => {
+            return included(
+                enclosing.context("structure start missing a bounding box")?,
+                slice,
+                side,
+            );
+        }
+        _ => bail!("expected list of structure children"),
+    };
+    let total = items.len();
+    for child in std::mem::take(items) {
+        if included(bounds(&child)?, slice, side)? {
+            items.push(child);
+        }
+    }
+    if items.is_empty() {
+        return Ok(false);
+    }
+    if items.len() != total {
+        fit_bounds(t)?;
+    }
+    Ok(true)
+}
+
+fn filter(t: &mut Tags, slice: &Sections, side: Side, index: &Starts) -> Result<()> {
+    for key in ["structures", "Structures"] {
+        let Some(node) = t.get_mut(key) else {
+            continue;
+        };
+        let Value::Compound(obj) = node else {
+            bail!("invalid structure metadata")
+        };
+        for name in ["starts", "Starts"] {
+            if let Some(node) = obj.get_mut(name) {
+                let Value::Compound(starts) = node else {
+                    bail!("invalid structure starts")
+                };
+                for (id, mut start) in std::mem::take(starts) {
+                    if retain(&mut start, slice, side)? {
+                        starts.insert(id, start);
+                    }
+                }
+            }
+        }
+        for key in ["References", "references"] {
+            if let Some(node) = obj.get_mut(key) {
+                let Value::Compound(refs) = node else {
+                    bail!("invalid structure references")
+                };
+                for (name, list) in refs.iter_mut() {
+                    let Value::LongArray(ids) = list else {
+                        bail!("invalid reference array")
+                    };
+                    let kept = ids
+                        .iter()
+                        .copied()
+                        .filter(|id| {
+                            let hit = index.get(id).is_some_and(|names| names.contains(name));
+                            hit == (side == Side::Source)
+                        })
+                        .collect::<Vec<_>>();
+                    if kept.len() != ids.len() {
+                        *ids = LongArray::new(kept);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn merge_start(existing: &mut Value, incoming: Value) -> Result<()> {
+    if invalid(existing) {
+        *existing = incoming;
+        return Ok(());
+    }
+    if *existing == incoming {
+        return Ok(());
+    }
+    let (Value::Compound(old), Value::Compound(mut new)) = (existing, incoming) else {
+        bail!("invalid start in merge");
+    };
+    for key in ["id", "ChunkX", "ChunkZ"] {
+        ensure!(
+            new.get(key) == old.get(key),
+            "incompatible start field {key}"
+        );
+    }
+    let (Some(Value::List(dst)), Some(Value::List(src))) =
+        (old.get_mut("Children"), new.remove("Children"))
+    else {
+        bail!("cannot merge overlapping starts without child pieces")
+    };
+    ensure!(
+        !dst.is_empty() && !src.is_empty(),
+        "conflicting structure starts"
+    );
+    let mut known = HashMap::new();
+    for (i, child) in dst.iter().enumerate() {
+        known.insert(bounds(child)?, i);
+    }
+    for child in src {
+        let bb = bounds(&child)?;
+        if let Some(&index) = known.get(&bb) {
+            ensure!(
+                dst[index] == child,
+                "conflicting structure pieces at {bb:?}"
+            );
+        } else {
+            known.insert(bb, dst.len());
+            dst.push(child);
+        }
+    }
+    fit_bounds(old)
+}
+
+fn compound<'a>(t: &'a mut Tags, key: &str) -> Result<&'a mut Tags> {
+    let Value::Compound(body) = t
+        .entry(key.into())
+        .or_insert_with(|| Value::Compound(Tags::new()))
+    else {
+        bail!("expected compound at {key}")
+    };
+    Ok(body)
+}
+
+pub(crate) fn merge(src: &mut Tags, dst: &mut Tags) -> Result<()> {
+    for parent in ["structures", "Structures"] {
+        let Some(Value::Compound(mut incoming)) = src.remove(parent) else {
+            continue;
+        };
+        let to = compound(dst, parent)?;
+        for key in ["starts", "Starts", "References", "references"] {
+            let Some(Value::Compound(items)) = incoming.remove(key) else {
+                continue;
+            };
+            let entries = compound(to, key)?;
+            for (name, entry) in items {
+                let Some(old) = entries.get_mut(&name) else {
+                    entries.insert(name, entry);
+                    continue;
+                };
+                if key.eq_ignore_ascii_case("starts") {
+                    merge_start(old, entry).with_context(|| format!("structure {name}"))?;
+                } else {
+                    let (Value::LongArray(a), Value::LongArray(b)) = (old, entry) else {
+                        bail!("invalid reference array");
+                    };
+                    let mut unique = HashSet::new();
+                    *a = LongArray::new(
+                        a.iter()
+                            .chain(b.iter())
+                            .copied()
+                            .filter(|p| unique.insert(*p))
+                            .collect(),
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}

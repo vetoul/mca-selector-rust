@@ -17,6 +17,7 @@ pub mod region;
 pub mod relocate;
 pub mod sections;
 pub mod selection;
+mod structure_slice;
 pub mod structures;
 pub mod tags;
 pub mod tiles;
