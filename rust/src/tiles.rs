@@ -30,7 +30,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::{
     fs,
     path::{Path, PathBuf},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 pub const WIDTH: usize = 512;
@@ -99,9 +99,16 @@ pub struct Rendered {
 impl Tiles {
     pub fn open(root: &Path, db: &Path, display: Display) -> Result<Self> {
         let db = Connection::open(db)?;
-        db.busy_timeout(Duration::from_secs(4))?;
-        db.execute_batch(
-            "PRAGMA journal_mode=WAL;
+        // Several renderers can arrive here in the first frame, even from
+        // separate windows. SQLite may skip its busy handler when upgrading
+        // the journal lock. Retry only this idempotent initialization.
+        let started = Instant::now();
+        let timeout = Duration::from_secs(4);
+        let mut delay = Duration::from_millis(2);
+        loop {
+            db.busy_timeout(timeout.saturating_sub(started.elapsed()))?;
+            let result = db.execute_batch(
+                "PRAGMA journal_mode=WAL;
             PRAGMA synchronous=NORMAL;
             PRAGMA cache_size=-2048;
             CREATE TABLE IF NOT EXISTS tiles(
@@ -110,7 +117,24 @@ impl Tiles {
                 PRIMARY KEY(world,x,z)
             ) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS oldest_tile ON tiles(saved);",
-        )?;
+            );
+            match result {
+                Ok(()) => break,
+                Err(err)
+                    if matches!(
+                        err.sqlite_error_code(),
+                        Some(
+                            rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                        )
+                    ) && started.elapsed() < timeout =>
+                {
+                    std::thread::sleep(delay);
+                    delay = (delay * 2).min(Duration::from_millis(64));
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
+        db.busy_timeout(timeout)?;
         let prefix = format!("v4:{}:", root.canonicalize()?.display());
         let key = format!("{prefix}{display:?}");
         Ok(Self {

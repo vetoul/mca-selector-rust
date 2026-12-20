@@ -10,6 +10,38 @@ use mca_selector::{
 use std::fs;
 
 #[test]
+fn first_view_can_open_the_same_empty_cache_from_multiple_workers() -> Result<()> {
+    use std::sync::Barrier;
+    let tmp = tempfile::tempdir()?;
+    let start = Barrier::new(8);
+    for i in 0..6 {
+        let path = tmp.path().join(format!("new-{i}.sqlite"));
+        let open = || -> Result<()> {
+            start.wait();
+            let _connection = Tiles::open(tmp.path(), &path, Display::default())?;
+            Ok(())
+        };
+        std::thread::scope(|scope| -> Result<()> {
+            let workers = (0..8).map(|_| scope.spawn(open)).collect::<Vec<_>>();
+            for worker in workers {
+                worker.join().unwrap()?;
+            }
+            Ok(())
+        })?;
+        let db = rusqlite::Connection::open(&path)?;
+        assert_eq!(
+            db.query_row("PRAGMA journal_mode", [], |r| r.get::<_, String>(0))?,
+            "wal"
+        );
+        assert_eq!(
+            db.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))?,
+            "ok"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn streamed_surface_matches_original_renderer_and_sparse_exports() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path().join("map");
