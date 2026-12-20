@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 #[derive(Clone, Copy)]
 pub(super) enum ScanKind {
+    Load,
     Filter,
     Grow,
     Structures,
@@ -15,6 +16,7 @@ pub(super) enum ScanKind {
 impl ScanKind {
     fn title(self) -> &'static str {
         match self {
+            Self::Load => "Loading selection…",
             Self::Filter => "Filtering chunks…",
             Self::Grow => "Growing selection…",
             Self::Structures => "Reading structure references…",
@@ -25,6 +27,13 @@ impl ScanKind {
     fn status(self, done: usize, total: usize) -> String {
         if done == 0 || matches!(self, Self::Grow) {
             return tr(self.title()).into();
+        }
+        if matches!(self, Self::Load) {
+            return if done == 100 {
+                tr("Finishing selection…").into()
+            } else {
+                format!("{}   ·   {done}%", tr(self.title()))
+            };
         }
         if done == total {
             match self {
@@ -38,6 +47,7 @@ impl ScanKind {
 
     pub(super) fn cancelled(self) -> &'static str {
         match self {
+            Self::Load => "CSV load cancelled",
             Self::Filter => "Filter cancelled",
             Self::Grow => "Selection growth cancelled",
             Self::Structures => "Structure scan cancelled",
@@ -98,10 +108,12 @@ mod tests {
         use ScanKind::*;
         for i in 1..crate::language::LANGUAGES.len() {
             ui_language::set(i);
-            for kind in [Filter, Grow, Structures, Sum] {
+            for kind in [Load, Filter, Grow, Structures, Sum] {
                 assert_ne!(kind.status(0, 9), kind.title());
                 assert_ne!(tr(kind.cancelled()), kind.cancelled());
-                if !matches!(kind, Grow) {
+                if matches!(kind, Load) {
+                    assert!(kind.status(36, 9).ends_with("36%"));
+                } else if !matches!(kind, Grow) {
                     let progress = kind.status(2, 9);
                     assert!(progress.contains("2 / 9"));
                     assert!(progress.starts_with(tr(kind.title())));
@@ -120,7 +132,7 @@ mod tests {
         use ScanKind::*;
         use mca_selector::selection::Selection;
         let (view, cx) = cx.add_window_view(|window, cx| Studio::empty(None, window, cx));
-        for kind in [Filter, Grow, Structures, Sum] {
+        for kind in [Load, Filter, Grow, Structures, Sum] {
             let progress = Arc::new(Progress::default());
             let before = view.update(cx, |s, _| {
                 s.busy = true;
@@ -146,6 +158,8 @@ mod tests {
                             sum: 42,
                         },
                     )
+                } else if matches!(kind, Load) {
+                    Update::LoadedSelection(before.clone(), changed)
                 } else {
                     Update::Selection(before.clone(), changed)
                 };
@@ -171,8 +185,10 @@ mod tests {
         assert_eq!(Filter.status(2, 5), "Filtering chunks…   ·   2 / 5 regions");
         assert_eq!(Filter.status(5, 5), "Finishing selection…");
         assert_eq!(Sum.status(1, 1), "Summing selection…   ·   1 / 1 region");
+        assert_eq!(Load.status(42, 42), "Loading selection…   ·   42%");
+        assert_eq!(Load.status(100, 42), "Finishing selection…");
         assert_eq!(Grow.status(0, 5), "Growing selection…");
-        for kind in [Filter, Grow, Structures, Sum] {
+        for kind in [Load, Filter, Grow, Structures, Sum] {
             let scan = Scan {
                 kind,
                 progress: Arc::default(),

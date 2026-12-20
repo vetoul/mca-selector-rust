@@ -154,6 +154,7 @@ enum Action {
     OpenRecent(usize),
     ClearHistory,
     Job(Command),
+    LoadSelection(Combine),
     Script(ScriptTarget),
     Sum,
     CopySum,
@@ -790,7 +791,6 @@ impl Studio {
             Command::Dimension => "Switching dimension…",
             Command::Demo => "Preparing generated terrain…",
             Command::Open => "Opening world…",
-            Command::Load(_) => "Loading selection…",
             Command::Save => "Saving selection…",
             Command::Image => "Writing image…",
             Command::TrimMatches | Command::Delete => "Creating trimmed copy…",
@@ -907,6 +907,12 @@ impl Studio {
             Action::Combine(mode) => self.filter.mode = mode,
             Action::Within => self.filter.within = !self.filter.within,
             Action::FilterOptions => self.filter.options = !self.filter.options,
+            Action::LoadSelection(mode) => {
+                let selection = self.selected.clone();
+                self.start_scan(ScanKind::Load, move |progress| {
+                    jobs::load_selection(mode, selection, progress)
+                });
+            }
             Action::Job(cmd) => self.run_job(cmd, self.selected.clone()),
             Action::Map(control) => self.control(control),
             Action::Tools => {
@@ -1009,15 +1015,8 @@ impl Studio {
                 }
             }
             Action::InvertRegions => {
-                if let Some(world) = &self.world {
-                    let mut sel = Selection::default();
-                    for (&r, &present) in &world.regions {
-                        let current = self.selected.mask(r);
-                        if !current.intersect(present).is_empty() {
-                            sel.set_mask(r, present.intersect(current.inverted()));
-                        }
-                    }
-                    self.change(sel);
+                if !self.selected.inverted && !self.selected.regions.is_empty() {
+                    self.record(SelectionEdit::InvertRegions(Vec::new()));
                 }
             }
             Action::Clear => self.change(Selection::default()),

@@ -411,7 +411,7 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
         altitude: args.render_height_shade,
     };
     let selection = args.selection.as_deref().map(Selection::load).transpose()?;
-    let (limit, destination) = if args.mode == Some(Mode::Import) {
+    let (mut limit, destination) = if args.mode == Some(Mode::Import) {
         (
             args.source_selection
                 .as_deref()
@@ -442,6 +442,7 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
     } else {
         &world
     };
+    let restricted = args.query.is_some() || limit.is_some();
     let mut selected = match (args.query.as_deref(), trusted) {
         (Some(q), Some(jar)) if args.filter_script.is_some() => {
             mca_selector::groovy::filter(jar, q, filter_world, limit.as_ref())?
@@ -470,7 +471,7 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
                 ..Default::default()
             }
         }
-        (None, _) => limit.clone().context("specify --selection or --query")?,
+        (None, _) => limit.take().context("specify --selection or --query")?,
     };
     if args.radius != 0 {
         selected = selected.expand(args.radius)?;
@@ -480,6 +481,7 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
             selected.clip(mask);
         }
     }
+    drop(limit);
     if args.include_structures {
         selected = mca_selector::structures::include_connected(
             filter_world,
@@ -573,7 +575,7 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
             let fields = args.fields.as_deref().context("--fields required")?;
             let changes = match trusted {
                 Some(jar) if args.change_script.is_some() => {
-                    Changes::trusted_groovy(jar, fields, args.query.is_some() || limit.is_some())?
+                    Changes::trusted_groovy(jar, fields, restricted)?
                 }
                 _ => Changes::parse(fields, args.force)?,
             };

@@ -84,7 +84,9 @@ Click a field to select its contents. Click again to place the caret, double-cli
 
 The selection count includes only generated chunks. In a large world, **<0.1%** means at least one chunk is selected and **>99.9%** means some chunks are still unselected. Only a complete selection shows **100.0%**.
 
-Choose **Replace**, **Add** or **Subtract** before running a filter or loading a CSV. The operation preserves inverted selections and applies in a single undo step. **Options** lets you restrict the search to selected chunks or expand matches by a radius. **Grow current selection** expands the existing generated chunks without running the filter.
+**Ctrl+Shift+U** flips all 1,024 positions in each region of a non-inverted selection. This includes empty positions and regions outside the open world. A fully selected region drops out. The status bar counts only generated chunks in this world. Save a CSV to keep the complete set of positions.
+
+Choose **Replace**, **Add** or **Subtract** before running a filter or loading a CSV. The operation preserves inverted selections and applies in a single undo step. While a CSV loads, the status bar shows the percentage read. Press **Esc** to cancel and keep your current selection and undo history. **Options** lets you restrict the search to selected chunks or expand matches by a radius. **Grow current selection** expands the existing generated chunks without running the filter.
 
 During a scan, the status bar shows the current operation and how many regions have been checked. **Linking structures** means all regions have been read and the editor is following the links between them. Press **Esc** to discard the pending result.
 
@@ -146,6 +148,6 @@ Long arrays open as signed **Raw** words. Choose a bit width from 1 to 64, then 
 
 When saving a world or exporting chunks, the status bar shows the layer and number of prepared region files. Choose **Cancel** or press **Esc** to stop before the final rename. Allow the editor to finish removing temporary files. A cancelled save keeps the original selection or NBT draft and never publishes the copy. Once the final rename begins, cancellation is disabled.
 
-**Save PNG**, **Save CSV** and **Build cache** also accept Esc. PNG progress counts image rows. CSV and cache progress count regions. Cancelling leaves no partial exported image or CSV. Completed terrain tiles remain available in the cache. Attempting to close the window during an output operation keeps the editor open for cleanup. Closing with unsaved NBT changes offers to keep the draft or discard it.
+**Save PNG**, **Save CSV** and **Build cache** also accept Esc. PNG progress counts image rows. CSV saves and cache jobs count regions. Cancelling leaves no partial exported image or CSV. Completed terrain tiles remain available in the cache. Attempting to close the window during an output operation keeps the editor open for cleanup. Closing with unsaved NBT changes offers to keep the draft or discard it.
 
 [Command line](cli.md) · [Scripts](scripting.md) · [Known limitations](testing.md#known-limitations)

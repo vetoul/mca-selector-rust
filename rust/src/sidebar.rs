@@ -173,7 +173,7 @@ impl Studio {
                     .child(button(
                         cx,
                         "Load CSV",
-                        Action::Job(Command::Load(self.filter.mode)),
+                        Action::LoadSelection(self.filter.mode),
                         false,
                     ))
                     .child(button(cx, "Save CSV", Action::Job(Command::Save), false)),

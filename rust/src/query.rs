@@ -28,6 +28,11 @@ impl Progress {
     pub(crate) fn finish_region(&self) {
         self.finished.fetch_add(1, Ordering::Relaxed);
     }
+    pub(crate) fn report_bytes(&self, bytes: u64, total: u64) {
+        let percent = bytes.saturating_mul(100).checked_div(total).unwrap_or(100);
+        self.finished
+            .store(percent.min(100) as usize, Ordering::Relaxed);
+    }
     pub fn cancel(&self) {
         self.stopped.store(true, Ordering::Relaxed);
     }
@@ -37,6 +42,7 @@ impl Progress {
     pub fn used_index(&self) -> bool {
         self.indexed.load(Ordering::Relaxed)
     }
+    /// Number of finished regions, or the percentage read for CSV loads.
     pub fn completed(&self) -> usize {
         self.finished.load(Ordering::Relaxed)
     }

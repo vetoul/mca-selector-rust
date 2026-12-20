@@ -53,7 +53,7 @@ pub(super) fn shortcut(key: &str, shift: bool, java: bool, mode: Combine) -> Opt
         ("e" | "b", false) => Action::Tag(Tool::Open),
         ("s", false) => Action::Job(Command::Save),
         ("i", true) => Action::Job(Command::Source),
-        ("i", false) => Action::Job(Command::Load(mode)),
+        ("i", false) => Action::LoadSelection(mode),
         ("g", false) => Action::Map(Control::Focus),
         ("p", false) => Action::Screenshot,
         ("t", false) => Action::ChunkGrid,
@@ -92,7 +92,7 @@ mod tests {
         let command = |key, shift| shortcut(key, shift, false, Combine::Add);
         assert!(matches!(
             command("i", false),
-            Some(Action::Job(Command::Load(Combine::Add)))
+            Some(Action::LoadSelection(Combine::Add))
         ));
         assert!(matches!(
             command("i", true),

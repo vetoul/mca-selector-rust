@@ -33,6 +33,60 @@ fn csv_round_trip_and_negative_boundaries() -> Result<()> {
 }
 
 #[test]
+fn csv_unordered_rows_revisit_regions_and_preserve_full_masks() -> Result<()> {
+    use std::io::BufReader;
+    let input = concat!(
+        "\u{feff} inverted \r\n",
+        " 0 ; +0 ; 31 ; 31 \r\n",
+        "0;0;1;0\n\n",
+        "-1;0;-1;0\n",
+        "0;0;31;31\n",
+        "1;2;35;89\n",
+        "-1;0;-32;0\n",
+        "1;2\n",
+        "1;2;63;95\n",
+        "4000000;-4000000;128000031;-128000000\n",
+        "1;2;32;64\n",
+        "0;0;0;0"
+    );
+    let expected = concat!(
+        "inverted\n",
+        "-1;0;-32;0\n-1;0;-1;0\n",
+        "0;0;0;0\n0;0;1;0\n0;0;31;31\n",
+        "1;2\n",
+        "4000000;-4000000;128000031;-128000000\n"
+    );
+    for capacity in [1, 7, 8192] {
+        let input = BufReader::with_capacity(capacity, input.as_bytes());
+        let selection = Selection::read(input)?;
+        assert_eq!(selection.regions[&Region(1, 2)], Mask::FULL);
+        let mut out = Vec::new();
+        selection.write(&mut out)?;
+        assert_eq!(out, expected.as_bytes());
+    }
+    Ok(())
+}
+
+#[test]
+fn csv_bad_rows_report_physical_line_after_blanks_and_full_regions() {
+    for (row, error) in [
+        ("0", "expected two or four coordinates"),
+        ("0;0;1", "expected two or four coordinates"),
+        ("0;0;1;1;1", "expected two or four coordinates"),
+        ("0;0;32;0", "chunk outside its region"),
+        ("0;0;;0", "invalid coordinate"),
+        ("0;0;0;2147483648", "invalid coordinate"),
+        ("inverted", "invalid coordinate"),
+    ] {
+        let input = format!("inverted\r\n\r\n0;0\n{row}\n");
+        let err = Selection::read(input.as_bytes()).unwrap_err();
+        assert_eq!(err.to_string(), format!("{error} on CSV line 4"));
+    }
+    assert!(Selection::read(&b"0;0\n\xff"[..]).is_err());
+    assert!(Selection::read(&b"-4000001;0"[..]).is_err());
+}
+
+#[test]
 fn player_location_and_spawn_filter_only_uuid_files_in_matching_dimension() -> Result<()> {
     use flate2::{Compression, write::GzEncoder};
     use std::io::Write;

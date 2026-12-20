@@ -22,6 +22,7 @@ fastsnbt = "0.3"
 flate2 = "1"
 libdeflater = "1.27"
 image = { optional = true, version = "0.25", default-features = false, features = ["png"] }
+itoa = "1"
 jiff = "0.2"
 png = "0.18"
 lz4_flex = "0.11"

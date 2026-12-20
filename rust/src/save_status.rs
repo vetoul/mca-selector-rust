@@ -169,6 +169,75 @@ mod tests {
     use super::*;
 
     #[gpui::test]
+    fn invert_regions_preserves_empty_slots_and_undo_across_reload(cx: &mut gpui::TestAppContext) {
+        use mca_selector::selection::Mask;
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(temp.path().join("region")).unwrap();
+        let mut world = World::open(temp.path()).unwrap();
+        // Only three chunks exist. The CSV also refers to a missing region.
+        let mut present = Mask::default();
+        present.set(0, true);
+        present.set(31, true);
+        world.regions.insert(Region(-1, 0), present);
+        present.set(31, false);
+        world.regions.insert(Region(0, 0), present);
+        world.count = 3;
+        let csv = b"-1;0;-1;0\n0;0\n3;-2;96;-64\n3;-2;127;-33\n";
+        let seed = Arc::new(Selection::read(csv.as_slice()).unwrap());
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut studio = Studio::empty(None, window, cx);
+            // Render only the in-memory occupancy masks. GPUI's test
+            // scheduler cannot dispatch real terrain workers.
+            studio.camera.scale = viewport::TERRAIN_SCALE / 2.;
+            studio.world = Some(Arc::new(world));
+            studio.apply(seed.clone());
+            studio.saved_selection = Some(seed.clone());
+            assert_eq!(studio.count, 2);
+            studio
+        });
+        cx.simulate_keystrokes("ctrl-shift-u");
+        let flipped = view.update(cx, |s, _| {
+            assert_eq!(s.count, 1);
+            assert_eq!(s.selected.regions.len(), 2);
+            assert!(!s.selected.regions.contains_key(&Region(0, 0)));
+            for r in [Region(-1, 0), Region(3, -2)] {
+                assert_eq!(s.selected.mask(r), seed.mask(r).inverted());
+            }
+            let mut bytes = Vec::new();
+            s.selected.write(&mut bytes).unwrap();
+            assert_eq!(bytes.iter().filter(|&&c| c == b'\n').count(), 2045);
+            assert!(s.unsaved_selection());
+            // A full region appears on reload.
+            let mut updated = World::open(temp.path()).unwrap();
+            updated.regions = s.world.as_ref().unwrap().regions.clone();
+            updated.regions.insert(Region(3, -2), Mask::FULL);
+            updated.count = 1027;
+            s.world = Some(Arc::new(updated));
+            s.apply(s.selected.clone());
+            assert_eq!(s.count, 1023);
+            s.selected.clone()
+        });
+        cx.simulate_keystrokes("ctrl-z");
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.selected, seed);
+            assert_eq!(s.count, 4);
+            assert!(!s.unsaved_selection());
+        });
+        cx.simulate_keystrokes("ctrl-y");
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.selected, flipped);
+            assert_eq!(s.count, 1023);
+        });
+        cx.simulate_keystrokes("ctrl-u ctrl-shift-u");
+        view.read_with(cx, |s, _| {
+            assert!(s.selected.inverted);
+            assert_eq!(s.selected.regions, flipped.regions);
+            assert_eq!(s.count, 4);
+            assert_eq!(s.undo.len(), 2);
+        });
+    }
+
+    #[gpui::test]
     fn selection_prompts_cancel_and_reject_stale_answers(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|window, cx| Studio::empty(None, window, cx));
         let close = |cx: &mut VisualTestContext| {

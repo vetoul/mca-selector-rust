@@ -2,7 +2,7 @@ use crate::write_progress::WriteProgress;
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::BTreeMap,
-    io::{BufRead, Write},
+    io::{BufRead, Read, Write},
     path::Path,
 };
 
@@ -261,40 +261,50 @@ impl Selection {
     pub fn load(path: &Path) -> Result<Self> {
         Self::read(std::io::BufReader::new(std::fs::File::open(path)?))
     }
-    pub fn read(reader: impl BufRead) -> Result<Self> {
+    /// Load a desktop selection, reporting the percentage read instead of a region count.
+    pub fn load_tracked(path: &Path, progress: &crate::query::Progress) -> Result<Self> {
+        let file = std::fs::File::open(path)?;
+        let input = CsvInput {
+            total: file.metadata()?.len(),
+            reader: file,
+            progress,
+            read: 0,
+        };
+        let selection = Self::read(std::io::BufReader::new(input))?;
+        ensure!(!progress.cancelled(), "CSV load cancelled");
+        Ok(selection)
+    }
+    pub fn read(mut reader: impl BufRead) -> Result<Self> {
         let mut selection = Self::default();
-        for (line_no, line) in reader.lines().enumerate() {
-            let line = line?;
+        let mut line = String::new();
+        let mut line_no = 0;
+        let mut previous = None;
+        let mut mask = &mut Mask::default();
+        loop {
+            line.clear();
+            if reader.read_line(&mut line)? == 0 {
+                break;
+            }
+            line_no += 1;
             let s = line.trim_start_matches('\u{feff}').trim();
             if s.is_empty() {
                 continue;
             }
-            if line_no == 0 && s == "inverted" {
+            if line_no == 1 && s == "inverted" {
                 selection.inverted = true;
                 continue;
             }
-            let numbers = s
-                .split(';')
-                .map(|n| n.trim().parse::<i32>())
-                .collect::<Result<Vec<_>, _>>()
-                .with_context(|| format!("invalid coordinate on CSV line {}", line_no + 1))?;
-            match *numbers.as_slice() {
-                [rx, rz] => {
-                    selection.regions.insert(Region::new(rx, rz)?, Mask::FULL);
-                }
-                [rx, rz, x, z] => {
-                    let (r, i) = Region::at(x, z);
-                    ensure!(
-                        r == Region::new(rx, rz)?,
-                        "chunk outside its region on CSV line {}",
-                        line_no + 1
-                    );
-                    selection.regions.entry(r).or_default().set(i, true);
-                }
-                _ => anyhow::bail!(
-                    "expected two or four coordinates on CSV line {}",
-                    line_no + 1
-                ),
+            let (region, index) = csv_row(s, line_no)?;
+            // Most CSVs group a region's chunks together. Enter the tree once
+            // per run. Unsorted input can revisit any mask, including FULL.
+            if previous != Some(region) {
+                mask = selection.regions.entry(region).or_default();
+                previous = Some(region);
+            }
+            if let Some(i) = index {
+                mask.set(i, true);
+            } else {
+                *mask = Mask::FULL;
             }
         }
         Ok(selection)
@@ -312,16 +322,25 @@ impl Selection {
         if self.inverted {
             writeln!(out, "inverted")?;
         }
+        let mut row = Vec::with_capacity(48);
         for (&r, mask) in &self.regions {
             if let Some(p) = progress {
                 p.check()?;
             }
+            row.clear();
+            append_pair(&mut row, r.0, r.1);
             if *mask == Mask::FULL {
-                writeln!(out, "{};{}", r.0, r.1)?;
+                row.push(b'\n');
+                out.write_all(&row)?;
             } else {
+                row.push(b';');
+                let prefix = row.len();
                 for i in mask.indices() {
                     let (x, z) = r.chunk(i);
-                    writeln!(out, "{};{};{x};{z}", r.0, r.1)?;
+                    row.truncate(prefix);
+                    append_pair(&mut row, x, z);
+                    row.push(b'\n');
+                    out.write_all(&row)?;
                 }
             }
             if let Some(p) = progress {
@@ -329,6 +348,113 @@ impl Selection {
             }
         }
         out.flush()?;
+        Ok(())
+    }
+}
+
+/// Check between buffered reads, including inside an unusually long row.
+/// Only complete CSVs are returned to the caller.
+struct CsvInput<'a, R> {
+    reader: R,
+    progress: &'a crate::query::Progress,
+    read: u64,
+    total: u64,
+}
+
+impl<R: Read> Read for CsvInput<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.progress.cancelled() {
+            return Err(std::io::Error::other("CSV load cancelled"));
+        }
+        let n = self.reader.read(buf)?;
+        self.read += n as u64;
+        self.progress.report_bytes(self.read, self.total);
+        Ok(n)
+    }
+}
+
+fn csv_row(line: &str, line_no: usize) -> Result<(Region, Option<usize>)> {
+    let mut values = [0; 4];
+    let mut count = 0;
+    for field in line.split(';') {
+        let value = field
+            .trim()
+            .parse::<i32>()
+            .with_context(|| format!("invalid coordinate on CSV line {line_no}"))?;
+        if let Some(slot) = values.get_mut(count) {
+            *slot = value;
+        }
+        count += 1;
+    }
+    ensure!(
+        matches!(count, 2 | 4),
+        "expected two or four coordinates on CSV line {line_no}"
+    );
+    let [rx, rz, x, z] = values;
+    let region = Region::new(rx, rz)?;
+    if count == 2 {
+        return Ok((region, None));
+    }
+    let (actual, index) = Region::at(x, z);
+    ensure!(
+        actual == region,
+        "chunk outside its region on CSV line {line_no}"
+    );
+    Ok((region, Some(index)))
+}
+
+fn append_pair(row: &mut Vec<u8>, x: i32, z: i32) {
+    let mut buf = itoa::Buffer::new();
+    row.extend_from_slice(buf.format(x).as_bytes());
+    row.push(b';');
+    row.extend_from_slice(buf.format(z).as_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::query::Progress;
+    use std::io::BufReader;
+
+    #[test]
+    fn csv_cancel_stops_before_reading_another_buffer() -> Result<()> {
+        let progress = Progress::default();
+        let rows = b"0;0;1;2\n0;0;3;4\n";
+        let input = CsvInput {
+            reader: rows.as_slice(),
+            progress: &progress,
+            read: 0,
+            total: rows.len() as u64,
+        };
+        // Leave the first row in the buffer. Cancellation must prevent a
+        // second read and discard even that valid first coordinate.
+        let mut reader = BufReader::with_capacity(8, input);
+        assert_eq!(reader.fill_buf()?, &rows[..8]);
+        assert_eq!(progress.completed(), 50);
+        progress.cancel();
+        let err = Selection::read(&mut reader).unwrap_err();
+        assert_eq!(err.to_string(), "CSV load cancelled");
+        assert_eq!(reader.get_ref().reader, &rows[8..]);
+        Ok(())
+    }
+
+    #[test]
+    fn csv_load_reports_file_progress_and_matches_untracked_input() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("test.csv");
+        for contents in [String::new(), "0;0;1;2\r\n-1;0\n".repeat(2048)] {
+            std::fs::write(&path, contents)?;
+            let progress = Progress::default();
+            assert_eq!(
+                Selection::load_tracked(&path, &progress)?,
+                Selection::load(&path)?
+            );
+            assert_eq!(progress.completed(), 100);
+            let stopped = Progress::default();
+            stopped.cancel();
+            assert!(Selection::load_tracked(&path, &stopped).is_err());
+            assert_eq!(stopped.completed(), 0);
+        }
         Ok(())
     }
 }

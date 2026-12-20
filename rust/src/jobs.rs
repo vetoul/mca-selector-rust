@@ -175,7 +175,6 @@ pub enum Command {
     Demo,
     Reload,
     Dimension,
-    Load(Combine),
     Save,
     Export,
     ExportMatches,
@@ -194,7 +193,7 @@ impl Command {
     pub fn writes(self) -> bool {
         !matches!(
             self,
-            Self::Open | Self::Reload | Self::Dimension | Self::Load(_) | Self::Source
+            Self::Open | Self::Reload | Self::Dimension | Self::Source
         )
     }
 }
@@ -293,6 +292,25 @@ pub fn world_dialog(custom: Option<&Path>) -> rfd::FileDialog {
     }
 }
 
+pub fn load_selection(
+    mode: Combine,
+    selection: Arc<Selection>,
+    progress: &mca_selector::query::Progress,
+) -> Result<Update> {
+    let Some(path) = rfd::FileDialog::new()
+        .add_filter("MCA selection", &["csv"])
+        .pick_file()
+    else {
+        return Ok(Update::Cancelled);
+    };
+    let loaded = Selection::load_tracked(&path, progress)?;
+    if mode == Combine::Replace {
+        return Ok(Update::LoadedSelection(selection, loaded));
+    }
+    let merged = selection.combine(loaded, mode);
+    Ok(Update::Selection(selection, merged))
+}
+
 pub fn run(
     action: Command,
     world: Option<Arc<World>>,
@@ -312,17 +330,6 @@ pub fn run(
                 .map_or(Ok(Update::Cancelled), open);
         }
         Command::Demo => return demo(),
-        Command::Load(mode) => {
-            let Some(p) = dialog.add_filter("MCA selection", &["csv"]).pick_file() else {
-                return Ok(Update::Cancelled);
-            };
-            let loaded = Selection::load(&p)?;
-            if mode == Combine::Replace {
-                return Ok(Update::LoadedSelection(selection, loaded));
-            }
-            let merged = selection.combine(loaded, mode);
-            return Ok(Update::Selection(selection, merged));
-        }
         _ => {}
     }
     let w = world.context("Open a world first")?;

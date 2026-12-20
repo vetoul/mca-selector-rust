@@ -6,6 +6,7 @@ use std::sync::Arc;
 pub enum SelectionEdit {
     Replace(Arc<Selection>),
     Invert,
+    InvertRegions(Vec<Region>),
     Toggle(Vec<(Region, Mask)>),
 }
 
@@ -61,6 +62,25 @@ impl SelectionEdit {
                 let selected = Arc::make_mut(selection);
                 selected.inverted = !selected.inverted;
                 *count = world.map_or(0, |w| w.count - *count);
+            }
+            Self::InvertRegions(restore) => {
+                // Flip the CSV positions, including empty slots and regions
+                // outside this world. Partial masks are self-inverse. Only a
+                // full mask disappears, so remember its key for the reverse edit.
+                let selected = Arc::make_mut(selection);
+                let missing = std::mem::take(restore);
+                selected.regions.retain(|&r, mask| {
+                    *mask = mask.inverted();
+                    if mask.is_empty() {
+                        restore.push(r);
+                        return false;
+                    }
+                    true
+                });
+                selected
+                    .regions
+                    .extend(missing.into_iter().map(|r| (r, Mask::FULL)));
+                *count = world.map_or(0, |w| w.count_selected(selected));
             }
             Self::Toggle(changes) => {
                 // Keep job snapshots immutable and invalidate weak overview
