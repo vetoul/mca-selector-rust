@@ -77,10 +77,15 @@ impl Data {
             _ => bail!("{} takes no overlay data", metric.name()),
         }
     }
-    pub fn read(&self, root: &crate::world::Layers, r: Region) -> Result<Box<[i64; 1024]>> {
+    pub fn read(
+        &self,
+        root: &crate::world::Layers,
+        r: Region,
+        scope: crate::overlay::Scope<'_>,
+    ) -> Result<Box<[i64; 1024]>> {
         let layer = match self {
             Self::Blocks(_) => "region",
-            Self::Script(program) => return program.overlay_layers(root, r),
+            Self::Script(program) => return program.overlay_layers(root, r, scope),
             Self::Path { layer, .. } => layer,
         };
         let dir = root.dir(layer);
@@ -90,7 +95,8 @@ impl Data {
         }
         let mut reader = Reader::open(dir, r)?;
         let (mut buf, mut bytes) = (Vec::new(), Vec::new());
-        for i in reader.mask.indices() {
+        for i in scope.mask(reader.mask).indices() {
+            scope.check()?;
             let (_, bytes) = reader.decode_view(i, &mut buf, &mut bytes)?;
             let root: Value = fastnbt::from_bytes(bytes)?;
             values[i] = match self {

@@ -30,6 +30,8 @@ mod markers;
 mod preferences;
 #[path = "preview.rs"]
 mod preview;
+#[path = "statistics.rs"]
+mod statistics;
 #[path = "tag_editor.rs"]
 mod tag_editor;
 #[path = "tools_panel.rs"]
@@ -85,6 +87,8 @@ pub fn launch(path: Option<PathBuf>, dimension: Option<String>, language: Option
 enum Action {
     Job(Command),
     Script(ScriptTarget),
+    Sum,
+    CopySum,
     Filter,
     CancelFilter,
     Grow,
@@ -166,6 +170,11 @@ struct Studio {
     last: Option<(f64, f64)>,
     hover: Option<(i32, i32)>,
     filter: filter_panel::Filter,
+    statistics: Option<(
+        mca_selector::overlay::Overlay,
+        mca_selector::overlay::Statistics,
+    )>,
+    summing: bool,
     filtering: Option<Arc<mca_selector::query::Progress>>,
     editing: Option<Editing>,
     status: String,
@@ -221,6 +230,8 @@ impl Studio {
             last: None,
             hover: None,
             filter: Default::default(),
+            statistics: None,
+            summing: false,
             filtering: None,
             editing: None,
             status: "Choose a Java Edition save to begin".into(),
@@ -286,6 +297,7 @@ impl Studio {
         if self.count == 0 {
             self.tools.limit = false;
         }
+        self.statistics = None;
         self.selected = selection;
     }
     fn change(&mut self, s: Selection) {
@@ -322,11 +334,25 @@ impl Studio {
                     self.busy = false;
                     self.cache_clear = CacheClear::Idle;
                     self.error = false;
+                    let summing = std::mem::take(&mut self.summing);
                     if self.filtering.take().is_some_and(|p| p.cancelled()) {
-                        self.status = "Filter cancelled".into();
+                        self.status = if summing {
+                            "Sum cancelled"
+                        } else {
+                            "Filter cancelled"
+                        }
+                        .into();
                         continue;
                     }
                     match result {
+                        Ok(Update::Statistics(overlay, stats)) => {
+                            if self.map.current().as_ref() == Some(&overlay) {
+                                self.status = "Ready".into();
+                                self.statistics = Some((overlay, stats));
+                            } else {
+                                self.status = "Overlay changed".into();
+                            }
+                        }
                         Ok(Update::Opened(world)) => {
                             self.reset_tiles(win);
                             self.filter.within = false;
@@ -537,6 +563,16 @@ impl Studio {
             Action::Script(target) => {
                 self.start("Loading script…", move || jobs::load_script(target))
             }
+            Action::Sum => self.sum_selection(),
+            Action::CopySum => {
+                if let Some((overlay, stats)) = &self.statistics
+                    && self.map.current().as_ref() == Some(overlay)
+                {
+                    cx.write_to_clipboard(ClipboardItem::new_string(stats.sum.to_string()));
+                    self.status = "Copied total".into();
+                }
+            }
+
             Action::Filter => self.run_filter(false),
             Action::Grow => self.run_filter(true),
             Action::CancelFilter => {
@@ -1056,6 +1092,8 @@ impl Render for Studio {
                 "Cancelling…".into()
             } else if scan.completed() == 0 {
                 self.status.clone()
+            } else if self.summing {
+                format!("Summing   ·   {} / {regions} regions", scan.completed())
             } else if scan.completed() == regions {
                 "Finishing selection…".into()
             } else {
@@ -1067,6 +1105,11 @@ impl Render for Studio {
                 "Rendering terrain   ·   {ready} / {} regions",
                 scene.tiles.len()
             )
+        } else if self.status == "Ready"
+            && let Some((overlay, stats)) = &self.statistics
+            && self.map.current().as_ref() == Some(overlay)
+        {
+            format!("{}   ·   {}", tr("Sum selection"), stats.sum)
         } else if overview && !self.busy && !self.error && self.status == "World ready" {
             "Region coverage   /   Zoom in for terrain".into()
         } else {

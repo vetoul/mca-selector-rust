@@ -146,6 +146,13 @@ fn script_files_preserve_precision_and_reject_invalid_inputs() -> Result<()> {
     fs::write(&path, format!("\u{feff}{template}"))?;
     let text = format!("Script: {}", read()?);
     assert!(Query::parse(&text)?.select(&w, None)?.contains(0, 0));
+    let newline_imports = text.replace(";\n", "\r\n");
+    assert!(
+        Query::parse(&newline_imports)?
+            .select(&w, None)?
+            .contains(0, 0)
+    );
+    assert!(Query::parse(&newline_imports.replace("net.querz.nbt.*", "java.io.File")).is_err());
     assert!(Query::parse(&text.replace("before() {}", "before() {doSomething();}")).is_err());
     assert!(Query::parse(&text.replace("after() { }", "after() {doSomething();}")).is_err());
     assert_eq!(Metric::Script.read(&w.root, Region(0, 0))?[0], 1);

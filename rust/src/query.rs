@@ -22,6 +22,9 @@ pub struct Progress {
     finished: AtomicUsize,
 }
 impl Progress {
+    pub(crate) fn finish_region(&self) {
+        self.finished.fetch_add(1, Ordering::Relaxed);
+    }
     pub fn cancel(&self) {
         self.stopped.store(true, Ordering::Relaxed);
     }
@@ -836,7 +839,7 @@ impl Query {
                 if result.is_ok()
                     && let Some(state) = progress
                 {
-                    state.finished.fetch_add(1, Ordering::Relaxed);
+                    state.finish_region();
                 }
             })
             .collect::<Result<Vec<_>>>()?;

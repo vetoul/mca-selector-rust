@@ -40,6 +40,8 @@ Choose **Replace**, **Add** or **Subtract** before running a filter or loading a
 
 **View** accepts block coordinates such as `120, -40`, chunk addresses such as `c 9 -8` and region addresses such as `r -1 0`. The default activity range is 0 to 12,000 inhabited ticks. Switch metrics with **Next** and choose custom minimum and maximum values. Hover over terrain for the underlying value. PNG export includes the active data overlay, height and shading settings. It omits the grid and selection outlines and leaves gaps between selected chunks transparent. The map samples terrain and activity at up to 16 blocks per pixel across as many as 2,048 visible regions. Above this limit it shows region coverage. Zoom in to 64 visible regions or fewer for full detail and structure markers. **View** also lets you build or clear the terrain cache for selected regions, or for the active dimension if there is no selection. Clearing evicts all stored terrain views of the affected regions. Visible tiles render again immediately. The SQLite cache holds up to 2,048 tiles. Cached terrain and the sample live under `%LOCALAPPDATA%\MCA Selector`.
 
+For **Sum selection**, select chunks, enable **Activity**, then open **View**. Choose an overlay and apply any changes. The sum uses raw values before the gradient is applied and shows the minimum, maximum and number of generated chunks. **Copy total** copies the decimal integer. Press **Esc** to cancel a scan. Changing the selection discards the result. The CLI prints only the total. Omit both the query and CSV to cover the whole dimension. Negative values and totals beyond 64 bits are supported. Errors decoding selected data stop the scan.
+
 **Tools** opens the copy and edit panel. Use **Import folder** to load a source at its original coordinates or copy a selection and press **Ctrl+V** to center it on the map. The gold area shows the source footprint. Set **Source sections** to an inclusive range or leave `:` to import all. The Y controls shift content by 16 blocks per step. Press **Ctrl+V** again to save a new world. Overwrite is off by default. **Limit to selection** clips the destination. On Windows, Ctrl+C copies a selection as CSV with a local reference for pasting between native windows. Large selections use a short summary in place of the CSV. The latest copied source path, dimension and region masks are stored in `%LOCALAPPDATA%\MCA Selector\clipboard.sqlite`. Source paths are never read from clipboard text. The source world must stay available and closed. The same panel can swap two selected chunks, apply field changes and compact a world.
 
 On Windows, **Tools → Copy for Java** places a single MCA Selector 2.9 selection on the clipboard. It includes the local paths of the source dimension's region, POI and entity folders. Only use it when you intend to share those paths. In the Java editor, paste as usual. For the other direction, copy in Java and use **Tools → Paste from Java**. Select the matching source world or dimension when prompted. Rust decodes region masks and ignores all incoming path data. It bounds the selection to generated terrain, then lets you position the import. The Java format is limited to 32 MiB and 200,000 regions. Use selection CSV for other releases and larger transfers.
@@ -57,6 +59,7 @@ Use `mca-selector-cli.exe` from the Windows package. Run `--help` for options. T
 ```powershell
 ./mca-selector-cli.exe -m scan -w WorldCopy
 ./mca-selector-cli.exe -m select -w WorldCopy -q 'InhabitedTime < "1 minute" AND Status = full' -o short.csv
+./mca-selector-cli.exe -m sum -w WorldCopy -s short.csv --overlay-type InhabitedTime
 ./mca-selector-cli.exe -m image -w WorldCopy -s short.csv --render-height 64 -o map.png
 ./mca-selector-cli.exe -m image -w WorldCopy -s short.csv --overlay-type InhabitedTime --overlay-min-value 0 --overlay-max-value 1200 -o heatmap.png
 ./mca-selector-cli.exe -m export -w WorldCopy -s short.csv -o Selected
@@ -132,6 +135,15 @@ The ignored test needs a Direct3D 12 adapter. The package is written to `target/
 ## Coverage and limitations
 
 The Cargo suite uses synthetic fixtures. For an independent check with the [FastAnvil 1.19.4 fixture](https://github.com/owengage/fastnbt/blob/60c7ee0de70c7ce6bfffc553fe372f834c3b32e9/fastanvil/resources/1.19.4.mca), install Python 3.10+, NumPy and nbtlib 2.0.4, then run `python scripts/validate_anvil.py "target/package/MCA Selector/mca-selector-cli.exe" PATH_TO_1.19.4.mca`. The script checks the fixture digest, operates on temporary copies and verifies the saved blocks and properties, untouched chunks, timestamps, heightmap idempotence, structure references and all nine start positions. It also checks 288 structure pieces, six entrances and 44 references in a partial underground transfer.
+
+Use `scripts/OverlayOracle.java` to compare sums against unmodified 2.9 on a terrain-only test fixture. With a JDK, the 2.9 JAR and JavaFX on Windows, run the following from the checkout. Use the same JavaFX module path as the image benchmarks.
+
+```powershell
+javac -cp mcaselector-2.9.jar -d target scripts/OverlayOracle.java
+java --module-path $mods --add-modules javafx.controls,javafx.swing -cp "mcaselector-2.9.jar;target" OverlayOracle "target/package/MCA Selector/mca-selector-cli.exe" "TerrainFixture"
+```
+
+This samples every seventh region slot. All ten totals agree for 2,352 island chunks. On the pinned 1.19.4 fixture, nine agree and Java skips 4,096 deepslate blocks in a single-entry palette without packed data. The oracle reports that exception only for the pinned SHA-256 and the exact known totals. The independent Python verifier checks all 847,495 matching blocks in those 96 chunks. With [upstream change #641](https://github.com/Querz/mcaselector/pull/641) all ten match. These correctness comparisons are separate from performance testing.
 
 Run `python scripts/validate_layers.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar` with nbtlib and NumPy to check entity filtering and byte-for-byte export of three separate region files. The Rust integration tests also exercise alternate import paths, overlays, map export, cache isolation and rollback on conflicts.
 

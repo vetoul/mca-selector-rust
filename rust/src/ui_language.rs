@@ -21,6 +21,8 @@ const LABELS: &[(&str, &str)] = &[
     ("Export chunks", "dialog.export_chunks_confirmation.title"),
     ("WORLD TOOLS", "menu.tools"),
     ("Edit chunk NBT", "menu.tools.edit_nbt"),
+    ("Sum selection", "menu.tools.sum_selection"),
+    ("Copy total", "dialog.error.button.copy_to_clipboard"),
     ("Copy chunks", "menu.selection.copy_chunks"),
     ("Import folder", "menu.tools.import_chunks"),
     ("Overwrite", "dialog.import_selection.overwrite"),

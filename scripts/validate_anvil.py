@@ -82,6 +82,36 @@ def verify(base, heights, gold):
     print(f"Verified {total} records, {selected} selected chunks, {changed:,} replacements")
 
 
+def verify_block_sum(exe, src, work):
+    # Same sparse mask as OverlayOracle.java. Decode every selected section
+    # independently, including palettes that do not have a data array.
+    wanted = {"minecraft:stone", "minecraft:deepslate", "minecraft:sand"}
+    rows, uniform = [], []
+    total = 0
+    for index, _, raw in records(src / REGION):
+        if index % 7:
+            continue
+        rows.append(f"0;0;{index % 32};{index // 32}")
+        for section in parse(raw)["sections"]:
+            if "block_states" not in section:
+                continue
+            names, counts = np.unique(states(section), return_counts=True)
+            hits = sum(int(n) for state, n in zip(names, counts, strict=True)
+                       if json.loads(state)["Name"] in wanted)
+            if hits and "data" not in section["block_states"]:
+                uniform.append((index, int(section["Y"]), hits))
+            total += hits
+    assert uniform == [(518, -1, 4096)]
+    assert (len(rows), total) == (96, 847495)
+    csv = work / "sample.csv"
+    csv.write_text("\n".join(rows), encoding="utf-8")
+    output = subprocess.check_output([exe.resolve(), "-m", "sum", "-w", src, "-s", csv,
+                                      "--overlay-type", "#Blocks", "--overlay-data",
+                                      "stone,deepslate,sand"], text=True)
+    assert int(output) == total
+    print(f"Verified {total:,} blocks across {len(rows)} chunks, including the uniform section")
+
+
 def verify_partial_import(exe, src, work):
     # Move only negative Y sections to a new region in a new world copy.
     # Check references independently of the implementation's structure index.
@@ -174,6 +204,7 @@ def main():
             subprocess.run([args.exe.resolve(), "-m", "change", "-w", src, "-q", "Status = full",
                             "--fields", fields, "-o", work / dest], check=True)
         verify_structures(args.exe, src, work)
+        verify_block_sum(args.exe, src, work)
         verify_partial_import(args.exe, src, work)
         assert (src / REGION).read_bytes() == payload
         verify(src / REGION, work / "heights" / REGION, work / "gold" / REGION)

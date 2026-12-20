@@ -324,13 +324,15 @@ impl Program {
         &self,
         path: &crate::world::Layers,
         r: Region,
+        scope: crate::overlay::Scope<'_>,
     ) -> Result<Box<[i64; 1024]>> {
         let mut values = Box::new([0; 1024]);
         let mut regions = Reader::open(&path.region, r)?;
         let mut entities = sidecar(path, r, "entities", self.mentions("entities"))?;
         let mut poi = sidecar(path, r, "poi", self.mentions("poi"))?;
         let (mut buf, mut bytes) = (Vec::new(), Vec::new());
-        for i in regions.mask.indices() {
+        for i in scope.mask(regions.mask).indices() {
+            scope.check()?;
             let mut load = |reader: Option<&mut Reader>| -> Result<_> {
                 let Some(file) = reader.filter(|f| f.mask.contains(i)) else {
                     return Ok(None);
@@ -373,7 +375,7 @@ fn normalize(text: &str) -> Result<String> {
     let mut body = text.trim();
     while body.starts_with("import ") {
         let (line, tail) = body
-            .split_once(';')
+            .split_once([';', '\n'])
             .context("Expected a terminated import")?;
         ensure!(
             matches!(

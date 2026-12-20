@@ -4,11 +4,69 @@ use crate::{
     overlay_data::Data,
     query::{duration, timestamp},
     region::Reader,
-    selection::Region,
+    selection::{Mask, Region, Selection},
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, de::IgnoredAny};
 use std::{path::Path, sync::Arc};
+
+/// Exact raw overlay statistics. A signed 128-bit accumulator has room
+/// for every possible i64 sample in an addressable Minecraft world.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Statistics {
+    pub count: u64,
+    pub sum: i128,
+    pub min: i64,
+    pub max: i64,
+}
+impl Statistics {
+    fn add(&mut self, value: i64) {
+        if self.count == 0 {
+            self.min = value;
+            self.max = value;
+        }
+        self.count += 1;
+        self.sum += i128::from(value);
+        self.min = self.min.min(value);
+        self.max = self.max.max(value);
+    }
+    fn combine(self, other: Self) -> Self {
+        if self.count == 0 {
+            return other;
+        }
+        if other.count == 0 {
+            return self;
+        }
+        Self {
+            count: self.count + other.count,
+            sum: self.sum + other.sum,
+            min: self.min.min(other.min),
+            max: self.max.max(other.max),
+        }
+    }
+}
+
+/// A viewport reads all generated chunks. A selection scan must never
+/// decompress a record outside the selection, even in script overlays.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Scope<'a> {
+    pub chunks: Option<&'a Mask>,
+    pub progress: Option<&'a crate::query::Progress>,
+}
+
+impl Scope<'_> {
+    pub fn mask(&self, generated: Mask) -> Mask {
+        self.chunks.map_or(generated, |m| m.intersect(generated))
+    }
+    #[inline]
+    pub fn check(&self) -> Result<()> {
+        ensure!(
+            !self.progress.is_some_and(crate::query::Progress::cancelled),
+            "Overlay scan cancelled"
+        );
+        Ok(())
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Metric {
@@ -92,15 +150,16 @@ impl Metric {
         }
     }
     pub fn read(self, root: &Path, r: Region) -> Result<Box<[i64; 1024]>> {
-        self.read_layers(&crate::world::Layers::standard(root), r)
+        self.read_scoped(&crate::world::Layers::standard(root), r, Scope::default())
     }
-    pub(crate) fn read_layers(
+    fn read_scoped(
         self,
         root: &crate::world::Layers,
         r: Region,
+        scope: Scope<'_>,
     ) -> Result<Box<[i64; 1024]>> {
         if let Some(text) = self.default_data() {
-            return Data::parse(self, text)?.read(root, r);
+            return Data::parse(self, text)?.read(root, r, scope);
         }
         let mut region = Reader::open(&root.region, r)?;
         let dir = &root.entities;
@@ -111,7 +170,8 @@ impl Metric {
         };
         let mut values = Box::new([0; 1024]);
         let (mut buf, mut data) = (Vec::new(), Vec::new());
-        for i in region.mask.indices() {
+        for i in scope.mask(region.mask).indices() {
+            scope.check()?;
             if self == Self::Timestamp {
                 values[i] = region.slots[i].timestamp.into();
                 continue;
@@ -185,7 +245,9 @@ impl Overlay {
             low,
             high,
             hues: None,
-            data: None,
+            data: metric
+                .default_data()
+                .map(|text| Arc::new(Data::parse(metric, text).expect("valid built-in overlay"))),
         }
     }
     pub fn parse(metric: Metric, min: &str, max: &str, hues: Option<(f32, f32)>) -> Result<Self> {
@@ -217,10 +279,57 @@ impl Overlay {
         root: &crate::world::Layers,
         r: Region,
     ) -> Result<Box<[i64; 1024]>> {
+        self.read_scoped(root, r, Scope::default())
+    }
+    fn read_scoped(
+        &self,
+        root: &crate::world::Layers,
+        r: Region,
+        scope: Scope<'_>,
+    ) -> Result<Box<[i64; 1024]>> {
         match &self.data {
-            Some(data) => data.read(root, r),
-            None => self.metric.read_layers(root, r),
+            Some(data) => data.read(root, r, scope),
+            None => self.metric.read_scoped(root, r, scope),
         }
+    }
+    pub fn statistics(
+        &self,
+        world: &crate::world::World,
+        selection: &Selection,
+        progress: Option<&crate::query::Progress>,
+    ) -> Result<Statistics> {
+        use anyhow::Context;
+        use rayon::prelude::*;
+        let stats = world
+            .regions
+            .par_iter()
+            .map(|(&r, &generated)| -> Result<Statistics> {
+                let mask = selection.mask(r).intersect(generated);
+                let scope = Scope {
+                    chunks: Some(&mask),
+                    progress,
+                };
+                scope.check()?;
+                let mut stats = Statistics::default();
+                if !mask.is_empty() {
+                    let data = self
+                        .read_scoped(&world.layers, r, scope)
+                        .with_context(|| r.name())?;
+                    for i in mask.indices() {
+                        stats.add(data[i]);
+                    }
+                }
+                if let Some(progress) = progress {
+                    progress.finish_region();
+                }
+                Ok(stats)
+            })
+            .try_reduce(Statistics::default, |a, b| Ok(a.combine(b)))?;
+        ensure!(
+            !progress.is_some_and(crate::query::Progress::cancelled),
+            "Overlay scan cancelled"
+        );
+        Ok(stats)
     }
     pub fn color(&self, value: i64) -> u32 {
         let span = i128::from(self.high) - i128::from(self.low);

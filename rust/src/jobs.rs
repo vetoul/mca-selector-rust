@@ -55,6 +55,10 @@ pub fn load_script(target: ScriptTarget) -> Result<Update> {
 }
 
 pub enum Update {
+    Statistics(
+        mca_selector::overlay::Overlay,
+        mca_selector::overlay::Statistics,
+    ),
     Script(ScriptTarget, String, String),
     Opened(Arc<World>),
     Selection(Arc<Selection>, Selection),

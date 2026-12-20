@@ -317,6 +317,7 @@ impl Studio {
                             ))
                             .child(button(cx, "Turn off", Action::Heat(false), false)),
                     )
+                    .when(self.map.active, |d| d.child(self.sum_panel(cx)))
                     .child(divider())
                     .child(label("TERRAIN SHADING"))
                     .child(
@@ -373,7 +374,22 @@ impl Studio {
 }
 #[cfg(test)]
 mod tests {
-    use super::location;
+    use super::{Metric, Overlay, Settings, location};
+    #[test]
+    fn preset_and_panel_describe_the_same_metric() -> anyhow::Result<()> {
+        for metric in Metric::ALL {
+            let overlay = Overlay::preset(metric);
+            let map = Settings {
+                low: overlay.low.to_string(),
+                high: overlay.high.to_string(),
+                data: metric.default_data().unwrap_or_default().into(),
+                overlay,
+                ..Default::default()
+            };
+            assert_eq!(map.parsed()?, map.overlay);
+        }
+        Ok(())
+    }
     #[test]
     fn jump_coordinates() {
         assert_eq!(location("-16, 4").unwrap(), (-1., 0.25));

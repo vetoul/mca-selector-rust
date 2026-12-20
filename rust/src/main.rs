@@ -32,6 +32,8 @@ enum Mode {
     #[value(name = "printMissingTranslations")]
     PrintMissingTranslations,
     Scan,
+    /// Sum unscaled overlay values over the selected generated chunks.
+    Sum,
     Select,
     Image,
     Cache,
@@ -122,7 +124,7 @@ struct Args {
     render_water_shade: bool,
     #[arg(long,default_value_t=true,action=clap::ArgAction::Set)]
     render_height_shade: bool,
-    #[arg(long,requires_all=["overlay_min_value","overlay_max_value"])]
+    #[arg(long)]
     overlay_type: Option<String>,
     /// Comma-separated block IDs for #Blocks or an NBT path for Path.
     #[arg(long, requires = "overlay_type")]
@@ -233,12 +235,12 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
     }
     if let Some(path) = &args.overlay_script {
         anyhow::ensure!(
-            args.mode == Some(Mode::Image)
+            matches!(args.mode, Some(Mode::Image | Mode::Sum))
                 && args
                     .overlay_type
                     .as_ref()
                     .is_some_and(|m| m.eq_ignore_ascii_case("Script")),
-            "Use --overlay-type Script in image mode"
+            "Use --overlay-type Script in image or sum mode"
         );
         args.overlay_data = Some(read_file(path)?);
     }
@@ -286,19 +288,24 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
     let overlay = if let Some(metric) = args.overlay_type.as_deref() {
         use mca_selector::overlay::{Metric, Overlay};
         anyhow::ensure!(
-            args.mode == Some(Mode::Image),
-            "overlay options require image mode"
+            matches!(args.mode, Some(Mode::Image | Mode::Sum)),
+            "overlay options require image or sum mode"
         );
-        let overlay = Overlay::parse(
-            Metric::parse(metric)?,
-            args.overlay_min_value
-                .as_deref()
-                .context("missing minimum")?,
-            args.overlay_max_value
-                .as_deref()
-                .context("missing maximum")?,
-            Some((args.overlay_min_hue, args.overlay_max_hue)),
-        )?;
+        let metric = Metric::parse(metric)?;
+        let overlay = if args.mode == Some(Mode::Sum) {
+            Overlay::preset(metric)
+        } else {
+            Overlay::parse(
+                metric,
+                args.overlay_min_value
+                    .as_deref()
+                    .context("missing minimum")?,
+                args.overlay_max_value
+                    .as_deref()
+                    .context("missing maximum")?,
+                Some((args.overlay_min_hue, args.overlay_max_hue)),
+            )?
+        };
         Some(match args.overlay_data.as_deref() {
             Some(data) => overlay.with_data(data)?,
             None if overlay.metric.default_data().is_some() => {
@@ -397,6 +404,7 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
                         | Mode::Import
                         | Mode::Change
                         | Mode::Image
+                        | Mode::Sum
                         | Mode::Cache
                         | Mode::ClearCache
                 )
@@ -446,6 +454,12 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
                 let count = Tiles::open_world(&world, &db, display)?.clear(&selected)?;
                 println!("Cleared {count} cached tiles");
             }
+        }
+        Some(Mode::Sum) => {
+            let stats = overlay
+                .context("--overlay-type required for sum")?
+                .statistics(&world, &selected, None)?;
+            println!("{}", stats.sum);
         }
         Some(Mode::Image) => mca_selector::tiles::export_with_overlay(
             &world,
