@@ -233,12 +233,13 @@ impl Studio {
                     .text_color(rgb(ACCENT))
                     .truncate()
                     .child(format!(
-                        "{}   ·   Radius {}",
-                        if self.filter.within {
+                        "{}   ·   {} {}",
+                        tr(if self.filter.within {
                             "Selection only"
                         } else {
-                            "Whole world"
-                        },
+                            "Whole dimension"
+                        }),
+                        tr("Radius"),
                         self.filter.radius
                     )),
             );

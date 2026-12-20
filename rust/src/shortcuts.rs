@@ -2,51 +2,7 @@
 //! have handled their own shortcuts.
 use super::*;
 
-#[derive(Clone, Copy)]
-pub(super) enum Scope {
-    Dimension,
-    Visible,
-    Selected,
-}
-impl Scope {
-    fn mask(self, studio: &Studio) -> Option<Arc<Selection>> {
-        match self {
-            Self::Dimension => Some(Arc::new(Selection {
-                inverted: true,
-                ..Selection::default()
-            })),
-            Self::Selected => (studio.count > 0).then(|| studio.selected.clone()),
-            Self::Visible => {
-                let world = studio.world.as_ref()?;
-                let [left, top, right, bottom] = studio.camera.region_bounds();
-                let mut visible = Selection::default();
-                for x in left..=right {
-                    for (&r, &mask) in world.regions.range(Region(x, top)..=Region(x, bottom)) {
-                        visible.set_mask(r, mask);
-                    }
-                }
-                (!visible.regions.is_empty()).then(|| Arc::new(visible))
-            }
-        }
-    }
-}
-
 impl Studio {
-    pub(super) fn clear_cache(&mut self, scope: Scope) {
-        if self.busy {
-            return;
-        }
-        let Some(world) = self.world.clone() else {
-            return;
-        };
-        let Some(regions) = scope.mask(self) else {
-            self.status = "No regions in this area".into();
-            return;
-        };
-        self.cache_clear = CacheClear::Waiting(world, regions);
-        self.busy = true;
-        self.status = "Waiting for active renders…".into();
-    }
     pub(super) fn focus_panel(&mut self, field: Field, win: &mut Window, cx: &mut Context<Self>) {
         if self.world.is_none() {
             return;

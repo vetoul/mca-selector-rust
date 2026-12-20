@@ -266,6 +266,10 @@ mod tests {
                 "Use #RRGGBB or add two digits for opacity, from 00 to FF.",
                 &["#RRGGBB", "00", "FF"][..],
             ),
+            (
+                "Region coverage   ·   Ctrl+click to zoom to terrain",
+                &["Ctrl+"][..],
+            ),
             ("VALUE IN SNBT", &["SNBT"][..]),
         ] {
             for (i, lang) in LANGUAGES.iter().enumerate().skip(1) {

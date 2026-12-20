@@ -3,6 +3,7 @@
 //! selected starts that survive extraction, and the destination starts removed
 //! by this overwrite. Keep unselected destinations outside the transfer intact.
 use crate::{
+    nbt_wire::{Records, SectionEdits, Start},
     query::get,
     region::Reader,
     relocate::Transfer,
@@ -42,11 +43,11 @@ impl Plan {
         Ok(Self { import, remove })
     }
 
-    pub fn source(&self, t: &mut Tags, slice: &Sections) -> Result<()> {
-        filter(t, slice, Side::Source, &self.import)
+    pub fn source(&self, t: &mut Tags, slice: &Sections, records: &mut Records) -> Result<()> {
+        filter(t, slice, Side::Source, &self.import, records)
     }
-    pub fn destination(&self, t: &mut Tags, slice: &Sections) -> Result<()> {
-        filter(t, slice, Side::Destination, &self.remove)
+    pub fn destination(&self, t: &mut Tags, slice: &Sections, records: &mut Records) -> Result<()> {
+        filter(t, slice, Side::Destination, &self.remove, records)
     }
 }
 
@@ -86,7 +87,7 @@ fn index(
                     if invalid(&start) {
                         continue;
                     }
-                    let keep = retain(&mut start, slice, side)
+                    let keep = retain(&mut start, slice, side, None)
                         .with_context(|| format!("structure {key} in {:?} slot {slot}", region))?;
                     if keep == (side == Side::Source) {
                         affected.push(canonical(&key));
@@ -153,7 +154,12 @@ fn fit_bounds(start: &mut Tags) -> Result<()> {
     Ok(())
 }
 
-fn retain(start: &mut Value, slice: &Sections, side: Side) -> Result<bool> {
+fn retain(
+    start: &mut Value,
+    slice: &Sections,
+    side: Side,
+    mut order: Option<&mut Start>,
+) -> Result<bool> {
     if invalid(start) {
         return Ok(side == Side::Destination);
     }
@@ -174,7 +180,11 @@ fn retain(start: &mut Value, slice: &Sections, side: Side) -> Result<bool> {
     };
     let total = items.len();
     for child in std::mem::take(items) {
-        if included(bounds(&child)?, slice, side)? {
+        let keep = included(bounds(&child)?, slice, side)?;
+        if let Some(map) = order.as_deref_mut() {
+            map.children.push(keep.then_some(items.len() as u32));
+        }
+        if keep {
             items.push(child);
         }
     }
@@ -187,7 +197,13 @@ fn retain(start: &mut Value, slice: &Sections, side: Side) -> Result<bool> {
     Ok(true)
 }
 
-fn filter(t: &mut Tags, slice: &Sections, side: Side, index: &Starts) -> Result<()> {
+fn filter(
+    t: &mut Tags,
+    slice: &Sections,
+    side: Side,
+    index: &Starts,
+    records: &mut Records,
+) -> Result<()> {
     for key in ["structures", "Structures"] {
         let Some(node) = t.get_mut(key) else {
             continue;
@@ -201,7 +217,9 @@ fn filter(t: &mut Tags, slice: &Sections, side: Side, index: &Starts) -> Result<
                     bail!("invalid structure starts")
                 };
                 for (id, mut start) in std::mem::take(starts) {
-                    if retain(&mut start, slice, side)? {
+                    let order = records.start(key, name, &id);
+                    order.removed = !retain(&mut start, slice, side, Some(order))?;
+                    if !order.removed {
                         starts.insert(id, start);
                     }
                 }
@@ -235,12 +253,19 @@ fn filter(t: &mut Tags, slice: &Sections, side: Side, index: &Starts) -> Result<
     Ok(())
 }
 
-fn merge_start(existing: &mut Value, incoming: Value) -> Result<()> {
+fn merge_start(
+    existing: &mut Value,
+    incoming: Value,
+    old_order: &mut Start,
+    new_order: &mut Start,
+) -> Result<()> {
     if invalid(existing) {
+        old_order.removed = true;
         *existing = incoming;
         return Ok(());
     }
     if *existing == incoming {
+        new_order.removed = true;
         return Ok(());
     }
     let (Value::Compound(old), Value::Compound(mut new)) = (existing, incoming) else {
@@ -265,6 +290,7 @@ fn merge_start(existing: &mut Value, incoming: Value) -> Result<()> {
     for (i, child) in dst.iter().enumerate() {
         known.insert(bounds(child)?, i);
     }
+    let mut indices = Vec::with_capacity(src.len());
     for child in src {
         let bb = bounds(&child)?;
         if let Some(&index) = known.get(&bb) {
@@ -272,11 +298,14 @@ fn merge_start(existing: &mut Value, incoming: Value) -> Result<()> {
                 dst[index] == child,
                 "conflicting structure pieces at {bb:?}"
             );
+            indices.push(None);
         } else {
+            indices.push(Some(dst.len() as u32));
             known.insert(bb, dst.len());
             dst.push(child);
         }
     }
+    new_order.appended(&indices);
     fit_bounds(old)
 }
 
@@ -290,7 +319,7 @@ fn compound<'a>(t: &'a mut Tags, key: &str) -> Result<&'a mut Tags> {
     Ok(body)
 }
 
-pub(crate) fn merge(src: &mut Tags, dst: &mut Tags) -> Result<()> {
+pub(crate) fn merge(src: &mut Tags, dst: &mut Tags, edits: &mut SectionEdits) -> Result<()> {
     for parent in ["structures", "Structures"] {
         let Some(Value::Compound(mut incoming)) = src.remove(parent) else {
             continue;
@@ -317,12 +346,25 @@ pub(crate) fn merge(src: &mut Tags, dst: &mut Tags) -> Result<()> {
                     seen.insert(family.clone()),
                     "ambiguous incoming structure keys for {name}"
                 );
-                let Some(old) = spelling.get(&family).and_then(|key| entries.get_mut(key)) else {
+                let Some(old_name) = spelling.get(&family) else {
                     entries.insert(name, entry);
                     continue;
                 };
+                let old = entries
+                    .get_mut(old_name)
+                    .context("missing destination structure")?;
                 if key.eq_ignore_ascii_case("starts") {
-                    merge_start(old, entry).with_context(|| format!("structure {name}"))?;
+                    let new_order = edits.source.start(parent, key, &name);
+                    if *old_name != name {
+                        new_order.renamed = Some(cesu8::to_java_cesu8(old_name).into_owned());
+                    }
+                    merge_start(
+                        old,
+                        entry,
+                        edits.destination.start(parent, key, old_name),
+                        new_order,
+                    )
+                    .with_context(|| format!("structure {name}"))?;
                 } else {
                     let (Value::LongArray(a), Value::LongArray(b)) = (old, entry) else {
                         bail!("invalid reference array");
@@ -357,7 +399,7 @@ mod tests {
             let (Value::Compound(mut src), Value::Compound(mut dst)) = (source, destination) else {
                 unreachable!()
             };
-            assert!(merge(&mut src, &mut dst).is_err());
+            assert!(merge(&mut src, &mut dst, &mut SectionEdits::default()).is_err());
         }
     }
 }

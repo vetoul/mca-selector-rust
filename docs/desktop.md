@@ -8,6 +8,8 @@ This guide follows the source tree. If you downloaded a preview, use the guide t
 
 Open **MCA Selector.exe**, then choose **Open world** or **Try sample world**. The sample is generated locally. Choose a folder containing a Java save, a dimension directory or a standalone region directory. Use **Switch dimension** when multiple dimensions are present.
 
+Open the whole save and choose **Switch dimension** to include the other dimensions and level metadata in a copy. Opening a dimension folder or its `region` directory directly limits the copy to that dimension. If the enclosing save has `level.dat`, the editor recognizes `DIM-1`, `DIM1` and `dimensions/<namespace>/<path>` when translating dimension-specific references. A detached folder with no identifying save defaults to the Overworld.
+
 **Saves folder** on the welcome screen or under **View → World** sets the starting folder for opening worlds, importing chunks and locating the source of a Java clipboard selection. Choose **Reset** for automatic detection. If your folder is unavailable, the dialog tries `%APPDATA%\.minecraft\saves` and then the Windows default. This preference only changes where input dialogs start. It never opens a save or sets an output folder.
 
 **Open recent** (Ctrl+Shift+O or the arrow beside **Open world**) remembers the last ten opened world paths and dimensions in `%LOCALAPPDATA%\MCA Selector\recent.sqlite`. Choose **Clear** in that panel to forget the list. Entries stay local and are accessed only when you open one. The app never automatically reopens the last world.
@@ -78,6 +80,8 @@ Click a field to select its contents. Click again to place the caret, double-cli
 
 ## Select and filter chunks
 
+The selection count includes only generated chunks. In a large world, **<0.1%** means at least one chunk is selected and **>99.9%** means some chunks are still unselected. Only a complete selection shows **100.0%**.
+
 Choose **Replace**, **Add** or **Subtract** before running a filter or loading a CSV. The operation preserves inverted selections and applies in a single undo step. **Options** lets you restrict the search to selected chunks or expand matches by a radius. **Grow current selection** expands the existing generated chunks without running the filter.
 
 During a scan, the status bar shows the current operation and how many regions have been checked. **Linking structures** means all regions have been read and the editor is following the links between them. Press **Esc** to discard the pending result.
@@ -110,7 +114,9 @@ Under **View → Style → Selection**, choose separate highlight colors for chu
 
 The map samples terrain and activity at up to 16 blocks per pixel across as many as 8,192 visible regions. Above this limit or below eight pixels per region, the map switches to a coverage image capped at 4 MiB. Fit includes even widely separated outposts. On sparse maps, blue marks occupied regions and green marks selected regions. In region mode, Ctrl+click a location or hover over it and press Ctrl+0 to jump to 100% zoom. Zoom in to 64 visible regions or fewer for full detail and structure markers.
 
-**View → World** also lets you build or clear the terrain cache for selected regions, or for the active dimension if there is no selection. Clearing evicts all stored terrain views of the affected regions. Visible tiles render again immediately. The SQLite cache holds up to 2,048 detail tiles and 8,192 small previews independently. Cached terrain and the sample live under `%LOCALAPPDATA%\MCA Selector`.
+**View → World** lets you build or clear the terrain cache for selected regions. With no selection, it applies to the active dimension. The SQLite cache holds up to 2,048 detail tiles and 8,192 small previews. Cached terrain and the sample live under `%LOCALAPPDATA%\MCA Selector`.
+
+Press **Ctrl+K** to clear the visible area, **Ctrl+J** to clear regions with at least one selected chunk, or **Ctrl+Shift+K** to clear this dimension. The command uses the area you chose when you pressed the keys, even if you pan while a render finishes. It clears every zoom and style in that area, keeps other regions cached and redraws visible tiles.
 
 For **Sum selection**, select chunks, enable **Activity**, then open **View → Overlay**. Choose an overlay and apply any changes. The sum uses raw values before the gradient is applied and shows the minimum, maximum and number of generated chunks. **Copy total** copies the decimal integer. Press **Esc** to cancel a scan. Changing the selection discards the result. The CLI prints only the total. Omit both the query and CSV to cover the whole dimension. Negative values and totals beyond 64 bits are supported. Errors decoding selected data stop the scan.
 

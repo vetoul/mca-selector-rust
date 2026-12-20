@@ -185,3 +185,41 @@ fn overflow_in_a_nested_target_rolls_back_the_whole_paste() -> Result<()> {
     assert_eq!(read(&path, "entities", 0, 0)?, data);
     Ok(())
 }
+
+#[test]
+fn standalone_dimension_inputs_translate_only_matching_references() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let base = temp.path().join("world");
+    mca_selector::fixture::generate(&base, 1, false)?;
+    let src = base.join("DIM-1");
+    let dst = base.join("dimensions/test/sky/moon");
+    let out = temp.path().join("copy");
+    fs::create_dir_all(dst.join("region"))?;
+    let from = "minecraft:the_nether";
+    let to = "test:sky/moon";
+    write(
+        &src,
+        "region",
+        nbt!({"DataVersion":4440,"xPos":0,"zPos":0,
+        "block_entities":tiles(3,10,8,from)}),
+    )?;
+    let old = fs::read(src.join("region/r.0.0.mca"))?;
+    let input = World::open(&src.join("region"))?;
+    apply(
+        &World::open(&dst)?,
+        &one(),
+        Edit::Paste {
+            source: &input,
+            overwrite: false,
+            offset: (1, -1),
+            destination: None,
+            sections: None,
+        },
+        &out,
+    )?;
+    assert_eq!(fs::read(src.join("region/r.0.0.mca"))?, old);
+    assert!(!out.join("level.dat").exists());
+    let moved = read(&out, "region", 1, -1)?;
+    assert_eq!(get(&moved, "block_entities"), Some(&tiles(19, 10, -8, to)));
+    Ok(())
+}

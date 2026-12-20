@@ -306,10 +306,11 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
         } else if cut.contains(i) {
             let codec = reader.decode(j, &mut buf, &mut nbt)?;
             let mut value = fastnbt::from_bytes(&nbt)?;
+            let mut records = crate::nbt_wire::Records::default();
             sections
                 .context("missing vertical range")?
-                .cut(&mut value, layer)?;
-            writer.encode(&mut buf, &crate::nbt_wire::encode(&value, &nbt)?, codec)?;
+                .cut(&mut value, layer, &mut records)?;
+            writer.encode(&mut buf, &records.encode(&value, &nbt)?, codec)?;
             new_record = true;
         } else if origin != destination
             || (slots[i].is_some()

@@ -1,5 +1,8 @@
 //! Inclusive vertical section ranges and the records tied to each section.
-use crate::heights::Span;
+use crate::{
+    heights::Span,
+    nbt_wire::{Records, SectionEdits},
+};
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::Value;
 use std::collections::HashMap;
@@ -179,21 +182,37 @@ impl Sections {
             Role::Clear => !self.contains(y),
         }
     }
-    pub(crate) fn clear(&self, root: &mut Value, layer: &str) -> Result<bool> {
-        let (changed, span) = self.retain(root, layer, Role::Clear)?;
+    pub(crate) fn clear(
+        &self,
+        root: &mut Value,
+        layer: &str,
+        records: &mut Records,
+    ) -> Result<bool> {
+        let (changed, span) = self.retain(root, layer, Role::Clear, records)?;
         if changed && layer == "region" {
             span.refresh(body(root)?)?;
         }
         Ok(changed)
     }
-    pub(crate) fn extract(&self, root: &mut Value, layer: &str) -> Result<Span> {
-        Ok(self.retain(root, layer, Role::Source)?.1)
+    pub(crate) fn extract(
+        &self,
+        root: &mut Value,
+        layer: &str,
+        records: &mut Records,
+    ) -> Result<Span> {
+        Ok(self.retain(root, layer, Role::Source, records)?.1)
     }
-    pub(crate) fn cut(&self, root: &mut Value, layer: &str) -> Result<()> {
-        let (_, span) = self.retain(root, layer, Role::Destination)?;
+    pub(crate) fn cut(&self, root: &mut Value, layer: &str, records: &mut Records) -> Result<()> {
+        let (_, span) = self.retain(root, layer, Role::Destination, records)?;
         span.refresh(body(root)?)
     }
-    fn retain(&self, root: &mut Value, layer: &str, role: Role) -> Result<(bool, Span)> {
+    fn retain(
+        &self,
+        root: &mut Value,
+        layer: &str,
+        role: Role,
+        records: &mut Records,
+    ) -> Result<(bool, Span)> {
         let span = if layer == "region" {
             Span::read(root)?
         } else {
@@ -207,10 +226,12 @@ impl Sections {
                 let Value::Compound(map) = sections else {
                     bail!("invalid POI sections")
                 };
+                let moved = records.poi();
                 for (k, v) in std::mem::take(map) {
                     let y = i32::from(k.parse::<i8>()?);
                     if self.included(y, role) {
                         let to = i8::try_from(y + dy).context("POI section overflow")?;
+                        moved.insert(k, to.to_string());
                         ensure!(
                             map.insert(to.to_string(), v).is_none(),
                             "duplicate POI section"
@@ -238,7 +259,8 @@ impl Sections {
                 bail!("expected list for {name}")
             };
             let mut seen = std::collections::HashSet::new();
-            for mut entry in std::mem::take(items) {
+            let moves = records.list(name, items.len());
+            for (old, mut entry) in std::mem::take(items).into_iter().enumerate() {
                 let y = index(&entry, name)?;
                 let keep = self.included(y, role);
                 if !keep {
@@ -248,7 +270,10 @@ impl Sections {
                     continue;
                 }
                 if matches!(name, "sections" | "Sections") {
-                    ensure!(seen.insert(y), "duplicate terrain section {y}");
+                    ensure!(
+                        moves.len() == 1 || seen.insert(y),
+                        "duplicate terrain section {y}"
+                    );
                     let Value::Compound(section) = &mut entry else {
                         bail!("invalid section")
                     };
@@ -280,6 +305,7 @@ impl Sections {
                         );
                     }
                 }
+                moves[old] = Some(items.len() as u32);
                 items.push(entry);
             }
         }
@@ -291,22 +317,26 @@ impl Sections {
                         bail!("invalid {name}")
                     };
                     let old = std::mem::replace(rows, vec![Value::List(vec![]); rows.len()]);
+                    let moves = records.list(name, old.len());
                     for (i, entry) in old.into_iter().enumerate() {
                         let Value::List(ref items) = entry else {
                             bail!("invalid sublist in {name}")
                         };
-                        if items.is_empty() {
-                            continue;
-                        }
                         if self.included(
                             bottom.checked_add(i as i32).context("height overflow")?,
                             role,
                         ) {
-                            let to = usize::try_from(i as i32 + dy)?;
-                            *rows
-                                .get_mut(to)
-                                .context("post-processing data outside height range")? = entry;
-                        } else {
+                            let to = (i as i32 + dy) as usize;
+                            if let Some(row) = rows.get_mut(to) {
+                                moves[i] = Some(to as u32);
+                                *row = entry;
+                            } else {
+                                ensure!(
+                                    items.is_empty(),
+                                    "post-processing data outside height range"
+                                );
+                            }
+                        } else if !items.is_empty() {
                             changed = true;
                         }
                     }
@@ -325,6 +355,7 @@ impl Sections {
         dest: &mut Value,
         layer: &str,
         span: Span,
+        edits: &mut SectionEdits,
     ) -> Result<()> {
         use crate::query::get;
         ensure!(
@@ -335,7 +366,7 @@ impl Sections {
             get(source, "Level").is_some() == get(dest, "Level").is_some(),
             "incompatible section layouts"
         );
-        let (_, other) = self.retain(dest, layer, Role::Destination)?;
+        let (_, other) = self.retain(dest, layer, Role::Destination, &mut edits.destination)?;
         ensure!(span.min == other.min, "different dimension minimum heights");
         ensure!(span.grid == other.grid, "incompatible legacy biome grids");
         let (s, d) = (body(source)?, body(dest)?);
@@ -357,16 +388,15 @@ impl Sections {
                 else {
                     bail!("invalid destination list")
                 };
+                let split = to.len();
                 to.append(&mut entries);
-                if matches!(name, "sections" | "Sections") {
-                    to.sort_by_key(|item| get(item, "Y").and_then(Value::as_i64));
-                }
+                edits.append(name, split, to)?;
             }
         }
         if layer == "region" {
             let bottom = span.min;
             self.merge_biomes(s, d, span)?;
-            crate::structure_slice::merge(s, d)?;
+            crate::structure_slice::merge(s, d, edits)?;
             for &name in INDEXED {
                 if let Some(Value::List(rows)) = s.remove(name) {
                     let Value::List(to) = d

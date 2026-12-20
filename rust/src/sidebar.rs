@@ -114,7 +114,7 @@ impl Studio {
                     div()
                         .text_size(px(12.))
                         .text_color(rgb(ACCENT))
-                        .child(format!("{:.1}%", coverage * 100.)),
+                        .child(ui_numbers::selected(self.count, total)),
                 ),
             )
             .child(

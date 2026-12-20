@@ -50,15 +50,6 @@ impl Camera {
         self.x = self.x.clamp(-128_000_032., 128_000_032.);
         self.z = self.z.clamp(-128_000_032., 128_000_032.);
     }
-    pub fn percentage(self) -> String {
-        let p = self.scale * 100. / 16.;
-        match p {
-            ..0.01 => "<0.01%".into(),
-            ..0.1 => format!("{p:.2}%"),
-            ..1. => format!("{p:.1}%"),
-            _ => format!("{p:.0}%"),
-        }
-    }
     pub fn fit(&mut self, world: &World) {
         if let Some((a, b)) = world.chunk_bounds() {
             self.x = (a.0 + b.0 + 1) as f64 * 0.5;

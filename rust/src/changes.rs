@@ -228,8 +228,9 @@ impl Changes {
         } else {
             None
         };
+        let mut records = crate::nbt_wire::Records::default();
         let mut changed = match &self.clear {
-            Some(sections) => sections.clear(&mut root, layer)?,
+            Some(sections) => sections.clear(&mut root, layer, &mut records)?,
             None => false,
         };
         if let Some(program) = script {
@@ -280,13 +281,14 @@ impl Changes {
         if layer == "poi"
             && let (Some(replacements), Some(terrain)) = (&self.replacements, terrain)
         {
-            changed |= replacements.poi(body, terrain, chunk)?;
+            changed |= replacements.poi(body, terrain, chunk, &mut records)?;
         }
         if self.entities {
             for name in ["Entities", "entities"] {
                 if let Some(Value::List(items)) = body.get_mut(name)
                     && !items.is_empty()
                 {
+                    records.clear(name);
                     items.clear();
                     changed = true;
                 }
@@ -307,7 +309,7 @@ impl Changes {
                 changed = true;
             }
             let replaced = match &self.replacements {
-                Some(rules) => rules.replace(body, version, chunk, legacy)?,
+                Some(rules) => rules.replace(body, version, chunk, legacy, &mut records)?,
                 None => false,
             };
             changed |= replaced;
@@ -343,7 +345,7 @@ impl Changes {
         if !changed {
             return Ok(None);
         }
-        crate::nbt_wire::encode(&root, nbt).map(Some)
+        records.encode(&root, nbt).map(Some)
     }
 }
 

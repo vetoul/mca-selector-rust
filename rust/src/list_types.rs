@@ -11,6 +11,7 @@ pub(crate) enum IndexEdit {
 
 pub(crate) enum ListEdit<'p> {
     Unchanged,
+    Records(&'p super::Records, bool),
     Entries {
         parent: &'p [String],
         from: usize,
@@ -47,6 +48,9 @@ impl<'p> ListEdit<'p> {
     }
 
     pub(super) fn empties(&self, path: &[Step<'_>]) -> bool {
+        if let Self::Records(records, _) = self {
+            return records.list_root(path);
+        }
         matches!(self, Self::Entries{parent,edit:IndexEdit::Remove,..}
             if parent.len()==path.len() && matches(path,parent))
     }
@@ -56,6 +60,7 @@ impl<'p> ListEdit<'p> {
     pub(super) fn remap<'a>(&'a self, path: &mut Vec<Step<'a>>) -> bool {
         match self {
             Self::Unchanged => {}
+            Self::Records(records, incoming) => return records.remap(path, *incoming),
             Self::Keys { parent, from, to } if matches(path, parent) => {
                 if path[parent.len()..]
                     .iter()

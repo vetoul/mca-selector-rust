@@ -160,6 +160,41 @@ fn collect_dimensions(
     }
     Ok(())
 }
+
+/// A dimension opened by itself is still the root of the requested copy.
+/// Infer its ID only from an enclosing save, without indexing any siblings.
+/// This matters when relocating dimension-qualified positions during paste.
+fn standalone_id(root: &Path) -> Option<String> {
+    if root.join("level.dat").try_exists().ok()? {
+        return None;
+    }
+    let parent = root.parent()?;
+    let vanilla = match root.file_name()?.to_str()? {
+        "DIM-1" => Some("minecraft:the_nether"),
+        "DIM1" => Some("minecraft:the_end"),
+        _ => None,
+    };
+    if let Some(id) = vanilla
+        && parent.join("level.dat").is_file()
+    {
+        return Some(id.into());
+    }
+    for folder in parent.ancestors().skip(1) {
+        if folder.file_name().is_some_and(|n| n == "dimensions")
+            && folder.parent()?.join("level.dat").is_file()
+        {
+            let mut parts = root.strip_prefix(folder).ok()?.iter();
+            let namespace = parts.next()?.to_str()?;
+            let path = parts
+                .map(|p| p.to_str())
+                .collect::<Option<Vec<_>>>()?
+                .join("/");
+            return Some(format!("{namespace}:{path}"));
+        }
+    }
+    None
+}
+
 impl World {
     pub fn open(path: &Path) -> Result<Self> {
         Self::open_dimension(path, None)
@@ -180,8 +215,9 @@ impl World {
             path
         };
         let mut dimensions = Vec::new();
+        let direct = standalone_id(&base);
         for (id, dir) in [
-            ("minecraft:overworld", ""),
+            (direct.as_deref().unwrap_or("minecraft:overworld"), ""),
             ("minecraft:the_nether", "DIM-1"),
             ("minecraft:the_end", "DIM1"),
         ] {

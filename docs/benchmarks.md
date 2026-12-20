@@ -123,6 +123,14 @@ The extra ID scan costs time on this fixture, which has no live entities. It pre
 
 These are medians of 14 alternating pairs after a warmup, comparing [`5f50268`](https://github.com/vetoul/mca-selector-rust/commit/5f50268) with [`a4a49fd`](https://github.com/vetoul/mca-selector-rust/commit/a4a49fd). The sequential ranges overlap. Streaming requires a full selection, no free sectors and no pending changes to the records in that layer.
 
+### Vertical imports
+
+On 4,096 generated chunks, copying section 3 down to section 2 took a median **110.48 ms in the packaged Rust CLI and 1,143.29 ms in Java 2.9**. Both CLIs used four processing workers, two writers and fresh identical copies. The six timed runs followed a warmup and reversed launch order each round. Timings include application startup and writing the result. Fixture creation and verification are separate.
+
+Every output retained section 3, added the expected section 2 and matched the chunk timestamps, slots, block states, biomes and remaining fields. The check accepts Java’s extra empty tick and block entity lists and differences in section ordering. A second test shifts upward. This fixture stores only one terrain section per chunk. Rust copied all 4,096 sections up to section 4, while Java 2.9 kept only the original sections. The upward case is excluded from the timing comparison.
+
+Run `python scripts/benchmark_sections.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar` with nbtlib and NumPy. To include an earlier Rust build in the same trials, add `--baseline PATH_TO_PREVIOUS_CLI`.
+
 ## Desktop tile generation
 
 The Windows build using [conic-worldmap 6e38b46](https://github.com/vetoul/conic-worldmap/commit/6e38b462244235a5334f3d21ae7617aaa86d646c) rendered every pixel identically to Java 2.9 in 70 paired trials. Both renderers read the same temporary region file. The island fixture has 1,024 generated chunks. The [FastAnvil fixture](testing.md#terrain-and-overlays) has 676 chunks from 1.19.4, including incomplete terrain.
@@ -190,6 +198,17 @@ A separate 12-worker test used 4,194,304 generated chunks on disk. After buildin
 $env:MCA_SELECTOR_SCALE_FIXTURE = (Resolve-Path target/scale-world).Path # generated with --side 64
 $env:RAYON_NUM_THREADS = '12'
 cargo test --release --locked --no-default-features --test filter_index time_threshold_edits -- --ignored --nocapture
+```
+
+## Clearing the map cache
+
+Eight pairs of Rust release builds alternated launch order. For a sparse overview spanning 8,510,641 region columns, the UI previously spent a median 85.22 ms looking up two regions. Capturing the four bounds took less than a microsecond. This measures only the UI preparation step, excluding pending renders, SQLite and redrawing. The new test batches 16,384 snapshots per timing sample for clock resolution.
+
+In a separate temporary SQLite cache with 2,048 detail images and 8,192 previews, clearing a single region with two images fell from 1.109 to 0.127 ms. Each launch used the median of 19 clears after three warmups. Clearing the remaining 2,516 images in that dimension fell from 61.56 to 58.17 ms. Each run verified the other world still had 7,680 entries. These timings use synthetic 8 KiB and 1 KiB payloads.
+
+```powershell
+cargo test --release --locked --bin mca-selector time_visible_clear -- --ignored --nocapture
+cargo test --release --locked --no-default-features --test cache_clear time_cached_regions -- --ignored --nocapture
 ```
 
 ## Reproduce the CLI benchmarks

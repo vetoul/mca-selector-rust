@@ -60,11 +60,13 @@ mod save_status;
 #[path = "scan_status.rs"]
 mod scan_status;
 use scan_status::{Scan, ScanKind};
+#[path = "desktop_cache.rs"]
+mod desktop_cache;
 #[path = "screenshot.rs"]
 mod screenshot;
 #[path = "shortcuts.rs"]
 mod shortcuts;
-use shortcuts::Scope;
+use desktop_cache::{CacheClear, Scope};
 #[path = "sidebar.rs"]
 mod sidebar;
 #[path = "statistics.rs"]
@@ -75,6 +77,9 @@ mod tag_editor;
 mod tools_panel;
 #[path = "ui_language.rs"]
 mod ui_language;
+#[path = "ui_numbers.rs"]
+mod ui_numbers;
+use ui_numbers::formatted;
 #[path = "welcome.rs"]
 mod welcome;
 #[path = "world_paths.rs"]
@@ -211,12 +216,6 @@ enum PointerMode {
     Select,
     Brush,
     Pan,
-}
-
-enum CacheClear {
-    Idle,
-    Waiting(Arc<World>, Arc<Selection>),
-    Clearing,
 }
 
 struct Studio {
@@ -465,7 +464,7 @@ impl Studio {
             match msg {
                 Message::Job(result) => {
                     self.busy = false;
-                    self.cache_clear = CacheClear::Idle;
+                    let clear = std::mem::replace(&mut self.cache_clear, CacheClear::Idle);
                     self.error = false;
                     if self.writing.take().is_some_and(|p| p.cancelled()) {
                         self.status = "Save cancelled".into();
@@ -591,14 +590,7 @@ impl Studio {
                             self.change(s);
                             self.status = "Selection updated".into();
                         }
-                        Ok(Update::Cleared(count)) => {
-                            self.filter.index.clear();
-                            self.reset_tiles();
-                            self.status = format!(
-                                "Cleared {count} cached tile{}",
-                                if count == 1 { "" } else { "s" }
-                            );
-                        }
+                        Ok(Update::Cleared(count)) => self.cache_cleared(clear, count),
                         Ok(Update::Script(target, content, name)) => {
                             self.editing = None;
                             let run = match target {
@@ -701,20 +693,7 @@ impl Studio {
                 }
             }
         }
-        // Drain in-flight renders before deleting persistent tiles so an old
-        // render cannot immediately write an invalidated entry back to SQLite.
-        if self.pending.is_empty()
-            && let CacheClear::Waiting(world, selection) = &self.cache_clear
-        {
-            let (world, selection) = (world.clone(), selection.clone());
-            self.cache_clear = CacheClear::Clearing;
-            self.busy = false;
-            self.start("Clearing cached tiles…", move || {
-                use mca_selector::tiles::{Tiles, cache_path};
-                let mut cache = Tiles::open_world(&world, &cache_path()?, Display::default())?;
-                Ok(Update::Cleared(cache.clear(&selection)?))
-            });
-        }
+        self.poll_cache_clear();
     }
 
     fn accept_index(&mut self, world: Arc<World>) {
@@ -1264,23 +1243,7 @@ fn button(
         .on_click(cx.listener(move |this, _, win, cx| this.act(action, win, cx)))
         .child(tr(name))
 }
-fn formatted(n: u64) -> String {
-    let text = n.to_string();
-    let mut out = String::new();
-    for (i, c) in text.chars().enumerate() {
-        if i > 0 && (text.len() - i).is_multiple_of(3) {
-            out.push(
-                match crate::language::LANGUAGES[ui_language::current()].code {
-                    "de_DE" | "nl_NL" | "it_IT" | "pt_BR" | "tr_TR" | "es_ES" => '.',
-                    "en_GB" | "ja_JP" | "ko_KR" | "zh_CN" | "zh_TW" => ',',
-                    _ => '\u{202f}',
-                },
-            );
-        }
-        out.push(c);
-    }
-    out
-}
+
 fn mark() -> Div {
     let block = |c| div().size(px(12.)).rounded(px(2.)).bg(rgb(c));
     div()
@@ -1551,7 +1514,8 @@ impl Render for Studio {
                 .child(
                     div()
                         .text_size(px(13.))
-                        .w(px(46.))
+                        .w(px(56.))
+                        .whitespace_nowrap()
                         .text_center()
                         .child(self.camera.percentage()),
                 )

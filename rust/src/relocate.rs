@@ -401,8 +401,9 @@ pub(crate) fn transfer_record(
         ),
     };
     let mut value: Value = fastnbt::from_bytes(data)?;
+    let mut edits = crate::nbt_wire::SectionEdits::default();
     let span = if let Some(slice) = sections {
-        slice.extract(&mut value, layer)?
+        slice.extract(&mut value, layer, &mut edits.source)?
     } else {
         crate::heights::Span::default()
     };
@@ -419,9 +420,11 @@ pub(crate) fn transfer_record(
             if let Some(slice) = sections
                 && !slice.all()
             {
-                structures
-                    .context("missing structure index")?
-                    .source(body, slice)?;
+                structures.context("missing structure index")?.source(
+                    body,
+                    slice,
+                    &mut edits.source,
+                )?;
             }
             if let Some(plan) = transfer {
                 plan.copies.update(body)?;
@@ -453,15 +456,17 @@ pub(crate) fn transfer_record(
             } else {
                 root
             };
-            structures
-                .context("missing structure index")?
-                .destination(body, slice)?;
+            structures.context("missing structure index")?.destination(
+                body,
+                slice,
+                &mut edits.destination,
+            )?;
         }
-        slice.merge(&mut value, &mut destination, layer, span)?;
+        slice.merge(&mut value, &mut destination, layer, span, &mut edits)?;
         value = destination;
     }
     if sections.is_some() && layer == "region" {
         span.refresh(crate::sections::body(&mut value)?)?;
     }
-    crate::nbt_wire::encode(&value, base.unwrap_or(data))
+    edits.encode(&value, data, base)
 }

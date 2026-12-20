@@ -1,4 +1,6 @@
 pub use crate::map_export::{export_image, export_tracked, export_with_overlay};
+#[path = "cache_clear.rs"]
+mod cache_clear;
 #[path = "tile_damage.rs"]
 mod damage;
 use crate::overlay::Overlay;
@@ -174,35 +176,6 @@ impl Tiles {
             display,
         })
     }
-    /// Clear all display variants of the matching regions in this dimension.
-    /// Exact prefix equality handles paths which contain SQL wildcard characters.
-    pub fn clear(&mut self, selection: &Selection) -> Result<usize> {
-        let txn = self
-            .db
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let mut count = 0;
-        for table in ["tiles", "previews"] {
-            let mut scan = txn.prepare(&format!(
-                "SELECT world,x,z FROM {table} WHERE substr(world,1,length(?1))=?1"
-            ))?;
-            let rows = scan
-                .query_map([&self.prefix], |row| {
-                    Ok((row.get::<_, String>(0)?, Region(row.get(1)?, row.get(2)?)))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            let mut delete = txn.prepare(&format!(
-                "DELETE FROM {table} WHERE world=?1 AND x=?2 AND z=?3"
-            ))?;
-            for (key, r) in rows {
-                if !selection.mask(r).is_empty() {
-                    count += delete.execute(params![key, r.0, r.1])?;
-                }
-            }
-        }
-        txn.commit()?;
-        Ok(count)
-    }
-
     /// Budget at most four parallel decoders and reuse one connection per batch.
     pub fn warm(
         world: &World,

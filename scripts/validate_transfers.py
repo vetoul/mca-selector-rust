@@ -25,10 +25,10 @@ def terrain(x, z):
                      "yPos": nbt.Int(-4), "Status": nbt.String("minecraft:full")})
 
 
-def actors(x, z):
+def actors(x, z, dimension="minecraft:overworld"):
     px, pz = x * 16 + 7, z * 16 + 9
     anchor = nbt.Compound({"X": nbt.Int(px), "Y": nbt.Int(71), "Z": nbt.Int(pz)})
-    memory = nbt.Compound({"dimension": nbt.String("minecraft:overworld"),
+    memory = nbt.Compound({"dimension": nbt.String(dimension),
                            "pos": nbt.IntArray([px, 71, pz])})
 
     def entity(name, **fields):
@@ -40,7 +40,7 @@ def actors(x, z):
         return nbt.Compound({"id": nbt.String("minecraft:" + name), "Count": nbt.Byte(1),
                              "tag": nbt.Compound(tag)})
 
-    compass = item("compass", LodestonePos=anchor, LodestoneDimension=nbt.String("minecraft:overworld"))
+    compass = item("compass", LodestonePos=anchor, LodestoneDimension=nbt.String(dimension))
     box = item("shulker_box", BlockEntityTag=nbt.Compound({"Items": nbt.List([compass])}))
     sniffer = entity("sniffer", Brain=nbt.Compound({"memories": nbt.Compound({
         "minecraft:sniffer_explored_positions": nbt.Compound({"value": nbt.List([memory])})
@@ -136,6 +136,31 @@ def validate_identities(root, name, cmd, dx):
           "leash followed copy" if target == current else "leash still targets source")
 
 
+def validate_dimension_folders(root, exe):
+    """Open just the Nether region folder and a custom destination."""
+    save = root / "save"
+    run(exe, "-m", "fixture", "--side", "1", "-o", save)
+    src = save / "DIM-1"
+    dst = save / "dimensions/test/sky/moon"
+    before = [put(src, "region", terrain(*START), START),
+              put(src, "entities", actors(*START, "minecraft:the_nether"), START),
+              put(dst, "region", terrain(1, 1), (1, 1))]
+    (dst / "entities").mkdir()
+    for dx in (0, 2):
+        out = root / f"copy-{dx}"
+        run(exe, "-m", "import", "-w", dst, "--source-world", src / "region",
+            "--x-offset", str(dx), "-o", out)
+        assert not (out / "level.dat").exists() and not (out / "DIM-1").exists()
+        for file, contents in before:
+            assert file.read_bytes() == contents, file
+        (slot, _, record), = records(out / "entities/r.0.0.mca")
+        x, z = START[0] + dx, START[1]
+        assert slot == x + 32 * z
+        expected = actors(x, z, "test:sky/moon")
+        assert canonical(parse(record)) == canonical(expected), ("dimension transfer", dx)
+    print("Rust preserved standalone copy scope and relocated dimension tags at offsets 0 and 2")
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Run with assertions enabled")
@@ -143,6 +168,8 @@ def main():
     parser.add_argument("exe", type=Path)
     parser.add_argument("jar", type=Path)
     args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as tmp:
+        validate_dimension_folders(Path(tmp), args.exe.resolve())
     for name, cmd in [("rust", [args.exe.resolve()]), ("java", ["java", "-jar", args.jar.resolve()])]:
         with tempfile.TemporaryDirectory() as tmp:
             validate(Path(tmp), name, cmd)

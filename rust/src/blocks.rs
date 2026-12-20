@@ -1,5 +1,6 @@
 //! Block-state changes act on the original indices. A replacement never becomes
 //! the source of a later rule, even when several states collapse to one.
+use crate::nbt_wire::Records;
 use crate::{query::get, sections, tags};
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::{LongArray, Value};
@@ -400,12 +401,19 @@ impl Replacements {
         Ok(work)
     }
 
-    pub fn replace(&self, t: &mut Tags, version: i64, chunk: Point, legacy: bool) -> Result<bool> {
+    pub fn replace(
+        &self,
+        t: &mut Tags,
+        version: i64,
+        chunk: Point,
+        legacy: bool,
+        moves: &mut Records,
+    ) -> Result<bool> {
         let work = self.scan(t, version, chunk, true)?;
         if work.affected.0.is_empty() {
             return Ok(false);
         }
-        work.affected.clean(t, chunk)?;
+        work.affected.clean(t, chunk, moves)?;
         if !work.new_tiles.is_empty() {
             let key = if legacy {
                 "TileEntities"
@@ -424,7 +432,13 @@ impl Replacements {
         Ok(true)
     }
 
-    pub fn poi(&self, t: &mut Tags, terrain: &[u8], chunk: Point) -> Result<bool> {
+    pub fn poi(
+        &self,
+        t: &mut Tags,
+        terrain: &[u8],
+        chunk: Point,
+        moves: &mut Records,
+    ) -> Result<bool> {
         let Value::Compound(mut root) = fastnbt::from_bytes(terrain)? else {
             bail!("invalid terrain chunk")
         };
@@ -435,7 +449,7 @@ impl Replacements {
         };
         self.scan(body, 0, chunk, false)?
             .affected
-            .clean_poi(t, chunk)
+            .clean_poi(t, chunk, moves)
     }
 }
 
@@ -546,7 +560,7 @@ impl Affected {
             .get(&(y >> 4))
             .is_some_and(|mask| mask[i / 64] & (1 << (i % 64)) != 0)
     }
-    pub fn clean_poi(&self, tags: &mut Tags, chunk: Point) -> Result<bool> {
+    pub fn clean_poi(&self, tags: &mut Tags, chunk: Point, moves: &mut Records) -> Result<bool> {
         let Some(sections) = tags.get_mut("Sections") else {
             return Ok(false);
         };
@@ -565,14 +579,17 @@ impl Affected {
                 let Value::List(records) = list else {
                     bail!("invalid POI record list")
                 };
-                records.retain(|rec| !matches!(get(rec,"pos"),Some(Value::IntArray(p)) if p.len()==3 && self.hit(chunk,p[0],p[1],p[2])));
+                moves.filter_poi(*y, records, |record| {
+                    !matches!(get(record, "pos"),Some(Value::IntArray(p))
+                        if p.len() == 3 && self.hit(chunk, p[0], p[1], p[2]))
+                });
             }
             t.insert("Valid".into(), Value::Byte(0));
             changed = true;
         }
         Ok(changed)
     }
-    fn clean(&self, tags: &mut Tags, chunk: Point) -> Result<()> {
+    fn clean(&self, tags: &mut Tags, chunk: Point, moves: &mut Records) -> Result<()> {
         for key in [
             "block_entities",
             "TileEntities",
@@ -585,9 +602,10 @@ impl Affected {
                 let Value::List(records) = list else {
                     bail!("invalid {key}")
                 };
-                records.retain(|rec|{
-                    let coord=|k| i32::try_from(get(rec,k)?.as_i64()?).ok();
-                    !matches!((coord("x"),coord("y"),coord("z")),(Some(x),Some(y),Some(z)) if self.hit(chunk,x,y,z))
+                moves.filter(key, records, |rec| {
+                    let coord = |k| i32::try_from(get(rec, k)?.as_i64()?).ok();
+                    !matches!((coord("x"),coord("y"),coord("z")),
+                        (Some(x),Some(y),Some(z)) if self.hit(chunk,x,y,z))
                 });
             }
         }
