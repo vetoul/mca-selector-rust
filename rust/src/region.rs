@@ -15,11 +15,17 @@ pub const LAYERS: [&str; 3] = ["region", "poi", "entities"];
 pub struct Entry {
     pub sector: u32,
     pub sectors: u8,
+    missing_padding: u16,
     pub timestamp: u32,
 }
 
+impl Entry {
+    fn stored_bytes(self) -> usize {
+        usize::from(self.sectors) * SECTOR - usize::from(self.missing_padding)
+    }
+}
+
 struct Header {
-    size: u64,
     mask: Mask,
     slots: Box<[Entry; 1024]>,
     order: Vec<u16>,
@@ -33,7 +39,6 @@ pub struct Reader {
     order: Vec<u16>,
     file: std::io::BufReader<File>,
     cursor: u64,
-    size: u64,
     decoder: Option<Decompressor>,
 }
 
@@ -46,14 +51,22 @@ impl Reader {
         let path = dir.join(pos.name());
         Self::open_file(&path, pos).with_context(|| format!("reading {}", path.display()))
     }
-    fn open_file(path: &Path, pos: Region) -> Result<Self> {
+    /// No payload buffer or decoder is needed when opening a world.
+    pub(crate) fn occupancy(dir: &Path, pos: Region) -> Result<Mask> {
+        let path = dir.join(pos.name());
+        Ok(Self::read_header(&path)
+            .with_context(|| format!("reading {}", path.display()))?
+            .1
+            .mask)
+    }
+    fn read_header(path: &Path) -> Result<(File, Header)> {
         let mut file = File::open(path)?;
-        let Header {
-            size,
-            mask,
-            slots,
-            order,
-        } = Self::header(&mut file)?;
+        let header = Self::header(&mut file)?;
+        Ok((file, header))
+    }
+    fn open_file(path: &Path, pos: Region) -> Result<Self> {
+        let (file, header) = Self::read_header(path)?;
+        let Header { mask, slots, order } = header;
         Ok(Self {
             pos,
             path: path.to_owned(),
@@ -62,7 +75,6 @@ impl Reader {
             order,
             file: std::io::BufReader::with_capacity(256 * 1024, file),
             cursor: 8192,
-            size,
             decoder: None,
         })
     }
@@ -95,6 +107,7 @@ impl Reader {
             *slot = Entry {
                 sector: start,
                 sectors: count,
+                missing_padding: 0,
                 timestamp: be(&header[SECTOR + 4 * i..]),
             };
             order.push(i as u16);
@@ -116,7 +129,9 @@ impl Reader {
         if let Some(&last) = order.last() {
             let entry = slots[last as usize];
             let start = u64::from(entry.sector) * SECTOR as u64;
-            if start + u64::from(entry.sectors) * SECTOR as u64 > size {
+            let end = start + u64::from(entry.sectors) * SECTOR as u64;
+            if end > size {
+                slots[last as usize].missing_padding = (end - size) as u16;
                 file.seek(std::io::SeekFrom::Start(start))?;
                 let mut prefix = [0u8; 5];
                 file.read_exact(&mut prefix)
@@ -129,12 +144,7 @@ impl Reader {
                 file.seek(std::io::SeekFrom::Start(2 * SECTOR as u64))?;
             }
         }
-        Ok(Header {
-            size,
-            mask,
-            slots,
-            order,
-        })
+        Ok(Header { mask, slots, order })
     }
 
     /// A detached list (at most 2 KiB) lets callers decode with the same
@@ -160,14 +170,7 @@ impl Reader {
                 .seek_relative(offset as i64 - self.cursor as i64)?;
         }
         self.cursor = offset;
-        Ok(self.record_size(slot))
-    }
-
-    fn record_size(&self, slot: Entry) -> usize {
-        let available = self
-            .size
-            .saturating_sub(u64::from(slot.sector) * SECTOR as u64);
-        available.min(u64::from(slot.sectors) * SECTOR as u64) as usize
+        Ok(slot.stored_bytes())
     }
 
     /// Reads the record with all available padding, preserving payload bytes on copies.
@@ -181,7 +184,7 @@ impl Reader {
         ensure!(buf.len() >= 5, "truncated record header at slot {i}");
         let length = be(buf) as usize;
         ensure!(
-            length > 0 && length <= self.record_size(self.slots[i]).saturating_sub(4),
+            length > 0 && length <= self.slots[i].stored_bytes().saturating_sub(4),
             "invalid payload length in {} slot {i}",
             self.path.display()
         );

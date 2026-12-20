@@ -196,7 +196,7 @@ impl World {
         let positions = revision.terrain().collect::<Vec<_>>();
         let regions = positions
             .par_iter()
-            .map(|&r| Ok((r, Reader::open(dir, r)?.mask)))
+            .map(|&r| Ok((r, Reader::occupancy(dir, r)?)))
             .collect::<Result<BTreeMap<_, _>>>()?;
         let count = regions.values().map(|m| m.len() as u64).sum();
         Ok(Self {
