@@ -82,6 +82,7 @@ enum Phase {
     Position,
     Header,
     Metadata,
+    Structures,
     Full,
 }
 #[derive(Default)]
@@ -90,6 +91,8 @@ struct Needs {
     timestamps: bool,
     method: bool,
     fields: bool,
+    references: bool,
+    starts: bool,
     full: bool,
     entities: bool,
     palette: bool,
@@ -217,14 +220,21 @@ impl Parser {
                     Selection::load(Path::new(&value))?,
                 ))
             }
-            "palette" | "biome" | "status" | "entities" | "structures" => {
+            "palette" | "biome" | "status" | "entities" | "structures" | "structurestarts" => {
                 ensure!(
                     matches!(op, Op::Eq | Op::Ne | Op::All | Op::None | Op::Any),
                     "invalid text comparison"
                 );
                 let names: Vec<_> = value
                     .split(',')
-                    .map(|n| short(n.trim().trim_matches('\'')).to_owned())
+                    .map(|n| {
+                        let value = short(n.trim().trim_matches('\''));
+                        if matches!(field.as_str(), "structures" | "structurestarts") {
+                            crate::structures::canonical(value)
+                        } else {
+                            value.to_owned()
+                        }
+                    })
                     .collect();
                 ensure!(names.iter().all(|n| !n.is_empty()), "empty name");
                 Ok(Test::Names(field, op, names))
@@ -337,6 +347,8 @@ struct Record<'a> {
     fields: Fields,
     root: Option<Value>,
     entities: Option<Value>,
+    references: HashSet<String>,
+    starts: Vec<String>,
     legacy_blocks: Option<HashSet<u16>>,
     legacy_biomes: Option<HashSet<i32>>,
     world: &'a World,
@@ -408,18 +420,6 @@ impl Record<'_> {
                     }
                 }
             }
-            "structures" => {
-                if let Some(Value::Compound(starts)) = get(body, "structures")
-                    .or_else(|| get(body, "Structures"))
-                    .and_then(|s| get(s, "starts").or_else(|| get(s, "Starts")))
-                {
-                    for (k, v) in starts {
-                        if get(v, "id").and_then(Value::as_str) != Some("INVALID") {
-                            out.insert(short(k));
-                        }
-                    }
-                }
-            }
             _ => {
                 for section in list(get(body, "sections").or_else(|| get(body, "Sections"))) {
                     let entries = if field == "biome" {
@@ -446,21 +446,44 @@ impl Test {
             Self::Selection(..) | Self::Circle(..) => Phase::Position,
             Self::Number(s, ..) if s == "timestamp" => Phase::Header,
             Self::Number(s, ..) if s.starts_with('#') => Phase::Full,
+            Self::Names(s, ..) if matches!(s.as_str(), "structures" | "structurestarts") => {
+                Phase::Structures
+            }
             Self::Names(s, ..) if s != "status" => Phase::Full,
             _ => Phase::Metadata,
+        }
+    }
+    fn position(&self, x: i32, z: i32) -> bool {
+        match self {
+            Test::Circle(on, circles) => {
+                *on == circles.iter().any(|&(a, b, d)| {
+                    (x as i128 - a as i128).pow(2) + (z as i128 - b as i128).pow(2)
+                        <= (10 * d as i128 + 3).pow(2) / 100
+                })
+            }
+            Test::Selection(on, sel) => *on == sel.contains(x, z),
+            _ => unreachable!("not a positional filter"),
         }
     }
     fn matches(&self, r: &Record) -> bool {
         match self {
             Test::Number(field, op, v) => op.compare(r.number(field), *v),
-            Test::Circle(on, circles) => {
-                *on == circles.iter().any(|&(x, z, d)| {
-                    (x as i128 - r.x as i128).pow(2) + (z as i128 - r.z as i128).pow(2)
-                        <= (10 * d as i128 + 3).pow(2) / 100
-                })
-            }
-            Test::Selection(on, sel) => *on == sel.contains(r.x, r.z),
+            Test::Circle(..) | Test::Selection(..) => self.position(r.x, r.z),
             Test::Names(field, op, wanted) => {
+                if field == "structures" {
+                    return op.names(
+                        wanted,
+                        |s| r.references.contains(s),
+                        || r.references.iter().all(|n| wanted.contains(n)),
+                    );
+                }
+                if field == "structurestarts" {
+                    return op.names(
+                        wanted,
+                        |s| r.starts.contains(s),
+                        || r.starts.iter().all(|n| wanted.contains(n)),
+                    );
+                }
                 if field == "palette"
                     && let Some(found) = &r.legacy_blocks
                 {
@@ -510,6 +533,25 @@ impl Test {
     }
 }
 impl Expr {
+    /// Java's selection CSV can include unused slots. Missing NBT fields
+    /// such as xPos have no numeric value, even for a != comparison.
+    fn vacant(&self, x: i32, z: i32) -> bool {
+        match self {
+            Self::Not(a) => !a.vacant(x, z),
+            Self::And(a, b) => a.vacant(x, z) && b.vacant(x, z),
+            Self::Or(a, b) => a.vacant(x, z) || b.vacant(x, z),
+            Self::Test(_, test) => match test {
+                Test::Names(_, op, _) => matches!(op, Op::Ne | Op::None),
+                Test::Number(field, op, value) => match field.as_str() {
+                    "border" => op.compare(9, *value),
+                    "inhabitedtime" | "lastupdate" | "lightpopulated" | "#entities"
+                    | "#tileentities" | "#protoentities" => op.compare(0, *value),
+                    _ => false,
+                },
+                Test::Circle(..) | Test::Selection(..) => test.position(x, z),
+            },
+        }
+    }
     /// None means the result depends on data we have not read yet. Either
     /// operand may decide AND or OR, regardless of the user's clause order.
     fn evaluate(&self, r: &Record, available: Phase) -> Option<bool> {
@@ -541,6 +583,10 @@ impl Expr {
                 n.method = true
             }
             Self::Test(Phase::Metadata, _) => n.fields = true,
+            Self::Test(Phase::Structures, t) => {
+                n.references |= matches!(t, Test::Names(s,..) if s=="structures");
+                n.starts |= matches!(t, Test::Names(s,..) if s=="structurestarts");
+            }
             Self::Test(Phase::Full, t) => {
                 n.full = true;
                 n.palette |= matches!(t,Test::Names(k,..) if k=="palette");
@@ -563,17 +609,43 @@ impl Query {
         Ok(Self { expr, needs })
     }
     pub fn run(&self, world: &World, limit: Option<&Selection>) -> Result<Selection> {
+        self.run_inner(world, limit, false)
+    }
+    /// Include empty coordinates for interchange with Java selection files.
+    /// Editing and rendering operate on present terrain only.
+    pub fn select(&self, world: &World, limit: Option<&Selection>) -> Result<Selection> {
+        self.run_inner(world, limit, true)
+    }
+    fn run_inner(
+        &self,
+        world: &World,
+        limit: Option<&Selection>,
+        all_slots: bool,
+    ) -> Result<Selection> {
+        let include_vacant = all_slots && (self.needs.positions || self.expr.vacant(0, 0));
         let hits = world
             .regions
             .par_iter()
             .map(|(&pos, &mask)| -> Result<_> {
-                let mask = limit.map_or(mask, |l| mask.intersect(l.mask(pos)));
+                let within = limit.map_or(Mask::FULL, |l| l.mask(pos));
+                let mut selected = Mask::default();
+                if include_vacant && mask != Mask::FULL {
+                    let vacant = within.intersect(mask.inverted());
+                    if self.needs.positions {
+                        for i in vacant.indices() {
+                            let (x, z) = pos.chunk(i);
+                            selected.set(i, self.expr.vacant(x, z));
+                        }
+                    } else {
+                        selected = vacant;
+                    }
+                }
+                let mask = mask.intersect(within);
                 if mask.is_empty() {
-                    return Ok((pos, mask));
+                    return Ok((pos, selected));
                 }
                 let mut region = None;
                 let mut sidecar = None;
-                let mut selected = Mask::default();
                 let (mut buf, mut nbt) = (Vec::new(), Vec::new());
                 let n = &self.needs;
                 for i in mask.indices() {
@@ -587,6 +659,8 @@ impl Query {
                         fields: Fields::default(),
                         root: None,
                         entities: None,
+                        references: HashSet::new(),
+                        starts: Vec::new(),
                         legacy_blocks: None,
                         legacy_biomes: None,
                     };
@@ -607,7 +681,7 @@ impl Query {
                         selected.set(i, hit);
                         continue;
                     }
-                    let (method, bytes) = if n.fields || n.full {
+                    let (method, bytes) = if n.fields || n.full || n.references || n.starts {
                         file.decode_view(i, &mut buf, &mut nbt)
                             .with_context(|| format!("chunk {x},{z}"))?
                     } else if n.method {
@@ -621,6 +695,18 @@ impl Query {
                     }
                     if (n.fields || n.method)
                         && let Some(hit) = self.expr.evaluate(&rec, Phase::Metadata)
+                    {
+                        selected.set(i, hit);
+                        continue;
+                    }
+                    if n.references {
+                        rec.references = crate::structures::references(bytes)?;
+                    }
+                    if n.starts {
+                        rec.starts = crate::structures::starts(bytes)?;
+                    }
+                    if (n.starts || n.references)
+                        && let Some(hit) = self.expr.evaluate(&rec, Phase::Structures)
                     {
                         selected.set(i, hit);
                         continue;

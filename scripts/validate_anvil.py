@@ -82,6 +82,29 @@ def verify(base, heights, gold):
     print(f"Verified {total} records, {selected} selected chunks, {changed:,} replacements")
 
 
+def verify_structures(exe, src, work):
+    # A structure may touch many chunks but has just one map marker.
+    refs, starts = {}, {}
+    for slot, _, raw in records(src / REGION):
+        data = parse(raw).get("structures", {})
+        row = f"0;0;{slot % 32};{slot // 32}"
+        for name, ids in data.get("References", {}).items():
+            if len(ids):
+                refs.setdefault(name, set()).add(row)
+        for name, meta in data.get("starts", {}).items():
+            if meta.get("id") != "INVALID":
+                starts.setdefault(name, set()).add(row)
+    assert len(refs["minecraft:mineshaft"]) == 80
+    assert sum(map(len, starts.values())) == 9
+    for field, expected in (("Structures", refs), ("StructureStarts", starts)):
+        for i, (name, rows) in enumerate(expected.items()):
+            output = work / f"{field}-{i}.csv"
+            subprocess.run([exe.resolve(), "-m", "select", "-w", src, "-q", f'{field} contains "{name}"',
+                            "-o", output], check=True, stdout=subprocess.DEVNULL)
+            assert set(output.read_text().splitlines()) == rows, (field, name)
+    print(f"Verified {len(refs)} structure footprints and 9 start positions")
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Run with assertions enabled")
@@ -100,6 +123,7 @@ def main():
         for dest, fields in [("heights", "FixHeightmaps=1"), ("gold", "ReplaceBlocks=stone=gold_block")]:
             subprocess.run([args.exe.resolve(), "-m", "change", "-w", src, "-q", "Status = full",
                             "--fields", fields, "-o", work / dest], check=True)
+        verify_structures(args.exe, src, work)
         assert (src / REGION).read_bytes() == payload
         verify(src / REGION, work / "heights" / REGION, work / "gold" / REGION)
 

@@ -220,6 +220,9 @@ fn main() -> Result<()> {
         &world
     };
     let mut selected = match args.query {
+        Some(ref q) if args.mode == Some(Mode::Select) => {
+            Query::parse(q)?.select(filter_world, limit.as_ref())?
+        }
         Some(ref q) => Query::parse(q)?.run(filter_world, limit.as_ref())?,
         None if limit.is_none()
             && matches!(
@@ -289,7 +292,17 @@ fn main() -> Result<()> {
             )?;
             selected.write(std::io::BufWriter::new(&mut tmp))?;
             tmp.persist_noclobber(path)?;
-            println!("{} chunks", world.count_selected(&selected));
+            let present = world.count_selected(&selected);
+            let positions = selected
+                .regions
+                .values()
+                .map(|m| u64::from(m.len()))
+                .sum::<u64>();
+            if !selected.inverted && positions != present {
+                println!("{positions} positions ({present} generated chunks)");
+            } else {
+                println!("{present} chunks");
+            }
         }
         Some(Mode::Export) => apply(&world, &selected, Edit::Export, output()?)?,
         Some(Mode::Delete) => apply(&world, &selected, Edit::Delete, output()?)?,

@@ -65,6 +65,7 @@ Use `mca-selector-cli.exe` from the Windows package. Run `--help` for options. T
 
 * `--process-threads` controls Rayon workers. `--write-threads` limits concurrent region file syncs to 1–128 (default 4). Output publication waits for the write queue to drain. Use `--output-world` as an alias for `--output` when exporting chunks.
 * Filters include coordinates, DataVersion, InhabitedTime, LastUpdate, Timestamp (epoch seconds or local `YYYY-MM-DD HH:MM:SS`), Compression, LightPopulated, Border, Circle, Selection, PlayerLocation, PlayerSpawn, Status, Palette, Biome, Structures, Entities, #Entities, #ProtoEntities and #TileEntities. Use parentheses, AND, OR, !, numeric comparisons, contains, !contains and intersects. Some filters only cover modern storage layouts.
+* `Structures contains mineshaft` follows nonempty reference arrays and selects a structure's footprint. Use `StructureStarts contains mineshaft` for its starting chunks. The CLI selection mode includes matching vacant slots in sparse regions for CSV compatibility. The desktop filter and data operations are limited to generated terrain.
 * Player filters read UUID-named files, for example `PlayerLocation contains "WorldCopy/playerdata;minecraft:overworld"`. Numeric dimensions such as `-1` are supported.
 * CSV uses the original semicolon-separated format with optional `inverted` header. `--radius` expands a finite selection by up to 128 chunks.
 * Import fills absent chunks unless `--overwrite` is specified. Use `--source-selection` for the source and `--selection` to restrict destinations. The two dimensions can be set independently with `--source-dimension` and `--dimension`. X and Z offsets are in chunks.
@@ -95,7 +96,7 @@ The ignored test needs a Direct3D 12 adapter. The package is written to `target/
 
 ## Coverage and limitations
 
-The Cargo suite uses synthetic fixtures. For an independent check with the [FastAnvil 1.19.4 fixture](https://github.com/owengage/fastnbt/blob/60c7ee0de70c7ce6bfffc553fe372f834c3b32e9/fastanvil/resources/1.19.4.mca), install Python 3.10+, NumPy and nbtlib 2.0.4, then run `python scripts/validate_anvil.py "target/package/MCA Selector/mca-selector-cli.exe" PATH_TO_1.19.4.mca`. The script checks the fixture digest, operates on temporary copies and verifies the saved blocks and properties, untouched chunks, timestamps and heightmap idempotence.
+The Cargo suite uses synthetic fixtures. For an independent check with the [FastAnvil 1.19.4 fixture](https://github.com/owengage/fastnbt/blob/60c7ee0de70c7ce6bfffc553fe372f834c3b32e9/fastanvil/resources/1.19.4.mca), install Python 3.10+, NumPy and nbtlib 2.0.4, then run `python scripts/validate_anvil.py "target/package/MCA Selector/mca-selector-cli.exe" PATH_TO_1.19.4.mca`. The script checks the fixture digest, operates on temporary copies and verifies the saved blocks and properties, untouched chunks, timestamps, heightmap idempotence, structure references and all nine start positions.
 
 For the generated 1.12.2 fixture, run `python scripts/validate_legacy.py "target/package/MCA Selector/mca-selector-cli.exe" PATH_TO_MCA_SELECTOR_2.9.jar` with the same Python dependencies. It checks 65,536 block states, all timestamps, unselected payloads, numeric biome changes and four selection queries against the Java CLI. Omit the JAR for a Rust-only check.
 
