@@ -5,6 +5,7 @@ pub mod fixture;
 #[cfg(feature = "desktop")]
 pub mod gpu;
 mod heights;
+mod legacy;
 mod map_export;
 pub mod operations;
 pub mod overlay;

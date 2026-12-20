@@ -37,6 +37,20 @@ enum Op {
     Any,
 }
 impl Op {
+    fn names(
+        self,
+        wanted: &[String],
+        has: impl Fn(&String) -> bool,
+        covered: impl FnOnce() -> bool,
+    ) -> bool {
+        match self {
+            Op::All => wanted.iter().all(has),
+            Op::None => !wanted.iter().all(has),
+            Op::Any => wanted.iter().any(has),
+            Op::Eq | Op::Ne => (self == Op::Eq) == (wanted.iter().all(has) && covered()),
+            _ => false,
+        }
+    }
     fn compare(self, l: i64, r: i64) -> bool {
         match self {
             Self::Eq => l == r,
@@ -78,6 +92,8 @@ struct Needs {
     fields: bool,
     full: bool,
     entities: bool,
+    palette: bool,
+    biomes: bool,
 }
 pub struct Query {
     expr: Expr,
@@ -321,6 +337,8 @@ struct Record<'a> {
     fields: Fields,
     root: Option<Value>,
     entities: Option<Value>,
+    legacy_blocks: Option<HashSet<u16>>,
+    legacy_biomes: Option<HashSet<i32>>,
     world: &'a World,
 }
 impl Record<'_> {
@@ -443,17 +461,50 @@ impl Test {
             }
             Test::Selection(on, sel) => *on == sel.contains(r.x, r.z),
             Test::Names(field, op, wanted) => {
-                let found = r.names(field);
-                let has = |s: &String| found.contains(s.as_str());
-                match op {
-                    Op::All => wanted.iter().all(has),
-                    Op::None => !wanted.iter().all(has),
-                    Op::Any => wanted.iter().any(has),
-                    Op::Eq | Op::Ne => {
-                        (*op == Op::Eq) == (found.len() == wanted.len() && wanted.iter().all(has))
-                    }
-                    _ => false,
+                if field == "palette"
+                    && let Some(found) = &r.legacy_blocks
+                {
+                    return op.names(
+                        wanted,
+                        |s| crate::legacy::variants(s).iter().any(|v| found.contains(v)),
+                        || {
+                            found.iter().all(|v| {
+                                wanted
+                                    .iter()
+                                    .any(|s| crate::legacy::variants(s).contains(v))
+                            })
+                        },
+                    );
                 }
+                if field == "biome"
+                    && let Some(found) = &r.legacy_biomes
+                {
+                    return op.names(
+                        wanted,
+                        |s| crate::legacy::biome_id(s).is_some_and(|id| found.contains(&id)),
+                        || {
+                            found.iter().all(|&id| {
+                                wanted
+                                    .iter()
+                                    .any(|s| crate::legacy::biome_id(s) == Some(id))
+                            })
+                        },
+                    );
+                }
+                let found = r.names(field);
+                op.names(
+                    wanted,
+                    |s| {
+                        if field == "biome"
+                            && let Ok(id) = s.parse::<i32>()
+                        {
+                            return crate::legacy::biome_name(id)
+                                .is_some_and(|name| found.contains(name));
+                        }
+                        found.contains(s.as_str())
+                    },
+                    || found.len() == wanted.len(),
+                )
             }
         }
     }
@@ -492,6 +543,8 @@ impl Expr {
             Self::Test(Phase::Metadata, _) => n.fields = true,
             Self::Test(Phase::Full, t) => {
                 n.full = true;
+                n.palette |= matches!(t,Test::Names(k,..) if k=="palette");
+                n.biomes |= matches!(t,Test::Names(k,..) if k=="biome");
                 n.entities |= matches!(t,Test::Names(k,..)|Test::Number(k,..) if k=="entities"||k=="#entities");
             }
         }
@@ -534,6 +587,8 @@ impl Query {
                         fields: Fields::default(),
                         root: None,
                         entities: None,
+                        legacy_blocks: None,
+                        legacy_biomes: None,
                     };
                     if n.positions
                         && let Some(hit) = self.expr.evaluate(&rec, Phase::Position)
@@ -571,6 +626,18 @@ impl Query {
                         continue;
                     }
                     rec.root = Some(fastnbt::from_bytes(bytes)?);
+                    if n.palette
+                        && let Some(body) = rec.body()
+                    {
+                        rec.legacy_blocks = crate::legacy::palette(body)
+                            .with_context(|| format!("Palette in chunk {x},{z}"))?;
+                    }
+                    if n.biomes
+                        && let Some(body) = rec.body()
+                    {
+                        rec.legacy_biomes = crate::legacy::biomes(body)
+                            .with_context(|| format!("Biomes in chunk {x},{z}"))?;
+                    }
                     if n.entities {
                         if sidecar.is_none() {
                             let dir = world.root.join("entities");

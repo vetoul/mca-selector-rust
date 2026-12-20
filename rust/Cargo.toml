@@ -8,7 +8,7 @@ publish = false
 [features]
 default = ["desktop"]
 windowed = ["desktop"]
-desktop = ["dep:gpui", "dep:gpui_platform", "dep:rfd", "dep:wgpu", "dep:pollster"]
+desktop = ["dep:image", "dep:gpui", "dep:gpui_platform", "dep:rfd", "dep:wgpu", "dep:pollster"]
 
 [dependencies]
 anyhow = "1"
@@ -19,7 +19,7 @@ fastnbt = "2.6"
 fastsnbt = "0.3"
 flate2 = "1"
 libdeflater = "1.27"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { optional = true, version = "0.25", default-features = false, features = ["png"] }
 jiff = "0.2"
 png = "0.18"
 lz4_flex = "0.11"
@@ -34,3 +34,6 @@ rfd = { version = "0.15", optional = true }
 wgpu = { version = "29", default-features = false, features = ["std", "dx12", "wgsl"], optional = true }
 pollster = { version = "0.4", optional = true }
 bytemuck = "1"
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }

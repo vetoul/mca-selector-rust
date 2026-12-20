@@ -110,6 +110,7 @@ fn value(node: &Value, steps: &[String], size: bool) -> Option<i64> {
 fn count(root: &Value, ids: &HashSet<String>) -> Result<i64> {
     let body = get(root, "Level").unwrap_or(root);
     let mut count = 0;
+    let mut numeric = None;
     let Some(Value::List(sections)) = get(body, "sections").or_else(|| get(body, "Sections"))
     else {
         return Ok(0);
@@ -118,6 +119,19 @@ fn count(root: &Value, ids: &HashSet<String>) -> Result<i64> {
         let Value::Compound(t) = section else {
             bail!("invalid section")
         };
+        if let Some(data) = crate::legacy::Section::read(t)? {
+            let selected = numeric.get_or_insert_with(|| {
+                let mut flags = [false; 4096];
+                for key in ids.iter().flat_map(|s| crate::legacy::variants(s)) {
+                    flags[*key as usize] = true;
+                }
+                flags
+            });
+            count += (0..4096)
+                .filter(|&i| selected.get(data.state(i) as usize) == Some(&true))
+                .count() as i64;
+            continue;
+        }
         let Some(states) = blocks::States::read(t)? else {
             continue;
         };

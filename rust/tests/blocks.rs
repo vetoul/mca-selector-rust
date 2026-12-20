@@ -39,6 +39,131 @@ fn list<'a>(tag: &'a Value, k: &str) -> &'a [Value] {
     };
     values
 }
+fn numeric_chunk(mod_id: bool, truncated: bool) -> Value {
+    use fastnbt::ByteArray;
+    let mut blocks = vec![1i8; 4096];
+    blocks[3840] = 35;
+    blocks[3841] = 35;
+    let mut data = vec![0i8; 2048];
+    data[1920] = 0xbeu8 as i8;
+    data[1921] = 0x10;
+    if truncated {
+        data.pop();
+    }
+    let mut add = vec![0i8; 2048];
+    if mod_id {
+        add[1921] = 1;
+    }
+    let mut biomes = vec![1i8; 256];
+    biomes[31] = 129u8 as i8;
+    nbt!({"DataVersion":1343,"Level":{"xPos":-1,"zPos":0,
+        "Sections":[{"Y":3i8,"Blocks":ByteArray::new(blocks),
+            "Data":ByteArray::new(data),"Add":ByteArray::new(add),"BlockLight":[B;1]}],
+        "Biomes":ByteArray::new(biomes),"HeightMap":fastnbt::IntArray::new(vec![0;256]),
+        "TileTicks":[{"x":-16,"y":63,"z":0},{"x":-15,"y":63,"z":0}]}})
+}
+
+#[test]
+fn numeric_ids_biomes_filter_overlay_and_edit_roundtrip() -> Result<()> {
+    use mca_selector::{
+        overlay::{Metric, Overlay},
+        query::Query,
+    };
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("source");
+    let dst = tmp.path().join("result");
+    let old = numeric_chunk(false, false);
+    store(&src, "region", old.clone())?;
+    let world = World::open(&src)?;
+    for (q, n) in [
+        ("Biome contains plains", 1),
+        ("Biome contains 129", 1),
+        ("Biome = \"plains,sunflower_plains\"", 1),
+        ("Biome contains forest", 0),
+        ("Palette = \"stone,granite,blue_wool,red_wool\"", 1),
+        ("Palette = \"stone,blue_wool,red_wool\"", 0),
+        ("Palette intersects \"granite,dirt\"", 1),
+        ("Palette !contains stone", 0),
+    ] {
+        assert_eq!(
+            world.count_selected(&Query::parse(q)?.run(&world, None)?),
+            n,
+            "{q}"
+        );
+    }
+    let count = |id: &str| -> Result<i64> {
+        Ok(Overlay::preset(Metric::Blocks)
+            .with_data(id)?
+            .read(&src, Region(-1, 0))?[31])
+    };
+    assert_eq!(count("stone")?, 4093);
+    assert_eq!(count("stone,granite")?, 4094);
+    assert_eq!(count("red_wool,blue_wool")?, 2);
+    assert_eq!(Metric::AverageHeight.read(&src, Region(-1, 0))?[31], 63);
+    edit(
+        &src,
+        &dst,
+        r#"ReplaceBlocks="red_wool=air,granite=red_wool",Biome=forest"#,
+    )?;
+    let result = read(&dst, "region")?;
+    let level = get(&result, "Level").unwrap();
+    let section = &list(level, "Sections")[0];
+    let Some(Value::ByteArray(ids)) = get(section, "Blocks") else {
+        panic!()
+    };
+    assert_eq!(&ids[3840..3844], &[0, 35, 1, 35]);
+    let Some(Value::ByteArray(bits)) = get(section, "Data") else {
+        panic!()
+    };
+    assert_eq!(&bits[1920..1922], &[0xb0u8 as i8, 0xe0u8 as i8]);
+    let Some(Value::ByteArray(biomes)) = get(level, "Biomes") else {
+        panic!()
+    };
+    assert_eq!(&biomes[..], &[4; 256]);
+    let Some(Value::IntArray(heights)) = get(level, "HeightMap") else {
+        panic!()
+    };
+    assert_eq!(heights[0], 63);
+    assert_eq!(&heights[1..], &[64; 255]);
+    assert_eq!(list(level, "TileTicks").len(), 1);
+    assert!(get(section, "BlockLight").is_none());
+    assert_eq!(read(&src, "region")?, old);
+    Ok(())
+}
+
+#[test]
+fn numeric_block_edits_reject_unrepresentable_targets_and_bad_lengths() -> Result<()> {
+    use mca_selector::{
+        overlay::{Metric, Overlay},
+        query::Query,
+    };
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("source");
+    let bad = tmp.path().join("broken");
+    let dst = tmp.path().join("result");
+    store(&src, "region", numeric_chunk(true, false))?;
+    store(&bad, "region", numeric_chunk(false, true))?;
+    let count = Overlay::preset(Metric::Blocks).with_data("stone")?;
+    assert_eq!(count.read(&src, Region(-1, 0))?[31], 4092);
+    assert!(count.read(&bad, Region(-1, 0)).is_err());
+    assert!(
+        Query::parse("Palette !contains air")?
+            .run(&World::open(&bad)?, None)
+            .is_err()
+    );
+    for (source, fields) in [
+        (&bad, "ReplaceBlocks=stone=dirt"),
+        (&src, "ReplaceBlocks=stone=unknown:ore"),
+        (&src, "ReplaceBlocks=stone=gold_block"),
+        (&src, "FixHeightmaps=1"),
+        (&src, "Biome=256"),
+    ] {
+        assert!(edit(source, &dst, fields).is_err(), "{fields}");
+        assert!(!dst.exists());
+    }
+    Ok(())
+}
+
 #[test]
 fn replacement_updates_only_matching_coordinates_across_layers() -> Result<()> {
     let temp = tempfile::tempdir()?;

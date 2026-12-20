@@ -6,3 +6,4 @@
 *.sqlite*
 *.dat
 *.nbt
+__pycache__/

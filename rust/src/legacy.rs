@@ -1,0 +1,218 @@
+//! Pre-flattening block IDs and metadata, plus numeric Java Edition biomes.
+//! Mapping data is derived from MCA Selector 2.9 by scripts/legacy.py.
+use crate::query::get;
+use anyhow::{Context, Result, bail, ensure};
+use fastnbt::{IntArray, Value};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::LazyLock,
+};
+
+type Tags = HashMap<String, Value>;
+struct Registry {
+    blocks: HashMap<&'static str, Vec<u16>>,
+    biomes: HashMap<&'static str, i32>,
+    names: HashMap<i32, &'static str>,
+    transparent: [bool; 256],
+}
+
+static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
+    let mut out = Registry {
+        blocks: HashMap::new(),
+        biomes: HashMap::new(),
+        names: HashMap::new(),
+        transparent: [false; 256],
+    };
+    let mut rows = include_str!("../data/legacy.txt").lines();
+    for id in rows.next().unwrap().split_whitespace() {
+        out.transparent[id.parse::<usize>().unwrap()] = true;
+    }
+    for row in rows {
+        let mut data = row.split_whitespace();
+        let kind = data.next().unwrap();
+        let name = data.next().unwrap();
+        match kind {
+            "B" => {
+                out.blocks
+                    .insert(name, data.map(|v| v.parse().unwrap()).collect());
+            }
+            "M" => {
+                let id = data.next().unwrap().parse().unwrap();
+                out.biomes.insert(name, id);
+                out.names.insert(id, name);
+            }
+            _ => unreachable!("Invalid generated registry"),
+        }
+    }
+    out
+});
+
+pub fn variants(id: &str) -> &'static [u16] {
+    REGISTRY
+        .blocks
+        .get(id.strip_prefix("minecraft:").unwrap_or(id))
+        .map_or(&[], Vec::as_slice)
+}
+pub fn biome_id(name: &str) -> Option<i32> {
+    let name = name.strip_prefix("minecraft:").unwrap_or(name);
+    name.parse()
+        .ok()
+        .or_else(|| REGISTRY.biomes.get(name).copied())
+}
+pub fn biome_name(id: i32) -> Option<&'static str> {
+    REGISTRY.names.get(&id).copied()
+}
+
+fn nibble(values: &[i8], i: usize) -> u16 {
+    ((values[i / 2] as u8 >> ((i & 1) * 4)) & 15) as u16
+}
+pub fn put_nibble(values: &mut [i8], i: usize, value: u16) {
+    let shift = (i & 1) * 4;
+    let byte = values[i / 2] as u8;
+    values[i / 2] = ((byte & !(15 << shift)) | (((value & 15) as u8) << shift)) as i8;
+}
+
+pub struct Section<'a> {
+    pub blocks: &'a [i8],
+    pub data: &'a [i8],
+    add: Option<&'a [i8]>,
+}
+impl<'a> Section<'a> {
+    pub fn read(tags: &'a Tags) -> Result<Option<Self>> {
+        let Some(ids) = tags.get("Blocks") else {
+            return Ok(None);
+        };
+        ensure!(
+            !tags.contains_key("Palette")
+                && !tags.contains_key("block_states")
+                && !tags.contains_key("BlockStates"),
+            "mixed numeric and palette section"
+        );
+        let Value::ByteArray(blocks) = ids else {
+            bail!("invalid Blocks type")
+        };
+        ensure!(blocks.len() == 4096, "expected 4096 block IDs");
+        let array = |name| -> Result<Option<&'a [i8]>> {
+            match tags.get(name) {
+                None => Ok(None),
+                Some(Value::ByteArray(data)) if data.len() == 2048 => Ok(Some(data)),
+                _ => bail!("expected 2048 bytes of {name}"),
+            }
+        };
+        Ok(Some(Self {
+            blocks,
+            data: array("Data")?.context("missing block metadata")?,
+            add: array("Add")?,
+        }))
+    }
+    /// The low nibble stores metadata. The optional high four ID bits are
+    /// significant, so modded block 257 can never be mistaken for stone.
+    pub fn state(&self, i: usize) -> u16 {
+        (self.add.map_or(0, |a| nibble(a, i)) << 12)
+            | (u16::from(self.blocks[i] as u8) << 4)
+            | nibble(self.data, i)
+    }
+}
+
+pub fn palette(body: &Value) -> Result<Option<HashSet<u16>>> {
+    let Some(Value::List(sections)) = get(body, "Sections") else {
+        return Ok(None);
+    };
+    let mut seen = None;
+    let mut has_palette = false;
+    for section in sections {
+        let Value::Compound(tags) = section else {
+            bail!("invalid section")
+        };
+        if let Some(data) = Section::read(tags)? {
+            let values = seen.get_or_insert_with(HashSet::new);
+            let mut last = None;
+            for i in 0..4096 {
+                let next = data.state(i);
+                if Some(next) != last {
+                    values.insert(next);
+                    last = Some(next);
+                }
+            }
+        } else {
+            has_palette |= tags.contains_key("Palette");
+        }
+    }
+    ensure!(!has_palette || seen.is_none(), "mixed section layouts");
+    Ok(seen)
+}
+
+pub fn biomes(body: &Value) -> Result<Option<HashSet<i32>>> {
+    Ok(match get(body, "Biomes") {
+        None => None,
+        Some(Value::ByteArray(ids)) if ids.len() == 256 => {
+            Some(ids.iter().map(|&n| i32::from(n as u8)).collect())
+        }
+        Some(Value::IntArray(ids)) if matches!(ids.len(), 256 | 1024 | 1536) => {
+            Some(ids.iter().copied().collect())
+        }
+        _ => bail!("invalid numeric biome array"),
+    })
+}
+
+fn heights(body: &Tags, average: bool) -> Result<Option<[i32; 256]>> {
+    let Some(Value::List(sections)) = body.get("Sections") else {
+        return Ok(None);
+    };
+    let mut out = [0; 256];
+    let mut present = false;
+    let mut levels = [false; 16];
+    for section in sections {
+        let Value::Compound(tags) = section else {
+            bail!("invalid section")
+        };
+        let Some(data) = Section::read(tags)? else {
+            continue;
+        };
+        present = true;
+        let y = tags
+            .get("Y")
+            .and_then(Value::as_i64)
+            .context("missing section Y")?;
+        ensure!(
+            (0..16).contains(&y) && !levels[y as usize],
+            "invalid or repeated legacy section Y"
+        );
+        levels[y as usize] = true;
+        for (col, top) in out.iter_mut().enumerate() {
+            if *top >= y as i32 * 16 + 16 {
+                continue;
+            }
+            for row in (0..16).rev() {
+                let id = data.state(row * 256 + col) >> 4;
+                let empty = if average {
+                    matches!(id, 0 | 166 | 217)
+                } else {
+                    *REGISTRY
+                        .transparent
+                        .get(id as usize)
+                        .context("unknown light opacity for a modded block")?
+                };
+                if !empty {
+                    *top = (*top).max(y as i32 * 16 + row as i32 + i32::from(!average));
+                    break;
+                }
+            }
+        }
+    }
+    Ok(present.then_some(out))
+}
+pub fn average(body: &Tags) -> Result<Option<i64>> {
+    Ok(heights(body, true)?.map(|v| i64::from(v.iter().sum::<i32>()) / 256))
+}
+pub fn repair(body: &mut Tags) -> Result<Option<bool>> {
+    let Some(values) = heights(body, false)? else {
+        return Ok(None);
+    };
+    let map = Value::IntArray(IntArray::new(values.to_vec()));
+    let changed = body.get("HeightMap") != Some(&map);
+    if changed {
+        body.insert("HeightMap".to_owned(), map);
+    }
+    Ok(Some(changed))
+}

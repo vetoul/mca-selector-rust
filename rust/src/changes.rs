@@ -254,9 +254,7 @@ impl Changes {
         if let Some(name) = &self.biome
             && legacy
         {
-            let id = name
-                .parse::<i32>()
-                .context("legacy biome changes require a numeric ID")?;
+            let id = crate::legacy::biome_id(name).context("unknown numeric biome ID")?;
             match body.get_mut("Biomes") {
                 Some(Value::IntArray(ids)) => ids.fill(id),
                 Some(Value::ByteArray(ids)) => ids.fill(u8::try_from(id)? as i8),
@@ -280,7 +278,10 @@ impl Changes {
                     && !legacy
                     && (self.force || tags.contains_key("biomes"))
                 {
-                    let full = if name.contains(':') {
+                    let full = if let Ok(id) = name.parse::<i32>() {
+                        let name = crate::legacy::biome_name(id).context("unknown biome number")?;
+                        format!("minecraft:{name}")
+                    } else if name.contains(':') {
                         name.clone()
                     } else {
                         format!("minecraft:{name}")

@@ -3,7 +3,10 @@
 use crate::{query::get, sections, tags};
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::{LongArray, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{Arc, OnceLock},
+};
 
 type Tags = HashMap<String, Value>;
 type Point = (i32, i32);
@@ -67,7 +70,15 @@ struct Target {
     props: Option<Value>,
     tile: Option<(Tags, usize)>,
 }
-pub(crate) struct Replacements(HashMap<String, Target>);
+struct NumericRule {
+    target: Arc<Target>,
+    state: Option<u16>,
+}
+type NumericRules = Vec<Option<NumericRule>>;
+pub(crate) struct Replacements {
+    named: HashMap<String, Arc<Target>>,
+    numeric: OnceLock<Option<NumericRules>>,
+}
 
 impl Replacements {
     pub(crate) fn parse(text: &str) -> Result<Self> {
@@ -114,17 +125,20 @@ impl Replacements {
                 rules
                     .insert(
                         from,
-                        Target {
+                        Arc::new(Target {
                             name: to,
                             props,
                             tile
-                        }
+                        })
                     )
                     .is_none(),
                 "duplicate replacement rule"
             );
         }
-        Ok(Self(rules))
+        Ok(Self {
+            named: rules,
+            numeric: OnceLock::new(),
+        })
     }
 }
 
@@ -154,6 +168,96 @@ impl Pending {
 }
 
 impl Replacements {
+    // Allocate the 256 IDs × 16 metadata table only if we encounter a numeric
+    // section. Every section in the batch shares the same immutable rules.
+    fn numeric_rules(&self) -> Result<&NumericRules> {
+        self.numeric
+            .get_or_init(|| {
+                let mut table: NumericRules = std::iter::repeat_with(|| None).take(4096).collect();
+                for (name, target) in &self.named {
+                    let state = crate::legacy::variants(&target.name).first().copied();
+                    for &source in crate::legacy::variants(name) {
+                        let entry = &mut table[source as usize];
+                        if entry.is_some() {
+                            return None;
+                        }
+                        *entry = Some(NumericRule {
+                            target: Arc::clone(target),
+                            state,
+                        });
+                    }
+                }
+                Some(table)
+            })
+            .as_ref()
+            .context("overlapping numeric replacement rules")
+    }
+
+    fn numeric_section(
+        &self,
+        t: &mut Tags,
+        chunk: Point,
+        work: &mut Pending,
+        write: bool,
+    ) -> Result<()> {
+        let Some(section) = crate::legacy::Section::read(t)? else {
+            return Ok(());
+        };
+        let y = i32::try_from(
+            t.get("Y")
+                .and_then(Value::as_i64)
+                .context("missing section Y")?,
+        )?;
+        ensure!((0..16).contains(&y), "legacy section outside world height");
+        let rules = self.numeric_rules()?;
+        let mut changes = None;
+        let mut mask = [0u64; 64];
+        for i in 0..4096 {
+            let state = section.state(i);
+            let Some(Some(rule)) = rules.get(state as usize) else {
+                continue;
+            };
+            let target = &rule.target;
+            ensure!(
+                target.props.is_none(),
+                "numeric blocks cannot store modern properties"
+            );
+            let next = rule
+                .state
+                .with_context(|| format!("no numeric ID for {}", target.name))?;
+            if next == state && target.tile.is_none() {
+                continue;
+            }
+            mask[i / 64] |= 1 << (i % 64);
+            if write {
+                let (ids, bits) =
+                    changes.get_or_insert_with(|| (section.blocks.to_vec(), section.data.to_vec()));
+                ids[i] = (next >> 4) as i8;
+                crate::legacy::put_nibble(bits, i, next);
+                if let Some(tile) = &target.tile {
+                    work.insert(tile, chunk, y, i)?;
+                }
+            }
+        }
+        if mask.iter().any(|&word| word != 0) {
+            ensure!(
+                work.affected.0.insert(y, mask).is_none(),
+                "duplicate section Y"
+            );
+            if let Some((ids, bits)) = changes {
+                t.insert(
+                    "Blocks".into(),
+                    Value::ByteArray(fastnbt::ByteArray::new(ids)),
+                );
+                t.insert(
+                    "Data".into(),
+                    Value::ByteArray(fastnbt::ByteArray::new(bits)),
+                );
+            }
+        }
+        Ok(())
+    }
+
     fn section(
         &self,
         t: &mut Tags,
@@ -162,6 +266,9 @@ impl Replacements {
         work: &mut Pending,
         write: bool,
     ) -> Result<()> {
+        if t.contains_key("Blocks") {
+            return self.numeric_section(t, chunk, work, write);
+        }
         let Some(states) = States::read(t)? else {
             return Ok(());
         };
@@ -176,7 +283,7 @@ impl Replacements {
             .map(|entry| {
                 let block = name(entry).context("missing block ID")?;
                 let props = get(entry, "Properties").or_else(|| get(entry, "properties"));
-                Ok(self.0.get(block).filter(|rule| {
+                Ok(self.named.get(block).filter(|rule| {
                     rule.tile.is_some() || block != rule.name || props != rule.props.as_ref()
                 }))
             })

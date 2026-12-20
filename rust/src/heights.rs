@@ -114,6 +114,9 @@ pub(crate) fn average(data: &[u8]) -> Result<i64> {
     let Value::Compound(body) = get(&root, "Level").unwrap_or(&root) else {
         bail!("invalid chunk root")
     };
+    if let Some(value) = crate::legacy::average(body)? {
+        return Ok(value);
+    }
     let [heights] = scan(&sections(body)?, |state| {
         let id = name(state).context("missing block ID")?;
         Ok(u8::from(!matches!(
@@ -129,6 +132,9 @@ pub(crate) fn average(data: &[u8]) -> Result<i64> {
 }
 
 pub(crate) fn repair(tags: &mut Tags, version: i64, explicit: bool) -> Result<bool> {
+    if let Some(changed) = crate::legacy::repair(tags)? {
+        return Ok(changed);
+    }
     let Some(column) = TABLE
         .versions
         .partition_point(|&v| v <= version)
