@@ -47,7 +47,7 @@ impl Plan {
 }
 
 fn index(world: &World, which: &Selection, slice: &Sections, side: Side) -> Result<Starts> {
-    let dir = world.root.join("region");
+    let dir = &world.layers.region;
     let regions = which
         .regions
         .par_iter()
@@ -60,7 +60,7 @@ fn index(world: &World, which: &Selection, slice: &Sections, side: Side) -> Resu
             if included.is_empty() {
                 return Ok(out);
             }
-            let mut file = Reader::open(&dir, region)?;
+            let mut file = Reader::open(dir, region)?;
             let (mut buf, mut data) = (Vec::new(), Vec::new());
             for slot in included.indices() {
                 let (_, bytes) = file.decode_view(slot, &mut buf, &mut data)?;

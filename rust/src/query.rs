@@ -752,7 +752,7 @@ impl Query {
                     }
                     let file = match &mut region {
                         Some(file) => file,
-                        None => region.insert(Reader::open(&world.root.join("region"), pos)?),
+                        None => region.insert(Reader::open(&world.layers.region, pos)?),
                     };
                     rec.stamp = file.slots[i].timestamp;
                     if n.timestamps
@@ -813,7 +813,7 @@ impl Query {
                                 continue;
                             }
                             if file.is_none() {
-                                *file = Some(script::sidecar(&world.root, pos, name, true)?);
+                                *file = Some(script::sidecar(&world.layers, pos, name, true)?);
                             }
                             if let Some(Some(reader)) = file
                                 && reader.mask.contains(i)

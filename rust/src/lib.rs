@@ -8,6 +8,7 @@ mod heights;
 mod legacy;
 mod map_export;
 pub mod operations;
+mod output;
 pub mod overlay;
 mod overlay_data;
 pub mod packing;

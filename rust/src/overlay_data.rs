@@ -9,7 +9,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::Value;
-use std::{collections::HashSet, path::Path};
+use std::collections::HashSet;
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Data {
@@ -77,18 +77,18 @@ impl Data {
             _ => bail!("{} takes no overlay data", metric.name()),
         }
     }
-    pub fn read(&self, root: &Path, r: Region) -> Result<Box<[i64; 1024]>> {
+    pub fn read(&self, root: &crate::world::Layers, r: Region) -> Result<Box<[i64; 1024]>> {
         let layer = match self {
             Self::Blocks(_) => "region",
-            Self::Script(program) => return program.overlay(root, r),
+            Self::Script(program) => return program.overlay_layers(root, r),
             Self::Path { layer, .. } => layer,
         };
-        let dir = root.join(layer);
+        let dir = root.dir(layer);
         let mut values = Box::new([0; 1024]);
         if !dir.join(r.name()).try_exists()? {
             return Ok(values);
         }
-        let mut reader = Reader::open(&dir, r)?;
+        let mut reader = Reader::open(dir, r)?;
         let (mut buf, mut bytes) = (Vec::new(), Vec::new());
         for i in reader.mask.indices() {
             let (_, bytes) = reader.decode_view(i, &mut buf, &mut bytes)?;

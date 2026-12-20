@@ -5,7 +5,7 @@ use crate::{
     relocate::{Transfer, transfer_record, verified},
     sections::Sections,
     selection::{Mask, Region, Selection},
-    world::{World, positions},
+    world::{Overrides, World, positions},
 };
 use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
@@ -49,7 +49,7 @@ fn external_slot(name: &str) -> Option<(Region, usize)> {
 /// Preserve files that the Anvil writer does not own. External payloads are handled
 /// by rewrite only if the original header actually points to the .mcc file.
 fn copy_auxiliary(src: &Path, dst: &Path, world: &World) -> Result<()> {
-    let active_layer = LAYERS.iter().any(|layer| src == world.root.join(layer));
+    let active_layer = LAYERS.iter().any(|layer| src == world.layers.dir(layer));
     for item in fs::read_dir(src)? {
         let item = item?;
         let name = item.file_name();
@@ -61,6 +61,7 @@ fn copy_auxiliary(src: &Path, dst: &Path, world: &World) -> Result<()> {
             path.display()
         );
         if (src == world.base && name == "session.lock")
+            || LAYERS.iter().any(|layer| path == world.layers.dir(layer))
             || (src == world.root && LAYERS.iter().any(|&layer| name == layer))
         {
             continue;
@@ -97,10 +98,10 @@ fn copy_auxiliary(src: &Path, dst: &Path, world: &World) -> Result<()> {
     Ok(())
 }
 
-fn maybe_open(root: &Path, layer: &str, r: Region) -> Result<Option<Reader>> {
-    let dir = root.join(layer);
+fn maybe_open(world: &World, layer: &str, r: Region) -> Result<Option<Reader>> {
+    let dir = world.layers.dir(layer);
     if dir.join(r.name()).try_exists()? {
-        Ok(Some(Reader::open(&dir, r)?))
+        Ok(Some(Reader::open(dir, r)?))
     } else {
         Ok(None)
     }
@@ -122,7 +123,7 @@ fn rewrite(
     if matches!(edit, Edit::Export) && selected.is_empty() {
         return Ok(None);
     }
-    let mut base = maybe_open(&world.root, layer, r)?;
+    let mut base = maybe_open(world, layer, r)?;
     let untouched = match edit {
         Edit::Export => false,
         Edit::Compact => selected.is_empty(),
@@ -164,7 +165,7 @@ fn rewrite(
                     let (from, j) = Region::at(src.0, src.1);
                     let reader = match incoming.entry(from) {
                         Entry::Occupied(e) => e.into_mut(),
-                        Entry::Vacant(e) => e.insert(maybe_open(&plan.source.root, layer, from)?),
+                        Entry::Vacant(e) => e.insert(maybe_open(plan.source, layer, from)?),
                     };
                     if reader.as_ref().is_some_and(|file| file.mask.contains(j)) {
                         add.set(i, true);
@@ -190,7 +191,7 @@ fn rewrite(
     // Read one chunk at a time instead of retaining the masks of an entire world.
     let mut terrain =
         if layer == "poi" && matches!(edit,Edit::Change(c) if c.replacements.is_some()) {
-            maybe_open(&world.root, "region", r)?
+            maybe_open(world, "region", r)?
         } else {
             None
         };
@@ -367,6 +368,35 @@ pub fn apply_with_writers(
     output: &Path,
     writers: usize,
 ) -> Result<()> {
+    apply_inner(
+        world,
+        selection,
+        edit,
+        output,
+        writers,
+        Overrides::default(),
+    )
+}
+
+/// Export a selection, optionally targeting separate, new layer paths.
+pub fn export_layers(
+    world: &World,
+    selection: &Selection,
+    output: &Path,
+    writers: usize,
+    paths: Overrides,
+) -> Result<()> {
+    apply_inner(world, selection, Edit::Export, output, writers, paths)
+}
+
+fn apply_inner(
+    world: &World,
+    selection: &Selection,
+    edit: Edit,
+    output: &Path,
+    writers: usize,
+    paths: Overrides,
+) -> Result<()> {
     ensure!(
         (1..=128).contains(&writers),
         "write thread count out of range"
@@ -377,10 +407,7 @@ pub fn apply_with_writers(
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."))
         .canonicalize()?;
-    ensure!(
-        !parent.starts_with(world.base.canonicalize()?),
-        "destination inside source world"
-    );
+    ensure!(!world.contains(&parent), "destination inside source world");
     if let Edit::Tags(document) = &edit {
         document.validate_source(world)?;
     }
@@ -390,10 +417,7 @@ pub fn apply_with_writers(
         | Edit::Paste {
             source, overwrite, ..
         } => {
-            ensure!(
-                !parent.starts_with(source.base.canonicalize()?),
-                "destination inside import world"
-            );
+            ensure!(!source.contains(&parent), "destination inside import world");
             let offset = if let Edit::Paste { offset, .. } = &edit {
                 *offset
             } else {
@@ -419,30 +443,39 @@ pub fn apply_with_writers(
         }
         _ => None,
     };
-    let stage = tempfile::Builder::new()
-        .prefix(".mca-stage-")
-        .tempdir_in(&parent)?;
+    let stage = crate::output::Output::new(world, output, &parent, paths)?;
     let data = if matches!(edit, Edit::Export) {
-        stage.path().to_owned()
+        None
     } else {
-        copy_auxiliary(&world.base, stage.path(), world)?;
-        stage.path().join(world.root.strip_prefix(&world.base)?)
+        copy_auxiliary(&world.base, stage.root.path(), world)?;
+        Some(
+            stage
+                .root
+                .path()
+                .join(world.root.strip_prefix(&world.base)?),
+        )
     };
-    for layer in LAYERS {
-        let dst = data.join(layer);
+    for (i, layer) in LAYERS.into_iter().enumerate() {
+        let dst = match &data {
+            None => stage.layer(i).to_owned(),
+            Some(path) => path.join(layer),
+        };
         let mut regions = BTreeSet::new();
-        let dir = world.root.join(layer);
+        let dir = world.layers.dir(layer);
         if dir.is_dir() {
-            regions.extend(positions(&dir)?);
+            regions.extend(positions(dir)?);
         }
         if let Some(plan) = &transfer
-            && plan.source.root.join(layer).is_dir()
+            && plan.source.layers.dir(layer).is_dir()
         {
             regions.extend(plan.targets.regions.keys().copied());
         }
         let preserve = !matches!(edit, Edit::Export) && dir.is_dir();
-        if !preserve && regions.is_empty() && layer != "region" {
+        if !preserve && regions.is_empty() && layer != "region" && paths.get(layer).is_none() {
             continue;
+        }
+        if paths.any() {
+            fs::create_dir_all(dst.parent().context("missing staged layer parent")?)?;
         }
         fs::create_dir(&dst)?;
         write_regions(&regions, writers, |r| {
@@ -450,13 +483,8 @@ pub fn apply_with_writers(
                 .with_context(|| format!("{layer}/{}", r.name()))
         })?;
         if preserve {
-            copy_auxiliary(&dir, &dst, world)?;
+            copy_auxiliary(dir, &dst, world)?;
         }
     }
-    ensure!(
-        !output.try_exists()?,
-        "destination appeared during operation"
-    );
-    fs::rename(stage.path(), output)?;
-    Ok(())
+    stage.finish()
 }

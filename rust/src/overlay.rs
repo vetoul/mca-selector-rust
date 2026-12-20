@@ -92,13 +92,20 @@ impl Metric {
         }
     }
     pub fn read(self, root: &Path, r: Region) -> Result<Box<[i64; 1024]>> {
+        self.read_layers(&crate::world::Layers::standard(root), r)
+    }
+    pub(crate) fn read_layers(
+        self,
+        root: &crate::world::Layers,
+        r: Region,
+    ) -> Result<Box<[i64; 1024]>> {
         if let Some(text) = self.default_data() {
             return Data::parse(self, text)?.read(root, r);
         }
-        let mut region = Reader::open(&root.join("region"), r)?;
-        let dir = root.join("entities");
+        let mut region = Reader::open(&root.region, r)?;
+        let dir = &root.entities;
         let mut entities = if self == Self::Entities && dir.join(r.name()).try_exists()? {
-            Some(Reader::open(&dir, r)?)
+            Some(Reader::open(dir, r)?)
         } else {
             None
         };
@@ -203,9 +210,16 @@ impl Overlay {
         Ok(self)
     }
     pub fn read(&self, root: &Path, r: Region) -> Result<Box<[i64; 1024]>> {
+        self.read_layers(&crate::world::Layers::standard(root), r)
+    }
+    pub(crate) fn read_layers(
+        &self,
+        root: &crate::world::Layers,
+        r: Region,
+    ) -> Result<Box<[i64; 1024]>> {
         match &self.data {
             Some(data) => data.read(root, r),
-            None => self.metric.read(root, r),
+            None => self.metric.read_layers(root, r),
         }
     }
     pub fn color(&self, value: i64) -> u32 {

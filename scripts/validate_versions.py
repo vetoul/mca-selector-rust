@@ -13,7 +13,6 @@ import struct
 import tempfile
 import zlib
 
-from PIL import Image
 import nbtlib as nbt
 import numpy as np
 
@@ -46,6 +45,8 @@ def fixture(data, x, z):
 
 
 def render(cmd, name, src, scope):
+    from PIL import Image
+
     png = src.parent / (name + ".png")
     cache = src.parent / (name + "-cache")
     cache.mkdir()

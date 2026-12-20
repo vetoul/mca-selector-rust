@@ -48,7 +48,7 @@ pub fn cache_path() -> Result<PathBuf> {
 /// A connection belongs to a worker. Only the persistent SQLite cache is shared.
 pub struct Tiles {
     db: Connection,
-    root: PathBuf,
+    layers: crate::world::Layers,
     prefix: String,
     key: String,
     display: Display,
@@ -98,6 +98,17 @@ pub struct Rendered {
 
 impl Tiles {
     pub fn open(root: &Path, db: &Path, display: Display) -> Result<Self> {
+        Self::open_layers(root, crate::world::Layers::standard(root), db, display)
+    }
+    pub fn open_world(world: &World, db: &Path, display: Display) -> Result<Self> {
+        Self::open_layers(&world.root, world.layers.clone(), db, display)
+    }
+    fn open_layers(
+        root: &Path,
+        layers: crate::world::Layers,
+        db: &Path,
+        display: Display,
+    ) -> Result<Self> {
         let db = Connection::open(db)?;
         // Several renderers can arrive here in the first frame, even from
         // separate windows. SQLite may skip its busy handler when upgrading
@@ -136,11 +147,15 @@ impl Tiles {
         }
         db.busy_timeout(timeout)?;
         // Keep the dimension prefix stable so Clear evicts older tint variants too.
-        let prefix = format!("v4:{}:", root.canonicalize()?.display());
+        let prefix = if layers.region == root.join("region") {
+            format!("v4:{}:", root.canonicalize()?.display())
+        } else {
+            format!("v4-region:{}:", layers.region.canonicalize()?.display())
+        };
         let key = format!("{prefix}grid3:{display:?}");
         Ok(Self {
             db,
-            root: root.to_owned(),
+            layers,
             key,
             prefix,
             display,
@@ -191,7 +206,7 @@ impl Tiles {
         let jobs = rayon::current_num_threads().min(4);
         let batch = regions.len().div_ceil(jobs);
         // Establish WAL before multiple workers connect to a fresh database.
-        let first = Self::open(&world.root, db, display)?;
+        let first = Self::open_world(world, db, display)?;
         if jobs == 1 || regions.len() == 1 {
             for &region in &regions {
                 first.tile(region)?;
@@ -200,7 +215,7 @@ impl Tiles {
             regions
                 .par_chunks(batch)
                 .try_for_each(|chunk| -> Result<()> {
-                    let cache = Self::open(&world.root, db, display)?;
+                    let cache = Self::open_world(world, db, display)?;
                     for &region in chunk {
                         cache.tile(region)?;
                     }
@@ -223,7 +238,7 @@ impl Tiles {
     ) -> Result<Rendered> {
         let mut pixels = self.tile_at(r, stride)?;
         let values = if let Some(overlay) = overlay {
-            let values = overlay.read(&self.root, r)?;
+            let values = overlay.read_layers(&self.layers, r)?;
             overlay.paint_at(&mut pixels, &values, stride)?;
             Some(values)
         } else {
@@ -247,7 +262,7 @@ impl Tiles {
             variant = format!("{}:stride={stride}", self.key);
             &variant
         };
-        let path = self.root.join("region").join(r.name());
+        let path = self.layers.region.join(r.name());
         let stamp = fingerprint(&path)?;
         let row: Option<(String, Vec<u8>)> = self
             .db
@@ -265,7 +280,8 @@ impl Tiles {
             return Ok(pixels);
         }
         let mut stamp = stamp;
-        let pixels = render_levels(&self.root, r, self.display, &mut stamp, &[stride])?.remove(0);
+        let pixels =
+            render_levels(&self.layers.region, r, self.display, &mut stamp, &[stride])?.remove(0);
         ensure!(
             matches_stamp(&stamp, &fingerprint(&path)?, &path, r)?,
             "region changed while rendering"
@@ -289,7 +305,7 @@ impl Tiles {
 }
 
 pub(crate) fn render_levels(
-    root: &Path,
+    region: &Path,
     r: Region,
     display: Display,
     stamp: &mut String,
@@ -300,7 +316,7 @@ pub(crate) fn render_levels(
         #[serde(rename = "DataVersion", default)]
         version: i32,
     }
-    let mut reader = Reader::open(&root.join("region"), r)?;
+    let mut reader = Reader::open(region, r)?;
     let Some(first) = reader.mask.indices().next() else {
         return Ok(levels
             .iter()

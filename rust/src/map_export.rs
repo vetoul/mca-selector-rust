@@ -140,7 +140,7 @@ pub fn export_with_overlay(
         .min(rayon::current_num_threads())
         .min(4);
     let mut workers = (0..workers)
-        .map(|_| Tiles::open(&world.root, db, display))
+        .map(|_| Tiles::open_world(world, db, display))
         .collect::<Result<Vec<_>>>()?;
     let mut temp =
         tempfile::NamedTempFile::new_in(output.parent().context("invalid output path")?)?;

@@ -68,15 +68,12 @@ pub fn export_cache(
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."))
         .canonicalize()?;
-    ensure!(
-        !parent.starts_with(world.base.canonicalize()?),
-        "Cache output inside the world"
-    );
+    ensure!(!world.contains(&parent), "Cache output inside the world");
     let stage = tempfile::Builder::new()
         .prefix(".mca-tiles-")
         .tempdir_in(parent)?;
-    let source = world.root.join("region");
-    let cache = stage.path().join(cache_name(&source)?);
+    let source = &world.layers.region;
+    let cache = stage.path().join(cache_name(source)?);
     let dirs = levels
         .iter()
         .map(|scale| cache.join(scale.to_string()))
@@ -98,7 +95,7 @@ pub fn export_cache(
             for &r in group {
                 let path = source.join(r.name());
                 let mut stamp = fingerprint(&path)?;
-                let images = render_levels(&world.root, r, display, &mut stamp, levels)
+                let images = render_levels(source, r, display, &mut stamp, levels)
                     .with_context(|| format!("Rendering {}", r.name()))?;
                 ensure!(
                     matches_stamp(&stamp, &fingerprint(&path)?, &path, r)?,

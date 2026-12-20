@@ -12,7 +12,12 @@ mod viewport;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, ValueEnum};
 use mca_selector::operations::{Changes, Edit, apply_with_writers};
-use mca_selector::{fixture, query::Query, selection::Selection, world::World};
+use mca_selector::{
+    fixture,
+    query::Query,
+    selection::Selection,
+    world::{Overrides, World},
+};
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, ValueEnum, PartialEq)]
@@ -41,8 +46,26 @@ struct Args {
     world: Option<PathBuf>,
     #[arg(long)]
     dimension: Option<String>,
+    /// Override the active dimension's terrain directory.
+    #[arg(long, requires = "mode")]
+    region: Option<PathBuf>,
+    /// Override the active dimension's POI directory.
+    #[arg(long, requires = "mode")]
+    poi: Option<PathBuf>,
+    /// Override the active dimension's entity directory.
+    #[arg(long, requires = "mode")]
+    entities: Option<PathBuf>,
     #[arg(long, short, visible_alias = "output-world")]
     output: Option<PathBuf>,
+    /// Export terrain into this new directory.
+    #[arg(long, requires = "output")]
+    output_region: Option<PathBuf>,
+    /// Export POI into this new directory.
+    #[arg(long, requires = "output")]
+    output_poi: Option<PathBuf>,
+    /// Export entities into this new directory.
+    #[arg(long, requires = "output")]
+    output_entities: Option<PathBuf>,
     #[arg(long, short)]
     query: Option<String>,
     /// MCA Selector alias for --change-script in change mode or --filter-script elsewhere.
@@ -57,7 +80,7 @@ struct Args {
     /// Read the integer expression for a Script overlay from a UTF-8 file.
     #[arg(long, conflicts_with = "overlay_data", requires = "overlay_type")]
     overlay_script: Option<PathBuf>,
-    #[arg(long, short)]
+    #[arg(long, short, visible_alias = "input")]
     selection: Option<PathBuf>,
     #[arg(long, short, default_value_t = 0)]
     radius: i32,
@@ -106,6 +129,15 @@ struct Args {
     overwrite: bool,
     #[arg(long)]
     source_world: Option<PathBuf>,
+    /// Override the import source's terrain directory.
+    #[arg(long, requires = "source_world")]
+    source_region: Option<PathBuf>,
+    /// Override the import source's POI directory.
+    #[arg(long, requires = "source_world")]
+    source_poi: Option<PathBuf>,
+    /// Override the import source's entity directory.
+    #[arg(long, requires = "source_world")]
+    source_entities: Option<PathBuf>,
     /// Filter the imported chunks in their original coordinates.
     #[arg(long)]
     source_selection: Option<PathBuf>,
@@ -164,6 +196,15 @@ fn main() -> Result<()> {
         args.zoom_level.is_none() || args.mode == Some(Mode::Cache),
         "--zoom-level requires cache mode"
     );
+    let output_layers = Overrides {
+        region: args.output_region.as_deref(),
+        poi: args.output_poi.as_deref(),
+        entities: args.output_entities.as_deref(),
+    };
+    anyhow::ensure!(
+        args.mode == Some(Mode::Export) || !output_layers.any(),
+        "output layer overrides require export mode"
+    );
     if let Some(n) = args.process_threads {
         anyhow::ensure!((1..=128).contains(&n), "thread count out of range");
         rayon::ThreadPoolBuilder::new()
@@ -218,12 +259,19 @@ fn main() -> Result<()> {
         None
     };
     let output = || args.output.as_deref().context("--output required");
+    let layers = Overrides {
+        region: args.region.as_deref(),
+        poi: args.poi.as_deref(),
+        entities: args.entities.as_deref(),
+    };
     if args.mode == Some(Mode::Fixture) {
+        anyhow::ensure!(!layers.any(), "Cannot override fixture input directories");
         return fixture::generate(output()?, args.side, args.terrain);
     }
-    let world = World::open_dimension(
+    let world = World::open_layers(
         args.world.as_deref().context("--world required")?,
         args.dimension.as_deref(),
+        layers,
     )?;
     if args.mode == Some(Mode::Scan) {
         println!("{} regions | {} chunks", world.regions.len(), world.count);
@@ -261,7 +309,17 @@ fn main() -> Result<()> {
     let source = args
         .source_world
         .as_deref()
-        .map(|p| World::open_dimension(p, args.source_dimension.as_deref()))
+        .map(|p| {
+            World::open_layers(
+                p,
+                args.source_dimension.as_deref(),
+                Overrides {
+                    region: args.source_region.as_deref(),
+                    poi: args.source_poi.as_deref(),
+                    entities: args.source_entities.as_deref(),
+                },
+            )
+        })
         .transpose()?;
     let filter_world = if args.mode == Some(Mode::Import) {
         source.as_ref().context("--source-world required")?
@@ -322,7 +380,7 @@ fn main() -> Result<()> {
                 let count = Tiles::warm(&world, &db, display, &selected)?;
                 println!("Rendered {count} regions");
             } else {
-                let count = Tiles::open(&world.root, &db, display)?.clear(&selected)?;
+                let count = Tiles::open_world(&world, &db, display)?.clear(&selected)?;
                 println!("Cleared {count} cached tiles");
             }
         }
@@ -353,7 +411,13 @@ fn main() -> Result<()> {
                 println!("{present} chunks");
             }
         }
-        Some(Mode::Export) => apply(&world, &selected, Edit::Export, output()?)?,
+        Some(Mode::Export) => mca_selector::operations::export_layers(
+            &world,
+            &selected,
+            output()?,
+            args.write_threads,
+            output_layers,
+        )?,
         Some(Mode::Delete) => apply(&world, &selected, Edit::Delete, output()?)?,
         Some(Mode::Compact) => apply(&world, &selected, Edit::Compact, output()?)?,
         Some(Mode::Import) => apply(

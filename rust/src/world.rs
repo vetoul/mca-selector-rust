@@ -10,12 +10,82 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Minecraft normally keeps all three layers below the dimension folder.
+/// CLI callers can instead point each layer at its own directory.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Layers {
+    pub region: PathBuf,
+    pub poi: PathBuf,
+    pub entities: PathBuf,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Overrides<'a> {
+    pub region: Option<&'a Path>,
+    pub poi: Option<&'a Path>,
+    pub entities: Option<&'a Path>,
+}
+
+impl<'a> Overrides<'a> {
+    pub fn get(self, layer: &str) -> Option<&'a Path> {
+        match layer {
+            "region" => self.region,
+            "entities" => self.entities,
+            "poi" => self.poi,
+            _ => None,
+        }
+    }
+    pub fn any(self) -> bool {
+        self.region.is_some() || self.poi.is_some() || self.entities.is_some()
+    }
+}
+
+impl Layers {
+    pub fn standard(root: &Path) -> Self {
+        Self {
+            region: root.join("region"),
+            poi: root.join("poi"),
+            entities: root.join("entities"),
+        }
+    }
+
+    fn resolve(root: &Path, paths: Overrides) -> Result<Self> {
+        let dir = |layer: &str| -> Result<PathBuf> {
+            if let Some(value) = paths.get(layer) {
+                ensure!(
+                    value.is_dir(),
+                    "invalid {layer} directory: {}",
+                    value.display()
+                );
+                Ok(value.canonicalize()?)
+            } else {
+                Ok(root.join(layer))
+            }
+        };
+        Ok(Self {
+            region: dir("region")?,
+            poi: dir("poi")?,
+            entities: dir("entities")?,
+        })
+    }
+
+    pub(crate) fn dir(&self, name: &str) -> &Path {
+        match name {
+            "region" => &self.region,
+            "poi" => &self.poi,
+            "entities" => &self.entities,
+            _ => unreachable!("layer name validated at input"),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct World {
     /// Directory containing level.dat, or the chosen standalone map.
     pub base: PathBuf,
     /// Directory containing region, entities and poi for the current dimension.
     pub root: PathBuf,
+    pub layers: Layers,
     pub dimensions: Vec<(String, PathBuf)>,
     pub dimension: usize,
     pub regions: BTreeMap<Region, Mask>,
@@ -58,13 +128,20 @@ impl World {
         Self::open_dimension(path, None)
     }
     pub fn open_dimension(path: &Path, requested: Option<&str>) -> Result<Self> {
+        Self::open_layers(path, requested, Overrides::default())
+    }
+
+    pub fn open_layers(path: &Path, requested: Option<&str>, paths: Overrides) -> Result<Self> {
         let path = path.canonicalize()?;
-        let base =
-            if path.file_name().is_some_and(|n| n == "region") && !path.join("region").is_dir() {
-                path.parent().unwrap_or(&path).to_owned()
-            } else {
-                path
-            };
+        ensure!(path.is_dir(), "world must be a directory");
+        let base = if paths.region.is_none()
+            && path.file_name().is_some_and(|n| n == "region")
+            && !path.join("region").is_dir()
+        {
+            path.parent().unwrap_or(&path).to_owned()
+        } else {
+            path
+        };
         let mut dimensions = Vec::new();
         for (id, dir) in [
             ("minecraft:overworld", ""),
@@ -72,7 +149,7 @@ impl World {
             ("minecraft:the_end", "DIM1"),
         ] {
             let dim = base.join(dir);
-            if dim.join("region").is_dir() {
+            if dim.join("region").is_dir() || (paths.region.is_some() && dir.is_empty()) {
                 dimensions.push((id.to_string(), dim));
             }
         }
@@ -106,12 +183,13 @@ impl World {
             0
         };
         let root = dimensions[dimension].1.clone();
-        let dir = root.join("region");
+        let layers = Layers::resolve(&root, paths)?;
+        let dir = &layers.region;
         ensure!(dir.is_dir(), "No region folder in {}", root.display());
-        let positions = positions(&dir)?;
+        let positions = positions(dir)?;
         let regions = positions
             .par_iter()
-            .map(|&r| Ok((r, Reader::open(&dir, r)?.mask)))
+            .map(|&r| Ok((r, Reader::open(dir, r)?.mask)))
             .collect::<Result<BTreeMap<_, _>>>()?;
         let count = regions.values().map(|m| m.len() as u64).sum();
         Ok(Self {
@@ -119,9 +197,17 @@ impl World {
             dimension,
             dimensions,
             root,
+            layers,
             regions,
             count,
         })
+    }
+    /// The caller supplies a canonical existing parent directory.
+    pub(crate) fn contains(&self, parent: &Path) -> bool {
+        parent.starts_with(&self.base)
+            || crate::region::LAYERS
+                .iter()
+                .any(|layer| parent.starts_with(self.layers.dir(layer)))
     }
     pub fn selected(&self, selection: &Selection) -> Selection {
         let mut out = Selection::default();

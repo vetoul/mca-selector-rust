@@ -7,13 +7,13 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::Value;
-use std::{borrow::Cow, path::PathBuf, sync::Arc};
+use std::{borrow::Cow, sync::Arc};
 
 #[derive(Clone)]
 pub struct Document {
     pub x: i32,
     pub z: i32,
-    root: PathBuf,
+    paths: crate::world::Layers,
     layers: Vec<Layer>,
 }
 #[derive(Clone)]
@@ -325,11 +325,11 @@ impl Document {
         let (x, z) = r.chunk(i);
         let mut layers = vec![];
         for name in LAYERS {
-            let dir = world.root.join(name);
+            let dir = world.layers.dir(name);
             if name != "region" && !dir.join(r.name()).try_exists()? {
                 continue;
             }
-            let mut reader = Reader::open(&dir, r)?;
+            let mut reader = Reader::open(dir, r)?;
             if !reader.mask.contains(i) {
                 ensure!(name != "region", "chunk is no longer available");
                 continue;
@@ -348,7 +348,7 @@ impl Document {
         Ok(Self {
             x,
             z,
-            root: world.root.clone(),
+            paths: world.layers.clone(),
             layers,
         })
     }
@@ -440,12 +440,12 @@ impl Document {
         self.layers.iter().any(|l| l.edited.is_some())
     }
     pub(crate) fn validate_source(&self, world: &World) -> Result<()> {
-        ensure!(self.root == world.root, "wrong world for edited chunk");
+        ensure!(self.paths == world.layers, "wrong world for edited chunk");
         ensure!(self.dirty(), "No changes to save");
         let (r, i) = Region::at(self.x, self.z);
         for layer in self.layers.iter().filter(|l| l.edited.is_some()) {
             ensure!(
-                Reader::open(&world.root.join(layer.name), r)?
+                Reader::open(world.layers.dir(layer.name), r)?
                     .mask
                     .contains(i),
                 "edited chunk disappeared"

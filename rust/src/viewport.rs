@@ -384,6 +384,7 @@ mod tests {
         let world = World {
             base: Default::default(),
             root: Default::default(),
+            layers: Default::default(),
             dimensions: vec![],
             dimension: 0,
             count: 2048,

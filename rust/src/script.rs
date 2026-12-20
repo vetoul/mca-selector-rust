@@ -319,9 +319,14 @@ impl Program {
             .map_err(|_| anyhow::anyhow!("Script interrupted"))?;
         Ok((doc.root, doc.dirty))
     }
-    pub fn overlay(&self, path: &Path, r: Region) -> Result<Box<[i64; 1024]>> {
+
+    pub(crate) fn overlay_layers(
+        &self,
+        path: &crate::world::Layers,
+        r: Region,
+    ) -> Result<Box<[i64; 1024]>> {
         let mut values = Box::new([0; 1024]);
-        let mut regions = Reader::open(&path.join("region"), r)?;
+        let mut regions = Reader::open(&path.region, r)?;
         let mut entities = sidecar(path, r, "entities", self.mentions("entities"))?;
         let mut poi = sidecar(path, r, "poi", self.mentions("poi"))?;
         let (mut buf, mut bytes) = (Vec::new(), Vec::new());
@@ -348,10 +353,15 @@ impl Program {
         Ok(values)
     }
 }
-pub(crate) fn sidecar(root: &Path, r: Region, name: &str, needed: bool) -> Result<Option<Reader>> {
-    let dir = root.join(name);
+pub(crate) fn sidecar(
+    root: &crate::world::Layers,
+    r: Region,
+    name: &str,
+    needed: bool,
+) -> Result<Option<Reader>> {
+    let dir = root.dir(name);
     if needed && dir.join(r.name()).try_exists()? {
-        Ok(Some(Reader::open(&dir, r)?))
+        Ok(Some(Reader::open(dir, r)?))
     } else {
         Ok(None)
     }
