@@ -1,4 +1,5 @@
 mod blocks;
+pub mod cache_export;
 pub mod changes;
 pub mod fixture;
 #[cfg(feature = "desktop")]

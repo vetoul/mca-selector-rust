@@ -5,7 +5,7 @@ use crate::selection::{Region, Selection};
 use crate::world::World;
 use anyhow::{Result, ensure};
 pub use conic_worldmap::VerticalView;
-use conic_worldmap::{RenderOptions, RenderRequest, WorldError, render_streamed};
+use conic_worldmap::{RenderOptions, RenderRequest, WorldError, render_streamed_levels};
 use rayon::prelude::*;
 
 #[derive(Debug, Clone, Copy)]
@@ -54,7 +54,7 @@ pub struct Tiles {
     display: Display,
 }
 
-fn fingerprint(path: &Path) -> Result<String> {
+pub(crate) fn fingerprint(path: &Path) -> Result<String> {
     let m = path.metadata()?;
     Ok(format!(
         "{}:{}",
@@ -63,7 +63,12 @@ fn fingerprint(path: &Path) -> Result<String> {
     ))
 }
 
-fn matches_stamp(saved: &str, current: &str, region_path: &Path, r: Region) -> Result<bool> {
+pub(crate) fn matches_stamp(
+    saved: &str,
+    current: &str,
+    region_path: &Path,
+    r: Region,
+) -> Result<bool> {
     let mut parts = saved.split('|');
     if parts.next() != Some(current) {
         return Ok(false);
@@ -210,7 +215,7 @@ impl Tiles {
             return Ok(pixels);
         }
         let mut stamp = stamp;
-        let pixels = render(&self.root, r, self.display, &mut stamp)?;
+        let pixels = render_levels(&self.root, r, self.display, &mut stamp, &[1])?.remove(0);
         ensure!(
             matches_stamp(&stamp, &fingerprint(&path)?, &path, r)?,
             "region changed while rendering"
@@ -233,7 +238,13 @@ impl Tiles {
     }
 }
 
-fn render(root: &Path, r: Region, display: Display, stamp: &mut String) -> Result<Vec<u8>> {
+pub(crate) fn render_levels(
+    root: &Path,
+    r: Region,
+    display: Display,
+    stamp: &mut String,
+    levels: &[usize],
+) -> Result<Vec<Vec<u8>>> {
     #[derive(serde::Deserialize)]
     struct Version {
         #[serde(rename = "DataVersion", default)]
@@ -241,7 +252,10 @@ fn render(root: &Path, r: Region, display: Display, stamp: &mut String) -> Resul
     }
     let mut reader = Reader::open(&root.join("region"), r)?;
     let Some(first) = reader.mask.indices().next() else {
-        return Ok(vec![0; BYTES]);
+        return Ok(levels
+            .iter()
+            .map(|&scale| vec![0; BYTES / scale / scale])
+            .collect());
     };
     let mut buf = Vec::new();
     let mut initial = Vec::new();
@@ -265,18 +279,25 @@ fn render(root: &Path, r: Region, display: Display, stamp: &mut String) -> Resul
         columns: false,
     };
     let request = RenderRequest::new(r.0 * 512 + 256, r.1 * 512 + 256, 512, 512);
-    let result = render_streamed(version, &request, &options, display.view, |x, z, out| {
-        let (_, i) = Region::at(x, z);
-        if !reader.mask.contains(i) {
-            return Ok(false);
-        }
-        if i == first {
-            std::mem::swap(out, &mut initial);
-        } else {
-            decode(i, &mut reader, out)
-                .map_err(|err| WorldError::Region(format!("chunk {x},{z}: {err:#}")))?;
-        }
-        Ok(true)
-    })?;
-    Ok(result.pixels)
+    let result = render_streamed_levels(
+        version,
+        &request,
+        &options,
+        display.view,
+        levels,
+        |x, z, out| {
+            let (_, i) = Region::at(x, z);
+            if !reader.mask.contains(i) {
+                return Ok(false);
+            }
+            if i == first {
+                std::mem::swap(out, &mut initial);
+            } else {
+                decode(i, &mut reader, out)
+                    .map_err(|err| WorldError::Region(format!("chunk {x},{z}: {err:#}")))?;
+            }
+            Ok(true)
+        },
+    )?;
+    Ok(result.into_iter().map(|level| level.pixels).collect())
 }

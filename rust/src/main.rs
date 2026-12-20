@@ -39,7 +39,7 @@ struct Args {
     world: Option<PathBuf>,
     #[arg(long)]
     dimension: Option<String>,
-    #[arg(long, short)]
+    #[arg(long, short, visible_alias = "output-world")]
     output: Option<PathBuf>,
     #[arg(long, short)]
     query: Option<String>,
@@ -47,6 +47,9 @@ struct Args {
     selection: Option<PathBuf>,
     #[arg(long, short, default_value_t = 0)]
     radius: i32,
+    /// Write one PNG cache level (1, 2, 4, 8, 16 or 32). Omit to write all six.
+    #[arg(long, requires = "output")]
+    zoom_level: Option<usize>,
     #[arg(long, default_value_t = 2)]
     side: i32,
     #[arg(long)]
@@ -105,6 +108,10 @@ struct Args {
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    anyhow::ensure!(
+        args.zoom_level.is_none() || args.mode == Some(Mode::Cache),
+        "--zoom-level requires cache mode"
+    );
     if let Some(n) = args.process_threads {
         anyhow::ensure!((1..=128).contains(&n), "thread count out of range");
         rayon::ThreadPoolBuilder::new()
@@ -240,6 +247,16 @@ fn main() -> Result<()> {
         }
     }
     match args.mode {
+        Some(Mode::Cache) if args.output.is_some() => {
+            let count = mca_selector::cache_export::export_cache(
+                &world,
+                &selected,
+                output()?,
+                display,
+                args.zoom_level,
+            )?;
+            println!("Exported {count} PNG tiles");
+        }
         Some(Mode::Cache | Mode::ClearCache) => {
             use mca_selector::tiles::{Tiles, cache_path};
             let db = cache_path()?;

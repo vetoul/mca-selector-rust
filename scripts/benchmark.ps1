@@ -5,6 +5,7 @@ param(
     [string]$Rust = "$PSScriptRoot/../target/release/mca-selector.exe",
     [string]$Query = 'InhabitedTime < 1200',
     [string]$ImageSelection,
+    [string]$ExportSelection,
     [string]$JavaFxModulePath,
     [int]$Threads = 1,
     [int]$Runs = 5
@@ -14,12 +15,23 @@ $work=New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) (
 $worldPath=(Resolve-Path -LiteralPath $World).Path
 $jarPath=(Resolve-Path -LiteralPath $Jar).Path
 $rustPath=(Resolve-Path -LiteralPath $Rust).Path
-if ($ImageSelection) {
+if ($ImageSelection -and $ExportSelection) {throw "Choose one benchmark workload"}
+if ($ExportSelection) {
+    $selectionPath=(Resolve-Path -LiteralPath $ExportSelection).Path
+    $extension='world'
+} elseif ($ImageSelection) {
     $selectionPath=(Resolve-Path -LiteralPath $ImageSelection).Path
     $null=Get-Command ffmpeg,ffprobe -ErrorAction Stop
     $extension='png'
 } else {
     $extension='csv'
+}
+function Get-WorldFiles([string]$directory) {
+    $path=(Resolve-Path -LiteralPath $directory).Path
+    foreach ($file in (Get-ChildItem -LiteralPath $path -Recurse -File | Sort-Object FullName)) {
+        $relative=[IO.Path]::GetRelativePath($path,$file.FullName)
+        "$relative $((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash)"
+    }
 }
 function Get-MapDigest([string]$file) {
     $metadata=ffprobe -v error -show_entries stream=width,height -of csv $file
@@ -48,7 +60,11 @@ function Measure-SelectorRun([string]$program,[string]$output) {
         $info.ArgumentList.Add('-jar')
         $info.ArgumentList.Add($jarPath)
     }
-    if ($ImageSelection) {
+    $outputFlag='--output'
+    if ($ExportSelection) {
+        $mode=@('--mode','export','--selection',$selectionPath)
+        $outputFlag='--output-world'
+    } elseif ($ImageSelection) {
         # Isolate any application caches from earlier measurements.
         $cache=New-Item -ItemType Directory -Path "$output-cache"
         $info.Environment['LOCALAPPDATA']=$cache.FullName
@@ -57,7 +73,7 @@ function Measure-SelectorRun([string]$program,[string]$output) {
     } else {
         $mode=@('--mode','select','--query',$Query)
     }
-    foreach ($param in ($mode+@('--world',$worldPath,'--output',$output,'--process-threads',"$Threads"))) {
+    foreach ($param in ($mode+@('--world',$worldPath,$outputFlag,$output,'--process-threads',"$Threads"))) {
         $info.ArgumentList.Add($param)
     }
     $timer=[Diagnostics.Stopwatch]::StartNew()
@@ -84,6 +100,13 @@ $rows=foreach ($i in 0..$Runs) {
     foreach ($program in $order) {
         $result=Measure-SelectorRun $program "$work/$program-$i.$extension"
         if ($i) { $result }
+    }
+    if ($ExportSelection) {
+        $a=@(Get-WorldFiles "$work/Java-$i.world")
+        $b=@(Get-WorldFiles "$work/Rust-$i.world")
+        if (!$a.Count -or ($a -join "`n") -cne ($b -join "`n")) {throw "Export mismatch on run $i"}
+        Write-Host "Run $i matched all $($a.Count) files byte for byte"
+        continue
     }
     if ($ImageSelection) {
         $a=Get-MapDigest "$work/Java-$i.png"

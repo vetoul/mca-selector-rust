@@ -104,6 +104,44 @@ fn cache_actions_respect_dimensions_inversion_and_all_view_variants() -> Result<
 }
 
 #[test]
+fn exported_png_cache_preserves_coverage_at_every_zoom() -> Result<()> {
+    use mca_selector::cache_export::export_cache;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("source");
+    fixture::generate(&root, 1, true)?;
+    let world = World::open(&root)?;
+    let all = Selection {
+        inverted: true,
+        ..Default::default()
+    };
+    let view = Display::default();
+    let cache = temp.path().join("cache");
+    assert!(export_cache(&world, &all, &cache, view, Some(3)).is_err());
+    assert!(export_cache(&world, &all, &root.join("invalid"), view, None).is_err());
+    assert!(!cache.exists());
+    assert_eq!(export_cache(&world, &all, &cache, view, None)?, 6);
+    assert!(export_cache(&world, &all, &cache, view, None).is_err());
+    let namespace = fs::read_dir(&cache)?.next().unwrap()?.file_name();
+    assert_eq!(namespace.len(), 32);
+    for zoom in [1, 2, 4, 8, 16, 32] {
+        let name = format!("{zoom}/r.0.0.png");
+        let tiled = image::open(cache.join(&namespace).join(&name))?.into_rgba8();
+        assert_eq!(tiled.dimensions(), (512 / zoom, 512 / zoom));
+        assert!(tiled.pixels().all(|p| p[3] == 255));
+        if zoom >= 4 {
+            let single = temp.path().join(format!("single-{zoom}"));
+            assert_eq!(
+                export_cache(&world, &all, &single, view, Some(zoom as usize))?,
+                1
+            );
+            let second = image::open(single.join(&namespace).join(&name))?.into_rgba8();
+            assert!(tiled == second, "inconsistent at zoom {zoom}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn overlay_reads_metadata_and_custom_ranges() -> Result<()> {
     use mca_selector::overlay::{Metric, Overlay};
     let tmp = tempfile::tempdir()?;
