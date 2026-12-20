@@ -1,5 +1,25 @@
 # Windows performance checks
 
+## Preview 12 development checks
+
+### Wide image export
+
+Two Windows release builds of the Rust CLI exported the same 32,768 × 512 row from the 4,194,304-chunk generated world. Each launch had a fresh SQLite cache and four processing threads. We alternated order and compared PNG bytes for one warmup and five timed pairs per task. All 36 files matched the expected SHA-256 for their task. Values are the medians of the five timed runs. Peak working set was sampled every 5 ms. The GPU was an RTX 4090.
+
+| Image | Before, ms | After, ms | Before, MiB | After, MiB |
+|---|---:|---:|---:|---:|
+| Terrain | 503.88 | 479.19 | 57.69 | 57.54 |
+| InhabitedTime | 1,172.88 | 535.28 | 271.47 | 58.43 |
+| Path reading region/InhabitedTime | 1,237.51 | 535.30 | 270.59 | 59.02 |
+
+The initial build was `76cf272`. It read each overlay four times to produce four strips. The final build was `a9173d1`. It renders each region once, buffers compressed parts of the same region row, and applies the tint in CPU memory for file exports. The desktop still uses wgpu for full-detail overlay tiles. The CPU blend matched both the earlier formula and the D3D12 shader on this GPU across all 16,777,216 byte triples of terrain, tint and alpha. Timing includes process and graphics startup. The small terrain-only improvement falls within the spread of individual runs.
+
+To repeat, build each commit with `cargo build --release --locked` and save each executable under a separate path. Generate a disposable input with `-m fixture --side 64` if the scaling fixture is unavailable. Allow 17 GiB for the input. In PowerShell 7 run `./scripts/benchmark_wide.ps1 -Before $before -After $after -Fixture $fixture -Results $newFolder`. The output folder retains all PNGs, caches and timings.
+
+### Desktop cancellation on Windows
+
+On a generated 16 GiB world, pressing Esc after at least 1,071 of 4,096 region files had been prepared cancelled a field change. Closing the window while saving a 32,768 × 32,768 PNG and choosing **Cancel save** stopped a second operation after at least 4,096 image rows. Both tests retained the 4,194,304-chunk selection. No output or staging file remained. Source sizes and modification times agreed for all 4,097 files and the SHA-256 of region (0, 0) also matched. A separate test on a one-region fixture verified that the native close dialog preserved or discarded an unsaved NBT change as requested. Source file hashes matched after closing.
+
 ## Windows preview 11
 
 The packaged Windows x64 binaries were built from `5c29622`. The edit benchmark extension is in `3934b81`. Each comparison uses unmodified Java 2.9 and the extracted CLI, one processing worker and four writers for file operations. After a warmup, five timed pairs alternated launch order. The table reports medians of process wall time and peak working set, including startup and output. Peak working set was sampled at 5 ms intervals. Each image had a fresh application cache. The OS file cache was not reset between processes. In particular, the 16 GiB fixture need not stay in memory.
