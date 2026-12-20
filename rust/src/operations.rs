@@ -2,18 +2,33 @@
 pub use crate::changes::Changes;
 use crate::{
     region::{LAYERS, Reader, SECTOR, Writer, encode_as},
+    relocate::{Transfer, translate},
     selection::{Mask, Region, Selection},
     world::{World, positions},
 };
 use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{
+    collections::{BTreeSet, HashMap, hash_map::Entry},
+    fs,
+    path::Path,
+};
 
 pub enum Edit<'a> {
     Export,
     Delete,
     Compact,
-    Import { source: &'a World, overwrite: bool },
+    Import {
+        source: &'a World,
+        overwrite: bool,
+    },
+    Paste {
+        source: &'a World,
+        overwrite: bool,
+        offset: (i32, i32),
+        destination: Option<&'a Selection>,
+    },
+    Swap,
     Change(&'a Changes),
 }
 
@@ -58,28 +73,37 @@ fn rewrite(
     dst: &Path,
     selection: &Selection,
     edit: &Edit,
+    transfer: Option<&Transfer>,
 ) -> Result<()> {
     let mut base = maybe_open(&world.root, layer, r)?;
-    let mut incoming = None;
+    let mut incoming: HashMap<Region, Option<Reader>> = HashMap::new();
+    let mut slots = Box::new([None; 1024]);
     let selected = selection.mask(r);
     let mut keep = mask(&base);
     let mut add = Mask::default();
     match edit {
         Edit::Export => keep = keep.intersect(selected),
         Edit::Delete => keep = keep.intersect(selected.inverted()),
-        Edit::Import { source, overwrite } => {
-            let existing = world.regions.get(&r).copied().unwrap_or_default();
-            let source_mask = source.regions.get(&r).copied().unwrap_or_default();
-            let mut replace = selected.intersect(source_mask);
-            if !overwrite {
-                replace = replace.intersect(existing.inverted());
+        _ => {
+            if let Some(plan) = transfer {
+                let targets = plan.targets.mask(r);
+                keep = keep.intersect(targets.inverted());
+                for i in targets.indices() {
+                    let src = plan.origin(r.chunk(i));
+                    let (from, j) = Region::at(src.0, src.1);
+                    let reader = match incoming.entry(from) {
+                        Entry::Occupied(e) => e.into_mut(),
+                        Entry::Vacant(e) => e.insert(maybe_open(&plan.source.root, layer, from)?),
+                    };
+                    if reader.as_ref().is_some_and(|file| file.mask.contains(j)) {
+                        add.set(i, true);
+                        slots[i] = Some((from, j));
+                    } else {
+                        ensure!(layer != "region", "source chunk disappeared during import");
+                    }
+                }
             }
-            incoming = maybe_open(&source.root, layer, r)?;
-            add = replace.intersect(mask(&incoming));
-            // A replaced terrain chunk must never retain stale entities or POIs.
-            keep = keep.intersect(replace.inverted());
         }
-        _ => {}
     }
     if keep.is_empty() && add.is_empty() {
         return Ok(());
@@ -87,24 +111,35 @@ fn rewrite(
     let mut writer = Writer::create(&dst.join(r.name()))?;
     let (mut buf, mut nbt) = (Vec::new(), Vec::new());
     for i in 0..1024 {
-        let reader = if add.contains(i) {
-            incoming.as_mut()
+        let (reader, j) = if let Some((from, slot)) = slots[i] {
+            (
+                incoming
+                    .get_mut(&from)
+                    .and_then(Option::as_mut)
+                    .context("missing import region")?,
+                slot,
+            )
         } else if keep.contains(i) {
-            base.as_mut()
+            (base.as_mut().context("missing base region")?, i)
         } else {
             continue;
-        }
-        .context("missing selected region")?;
+        };
+        let origin = reader.pos.chunk(j);
+        let destination = r.chunk(i);
         let change = match edit {
             Edit::Change(c) if selected.contains(i) => Some(*c),
             _ => None,
         };
         let stamp = change
             .and_then(|c| c.timestamp)
-            .unwrap_or(reader.slots[i].timestamp);
+            .unwrap_or(reader.slots[j].timestamp);
         let mut new_record = false;
-        if let Some(changes) = change.filter(|c| c.needs_nbt(layer)) {
-            let old = reader.decode(i, &mut buf, &mut nbt)?;
+        if origin != destination {
+            let codec = reader.decode(j, &mut buf, &mut nbt)?;
+            buf = encode_as(&translate(&nbt, layer, origin, destination)?, codec)?;
+            new_record = true;
+        } else if let Some(changes) = change.filter(|c| c.needs_nbt(layer)) {
+            let old = reader.decode(j, &mut buf, &mut nbt)?;
             let edited = changes.apply(&nbt, layer)?;
             let codec = changes.codec.unwrap_or(old);
             if edited.is_some() || codec != old {
@@ -112,11 +147,11 @@ fn rewrite(
                 new_record = true;
             }
         } else {
-            reader.raw(i, &mut buf)?;
+            reader.raw(j, &mut buf)?;
         }
         if buf[4] & 128 != 0 || buf.len() > 255 * SECTOR {
-            let ext = reader.external(i);
-            let target = dst.join(ext.file_name().unwrap());
+            let ext = reader.external(j);
+            let target = dst.join(format!("c.{}.{}.mcc", destination.0, destination.1));
             if new_record {
                 fs::write(target, &buf[5..])?;
                 buf = vec![0, 0, 0, 1, buf[4] | 128];
@@ -148,14 +183,33 @@ pub fn apply(world: &World, selection: &Selection, edit: Edit, output: &Path) ->
         !parent.starts_with(world.base.canonicalize()?),
         "destination inside source world"
     );
-    let mut roots = vec![world.root.as_path()];
-    if let Edit::Import { source, .. } = &edit {
-        ensure!(
-            !parent.starts_with(source.base.canonicalize()?),
-            "destination inside import world"
-        );
-        roots.push(&source.root);
-    }
+    let transfer = match &edit {
+        Edit::Swap => Some(Transfer::swap(world, selection)?),
+        Edit::Import { source, overwrite }
+        | Edit::Paste {
+            source, overwrite, ..
+        } => {
+            ensure!(
+                !parent.starts_with(source.base.canonicalize()?),
+                "destination inside import world"
+            );
+            let offset = if let Edit::Paste { offset, .. } = &edit {
+                *offset
+            } else {
+                (0, 0)
+            };
+            let mut plan = Transfer::import(world, source, selection, offset, *overwrite)?;
+            if let Edit::Paste {
+                destination: Some(clip),
+                ..
+            } = &edit
+            {
+                plan.restrict(clip);
+            }
+            Some(plan)
+        }
+        _ => None,
+    };
     let stage = tempfile::Builder::new()
         .prefix(".mca-stage-")
         .tempdir_in(&parent)?;
@@ -168,18 +222,21 @@ pub fn apply(world: &World, selection: &Selection, edit: Edit, output: &Path) ->
     for layer in LAYERS {
         let dst = data.join(layer);
         let mut regions = BTreeSet::new();
-        for root in &roots {
-            let dir = root.join(layer);
-            if dir.is_dir() {
-                regions.extend(positions(&dir)?);
-            }
+        let dir = world.root.join(layer);
+        if dir.is_dir() {
+            regions.extend(positions(&dir)?);
+        }
+        if let Some(plan) = &transfer
+            && plan.source.root.join(layer).is_dir()
+        {
+            regions.extend(plan.targets.regions.keys().copied());
         }
         if regions.is_empty() && layer != "region" {
             continue;
         }
         fs::create_dir(&dst)?;
         regions.par_iter().try_for_each(|&r| {
-            rewrite(world, r, layer, &dst, selection, &edit)
+            rewrite(world, r, layer, &dst, selection, &edit, transfer.as_ref())
                 .with_context(|| format!("{layer}/{}", r.name()))
         })?;
     }

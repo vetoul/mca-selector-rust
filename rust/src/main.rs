@@ -22,7 +22,9 @@ enum Mode {
     Delete,
     Import,
     Change,
+    #[value(alias = "defragment")]
     Compact,
+    Swap,
 }
 
 #[derive(Parser)]
@@ -68,6 +70,15 @@ struct Args {
     overwrite: bool,
     #[arg(long)]
     source_world: Option<PathBuf>,
+    /// Filter the imported chunks in their original coordinates.
+    #[arg(long)]
+    source_selection: Option<PathBuf>,
+    #[arg(long)]
+    source_dimension: Option<String>,
+    #[arg(long, default_value_t = 0, allow_negative_numbers = true)]
+    x_offset: i32,
+    #[arg(long, default_value_t = 0, allow_negative_numbers = true)]
+    z_offset: i32,
 }
 
 fn main() -> Result<()> {
@@ -83,6 +94,16 @@ fn main() -> Result<()> {
         desktop::launch(args.world, args.dimension);
         return Ok(());
     }
+    anyhow::ensure!(
+        args.mode == Some(Mode::Import)
+            || (args.x_offset == 0
+                && args.z_offset == 0
+                && args.source_selection.is_none()
+                && args.source_dimension.is_none()
+                && args.source_world.is_none()
+                && !args.overwrite),
+        "source, overwrite and offset options require import mode"
+    );
     let output = || args.output.as_deref().context("--output required");
     if args.mode == Some(Mode::Fixture) {
         return fixture::generate(output()?, args.side, args.terrain);
@@ -123,11 +144,22 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
-    let limit = args.selection.as_deref().map(Selection::load).transpose()?;
+    let selection = args.selection.as_deref().map(Selection::load).transpose()?;
+    let (limit, destination) = if args.mode == Some(Mode::Import) {
+        (
+            args.source_selection
+                .as_deref()
+                .map(Selection::load)
+                .transpose()?,
+            selection,
+        )
+    } else {
+        (selection, None)
+    };
     let source = args
         .source_world
         .as_deref()
-        .map(|p| World::open_dimension(p, args.dimension.as_deref()))
+        .map(|p| World::open_dimension(p, args.source_dimension.as_deref()))
         .transpose()?;
     let filter_world = if args.mode == Some(Mode::Import) {
         source.as_ref().context("--source-world required")?
@@ -173,12 +205,15 @@ fn main() -> Result<()> {
         Some(Mode::Import) => apply(
             &world,
             &selected,
-            Edit::Import {
+            Edit::Paste {
+                offset: (args.x_offset, args.z_offset),
+                destination: destination.as_ref(),
                 source: filter_world,
                 overwrite: args.overwrite,
             },
             output()?,
         )?,
+        Some(Mode::Swap) => apply(&world, &selected, Edit::Swap, output()?)?,
         Some(Mode::Change) => apply(
             &world,
             &selected,

@@ -33,6 +33,8 @@ Use `mca-selector-cli.exe` from the Windows package. Run `--help` for options. T
 ./mca-selector-cli.exe -m export -w WorldCopy -s short.csv -o Selected
 ./mca-selector-cli.exe -m delete -w WorldCopy -s short.csv -o Trimmed
 ./mca-selector-cli.exe -m import -w Trimmed --source-world Selected -o Restored
+./mca-selector-cli.exe -m import -w WorldCopy --source-world Selected --x-offset -32 --z-offset 1 -o Shifted
+./mca-selector-cli.exe -m swap -w WorldCopy -s pair.csv -o Swapped
 ./mca-selector-cli.exe -m change -w WorldCopy -s short.csv --fields "InhabitedTime=1200,Compression=ZLIB" -o Edited
 ./mca-selector-cli.exe -m compact -w WorldCopy -o Compacted
 ./mca-selector-cli.exe -m cache -w WorldCopy --dimension the_nether
@@ -40,7 +42,8 @@ Use `mca-selector-cli.exe` from the Windows package. Run `--help` for options. T
 
 * Filters include coordinates, DataVersion, InhabitedTime, LastUpdate, Timestamp (epoch seconds), Compression, LightPopulated, Border, Circle, Selection, Status, Palette, Biome, Structures, Entities, #Entities, #ProtoEntities and #TileEntities. Use parentheses, AND, OR, !, numeric comparisons, contains, !contains and intersects. Some filters only cover modern storage layouts.
 * CSV uses the original semicolon-separated format with optional `inverted` header. `--radius` expands a finite selection by up to 128 chunks.
-* Import fills absent chunks at their original coordinates unless `--overwrite` is specified. An import selection applies to source coordinates.
+* Import fills absent chunks unless `--overwrite` is specified. Use `--source-selection` for the source and `--selection` to restrict destinations. The two dimensions can be set independently with `--source-dimension` and `--dimension`. X and Z offsets are in chunks.
+* Swap requires exactly two existing chunks. Horizontal moves translate known positions in terrain, entities, structure data and POI, including external records. Maps, commands, UUIDs, unknown mod tags and records outside the selection stay unchanged. Avoid duplicating entities within a world.
 * Change supports InhabitedTime, LastUpdate, LightPopulated, TerrainPopulated, isLightOn, DataVersion, Status, Timestamp, Compression, Biome, RemoveLightingInfo, DeleteEntities, ForceBlend and PreventRetrogen. Use a numeric biome ID for older arrays. Use `--force` to create missing scalar fields. Changing a DataVersion number does not migrate a chunk.
 * Compact repacks all region files into a fresh copy. Unmodified chunk payloads retain their encoded bytes and timestamps.
 * Image supports `--render-height`, `--render-layer-only`, `--render-caves` and shading flags. The current limit is 64 megapixels per PNG.
@@ -61,7 +64,7 @@ The ignored test needs a Direct3D 12 adapter. The package is written to `target/
 
 ## Coverage and limitations
 
-The automated suite uses synthetic fixtures. Independent checks include Java 2.9 CSV comparisons, cross-codec reads, renderer pixel comparisons, malformed regions, external records, staged outputs and cross-dimension preservation. The executable is a preview. Known gaps include offsets and partial-section import, clipboard placement, the general NBT tree editor, scripted filters, some older block and biome mappings, advanced overlays, preferences, translations and broad real-save testing. Do not use it as the only copy of a world.
+The automated suite uses synthetic fixtures. Independent checks include Java 2.9 CSV comparisons, cross-codec reads, renderer pixel comparisons, malformed regions, external records, staged outputs and cross-dimension preservation. The executable is a preview. Known gaps include vertical offsets and partial-section import, clipboard placement, the general NBT tree editor, scripted filters, some older block and biome mappings, advanced overlays, preferences, translations and broad real-save testing. Do not use it as the only copy of a world.
 
 ## Attribution
 

@@ -5,6 +5,7 @@ pub mod gpu;
 pub mod operations;
 pub mod query;
 pub mod region;
+pub mod relocate;
 pub mod selection;
 pub mod tiles;
 pub mod world;
