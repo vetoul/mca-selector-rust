@@ -55,7 +55,8 @@ def actors(x, z):
         entity("zombie", Leash=anchor, HandItems=nbt.List([compass])),
     ]
     return nbt.File({"DataVersion": nbt.Int(VERSION), "Position": nbt.IntArray([x, z]),
-                     "Entities": nbt.List(mobs)})
+                     "Entities": nbt.List(mobs), "extra": nbt.List[nbt.Compound]()},
+                    root_name="actors")
 
 
 def put(path, layer, doc, pos):
@@ -88,6 +89,8 @@ def validate(root, name, cmd):
     (slot, _, record), = records(out / "entities/r.0.0.mca")
     assert slot == END[0] + 32 * END[1]
     actual, expected = parse(record), actors(*END)
+    if name == "rust":
+        assert actual.root_name == expected.root_name == "actors"
     for index, (got, want) in enumerate(zip(actual["Entities"], expected["Entities"], strict=True)):
         assert canonical(got) == canonical(want), (name, index, got, want)
     assert canonical(actual) == canonical(expected)

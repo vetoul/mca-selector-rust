@@ -5,8 +5,7 @@ use super::{WriteProgress, copy_auxiliary, maybe_open, store_external, write_reg
 use crate::{
     changes::Standalone,
     groovy::Header,
-    region::{Reader, Writer, encode_as},
-    relocate::verified,
+    region::{Reader, Writer},
     script::LAYERS,
     selection::{Mask, Region, Selection},
     world::{World, positions},
@@ -67,12 +66,14 @@ struct Layer {
     reader: Reader,
     writer: Writer,
     raw: Vec<u8>,
+    original: Vec<u8>,
 }
 
 impl Layer {
-    fn load(&mut self, slot: usize, scratch: &mut Vec<u8>) -> Result<Value> {
-        self.reader.decode(slot, &mut self.raw, scratch)?;
-        let doc = fastnbt::from_bytes(scratch)?;
+    fn load(&mut self, slot: usize) -> Result<Value> {
+        self.reader
+            .decode(slot, &mut self.raw, &mut self.original)?;
+        let doc = fastnbt::from_bytes(&self.original)?;
         ensure!(matches!(doc, Value::Compound(_)), "Expected a compound");
         Ok(doc)
     }
@@ -86,7 +87,11 @@ impl Layer {
     ) -> Result<()> {
         let changed = match document {
             Some((value, true)) => {
-                self.raw = encode_as(&verified(value)?, header.codec)?;
+                self.writer.encode(
+                    &mut self.raw,
+                    &crate::nbt_wire::encode(&value, &self.original)?,
+                    header.codec,
+                )?;
                 true
             }
             // The decoder retained the original compressed record.
@@ -157,6 +162,7 @@ fn rewrite(
             reader,
             writer,
             raw: Vec::new(),
+            original: Vec::new(),
         });
     }
     let order: Box<dyn Iterator<Item = usize>> = if trusted && enabled == Some(true) {
@@ -182,7 +188,6 @@ fn rewrite(
                 .chain(additional.indices()),
         )
     };
-    let mut scratch = Vec::new();
     for i in order {
         progress.check()?;
         let mut inputs = [None, None, None];
@@ -193,7 +198,7 @@ fn rewrite(
         if selected.contains(i) {
             for ((layer, value), header) in layers.iter_mut().zip(&mut inputs).zip(&mut headers) {
                 if let Some(file) = layer.as_mut().filter(|l| l.reader.mask.contains(i)) {
-                    *value = Some(file.load(i, &mut scratch)?);
+                    *value = Some(file.load(i)?);
                     header.codec = file.raw[4];
                 }
             }

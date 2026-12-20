@@ -132,6 +132,16 @@ impl Editor {
         self.doc.dirty()
     }
 
+    pub(super) fn rename_needed(&self, new_name: &str) -> bool {
+        self.selected
+            .as_deref()
+            .is_some_and(|name| name != new_name)
+            && self
+                .doc
+                .get(self.layer, &self.path)
+                .is_ok_and(|v| matches!(v.as_ref(), Value::Compound(_)))
+    }
+
     pub(super) fn can_set(&self) -> bool {
         self.selected.is_some()
             && (self.packing.is_some()
@@ -567,7 +577,26 @@ impl Studio {
                             }
                         }
                     }))
-                    .child(div().w(px(170.)).truncate().child(key))
+                    .child(
+                        div()
+                            .id(("tag-key", index))
+                            .w(px(170.))
+                            .truncate()
+                            .when(compound, |name| {
+                                name.on_click(cx.listener(
+                                    move |this, event: &ClickEvent, win, cx| {
+                                        if event.click_count() == 2 {
+                                            cx.stop_propagation();
+                                            this.act(Action::Tag(Tool::Row(index)), win, cx);
+                                            if !this.error {
+                                                this.act(Action::Edit(Field::Name), win, cx);
+                                            }
+                                        }
+                                    },
+                                ))
+                            })
+                            .child(key),
+                    )
                     .child(
                         div()
                             .w(px(98.))
@@ -769,5 +798,64 @@ impl Studio {
                     ),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Editor, Studio};
+    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext, point, px};
+    use mca_selector::{fixture, selection::Selection, tags::Document, world::World};
+    use std::sync::Arc;
+
+    #[gpui::test]
+    fn double_click_name_then_enter_and_undo(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("test");
+        fixture::generate(&path, 1, false).unwrap();
+        let world = World::open(&path).unwrap();
+        let mut selection = Selection::default();
+        selection.set(0, 0, true);
+        let doc = Document::open(&world, &selection).unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut studio = Studio::empty(None, window, cx);
+            studio.world = Some(Arc::new(world));
+            studio.inspector = Some(Editor::new(doc));
+            studio
+        });
+        // Double-click inside the name column of the second row (InhabitedTime).
+        let pos = point(px(61.), px(204.));
+        cx.simulate_click(pos, Default::default());
+        cx.simulate_event(MouseDownEvent {
+            position: pos,
+            button: MouseButton::Left,
+            modifiers: Default::default(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_event(MouseUpEvent {
+            position: pos,
+            button: MouseButton::Left,
+            modifiers: Default::default(),
+            click_count: 2,
+        });
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.tags.name, "InhabitedTime");
+            assert!(v.editing.is_some());
+        });
+        cx.simulate_input("Visited");
+        cx.simulate_keystrokes("enter");
+        view.read_with(cx, |v, _| {
+            let doc = &v.inspector.as_ref().unwrap().doc;
+            assert!(doc.dirty(), "{}", v.status);
+            assert!(doc.get("region", &["Visited".into()]).is_ok());
+            assert!(doc.get("region", &["InhabitedTime".into()]).is_err());
+        });
+        cx.simulate_keystrokes("ctrl-z");
+        view.read_with(cx, |v, _| {
+            let doc = &v.inspector.as_ref().unwrap().doc;
+            assert!(!doc.dirty());
+            assert!(doc.get("region", &["InhabitedTime".into()]).is_ok());
+        });
     }
 }

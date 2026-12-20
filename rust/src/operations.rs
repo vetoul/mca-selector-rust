@@ -1,8 +1,8 @@
 //! Copy-on-write operations on a closed, offline world. The original is never opened for writing.
 pub use crate::changes::Changes;
 use crate::{
-    region::{LAYERS, Reader, SECTOR, Writer, encode_as},
-    relocate::{Transfer, transfer_record, verified},
+    region::{LAYERS, Reader, SECTOR, Writer},
+    relocate::{Transfer, transfer_record},
     sections::Sections,
     selection::{Mask, Region, Selection},
     world::{Overrides, World, positions},
@@ -301,7 +301,7 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
                 nbt.as_slice() == original,
                 "chunk changed since it was opened"
             );
-            buf = encode_as(replacement, codec)?;
+            writer.encode(&mut buf, replacement, codec)?;
             new_record = true;
         } else if cut.contains(i) {
             let codec = reader.decode(j, &mut buf, &mut nbt)?;
@@ -309,14 +309,15 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
             sections
                 .context("missing vertical range")?
                 .cut(&mut value, layer)?;
-            buf = encode_as(&verified(value)?, codec)?;
+            writer.encode(&mut buf, &crate::nbt_wire::encode(&value, &nbt)?, codec)?;
             new_record = true;
         } else if origin != destination
             || (slots[i].is_some()
                 && (sections.is_some() || transfer.is_some_and(Transfer::cross_dimension)))
         {
             let codec = reader.decode(j, &mut buf, &mut nbt)?;
-            buf = encode_as(
+            writer.encode(
+                &mut buf,
                 &transfer_record(
                     &nbt,
                     layer,
@@ -333,7 +334,7 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
             let codec = reader.decode(j, &mut buf, &mut nbt)?;
             let plan = transfer.context("missing entity identity plan")?;
             if let Some(rewritten) = plan.remap_identities(&nbt)? {
-                buf = encode_as(&rewritten, codec)?;
+                writer.encode(&mut buf, &rewritten, codec)?;
                 new_record = true;
             }
         } else if let Some(changes) = change.filter(|c| c.needs_nbt(layer)) {
@@ -348,7 +349,7 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
             let edited = changes.apply(&nbt, layer, destination, source)?;
             let codec = changes.codec.unwrap_or(old);
             if edited.is_some() || codec != old {
-                buf = encode_as(edited.as_deref().unwrap_or(&nbt), codec)?;
+                writer.encode(&mut buf, edited.as_deref().unwrap_or(&nbt), codec)?;
                 new_record = true;
             }
         } else {

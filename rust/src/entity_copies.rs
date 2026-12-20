@@ -153,7 +153,7 @@ impl Transfer<'_> {
     pub(crate) fn remap_identities(&self, payload: &[u8]) -> Result<Option<Vec<u8>>> {
         let mut root: Value = fastnbt::from_bytes(payload)?;
         if self.copies.update(sections::body(&mut root)?)? {
-            return Ok(Some(super::verified(root)?));
+            return Ok(Some(crate::nbt_wire::encode(&root, payload)?));
         }
         Ok(None)
     }

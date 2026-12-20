@@ -26,3 +26,9 @@ The GPU tests need a Direct3D 12 adapter. The package is written to `target/pack
 Run `cargo test --locked --release --no-default-features` for the CLI-only configuration. Use temporary fixtures or copies with separate backups for world edits. The [validation guide](testing.md) covers independent NBT checks and comparisons against Java 2.9.
 
 See [credits](credits.md) for the source and licenses of the generated tables.
+
+## Publishing
+
+Keep routine test builds local. Group related changes into a tested milestone and keep a single public Windows preview. Put setup and the current download in the README, detailed changes in the guides and a short summary of user-visible changes in the release notes.
+
+The ZIP uses an explicit file list in `scripts/package.ps1`. Update it when adding a guide or license. Extract the ZIP into a new directory to check both executables, the notices and the bundled guides before publishing.

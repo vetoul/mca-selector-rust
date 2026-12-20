@@ -39,7 +39,9 @@ def main():
             folder = root / ("input " + layer)
             folder.mkdir()
             payload = io.BytesIO()
-            nbt.File({"DataVersion": nbt.Int(3465), **fields}).write(payload)
+            sample = nbt.Compound(strings=nbt.List[nbt.String](), ids=nbt.List[nbt.IntArray]())
+            nbt.File({"DataVersion": nbt.Int(3465), **fields, "extra": nbt.List([sample])},
+                     root_name=layer).write(payload)
             data = fixture(payload.getvalue(), x, z)
             (folder / REGION.name).write_bytes(data)
             before[folder / REGION.name] = data
@@ -88,7 +90,10 @@ void after() {}
                 expected = parse(raw)
                 key = "InhabitedTime" if name == "region" else "ticks"
                 expected[key] = nbt.Long(3946 if name == "poi" else 3945)
-                assert canonical(parse(edited)) == canonical(expected), (label, name, parse(edited))
+                actual = parse(edited)
+                assert canonical(actual) == canonical(expected), (label, name, actual)
+                if label == "rust":
+                    assert actual.root_name == expected.root_name == name
             assert all(file.read_bytes() == data for file, data in before.items())
             print(f"{label} three-layer script preserved every other typed tag", flush=True)
         print("Java and Rust matched the entity query and exactly preserved all three split region files.")

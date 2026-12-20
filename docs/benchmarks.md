@@ -133,8 +133,11 @@ $exe = "target/release/mca-selector.exe"
 $jar = "path/to/mcaselector-2.9.jar"
 & $exe -m fixture --side 12 -o target/bench-world
 ./scripts/benchmark.ps1 -Jar $jar -World target/bench-world -Threads 1
+./scripts/benchmark.ps1 -Jar $jar -ChangeFixture Counters -Side 4 -Threads 1 -WriteThreads 4
 & $exe -m fixture --side 4 --terrain -o target/bench-isles
 python scripts/benchmark_import.py $exe $jar target/bench-isles
 ```
+
+The counters comparison generates a separate world, shuffles its sectors and sets both `InhabitedTime` and `LastUpdate`. It checks every chunk against the expected tags and timestamp. For the Rust output it also checks the decompressed bytes, including tag order.
 
 Use `--side 32` and `--side 64` for the larger selections. Pass `-TimeoutSeconds 180` for the largest world. Allow at least 17 GiB of free space for that fixture. To compare import implementations, generate a shuffled copy with `scripts/shuffle_fixture.py`, then supply `--baseline PATH_TO_EARLIER_RUST_EXE --baseline-only --runs 14` to the import check.

@@ -67,6 +67,22 @@ pub const FIELDS: &[Field] = &[
     text("CustomPOI", r#"poi.remove("extra")"#),
 ];
 
+pub const BLEND_NOTICE: &str = "ForceBlend resets DataVersion 4317–4323 to 4189.";
+
+/// Show the warning for typed commands without compiling user scripts on the UI thread.
+pub fn blend_notice(input: &str) -> bool {
+    if input.trim_start().starts_with("Script:") {
+        return false;
+    }
+    split(input, ',').is_ok_and(|parts| {
+        parts
+            .into_iter()
+            .filter_map(|clause| assignment(clause).ok())
+            .rfind(|(name, _)| name.eq_ignore_ascii_case("ForceBlend"))
+            .is_some_and(|(_, v)| super::flag(v).unwrap_or(false))
+    })
+}
+
 impl Field {
     fn quoted_code(self) -> bool {
         self.name == "ReplaceBlocks" || self.name.starts_with("Custom")

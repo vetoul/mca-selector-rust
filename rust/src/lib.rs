@@ -10,6 +10,7 @@ mod heights;
 mod legacy;
 mod lighting;
 mod map_export;
+mod nbt_wire;
 pub mod operations;
 mod output;
 pub mod overlay;

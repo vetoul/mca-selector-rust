@@ -21,14 +21,45 @@ try {
     }
     $reported=& (Join-Path $out 'mca-selector-cli.exe') --version
     if ($LASTEXITCODE -or $reported -ne "MCA Selector $version") { throw 'CLI version mismatch' }
-    Copy-Item -LiteralPath 'README.md','LICENSE' -Destination $out
-    $docs=New-Item -ItemType Directory -Force -Path (Join-Path $out 'docs')
-    Copy-Item -Path 'docs/*.md' -Destination $docs -Force
-    $licenses=New-Item -ItemType Directory -Force -Path (Join-Path $out 'licenses')
-    Copy-Item -Path 'licenses/*.txt' -Destination $licenses -Force
+    # Keep the archive independent of whatever a previous build or local
+    # testing may have left in the unpacked output directory.
+    $sources = @(
+        'README.md', 'LICENSE'
+        'docs/desktop.md', 'docs/cli.md', 'docs/scripting.md', 'docs/testing.md'
+        'docs/credits.md', 'docs/development.md', 'docs/benchmarks.md', 'docs/benchmark-history.md'
+        'licenses/Apache-2.0.txt', 'licenses/BSL-1.0.txt', 'licenses/CC0-1.0.txt'
+        'licenses/conic-worldmap.txt', 'licenses/mca-selector.txt'
+        'licenses/seahash.txt', 'licenses/taffy.txt'
+    )
+    foreach ($folder in 'docs', 'licenses') {
+        $null = New-Item -ItemType Directory -Force -Path (Join-Path $out $folder)
+    }
+    foreach ($file in $sources) {
+        Copy-Item -LiteralPath $file -Destination (Join-Path $out $file) -Force
+    }
     & "$PSScriptRoot/notices.ps1" -OutputFile (Join-Path $out 'THIRD-PARTY.txt')
-    Compress-Archive -LiteralPath $out.FullName -DestinationPath 'target/package/MCA-Selector-Windows-x64.zip' -Force
-    Get-FileHash -LiteralPath 'target/package/MCA-Selector-Windows-x64.zip'
+
+    $files = @('MCA Selector.exe', 'mca-selector-cli.exe', 'THIRD-PARTY.txt') + $sources
+    $zip = Join-Path $out.Parent.FullName 'MCA-Selector-Windows-x64.zip'
+    $temp = Join-Path $out.Parent.FullName ("MCA-Selector-{0}.tmp" -f [guid]::NewGuid())
+    $archive = [IO.Compression.ZipFile]::Open($temp, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        try {
+            foreach ($file in $files) {
+                $source = Get-Item -LiteralPath (Join-Path $out $file) -Force
+                if (!$source.Length -or $source.LinkType) { throw "Invalid package file $file" }
+                $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                    $archive, $source.FullName, "MCA Selector/$file"
+                )
+            }
+        } finally {
+            $archive.Dispose()
+        }
+        Move-Item -LiteralPath $temp -Destination $zip -Force
+    } finally {
+        if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp }
+    }
+    Get-FileHash -LiteralPath $zip
 } finally {
     Pop-Location
 }

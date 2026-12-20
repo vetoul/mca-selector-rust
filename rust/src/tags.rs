@@ -407,15 +407,8 @@ impl Document {
         let mut value = layer.value.as_ref().clone();
         change(&mut value)?;
         validate(&value, 0)?;
-        let encoded = fastnbt::to_bytes(&value)?;
-        ensure!(
-            encoded.len() <= 32 * 1024 * 1024,
-            "edited record exceeds 32 MiB"
-        );
-        ensure!(
-            fastnbt::from_bytes::<Value>(&encoded)? == value,
-            "tag did not round-trip"
-        );
+        let input = layer.edited.as_deref().unwrap_or(&layer.original);
+        let encoded = crate::nbt_wire::encode(&value, input)?;
         layer.value = Arc::new(value);
         layer.edited = Some(encoded.into());
         Ok(())

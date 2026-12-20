@@ -201,6 +201,10 @@ mod tests {
                 "Return an integer using region, entities, poi, x or z.",
                 &["region", "entities", "poi", "x", "z"][..],
             ),
+            (
+                mca_selector::changes::fields::BLEND_NOTICE,
+                &["ForceBlend", "DataVersion", "4317", "4323", "4189"][..],
+            ),
             ("VALUE IN SNBT", &["SNBT"][..]),
         ] {
             for (i, lang) in LANGUAGES.iter().enumerate().skip(1) {

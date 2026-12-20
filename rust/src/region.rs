@@ -1,6 +1,6 @@
 use crate::selection::{Mask, Region};
 use anyhow::{Context, Result, bail, ensure};
-use libdeflater::{DecompressionError, Decompressor};
+use libdeflater::{CompressionLvl, Compressor, DecompressionError, Decompressor};
 use std::{
     fs::File,
     io::{BufRead, Read, Seek, Write},
@@ -415,6 +415,7 @@ fn decode_lz4(mut input: &[u8], out: &mut Vec<u8>) -> Result<()> {
 
 /// Output is written only in a private staging directory.
 pub struct Writer {
+    compressor: Option<Compressor>,
     file: std::io::BufWriter<File>,
     header: Box<[u8; 8192]>,
     next: u32,
@@ -430,9 +431,15 @@ impl Writer {
         file.write_all(&[0; 8192])?;
         Ok(Self {
             file,
+            compressor: None,
             header: Box::new([0; 8192]),
             next: 2,
         })
+    }
+    /// Lazily allocate one compressor per active region. Copy-only jobs keep
+    /// their original compressed bytes without allocating a compressor.
+    pub(crate) fn encode(&mut self, raw: &mut Vec<u8>, nbt: &[u8], method: u8) -> Result<()> {
+        encode_into(&mut self.compressor, raw, nbt, method)
     }
     pub fn push(&mut self, i: usize, timestamp: u32, raw: &[u8]) -> Result<()> {
         let count = raw.len().div_ceil(SECTOR);
@@ -470,26 +477,37 @@ pub fn encode(nbt: &[u8]) -> Result<Vec<u8>> {
 /// Returns the length, compression byte and body. External records are split
 /// into an MCA stub and an MCC body by the staging writer.
 pub fn encode_as(nbt: &[u8], method: u8) -> Result<Vec<u8>> {
+    let mut raw = Vec::new();
+    encode_into(&mut None, &mut raw, nbt, method)?;
+    Ok(raw)
+}
+
+fn encode_into(
+    encoder: &mut Option<Compressor>,
+    raw: &mut Vec<u8>,
+    nbt: &[u8],
+    method: u8,
+) -> Result<()> {
     ensure!(nbt.len() <= LIMIT, "edited NBT exceeds 32 MiB");
-    let header = vec![0, 0, 0, 0, method];
-    let mut raw = match method & 127 {
-        1 => {
-            let mut encoder = flate2::write::GzEncoder::new(header, flate2::Compression::fast());
-            encoder.write_all(nbt)?;
-            encoder.finish()?
+    raw.clear();
+    raw.extend_from_slice(&[0, 0, 0, 0, method]);
+    match method & 127 {
+        codec @ (1 | 2) => {
+            let deflate = encoder.get_or_insert_with(|| {
+                // Level 0 emits uncompressed blocks.
+                Compressor::new(CompressionLvl::new(1).expect("libdeflate level 1"))
+            });
+            let len = if codec == 1 {
+                raw.resize(5 + deflate.gzip_compress_bound(nbt.len()), 0);
+                deflate.gzip_compress(nbt, &mut raw[5..])?
+            } else {
+                raw.resize(5 + deflate.zlib_compress_bound(nbt.len()), 0);
+                deflate.zlib_compress(nbt, &mut raw[5..])?
+            };
+            raw.truncate(5 + len);
         }
-        2 => {
-            let mut encoder = flate2::write::ZlibEncoder::new(header, flate2::Compression::fast());
-            encoder.write_all(nbt)?;
-            encoder.finish()?
-        }
-        3 => {
-            let mut bytes = header;
-            bytes.extend_from_slice(nbt);
-            bytes
-        }
+        3 => raw.extend_from_slice(nbt),
         4 => {
-            let mut bytes = header;
             for block in nbt.chunks(65536) {
                 let packed = lz4_flex::block::compress(block);
                 let (token, body) = if packed.len() < block.len() {
@@ -498,24 +516,23 @@ pub fn encode_as(nbt: &[u8], method: u8) -> Result<Vec<u8>> {
                     (0x16, block)
                 };
                 let hash = twox_hash::XxHash32::oneshot(0x9747b28c, block) & 0x0fff_ffff;
-                bytes.extend_from_slice(b"LZ4Block");
-                bytes.push(token);
-                bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
-                bytes.extend_from_slice(&(block.len() as u32).to_le_bytes());
-                bytes.extend_from_slice(&hash.to_le_bytes());
-                bytes.extend_from_slice(body);
+                raw.extend_from_slice(b"LZ4Block");
+                raw.push(token);
+                raw.extend_from_slice(&(body.len() as u32).to_le_bytes());
+                raw.extend_from_slice(&(block.len() as u32).to_le_bytes());
+                raw.extend_from_slice(&hash.to_le_bytes());
+                raw.extend_from_slice(body);
             }
-            bytes.extend_from_slice(b"LZ4Block");
-            bytes.push(0x16);
-            bytes.extend_from_slice(&[0; 12]);
-            bytes
+            raw.extend_from_slice(b"LZ4Block");
+            raw.push(0x16);
+            raw.extend_from_slice(&[0; 12]);
         }
         _ => bail!("unsupported compression {method}"),
     };
     ensure!(raw.len() - 5 <= LIMIT, "compressed record exceeds 32 MiB");
     let length = (raw.len() - 4) as u32;
     raw[..4].copy_from_slice(&length.to_be_bytes());
-    Ok(raw)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -625,6 +642,46 @@ mod tests {
             visited.push(i);
         }
         assert_eq!(visited, [1023, 65, 4]);
+        Ok(())
+    }
+
+    #[test]
+    fn reuse_deflate_across_formats_and_independently_decode_each_record() -> Result<()> {
+        let mut encoder = None;
+        let mut raw = Vec::new();
+        encode_into(&mut encoder, &mut raw, &[1; 77], 3)?;
+        assert!(encoder.is_none());
+        for (method, len) in [
+            (2, 1),
+            (129, 262144),
+            (130, 0),
+            (1, 333),
+            (2, 65538),
+            (129, 5),
+        ] {
+            let mut state = 1234_u32;
+            let source: Vec<u8> = (0..len)
+                .map(|_| {
+                    state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                    (state >> 24) as u8
+                })
+                .collect();
+            encode_into(&mut encoder, &mut raw, &source, method)?;
+            assert_eq!(be(&raw) as usize + 4, raw.len());
+            assert_eq!(raw[4], method);
+            let mut decoded = Vec::new();
+            let body = &raw[5..];
+            if method & 127 == 1 {
+                let mut stream = flate2::bufread::GzDecoder::new(body);
+                stream.read_to_end(&mut decoded)?;
+                assert!(stream.into_inner().is_empty());
+            } else {
+                let mut stream = flate2::bufread::ZlibDecoder::new(body);
+                stream.read_to_end(&mut decoded)?;
+                assert!(stream.into_inner().is_empty());
+            }
+            assert!(decoded == source);
+        }
         Ok(())
     }
 

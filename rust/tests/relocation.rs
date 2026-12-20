@@ -143,3 +143,60 @@ fn overwrite_requires_opt_in_and_swap_requires_a_pair() -> Result<()> {
     verify(&base, 1, 0, 1)?;
     Ok(())
 }
+
+#[test]
+fn swapping_references_remaps_only_the_two_moved_start_positions() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("source");
+    let dir = src.join("region");
+    fs::create_dir_all(&dir)?;
+    let pair = [(-1, -1), (0, 0)];
+    let mut selected = Selection::default();
+    for (x, z) in pair {
+        selected.set(x, z, true);
+    }
+    // Packed starts (-1,-1) and (0,0) trade places. The third start at
+    // (1,0) stays where it was, as do all bytes of that unselected record.
+    let references = [-1i64, 0, 1];
+    let chunk = |x: i32, z: i32, legacy: bool, ids: [i64; 3]| {
+        let refs = nbt!({"village":fastnbt::LongArray::new(ids.to_vec())});
+        let starts = nbt!({"village":{"id":"minecraft:village","ChunkX":x,"ChunkZ":z}});
+        if legacy {
+            nbt!({"DataVersion":2230,"Level":{"xPos":x,"zPos":z,
+                "Structures":{"References":refs,"Starts":starts}}})
+        } else {
+            nbt!({"DataVersion":3465,"xPos":x,"zPos":z,
+                "structures":{"references":refs,"starts":starts}})
+        }
+    };
+    let neighbor = encode_as(&fastnbt::to_bytes(&chunk(1, 0, false, references))?, 2)?;
+    for (x, z) in pair {
+        let (r, slot) = Region::at(x, z);
+        let mut file = Writer::create(&dir.join(r.name()))?;
+        let raw = fastnbt::to_bytes(&chunk(x, z, x < 0, references))?;
+        file.push(slot, 23, &encode_as(&raw, 2)?)?;
+        if x == 0 {
+            file.push(1, 24, &neighbor)?;
+        }
+        file.finish()?;
+    }
+
+    let dst = tmp.path().join("swapped");
+    apply(&World::open(&src)?, &selected, Edit::Swap, &dst)?;
+    for (x, z) in pair {
+        let (r, slot) = Region::at(x, z);
+        let mut reader = Reader::open(&dst.join("region"), r)?;
+        let mut bytes = Vec::new();
+        reader.decode(slot, &mut Vec::new(), &mut bytes)?;
+        assert_eq!(
+            fastnbt::from_bytes::<Value>(&bytes)?,
+            chunk(x, z, x == 0, [0, -1, 1])
+        );
+        if x == 0 {
+            reader.raw(1, &mut bytes)?;
+            assert_eq!(&bytes[..neighbor.len()], &neighbor);
+            assert_eq!(reader.slots[1].timestamp, 24);
+        }
+    }
+    Ok(())
+}

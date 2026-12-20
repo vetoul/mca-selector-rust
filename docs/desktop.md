@@ -60,6 +60,10 @@ When copying large files such as other dimensions or mod data, the status bar sh
 
 **View → Java shortcuts** assigns Ctrl+Z to coordinates, Ctrl+Y to structure markers and Ctrl+E to CSV export. Use the sidebar for selection undo and redo in this mode. Text fields and NBT editing keep their own shortcuts. Save view defaults to retain the choice.
 
+## Edit text
+
+Click a field to select its contents. Click again to place the caret, double-click a word or drag to select a range. Ctrl+Left and Ctrl+Right move by word. Hold Shift to extend the selection. Ctrl+Z and Ctrl+Y undo or redo typing within the field. Esc restores the original text.
+
 ## Select and filter chunks
 
 Choose **Replace**, **Add** or **Subtract** before running a filter or loading a CSV. The operation preserves inverted selections and applies in a single undo step. **Options** lets you restrict the search to selected chunks or expand matches by a radius. **Grow current selection** expands the existing generated chunks without running the filter.
@@ -100,7 +104,9 @@ See [import behavior](cli.md#import-and-swap) for vertical slices, structures, e
 
 **Tools → Edit fields** opens the current change command as a list. Choose **Add field**, select a field and enter a value. A new field starts blank. Selecting the same field again reopens its row. With exactly one existing terrain chunk selected, the editor shows its coordinates and stored value for timestamps, compression, status, version, time counters and population or lighting flags. **Use current** copies that value to the draft. **Missing** means the tag is absent. **Remove field** drops a row from the draft. **Use fields** validates the whole list and updates the text command. **Cancel** leaves the command unchanged. Choose **Save edited copy** or press Enter in the command box to pick a new output folder for the selected chunks. Use the text editor for standalone scripts.
 
-**Edit chunk NBT** opens terrain and any available POI and entity records. Double-click a container to open it or a scalar to edit it. Drag indexed rows to reorder a list or array. Drop a named tag onto a sibling compound to move it inside, or onto **Parent** to move it back up. A duplicate destination name cancels the move. The editor shows 10 entries at a time. Edit scalars using SNBT syntax such as `123L`, `1b`, or `"minecraft:full"`. Use **Set value** to stage a change. You can add, rename and delete named tags, and append or reorder indexed items. **Ctrl+Z** undoes a staged change. **Ctrl+S** saves a separate world. The editor checks binary round trips and detects changed source records. It cannot validate arbitrary Minecraft or mod schemas.
+**ForceBlend** changes the version number of chunks with DataVersion 4317–4323 to 4189. This [compatibility workaround](cli.md#field-changes-and-compaction) does not convert their data.
+
+**Edit chunk NBT** opens terrain and any available POI and entity records. Double-click a tag name to rename it and press Enter to stage the change. Double-click the value column to open a container or edit a scalar. Drag indexed rows to reorder a list or array. Drop a named tag onto a sibling compound to move it inside, or onto **Parent** to move it back up. A duplicate destination name cancels the move. The editor shows 10 entries at a time. Edit scalars using SNBT syntax such as `123L`, `1b`, or `"minecraft:full"`. Use **Set value** to stage a change. You can add, rename and delete named tags, and append or reorder indexed items. **Ctrl+Z** undoes a staged change. **Ctrl+S** saves a separate world. The editor checks binary round trips and detects changed source records. It cannot validate arbitrary Minecraft or mod schemas.
 
 Long arrays open as signed **Raw** words. Choose a bit width from 1 to 64, then **Padded** for independent words or **Overlap** for a continuous bit stream. Index zero starts at the low bit of the first word. The table shows all complete fields, including any unused slots in the last word. For example, a 37-word padded heightmap at 9 bits has 256 logical columns and three spare slots. **Go to index** jumps directly to a zero-based array position. Enter a decimal value and use **Set field** to change those bits. Page Up and Page Down move between pages.
 

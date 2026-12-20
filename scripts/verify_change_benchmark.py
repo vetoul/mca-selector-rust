@@ -1,6 +1,8 @@
 """Verify every output record of the generated change benchmark outside the timer."""
 from pathlib import Path
+import io
 import sys
+import zlib
 
 import nbtlib
 
@@ -9,7 +11,7 @@ from validate_scripts import canonical
 
 
 def check(mode, baseline, java, rust, rust_input):
-    assert mode in {"Script", "Timestamp"}
+    assert mode in {"Script", "Timestamp", "Counters"}
     expected = {path.name for path in (baseline / "region").iterdir()}
     assert expected
     for root in (java, rust, rust_input):
@@ -29,6 +31,12 @@ def check(mode, baseline, java, rust, rust_input):
             tag = parse(data)
             if mode == "Script":
                 tag["InhabitedTime"] = nbtlib.Long(int(tag["InhabitedTime"]) + 1)
+            elif mode == "Counters":
+                tag["InhabitedTime"] = nbtlib.Long(77777)
+                tag["LastUpdate"] = nbtlib.Long(7654321)
+                out = io.BytesIO()
+                tag.write(out)
+                assert zlib.decompress(r[2][5:]) == out.getvalue(), (name, slot, "changed unrelated bytes")
             else:
                 assert r[2] == data, (name, slot, "unnecessary rewrite")
             reference = canonical(tag)

@@ -35,9 +35,9 @@ fn fixture(path: &Path, incoming: bool, malformed: bool) -> Result<World> {
             "Broken":{"id":"INVALID"}})
     };
     let refs = if incoming {
-        nbt!({"Mine":[L;0i64,777i64],"Below":[L;0i64]})
+        nbt!({"minecraft:mine":[L;0i64,777i64,0i64],"mod:Mine":[L;0i64],"Below":[L;0i64]})
     } else {
-        nbt!({"Mine":[L;4294967294i64,91i64],"House":[L;4294967294i64,91i64]})
+        nbt!({"Mine":[L;91i64],"minecraft:house":[L;4294967294i64,91i64]})
     };
     for i in 0..2 {
         let structures = if i == 0 {
@@ -110,8 +110,13 @@ fn merges_vertical_structure_pieces_and_prunes_missing_sources() -> Result<()> {
     );
     let related = read(&out, 31)?;
     let refs = get(&related, "References").unwrap();
-    assert_eq!(get(refs, "Mine"), Some(&nbt!([L;4294967294i64,91i64])));
-    assert_eq!(get(refs, "House"), Some(&nbt!([L; 91i64])));
+    assert_eq!(get(refs, "Mine"), Some(&nbt!([L;91i64,4294967294i64])));
+    assert_eq!(get(refs, "minecraft:mine"), None);
+    assert_eq!(
+        get(refs, "mod:Mine"),
+        Some(&Value::LongArray(fastnbt::LongArray::new(vec![])))
+    );
+    assert_eq!(get(refs, "minecraft:house"), Some(&nbt!([L; 91i64])));
     let mut part = Selection::default();
     part.set(1, 0, true);
     let restricted = base.join("neighbor");
@@ -119,8 +124,11 @@ fn merges_vertical_structure_pieces_and_prunes_missing_sources() -> Result<()> {
     assert_eq!(read(&restricted, 30)?, read(&dst.root, 30)?);
     let neighbor = read(&restricted, 31)?;
     let refs = get(&neighbor, "References").unwrap();
-    assert_eq!(get(refs, "House"), Some(&nbt!([L;4294967294i64,91i64])));
-    assert_eq!(get(refs, "Mine"), Some(&nbt!([L;4294967294i64,91i64])));
+    assert_eq!(
+        get(refs, "minecraft:house"),
+        Some(&nbt!([L;4294967294i64,91i64]))
+    );
+    assert_eq!(get(refs, "Mine"), Some(&nbt!([L; 91i64])));
     Ok(())
 }
 

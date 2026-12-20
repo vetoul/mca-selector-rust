@@ -68,6 +68,10 @@ fn hills(x: f64, z: f64) -> f64 {
         + (x / 8.).sin() * (z / 12.).cos() * 0.5
 }
 pub fn chunk(x: i32, z: i32, terrain: bool) -> Result<Vec<u8>> {
+    encode(&chunk_nbt(x, z, terrain)?)
+}
+
+fn chunk_nbt(x: i32, z: i32, terrain: bool) -> Result<Vec<u8>> {
     let mut words = vec![0i64; 256];
     let palette = if terrain {
         for dz in 0..16 {
@@ -145,7 +149,7 @@ pub fn chunk(x: i32, z: i32, terrain: bool) -> Result<Vec<u8>> {
         Status: "minecraft:full",
         sections: vec![section],
     };
-    encode(&fastnbt::to_bytes(&chunk)?)
+    Ok(fastnbt::to_bytes(&chunk)?)
 }
 
 pub fn generate(root: &Path, side: i32, terrain: bool) -> Result<()> {
@@ -171,9 +175,11 @@ pub fn generate(root: &Path, side: i32, terrain: bool) -> Result<()> {
         .try_for_each(|i| -> Result<()> {
             let r = Region(i % side - side / 2, i / side - side / 2);
             let mut writer = Writer::create(&root.join("region").join(r.name()))?;
+            let mut raw = Vec::new();
             for slot in 0..1024 {
                 let (x, z) = r.chunk(slot);
-                writer.push(slot, 1700000000 + slot as u32, &chunk(x, z, terrain)?)?;
+                writer.encode(&mut raw, &chunk_nbt(x, z, terrain)?, 2)?;
+                writer.push(slot, 1700000000 + slot as u32, &raw)?;
             }
             writer.finish()
         })

@@ -1,7 +1,7 @@
 //! Staged field edits. Nothing here writes world data or creates output paths.
 use super::*;
 use anyhow::ensure;
-use mca_selector::changes::fields::{CODECS, Current, FIELDS, Input, Row};
+use mca_selector::changes::fields::{BLEND_NOTICE, CODECS, Current, FIELDS, Input, Row};
 
 const PAGE: usize = 5;
 
@@ -222,6 +222,14 @@ impl Draft {
                 studio.count == 1 && Current::supports(selected.field.name),
                 |d| d.child(studio.stored_value(selected.field.name, cx)),
             )
+            .when(selected.field.name == "ForceBlend", |d| {
+                d.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(0xf4c766))
+                        .child(tr(BLEND_NOTICE)),
+                )
+            })
             .child(label("VALUE"))
             .child(studio.entry(cx, Field::ChangeValue))
             .when(!values.is_empty(), |d| {

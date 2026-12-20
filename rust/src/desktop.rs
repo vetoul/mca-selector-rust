@@ -259,6 +259,28 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let mut studio = Self::empty(trace, window, cx);
+        studio.recent = crate::recent::list().unwrap_or_default();
+        if let Err(err) = preferences::Defaults::load(&mut studio) {
+            studio.error = true;
+            studio.status = format!("Using factory defaults   ·   {err}");
+        }
+        if let Some(i) = language {
+            ui_language::set(i);
+        }
+        if let Some(p) = path {
+            studio.start("Opening world", move || {
+                jobs::open_dimension(&p, dimension.as_deref())
+            });
+        }
+        studio
+    }
+
+    fn empty(
+        trace: Option<crate::trace::Trace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         // Only the UI schedules work. The number of outstanding messages is
         // bounded by tile batches, two marker jobs, a field preview and one foreground command.
         let (tx, rx) = async_channel::unbounded();
@@ -282,13 +304,13 @@ impl Studio {
         Self::guard_close(window, cx);
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let mut studio = Self {
+        Self {
             focus,
             tools: Default::default(),
             inspector: None,
             tags: Default::default(),
             tools_open: false,
-            recent: crate::recent::list().unwrap_or_default(),
+            recent: Default::default(),
             mask_cache: Default::default(),
             timing: trace.map(preview_timing::Timing::new),
             visible: Default::default(),
@@ -337,20 +359,7 @@ impl Studio {
             scanning: Default::default(),
             images: Default::default(),
             failed: Default::default(),
-        };
-        if let Err(err) = preferences::Defaults::load(&mut studio) {
-            studio.error = true;
-            studio.status = format!("Using factory defaults   ·   {err}");
         }
-        if let Some(i) = language {
-            ui_language::set(i);
-        }
-        if let Some(p) = path {
-            studio.start("Opening world", move || {
-                jobs::open_dimension(&p, dimension.as_deref())
-            });
-        }
-        studio
     }
 
     fn start(&mut self, label: &str, f: impl FnOnce() -> anyhow::Result<Update> + Send + 'static) {

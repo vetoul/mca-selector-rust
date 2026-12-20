@@ -583,6 +583,9 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
                 }
                 _ => Changes::parse(fields, args.force)?,
             };
+            if changes.forces_blending() {
+                eprintln!("Warning: {}", mca_selector::changes::fields::BLEND_NOTICE);
+            }
             apply(&world, &selected, Edit::Change(&changes), target)?;
         }
         _ => bail!("select a mode with --mode"),

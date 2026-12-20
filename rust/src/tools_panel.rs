@@ -1,4 +1,5 @@
 use super::*;
+use mca_selector::changes::fields;
 
 impl Studio {
     pub(super) fn tool_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -148,6 +149,9 @@ impl Studio {
                     .child(label("CHANGE CHUNK DATA"))
                     .child(hint("Enter field=value pairs, separated by commas."))
                     .child(self.entry(cx, Field::Changes))
+                    .when(fields::blend_notice(&self.tools.fields), |d| {
+                        d.child(hint(fields::BLEND_NOTICE).text_color(rgb(0xf4c766)))
+                    })
                     .when(self.tools.offset.is_none(), |d| {
                         d.child(button(
                             cx,

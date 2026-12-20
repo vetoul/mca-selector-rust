@@ -3,8 +3,13 @@
 //! selected starts that survive extraction, and the destination starts removed
 //! by this overwrite. Keep unselected destinations outside the transfer intact.
 use crate::{
-    query::get, region::Reader, relocate::Transfer, sections::Sections, selection::Selection,
-    structures::packed, world::World,
+    query::get,
+    region::Reader,
+    relocate::Transfer,
+    sections::Sections,
+    selection::Selection,
+    structures::{canonical, packed},
+    world::World,
 };
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::{IntArray, LongArray, Value};
@@ -84,7 +89,7 @@ fn index(
                     let keep = retain(&mut start, slice, side)
                         .with_context(|| format!("structure {key} in {:?} slot {slot}", region))?;
                     if keep == (side == Side::Source) {
-                        affected.push(key);
+                        affected.push(canonical(&key));
                     }
                 }
                 if !affected.is_empty() {
@@ -211,11 +216,12 @@ fn filter(t: &mut Tags, slice: &Sections, side: Side, index: &Starts) -> Result<
                     let Value::LongArray(ids) = list else {
                         bail!("invalid reference array")
                     };
+                    let family = canonical(name);
                     let kept = ids
                         .iter()
                         .copied()
                         .filter(|id| {
-                            let hit = index.get(id).is_some_and(|names| names.contains(name));
+                            let hit = index.get(id).is_some_and(|names| names.contains(&family));
                             hit == (side == Side::Source)
                         })
                         .collect::<Vec<_>>();
@@ -295,8 +301,23 @@ pub(crate) fn merge(src: &mut Tags, dst: &mut Tags) -> Result<()> {
                 continue;
             };
             let entries = compound(to, key)?;
+            // Preserve the destination spelling when old and namespaced
+            // vanilla keys refer to the same family. Mod namespaces stay exact.
+            let mut spelling = HashMap::new();
+            for name in entries.keys() {
+                ensure!(
+                    spelling.insert(canonical(name), name.clone()).is_none(),
+                    "ambiguous structure keys for {name}"
+                );
+            }
+            let mut seen = HashSet::new();
             for (name, entry) in items {
-                let Some(old) = entries.get_mut(&name) else {
+                let family = canonical(&name);
+                ensure!(
+                    seen.insert(family.clone()),
+                    "ambiguous incoming structure keys for {name}"
+                );
+                let Some(old) = spelling.get(&family).and_then(|key| entries.get_mut(key)) else {
                     entries.insert(name, entry);
                     continue;
                 };
@@ -319,4 +340,24 @@ pub(crate) fn merge(src: &mut Tags, dst: &mut Tags) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fastnbt::nbt;
+
+    #[test]
+    fn do_not_choose_between_conflicting_structure_spellings() {
+        let duplicates = nbt!({"structures":{"References":{
+            "Mine":[L;1i64], "minecraft:mine":[L;2i64]
+        }}});
+        let single = nbt!({"structures":{"References":{"mine":[L;3i64]}}});
+        for (source, destination) in [(duplicates.clone(), single.clone()), (single, duplicates)] {
+            let (Value::Compound(mut src), Value::Compound(mut dst)) = (source, destination) else {
+                unreachable!()
+            };
+            assert!(merge(&mut src, &mut dst).is_err());
+        }
+    }
 }

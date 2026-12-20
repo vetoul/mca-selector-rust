@@ -25,10 +25,37 @@ pub struct Transfer<'a> {
     copies: copies::Plan,
     pub(crate) structures: Option<crate::structure_slice::Plan>,
 }
+#[derive(Clone, Copy)]
 enum Mapping {
     Translate(Coord),
     Swap(Coord, Coord),
 }
+fn swapped(point: Coord, a: Coord, b: Coord) -> Coord {
+    if point == a {
+        b
+    } else if point == b {
+        a
+    } else {
+        point
+    }
+}
+impl Mapping {
+    // References contain absolute chunk coordinates. When swapping A and B,
+    // a reference in A to B must point back to A, even though A moves to B.
+    fn reference(self, packed: i64) -> Result<i64> {
+        let (mut x, mut z) = (packed as i32, (packed >> 32) as i32);
+        let target = match self {
+            Self::Translate((dx, dz)) => {
+                add(&mut x, dx)?;
+                add(&mut z, dz)?;
+                (x, z)
+            }
+            Self::Swap(a, b) => swapped((x, z), a, b),
+        };
+        Ok(crate::structures::packed(target))
+    }
+}
+
 fn dimensions(src: &World, dst: &World) -> Option<(String, String)> {
     Some((
         src.dimensions.get(src.dimension)?.0.clone(),
@@ -144,13 +171,7 @@ impl<'a> Transfer<'a> {
     pub fn origin(&self, dst: Coord) -> Coord {
         match self.mapping {
             Mapping::Translate((dx, dz)) => (dst.0 - dx, dst.1 - dz),
-            Mapping::Swap(a, b) => {
-                if dst == a {
-                    b
-                } else {
-                    a
-                }
-            }
+            Mapping::Swap(a, b) => swapped(dst, a, b),
         }
     }
 }
@@ -236,7 +257,7 @@ fn each(
     Ok(())
 }
 impl Offset<'_> {
-    fn structure(&self, t: &mut Tags) -> Result<()> {
+    fn structure(&self, t: &mut Tags, mapping: Mapping) -> Result<()> {
         for key in ["References", "references"] {
             let Some(Value::Compound(refs)) = t.get_mut(key) else {
                 continue;
@@ -244,10 +265,7 @@ impl Offset<'_> {
             for value in refs.values_mut() {
                 if let Value::LongArray(a) = value {
                     for coord in a.iter_mut() {
-                        let (mut x, mut z) = (*coord as i32, (*coord >> 32) as i32);
-                        add(&mut x, self.chunks.0)?;
-                        add(&mut z, self.chunks.1)?;
-                        *coord = crate::structures::packed((x, z));
+                        *coord = mapping.reference(*coord)?;
                     }
                 }
             }
@@ -308,7 +326,7 @@ impl Offset<'_> {
         })?;
         Ok(())
     }
-    fn terrain(&self, t: &mut Tags, to: Coord) -> Result<()> {
+    fn terrain(&self, t: &mut Tags, to: Coord, mapping: Mapping) -> Result<()> {
         t.insert("xPos".into(), Value::Int(to.0));
         t.insert("zPos".into(), Value::Int(to.1));
         for list in ["TileEntities", "block_entities"] {
@@ -326,7 +344,7 @@ impl Offset<'_> {
         }
         for name in ["Structures", "structures"] {
             if let Some(Value::Compound(s)) = t.get_mut(name) {
-                self.structure(s)?;
+                self.structure(s, mapping)?;
             }
         }
         Ok(())
@@ -408,7 +426,8 @@ pub(crate) fn transfer_record(
             if let Some(plan) = transfer {
                 plan.copies.update(body)?;
             }
-            shift.terrain(body, to)?;
+            let mapping = transfer.map_or(Mapping::Translate(chunks), |plan| plan.mapping);
+            shift.terrain(body, to, mapping)?;
         }
         "entities" => {
             root.insert(
@@ -444,14 +463,5 @@ pub(crate) fn transfer_record(
     if sections.is_some() && layer == "region" {
         span.refresh(crate::sections::body(&mut value)?)?;
     }
-    verified(value)
-}
-
-pub(crate) fn verified(value: Value) -> Result<Vec<u8>> {
-    let out = fastnbt::to_bytes(&value)?;
-    ensure!(
-        fastnbt::from_bytes::<Value>(&out)? == value,
-        "failed to verify relocated NBT"
-    );
-    Ok(out)
+    crate::nbt_wire::encode(&value, base.unwrap_or(data))
 }

@@ -1,0 +1,230 @@
+//! Preserve NBT metadata that fastnbt::Value does not represent. The root
+//! name and the element type of an empty list are both part of the file.
+//! Match lists by compound keys and list indices, independently of key order.
+//! Borrow raw names so modified UTF-8 is neither decoded nor normalized here.
+use crate::region::LIMIT;
+use anyhow::{Context, Result, bail, ensure};
+use fastnbt::{Tag, Value};
+use std::collections::HashMap;
+
+#[path = "counters.rs"]
+mod counters;
+pub(crate) use counters::{CounterEdit, edit_counters};
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Step<'a> {
+    Key(&'a [u8]),
+    Index(usize),
+}
+
+struct Walk<'a> {
+    bytes: &'a [u8],
+    path: Vec<Step<'a>>,
+    check_strings: bool,
+}
+
+impl<'a> Walk<'a> {
+    fn new(bytes: &'a [u8]) -> Result<(Self, &'a [u8])> {
+        let mut cursor = Self {
+            bytes,
+            path: Vec::new(),
+            check_strings: false,
+        };
+        ensure!(cursor.tag()? == Tag::Compound, "expected NBT compound root");
+        let name = cursor.string()?;
+        Ok((cursor, name))
+    }
+
+    fn take<const N: usize>(&mut self) -> Result<[u8; N]> {
+        let (data, rest) = self.bytes.split_first_chunk().context("truncated NBT")?;
+        self.bytes = rest;
+        Ok(*data)
+    }
+
+    fn tag(&mut self) -> Result<Tag> {
+        Tag::try_from(self.take::<1>()?[0])
+            .ok()
+            .context("invalid NBT tag")
+    }
+
+    fn len(&mut self) -> Result<usize> {
+        usize::try_from(i32::from_be_bytes(self.take()?)).context("negative NBT length")
+    }
+
+    fn string(&mut self) -> Result<&'a [u8]> {
+        let n = usize::from(u16::from_be_bytes(self.take()?));
+        let text = self.bytes.split_off(..n).context("truncated NBT string")?;
+        if self.check_strings {
+            cesu8::from_java_cesu8(text).context("invalid NBT string")?;
+        }
+        Ok(text)
+    }
+
+    fn skip(&mut self, count: usize, width: usize) -> Result<()> {
+        let n = count.checked_mul(width).context("NBT length overflow")?;
+        self.bytes = self.bytes.get(n..).context("truncated NBT payload")?;
+        Ok(())
+    }
+
+    // Only containers can contain typed empty lists. Skip arrays and entire
+    // lists of fixed-width scalars in constant time.
+    fn visit(
+        &mut self,
+        kind: Tag,
+        count: usize,
+        found: &mut impl FnMut(&[Step<'a>], Tag, usize) -> Result<()>,
+    ) -> Result<()> {
+        ensure!(self.path.len() <= 256, "NBT nesting limit exceeded");
+        match kind {
+            Tag::Byte => return self.skip(count, 1),
+            Tag::Short => return self.skip(count, 2),
+            Tag::Int | Tag::Float => return self.skip(count, 4),
+            Tag::Long | Tag::Double => return self.skip(count, 8),
+            Tag::End => bail!("unexpected NBT end tag"),
+            _ => {}
+        }
+        for _ in 0..count {
+            match kind {
+                Tag::String => {
+                    self.string()?;
+                }
+                Tag::ByteArray | Tag::IntArray | Tag::LongArray => {
+                    let len = self.len()?;
+                    self.skip(
+                        len,
+                        match kind {
+                            Tag::ByteArray => 1,
+                            Tag::IntArray => 4,
+                            _ => 8,
+                        },
+                    )?;
+                }
+                Tag::Compound => loop {
+                    let next = self.tag()?;
+                    if next == Tag::End {
+                        break;
+                    }
+                    let key = self.string()?;
+                    self.path.push(Step::Key(key));
+                    self.visit(next, 1, found)?;
+                    self.path.pop();
+                },
+                Tag::List => {
+                    let remaining = self.bytes.len();
+                    let item = self.tag()?;
+                    let n = self.len()?;
+                    if n == 0 {
+                        found(&self.path, item, remaining)?;
+                    } else if matches!(item, Tag::Compound | Tag::List) {
+                        for index in 0..n {
+                            self.path.push(Step::Index(index));
+                            self.visit(item, 1, found)?;
+                            self.path.pop();
+                        }
+                    } else {
+                        self.visit(item, n, found)?;
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn encode(value: &Value, original: &[u8]) -> Result<Vec<u8>> {
+    let (mut input, name) = Walk::new(original)?;
+    let mut out = fastnbt::to_bytes(value)?;
+    ensure!(out.len() + name.len() <= LIMIT, "edited NBT exceeds 32 MiB");
+    if !name.is_empty() {
+        out.splice(1..3, original[1..3 + name.len()].iter().copied());
+    }
+
+    let mut lists = HashMap::new();
+    let mut budget = LIMIT;
+    input.visit(Tag::Compound, 1, &mut |path, item, _| {
+        if item != Tag::End {
+            budget = budget
+                .checked_sub(64 + std::mem::size_of_val(path))
+                .context("too many typed empty NBT lists")?;
+            lists.insert(path.to_vec(), u8::from(item));
+        }
+        Ok(())
+    })?;
+    if !lists.is_empty() {
+        let mut patches = Vec::new();
+        let (mut output, _) = Walk::new(&out)?;
+        output.visit(Tag::Compound, 1, &mut |path, item, remaining| {
+            if item == Tag::End
+                && let Some(&old) = lists.get(path)
+            {
+                patches.push((out.len() - remaining, old));
+            }
+            Ok(())
+        })?;
+        for (position, item) in patches {
+            out[position] = item;
+        }
+    }
+    ensure!(
+        fastnbt::from_bytes::<Value>(&out)? == *value,
+        "edited NBT did not round-trip"
+    );
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_named_root_and_typed_empty_lists_by_path() -> Result<()> {
+        // Two entries in a list of compounds both have a list named "x".
+        // The first holds empty ints, the second holds empty compounds.
+        let original = b"\x0a\x00\x04Test\
+            \x09\x00\x01a\x0a\x00\x00\x00\x02\
+            \x09\x00\x01x\x03\x00\x00\x00\x00\x00\
+            \x09\x00\x01x\x0a\x00\x00\x00\x00\x00\
+            \x09\x00\x01b\x09\x00\x00\x00\x02\
+            \x08\x00\x00\x00\x00\x04\x00\x00\x00\x00\
+            \x00";
+        let mut value: Value = fastnbt::from_bytes(original)?;
+        let Value::Compound(root) = &mut value else {
+            unreachable!()
+        };
+        root.insert("other".into(), Value::Long(42));
+        let encoded = encode(&value, original)?;
+        assert!(encoded.starts_with(b"\x0a\x00\x04Test"));
+        assert!(encoded.windows(29).any(|data| data == &original[7..36]));
+        let nested = &original[36..original.len() - 1];
+        assert!(encoded.windows(nested.len()).any(|data| data == nested));
+        Ok(())
+    }
+
+    #[test]
+    fn changing_element_type_does_not_reuse_previous_empty_list_type() -> Result<()> {
+        let original = b"\x0a\x00\x00\x09\x00\x01x\x03\x00\x00\x00\x00\x00";
+        let filled = fastnbt::nbt!({"x":["one"]});
+        let result = encode(&filled, original)?;
+        assert_eq!(result[7], Tag::String as u8);
+        assert_eq!(fastnbt::from_bytes::<Value>(&result)?, filled);
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_truncated_lengths_and_absurd_nesting_without_reading_past_the_end() {
+        let root = fastnbt::nbt!({});
+        for input in [
+            &b"\x0a\xff\xff"[..],
+            b"\x0a\x00\x00\x07\x00\x00\x7f\xff\xff\xff",
+            b"\x0a\x00\x00\x09\x00\x00\x00\x00\x00\x00\x01\x00",
+            b"\x0a\x00\x00\x0b\x00\x00\xff\xff\xff\xff",
+            b"\x0a\x00\x00\x0c\x00\x00\x00\x00\x00\x01\x00",
+        ] {
+            assert!(encode(&root, input).is_err());
+        }
+        let mut deep = b"\x0a\x00\x00".repeat(260);
+        deep.resize(deep.len() + 260, 0);
+        assert!(encode(&root, &deep).is_err());
+    }
+}

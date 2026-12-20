@@ -1,5 +1,15 @@
 use super::*;
 
+#[path = "field_canvas.rs"]
+mod field_canvas;
+#[path = "native_input.rs"]
+mod native_input;
+#[path = "text_edit.rs"]
+mod text_edit;
+
+use field_canvas::Geometry;
+use text_edit::{Buffer, Caret};
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Field {
     Query,
@@ -20,11 +30,21 @@ pub(super) enum Field {
     OverlayData,
 }
 
+impl Field {
+    fn multiline(self) -> bool {
+        matches!(
+            self,
+            Self::Query | Self::Changes | Self::ChangeValue | Self::OverlayData
+        )
+    }
+}
+
 pub(super) struct Editing {
     field: Field,
     original: String,
-    cursor: usize,
-    replace: bool,
+    buffer: Buffer,
+    geometry: Geometry,
+    dragging: bool,
 }
 
 impl Studio {
@@ -52,17 +72,20 @@ impl Studio {
             Field::Jump => &mut self.map.jump,
         }
     }
+
     pub(super) fn edit(&mut self, field: Field) {
         let original = self.text(field).clone();
         self.editing = Some(Editing {
             field,
-            cursor: original.len(),
+            buffer: Buffer::selected(&original),
             original,
-            replace: true,
+            geometry: Geometry::default(),
+            dragging: false,
         });
     }
-    pub(super) fn entry(&self, cx: &mut Context<Self>, kind: Field) -> impl IntoElement + use<> {
-        let (id, value) = match kind {
+
+    fn field_value(&self, kind: Field) -> (&'static str, &String) {
+        match kind {
             Field::RuleValue => (
                 "rule-value",
                 self.builder.as_ref().expect("open rule editor").value(),
@@ -88,38 +111,21 @@ impl Studio {
             ),
             Field::MapColor => ("low-detail-color", &self.map.style.color),
             Field::Jump => ("jump", &self.map.jump),
-        };
+        }
+    }
+
+    pub(super) fn entry(&self, cx: &mut Context<Self>, kind: Field) -> impl IntoElement + use<> {
+        let (id, value) = self.field_value(kind);
         let active = self.editing.as_ref().filter(|v| v.field == kind);
-        let mut text = value.clone();
-        if let Some(edit) = active
-            && !edit.replace
-            && text.is_char_boundary(edit.cursor)
-        {
-            text.insert(edit.cursor, '│');
-            if text[..edit.cursor].chars().count() > 24 {
-                let start = text[..edit.cursor]
-                    .char_indices()
-                    .rev()
-                    .nth(20)
-                    .map(|(n, _)| n)
-                    .unwrap_or(0);
-                text.replace_range(..start, "…");
-            }
-        }
-        let mut text = text.replace(['\r', '\n', '\t'], " ");
-        if let Some((end, _)) = text.char_indices().nth(160) {
-            text.truncate(end);
-            text.push('…');
-        }
-        div()
+        let mut field = div()
             .id(id)
             .anchor_scroll(
                 active
                     .filter(|_| kind != Field::Low)
                     .and(self.jump_anchor.clone()),
             )
-            .on_click(cx.listener(move |this, _, win, cx| this.act(Action::Edit(kind), win, cx)))
             .cursor_text()
+            .min_w_0()
             .px_2()
             .py_2()
             .min_h(px(36.))
@@ -128,136 +134,213 @@ impl Studio {
             .border_1()
             .border_color(rgb(if active.is_some() { ACCENT } else { EDGE }))
             .font_family("Consolas")
-            .text_size(px(13.))
-            .child(
-                div()
-                    .truncate()
-                    .when(active.is_some_and(|e| e.replace), |d| d.bg(rgb(0x265f69)))
-                    .child(text),
-            )
+            .text_size(px(13.));
+        if let Some(edit) = active {
+            field = field
+                .on_mouse_down(MouseButton::Left, cx.listener(Self::field_press))
+                .on_mouse_move(cx.listener(Self::field_drag))
+                .on_mouse_up(MouseButton::Left, cx.listener(Self::field_release))
+                .on_mouse_up_out(MouseButton::Left, cx.listener(Self::field_release))
+                .child(field_canvas::active_field(
+                    value,
+                    edit,
+                    self.focus.clone(),
+                    cx.entity(),
+                ));
+        } else {
+            let end = value
+                .char_indices()
+                .nth(160)
+                .map_or(value.len(), |(i, _)| i);
+            let mut text = value[..end].replace(['\r', '\n', '\t'], " ");
+            if end < value.len() {
+                text.push('…');
+            }
+            field = field
+                .on_click(
+                    cx.listener(move |this, _, win, cx| this.act(Action::Edit(kind), win, cx)),
+                )
+                .child(div().truncate().child(text));
+        }
+        field
     }
+
+    fn input_result(
+        &mut self,
+        result: Result<(), usize>,
+        win: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(max) = result {
+            self.status = format!("Input exceeds {max} characters");
+            self.error = true;
+        } else {
+            win.notify_text_input_changed(&self.focus);
+        }
+        cx.notify();
+    }
+
+    fn submit(&mut self, field: Field, win: &mut Window, cx: &mut Context<Self>) {
+        match field {
+            Field::Query | Field::Radius => {
+                self.act(Action::Filter(filter_panel::Purpose::Select), win, cx)
+            }
+            Field::Changes => self.act(Action::Job(Command::Change), win, cx),
+            Field::MapColor | Field::RuleValue | Field::ChangeValue | Field::Sections => {}
+            Field::Name => {
+                if self
+                    .inspector
+                    .as_ref()
+                    .is_some_and(|e| e.rename_needed(&self.tags.name))
+                {
+                    self.act(Action::Tag(Tool::Rename), win, cx)
+                }
+            }
+            Field::BitWidth => self.act(Action::Tag(Tool::Split(false)), win, cx),
+            Field::TagIndex => self.act(Action::Tag(Tool::Jump), win, cx),
+            Field::Value => {
+                if self.inspector.as_ref().is_some_and(Editor::can_set) {
+                    self.act(Action::Tag(Tool::Set), win, cx)
+                }
+            }
+            Field::Low | Field::High | Field::Hue(_) | Field::OverlayData => {
+                self.act(Action::Map(Control::Apply), win, cx)
+            }
+            Field::Jump => self.act(Action::Map(Control::Go), win, cx),
+        }
+    }
+
     pub(super) fn type_key(&mut self, k: &Keystroke, win: &mut Window, cx: &mut Context<Self>) {
         let Some(mut edit) = self.editing.take() else {
             return;
         };
+        // Native composition owns Enter, Escape and navigation until committed.
+        if edit.buffer.marked.is_some() {
+            self.editing = Some(edit);
+            return;
+        }
         let value = self.text(edit.field);
-        let ctrl = k.modifiers.control;
-        let pos = edit.cursor;
-        let left = value[..pos]
-            .char_indices()
-            .next_back()
-            .map(|(i, _)| i)
-            .unwrap_or(0);
-        let right = value[pos..]
-            .chars()
-            .next()
-            .map_or(pos, |c| pos + c.len_utf8());
+        let ctrl = k.modifiers.control && !k.modifiers.alt;
+        let shift = k.modifiers.shift;
+        let buffer = &mut edit.buffer;
+        let mut result = Ok(());
+        let mut changed = false;
         match k.key.as_str() {
             "escape" => {
                 *value = edit.original;
                 return;
             }
             "enter" => {
-                match edit.field {
-                    Field::Query | Field::Radius => {
-                        self.act(Action::Filter(filter_panel::Purpose::Select), win, cx)
-                    }
-                    Field::Changes => self.act(Action::Job(Command::Change), win, cx),
-                    Field::MapColor
-                    | Field::RuleValue
-                    | Field::ChangeValue
-                    | Field::Sections
-                    | Field::Name => {}
-                    Field::BitWidth => self.act(Action::Tag(Tool::Split(false)), win, cx),
-                    Field::TagIndex => self.act(Action::Tag(Tool::Jump), win, cx),
-                    Field::Value => {
-                        if self.inspector.as_ref().is_some_and(Editor::can_set) {
-                            self.act(Action::Tag(Tool::Set), win, cx)
-                        }
-                    }
-                    Field::Low | Field::High | Field::Hue(_) | Field::OverlayData => {
-                        self.act(Action::Map(Control::Apply), win, cx)
-                    }
-                    Field::Jump => self.act(Action::Map(Control::Go), win, cx),
-                }
+                self.submit(edit.field, win, cx);
                 return;
             }
-            "a" if ctrl => {
-                edit.replace = true;
-                edit.cursor = value.len();
-            }
-            "c" | "x" if ctrl && edit.replace => {
-                cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
-                if k.key == "x" {
-                    value.clear();
-                    edit.cursor = 0;
-                    edit.replace = false;
+            "a" if ctrl => buffer.caret = Caret::select(0..value.len()),
+            "c" | "x" if ctrl => {
+                let range = buffer.caret.range();
+                if !range.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(value[range].to_owned()));
+                    if k.key == "x" {
+                        buffer.delete(value, false, false);
+                        changed = true;
+                    }
                 }
+            }
+            "v" if ctrl => {
+                if let Some(input) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    result =
+                        buffer.insert(value, None, &input, edit.field.multiline(), false, None);
+                    changed = true;
+                }
+            }
+            "z" | "y" if ctrl => {
+                buffer.history(value, k.key == "y" || shift);
+                changed = true;
             }
             "backspace" | "delete" => {
-                if edit.replace {
-                    value.clear();
-                    edit.cursor = 0;
-                } else if k.key == "backspace" {
-                    value.drain(left..pos);
-                    edit.cursor = left;
-                } else {
-                    value.drain(pos..right);
-                }
-                edit.replace = false;
+                buffer.delete(value, k.key == "backspace", ctrl);
+                changed = true;
             }
-            "left" | "right" | "home" | "end" => {
-                edit.cursor = match k.key.as_str() {
-                    "left" if !edit.replace => left,
-                    "right" if !edit.replace => right,
-                    "home" | "left" => 0,
-                    _ => value.len(),
-                };
-                edit.replace = false;
-            }
+            "left" | "right" => buffer.caret.move_by(value, k.key == "left", ctrl, shift),
+            "home" | "end" => buffer
+                .caret
+                .go(if k.key == "home" { 0 } else { value.len() }, shift),
             _ => {
-                let input = if ctrl && k.key == "v" {
-                    cx.read_from_clipboard().and_then(|i| i.text())
-                } else if ctrl {
-                    None
-                } else if k.key == "space" {
-                    Some(" ".into())
-                } else {
-                    k.key_char.clone()
-                };
-                if let Some(input) = input {
-                    let existing = if edit.replace {
-                        0
-                    } else {
-                        value.chars().count()
-                    };
-                    let multiline = matches!(
-                        edit.field,
-                        Field::Query | Field::Changes | Field::ChangeValue | Field::OverlayData
-                    );
-                    let max = if multiline { 65544 } else { 4096 };
-                    if input.chars().take(max + 1).count() + existing > max {
-                        self.status = format!("Input exceeds {max} characters");
-                        self.error = true;
-                        self.editing = Some(edit);
-                        return;
-                    }
-                    if edit.replace {
-                        value.clear();
-                        edit.cursor = 0;
-                        edit.replace = false;
-                    }
-                    let fragment: String = input
-                        .chars()
-                        .filter(|c| {
-                            !c.is_control() || (multiline && matches!(c, '\n' | '\r' | '\t'))
-                        })
-                        .collect();
-                    value.insert_str(edit.cursor, &fragment);
-                    edit.cursor += fragment.len();
-                }
+                // Printable characters arrive from the OS via EntityInputHandler.
+                self.editing = Some(edit);
+                return;
             }
         }
         self.editing = Some(edit);
+        if changed {
+            self.input_result(result, win, cx);
+        } else {
+            win.notify_text_selection_changed(&self.focus);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Field, Studio};
+    use gpui::{TestAppContext, VisualTestContext};
+    use std::sync::Arc;
+
+    #[gpui::test]
+    fn process_selection_and_unicode_through_the_window(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(temp.path().join("region")).unwrap();
+        let world = super::World::open(temp.path()).unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut studio = Studio::empty(None, window, cx);
+            studio.world = Some(Arc::new(world));
+            studio.filter.query = "InhabitedTime < 1200".into();
+            studio.edit(Field::Query);
+            studio
+        });
+        let query = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.filter.query.clone());
+        // Use the shaped text bounds so this works with different fonts and DPI.
+        let range = view.read_with(cx, |v, _| {
+            v.editing
+                .as_ref()
+                .unwrap()
+                .geometry
+                .bounds(16..20)
+                .expect("visible query field")
+        });
+        let from = gpui::point(range.left(), range.center().y);
+        let to = gpui::point(range.right(), range.center().y);
+        cx.simulate_mouse_down(from, gpui::MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(to, gpui::MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(to, gpui::MouseButton::Left, Default::default());
+        assert_eq!(
+            view.read_with(cx, |v, _| v.editing.as_ref().unwrap().buffer.caret.range()),
+            16..20
+        );
+        cx.simulate_keystrokes("7");
+        assert_eq!(query(cx), "InhabitedTime < 7");
+        cx.simulate_keystrokes("ctrl-z");
+
+        cx.simulate_keystrokes("end ctrl-shift-left");
+        cx.simulate_keystrokes("6 0 0 0");
+        assert_eq!(query(cx), "InhabitedTime < 6000");
+        // GPUI's simulated platform uses its own in-memory clipboard.
+        cx.simulate_keystrokes("ctrl-shift-left ctrl-x");
+        assert_eq!(query(cx), "InhabitedTime < ");
+        cx.simulate_keystrokes("ctrl-v");
+        assert_eq!(query(cx), "InhabitedTime < 6000");
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("Biomes");
+        assert_eq!(query(cx), "Biomes");
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("森林🌳");
+        assert_eq!(query(cx), "森林🌳");
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(query(cx), "森林");
+        cx.simulate_keystrokes("ctrl-z");
+        assert_eq!(query(cx), "森林🌳");
+        cx.simulate_keystrokes("ctrl-y");
+        assert_eq!(query(cx), "森林");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(query(cx), "InhabitedTime < 1200");
     }
 }

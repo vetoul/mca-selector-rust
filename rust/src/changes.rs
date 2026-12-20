@@ -1,5 +1,6 @@
 use crate::blocks::{Replacements, split};
 use crate::lighting::LightFlag;
+use crate::nbt_wire::{CounterEdit, edit_counters};
 use crate::query::{compression, duration, timestamp};
 use crate::sections::Sections;
 use anyhow::{Context, Result, bail, ensure};
@@ -8,6 +9,9 @@ use std::collections::HashMap;
 
 #[path = "biome_edit.rs"]
 mod biome_edit;
+
+#[path = "blending.rs"]
+mod blending;
 
 #[path = "change_fields.rs"]
 pub mod fields;
@@ -152,7 +156,14 @@ impl Changes {
                 name => bail!("unsupported field or value for {name}"),
             }
         }
+        ensure!(
+            !out.blend || !out.fields.iter().any(|(field, _)| *field == "DataVersion"),
+            "ForceBlend can change DataVersion. Apply these fields separately."
+        );
         Ok(out)
+    }
+    pub fn forces_blending(&self) -> bool {
+        self.blend
     }
     pub(crate) fn applies_to(&self, layer: &str) -> bool {
         self.needs_nbt(layer) || self.timestamp.is_some()
@@ -192,7 +203,6 @@ impl Changes {
             && !self.fix_references
             && !self.fix_heights
             && self.replacements.is_none()
-            && self.fields.is_empty()
             && self.clear.is_none()
             && self.structures.is_empty()
             && self.biome.is_none()
@@ -201,7 +211,16 @@ impl Changes {
             && !self.blend
             && !self.retrogen
         {
-            return Ok(None);
+            if self.fields.is_empty() {
+                return Ok(None);
+            }
+            if layer == "region" {
+                match edit_counters(nbt, &self.fields, self.force)? {
+                    CounterEdit::Unchanged => return Ok(None),
+                    CounterEdit::Patched(bytes) => return Ok(Some(bytes)),
+                    CounterEdit::Rebuild => {}
+                }
+            }
         }
         let mut root: Value = fastnbt::from_bytes(nbt)?;
         let span = if layer == "region" && (self.fix_heights || self.replacements.is_some()) {
@@ -299,7 +318,15 @@ impl Changes {
                     self.fix_heights,
                 )?;
             }
-            changed |= self.sections(body, legacy, version)?;
+            if let Some(name) = &self.biome {
+                changed |= biome_edit::apply(body, legacy, version, name, self.force)?;
+            }
+            if self.lighting {
+                changed |= remove_lighting(body, legacy, version)?;
+            }
+            if self.blend {
+                changed |= blending::apply(body, legacy)?;
+            }
             if !self.structures.is_empty() {
                 changed |= remove_structures(body, &self.structures);
             }
@@ -316,57 +343,25 @@ impl Changes {
         if !changed {
             return Ok(None);
         }
-        let encoded = fastnbt::to_bytes(&root)?;
-        let decoded: Value = fastnbt::from_bytes(&encoded)?;
-        ensure!(decoded == root, "edited chunk failed NBT round trip");
-        Ok(Some(encoded))
+        crate::nbt_wire::encode(&root, nbt).map(Some)
     }
-    fn sections(&self, body: &mut Tags, legacy: bool, version: i64) -> Result<bool> {
-        let edited = match &self.biome {
-            Some(name) => biome_edit::apply(body, legacy, version, name, self.force)?,
-            None => false,
-        };
-        if !self.lighting && !self.blend {
-            return Ok(edited);
+}
+
+fn remove_lighting(body: &mut Tags, legacy: bool, version: i64) -> Result<bool> {
+    let mut changed = match LightFlag::for_version(version) {
+        LightFlag::Populated => body.remove("LightPopulated").is_some(),
+        LightFlag::Absent => false,
+        LightFlag::On => body.insert("isLightOn".into(), Value::Byte(0)) != Some(Value::Byte(0)),
+    };
+    let key = if legacy { "Sections" } else { "sections" };
+    if let Some(Value::List(sections)) = body.get_mut(key) {
+        for section in sections {
+            let Value::Compound(tags) = section else {
+                bail!("invalid section")
+            };
+            changed |= tags.remove("BlockLight").is_some();
+            changed |= tags.remove("SkyLight").is_some();
         }
-        if self.lighting {
-            match LightFlag::for_version(version) {
-                LightFlag::Populated => {
-                    body.remove("LightPopulated");
-                }
-                LightFlag::Absent => {}
-                LightFlag::On => {
-                    body.insert("isLightOn".into(), Value::Byte(0));
-                }
-            }
-        }
-        let key = if legacy { "Sections" } else { "sections" };
-        let mut min = -4;
-        let mut max = 20;
-        if let Some(Value::List(sections)) = body.get_mut(key) {
-            for section in sections {
-                let Value::Compound(tags) = section else {
-                    bail!("invalid section")
-                };
-                if self.lighting {
-                    tags.remove("BlockLight");
-                    tags.remove("SkyLight");
-                }
-                if let Some(y) = tags.get("Y").and_then(Value::as_i64) {
-                    min = min.min(y as i32);
-                    max = max.max(y as i32);
-                }
-            }
-        }
-        if self.blend {
-            ensure!(!legacy, "ForceBlend requires modern chunk data");
-            body.insert(
-                "blending_data".into(),
-                fastnbt::nbt!({"min_section":min,"max_section":max}),
-            );
-            body.remove("Heightmaps");
-            body.remove("isLightOn");
-        }
-        Ok(true)
     }
+    Ok(changed)
 }
