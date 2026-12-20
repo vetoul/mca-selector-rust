@@ -1,5 +1,80 @@
 # Windows performance checks
 
+## Windows preview 10
+
+The published x64 executables were built from `0038f26`. The table shows medians over five timed process pairs after a warmup pair. Launch order alternated. The Rust CLI and unmodified Java 2.9 used the same inputs on this PC, one processing worker and four file writers for chunk export. Times include startup and writing output. Peak working set was sampled at 5 ms intervals. Each image used a fresh application cache. Windows managed the filesystem cache, including the 16 GiB world.
+
+| Workload | Rust ms | Java ms | Java / Rust | Rust peak MiB | Java peak MiB |
+|---|---:|---:|---:|---:|---:|
+| Selection, 147,456 generated chunks | 373.82 | 1600.50 | 4.28× | 12.98 | 701.49 |
+| Surface PNG, 16,384 generated chunks | 719.30 | 2828.29 | 3.93× | 26.40 | 677.95 |
+| Surface PNG, 225 full 1.19.4 chunks | 352.80 | 2548.87 | 7.22× | 20.63 | 310.90 |
+| Chunk export, 14,758 selected chunks | 255.00 | 876.69 | 3.44× | 13.54 | 237.99 |
+| Selection, 1,048,576 generated chunks | 2120.70 | 8860.30 | 4.18× | 13.37 | 1184.67 |
+| Selection, 4,194,304 generated chunks | 16146.26 | 62944.92 | 3.90× | 15.47 | 943.87 |
+| Selection, 147,456 shuffled chunks | 351.20 | 1592.93 | 4.54× | 12.98 | 700.47 |
+| Surface PNG, 16,384 shuffled chunks | 707.98 | 2886.94 | 4.08× | 26.39 | 686.88 |
+
+All 48 pairs agreed on sorted selection rows, image dimensions and decoded pixels, or the names and SHA-256 hashes of all 144 exported files. The four-million-chunk selection produced 419,428 rows. The generated terrain has one section per chunk. The small 1.19.4 image includes substantial startup time. These comparisons measure the listed CLI tasks only.
+
+### Desktop observations
+
+On one run of the extracted desktop build, the 4,096-region world indexed in 377 ms using 32 workers. The first terrain appeared at 481 ms. All 4,096 tiles were ready at 4.51 s with zero failed tiles. Peak working set through readiness was 124.52 MiB. Other correctness checks were running during this desktop test.
+
+Zooming from the overview to 100% took 2.10 ms to the next GPUI callback. The visual filter for `InhabitedTime < 1200` selected 419,428 chunks. Undo cleared the selection and redo restored it. Fitting the selection back on screen took 8.77 ms to the next callback. Those two timings measure event handling through the next callback. They exclude subsequent tile loads and monitor scanout.
+
+### Validation
+
+The release build passed 104 tests with desktop features and 74 in the overlapping CLI-only suite. The packaged CLI passed the independent filter and lighting checks (26 expected selection sets and 27 lighting cases), alongside the Anvil, script and coordinate checks described below. Java 2.9 skipped the first region column for one xPos boundary case. The Rust result agreed with the generated coordinates. These checks are outside the timed comparisons.
+
+<details>
+<summary>Five measured pairs per workload, elapsed milliseconds and peak working set in MiB</summary>
+
+| Workload | Pair | Rust ms / MiB | Java ms / MiB |
+|---|---:|---:|---:|
+| Selection | 1 | 353.24 / 14.50 | 1600.50 / 705.02 |
+| Selection | 2 | 355.00 / 12.96 | 1662.30 / 702.81 |
+| Selection | 3 | 383.74 / 12.98 | 1595.39 / 699.56 |
+| Selection | 4 | 373.82 / 12.97 | 1566.02 / 701.32 |
+| Selection | 5 | 374.54 / 13.00 | 1637.50 / 701.49 |
+| Generated PNG | 1 | 719.30 / 26.30 | 2807.61 / 676.46 |
+| Generated PNG | 2 | 705.24 / 26.55 | 2901.84 / 676.29 |
+| Generated PNG | 3 | 730.58 / 26.55 | 2835.10 / 677.95 |
+| Generated PNG | 4 | 698.47 / 26.40 | 2828.29 / 679.68 |
+| Generated PNG | 5 | 724.63 / 26.16 | 2812.72 / 706.55 |
+| FastAnvil PNG | 1 | 348.65 / 20.62 | 2589.05 / 298.20 |
+| FastAnvil PNG | 2 | 382.63 / 20.71 | 2578.51 / 294.54 |
+| FastAnvil PNG | 3 | 352.80 / 20.62 | 2508.99 / 313.05 |
+| FastAnvil PNG | 4 | 352.37 / 22.17 | 2548.87 / 310.90 |
+| FastAnvil PNG | 5 | 357.83 / 20.63 | 2530.05 / 314.75 |
+| Export | 1 | 270.85 / 13.54 | 905.81 / 235.38 |
+| Export | 2 | 255.00 / 13.55 | 821.21 / 237.99 |
+| Export | 3 | 249.61 / 13.54 | 917.97 / 244.71 |
+| Export | 4 | 254.08 / 13.52 | 870.54 / 248.04 |
+| Export | 5 | 288.45 / 13.53 | 876.69 / 231.41 |
+| Million-chunk selection | 1 | 2120.20 / 13.36 | 8820.17 / 1185.00 |
+| Million-chunk selection | 2 | 2154.66 / 13.45 | 8860.30 / 1185.52 |
+| Million-chunk selection | 3 | 2111.01 / 13.34 | 9255.32 / 936.20 |
+| Million-chunk selection | 4 | 2333.97 / 13.44 | 8903.60 / 948.67 |
+| Million-chunk selection | 5 | 2120.70 / 13.37 | 8777.37 / 1184.67 |
+| Four-million-chunk selection | 1 | 15723.04 / 15.41 | 62944.92 / 952.73 |
+| Four-million-chunk selection | 2 | 16571.18 / 15.41 | 63316.53 / 746.87 |
+| Four-million-chunk selection | 3 | 16664.19 / 15.52 | 59798.53 / 953.07 |
+| Four-million-chunk selection | 4 | 16073.22 / 15.47 | 61549.14 / 739.46 |
+| Four-million-chunk selection | 5 | 16146.26 / 15.51 | 64147.05 / 943.87 |
+| Shuffled selection | 1 | 344.98 / 12.99 | 1572.05 / 694.64 |
+| Shuffled selection | 2 | 352.51 / 12.96 | 1608.34 / 699.35 |
+| Shuffled selection | 3 | 351.20 / 12.96 | 1576.86 / 703.28 |
+| Shuffled selection | 4 | 340.23 / 12.98 | 1592.93 / 700.47 |
+| Shuffled selection | 5 | 380.21 / 13.00 | 1606.21 / 703.02 |
+| Shuffled PNG | 1 | 709.94 / 26.38 | 2792.64 / 682.28 |
+| Shuffled PNG | 2 | 707.98 / 26.42 | 2886.94 / 686.88 |
+| Shuffled PNG | 3 | 708.76 / 26.38 | 2861.22 / 703.81 |
+| Shuffled PNG | 4 | 706.19 / 26.39 | 2938.05 / 681.38 |
+| Shuffled PNG | 5 | 703.62 / 26.56 | 3036.64 / 705.47 |
+
+</details>
+
 ## Preview 10 development checks
 
 The first Windows x64 candidate at `a900196` ran against the unmodified 2.9 JAR. Both programs used the same files, one processing worker, four file writers for export and a fresh process for each run. One untimed pair preceded five timed pairs with alternating launch order. The table shows process medians including startup and output. Peak working set is sampled every 5 ms. Each PNG run has a new application cache. Windows controls its own file cache. The 16 GiB corpus need not remain resident between passes.
