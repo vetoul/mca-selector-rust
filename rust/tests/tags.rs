@@ -125,6 +125,55 @@ fn crossing_fields_commit_together_and_reject_invalid_edits() -> Result<()> {
 }
 
 #[test]
+fn row_moves_reorder_without_swapping_or_clobbering_named_tags() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let src = create(&temp.path().join("source"), 9)?;
+    let sel = selection();
+    let mut doc = Document::open(&src, &sel)?;
+    let root_keys = keys(doc.get("region", &[])?.as_ref(), 0, 32);
+    let find = |name| root_keys.iter().position(|k| k == name).unwrap();
+    assert!(
+        doc.move_row("region", &[], find("opaque"), Some(find("layer")))
+            .is_err()
+    );
+    assert!(
+        doc.move_row("region", &path("nested/list"), 0, None)
+            .is_err()
+    );
+    assert!(
+        doc.move_row("region", &path("nested/array"), 0, Some(4))
+            .is_err()
+    );
+    assert!(!doc.dirty());
+    doc.move_row("region", &[], find("opaque"), Some(find("nested")))?;
+    assert_eq!(*doc.get("region", &path("nested/opaque"))?, nbt!(9));
+    assert!(doc.get("region", &path("opaque")).is_err());
+    doc.change("region", &[], Mutation::Insert("opaque", "22"))?;
+    let nested = path("nested");
+    let index = keys(doc.get("region", &nested)?.as_ref(), 0, 32)
+        .iter()
+        .position(|k| k == "opaque")
+        .unwrap();
+    assert!(doc.move_row("region", &nested, index, None).is_err());
+    assert_eq!(*doc.get("region", &path("opaque"))?, nbt!(22));
+    assert_eq!(*doc.get("region", &path("nested/opaque"))?, nbt!(9));
+    doc.change("region", &path("opaque"), Mutation::Remove)?;
+    doc.move_row("region", &nested, index, None)?;
+    doc.move_row("region", &path("nested/list"), 0, Some(2))?;
+    doc.move_row("region", &path("nested/array"), 2, Some(0))?;
+    let out = temp.path().join("result");
+    apply(&src, &sel, Edit::Tags(&doc), &out)?;
+    let saved = Document::open(&World::open(&out)?, &sel)?;
+    assert_eq!(*saved.get("region", &path("opaque"))?, nbt!(9));
+    assert_eq!(*saved.get("region", &path("nested/list"))?, nbt!([2, 3, 1]));
+    assert_eq!(
+        *saved.get("region", &path("nested/array"))?,
+        nbt!([L;-7,0,5])
+    );
+    Ok(())
+}
+
+#[test]
 fn invalid_mutations_and_stale_inputs_do_not_publish() -> Result<()> {
     let t = tempfile::tempdir()?;
     let w = create(&t.path().join("src"), 9)?;

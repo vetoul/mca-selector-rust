@@ -30,6 +30,7 @@ pub(super) enum Tool {
     Parent,
     Child,
     Row(usize),
+    Move(usize, Option<usize>),
     Page(isize),
     Split(bool),
     Raw,
@@ -41,6 +42,33 @@ pub(super) enum Tool {
     Up,
     Down,
     Undo,
+}
+
+#[derive(Clone)]
+struct DragTag {
+    layer: &'static str,
+    path: Vec<String>,
+    index: usize,
+    name: String,
+    point: Point<Pixels>,
+}
+
+impl Render for DragTag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().pl(self.point.x).pt(self.point.y).child(
+            div()
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .shadow_md()
+                .bg(rgb(ACCENT))
+                .text_color(rgb(BASE))
+                .text_size(px(13.))
+                .max_w(px(250.))
+                .truncate()
+                .child(self.name.clone()),
+        )
+    }
 }
 
 pub(super) struct Inputs {
@@ -225,7 +253,13 @@ impl Editor {
                     packing: self.packing,
                     page: self.page,
                 };
-                if let Some(layout) = self.packing {
+                if let Tool::Move(from, to) = tool {
+                    ensure!(
+                        self.packing.is_none(),
+                        "Switch to raw words to move entries"
+                    );
+                    self.doc.move_row(self.layer, &self.path, from, to)?;
+                } else if let Some(layout) = self.packing {
                     ensure!(
                         matches!(tool, Tool::Set),
                         "Switch to raw words for structural edits"
@@ -282,6 +316,23 @@ impl Editor {
 }
 
 impl Studio {
+    fn drop_tag(
+        &mut self,
+        source: &DragTag,
+        to: Option<usize>,
+        win: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(state) = &self.inspector
+            && state.layer == source.layer
+            && state.path == source.path
+            && state.packing.is_none()
+            && to != Some(source.index)
+        {
+            self.act(Action::Tag(Tool::Move(source.index, to)), win, cx);
+        }
+    }
+
     pub(super) fn tag_action(&mut self, tool: Tool) {
         if self.busy {
             return;
@@ -394,7 +445,17 @@ impl Studio {
             .child(
                 row()
                     .when(!state.path.is_empty(), |d| {
-                        d.child(button(cx, "Parent", Action::Tag(Tool::Parent), false))
+                        d.child(
+                            div()
+                                .id("drop-parent")
+                                .drag_over::<DragTag>(|style, _, _, _| {
+                                    style.border_1().border_color(rgb(ACCENT))
+                                })
+                                .on_drop(cx.listener(|this, tag: &DragTag, win, cx| {
+                                    this.drop_tag(tag, None, win, cx)
+                                }))
+                                .child(button(cx, "Parent", Action::Tag(Tool::Parent), false)),
+                        )
                     })
                     .child(
                         div()
@@ -461,8 +522,38 @@ impl Studio {
                     .cursor_pointer()
                     .bg(rgb(if selected { 0x20564e } else { PANEL }))
                     .hover(move |d| d.bg(rgb(if selected { 0x28665e } else { 0x223242 })))
-                    .on_click(cx.listener(move |this, _, win, cx| {
-                        this.act(Action::Tag(Tool::Row(index)), win, cx)
+                    .when(state.packing.is_none(), |d| {
+                        d.on_drag(
+                            DragTag {
+                                layer: state.layer,
+                                path: state.path.clone(),
+                                index,
+                                name: key.clone(),
+                                point: Point::default(),
+                            },
+                            |source, point, _, cx| {
+                                cx.new(|_| DragTag {
+                                    point,
+                                    ..source.clone()
+                                })
+                            },
+                        )
+                        .drag_over::<DragTag>(|style, _, _, _| style.bg(rgb(0x285d5b)))
+                        .on_drop(cx.listener(
+                            move |this, tag: &DragTag, win, cx| {
+                                this.drop_tag(tag, Some(index), win, cx)
+                            },
+                        ))
+                    })
+                    .on_click(cx.listener(move |this, event: &ClickEvent, win, cx| {
+                        this.act(Action::Tag(Tool::Row(index)), win, cx);
+                        if event.click_count() == 2 {
+                            if this.inspector.as_ref().is_some_and(Editor::can_set) {
+                                this.act(Action::Edit(Field::Value), win, cx);
+                            } else {
+                                this.act(Action::Tag(Tool::Child), win, cx);
+                            }
+                        }
                     }))
                     .child(div().w(px(170.)).truncate().child(key))
                     .child(

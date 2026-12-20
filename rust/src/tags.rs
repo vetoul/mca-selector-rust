@@ -257,6 +257,59 @@ fn update(root: &mut Value, path: &[String], change: Mutation<'_>) -> Result<()>
     Ok(())
 }
 
+/// Move the item to its new index, preserving the order of all other items.
+fn reorder<T>(values: &mut [T], from: usize, to: usize) -> Result<()> {
+    ensure!(
+        from < values.len() && to < values.len(),
+        "Index out of range"
+    );
+    if from < to {
+        values[from..=to].rotate_left(1);
+    } else {
+        values[to..=from].rotate_right(1);
+    }
+    Ok(())
+}
+
+fn relocate_row(root: &mut Value, path: &[String], from: usize, to: Option<usize>) -> Result<()> {
+    ensure!(to != Some(from), "Choose a different row");
+    let source = container_mut(root, path)?;
+    if let Some(index) = to {
+        match source {
+            Value::List(items) => return reorder(items, from, index),
+            Value::ByteArray(items) => return reorder(items, from, index),
+            Value::IntArray(items) => return reorder(items, from, index),
+            Value::LongArray(items) => return reorder(items, from, index),
+            _ => {}
+        }
+    }
+    // The caller edits a private copy. A rejected target cannot detach a live tag.
+    let mut target = path.to_vec();
+    if let Some(index) = to {
+        target.push(
+            keys(source, index, 1)
+                .pop()
+                .context("Missing destination")?,
+        );
+    } else {
+        target.pop().context("Already at the root")?;
+    }
+    let key = keys(source, from, 1).pop().context("Missing source")?;
+    let Value::Compound(map) = source else {
+        bail!("Only named tags can move to the parent")
+    };
+    let value = map.remove(&key).context("Missing tag")?;
+    let Value::Compound(dest) = container_mut(root, &target)? else {
+        bail!("Drop a named tag into another compound")
+    };
+    ensure!(
+        !dest.contains_key(&key),
+        "A tag named {key} already exists there"
+    );
+    dest.insert(key, value);
+    Ok(())
+}
+
 impl Document {
     pub fn open(world: &World, selection: &Selection) -> Result<Self> {
         ensure!(
@@ -324,6 +377,18 @@ impl Document {
     }
     pub fn change(&mut self, layer: &str, path: &[String], mutation: Mutation<'_>) -> Result<()> {
         self.modify(layer, |root| update(root, path, mutation))
+    }
+
+    /// A target row reorders indexed containers or names a sibling compound.
+    /// Passing no target lifts a named tag to the parent compound.
+    pub fn move_row(
+        &mut self,
+        layer: &str,
+        path: &[String],
+        from: usize,
+        to: Option<usize>,
+    ) -> Result<()> {
+        self.modify(layer, |root| relocate_row(root, path, from, to))
     }
 
     pub fn set_bits(
