@@ -291,8 +291,9 @@ impl Tiles {
         progress.check()?;
         let mut pixels = self.tile(r)?;
         if let Some(overlay) = overlay {
+            let samples = overlay.export_samples(mask);
             let scope = crate::overlay::Scope {
-                chunks: Some(mask),
+                chunks: Some(&samples),
                 output: Some(progress),
                 ..Default::default()
             };

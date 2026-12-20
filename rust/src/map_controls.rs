@@ -10,6 +10,7 @@ pub(super) enum Control {
     ResetZoom,
     Cycle,
     Apply,
+    Smooth,
     Shading,
     Water,
     Altitude,
@@ -51,7 +52,8 @@ impl Default for Settings {
 }
 impl Settings {
     pub fn parsed(&self) -> anyhow::Result<Overlay> {
-        let overlay = Overlay::parse(self.overlay.metric, &self.low, &self.high, None)?;
+        let overlay = Overlay::parse(self.overlay.metric, &self.low, &self.high, None)?
+            .with_smoothing(self.overlay.smooth);
         if overlay.metric.default_data().is_some() {
             overlay.with_data(&self.data)
         } else {
@@ -122,8 +124,14 @@ impl Studio {
                 }
                 return;
             }
+            Control::Smooth => {
+                self.map.overlay.smooth = !self.map.overlay.smooth;
+                self.map.active = true;
+                self.status = "Overlay updated".into();
+            }
             Control::Cycle => {
-                let overlay = Overlay::preset(self.map.overlay.metric.next());
+                let overlay = Overlay::preset(self.map.overlay.metric.next())
+                    .with_smoothing(self.map.overlay.smooth);
                 self.map.data = overlay.metric.default_data().unwrap_or_default().into();
                 self.map.low = overlay.low.to_string();
                 self.map.high = overlay.high.to_string();
@@ -334,6 +342,7 @@ impl Studio {
                                 "Use region, entities or poi. Add .size to count entries."
                             }))
                     })
+                    .child(button(cx, "Smooth overlay", Action::Map(Control::Smooth), self.map.overlay.smooth))
                     .child(label("MINIMUM"))
                     .child(self.entry(cx, Field::Low))
                     .child(label("MAXIMUM"))

@@ -49,6 +49,14 @@ enum Mode {
     Swap,
 }
 
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq)]
+enum OverlayStyle {
+    /// Smooth the hue gradient between chunks like MCA Selector 2.9.
+    Smooth,
+    /// Display each chunk independently, at 68 percent opacity.
+    Chunks,
+}
+
 #[derive(Parser)]
 #[command(
     name = "MCA Selector",
@@ -135,6 +143,9 @@ struct Args {
     render_height_shade: bool,
     #[arg(long)]
     overlay_type: Option<String>,
+    /// Overlay interpolation for PNG files. Defaults to smooth.
+    #[arg(long, value_enum, requires = "overlay_type")]
+    overlay_style: Option<OverlayStyle>,
     /// Comma-separated block IDs for #Blocks or an NBT path for Path.
     #[arg(long, requires = "overlay_type")]
     overlay_data: Option<String>,
@@ -303,6 +314,10 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
         args.sections.as_deref().unwrap_or(":"),
         args.y_offset,
     )?;
+    anyhow::ensure!(
+        args.overlay_style.is_none() || args.mode == Some(Mode::Image),
+        "--overlay-style requires image mode"
+    );
     let overlay = if let Some(metric) = args.overlay_type.as_deref() {
         use mca_selector::overlay::{Metric, Overlay};
         anyhow::ensure!(
@@ -323,6 +338,7 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
                     .context("missing maximum")?,
                 Some((args.overlay_min_hue, args.overlay_max_hue)),
             )?
+            .with_smoothing(args.overlay_style != Some(OverlayStyle::Chunks))
         };
         Some(match args.overlay_data.as_deref() {
             Some(data) => overlay.with_data(data)?,

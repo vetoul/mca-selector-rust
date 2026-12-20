@@ -584,6 +584,7 @@ fn script_overlay_evaluates_only_selected_chunks_during_image_export() -> Result
     let db = dir.path().join("cache.db");
     let mut selected = Selection::default();
     let script = Overlay::preset(Metric::Script)
+        .with_smoothing(true)
         .with_data(r#"if x == 3 && z == 7 { return 42; } return "unselected";"#)?;
     let write = |selection: &Selection, name: &str| {
         export_with_overlay(

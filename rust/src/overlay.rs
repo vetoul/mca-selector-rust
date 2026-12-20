@@ -1,5 +1,8 @@
 //! Numeric per-chunk overlays. Decode just the requested metadata and store raw
 //! values for the status bar, independent of the chosen display range.
+#[path = "smooth.rs"]
+mod smooth;
+
 use crate::{
     overlay_data::Data,
     query::{duration, timestamp},
@@ -238,6 +241,7 @@ pub struct Overlay {
     pub metric: Metric,
     pub low: i64,
     pub high: i64,
+    pub smooth: bool,
     hues: Option<(f32, f32)>,
     data: Option<Arc<Data>>,
 }
@@ -248,6 +252,7 @@ impl Overlay {
             metric,
             low,
             high,
+            smooth: false,
             hues: None,
             data: metric
                 .default_data()
@@ -267,10 +272,24 @@ impl Overlay {
             metric,
             low,
             high,
+            smooth: false,
             hues,
             data: None,
         })
     }
+    pub fn with_smoothing(mut self, smooth: bool) -> Self {
+        self.smooth = smooth;
+        self
+    }
+
+    pub(crate) fn export_samples(&self, mask: &Mask) -> Mask {
+        if self.smooth && self.metric != Metric::Script {
+            smooth::neighbours(mask)
+        } else {
+            *mask
+        }
+    }
+
     pub fn with_data(mut self, text: &str) -> Result<Self> {
         self.data = Some(Arc::new(Data::parse(self.metric, text)?));
         Ok(self)
@@ -340,7 +359,18 @@ impl Overlay {
         let span = i128::from(self.high) - i128::from(self.low);
         let fraction =
             ((i128::from(value) - i128::from(self.low)) as f32 / span as f32).clamp(0., 1.);
-        let rgb = if let Some((a, b)) = self.hues {
+        let rgb = if let Some((a, b)) = self.hues.or(self.smooth.then_some((2. / 3., 0.))) {
+            if self.smooth {
+                let hue = if value <= self.low {
+                    a
+                } else if value >= self.high {
+                    b
+                } else {
+                    a + (b - a) * fraction
+                };
+                let [r, g, b] = smooth::hue(hue);
+                return u32::from_le_bytes([r, g, b, 255]);
+            }
             let h = (a + (b - a) * fraction) * 6.;
             [0., 4., 2.].map(|i| (((h + i) % 6. - 3.).abs() - 1.).clamp(0., 1.) * 255.)
         } else {
@@ -378,6 +408,10 @@ impl Overlay {
             "invalid overlay dimensions"
         );
         let colors = values.map(|v| self.color(v));
+        if self.smooth {
+            smooth::paint(pixels, &colors, stride, &Mask::FULL);
+            return Ok(());
+        }
         #[cfg(feature = "desktop")]
         {
             use crate::gpu::Heat;
@@ -397,7 +431,11 @@ impl Overlay {
     /// device in a CLI process or making a GPU round trip for sparse exports.
     pub(crate) fn paint_selection(&self, pixels: &mut [u8], values: &[i64; 1024], mask: &Mask) {
         let colors = values.map(|v| self.color(v));
-        blend_selected(pixels, &colors, mask, 1);
+        if self.smooth {
+            smooth::paint(pixels, &colors, 1, mask);
+        } else {
+            blend_selected(pixels, &colors, mask, 1);
+        }
     }
 }
 

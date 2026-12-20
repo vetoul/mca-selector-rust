@@ -33,6 +33,8 @@ pub(super) struct Defaults {
     data: String,
     active: bool,
     #[serde(default)]
+    smooth_overlay: bool,
+    #[serde(default)]
     structures: bool,
     #[serde(default)]
     hidden: std::collections::BTreeSet<String>,
@@ -67,6 +69,7 @@ impl Defaults {
             high: overlay.high,
             data: map.data.clone(),
             active: map.active,
+            smooth_overlay: overlay.smooth,
             structures: map.structures,
             hidden: map.hidden.clone(),
         })
@@ -99,7 +102,8 @@ impl Defaults {
             data: self.data,
             low: self.low.to_string(),
             high: self.high.to_string(),
-            overlay: mca_selector::overlay::Overlay::preset(Metric::parse(&self.metric)?),
+            overlay: mca_selector::overlay::Overlay::preset(Metric::parse(&self.metric)?)
+                .with_smoothing(self.smooth_overlay),
             ..Settings::default()
         };
         ensure!(
@@ -200,7 +204,7 @@ mod tests {
             active: true,
             open: true,
             java_keys: true,
-            overlay: Overlay::preset(Metric::Blocks),
+            overlay: Overlay::preset(Metric::Blocks).with_smoothing(true),
             data: "stone,dirt".into(),
             low: "15".into(),
             high: "400".into(),
@@ -228,6 +232,7 @@ mod tests {
         let (a, b, height, grid) = Defaults::read(&path)?.unwrap().restore()?;
         assert_eq!(a.overlay, map.parsed()?);
         assert_eq!(a.coordinates, Coordinates::Edge);
+        assert!(a.overlay.smooth);
         assert!(a.structures && a.hidden.contains("monument"));
         assert!(a.java_keys && !a.open && a.active && !grid.regions && grid.chunks && !b.altitude);
         assert_eq!(a.jump, Settings::default().jump);

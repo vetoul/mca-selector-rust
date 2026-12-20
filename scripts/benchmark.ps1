@@ -7,6 +7,7 @@ param(
     [string]$Rust = "$PSScriptRoot/../target/release/mca-selector.exe",
     [Parameter(ParameterSetName="World")][string]$Query = 'InhabitedTime < 1200',
     [Parameter(ParameterSetName="World")][string]$ImageSelection,
+    [Parameter(ParameterSetName="World")][switch]$ActivityOverlay,
     [Parameter(ParameterSetName="World")][string]$ExportSelection,
     [string]$JavaFxModulePath,
     [int]$Threads = 1,
@@ -38,6 +39,7 @@ void after() {}
 } else {
     $worldPath=(Resolve-Path -LiteralPath $World).Path
 }
+if ($ActivityOverlay -and !$ImageSelection) {throw "ActivityOverlay requires ImageSelection"}
 if ($ImageSelection -and $ExportSelection) {throw "Choose one benchmark workload"}
 if ($ChangeFixture) {
     $extension='world'
@@ -105,6 +107,9 @@ function Measure-SelectorRun([string]$program,[string]$output) {
         $info.Environment['LOCALAPPDATA']=$cache.FullName
         $info.Environment['APPDATA']=$cache.FullName
         $mode=@('--mode','image','--selection',$selectionPath)
+        if ($ActivityOverlay) {
+            $mode+=@('--overlay-type','InhabitedTime','--overlay-min-value','0','--overlay-max-value','12000')
+        }
     } else {
         $mode=@('--mode','select','--query',$Query)
     }
