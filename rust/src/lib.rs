@@ -6,6 +6,7 @@ pub mod fixture;
 pub mod gpu;
 mod heights;
 mod legacy;
+mod lighting;
 mod map_export;
 pub mod operations;
 mod output;

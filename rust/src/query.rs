@@ -1,3 +1,4 @@
+use crate::lighting::LightFlag;
 use crate::script::{self, Program};
 use crate::{
     region::Reader,
@@ -40,10 +41,11 @@ impl Progress {
 #[serde(default)]
 #[allow(non_snake_case)]
 struct Fields {
-    DataVersion: i32,
+    DataVersion: Option<i32>,
     InhabitedTime: i64,
     LastUpdate: i64,
     LightPopulated: i8,
+    isLightOn: i8,
     xPos: Option<i32>,
     yPos: Option<i32>,
     zPos: Option<i32>,
@@ -311,8 +313,15 @@ impl Record<'_> {
             "compression" => self.method as i8 as i64,
             "inhabitedtime" => f.InhabitedTime,
             "lastupdate" => f.LastUpdate,
-            "dataversion" => self.fields.DataVersion.into(),
-            "lightpopulated" => f.LightPopulated.into(),
+            "dataversion" => self.fields.DataVersion.unwrap_or_default().into(),
+            "lightpopulated" => {
+                let version = self.fields.DataVersion.or(f.DataVersion).unwrap_or(100);
+                match LightFlag::for_version(version.into()) {
+                    LightFlag::Populated => f.LightPopulated.into(),
+                    LightFlag::Absent => 0,
+                    LightFlag::On => f.isLightOn.into(),
+                }
+            }
             "xpos" => f.xPos.unwrap_or(self.x).into(),
             "zpos" => f.zPos.unwrap_or(self.z).into(),
             "ypos" => f.yPos.unwrap_or_default().into(),

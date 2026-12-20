@@ -1,4 +1,5 @@
 use crate::blocks::{Replacements, split};
+use crate::lighting::LightFlag;
 use crate::query::{compression, duration, timestamp};
 use crate::sections::Sections;
 use anyhow::{Context, Result, bail, ensure};
@@ -199,18 +200,30 @@ impl Changes {
         let legacy = map.contains_key("Level");
         let version = map
             .get("DataVersion")
+            .or_else(|| {
+                map.get("Level")
+                    .and_then(|level| crate::query::get(level, "DataVersion"))
+            })
             .and_then(Value::as_i64)
             .unwrap_or_default();
         if layer == "region" {
-            for (name, value) in &self.fields {
-                let tags = if *name == "DataVersion" {
+            for &(name, ref value) in &self.fields {
+                let name = if name == "LightPopulated" {
+                    let Some(key) = LightFlag::for_version(version).name() else {
+                        continue;
+                    };
+                    key
+                } else {
+                    name
+                };
+                let tags = if name == "DataVersion" {
                     &mut *map
                 } else if let Some(Value::Compound(level)) = map.get_mut("Level") {
                     level
                 } else {
                     &mut *map
                 };
-                if tags.contains_key(*name) || self.force {
+                if tags.contains_key(name) || self.force {
                     tags.insert(name.to_string(), value.clone());
                     changed = true;
                 }
@@ -289,10 +302,14 @@ impl Changes {
             return Ok(false);
         }
         if self.lighting {
-            if legacy && version < 1901 {
-                body.remove("LightPopulated");
-            } else {
-                body.insert("isLightOn".into(), Value::Byte(0));
+            match LightFlag::for_version(version) {
+                LightFlag::Populated => {
+                    body.remove("LightPopulated");
+                }
+                LightFlag::Absent => {}
+                LightFlag::On => {
+                    body.insert("isLightOn".into(), Value::Byte(0));
+                }
             }
         }
         if let Some(name) = &self.biome
