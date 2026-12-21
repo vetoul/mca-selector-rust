@@ -807,6 +807,27 @@ mod tests {
     use fastnbt::nbt;
 
     #[test]
+    fn numeric_groups_do_not_expand_in_named_palettes() -> Result<()> {
+        let Value::Compound(mut body) = nbt!({
+            "sections":[{"Y":0i8,"block_states":{"palette":[{"Name":"minecraft:oak_planks"}]}}]
+        }) else {
+            unreachable!()
+        };
+        let original = body.clone();
+        let rule = Replacements::parse("planks=stone,mod:oak_planks=sand")?;
+        assert!(!rule.replace(
+            &mut body,
+            3465,
+            (0, 0),
+            false,
+            &mut Records::default(),
+            None
+        )?);
+        assert_eq!(body, original);
+        Ok(())
+    }
+
+    #[test]
     fn uniform_edits_cover_every_coordinate_and_keep_compatible_inventories() -> Result<()> {
         let far = nbt!({"x":-1,"y":-1,"z":15,"Items":[{"id":"minecraft:diamond"}]});
         let near = nbt!({"x":-16,"y":-16,"z":0});

@@ -6,6 +6,9 @@ if ($LASTEXITCODE) { throw 'Failed to resolve the Windows dependency graph' }
 $out=[Text.StringBuilder]::new()
 [void]$out.AppendLine("MCA Selector — third-party notices")
 [void]$out.AppendLine("Windows x86-64 build graph, including build tools. Additional license texts are in licenses/.")
+[void]$out.AppendLine().AppendLine('PrismarineJS minecraft-data    MIT')
+[void]$out.AppendLine('https://github.com/PrismarineJS/minecraft-data/tree/0472b895985a7be903a86dfd8ce814c1edb8d8d2')
+[void]$out.AppendLine('See licenses/minecraft-data.txt.')
 foreach ($pkg in ($metadata.packages | Sort-Object name, version)) {
     if ($pkg.name -eq 'mca-selector') {continue}
     $dir=Split-Path -Parent $pkg.manifest_path

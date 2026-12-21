@@ -78,7 +78,7 @@ def check_changes(root, cmd, source, names, states, registry):
             count += 1
             slot = old[0]
             assert old[:2] == new[:2]
-            if slot >= len(states) or registry[states[slot]] == "air":
+            if slot >= len(states) or registry[states[slot]] in (None, "air"):
                 assert old == new, slot
                 continue
             name = registry[states[slot]]
@@ -88,16 +88,56 @@ def check_changes(root, cmd, source, names, states, registry):
         assert count == len(states) * 2
 
 
-def main():
-    if not __debug__:
-        raise RuntimeError("Run with assertions enabled")
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("exe", type=Path)
-    parser.add_argument("mapping", type=Path)
-    args = parser.parse_args()
-    mapping = registry(args.mapping)
+def check_targets(exe, aliases):
+    with TemporaryDirectory() as tmp:
+        world = Path(tmp) / "input"
+        source = world / REGION
+        source.parent.mkdir(parents=True)
+        original = make_region([16])  # plain stone and a modded control
+        source.write_bytes(original)
+        stone, control = records(source)
+        for number, name in aliases.items():
+            out = Path(tmp) / name
+            run(exe, "-w", world, "-m", "change", "-o", out,
+                "--fields", f"ReplaceBlocks=stone=minecraft:{name}")
+            first, second = records(out / REGION)
+            assert first[:2] == stone[:2] and second == control, name
+            section, = parse(first[2])["Level"]["Sections"]
+            assert bytes(section["Blocks"]) == bytes([number]) * 4096, name
+            expected = 5 if number == 75 else 0
+            assert bytes(section["Data"]) == bytes([expected * 17]) * 2048, name
+        assert source.read_bytes() == original
+
+
+def check_original(exe, mapping, blocks):
+    original = json.loads(checked(blocks, "4ff204c27ac0d8486ad126615ac19a1609e2df41"))
+    table = Path(__file__).resolve().parents[1] / "rust/data/legacy.txt"
+    current = {row.split()[1] for row in table.read_text().splitlines() if row.startswith("B ")}
+    aliases = {b["id"]: b["name"] for b in original if b["name"] not in current}
+    assert len(aliases) == 56
+    # Check all four-bit patterns. Reserved values are negative controls.
+    cases = {state: aliases[block] if state in mapping else None
+             for block in aliases for state in range(block * 16, block * 16 + 16)}
+    check_states(exe, cases)
+    check_targets(exe, aliases)
+    with TemporaryDirectory() as tmp:
+        world = Path(tmp) / "input"
+        source = world / REGION
+        source.parent.mkdir(parents=True)
+        before = make_region([5 * 16, 5 * 16 + 1])
+        source.write_bytes(before)
+        out = Path(tmp) / "conflict"
+        result = subprocess.run([exe, "-w", world, "-m", "change", "-o", out,
+                                 "--fields", 'ReplaceBlocks="planks=sand,oak_planks=stone"'],
+                                timeout=60, capture_output=True)
+        assert result.returncode and b"overlapping numeric" in result.stderr and not out.exists()
+        assert source.read_bytes() == before
+    print(f"Checked {len(aliases)} original names, default states and overlapping rules")
+
+
+def check_states(exe, mapping):
     ordered = sorted(mapping)
-    names = sorted(set(mapping.values()))
+    names = sorted(set(mapping.values()) - {None})
     for offset in range(0, len(ordered), 512):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -107,12 +147,26 @@ def main():
             states = ordered[offset:offset + 512]
             original = make_region(states, pair_plants=True)
             source.write_bytes(original)
-            cmd = [args.exe.resolve(), "-w", world]
+            cmd = [exe, "-w", world]
             check_filters(root, cmd, names, states, mapping)
             check_changes(root, cmd, source, names, states, mapping)
             assert source.read_bytes() == original
             print(f"Verified {len(states)} states and {len(states)} Add controls")
-    print(f"Verified {len(ordered)} states and {len(names)} names")
+    print(f"Verified {len(ordered)} metadata combinations and {len(names)} names")
+
+
+def main():
+    if not __debug__:
+        raise RuntimeError("Run with assertions enabled")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("exe", type=Path)
+    parser.add_argument("mapping", type=Path)
+    parser.add_argument("--original", type=Path, help="also verify the 1.12 blocks.json names")
+    args = parser.parse_args()
+    mapping = registry(args.mapping)
+    check_states(args.exe.resolve(), mapping)
+    if args.original:
+        check_original(args.exe.resolve(), mapping, args.original)
 
 
 if __name__ == "__main__":

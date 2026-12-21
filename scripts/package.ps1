@@ -30,7 +30,7 @@ try {
         'docs/desktop.md', 'docs/cli.md', 'docs/scripting.md', 'docs/testing.md'
         'docs/credits.md', 'docs/development.md', 'docs/benchmarks.md', 'docs/benchmark-history.md'
         'licenses/Apache-2.0.txt', 'licenses/BSL-1.0.txt', 'licenses/CC0-1.0.txt'
-        'licenses/conic-worldmap.txt', 'licenses/mca-selector.txt'
+        'licenses/conic-worldmap.txt', 'licenses/mca-selector.txt', 'licenses/minecraft-data.txt'
         'licenses/seahash.txt', 'licenses/taffy.txt'
     )
     foreach ($folder in 'docs', 'licenses') {

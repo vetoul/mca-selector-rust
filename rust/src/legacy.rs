@@ -1,5 +1,5 @@
 //! Pre-flattening block IDs and metadata, plus numeric Java Edition biomes.
-//! Mapping data is derived from MCA Selector 2.9 by scripts/legacy.py.
+//! scripts/legacy.py combines MCA Selector 2.9 and PrismarineJS minecraft-data.
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::{IntArray, Value};
 use std::{
@@ -30,7 +30,7 @@ static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
     for id in rows.next().unwrap().split_whitespace() {
         out.transparent[id.parse::<usize>().unwrap()] = true;
     }
-    for row in rows {
+    for row in rows.chain(include_str!("../data/legacy_aliases.txt").lines()) {
         let mut data = row.split_whitespace();
         let kind = data.next().unwrap();
         let name = data.next().unwrap();
@@ -594,6 +594,41 @@ pub(crate) fn store_heights(body: &mut Tags, values: [i32; 256]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn original_block_names_are_distinct_and_use_valid_metadata() {
+        let mut seen = HashSet::new();
+        for row in include_str!("../data/legacy.txt")
+            .lines()
+            .chain(include_str!("../data/legacy_aliases.txt").lines())
+        {
+            if let Some(block) = row.strip_prefix("B ") {
+                let name = block.split_whitespace().next().unwrap();
+                assert!(seen.insert(name), "duplicate block name {name}");
+                assert!(!variants(name).is_empty());
+                assert_eq!(variants(name), variants(&format!("minecraft:{name}")));
+                assert!(variants(&format!("mod:{name}")).is_empty());
+            }
+        }
+        assert_eq!(variants("planks"), &[80, 81, 82, 83, 84, 85]);
+        assert_eq!(
+            variants("double_plant"),
+            &[2800, 2801, 2802, 2803, 2804, 2805]
+        );
+        assert_eq!(
+            variants("golden_rail"),
+            &[432, 433, 434, 435, 436, 437, 440, 441, 442, 443, 444, 445]
+        );
+        assert_eq!(variants("wooden_door"), (1024..1036).collect::<Vec<_>>());
+        assert_eq!(
+            variants("unlit_redstone_torch"),
+            &[1205, 1201, 1202, 1203, 1204]
+        );
+        assert_eq!(variants("snow_layer"), variants("snow"));
+        assert_eq!(variants("snow_block"), &[1280]);
+        assert_eq!(variants("grass"), &[497]);
+        assert_eq!(variants("grass_block"), &[32]);
+    }
 
     #[test]
     fn legacy_names_do_not_replace_palette_keys() {

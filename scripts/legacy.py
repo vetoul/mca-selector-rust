@@ -2,8 +2,9 @@
 Source 88884a9b41dc834189eb90a872388fb226d77985 (MIT, licenses/mca-selector.txt).
 Run python scripts/legacy.py PATH_TO_MCASELECTOR_CHECKOUT.
 """
+import argparse
+import hashlib
 import json
-import sys
 from pathlib import Path
 
 
@@ -136,6 +137,41 @@ def generate(source):
     return "\n".join(rows) + "\n"
 
 
+def original_names(base, blocks, states):
+    """PrismarineJS/minecraft-data 0472b89, MIT, licenses/minecraft-data.txt."""
+    def registry(file, digest):
+        data = file.read_bytes().replace(b"\r\n", b"\n")
+        if hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest() != digest:
+            raise ValueError(f"Unexpected registry version in {file}")
+        return json.loads(data)
+
+    names = registry(blocks, "4ff204c27ac0d8486ad126615ac19a1609e2df41")
+    known = registry(states, "ec4c09040d3554643962e57b851ba6dc19d9aca2")["blocks"]
+    # Never redefine a modern name such as grass or snow, or a Java alias.
+    existing = {row.split()[1] for row in base.splitlines() if row.startswith("B ")}
+    rows = []
+    for block in names:
+        name, number = block["name"], block["id"]
+        if name in existing:
+            continue
+        # Metadata 5 is an upright torch. An upper plant half resolves
+        # through the actual lower half, never just its metadata bits.
+        order = [5, 1, 2, 3, 4] if number == 75 else range(8 if number == 175 else 16)
+        values = [str(number * 16 + m) for m in order if f"{number}:{m}" in known]
+        if not values:
+            raise ValueError(f"No valid metadata for {name}")
+        rows.append(f"B {name} " + " ".join(values))
+    return "\n".join(sorted(rows)) + "\n"
+
+
 if __name__ == "__main__":
-    path = Path(__file__).resolve().parents[1] / "rust/data/legacy.txt"
-    path.write_text(generate(Path(sys.argv[1])), encoding="utf8", newline="\n")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("checkout", type=Path)
+    parser.add_argument("--original", type=Path, nargs=2, metavar=("BLOCKS_JSON", "LEGACY_JSON"))
+    args = parser.parse_args()
+    data = Path(__file__).resolve().parents[1] / "rust/data"
+    base = generate(args.checkout)
+    if args.original:
+        aliases = original_names(base, *args.original)
+        (data / "legacy_aliases.txt").write_text(aliases, encoding="utf8", newline="\n")
+    (data / "legacy.txt").write_text(base, encoding="utf8", newline="\n")
