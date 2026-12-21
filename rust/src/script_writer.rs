@@ -8,7 +8,7 @@ use crate::{
     region::{Reader, Writer},
     script::LAYERS,
     selection::{Mask, Region, Selection},
-    world::{World, positions},
+    world::World,
 };
 use anyhow::{Context, Result, ensure};
 use fastnbt::Value;
@@ -30,7 +30,7 @@ pub(super) fn apply(
     for name in LAYERS {
         let src = world.layers.dir(name);
         if src.is_dir() {
-            regions.extend(positions(src)?);
+            regions.extend(world.revision.regions(name));
             fs::create_dir(dst.join(name))?;
         }
     }

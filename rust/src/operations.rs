@@ -5,12 +5,12 @@ use crate::{
     relocate::{Transfer, transfer_record},
     sections::Sections,
     selection::{Mask, Region, Selection},
-    world::{Overrides, World, positions},
+    world::{Overrides, World},
 };
 use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
 use std::{
-    collections::{BTreeSet, HashMap, hash_map::Entry},
+    collections::{BTreeMap, BTreeSet, HashMap, hash_map::Entry},
     fs::{self, File},
     path::Path,
     sync::{Arc, Mutex, mpsc::sync_channel},
@@ -44,7 +44,10 @@ pub enum Edit<'a> {
 /// Preserve files that the Anvil writer does not own. External payloads are handled
 /// by rewrite only if the original header actually points to the .mcc file.
 fn copy_auxiliary(src: &Path, dst: &Path, world: &World, progress: &WriteProgress) -> Result<()> {
-    let active_layer = LAYERS.iter().any(|layer| src == world.layers.dir(layer));
+    let active_layer = LAYERS
+        .into_iter()
+        .find(|layer| src == world.layers.dir(layer));
+    let mut external = BTreeMap::<Region, Mask>::new();
     for item in fs::read_dir(src)? {
         progress.check()?;
         let item = item?;
@@ -62,7 +65,7 @@ fn copy_auxiliary(src: &Path, dst: &Path, world: &World, progress: &WriteProgres
         {
             continue;
         }
-        if active_layer
+        if let Some(layer) = active_layer
             && ty.is_file()
             && let Some(file) = name.to_str()
         {
@@ -71,33 +74,50 @@ fn copy_auxiliary(src: &Path, dst: &Path, world: &World, progress: &WriteProgres
             }
             if let Some((x, z)) = crate::world::external_coords(file) {
                 let (r, i) = Region::at(x, z);
-                if src.join(r.name()).try_exists()? {
-                    let mut file = Reader::open(src, r)?;
-                    if file.mask.contains(i) && file.raw(i, &mut Vec::new())? & 128 != 0 {
-                        continue;
-                    }
+                if world.revision.has_region(layer, r) {
+                    external.entry(r).or_default().set(i, true);
+                    continue;
                 }
             }
         }
         let target = dst.join(name);
-        ensure!(
-            !target.try_exists()?,
-            "output conflicts with an existing auxiliary file {}",
-            path.display()
-        );
         if ty.is_dir() {
             fs::create_dir(&target)?;
             copy_auxiliary(&path, &target, world, progress)?;
         } else {
-            crate::copy_file::auxiliary(&path, &target, progress)?;
+            copy_unmanaged(&path, &target, progress)?;
+        }
+    }
+    // A directory may hold up to 1,024 external files per region. Open each
+    // region once. An inline or absent slot does not own a namesake .mcc.
+    for (region, slots) in external {
+        progress.check()?;
+        let mut reader = Reader::open(src, region)?;
+        for i in slots.indices() {
+            progress.check()?;
+            if reader.mask.contains(i) && reader.compression(i)? & 128 != 0 {
+                continue;
+            }
+            let path = reader.external(i);
+            let target = dst.join(path.file_name().context("Invalid external path")?);
+            copy_unmanaged(&path, &target, progress)?;
         }
     }
     Ok(())
 }
 
+fn copy_unmanaged(path: &Path, target: &Path, progress: &WriteProgress) -> Result<()> {
+    ensure!(
+        !target.try_exists()?,
+        "output conflicts with an existing auxiliary file {}",
+        path.display()
+    );
+    crate::copy_file::auxiliary(path, target, progress)
+}
+
 pub(crate) fn maybe_open(world: &World, layer: &str, r: Region) -> Result<Option<Reader>> {
     let dir = world.layers.dir(layer);
-    let reader = if dir.join(r.name()).try_exists()? {
+    let reader = if world.revision.has_region(layer, r) {
         Some(Reader::open(dir, r)?)
     } else {
         None
@@ -613,9 +633,7 @@ fn apply_inner(
         };
         let mut regions = BTreeSet::new();
         let dir = world.layers.dir(layer);
-        if dir.is_dir() {
-            regions.extend(positions(dir)?);
-        }
+        regions.extend(world.revision.regions(layer));
         if let Some(plan) = &transfer
             && plan.source.layers.dir(layer).is_dir()
         {

@@ -96,19 +96,27 @@ impl Revision {
             .flat_map(|files| files.regions.iter().map(|(r, _)| *r))
     }
 
-    pub(crate) fn has_region(&self, layer: &str, region: Region) -> bool {
+    fn files(&self, layer: &str) -> &Files {
         let index = LAYERS
             .iter()
             .position(|&name| name == layer)
             .expect("unknown Anvil layer");
-        self.layers[index]
+        &self.layers[index]
+    }
+
+    pub(crate) fn regions(&self, layer: &str) -> impl ExactSizeIterator<Item = Region> + '_ {
+        self.files(layer).regions.iter().map(|(r, _)| *r)
+    }
+
+    pub(crate) fn has_region(&self, layer: &str, region: Region) -> bool {
+        self.files(layer)
             .regions
             .binary_search_by_key(&region, |(r, _)| *r)
             .is_ok()
     }
 
     pub(super) fn terrain(&self) -> impl ExactSizeIterator<Item = Region> + '_ {
-        self.layers[0].regions.iter().map(|(r, _)| *r)
+        self.regions("region")
     }
 }
 

@@ -266,3 +266,49 @@ fn import_intact_only_when_no_unused_sectors_or_slot_edits() -> Result<()> {
     assert!(fs::read(src.join(path))? == fragmented);
     Ok(())
 }
+
+#[test]
+fn unowned_external_names_survive_and_block_conflicting_conversions() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("source");
+    let dir = src.join("region");
+    fs::create_dir_all(&dir)?;
+    let mut selected = Selection::default();
+    let mut originals = Vec::new();
+    for x in [-1, 0, 31] {
+        let r = Region(x, -1);
+        let mut writer = Writer::create(&dir.join(r.name()))?;
+        for i in [991, 0, 170, 731] {
+            let (cx, cz) = r.chunk(i);
+            let raw = fixture::chunk(cx, cz, false)?;
+            let name = format!("c.{cx}.{cz}.mcc");
+            let bytes = if i == 0 || i == 991 {
+                writer.push(i, 100, &[0, 0, 0, 1, 130])?;
+                raw[5..].to_vec()
+            } else {
+                writer.push(i, 100, &raw)?;
+                selected.set(cx, cz, true);
+                name.as_bytes().to_vec()
+            };
+            fs::write(dir.join(&name), &bytes)?;
+            originals.push((name, bytes));
+        }
+        writer.finish()?;
+    }
+    let world = World::open(&src)?;
+    let out = tmp.path().join("trim");
+    apply(&world, &selected, Edit::Delete, &out)?;
+    assert_eq!(World::open(&out)?.count, 6);
+    for (name, bytes) in &originals {
+        assert_eq!(fs::read(out.join("region").join(name))?, *bytes);
+    }
+    let conflict = tmp.path().join("conflict");
+    let change = Changes::parse("Compression=ZLIB_EXT", false)?;
+    let error = apply(&world, &selected, Edit::Change(&change), &conflict).unwrap_err();
+    assert!(format!("{error:#}").contains("conflicts with an existing auxiliary file"));
+    assert!(!conflict.exists());
+    for (name, bytes) in originals {
+        assert_eq!(fs::read(dir.join(name))?, bytes);
+    }
+    Ok(())
+}
