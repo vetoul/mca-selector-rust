@@ -177,8 +177,8 @@ impl Tiles {
         } else {
             format!("v4-region:{}:", layers.region.canonicalize()?.display())
         };
-        // grid7 reads the original biome grid while 26.4 upscaling is pending.
-        let key = format!("{prefix}grid7:{display:?}");
+        // grid8 resolves colors per chunk and includes 26.4 terrain.
+        let key = format!("{prefix}grid8:{display:?}");
         Ok(Self {
             db,
             layers,
@@ -486,49 +486,14 @@ fn render_levels_inner(
     mut preview: Option<&mut Preview<'_>>,
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<Vec<u8>>> {
-    #[derive(serde::Deserialize)]
-    struct Version {
-        #[serde(rename = "DataVersion", default)]
-        version: i32,
-    }
     let mut reader = Reader::open(region, r)?;
+    if reader.mask.is_empty() {
+        return Ok(levels
+            .iter()
+            .map(|&scale| vec![0; BYTES / scale / scale])
+            .collect());
+    }
     let mut buf = Vec::new();
-    let mut initial = Vec::new();
-    let mut decode = |i: usize, reader: &mut Reader, out: &mut Vec<u8>| -> Result<()> {
-        let (method, data) = reader.decode_view(i, &mut buf, out)?;
-        let len = data.len();
-        out.truncate(len);
-        if method & 128 != 0 {
-            let value = fingerprint(&reader.external(i))?;
-            stamp.push_str(&format!("|{i}={value}"));
-        }
-        Ok(())
-    };
-    // Pick the first readable logical slot for the color mapping, regardless
-    // of storage order. The export path stops at the first unreadable record.
-    let mut available = reader.mask;
-    let mut slots = reader.mask.indices();
-    let (first, version) = loop {
-        ensure!(!cancelled(), "Preview cancelled");
-        let Some(i) = slots.next() else {
-            return Ok(levels
-                .iter()
-                .map(|&scale| vec![0; BYTES / scale / scale])
-                .collect());
-        };
-        let result = decode(i, &mut reader, &mut initial)
-            .and_then(|()| Ok(fastnbt::from_bytes::<Version>(&initial)?.version));
-        match result {
-            Ok(version) => break (i, version),
-            Err(error) => {
-                let Some(p) = preview.as_deref_mut() else {
-                    return Err(error);
-                };
-                p.unreadable.record(r, i, error);
-                available.set(i, false);
-            }
-        }
-    };
     let options = RenderOptions {
         shading: display.shading,
         water: display.shading && display.water,
@@ -536,23 +501,29 @@ fn render_levels_inner(
         columns: false,
     };
     let request = RenderRequest::new(r.0 * 512 + 256, r.1 * 512 + 256, 512, 512);
+    // Use the legacy table only when a chunk predates DataVersion.
+    // The terrain decoder reads each stored version in the same pass.
     let result = render_streamed_with_errors(
-        version,
+        0,
         &request,
         &options,
         display.view,
         levels,
         reader
-            .scan_order(available)
+            .scan_order(reader.mask)
             .take_while(|_| !cancelled())
             .map(|i| r.chunk(i)),
         |x, z, out| {
             let (_, i) = Region::at(x, z);
-            if i == first {
-                std::mem::swap(out, &mut initial);
-            } else {
-                decode(i, &mut reader, out)
+            let (method, data) = reader
+                .decode_view(i, &mut buf, out)
+                .map_err(|err| WorldError::Region(format!("chunk {x},{z}: {err:#}")))?;
+            let len = data.len();
+            out.truncate(len);
+            if method & 128 != 0 {
+                let value = fingerprint(&reader.external(i))
                     .map_err(|err| WorldError::Region(format!("chunk {x},{z}: {err:#}")))?;
+                stamp.push_str(&format!("|{i}={value}"));
             }
             Ok(true)
         },

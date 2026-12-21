@@ -10,7 +10,8 @@ pub struct Unreadable {
 
 impl Unreadable {
     pub(super) fn record(&mut self, region: Region, slot: usize, error: impl std::fmt::Display) {
-        if self.slots.is_empty() {
+        // Chunks stream in sector order. Report the first failure in map order.
+        if self.slots.indices().next().is_none_or(|first| slot < first) {
             let (x, z) = region.chunk(slot);
             let reason: String = error
                 .to_string()
