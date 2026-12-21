@@ -204,6 +204,12 @@ Select a row and use **Ctrl+C** to copy the whole tag or **Ctrl+X** to cut it. *
 
 The tag clipboard stays inside the open editor and works across terrain, POI and entity tabs. It clears when you leave the editor. In a text field, shortcuts use the system clipboard as usual. Duplicate names get the first available number, such as `Items1`. An unnamed list or array item pasted into a compound gets the name `Unknown`. Lists with a declared type reject other types even when empty.
 
+In builds after Preview 18 you can change several numeric array entries at once.
+
+1. Open a byte, int or long array. Click a row, then **Shift-click** another to select a range. **Ctrl-click** adds or removes individual rows. **Shift+↑** and **Shift+↓** extend a range across pages. With the table focused, **Ctrl+A** selects the entire array, including any spare packed fields.
+2. Check the selected count. Enter one value for all selected rows, such as `-7b` for bytes, `12` for ints or `12L` for longs. In a packed layout use an unsigned decimal number.
+3. Choose **Set selected values** or press **Enter** in the value box. **Ctrl+Z** undoes the whole batch. Click a single row to return to actions such as move, copy or delete.
+
 **Ctrl+Z** undoes a staged change. **Ctrl+Y** or **Ctrl+Shift+Z** redoes it. A successful new edit clears the redo history. Both directions share a limit of 12 revisions and 16 MiB of serialized edits. **Ctrl+S** saves a separate world. The editor checks binary round trips and detects changed source records. It cannot validate arbitrary Minecraft or mod schemas.
 
 Long arrays open as signed **Raw** words. Choose a bit width from 1 to 64, then **Padded** for independent words or **Overlap** for a continuous bit stream. After Preview 18, pressing **Enter** in the width box keeps the active layout and defaults to **Padded** from **Raw**. On Preview 18 and earlier, click **Overlap** again after changing the width. Index zero starts at the low bit of the first word. The table shows all complete fields, including any unused slots in the last word. For example, a 37-word padded heightmap at 9 bits has 256 logical columns and three spare slots. **Go to index** jumps directly to a zero-based array position. Enter a decimal value and use **Set field** to change those bits. Page Up and Page Down move between pages.

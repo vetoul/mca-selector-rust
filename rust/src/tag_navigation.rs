@@ -88,6 +88,18 @@ impl Editor {
         let ctrl = k.modifiers.control && !k.modifiers.alt;
         let tool = match k.key.as_str() {
             "escape" => Tool::Close,
+            "a" if ctrl => {
+                let root = self.doc.get(self.layer, &self.path).ok()?;
+                if !array::numeric(&root) || self.count(&root) == 0 {
+                    return None;
+                }
+                let active = self
+                    .selected
+                    .as_deref()
+                    .and_then(|k| k.parse().ok())
+                    .unwrap_or(self.page * PAGE);
+                Tool::Mark(active, Pick::All)
+            }
             "c" if ctrl => Tool::Copy,
             "x" if ctrl => Tool::Cut,
             "v" if ctrl => Tool::Paste,
@@ -121,7 +133,14 @@ impl Editor {
             {
                 return Some(Action::Edit(Field::Name));
             }
-            key @ ("home" | "end" | "up" | "down") => Tool::Row(self.cursor(key)?),
+            key @ ("home" | "end" | "up" | "down") => {
+                let index = self.cursor(key)?;
+                if k.modifiers.shift {
+                    Tool::Mark(index, Pick::Extend)
+                } else {
+                    Tool::Row(index)
+                }
+            }
             _ => return None,
         };
         Some(Action::Tag(tool))

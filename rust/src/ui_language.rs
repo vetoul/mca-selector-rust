@@ -515,6 +515,8 @@ mod tests {
                 &["Ctrl+"][..],
             ),
             ("VALUE IN SNBT", &["SNBT"][..]),
+            ("expected a byte such as 1b", &["1b"][..]),
+            ("expected a long such as 1L", &["1L"][..]),
             ("Enter a whole number from 0 to {max}", &["0", "{max}"][..]),
             ("Input exceeds {max} characters", &["{max}"][..]),
             ("Switch to {raw} to edit or copy tags", &["{raw}"][..]),

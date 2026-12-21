@@ -5,8 +5,11 @@ use fastnbt::Value;
 use mca_selector::packing::Packing;
 use mca_selector::tags::{self, Document, Mutation};
 
+#[path = "tag_rows.rs"]
+mod array;
 #[path = "tag_navigation.rs"]
 mod navigation;
+use array::Pick;
 
 const PAGE: usize = 10;
 fn scalar(v: &Value) -> Result<String> {
@@ -56,6 +59,7 @@ pub(super) enum Tool {
     Parent,
     Child,
     Row(usize),
+    Mark(usize, Pick),
     Move(usize, Option<usize>),
     Page(isize),
     Split(bool),
@@ -186,6 +190,7 @@ pub(super) struct Editor {
     path: Vec<String>,
     page: usize,
     selected: Option<String>,
+    marked: array::Rows,
     page_keys: std::cell::OnceCell<Vec<String>>,
     confirm: bool,
 }
@@ -198,6 +203,7 @@ impl Editor {
             path: vec![],
             page: 0,
             selected: None,
+            marked: Default::default(),
             page_keys: Default::default(),
             confirm: false,
             history: History::default(),
@@ -264,6 +270,7 @@ impl Editor {
     fn reset(&mut self) {
         self.packing = None;
         self.page = 0;
+        self.marked.clear();
         self.selected = None;
     }
     fn select_path(&self) -> Result<Vec<String>> {
@@ -296,6 +303,23 @@ impl Editor {
             index: jump,
         } = input;
         self.confirm = false;
+        if self.marked.count > 1 {
+            ensure!(
+                !matches!(
+                    tool,
+                    Tool::Move(..)
+                        | Tool::Insert
+                        | Tool::Remove
+                        | Tool::Copy
+                        | Tool::Cut
+                        | Tool::Paste
+                        | Tool::Up
+                        | Tool::Down
+                        | Tool::Rename
+                ),
+                "Select a single row for this action"
+            );
+        }
         // Only unchanged pages can reuse their visible row names.
         if !matches!(tool, Tool::Copy) && !matches!(tool, Tool::Row(i) if self.page == i / PAGE) {
             self.page_keys.take();
@@ -333,13 +357,16 @@ impl Editor {
             Tool::Page(step) => {
                 let root = self.doc.get(self.layer, &self.path)?;
                 let count = self.count(&root);
-                if !matches!(root.as_ref(), Value::Compound(_)) {
-                    jump.clear();
-                }
                 self.page = self
                     .page
                     .saturating_add_signed(step)
                     .min(count.saturating_sub(1) / PAGE);
+                if self.marked.count > 0 {
+                    return Ok(());
+                }
+                if !matches!(root.as_ref(), Value::Compound(_)) {
+                    jump.clear();
+                }
                 self.selected = None;
             }
             Tool::Jump | Tool::FindNext => {
@@ -360,16 +387,36 @@ impl Editor {
                 ensure!(index < self.count(&root), "Index out of range");
                 return self.apply(Tool::Row(index), input);
             }
-            Tool::Row(index) => {
+            Tool::Row(index) | Tool::Mark(index, _) => {
                 let root = self.doc.get(self.layer, &self.path)?;
-                ensure!(index < self.count(&root), "Row no longer available");
+                let count = self.count(&root);
+                ensure!(index < count, "Row no longer available");
                 self.page = index / PAGE;
-                if let (Some(layout), Value::LongArray(words)) = (self.packing, root.as_ref()) {
-                    *text = layout.get(words, index)?.to_string();
-                    *jump = index.to_string();
+                if array::numeric(&root) {
+                    let pick = match tool {
+                        Tool::Mark(_, pick) => pick,
+                        _ => Pick::Only,
+                    };
+                    let Some(active) = self.marked.select(pick, index, count) else {
+                        self.selected = None;
+                        jump.clear();
+                        name.clear();
+                        text.clear();
+                        return Ok(());
+                    };
+                    *jump = active.to_string();
+                    *name = jump.clone();
+                    *text = if let (Some(layout), Value::LongArray(words)) =
+                        (self.packing, root.as_ref())
+                    {
+                        layout.get(words, active)?.to_string()
+                    } else {
+                        scalar(tags::child(&root, jump)?.as_ref())?
+                    };
                     self.selected = Some(jump.clone());
                     return Ok(());
                 }
+                self.marked.clear();
                 if !matches!(root.as_ref(), Value::Compound(_)) {
                     *jump = index.to_string();
                 }
@@ -420,6 +467,7 @@ impl Editor {
                 self.layer = previous.layer;
                 self.page = previous.page;
                 self.packing = previous.packing;
+                self.marked.clear();
                 if let Some(layout) = self.packing {
                     *bits = layout.bits().to_string();
                 }
@@ -432,11 +480,18 @@ impl Editor {
                 let previous = self.snapshot();
                 if let Tool::Move(from, to) = tool {
                     self.doc.move_row(self.layer, &self.path, from, to)?;
-                } else if let Some(layout) = self.packing {
-                    let index = self.selected.as_ref().context("Select a field")?.parse()?;
-                    let value = packed_value(layout, bits, text)?;
+                } else if matches!(tool, Tool::Set)
+                    && (self.marked.count > 0 || self.packing.is_some())
+                {
+                    ensure!(self.marked.count > 0, "Select a field");
+                    let fill = match self.packing {
+                        Some(layout) => {
+                            tags::ArrayFill::Packed(layout, packed_value(layout, bits, text)?)
+                        }
+                        None => tags::ArrayFill::Raw(text),
+                    };
                     self.doc
-                        .set_bits(self.layer, &self.path, layout, index, value)?;
+                        .fill_array(self.layer, &self.path, &self.marked.ranges, fill)?;
                 } else {
                     let mut path = self.path.clone();
                     if !matches!(tool, Tool::Insert) {
@@ -454,6 +509,7 @@ impl Editor {
                     self.doc.change(self.layer, &path, change)?;
                 }
                 self.history.record(previous);
+                self.marked.clear();
                 self.selected = None;
                 let count = self.count(self.doc.get(self.layer, &self.path)?.as_ref());
                 self.page = self.page.min(count.saturating_sub(1) / PAGE);
@@ -637,10 +693,16 @@ impl Studio {
             );
         let mut container = false;
         let compound = matches!(root.as_ref(), Value::Compound(_));
+        let array = array::numeric(&root);
+        let multiple = state.marked.count > 1;
         let start = page * PAGE;
         for (i, key) in state.rows(&root).iter().cloned().enumerate() {
             let index = start + i;
-            let selected = Some(&key) == state.selected.as_ref();
+            let selected = if array {
+                state.marked.contains(index)
+            } else {
+                Some(&key) == state.selected.as_ref()
+            };
             let (kind, summary) =
                 if let (Some(layout), Value::LongArray(words)) = (state.packing, root.as_ref()) {
                     let Ok(value) = layout.get(words, index) else {
@@ -678,7 +740,7 @@ impl Studio {
                     .cursor_pointer()
                     .bg(rgb(if selected { 0x20564e } else { PANEL }))
                     .hover(move |d| d.bg(rgb(if selected { 0x28665e } else { 0x223242 })))
-                    .when(state.packing.is_none(), |d| {
+                    .when(state.packing.is_none() && !multiple, |d| {
                         d.on_drag(
                             DragTag {
                                 layer: state.layer,
@@ -702,6 +764,16 @@ impl Studio {
                         ))
                     })
                     .on_click(cx.listener(move |this, event: &ClickEvent, win, cx| {
+                        let mods = event.modifiers();
+                        if array && (mods.shift || mods.control) {
+                            let pick = if mods.shift {
+                                Pick::Extend
+                            } else {
+                                Pick::Toggle
+                            };
+                            this.act(Action::Tag(Tool::Mark(index, pick)), win, cx);
+                            return;
+                        }
                         this.act(Action::Tag(Tool::Row(index)), win, cx);
                         if event.click_count() == 2 {
                             if this.inspector.as_ref().is_some_and(Editor::can_set) {
@@ -771,7 +843,10 @@ impl Studio {
                 .child(button(cx, "Undo", Action::Tag(Tool::Undo), false))
                 .child(button(cx, "Redo", Action::Tag(Tool::Redo), false)),
         );
-        if state.packing.is_none() && (state.selected.is_some() || state.clipboard.is_some()) {
+        if state.packing.is_none()
+            && !multiple
+            && (state.selected.is_some() || state.clipboard.is_some())
+        {
             controls = controls.child(
                 row()
                     .flex_wrap()
@@ -834,10 +909,33 @@ impl Studio {
                         d.child(button(cx, "F3", Action::Tag(Tool::FindNext), false))
                     }),
             );
+        if array {
+            controls = controls.child(
+                row()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .text_color(rgb(ACCENT))
+                            .text_size(px(13.))
+                            .child(format!(
+                                "{}  {}",
+                                tr("selected"),
+                                formatted(state.marked.count as u64)
+                            )),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_color(rgb(MUTED))
+                            .text_size(px(12.))
+                            .child("Ctrl+A  ·  Shift+↑ ↓"),
+                    ),
+            );
+        }
         if let Some(layout) = state.packing {
             let invalid = state.selected.is_some()
                 && packed_value(layout, &self.tags.bits, &self.tags.value).is_err();
-            let info = if ui_language::current() == 0 {
+            let info = if ui_language::current() == 0 && !multiple {
                 format!(
                     "Enter a number from 0 to {}. Only these {} bits will change.",
                     layout.max_value(),
@@ -861,10 +959,27 @@ impl Studio {
                         .child(info),
                 )
                 .when(state.selected.is_some(), |d| {
-                    d.child(button(cx, "Set field", Action::Tag(Tool::Set), !invalid))
+                    d.child(button(
+                        cx,
+                        if multiple {
+                            "Set selected values"
+                        } else {
+                            "Set field"
+                        },
+                        Action::Tag(Tool::Set),
+                        !invalid,
+                    ))
                 });
         } else {
-            let help = if ui_language::current() == 0 {
+            let example = match root.as_ref() {
+                Value::ByteArray(_) => Some("1b, -128b, 127b"),
+                Value::LongArray(_) => Some("1L, -20L, 100L"),
+                Value::IntArray(_) => Some("1, -20, 100"),
+                _ => None,
+            };
+            let help = if let Some(example) = example {
+                format!("{}   ·   {example}", tr("Example"))
+            } else if ui_language::current() == 0 {
                 "Use quotes for strings, 1b for a byte, 1L for a long, [] for a list or {} for a compound.".to_owned()
             } else {
                 format!(r#"{}   ·   "abc", 1b, 1L, [], {{}}"#, tr("Example"))
@@ -883,15 +998,26 @@ impl Studio {
                             .child(if container {
                                 button(cx, "Open tag", Action::Tag(Tool::Child), true)
                             } else {
-                                button(cx, "Set value", Action::Tag(Tool::Set), true)
+                                button(
+                                    cx,
+                                    if multiple {
+                                        "Set selected values"
+                                    } else {
+                                        "Set value"
+                                    },
+                                    Action::Tag(Tool::Set),
+                                    true,
+                                )
                             })
                             .when(compound, |d| {
                                 d.child(button(cx, "Rename", Action::Tag(Tool::Rename), false))
                             })
-                            .child(button(cx, "Delete", Action::Tag(Tool::Remove), false)),
+                            .when(!multiple, |row| {
+                                row.child(button(cx, "Delete", Action::Tag(Tool::Remove), false))
+                            }),
                     )
                 })
-                .when(!compound && state.selected.is_some(), |d| {
+                .when(!compound && !multiple && state.selected.is_some(), |d| {
                     d.child(
                         row()
                             .flex_wrap()
@@ -899,16 +1025,18 @@ impl Studio {
                             .child(button(cx, "Move down", Action::Tag(Tool::Down), false)),
                     )
                 })
-                .child(button(
-                    cx,
-                    if compound {
-                        "Add to this compound"
-                    } else {
-                        "Append item"
-                    },
-                    Action::Tag(Tool::Insert),
-                    false,
-                ));
+                .when(!multiple, |d| {
+                    d.child(button(
+                        cx,
+                        if compound {
+                            "Add to this compound"
+                        } else {
+                            "Append item"
+                        },
+                        Action::Tag(Tool::Insert),
+                        false,
+                    ))
+                });
         }
         let warning = tr(
             "Tag edits can change the meaning of a chunk. Save a separate copy and verify it in game.",

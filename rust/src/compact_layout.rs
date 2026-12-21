@@ -666,6 +666,13 @@ fn compact_errors_in_every_language() -> Result<()> {
                             s.tag_action(Tool::Jump);
                             s.key(&key("ctrl-c"), window, cx);
                             assert!(s.error && s.status.contains(tr("Raw")), "{}", s.status);
+                            s.key(&key("shift-down"), window, cx);
+                            s.key(&key("delete"), window, cx);
+                            assert!(s.error && s.status == "Select a single row for this action");
+                            if i != 0 {
+                                assert_ne!(tr(&s.status), s.status);
+                                assert_ne!(tr("Set selected values"), "Set selected values");
+                            }
                             s.tags.value = "32".into();
                             s.edit(Field::Value);
                             s.key(&key("enter"), window, cx);

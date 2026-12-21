@@ -547,3 +547,64 @@ fn disjoint_array_edits_preserve_types_and_commit_once_per_layer() -> Result<()>
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "in-memory timing with a generated document and two saved verification copies"]
+fn benchmark_packed_array_edits() -> Result<()> {
+    use mca_selector::tags::ArrayFill;
+    use std::time::Instant;
+    let temp = tempfile::tempdir()?;
+    let source = create(&temp.path().join("base"), 17)?;
+    let selection = selection();
+    let mut base = Document::open(&source, &selection)?;
+    let data = format!("[L;{}]", vec!["-1L"; 256].join(","));
+    let target = path("nested/array");
+    base.change("region", &target, Mutation::Set(&data))?;
+    let layout = Packing::new(5, true)?;
+    let ranges = [7..519, 1517..2029];
+    let mut times = [vec![], vec![]];
+    for iteration in 0..=12 {
+        let mut pair = [base.clone(), base.clone()];
+        for i in [iteration % 2, 1 - iteration % 2] {
+            let start = Instant::now();
+            if i == 0 {
+                for row in ranges.iter().cloned().flatten() {
+                    pair[i].set_bits("region", &target, layout, row, 9)?;
+                }
+            } else {
+                pair[i].fill_array("region", &target, &ranges, ArrayFill::Packed(layout, 9))?;
+            }
+            let elapsed = start.elapsed();
+            if iteration != 0 {
+                times[i].push(elapsed);
+            }
+        }
+        assert_eq!(pair[0].get("region", &[])?, pair[1].get("region", &[])?);
+        if iteration == 12 {
+            for (i, doc) in pair.iter().enumerate() {
+                let out = temp.path().join(format!("saved-{i}"));
+                apply(&source, &selection, Edit::Tags(doc), &out)?;
+                let saved = Document::open(&World::open(&out)?, &selection)?;
+                assert_eq!(saved.get("region", &[])?, doc.get("region", &[])?);
+                let array = saved.get("region", &target)?;
+                let fastnbt::Value::LongArray(words) = array.as_ref() else {
+                    panic!("expected a long array");
+                };
+                for row in 0..layout.count(words) {
+                    let selected = ranges.iter().any(|range| range.contains(&row));
+                    assert_eq!(layout.get(words, row)?, if selected { 9 } else { 31 });
+                }
+            }
+        }
+    }
+    for (label, mut samples) in ["individual", "batch"].into_iter().zip(times) {
+        samples.sort_unstable();
+        println!(
+            "{label} median {:?} (range {:?} to {:?})",
+            (samples[5] + samples[6]) / 2,
+            samples[0],
+            samples[11]
+        );
+    }
+    Ok(())
+}
