@@ -1,12 +1,16 @@
 """Verify status spellings, storage keys and field scope using disposable worlds."""
 import argparse
+import io
 from pathlib import Path
+import struct
 import tempfile
+import zlib
 
 import nbtlib as n
 
 from benchmark_sites import append
 from validate_anvil import REGION, parse, records
+from validate_layer_filters import coordinates
 from validate_scripts import canonical, run
 
 REFERENCE = (1343, 1465, 1466, 2230, 2843, 2844, 3206, 3207, 3457, 3458, 3465, 5023)
@@ -30,6 +34,42 @@ def fixture(versions, missing):
             tag.update(body)
         append(data, i, tag)
     return data
+
+
+def status_lists(root, exe, jar, scratch):
+    """Exercise both tick widths with List<Byte> under the unused lowercase key."""
+    root.mkdir()
+    count = 512 * 1024
+    # Keep the large payload packed, including the element type and list length.
+    unused = b"\x09\x00\x06status\x01" + struct.pack(">I", count) + bytes(count)
+    expected = {(x, 0) for x in range(32)}
+    for name, number in [("long", n.Long), ("int", n.Int)]:
+        world = root / name
+        region = world / REGION
+        region.parent.mkdir(parents=True)
+        data = bytearray(8192)
+        for x in range(32):
+            stream = io.BytesIO()
+            n.File(dict(LastUpdate=number(42), xPos=n.Int(x), zPos=n.Int(0))).write(stream)
+            tail = io.BytesIO()
+            n.File(dict(Status=n.String("minecraft:full"), DataVersion=n.Int(3465))).write(tail)
+            # Join the two compounds before the first end tag and after the second root name.
+            payload = stream.getvalue()[:-1] + unused + tail.getvalue()[3:]
+            record = b"\x02" + zlib.compress(payload)
+            assert len(record) + 4 <= 4096
+            struct.pack_into(">I", data, x * 4, ((x + 2) << 8) | 1)
+            struct.pack_into(">I", data, 4096 + x * 4, 1700000000)
+            data.extend((struct.pack(">I", len(record)) + record).ljust(4096, b"\x00"))
+        region.write_bytes(data)
+        programs = [("Rust", [exe])]
+        if jar:
+            programs.append(("Java", ["java", "-jar", jar]))
+        for program, command in programs:
+            result = scratch / f"{name}-{program}.csv"
+            run(*command, "-m", "select", "-w", world, "-q", "Status = full",
+                "--process-threads", "1", "-o", result)
+            assert coordinates(result) == expected and region.read_bytes() == data
+            print(program, name, "32 statuses matched with a separate 512 KiB list in each chunk")
 
 
 def verify(root, exe, jar):
@@ -91,8 +131,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=Path)
     parser.add_argument("--jar", type=Path)
+    parser.add_argument("--keep-list-worlds", type=Path, help="new directory for the two status filter fixtures")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
+        status_lists(args.keep_list_worlds or Path(tmp) / "lists", args.exe.resolve(), args.jar, Path(tmp))
         verify(Path(tmp) / "rust", args.exe.resolve(), None)
         if args.jar:
             verify(Path(tmp) / "java", None, args.jar.resolve())

@@ -1,10 +1,53 @@
 //! Fields used by the metadata phase of a query. Use the same bounded NBT
 //! walk as counter edits so unrequested sections can be skipped as a unit.
 use super::Walk;
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use fastnbt::Tag;
-use serde::Deserialize;
+use serde::{
+    Deserialize, Deserializer,
+    de::{IgnoredAny, MapAccess, SeqAccess, Visitor},
+};
 use std::borrow::Cow;
+
+// The data version can appear after either spelling, or outside Level.
+// Only check the type after resolving which field belongs to the game.
+#[derive(Debug, PartialEq)]
+enum StatusTag {
+    Name(Cow<'static, str>),
+    Other,
+}
+
+// The checked Serde fallback can encounter modded lists under the unused
+// key. Consume them in place without buffering a value tree.
+impl<'de> Deserialize<'de> for StatusTag {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct ReadTag;
+        impl<'de> Visitor<'de> for ReadTag {
+            type Value = StatusTag;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a generation status")
+            }
+            fn visit_str<E>(self, text: &str) -> Result<Self::Value, E> {
+                Ok(StatusTag::Name(Cow::Owned(text.to_owned())))
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(StatusTag::Other)
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(StatusTag::Other)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                IgnoredAny.visit_map(map)?;
+                Ok(StatusTag::Other)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                IgnoredAny.visit_seq(seq)?;
+                Ok(StatusTag::Other)
+            }
+        }
+        d.deserialize_any(ReadTag)
+    }
+}
 
 #[derive(Default, Deserialize, Debug, PartialEq)]
 #[serde(default)]
@@ -18,34 +61,45 @@ pub(crate) struct Fields {
     pub xPos: Option<i32>,
     pub yPos: Option<i32>,
     pub zPos: Option<i32>,
-    pub Status: Option<Cow<'static, str>>,
+    Status: Option<StatusTag>,
     #[serde(rename = "status")]
-    pub modern_status: Option<Cow<'static, str>>,
+    modern_status: Option<StatusTag>,
     pub Level: Option<Box<Fields>>,
 }
 
 impl Fields {
-    pub(crate) fn status(&self) -> Option<&str> {
+    fn generation_tag(&self) -> Option<&StatusTag> {
         let body = self.Level.as_deref().unwrap_or(self);
         let version = self.DataVersion.or(body.DataVersion).unwrap_or_default();
         if !crate::chunk_status::supported(version.into(), self.Level.is_some()) {
             return None;
         }
         if i64::from(version) >= crate::chunk_status::NOISE_BIOMES {
-            body.modern_status.as_deref()
+            body.modern_status.as_ref()
         } else {
-            body.Status.as_deref()
+            body.Status.as_ref()
+        }
+    }
+
+    pub(crate) fn status(&self) -> Option<&str> {
+        match self.generation_tag()? {
+            StatusTag::Name(name) => Some(name),
+            StatusTag::Other => None,
         }
     }
 
     pub(crate) fn read(bytes: &[u8]) -> Result<Self> {
         let (mut input, _) = Walk::new(bytes)?;
-        if let Some(fields) = Self::project(&mut input, true)? {
-            return Ok(fields);
-        }
-        // Preserve Serde's checked conversions, duplicate field handling
-        // and support for unusual modded encodings.
-        Ok(fastnbt::from_bytes(bytes)?)
+        let fields = match Self::project(&mut input, true)? {
+            Some(fields) => fields,
+            // Preserve checked conversions and duplicate field handling.
+            None => fastnbt::from_bytes(bytes)?,
+        };
+        ensure!(
+            !matches!(fields.generation_tag(), Some(StatusTag::Other)),
+            "Expected a string for the generation status"
+        );
+        Ok(fields)
     }
 
     fn project(input: &mut Walk<'_>, root: bool) -> Result<Option<Self>> {
@@ -72,8 +126,26 @@ impl Fields {
                 b"DataVersion" => {
                     field!(0, DataVersion, Int, Some(i32::from_be_bytes(input.take()?)))
                 }
+                // Modded saves sometimes store a 32-bit tick count. Widen
+                // directly so unrelated arrays can still be skipped in place.
+                b"InhabitedTime" if tag == Tag::Int => {
+                    field!(
+                        1,
+                        InhabitedTime,
+                        Int,
+                        i64::from(i32::from_be_bytes(input.take()?))
+                    )
+                }
                 b"InhabitedTime" => {
                     field!(1, InhabitedTime, Long, i64::from_be_bytes(input.take()?))
+                }
+                b"LastUpdate" if tag == Tag::Int => {
+                    field!(
+                        2,
+                        LastUpdate,
+                        Int,
+                        i64::from(i32::from_be_bytes(input.take()?))
+                    )
                 }
                 b"LastUpdate" => field!(2, LastUpdate, Long, i64::from_be_bytes(input.take()?)),
                 b"LightPopulated" => {
@@ -83,9 +155,23 @@ impl Fields {
                 b"xPos" => field!(5, xPos, Int, Some(i32::from_be_bytes(input.take()?))),
                 b"yPos" => field!(6, yPos, Int, Some(i32::from_be_bytes(input.take()?))),
                 b"zPos" => field!(7, zPos, Int, Some(i32::from_be_bytes(input.take()?))),
-                b"Status" => field!(8, Status, String, Some(read_status(input)?)),
-                b"status" => field!(10, modern_status, String, Some(read_status(input)?)),
-                b"Level" if root => field!(9, Level, Compound, {
+                b"Status" | b"status" => {
+                    let field = if name == b"Status" {
+                        &mut fields.Status
+                    } else {
+                        &mut fields.modern_status
+                    };
+                    if field.is_some() {
+                        return Ok(None);
+                    }
+                    *field = Some(if tag == Tag::String {
+                        StatusTag::Name(read_status(input)?)
+                    } else {
+                        input.skip_value(tag)?;
+                        StatusTag::Other
+                    });
+                }
+                b"Level" if root => field!(8, Level, Compound, {
                     let Some(level) = Self::project(input, false)? else {
                         return Ok(None);
                     };
@@ -146,14 +232,13 @@ mod tests {
     #[test]
     fn nonstandard_fields_use_serde_semantics() -> Result<()> {
         for input in [
-            nbt!({"LastUpdate":1i32,"Status":"full"}),
+            nbt!({"LastUpdate":1i16,"Status":"full"}),
             nbt!({"xPos":2i16,"InhabitedTime":300i32}),
             nbt!({"InhabitedTime":"123"}),
             nbt!({"Level":{"Level":{"DataVersion":9}}}),
             nbt!({"Level":"unexpected"}),
             nbt!({"mod:世界":6i8}),
             nbt!({"__custom":-1i32}),
-            nbt!({"Status":42i64}),
         ] {
             let data = fastnbt::to_bytes(&input)?;
             let (mut walk, _) = Walk::new(&data)?;
@@ -175,6 +260,69 @@ mod tests {
         dup.pop();
         dup.extend(again);
         assert!(Fields::read(&dup).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn int_tick_counts_are_widened_without_reparsing_the_chunk() -> Result<()> {
+        for tick in [i32::MIN, -1, 0, i32::MAX] {
+            let data =
+                fastnbt::to_bytes(&nbt!({"Level":{"LastUpdate":tick,"InhabitedTime":tick}}))?;
+            let (mut walk, _) = Walk::new(&data)?;
+            let fields = Fields::project(&mut walk, true)?.unwrap();
+            assert_eq!(fields, fastnbt::from_bytes::<Fields>(&data)?);
+            let body = fields.Level.unwrap();
+            assert_eq!(
+                (body.LastUpdate, body.InhabitedTime),
+                (i64::from(tick), i64::from(tick))
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_active_generation_tag_has_to_be_a_string() -> Result<()> {
+        for version in [1343, 2230, 3465, 5115, 5116, 5141] {
+            let (active, inactive) = if version >= 5116 {
+                ("status", "Status")
+            } else {
+                ("Status", "status")
+            };
+            for other in [
+                nbt!(17i32),
+                nbt!(1.25f32),
+                nbt!(vec![0i8; 2]),
+                nbt!({"mod":[1, 2]}),
+                nbt!(ByteArray::new(vec![0; 8192])),
+            ] {
+                for fallback in [false, true] {
+                    // A short forces the checked Serde conversion.
+                    let ticks = if fallback { nbt!(42i16) } else { nbt!(42i32) };
+                    let body = nbt!({active:"full", inactive:other.clone(), "LastUpdate":ticks});
+                    let chunk = if version < 2844 {
+                        nbt!({"Level":body, "DataVersion":version})
+                    } else {
+                        let fastnbt::Value::Compound(mut tags) = body else {
+                            unreachable!()
+                        };
+                        tags.insert("DataVersion".into(), nbt!(version));
+                        fastnbt::Value::Compound(tags)
+                    };
+                    let fields = Fields::read(&fastnbt::to_bytes(&chunk)?)?;
+                    assert_eq!(fields.status(), (version >= 1466).then_some("full"));
+                    assert_eq!(fields.Level.as_deref().unwrap_or(&fields).LastUpdate, 42);
+                }
+            }
+        }
+        for bad in [
+            nbt!({"Status":42i64}),
+            nbt!({"DataVersion":2230,"Level":{"Status":{},"status":"full"}}),
+            nbt!({"DataVersion":5115,"Status":42i64,"status":"full"}),
+            nbt!({"DataVersion":5116,"status":42i64,"Status":"full"}),
+            nbt!({"DataVersion":5141,"status":[],"LastUpdate":42i16}),
+        ] {
+            assert!(Fields::read(&fastnbt::to_bytes(&bad)?).is_err(), "{bad:?}");
+        }
         Ok(())
     }
 

@@ -63,12 +63,14 @@ The test alternates execution order for 14 pairs after a warmup pair. It checks 
 
 A [hidden Windows test](testing.md#desktop-workflows) includes the background job and the completed GPUI draw. On the same 4,194,304 chunks, **Run filter** took 2,589 ms on first use and a median **6.11 ms** for ten edits. The map was already open at detail zoom. Timings exclude frame readback and monitor presentation. The test checked map pixels and selection counts after every edit, Undo and Redo.
 
-The command line always scans the requested chunks. On a separate 147,456-chunk sample, `Status = full` took a median **343.28 ms** with the new filter, **345.68 ms** at `b864803` and **1,611.98 ms** with Java 2.9. Median peak working sets were 6.70, 6.70 and 700.49 MiB. The Rust timings overlap. Both were about 4.7 times as fast as Java on this sample. The two Rust builds used `--no-default-features`. All 21 sorted CSVs contained the same 144 complete regions. The test used one worker, a warmup and all six launch orders on the Windows system below.
+The command line always scans the requested chunks. On a separate 147,456-chunk sample, `Status = full` took a median **317.85 ms** with the new reader, **314.94 ms** at `30eb20c` and **1,564.96 ms** with Java 2.9. Median peak working sets were 7.00, 7.01 and 697.20 MiB. The Rust timings overlap. Both were about 4.9 times as fast as Java on this sample. The two Rust builds used `--no-default-features`. All 21 sorted CSVs contained the same 144 complete regions. The test used one worker, a warmup and all six launch orders on the Windows system below.
 
 ```powershell
 & $rust -m fixture --side 12 -o statuses
 ./scripts/benchmark.ps1 -Jar $jar -World statuses -Query 'Status = full' -Rust $rust -BaselineRust $previous -Threads 1 -Runs 6
 ```
+
+The [extra status fixtures](testing.md#filters-and-versioned-data) each contain 32 chunks. Each chunk stores a 512 KiB list under the inactive lowercase key and a normal `Status` string. With 64-bit `LastUpdate`, the median was 52.12 ms and 8.56 MiB in Rust, 911.95 ms and 229.81 MiB in Java. With 32-bit `LastUpdate` it was 57.24 ms and 8.56 MiB in Rust, 905.60 ms and 229.83 MiB in Java. Each pair matched on 32 coordinates across all seven launches per program. These small tests stress skipping large lists. They use the launch order above with a development Rust build as the third program. To compare two programs, omit `-BaselineRust` and use `-World statuses-with-lists/long` or `-World statuses-with-lists/int`.
 
 ## Windows preview 17
 
