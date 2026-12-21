@@ -353,6 +353,7 @@ mod tests {
         let mut map = Settings {
             style: super::super::map_style::Style {
                 level: 8,
+                budget: super::super::preview::Budget::MiB128,
                 color: "#123456".into(),
                 tints: ["#DB375688".into(), "000000".into(), "14ADEF".into()],
                 background: crate::viewport::Backdrop::Purple,

@@ -1,13 +1,31 @@
 //! Choose how many source blocks each preview pixel covers. A 512-square
-//! tile costs a MiB of raw pixels. Keep up to 64 MiB, using extra headroom
-//! at distant scales to retain closer tiles during zoom transitions.
+//! tile costs a MiB of raw pixels. Reserve space for visible terrain
+//! first and reuse remaining space for nearby tiles during navigation.
 use super::*;
 
 use viewport::{Coverage, MAX_TERRAIN, TERRAIN_SCALE};
 pub(super) const MAX_DETAIL: usize = 64;
 const DETAIL_WORKERS: usize = 3;
-const PIXELS: usize = 512 * 512;
-const BUDGET: usize = PIXELS * MAX_DETAIL;
+const PIXELS: usize = mca_selector::tiles::WIDTH.pow(2);
+
+/// Raw pixels retained by the map. Excludes staging buffers, the GPU
+/// atlas, overlay values and the independent SQLite disk cache.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) enum Budget {
+    MiB32 = 32,
+    #[default]
+    MiB64 = 64,
+    MiB128 = 128,
+    MiB256 = 256,
+}
+
+impl Budget {
+    pub const ALL: [Self; 4] = [Self::MiB32, Self::MiB64, Self::MiB128, Self::MiB256];
+
+    pub fn pixels(self) -> usize {
+        self as usize * PIXELS
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Plan {
@@ -15,11 +33,11 @@ struct Plan {
     batch: usize,
 }
 impl Plan {
-    fn new(count: usize, scale: f64) -> Option<Self> {
+    fn new(count: usize, scale: f64, budget: Budget) -> Option<Self> {
         if count > MAX_TERRAIN {
             return None;
         }
-        if count <= MAX_DETAIL {
+        if count <= MAX_DETAIL.min(budget as usize) {
             return Some(Self {
                 stride: 1,
                 batch: 1,
@@ -28,7 +46,13 @@ impl Plan {
         // Cover a chunk with at least one pixel. Avoid sampling many
         // more columns than the display can resolve at this scale.
         let stride = [2, 4, 8, 16].into_iter().find(|&n| {
-            PIXELS / n / n * count <= BUDGET / 2 && (n == 16 || scale * n as f64 >= 12.)
+            let pixels = PIXELS / n / n * count;
+            if n == 16 {
+                // All 8,192 visible regions fit in the smallest setting.
+                pixels <= budget.pixels()
+            } else {
+                pixels <= budget.pixels() / 2 && scale * n as f64 >= 12.
+            }
         })?;
         Some(Self {
             stride,
@@ -82,7 +106,45 @@ impl Demand {
     }
 }
 
+/// Reserve space for the entire viewport once, including outstanding
+/// requests. Only offscreen tiles consume the remaining slots. Prefer
+/// nearby terrain if a pan would put us over budget.
+fn trim_offscreen<T>(
+    images: &mut HashMap<Region, T>,
+    [left, top, right, bottom]: [i32; 4],
+    slots: usize,
+) {
+    if images.len() <= slots {
+        return;
+    }
+    let visible = |r: Region| (left..=right).contains(&r.0) && (top..=bottom).contains(&r.1);
+    if slots == 0 {
+        images.retain(|&r, _| visible(r));
+        return;
+    }
+    if images.keys().filter(|&&r| !visible(r)).nth(slots).is_none() {
+        return;
+    }
+    let mut outside = Vec::new();
+    for &r in images.keys().filter(|&&r| !visible(r)) {
+        let dx = r.0.abs_diff(r.0.clamp(left, right));
+        let dz = r.1.abs_diff(r.1.clamp(top, bottom));
+        outside.push((u64::from(dx) + u64::from(dz), r));
+    }
+    outside.select_nth_unstable(slots);
+    for &(_, region) in &outside[slots..] {
+        images.remove(&region);
+    }
+}
+
 impl Studio {
+    pub(super) fn retained_pixels(&self) -> usize {
+        self.images
+            .values()
+            .map(|img| PIXELS / img.stride / img.stride)
+            .sum()
+    }
+
     pub(super) fn preview_tiles(&mut self, headers: bool) -> (Vec<Tile>, Option<Coverage>) {
         let Some(w) = &self.world else {
             return (vec![], None);
@@ -106,10 +168,11 @@ impl Studio {
         };
         // Header masks were indexed on open. Do not queue cache reads,
         // decompression or structure scans when just showing occupancy.
+        let budget = self.map.style.budget;
         let plan = if headers {
             None
         } else {
-            Plan::new(visible.len(), self.camera.scale)
+            Plan::new(visible.len(), self.camera.scale, budget)
         };
         let workers = plan.map_or(0, |p| {
             p.workers(rayon::current_num_threads(), self.map.active)
@@ -124,17 +187,14 @@ impl Studio {
             bounds,
         }));
         let mut queue = Vec::new();
-        let mut extra = plan.map_or(0, |p| BUDGET - visible.len() * p.pixels());
+        let mut extra = plan.map_or(0, |p| budget.pixels() - visible.len() * p.pixels());
         // Keep offscreen textures only while there is room for the entire
         // viewport. A replacement request leaves its coarse tile on screen.
         if let Some(p) = plan {
-            let capacity = (BUDGET / p.pixels()).min(MAX_TERRAIN);
-            let other_lod = self.images.values().any(|img| img.stride != p.stride);
-            if other_lod || self.images.len() + self.pending.len() + visible.len() > capacity {
-                let [left, top, right, bottom] = bounds;
-                self.images
-                    .retain(|r, _| (left..=right).contains(&r.0) && (top..=bottom).contains(&r.1));
-            }
+            let capacity = (budget.pixels() / p.pixels()).min(MAX_TERRAIN);
+            let mixed = self.images.values().any(|img| img.stride != p.stride);
+            let spare = if mixed { 0 } else { capacity - visible.len() };
+            trim_offscreen(&mut self.images, bounds, spare);
         }
         for &(r, present) in visible {
             let mut image = None;
@@ -208,7 +268,7 @@ impl Studio {
 
 #[cfg(test)]
 mod tests {
-    use super::{BUDGET, MAX_TERRAIN, Plan};
+    use super::{Budget, MAX_TERRAIN, Plan};
     #[test]
     fn batches_follow_the_latest_bounds_resolution_and_world() {
         use super::{Demand, Region, View};
@@ -237,20 +297,61 @@ mod tests {
         assert!(!worker.wants(8, 16, last));
     }
     #[test]
-    fn bound_texture_residency() {
-        for n in 1..=MAX_TERRAIN {
-            for scale in [0.25, 0.4, 0.67, 1., 2., 4., 6., 10., 160.] {
-                let p = Plan::new(n, scale).unwrap();
-                assert!(p.pixels() * n <= BUDGET);
-                assert!(p.stride <= 16 && p.stride.is_power_of_two());
-                assert!(p.batch <= 16);
-                assert_eq!(p.workers(1, false), 1);
-                assert!(p.workers(32, true) <= 3);
-                assert!(p.workers(32, false) <= 12);
-                assert!(p.pixels() * p.batch <= super::PIXELS);
-            }
+    fn keep_visible_and_nearby_tiles_until_the_limit() {
+        use super::{Region, trim_offscreen};
+        use std::collections::HashMap;
+
+        let mut images: HashMap<_, _> = (-6..=6).map(|x| (Region(x, 0), ())).collect();
+        trim_offscreen(&mut images, [-2, 0, 2, 0], 4);
+        assert_eq!(images.len(), 9);
+        for x in -4..=4 {
+            assert!(images.contains_key(&Region(x, 0)));
         }
-        assert_eq!(Plan::new(1024, 0.67).unwrap().stride, 16);
-        assert!(Plan::new(MAX_TERRAIN + 1, 0.4).is_none());
+        trim_offscreen(&mut images, [0, 0, 4, 0], 4);
+        assert_eq!(images.len(), 9);
+        trim_offscreen(&mut images, [1, 0, 4, 0], 0);
+        assert_eq!(images.len(), 4);
+        trim_offscreen(&mut images, [5, 5, 7, 7], 0);
+        assert!(images.is_empty());
+    }
+
+    #[test]
+    fn reserve_for_pending_tiles_without_evicting_overlapping_views() {
+        use super::{Region, trim_offscreen};
+        use std::collections::HashMap;
+        for budget in Budget::ALL {
+            let mut images = HashMap::new();
+            for center in (-3..=3).chain((-3..3).rev()) {
+                let bounds = [center - 3, -2, center + 2, 1];
+                trim_offscreen(&mut images, bounds, budget as usize - 24);
+                for x in bounds[0]..=bounds[2] {
+                    for z in bounds[1]..=bounds[3] {
+                        images.insert(Region(x, z), ());
+                    }
+                }
+                assert!(images.len() <= budget as usize);
+            }
+            assert_eq!(images.len(), (budget as usize).min(48));
+        }
+    }
+
+    #[test]
+    fn bound_texture_residency() {
+        for budget in Budget::ALL {
+            for n in 1..=MAX_TERRAIN {
+                for scale in [0.25, 0.4, 0.67, 1., 2., 4., 6., 10., 160.] {
+                    let p = Plan::new(n, scale, budget).unwrap();
+                    assert!(p.pixels() * n <= budget.pixels());
+                    assert!(p.stride <= 16 && p.stride.is_power_of_two());
+                    assert!(p.batch <= 16);
+                    assert_eq!(p.workers(1, false), 1);
+                    assert!(p.workers(32, true) <= 3);
+                    assert!(p.workers(32, false) <= 12);
+                    assert!(p.pixels() * p.batch <= super::PIXELS);
+                }
+            }
+            assert_eq!(Plan::new(1024, 0.67, budget).unwrap().stride, 16);
+            assert!(Plan::new(MAX_TERRAIN + 1, 0.4, budget).is_none());
+        }
     }
 }

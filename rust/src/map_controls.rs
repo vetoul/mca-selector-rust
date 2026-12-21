@@ -33,6 +33,7 @@ pub(super) enum Control {
     Water,
     Altitude,
     Detail(u8),
+    Budget(preview::Budget),
     Backdrop(viewport::Backdrop),
     Sampling,
     Missing,
@@ -306,6 +307,18 @@ impl Studio {
                         self.error = true;
                         self.status = e.to_string();
                     }
+                }
+                return;
+            }
+            Control::Budget(budget) => {
+                let previous = self.map.style.budget;
+                self.map.style.budget = budget;
+                // A lower limit applies even in occupancy and coverage
+                // views where the preview scheduler is inactive.
+                if budget.pixels() < previous.pixels()
+                    && (!self.pending.is_empty() || self.retained_pixels() > budget.pixels())
+                {
+                    self.reset_tiles();
                 }
                 return;
             }

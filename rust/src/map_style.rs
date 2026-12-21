@@ -10,6 +10,8 @@ const DEFAULT_COLOR: u32 = 0x367287;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Style {
     pub level: u8,
+    #[serde(default)]
+    pub budget: preview::Budget,
     pub color: String,
     pub background: Backdrop,
     #[serde(default)]
@@ -53,6 +55,7 @@ impl Default for Style {
     fn default() -> Self {
         Self {
             level: 16,
+            budget: Default::default(),
             color: format!("#{DEFAULT_COLOR:06X}"),
             background: Backdrop::Slate,
             show_missing: true,
@@ -115,36 +118,59 @@ impl Style {
     }
 }
 
+fn option(
+    cx: &mut Context<Studio>,
+    group: &'static str,
+    n: usize,
+    active: bool,
+    control: Control,
+) -> impl IntoElement + use<> {
+    div()
+        .id((group, n))
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_1()
+        .h(px(30.))
+        .rounded(px(5.))
+        .cursor_pointer()
+        .bg(rgb(if active { ACCENT } else { 0x273443 }))
+        .text_color(rgb(if active { BASE } else { FG }))
+        .text_size(px(12.))
+        .hover(move |s| s.bg(rgb(if active { 0x93f2da } else { 0x35475b })))
+        .on_click(cx.listener(move |this, _, win, cx| this.act(Action::Map(control), win, cx)))
+        .child(if n == 0 {
+            "×".to_string()
+        } else {
+            n.to_string()
+        })
+}
+
 impl Studio {
     pub(super) fn style_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let style = &self.map.style;
         let mut levels = row().gap(px(2.));
         for n in LEVELS {
             let active = style.level == n;
-            levels = levels.child(
-                div()
-                    .id(("detail-level", n as usize))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .flex_1()
-                    .h(px(30.))
-                    .rounded(px(5.))
-                    .cursor_pointer()
-                    .bg(rgb(if active { ACCENT } else { 0x273443 }))
-                    .text_color(rgb(if active { BASE } else { FG }))
-                    .text_size(px(12.))
-                    .hover(move |s| s.bg(rgb(if active { 0x93f2da } else { 0x35475b })))
-                    .on_click(cx.listener(move |this, _, win, cx| {
-                        this.act(Action::Map(Control::Detail(n)), win, cx)
-                    }))
-                    .child(if n == 0 {
-                        "×".to_string()
-                    } else {
-                        n.to_string()
-                    }),
-            );
+            levels = levels.child(option(
+                cx,
+                "detail-level",
+                n as usize,
+                active,
+                Control::Detail(n),
+            ));
         }
+        let budgets = row()
+            .gap_1()
+            .children(preview::Budget::ALL.into_iter().map(|b| {
+                option(
+                    cx,
+                    "tile-memory",
+                    b as usize,
+                    b == style.budget,
+                    Control::Budget(b),
+                )
+            }));
         let mut patterns = row().gap(px(5.));
         for (i, bg) in Backdrop::ALL.into_iter().enumerate() {
             let [a, b] = bg.colors();
@@ -175,6 +201,10 @@ impl Studio {
             .child(levels)
             .child(div().text_size(px(12.)).text_color(rgb(MUTED))
                 .child(tr("Show occupied chunks at this many blocks per pixel. × keeps terrain. Overlays use terrain.")))
+            .child(label("Map tile memory (MiB)"))
+            .child(budgets)
+            .child(div().text_size(px(12.)).text_color(rgb(MUTED))
+                .child(tr("Keep more tiles when panning. This limit covers map pixels only.")))
             .child(label("LOW DETAIL COLOR"))
             .child(row()
                 .child(div().flex_1().min_w_0().child(self.entry(cx,Field::MapColor)))
@@ -291,6 +321,7 @@ mod tests {
     fn older_styles_load_defaults_and_swatches_preserve_alpha() {
         let mut old = serde_json::to_value(Style::default()).unwrap();
         old.as_object_mut().unwrap().remove("tints");
+        old.as_object_mut().unwrap().remove("budget");
         let mut style: Style = serde_json::from_value(old).unwrap();
         assert_eq!(style, Style::default());
         assert_eq!(style.highlights(), super::Highlights::default());

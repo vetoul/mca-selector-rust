@@ -290,6 +290,29 @@ $env:MCA_SELECTOR_TILE_REGION = (Resolve-Path "path/to/1.19.4.mca").Path
 cargo test --release --locked --test preview -- --ignored --nocapture
 ```
 
+## Panning back over recently viewed terrain
+
+The development build reserves space for each visible region once and discards the most distant tiles first. This test compares it with the [previous cache](https://github.com/vetoul/mca-selector-rust/commit/c2541d99af1f38bd258525c6c924c91460e3c36c) on the same renderer. It measures one route through 13 views in a hidden 1,280 × 820 GPUI window. Each step moves by one region at six logical pixels per chunk. The route covers 48 distinct tiles, 24 visible at a time.
+
+| Cache | Cold median | Warm median | Warm p95 | Warm misses per trip | Peak tile pixels |
+|---|---:|---:|---:|---:|---:|
+| Previous, 64 MiB | 756.03 ms | 86.20 ms | 118.78 ms | 40 | 40 MiB |
+| Revised, 32 MiB | 748.07 ms | 74.21 ms | 102.80 ms | 32 | 32 MiB |
+| Revised, 64 MiB | 722.49 ms | 5.11 ms | 5.58 ms | 0 | 48 MiB |
+
+All six launch orders ran once with 12 Rayon threads and an empty SQLite cache per launch. Each launch measured the first trip and seven repeats. Each warm median covers 42 trips. The p95 is the 40th fastest. Times sum the waits from camera changes to completed draws, excluding frame readback and monitor presentation. The frame checksums at all 13 stops matched on all 144 trips. Tile memory measures retained RGBA pixels only. This test compares Rust builds and excludes Java.
+
+Use a fresh PowerShell session with a new fixture and cache directory. Set `MCA_SELECTOR_TILE_MIB` to 32, 64, 128 or 256 before running the test. The previous cache always uses 64 MiB.
+
+```powershell
+cargo run --release --locked -- -m fixture --side 12 --terrain -o target/pan-world
+$env:MCA_SELECTOR_BENCH_WORLD = (Resolve-Path target/pan-world).Path
+$env:MCA_SELECTOR_TILE_MIB = '64'
+$env:RAYON_NUM_THREADS = '12'
+$env:LOCALAPPDATA = (New-Item -ItemType Directory -Path "target/pan-$([guid]::NewGuid())").FullName
+cargo test --release --locked --bin mca-selector pan_back_and_forth -- --ignored --nocapture
+```
+
 ## Zooming during a scan
 
 A hidden GPUI window fits the generated world, turns on Activity and requests 48 coarse tiles. After a 20 ms timer it resets zoom to 100%. Timing starts with the zoom command and ends when a draw has all four center tiles at full resolution with no pending work. It includes map rendering and scheduling. It excludes monitor presentation and Java.

@@ -149,8 +149,16 @@ async fn pan_views(
     world: Arc<World>,
     changes: &async_channel::Receiver<()>,
 ) -> Result<()> {
+    let mib = std::env::var("MCA_SELECTOR_TILE_MIB")
+        .unwrap_or_else(|_| "64".into())
+        .parse::<usize>()?;
+    let budget = preview::Budget::ALL
+        .into_iter()
+        .find(|v| *v as usize == mib)
+        .ok_or_else(|| anyhow::anyhow!("Use 32, 64, 128 or 256 MiB"))?;
     cx.update_window(handle, |root, _, cx| {
         root.downcast::<Studio>().unwrap().update(cx, |s, _| {
+            s.control(Control::Budget(budget));
             s.accept_index(world);
             s.status = "Ready".into();
             s.camera.scale = 6.;
@@ -177,11 +185,7 @@ async fn pan_views(
                         win.draw(cx).clear(cx);
                         let studio = root.downcast::<Studio>().unwrap();
                         let s = studio.read(cx);
-                        let pixels = s
-                            .images
-                            .values()
-                            .map(|i| (512 / i.stride).pow(2))
-                            .sum::<usize>();
+                        let pixels = s.retained_pixels();
                         (s.ready_tiles, s.pending.len(), s.failed.len(), pixels)
                     })?;
                 peak = peak.max(pixels);
@@ -204,6 +208,13 @@ async fn pan_views(
             } else {
                 ensure!(hashes[step] == hash, "Frame changed at step {step}");
             }
+        }
+        ensure!(
+            peak <= budget.pixels(),
+            "Retained preview pixels exceeded {mib} MiB"
+        );
+        if run > 0 && mib >= 48 {
+            ensure!(missing == 0, "Reloaded {missing} tiles on a warm pan");
         }
         let ms = total.as_secs_f64() * 1000.;
         println!("pass {run} missing={missing} peak_pixels={peak} ms={ms:.3}");
