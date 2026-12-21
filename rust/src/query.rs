@@ -140,7 +140,7 @@ struct Needs {
 enum Payload {
     None,
     Lists,
-    Palettes,
+    Palettes(palettes::Lists),
     Full,
 }
 
@@ -149,15 +149,19 @@ impl Needs {
         if self.script {
             return Payload::Full;
         }
-        match (
-            self.palette || self.biomes,
-            self.counts || self.entity_names,
-        ) {
-            (false, false) => Payload::None,
-            (false, true) => Payload::Lists,
-            (true, false) => Payload::Palettes,
-            // A mixed query would otherwise parse the same chunk twice.
-            (true, true) => Payload::Full,
+        if self.palette || self.biomes {
+            return Payload::Palettes(if self.entity_names {
+                palettes::Lists::Names
+            } else if self.counts {
+                palettes::Lists::Counts
+            } else {
+                palettes::Lists::Skip
+            });
+        }
+        if self.counts || self.entity_names {
+            Payload::Lists
+        } else {
+            Payload::None
         }
     }
 }
@@ -845,6 +849,7 @@ impl Query {
                 )?;
                 ensure!(file.mask == mask, "Region changed. Reload the world first.");
                 let (mut buf, mut nbt) = (Vec::new(), Vec::new());
+                let mut entity_nbt = Vec::new();
                 let mut values = capture.map(|_| Box::new([0i64; 1024]));
                 for i in file.scan_order(pending) {
                     check()?;
@@ -911,12 +916,23 @@ impl Query {
                         Payload::Lists => {
                             rec.lists = Some(EntityLists::terrain(bytes, n.entity_names)?)
                         }
-                        Payload::Palettes => {
-                            if let Some(mut p) = palettes::Palettes::read(bytes, projection) {
-                                // This projection never needs an entity or POI
-                                // read. Finish before reusing the chunk buffer.
-                                debug_assert!(!n.entities && !n.poi && capture.is_none());
+                        Payload::Palettes(lists) => {
+                            // The section names borrow terrain bytes. Use separate
+                            // scratch space for live entities and fall back to
+                            // the full reader for nonstandard list shapes.
+                            debug_assert!(!n.poi && capture.is_none());
+                            let side = if n.entities
+                                && let Some(reader) = sidecar.get(i)?
+                            {
+                                Some(reader.decode_view(i, &mut buf, &mut entity_nbt)?.1)
+                            } else {
+                                None
+                            };
+                            if let Some(mut p) =
+                                palettes::Palettes::read(bytes, projection, lists, side)
+                            {
                                 let projected = Record {
+                                    lists: p.lists.take(),
                                     legacy_blocks: p.numeric.take(),
                                     palettes: Some(&p),
                                     ..rec

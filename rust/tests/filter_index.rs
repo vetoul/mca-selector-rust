@@ -440,3 +440,91 @@ fn time_entity_thresholds() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn mixed_entity_and_palette_queries_match_the_full_decoder() -> Result<()> {
+    use fastnbt::{IntArray, nbt};
+    use mca_selector::region::{Writer, encode};
+    let tmp = tempfile::tempdir()?;
+    for layer in ["region", "entities"] {
+        fs::create_dir(tmp.path().join(layer))?;
+    }
+    let r = Region(-1, -1);
+    let mut terrain = Writer::create(&tmp.path().join("region").join(r.name()))?;
+    let mut side = Writer::create(&tmp.path().join("entities").join(r.name()))?;
+    let payload = |v| -> Result<_> { encode(&fastnbt::to_bytes(&v)?) };
+    let old = nbt!({"DataVersion":2730, "Level":{
+        "Biomes":IntArray::new(vec![24;1024]),
+        "Sections":[{"Palette":[{"Name":"minecraft:stone"}]}],
+        "Entities":[{"id":"cow"}], "TileEntities":[{}]
+    }});
+    let current = nbt!({"DataVersion":3465,
+        "sections":[{"biomes":{"palette":["minecraft:plains"]},
+            "block_states":{"palette":[{"Name":"minecraft:dirt"}]}}],
+        "Entities":[{"id":"sheep"}], "entities":[{},{}], "block_entities":[{},{}]
+    });
+    for (i, value) in [&old, &old, &current, &current].into_iter().enumerate() {
+        terrain.push(i, 10, &payload(value.clone())?)?;
+    }
+    // An empty sidecar suppresses embedded entities. A passenger is not
+    // a second top-level mob. A malformed ID must use full-value semantics.
+    side.push(1, 10, &payload(nbt!({"Entities":[]}))?)?;
+    side.push(
+        2,
+        10,
+        &payload(nbt!({"Entities":[{"id":"minecraft:pig",
+        "Passengers":[{"id":"llama"}]}]}))?,
+    )?;
+    side.push(
+        3,
+        10,
+        &payload(nbt!({"Entities":[{"id":9i32},{"id":"cat"}]}))?,
+    )?;
+    terrain.finish()?;
+    side.finish()?;
+    let world = World::open(tmp.path())?;
+    for (expression, slots) in [
+        (
+            "Biome contains deep_ocean AND #ProtoEntities = 0",
+            &[0, 1][..],
+        ),
+        ("Palette contains stone AND Entities contains cow", &[0]),
+        (
+            "Palette contains stone AND #Entities = 0 AND #TileEntities = 1",
+            &[1],
+        ),
+        (
+            "Biome contains plains AND Entities contains pig AND #Entities = 1",
+            &[2],
+        ),
+        ("Palette contains dirt AND Entities contains sheep", &[]),
+        ("Biome contains plains AND Entities contains llama", &[]),
+        (
+            "Palette contains dirt AND #Entities = 2 AND Entities contains cat",
+            &[3],
+        ),
+        (
+            "Biome contains deep_ocean OR Entities contains pig",
+            &[0, 1, 2],
+        ),
+        (
+            "!(Palette contains stone OR #ProtoEntities < 2) AND #TileEntities = 2",
+            &[2, 3],
+        ),
+    ] {
+        let q = Query::parse(expression)?;
+        let selected = q.run(&world, None)?;
+        let full = Query::parse(&format!(r#"({expression}) AND Custom = "return true""#))?;
+        assert_eq!(selected, full.run(&world, None)?, "{expression}");
+        assert_eq!(
+            world.count_selected(&selected),
+            slots.len() as u64,
+            "{expression}"
+        );
+        for &i in slots {
+            let (x, z) = r.chunk(i);
+            assert!(selected.contains(x, z), "{expression} slot {i}");
+        }
+    }
+    Ok(())
+}

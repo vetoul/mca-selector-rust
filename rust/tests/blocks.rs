@@ -995,8 +995,11 @@ fn numeric_palette_projection_matches_full_queries_and_counts_metadata_pairs() -
         assert_eq!(overlay.read(&src, Region(-1, 0))?[31], n, "{name}");
         let expr = format!("Palette contains {name}");
         let projected = Query::parse(&expr)?.run(&world, None)?;
-        let full = Query::parse(&format!("{expr} AND #TileEntities >= 0"))?.run(&world, None)?;
+        let mixed = Query::parse(&format!("{expr} AND #TileEntities >= 0"))?.run(&world, None)?;
+        let full =
+            Query::parse(&format!(r#"{expr} AND Custom = "return true""#))?.run(&world, None)?;
         assert_eq!(projected, full);
+        assert_eq!(mixed, full);
         assert_eq!(projected.contains(-1, 0), n != 0);
     }
 

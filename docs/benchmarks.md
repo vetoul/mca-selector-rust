@@ -70,6 +70,24 @@ In a separate three-way check, each program ran first, second and last once. All
 
 On four smaller worlds, each candidate ran first six times in twelve timed pairs after one warmup pair. With the hint, the median for 147,456 chunks changed from 305.90 to 306.28 ms. The 16,384-chunk terrain filter changed from 79.75 to 79.73 ms. On the FastAnvil stone search the median rose from 121.17 to 123.46 ms. On MCWorldLib with `LastUpdate > 0` the median fell from 84.39 to 75.64 ms. Every output matched.
 
+## Mixed entity and terrain filters after preview 17
+
+On the [six-region sample](testing.md#imports-and-split-worlds), combining a block or biome filter with an entity filter now reads the requested terrain fields together. A separate entity record takes precedence even if it contains no mobs. Scripts and unusual data layouts still use the full decoder.
+
+| Query | Matching chunks | Rust ms / MiB | Earlier Rust ms / MiB | Java 2.9 ms / MiB |
+|---|---:|---:|---:|---:|
+| `Palette contains "diamond_ore" AND #Entities > 0` | 100 | 136.77 / 14.57 | 200.91 / 16.66 | 1,066.20 / 400.18 |
+| `Biome contains plains OR Entities contains pig` | 265 | 123.20 / 14.16 | 197.22 / 16.77 | 1,065.21 / 399.51 |
+| `Palette contains stone AND #TileEntities > 0` | 81 | 113.89 / 14.55 | 197.17 / 16.37 | 1,067.90 / 396.33 |
+
+The medians cover launch to exit and peak working set on the Windows machine above. After a warmup, each query ran in all six orders with one processing worker per program. Both Rust CLIs used the Windows package configuration. All 63 CSVs, including warmups, matched independently decoded coordinates. A fourth case with a missing proto-entity list differs from Java and is covered in the [test guide](testing.md#imports-and-split-worlds).
+
+The new CLI had SHA-256 `8823b0cbfdf07b286c0b226649654675dca61cd350a486540f614012161e0041`. To repeat the comparison, build [4707771](https://github.com/vetoul/mca-selector-rust/commit/4707771) and the current CLI separately with `cargo build --locked --release`. Set `$old` and `$new` to their executable paths and use each query above.
+
+```powershell
+./scripts/benchmark.ps1 -World $world -Jar $jar -Rust $new -BaselineRust $old -Threads 1 -Runs 6 -Query 'Biome contains plains OR Entities contains pig'
+```
+
 ## Smooth overlays after preview 17
 
 The default CLI still uses the interpolation rules in Java 2.9. On the 2,048 × 2,048 surface image with an activity overlay from 0 to 12,000 ticks, the median Rust time was 624 ms with a peak working set of 20 MiB. Java took 3,002 ms and 690 MiB. All six pairs, including warmup, matched every pixel. To repeat this test, add `-ActivityOverlay` to the surface command in [the reproduction steps](#reproduce-the-cli-benchmarks).

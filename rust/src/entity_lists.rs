@@ -16,8 +16,12 @@ struct Raw<T> {
 }
 
 #[derive(Deserialize)]
-struct Named {
+pub(crate) struct Named {
     id: Option<String>,
+}
+
+pub(crate) fn identifiers(entries: Vec<Named>) -> Vec<String> {
+    entries.into_iter().filter_map(|e| e.id).collect()
 }
 
 pub(crate) struct EntityLists {
@@ -50,7 +54,7 @@ impl EntityLists {
             Ok(Self::collect(
                 fastnbt::from_bytes(bytes)?,
                 terrain,
-                |entries: Vec<Named>| entries.into_iter().filter_map(|e| e.id).collect(),
+                identifiers,
             ))
         } else {
             // IgnoredAny has zero size, so no allocation per entity.
@@ -69,11 +73,20 @@ impl EntityLists {
         if terrain && let Some(level) = raw.level.take() {
             raw = *level;
         }
-        let entities = raw.entities.unwrap_or_default();
+        Self::from_parts(raw.entities, raw.blocks, raw.proto, names)
+    }
+
+    pub(crate) fn from_parts<T>(
+        entities: Option<Vec<T>>,
+        blocks: Option<Vec<IgnoredAny>>,
+        proto: Option<Vec<IgnoredAny>>,
+        names: impl FnOnce(Vec<T>) -> Vec<String>,
+    ) -> Self {
+        let entities = entities.unwrap_or_default();
         Self {
             entities: entities.len() as i64,
-            blocks: raw.blocks.unwrap_or_default().len() as i64,
-            proto: raw.proto.unwrap_or_default().len() as i64,
+            blocks: blocks.unwrap_or_default().len() as i64,
+            proto: proto.unwrap_or_default().len() as i64,
             names: names(entities),
         }
     }

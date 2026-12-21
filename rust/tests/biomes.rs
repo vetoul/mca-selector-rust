@@ -281,10 +281,14 @@ fn selective_palette_queries_match_full_nbt_across_formats() -> Result<()> {
         ),
     ] {
         let filtered = Query::parse(filter)?.run(&world, None)?;
-        // A list count in the same expression requires the full record.
-        let full =
+        // A script forces a full record even when the other clauses can
+        // share the palette and list projection.
+        let mixed =
             Query::parse(&format!("({filter}) AND #TileEntities >= 0"))?.run(&world, None)?;
+        let full = Query::parse(&format!(r#"({filter}) AND Custom = "return true""#))?
+            .run(&world, None)?;
         assert_eq!(filtered, full, "{filter}");
+        assert_eq!(mixed, full, "{filter}");
         assert_eq!(world.count_selected(&filtered), expected, "{filter}");
     }
     Ok(())

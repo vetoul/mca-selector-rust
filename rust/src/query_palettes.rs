@@ -1,11 +1,15 @@
 //! Read only the sections needed by a palette or biome filter. Numeric
 //! worlds need ID and metadata arrays, but never light or entity trees.
-use crate::{legacy, palette_name::Name};
+use crate::{
+    entity_lists::{EntityLists, identifiers},
+    legacy,
+    palette_name::Name,
+};
 use fastnbt::{ByteArray, Value};
 use serde::{Deserialize, de::IgnoredAny};
 
 #[derive(Deserialize)]
-struct Chunk<S> {
+struct Chunk<S, E, L> {
     #[serde(rename = "DataVersion")]
     version: Option<i32>,
     #[serde(rename = "Level")]
@@ -14,6 +18,12 @@ struct Chunk<S> {
     grid: Option<Value>,
     #[serde(alias = "Sections")]
     sections: Option<Vec<S>>,
+    #[serde(rename = "Entities")]
+    entities: Option<E>,
+    #[serde(rename = "entities")]
+    proto: Option<L>,
+    #[serde(rename = "block_entities", alias = "TileEntities")]
+    blocks: Option<L>,
 }
 
 #[derive(Deserialize)]
@@ -79,10 +89,18 @@ impl<'a> Projection<'a> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Lists {
+    Skip,
+    Counts,
+    Names,
+}
+
 #[derive(Default)]
 pub(super) struct Palettes<'a> {
     pub version: i64,
     pub grid: Option<Value>,
+    pub lists: Option<EntityLists>,
     pub blocks: Vec<Name<'a>>,
     pub biomes: Vec<Name<'a>>,
     pub numeric: Option<legacy::Palette>,
@@ -91,16 +109,32 @@ pub(super) struct Palettes<'a> {
 impl<'a> Palettes<'a> {
     // An unsupported or malformed projection falls back to the full
     // decoder so invalid arrays still report the original chunk error.
-    pub fn read(bytes: &'a [u8], projection: Projection<'_>) -> Option<Self> {
+    pub fn read(
+        bytes: &'a [u8],
+        projection: Projection<'_>,
+        lists: Lists,
+        side: Option<&[u8]>,
+    ) -> Option<Self> {
+        let mut out = Self::terrain(bytes, projection, lists)?;
+        if let Some(data) = side {
+            out.lists
+                .as_mut()?
+                .use_sidecar(data, lists == Lists::Names)
+                .ok()?;
+        }
+        Some(out)
+    }
+
+    fn terrain(bytes: &'a [u8], projection: Projection<'_>, lists: Lists) -> Option<Self> {
         let mut out = Self::default();
         if projection == Projection::Biomes {
-            for section in out.sections::<BiomeSection>(bytes)? {
+            for section in out.sections::<BiomeSection>(bytes, lists)? {
                 out.add_biomes(section.biomes);
             }
             return Some(out);
         }
 
-        let sections = out.sections::<Section>(bytes)?;
+        let sections = out.sections::<Section>(bytes, lists)?;
         let mut numeric = Vec::new();
         let mut edges = legacy::PlantEdges::default();
         let mut locations = legacy::tiles::Locations::default();
@@ -160,14 +194,37 @@ impl<'a> Palettes<'a> {
         Some(out)
     }
 
-    fn sections<S: Deserialize<'a>>(&mut self, bytes: &'a [u8]) -> Option<Vec<S>> {
-        let chunk: Chunk<S> = fastnbt::from_bytes(bytes).ok()?;
+    fn sections<S: Deserialize<'a>>(&mut self, bytes: &'a [u8], lists: Lists) -> Option<Vec<S>> {
+        // Skip entire lists for a pure palette query. For a count only,
+        // IgnoredAny is zero-sized, including on chunks with many entities.
+        match lists {
+            Lists::Skip => self.decode(bytes, |_: Option<IgnoredAny>, _: Option<IgnoredAny>, _| {
+                None
+            }),
+            Lists::Counts => self.decode(bytes, |e, b, p| {
+                Some(EntityLists::from_parts(e, b, p, |_: Vec<IgnoredAny>| {
+                    Vec::new()
+                }))
+            }),
+            Lists::Names => self.decode(bytes, |e, b, p| {
+                Some(EntityLists::from_parts(e, b, p, identifiers))
+            }),
+        }
+    }
+
+    fn decode<S: Deserialize<'a>, E: Deserialize<'a>, L: Deserialize<'a>>(
+        &mut self,
+        bytes: &'a [u8],
+        collect: impl FnOnce(Option<E>, Option<L>, Option<L>) -> Option<EntityLists>,
+    ) -> Option<Vec<S>> {
+        let chunk: Chunk<S, E, L> = fastnbt::from_bytes(bytes).ok()?;
         self.version = chunk.version.unwrap_or_default().into();
         let body = match chunk.level {
             Some(body) => *body,
             None => chunk,
         };
         self.grid = body.grid;
+        self.lists = collect(body.entities, body.blocks, body.proto);
         Some(body.sections.unwrap_or_default())
     }
 
@@ -235,7 +292,10 @@ mod tests {
             let mut file = Reader::open(&world.layers.region, pos)?;
             for slot in mask.indices() {
                 file.decode(slot, &mut buf, &mut nbt)?;
-                if let Some(grid) = Palettes::read(&nbt, Projection::Biomes).unwrap().grid {
+                if let Some(grid) = Palettes::read(&nbt, Projection::Biomes, Lists::Skip, None)
+                    .unwrap()
+                    .grid
+                {
                     grids.push(grid);
                 }
             }
@@ -292,7 +352,7 @@ mod tests {
         let read = |sections: Vec<Value>| {
             let bytes =
                 fastnbt::to_bytes(&nbt!({"Level":{"Sections":Value::List(sections)}})).unwrap();
-            Palettes::read(&bytes, search).map(|p| p.numeric.unwrap())
+            Palettes::read(&bytes, search, Lists::Skip, None).map(|p| p.numeric.unwrap())
         };
         let stone = section(0, 1, 4096, 0);
         let extra = section(2, 1, 4096, 0x11);

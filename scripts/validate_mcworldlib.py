@@ -64,6 +64,43 @@ def compare_filter(command, src, csv):
     print(csv.stem, "verified 201 entity-bearing chunks")
 
 
+def mixed_filters(src):
+    """Calculate matching coordinates from the pinned NBT, independently of either CLI."""
+    side = {pos: parse(raw)["Entities"] for pos, (_, raw) in slots(src, "entities").items()}
+    ore, pigs, blocks, deep = set(), set(), set(), set()
+    for pos, (_, raw) in slots(src, "region").items():
+        level = parse(raw)["Level"]
+        entities = side.get(pos, level.get("Entities", []))
+        palette = {str(block["Name"]) for section in level.get("Sections", [])
+                   for block in section.get("Palette", [])}
+        biomes = set(map(int, level.get("Biomes", [])))
+        if "minecraft:diamond_ore" in palette and entities:
+            ore.add(pos)
+        if 1 in biomes or any(e.get("id") == "minecraft:pig" for e in entities):
+            pigs.add(pos)
+        if "minecraft:stone" in palette and level.get("TileEntities"):
+            blocks.add(pos)
+        if 24 in biomes and not level.get("entities"):
+            deep.add(pos)
+    assert (len(ore), len(pigs), len(blocks)) == (100, 265, 81)
+    assert deep == {(0, -16), (1, -16), (2, -16), (2, -15)}
+    return [
+        ('Palette contains "diamond_ore" AND #Entities > 0', ore),
+        ("Biome contains plains OR Entities contains pig", pigs),
+        ("Palette contains stone AND #TileEntities > 0", blocks),
+        ('Biome contains "deep_ocean" AND #ProtoEntities = 0', deep),
+    ]
+
+
+def compare_mixed(exe, src, root):
+    for i, (query, positions) in enumerate(mixed_filters(src)):
+        expected = sorted(f"{x // 32};{z // 32};{x};{z}" for x, z in positions)
+        csv = root / f"mixed-{i}.csv"
+        run(exe, "-m", "select", "-w", src, "-q", query, "-o", csv, "--process-threads", "1")
+        assert sorted(csv.read_text(encoding="utf-8").splitlines()) == expected, query
+        print(query, "verified", len(positions), "chunks")
+
+
 def compare_entities(src, out, dx, dz):
     before, after = slots(src, "entities"), slots(out, "entities")
     assert len(before) == len(after) == 201
@@ -277,6 +314,7 @@ def main():
         compare_filter([args.exe.resolve()], src, root / "rust.csv")
         if args.jar:
             compare_filter(["java", "-jar", args.jar.resolve()], src, root / "java.csv")
+        compare_mixed(args.exe.resolve(), src, root)
         repaired = root / "heights"
         run(args.exe.resolve(), "-m", "change", "-w", src, "-o", repaired, "--fields", "FixHeightmaps=1")
         for layer, count in [("region", 1967), ("entities", 201)]:
