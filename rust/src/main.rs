@@ -241,6 +241,25 @@ struct Args {
     sections: Option<String>,
 }
 
+fn save_selection(path: &std::path::Path, selected: &Selection, present: u64) -> Result<()> {
+    selected.save_csv(path, &Default::default())?;
+    let positions = selected
+        .regions
+        .values()
+        .map(|m| u64::from(m.len()))
+        .sum::<u64>();
+    if !selected.inverted && positions != present {
+        println!(
+            "{} ({})",
+            quantity(positions, "position"),
+            quantity(present, "generated chunk")
+        );
+    } else {
+        println!("{}", quantity(present, "chunk"));
+    }
+    Ok(())
+}
+
 fn quantity(n: u64, unit: &str) -> String {
     let suffix = if n == 1 { "" } else { "s" };
     format!("{n} {unit}{suffix}")
@@ -447,11 +466,34 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
         anyhow::ensure!(!layers.any(), "Cannot override fixture input directories");
         return fixture::generate(output()?, args.side, args.terrain);
     }
-    let world = World::open_layers(
-        args.world.as_deref().context("--world required")?,
-        args.dimension.as_deref(),
-        layers,
-    )?;
+    let path = args.world.as_deref().context("--world required")?;
+    if args.mode == Some(Mode::Select)
+        && args.source_world.is_none()
+        && args.filter_script.is_none()
+        && overlay.is_none()
+        && !args.include_structures
+        && !args.include_structure_pieces
+        && !args.exclude_partial_structures
+        && let Some(q) = args.query.as_deref()
+        && let Some(query) = mca_selector::query::CoordinateQuery::parse(q)?
+    {
+        let limit = args.selection.as_deref().map(Selection::load).transpose()?;
+        let (selected, present) = query.select(
+            path,
+            args.dimension.as_deref(),
+            layers,
+            limit.as_ref(),
+            args.radius,
+        )?;
+        log.event(format_args!(
+            "coordinate selection regions={} chunks={} workers={}",
+            selected.regions.len(),
+            present,
+            rayon::current_num_threads()
+        ));
+        return save_selection(output()?, &selected, present);
+    }
+    let world = World::open_layers(path, args.dimension.as_deref(), layers)?;
     log.event(format_args!(
         "index regions={} chunks={} workers={} writers={}",
         world.regions.len(),
@@ -556,14 +598,7 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
         }
         (None, _) => limit.take().context("specify --selection or --query")?,
     };
-    if args.radius != 0 {
-        selected = selected.expand(args.radius)?;
-        if args.query.is_some()
-            && let Some(mask) = limit.as_ref()
-        {
-            selected.clip(mask);
-        }
-    }
+    selected = selected.expand_within(args.radius, limit.as_ref())?;
     drop(limit);
     if args.include_structures || args.include_structure_pieces || args.exclude_partial_structures {
         use mca_selector::structures::{Coverage, StructureRule};
@@ -621,23 +656,7 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
             overlay,
         )?,
         Some(Mode::Select) => {
-            let path = output()?;
-            selected.save_csv(path, &Default::default())?;
-            let present = world.count_selected(&selected);
-            let positions = selected
-                .regions
-                .values()
-                .map(|m| u64::from(m.len()))
-                .sum::<u64>();
-            if !selected.inverted && positions != present {
-                println!(
-                    "{} ({})",
-                    quantity(positions, "position"),
-                    quantity(present, "generated chunk")
-                );
-            } else {
-                println!("{}", quantity(present, "chunk"));
-            }
+            save_selection(output()?, &selected, world.count_selected(&selected))?
         }
         Some(Mode::Export) => mca_selector::operations::export_layers(
             &world,

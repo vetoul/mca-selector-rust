@@ -55,6 +55,7 @@ mod biomes;
 mod palettes;
 #[path = "query_positions.rs"]
 mod positions;
+pub use positions::CoordinateQuery;
 
 #[path = "query_layers.rs"]
 mod layers;

@@ -207,6 +207,17 @@ impl Selection {
         let (r, i) = Region::at(x, z);
         self.inverted ^ self.regions.get(&r).is_some_and(|m| m.contains(i))
     }
+    /// Grow a query result, retaining the original search scope at its edges.
+    pub fn expand_within(mut self, radius: i32, limit: Option<&Selection>) -> Result<Self> {
+        if radius != 0 {
+            self = self.expand(radius)?;
+            if let Some(scope) = limit {
+                self.clip(scope);
+            }
+        }
+        Ok(self)
+    }
+
     pub fn expand(&self, radius: i32) -> Result<Self> {
         self.expand_while(radius, || true)
     }

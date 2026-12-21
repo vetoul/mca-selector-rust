@@ -3,6 +3,77 @@
 use super::{Expr, Phase, Test};
 use crate::selection::{Mask, Region};
 
+/// Compile a CSV selection that depends only on region names and chunk
+/// coordinates. Player predicates still require terrain occupancy. Delay all
+/// external reads until the entire expression qualifies for this path.
+pub struct CoordinateQuery(Expr);
+
+impl CoordinateQuery {
+    pub fn parse(input: &str) -> anyhow::Result<Option<Self>> {
+        use super::Rule;
+        fn coordinate_only(rule: &Rule) -> bool {
+            match rule {
+                Rule::Check(field, ..) => matches!(field.name, "Circle" | "Selection"),
+                Rule::Not(child) => coordinate_only(child),
+                Rule::And(a, b) | Rule::Or(a, b) => coordinate_only(a) && coordinate_only(b),
+            }
+        }
+        if input.trim_start().starts_with("Script:") {
+            return Ok(None);
+        }
+        let rule = Rule::parse(input)?;
+        if !coordinate_only(&rule) {
+            return Ok(None);
+        }
+        Ok(Some(Self(rule.compile(&mut super::Sources::default())?)))
+    }
+
+    /// CSVs include empty coordinates and regions containing only sidecars.
+    /// Validate the terrain header of every hit before reporting the number
+    /// of generated chunks. Never expose a partially indexed World.
+    pub fn select(
+        &self,
+        path: &std::path::Path,
+        dimension: Option<&str>,
+        paths: crate::world::Overrides<'_>,
+        limit: Option<&crate::selection::Selection>,
+        radius: i32,
+    ) -> anyhow::Result<(crate::selection::Selection, u64)> {
+        use crate::{region::Reader, selection::Selection, world::WorldFiles};
+        use rayon::prelude::*;
+        use std::collections::BTreeSet;
+        let files = WorldFiles::resolve(path, dimension, paths)?;
+        let revision = &files.revision;
+        let candidates = revision
+            .regions("region")
+            .chain(revision.sidecar_regions())
+            .collect::<BTreeSet<_>>();
+        let mut selected = Selection::default();
+        for pos in candidates {
+            let within = limit.map_or(Mask::FULL, |l| l.mask(pos));
+            if within.is_empty() {
+                continue;
+            }
+            let (mask, pending) = self.0.positions(pos, Mask::default(), within);
+            debug_assert!(pending.is_empty());
+            if !mask.is_empty() {
+                selected.set_mask(pos, mask);
+            }
+        }
+        let selected = selected.expand_within(radius, limit)?;
+        let present = selected
+            .regions
+            .par_iter()
+            .filter(|(pos, _)| revision.has_region("region", **pos))
+            .map(|(&pos, &mask)| {
+                let terrain = Reader::occupancy(&files.layers.region, pos)?;
+                Ok(u64::from(terrain.intersect(mask).len()))
+            })
+            .sum::<anyhow::Result<u64>>()?;
+        Ok((selected, present))
+    }
+}
+
 struct Bounds {
     definite: Mask,
     possible: Mask,

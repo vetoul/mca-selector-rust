@@ -195,6 +195,16 @@ fn standalone_id(root: &Path) -> Option<String> {
     None
 }
 
+/// Resolved paths and the Anvil file inventory, before reading region headers.
+pub(crate) struct WorldFiles {
+    base: PathBuf,
+    dimension: usize,
+    dimensions: Vec<(String, PathBuf)>,
+    root: PathBuf,
+    pub(crate) layers: Layers,
+    pub(crate) revision: Revision,
+}
+
 impl World {
     pub fn open(path: &Path) -> Result<Self> {
         Self::open_dimension(path, None)
@@ -204,6 +214,35 @@ impl World {
     }
 
     pub fn open_layers(path: &Path, requested: Option<&str>, paths: Overrides) -> Result<Self> {
+        let WorldFiles {
+            base,
+            dimension,
+            dimensions,
+            root,
+            layers,
+            revision,
+        } = WorldFiles::resolve(path, requested, paths)?;
+        let positions = revision.terrain().collect::<Vec<_>>();
+        let regions = positions
+            .par_iter()
+            .map(|&r| Ok((r, Reader::occupancy(&layers.region, r)?)))
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        let count = regions.values().map(|m| m.len() as u64).sum();
+        Ok(Self {
+            base,
+            dimension,
+            dimensions,
+            root,
+            layers,
+            revision,
+            regions,
+            count,
+        })
+    }
+}
+
+impl WorldFiles {
+    pub(crate) fn resolve(path: &Path, requested: Option<&str>, paths: Overrides) -> Result<Self> {
         let path = path.canonicalize()?;
         ensure!(path.is_dir(), "world must be a directory");
         let base = if paths.region.is_none()
@@ -263,12 +302,6 @@ impl World {
         let dir = &layers.region;
         ensure!(dir.is_dir(), "No region folder in {}", root.display());
         let revision = Revision::read(&base, &layers)?;
-        let positions = revision.terrain().collect::<Vec<_>>();
-        let regions = positions
-            .par_iter()
-            .map(|&r| Ok((r, Reader::occupancy(dir, r)?)))
-            .collect::<Result<BTreeMap<_, _>>>()?;
-        let count = regions.values().map(|m| m.len() as u64).sum();
         Ok(Self {
             base,
             dimension,
@@ -276,10 +309,11 @@ impl World {
             root,
             layers,
             revision,
-            regions,
-            count,
         })
     }
+}
+
+impl World {
     /// The caller supplies a canonical existing parent directory.
     pub(crate) fn contains(&self, parent: &Path) -> bool {
         parent.starts_with(&self.base)

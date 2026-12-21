@@ -253,6 +253,18 @@ The table compares header reads inside one process. Both paths checked identical
 
 A separate launch-to-exit test used `-m scan` against [3b7d558](https://github.com/vetoul/mca-selector-rust/commit/3b7d558a37268eedb823806c12910ba4873398bf), with 20 timed pairs per input after one warmup. The 4,096-region median changed from 176.18 to 164.64 ms with one worker and 50.75 to 49.01 ms with twelve. The six-region MCWorldLib sample changed from 29.01 to 30.79 ms with one worker. Results varied across trials. An earlier run of the bitmap implementation measured a 1.7% slowdown on 4,096 regions with one worker and a 3.2% improvement on MCWorldLib. These small launch differences are inconclusive.
 
+## Coordinate-only CSV searches after preview 18
+
+On a generated world of 4,194,304 chunks, the 16-circle query below selected 27,216 positions across 64 regions. The CLI listed all 4,096 terrain files and read headers only for those 64 regions. This saved 4,032 file opens. The desktop still needs occupancy information for the entire map.
+
+| Windows x64 CLI | Median elapsed | Median peak working set |
+| --- | ---: | ---: |
+| Selected headers | 62.83 ms | 6.87 MiB |
+| [All headers](https://github.com/vetoul/mca-selector-rust/commit/179003e) | 184.28 ms | 8.69 MiB |
+| Java 2.9 | 1,174.30 ms | 566.19 MiB |
+
+Use the 16-circle command in the next section with the two release CLIs and the same Java jar. The test used one processing thread, warm caches and six timed runs per program covering every launch order. All 21 CSVs including warmups matched an independent check of the circle radii and chunk coordinates. A selection spanning the entire world still needs every terrain header.
+
 ## Position filters after preview 17
 
 The current source evaluates circles, player filters and saved selections on 32 × 32 regions. Conditions that still need chunk data proceed to the usual scan. The baseline was [0d69343](https://github.com/vetoul/mca-selector-rust/commit/0d69343171091e2278f0fad368ecee2d635c8888), which already included the player fixes. Both Rust builds used `--release --locked --no-default-features`.
