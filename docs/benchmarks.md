@@ -70,6 +70,19 @@ In a separate three-way check, each program ran first, second and last once. All
 
 On four smaller worlds, each candidate ran first six times in twelve timed pairs after one warmup pair. With the hint, the median for 147,456 chunks changed from 305.90 to 306.28 ms. The 16,384-chunk terrain filter changed from 79.75 to 79.73 ms. On the FastAnvil stone search the median rose from 121.17 to 123.46 ms. On MCWorldLib with `LastUpdate > 0` the median fell from 84.39 to 75.64 ms. Every output matched.
 
+## Workstation edits after preview 17
+
+Filling 512 cauldrons across 4,096 generated chunks took **168.09 ms**, down from **238.85 ms** in [the previous build](https://github.com/vetoul/mca-selector-rust/commit/c319006). The editor now passes changed block positions directly to the point-of-interest writer for the same chunk. It no longer decompresses and scans the terrain twice. All 4,096 leatherworker records retained their positions and free-ticket counts.
+
+The smaller comparison used a fresh 128-chunk copy and 16 fills per launch. Median times were 93.09 ms for Rust, 97.06 ms for the previous build and 3,766.45 ms for Java 2.9. Startup is included. The Windows benchmark samples peak working set every 5 ms. Samples ranged from 4.12 to 14.88 MiB for Rust and 1,610.78 to 1,785.03 MiB for Java. Polling can miss the peak on short runs. Java compiles a [regular expression inside its block loop](https://github.com/Querz/mcaselector/blob/88884a9/src/main/java/net/querz/mcaselector/version/java_1_18/ChunkFilter_21w43a.java#L148). This workload uses a literal block name. Its timing does not predict general editing speed.
+
+Both comparisons used one processing worker, four writers, one warmup per program and six timed runs per program on the machine above. The larger test alternates launch order. The smaller test uses all six orders. Each chunk has 24 sections and one cauldron. Setup and checks run outside the timer. Java edits a disposable copy in place. Rust writes a new copy. The verifier checks every block, point of interest and timestamp, allowing different palette ordering and unused entries.
+
+```powershell
+python scripts/benchmark_sites.py compare $new $old
+./scripts/benchmark.ps1 -ChangeFixture Sites -Rust $new -BaselineRust $old -Jar $jar
+```
+
 ## Mixed entity and terrain filters after preview 17
 
 On the [six-region sample](testing.md#imports-and-split-worlds), combining a block or biome filter with an entity filter now reads the requested terrain fields together. A separate entity record takes precedence even if it contains no mobs. Scripts and unusual data layouts still use the full decoder.

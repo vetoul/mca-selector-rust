@@ -1,9 +1,12 @@
-//! A standalone change script sees all three records at one coordinate.
+//! Edit related records at one coordinate together. Standalone scripts can
+//! inspect all three layers. Block replacements pass only the affected
+//! positions from terrain to POI, avoiding a second decode of the terrain.
 //! Process regions in parallel, keeping only the current chunk's decoded
 //! documents per worker. All output stays in the existing world staging area.
 use super::{WriteProgress, copy_auxiliary, maybe_open, store_external, write_regions};
 use crate::{
-    changes::Standalone,
+    blocks::Affected,
+    changes::{Changes, Standalone},
     groovy::Header,
     region::{Reader, Writer},
     script::LAYERS,
@@ -21,7 +24,7 @@ use std::{
 pub(super) fn apply(
     world: &World,
     selection: &Selection,
-    program: &Standalone,
+    changes: &Changes,
     dst: &Path,
     workers: usize,
     progress: &WriteProgress,
@@ -34,12 +37,18 @@ pub(super) fn apply(
             fs::create_dir(dst.join(name))?;
         }
     }
-    progress.layer("script", regions.len())?;
-    let prepare = |r: Region| {
-        rewrite(world, r, selection.mask(r), program, dst, progress)
-            .with_context(|| format!("Script changes in {}", r.name()))
+    let program = changes.standalone.as_ref();
+    let label = if program.is_some() {
+        "script"
+    } else {
+        "region"
     };
-    if let Standalone::Trusted { program, .. } = program {
+    progress.layer(label, regions.len())?;
+    let prepare = |r: Region| {
+        rewrite(world, r, selection.mask(r), changes, dst, progress)
+            .with_context(|| format!("Changes in {}", r.name()))
+    };
+    if let Some(Standalone::Trusted { program, .. }) = program {
         // A stateful script observes a deterministic region and slot order.
         for &r in &regions {
             progress.check()?;
@@ -101,6 +110,16 @@ impl Layer {
                 false
             }
         };
+        self.push(slot, header.timestamp, changed, progress)
+    }
+
+    fn push(
+        &mut self,
+        slot: usize,
+        timestamp: u32,
+        changed: bool,
+        progress: &WriteProgress,
+    ) -> Result<()> {
         store_external(
             &self.reader,
             slot,
@@ -110,14 +129,14 @@ impl Layer {
             changed,
             progress,
         )?;
-        self.writer.push(slot, header.timestamp, &self.raw)
+        self.writer.push(slot, timestamp, &self.raw)
     }
 
     fn finish(self) -> Result<File> {
         let mut file = self.writer.seal()?;
         ensure!(
             Reader::verify_staged(&mut file)? == self.reader.mask,
-            "Script changed the chunk mask"
+            "Edit changed the chunk mask"
         );
         Ok(file)
     }
@@ -127,33 +146,48 @@ fn rewrite(
     world: &World,
     r: Region,
     selected: Mask,
-    program: &Standalone,
+    changes: &Changes,
     dst: &Path,
     progress: &WriteProgress,
 ) -> Result<Vec<File>> {
     let mut outputs = Vec::with_capacity(3);
     let mut layers = [None, None, None];
-    let trusted = matches!(program, Standalone::Trusted { .. });
+    let program = changes.standalone.as_ref();
+    let trusted = matches!(program, Some(Standalone::Trusted { .. }));
     let mut enabled = None;
     for (layer, name) in layers.iter_mut().zip(LAYERS) {
         let Some(reader) = maybe_open(world, name, r)? else {
             continue;
         };
         let dir = dst.join(name);
-        // A script never creates records. A disjoint or skipped region is
-        // copied verbatim without reading any compressed NBT.
-        if selected.is_empty() || (!trusted && reader.mask.intersect(selected).is_empty()) {
+        // Neither operation adds records. Copy disjoint and inactive layers verbatim.
+        if selected.is_empty()
+            || (!trusted && reader.mask.intersect(selected).is_empty())
+            || (program.is_none() && !changes.applies_to(name))
+        {
             outputs.push(reader.copy_intact(&dir, progress)?);
             continue;
         }
         if enabled.is_none() {
             enabled = Some(match program {
-                Standalone::Native(p) => p.matches_region(r)?,
-                Standalone::Trusted { program, .. } => program.matches_region(r)?,
+                Some(Standalone::Native(p)) => p.matches_region(r)?,
+                Some(Standalone::Trusted { program, .. }) => program.matches_region(r)?,
+                None => true,
             });
         }
         if enabled == Some(false) || reader.mask.intersect(selected).is_empty() {
             outputs.push(reader.copy_intact(&dir, progress)?);
+            continue;
+        }
+        if program.is_none()
+            && !changes.needs_nbt(name)
+            && let Some(stamp) = changes.timestamp
+        {
+            outputs.push(reader.copy_preserving_layout(
+                &dir,
+                progress,
+                Some((&selected, stamp)),
+            )?);
             continue;
         }
         let writer = Writer::create(&dir.join(r.name()))?;
@@ -190,6 +224,10 @@ fn rewrite(
     };
     for i in order {
         progress.check()?;
+        let Some(program) = program else {
+            replace_slot(&mut layers, i, selected.contains(i), changes, progress)?;
+            continue;
+        };
         let mut inputs = [None, None, None];
         let mut headers = layers.each_ref().map(|layer| Header {
             timestamp: layer.as_ref().map_or(0, |l| l.reader.slots[i].timestamp),
@@ -225,4 +263,54 @@ fn rewrite(
         outputs.push(layer.finish()?);
     }
     Ok(outputs)
+}
+
+// LAYERS visits terrain before POI. The mask lives for just one slot and
+// reflects the actual replacement, including any earlier section/script edits.
+fn replace_slot(
+    layers: &mut [Option<Layer>; 3],
+    slot: usize,
+    selected: bool,
+    changes: &Changes,
+    progress: &WriteProgress,
+) -> Result<()> {
+    // The script API specifies the order (region, entities, poi).
+    let [terrain, _, poi] = &*layers;
+    let present =
+        |layer: &Option<Layer>| layer.as_ref().is_some_and(|l| l.reader.mask.contains(slot));
+    let mut sites = (selected && present(terrain) && present(poi)).then(Affected::default);
+    for (layer, name) in layers.iter_mut().zip(LAYERS) {
+        let Some(file) = layer.as_mut().filter(|l| l.reader.mask.contains(slot)) else {
+            continue;
+        };
+        let old_stamp = file.reader.slots[slot].timestamp;
+        if !selected {
+            file.reader.raw(slot, &mut file.raw)?;
+            file.push(slot, old_stamp, false, progress)?;
+            continue;
+        }
+        let old = file
+            .reader
+            .decode(slot, &mut file.raw, &mut file.original)?;
+        let pos = file.reader.pos.chunk(slot);
+        let edited = changes
+            .apply(&file.original, name, pos, sites.as_mut())
+            .with_context(|| format!("{name} chunk {}, {}", pos.0, pos.1))?;
+        let codec = changes.codec.unwrap_or(old);
+        let changed = edited.is_some() || codec != old;
+        if changed {
+            file.writer.encode(
+                &mut file.raw,
+                edited.as_deref().unwrap_or(&file.original),
+                codec,
+            )?;
+        }
+        file.push(
+            slot,
+            changes.timestamp.unwrap_or(old_stamp),
+            changed,
+            progress,
+        )?;
+    }
+    Ok(())
 }

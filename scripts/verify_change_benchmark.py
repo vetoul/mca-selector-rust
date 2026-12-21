@@ -51,5 +51,14 @@ if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Enable Python assertions")
     mode, *paths, pair = sys.argv[1:]
-    count = check(mode, *map(Path, paths))
-    print(f"Run {pair} matched all {count} timestamps and typed chunk trees")
+    if mode == "Sites":
+        from benchmark_sites import verify
+
+        baseline, java, rust, rust_input = map(Path, paths)
+        for original in baseline.glob("*/*.mca"):
+            assert original.read_bytes() == (rust_input / original.relative_to(baseline)).read_bytes()
+        assert verify(baseline, java) == verify(baseline, rust) == (128, 16)
+        print(f"Run {pair} verified 128 sites, 16 changes and every block and timestamp")
+    else:
+        count = check(mode, *map(Path, paths))
+        print(f"Run {pair} matched all {count} timestamps and typed chunk trees")

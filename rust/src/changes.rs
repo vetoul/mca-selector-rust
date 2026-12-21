@@ -1,4 +1,4 @@
-use crate::blocks::{Replacements, split};
+use crate::blocks::{Affected, Replacements, split};
 use crate::lighting::LightFlag;
 use crate::nbt_wire::{CounterEdit, edit_counters};
 use crate::query::{compression, duration, timestamp};
@@ -198,17 +198,19 @@ impl Changes {
                     || self.blend
                     || self.retrogen))
     }
+    /// Block edits share one mask between the region and POI layer for
+    /// the same slot. Other field changes need no cross-layer state.
     pub(crate) fn apply(
         &self,
         nbt: &[u8],
         layer: &str,
         chunk: (i32, i32),
-        terrain: Option<&[u8]>,
+        sites: Option<&mut Affected>,
     ) -> Result<Option<Vec<u8>>> {
         let script = self.scripts.get(layer);
         if script.is_none()
             && self.clear.is_none()
-            && ((layer == "poi" && terrain.is_none()) || (layer == "entities" && !self.entities))
+            && ((layer == "poi" && sites.is_none()) || (layer == "entities" && !self.entities))
         {
             return Ok(None);
         }
@@ -293,9 +295,9 @@ impl Changes {
             map
         };
         if layer == "poi"
-            && let (Some(replacements), Some(terrain)) = (&self.replacements, terrain)
+            && let Some(affected) = sites.as_deref().filter(|mask| !mask.is_empty())
         {
-            changed |= replacements.poi(body, terrain, chunk, &mut records)?;
+            changed |= affected.clean_poi(body, chunk, &mut records)?;
         }
         if self.entities {
             for name in ["Entities", "entities"] {
@@ -323,7 +325,7 @@ impl Changes {
                 changed = true;
             }
             let replaced = match &self.replacements {
-                Some(rules) => rules.replace(body, version, chunk, legacy, &mut records)?,
+                Some(rules) => rules.replace(body, version, chunk, legacy, &mut records, sites)?,
                 None => false,
             };
             changed |= replaced;

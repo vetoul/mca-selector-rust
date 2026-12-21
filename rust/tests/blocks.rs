@@ -402,6 +402,106 @@ fn village_claims_follow_the_point_of_interest_not_the_block_color() -> Result<(
 }
 
 #[test]
+fn replacement_uses_the_palette_after_a_custom_edit() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let src = temp.path().join("source");
+    let dst = temp.path().join("out");
+    let palette = nbt!([{"Name":"minecraft:cauldron"}]);
+    store(
+        &src,
+        "region",
+        nbt!({"DataVersion":3465,"xPos":-1,"zPos":0,
+        "sections":[{"Y":0i8,"block_states":{"palette":palette}}]}),
+    )?;
+    let home = nbt!({"pos":[I;-16,0,0],"type":"minecraft:leatherworker","free_tickets":0});
+    let sites = nbt!({"Sections":{"0":{"Records":[home],"Valid":1i8}}});
+    store(&src, "poi", sites.clone())?;
+    let fields = r#"Custom="region.getList(\"sections\").get(0).getCompound(\"block_states\").getList(\"palette\").get(0).putString(\"Name\",\"minecraft:water_cauldron\")",ReplaceBlocks=water_cauldron=air"#;
+    edit(&src, &dst, fields)?;
+    let output = read(&dst, "region")?;
+    let section = &list(&output, "sections")[0];
+    assert_eq!(
+        list(get(section, "block_states").unwrap(), "palette"),
+        &[nbt!({"Name":"minecraft:air"})]
+    );
+    let result = read(&dst, "poi")?;
+    let sites_out = get(get(&result, "Sections").unwrap(), "0").unwrap();
+    assert!(list(sites_out, "Records").is_empty());
+    assert_eq!(get(sites_out, "Valid"), Some(&nbt!(0i8)));
+    assert_eq!(read(&src, "poi")?, sites);
+    let invalid = temp.path().join("invalid");
+    let bad = format!(r#"{fields},CustomPOI="poi.putInt(\"Sections\",42)""#);
+    assert!(edit(&src, &invalid, &bad).is_err());
+    assert!(!invalid.exists());
+    Ok(())
+}
+
+#[test]
+fn paired_replacement_handles_disjoint_layers_and_external_records() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("source");
+    let region = Region(-1, 0);
+    let layers = [
+        ("region", &[31, 30, 27][..]),
+        ("entities", &[26, 27, 31][..]),
+        ("poi", &[28, 27, 29, 31][..]),
+    ];
+    let mut scope = Selection::default();
+    for (name, slots) in layers {
+        let dir = src.join(name);
+        fs::create_dir_all(&dir)?;
+        let mut writer = Writer::create(&dir.join(region.name()))?;
+        for &i in slots {
+            let (x, z) = region.chunk(i);
+            if i != 27 {
+                scope.set(x, z, true);
+            }
+            let tag = match name {
+                "region" => nbt!({"DataVersion":3465,"xPos":x,"zPos":z,
+                    "sections":[{"Y":0i8,"block_states":{"palette":[{"Name":"minecraft:cauldron"}]}}]}),
+                "poi" => nbt!({"Sections":{"0":{"Valid":1i8,"Records":[{"pos":[I;x*16,0,z*16]}]}}}),
+                _ => nbt!({"Position":[I;x,z],"id":i as i32}),
+            };
+            writer.push(i, i as u32, &encode(&fastnbt::to_bytes(&tag)?)?)?;
+        }
+        writer.finish()?;
+    }
+    let src_world = World::open(&src)?;
+    for (dir, codec) in [("external", "GZIP_EXT"), ("plain", "ZLIB")] {
+        let dst = tmp.path().join(dir);
+        let fields = format!("Timestamp=12345,Compression={codec},ReplaceBlocks=cauldron=air");
+        let change = Changes::parse(&fields, false)?;
+        apply(&src_world, &scope, Edit::Change(&change), &dst)?;
+        for (name, slots) in layers {
+            let mut reader = Reader::open(&dst.join(name), region)?;
+            assert_eq!(reader.mask.len() as usize, slots.len());
+            for &i in slots {
+                let mut decoded = vec![];
+                let stored = reader.decode(i, &mut vec![], &mut decoded)?;
+                assert_eq!(
+                    stored,
+                    if dir == "external" && i != 27 {
+                        0x81
+                    } else {
+                        2
+                    }
+                );
+                assert_eq!(reader.slots[i].timestamp, if i == 27 { 27 } else { 12345 });
+                let value: Value = fastnbt::from_bytes(&decoded)?;
+                if name == "poi" {
+                    let section = get(get(&value, "Sections").unwrap(), "0").unwrap();
+                    assert_eq!(list(section, "Records").is_empty(), i == 31);
+                    assert_eq!(get(section, "Valid"), Some(&Value::Byte(i8::from(i != 31))));
+                } else if name == "entities" {
+                    assert_eq!(get(&value, "id"), Some(&nbt!(i as i32)));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn remap_crossing_indices_without_chaining_rules() -> Result<()> {
     for (version, padded, size, bits) in [
         (2230, false, 19, 5),

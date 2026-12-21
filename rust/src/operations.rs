@@ -17,8 +17,8 @@ use std::{
     thread,
 };
 
-#[path = "script_writer.rs"]
-mod script_writer;
+#[path = "layer_writer.rs"]
+mod layer_writer;
 pub use crate::write_progress::{Phase, WriteProgress};
 
 pub enum Edit<'a> {
@@ -271,15 +271,6 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
     let mut writer = Writer::create(&dst.join(r.name()))?;
     let (mut buf, mut nbt) = (Vec::new(), Vec::new());
     let mut old_record = Vec::new();
-    // POI cleanup only needs the original terrain for slots with a POI record.
-    // Read one chunk at a time instead of retaining the masks of an entire world.
-    let mut terrain =
-        if layer == "poi" && matches!(edit,Edit::Change(c) if c.replacements.is_some()) {
-            maybe_open(world, "region", r)?
-        } else {
-            None
-        };
-    let mut terrain_buf = Vec::new();
     // These edits only rewrite slots from a single source, so the header
     // can retain the logical coordinates while we read sequentially.
     let order = match (&base, edit) {
@@ -369,14 +360,7 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
             }
         } else if let Some(changes) = change.filter(|c| c.needs_nbt(layer)) {
             let old = reader.decode(j, &mut buf, &mut nbt)?;
-            let source =
-                if let Some(file) = terrain.as_mut().filter(|reader| reader.mask.contains(j)) {
-                    file.decode(j, &mut terrain_buf, &mut old_record)?;
-                    Some(old_record.as_slice())
-                } else {
-                    None
-                };
-            let edited = changes.apply(&nbt, layer, destination, source)?;
+            let edited = changes.apply(&nbt, layer, destination, None)?;
             let codec = changes.codec.unwrap_or(old);
             if edited.is_some() || codec != old {
                 writer.encode(&mut buf, edited.as_deref().unwrap_or(&nbt), codec)?;
@@ -604,12 +588,12 @@ fn apply_inner(
         )
     };
     if let Edit::Change(changes) = &edit
-        && let Some(program) = &changes.standalone
+        && (changes.standalone.is_some() || changes.replacements.is_some())
     {
-        script_writer::apply(
+        layer_writer::apply(
             world,
             selection,
-            program,
+            changes,
             data.as_deref().context("Missing staged world")?,
             writers,
             progress,

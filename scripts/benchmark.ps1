@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory)][string]$Jar,
     [Parameter(Mandatory,ParameterSetName="World")][string]$World,
-    [Parameter(Mandatory,ParameterSetName="Change")][ValidateSet("Timestamp","Script","Counters")][string]$ChangeFixture,
+    [Parameter(Mandatory,ParameterSetName="Change")][ValidateSet("Timestamp","Script","Counters","Sites")][string]$ChangeFixture,
     [Parameter(ParameterSetName="Change")][ValidateRange(1,12)][int]$Side=4,
     [string]$Rust = "$PSScriptRoot/../target/release/mca-selector.exe",
     [string]$BaselineRust,
@@ -35,7 +35,12 @@ if ($BaselineRust) {
         @('Java','Baseline','Rust'), @('Java','Rust','Baseline')
     )
 }
-if ($ChangeFixture) {
+if ($ChangeFixture -eq 'Sites') {
+    if ($PSBoundParameters.ContainsKey('Side')) {throw 'Sites uses a fixed 128-chunk sample'}
+    $worldPath=Join-Path $work 'sites'
+    python "$PSScriptRoot/benchmark_sites.py" generate $worldPath
+    if ($LASTEXITCODE) {throw "Could not generate sites"}
+} elseif ($ChangeFixture) {
     # The original editor changes files in place. Never accept a user world
     # for these modes. Generate a new corpus and clone it before each launch.
     $worldPath=Join-Path $work 'shuffled'
@@ -120,6 +125,8 @@ function Measure-SelectorRun([string]$program,[string]$output) {
         $mode=@('--mode','change','--write-threads',"$WriteThreads",'--world',$source)
         if ($ChangeFixture -eq 'Timestamp') {
             $mode+=@('--fields','Timestamp=1710000000')
+        } elseif ($ChangeFixture -eq 'Sites') {
+            $mode+=@('--fields','ReplaceBlocks="cauldron=water_cauldron"')
         } elseif ($ChangeFixture -eq 'Counters') {
             $mode+=@('--fields','InhabitedTime=77777,LastUpdate=7654321')
         } else {

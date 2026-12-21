@@ -244,7 +244,7 @@ impl Replacements {
         version: i64,
         chunk: Point,
         work: &mut Pending,
-        write: bool,
+        sites: Option<&mut Affected>,
     ) -> Result<()> {
         let Some(section) = crate::legacy::Section::read(t)? else {
             return Ok(());
@@ -339,25 +339,26 @@ impl Replacements {
                 continue;
             }
             mask[i / 64] |= 1 << (i % 64);
-            if write {
-                let (ids, bits) =
-                    changes.get_or_insert_with(|| (section.blocks.to_vec(), section.data.to_vec()));
-                ids[i] = (next >> 4) as i8;
-                crate::legacy::put_nibble(bits, i, next);
-                if let Some(tile) = &target.tile {
-                    work.insert(tile, chunk, y, i)?;
-                } else if compatible.is_some() {
-                    preserve_entities[i / 64] |= 1 << (i % 64);
-                } else if let Some(kind) = variant {
-                    if kind.keep_entity(stored) {
-                        work.update_tiles.insert((y, i), kind);
-                    } else {
-                        work.insert(&kind.tile(version, stored), chunk, y, i)?;
-                    }
+            let (ids, bits) =
+                changes.get_or_insert_with(|| (section.blocks.to_vec(), section.data.to_vec()));
+            ids[i] = (next >> 4) as i8;
+            crate::legacy::put_nibble(bits, i, next);
+            if let Some(tile) = &target.tile {
+                work.insert(tile, chunk, y, i)?;
+            } else if compatible.is_some() {
+                preserve_entities[i / 64] |= 1 << (i % 64);
+            } else if let Some(kind) = variant {
+                if kind.keep_entity(stored) {
+                    work.update_tiles.insert((y, i), kind);
+                } else {
+                    work.insert(&kind.tile(version, stored), chunk, y, i)?;
                 }
             }
         }
         if mask.iter().any(|&word| word != 0) {
+            if let Some(sites) = sites {
+                sites.0.insert(y, mask);
+            }
             ensure!(
                 work.affected.0.insert(y, mask).is_none(),
                 "duplicate section Y"
@@ -385,10 +386,10 @@ impl Replacements {
         version: i64,
         chunk: Point,
         work: &mut Pending,
-        write: bool,
+        sites: Option<&mut Affected>,
     ) -> Result<()> {
         if t.contains_key("Blocks") {
-            return self.numeric_section(t, version, chunk, work, write);
+            return self.numeric_section(t, version, chunk, work, sites);
         }
         let Some(states) = States::read(t)? else {
             return Ok(());
@@ -404,14 +405,12 @@ impl Replacements {
             .map(|entry| {
                 let block = name(entry).context("missing block ID")?;
                 let props = properties(entry);
-                // The read-only scan builds the removal mask for the POI
-                // layer. Terrain and scheduled ticks still need the full edit.
-                Ok(self.named.get(block).filter(|rule| {
-                    (rule.tile.is_some()
+                let matched = self.named.get(block).filter(|rule| {
+                    rule.tile.is_some()
                         || rule.change != BlockChange::Same
-                        || (rule.props.is_some() && props != rule.props.as_ref()))
-                        && (write || !rule.keeps_poi(block, props))
-                }))
+                        || (rule.props.is_some() && props != rule.props.as_ref())
+                });
+                Ok(matched.map(|rule| (rule, sites.is_some() && !rule.keeps_poi(block, props))))
             })
             .collect::<Result<Vec<_>>>()?;
         if rules.iter().all(Option::is_none) {
@@ -422,7 +421,7 @@ impl Replacements {
             && !rules
                 .iter()
                 .flatten()
-                .any(|r| r.props.is_some() || matches!(r.change, BlockChange::Mount { .. }))
+                .any(|(r, _)| r.props.is_some() || matches!(r.change, BlockChange::Mount { .. }))
         {
             Format::Strings
         } else if strings || get(&states.palette[0], "Name").is_none() {
@@ -433,24 +432,24 @@ impl Replacements {
 
         let mut mask = [0u64; 64];
         let mut preserve_entities = [0u64; 64];
+        let mut remove_sites = [0u64; 64];
         let mut indices = [0u16; 4096];
         let mut remap = vec![None; states.palette.len()];
         let mut palette = Vec::<Value>::new();
         let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
         for (i, dst) in indices.iter_mut().enumerate() {
             let old = states.index(i)?;
-            if let Some(rule) = rules[old] {
-                mask[i / 64] |= 1 << (i % 64);
-                if write {
-                    if let Some(tile) = &rule.tile {
-                        work.insert(tile, chunk, y, i)?;
-                    } else if rule.change != BlockChange::Replace {
-                        preserve_entities[i / 64] |= 1 << (i % 64);
-                    }
+            if let Some((rule, remove_site)) = rules[old] {
+                let bit = 1 << (i % 64);
+                mask[i / 64] |= bit;
+                if remove_site {
+                    remove_sites[i / 64] |= bit;
                 }
-            }
-            if !write {
-                continue;
+                if let Some(tile) = &rule.tile {
+                    work.insert(tile, chunk, y, i)?;
+                } else if rule.change != BlockChange::Replace {
+                    preserve_entities[i / 64] |= bit;
+                }
             }
             if let Some(mapped) = remap[old] {
                 *dst = mapped;
@@ -458,7 +457,7 @@ impl Replacements {
             }
 
             let value = match rules[old] {
-                Some(rule) if rule.change != BlockChange::Same || rule.props.is_some() => {
+                Some((rule, _)) if rule.change != BlockChange::Same || rule.props.is_some() => {
                     rule.value(fmt, &states.palette[old])?
                 }
                 _ if strings && fmt == Format::Modern => {
@@ -485,8 +484,10 @@ impl Replacements {
             work.affected.0.insert(y, mask).is_none(),
             "duplicate section Y"
         );
-        if !write {
-            return Ok(());
+        if let Some(sites) = sites
+            && remove_sites.iter().any(|&word| word != 0)
+        {
+            sites.0.insert(y, remove_sites);
         }
         if preserve_entities.iter().any(|&word| word != 0) {
             work.preserve_entities.0.insert(y, preserve_entities);
@@ -518,7 +519,15 @@ impl Replacements {
         Ok(())
     }
 
-    fn scan(&self, t: &mut Tags, version: i64, chunk: Point, write: bool) -> Result<Pending> {
+    pub fn replace(
+        &self,
+        t: &mut Tags,
+        version: i64,
+        chunk: Point,
+        legacy: bool,
+        moves: &mut Records,
+        mut sites: Option<&mut Affected>,
+    ) -> Result<bool> {
         for (key, coord) in [("xPos", chunk.0), ("zPos", chunk.1)] {
             if let Some(tag) = t.get(key) {
                 ensure!(
@@ -544,21 +553,9 @@ impl Replacements {
                 let Value::Compound(tags) = section else {
                     bail!("invalid terrain section")
                 };
-                self.section(tags, version, chunk, &mut work, write)?;
+                self.section(tags, version, chunk, &mut work, sites.as_deref_mut())?;
             }
         }
-        Ok(work)
-    }
-
-    pub fn replace(
-        &self,
-        t: &mut Tags,
-        version: i64,
-        chunk: Point,
-        legacy: bool,
-        moves: &mut Records,
-    ) -> Result<bool> {
-        let work = self.scan(t, version, chunk, true)?;
         if work.affected.0.is_empty() {
             return Ok(false);
         }
@@ -580,30 +577,6 @@ impl Replacements {
         }
         sections::invalidate_blocks(t);
         Ok(true)
-    }
-
-    pub fn poi(
-        &self,
-        t: &mut Tags,
-        terrain: &[u8],
-        chunk: Point,
-        moves: &mut Records,
-    ) -> Result<bool> {
-        let Value::Compound(mut root) = fastnbt::from_bytes(terrain)? else {
-            bail!("invalid terrain chunk")
-        };
-        let version = root.get("DataVersion").and_then(Value::as_i64);
-        let body = if let Some(Value::Compound(level)) = root.get_mut("Level") {
-            level
-        } else {
-            &mut root
-        };
-        let version = version
-            .or_else(|| body.get("DataVersion").and_then(Value::as_i64))
-            .unwrap_or_default();
-        self.scan(body, version, chunk, false)?
-            .affected
-            .clean_poi(t, chunk, moves)
     }
 }
 
@@ -719,6 +692,10 @@ pub(crate) fn pack(values: &[u16], bits: usize, padded: bool) -> LongArray {
 pub(crate) struct Affected(BTreeMap<i32, [u64; 64]>);
 
 impl Affected {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     fn hit(&self, chunk: Point, x: i32, y: i32, z: i32) -> bool {
         if (x >> 4, z >> 4) != chunk {
             return false;
