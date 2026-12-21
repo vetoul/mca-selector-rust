@@ -1345,3 +1345,105 @@ fn numeric_beds_track_each_half_and_respect_the_color_version_boundary() -> Resu
     }
     Ok(())
 }
+
+#[test]
+fn identical_replacements_preserve_numeric_metadata_and_inventories() -> Result<()> {
+    use fastnbt::ByteArray;
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("source");
+    let mut ids = vec![0i8; 4096];
+    ids[..4].copy_from_slice(&[54, 63, 35, 1]);
+    let mut data = vec![0i8; 2048];
+    data[..2].copy_from_slice(&[0x75, 14]);
+    let old = nbt!({"DataVersion":1343,"Level":{"xPos":-1,"zPos":0,
+        "Sections":[{"Y":0i8,"Blocks":ByteArray::new(ids),"Data":ByteArray::new(data)}],
+        "TileEntities":[{"x":-16,"y":0,"z":0,"id":"minecraft:chest","Items":[{"Slot":0i8,"Count":37i8,"id":"minecraft:diamond"}]},
+            {"x":-15,"y":0,"z":0,"id":"minecraft:sign","Text1":"Welcome"}],
+        "TileTicks":[{"x":-16,"y":0,"z":0},{"x":-13,"y":0,"z":0}] }});
+    store(&src, "region", old.clone())?;
+    let input = fs::read(src.join("region/r.-1.0.mca"))?;
+    let same = tmp.path().join("unchanged");
+    let rules = "chest=minecraft:chest,minecraft:sign=sign,red_wool=red_wool";
+    edit(&src, &same, &format!(r#"ReplaceBlocks="{rules}""#))?;
+    assert_eq!(fs::read(same.join("region/r.-1.0.mca"))?, input);
+
+    let mixed = tmp.path().join("other");
+    edit(
+        &src,
+        &mixed,
+        &format!(r#"ReplaceBlocks="{rules},stone=dirt""#),
+    )?;
+    let result = read(&mixed, "region")?;
+    let body = get(&result, "Level").unwrap();
+    let section = &list(body, "Sections")[0];
+    let Some(Value::ByteArray(ids)) = get(section, "Blocks") else {
+        panic!()
+    };
+    let Some(Value::ByteArray(data)) = get(section, "Data") else {
+        panic!()
+    };
+    assert_eq!(&ids[..4], &[54, 63, 35, 3]);
+    assert_eq!(&data[..2], &[0x75, 14]);
+    assert_eq!(
+        list(body, "TileEntities"),
+        list(get(&old, "Level").unwrap(), "TileEntities")
+    );
+    assert_eq!(list(body, "TileTicks"), &[nbt!({"x":-16,"y":0,"z":0})]);
+    assert!(
+        edit(
+            &src,
+            &tmp.path().join("overlap"),
+            r#"ReplaceBlocks="log=log,oak_log=air""#
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(src.join("region/r.-1.0.mca"))?, input);
+    Ok(())
+}
+
+#[test]
+fn property_edits_keep_only_the_matching_block_entities() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("source");
+    let mut data = vec![0_i64; 256];
+    data[0] = 0x121;
+    let entity = |x, id| nbt!({"x":x,"y":-16,"z":0,"id":id,"Items":[{"Slot":0i8,"Count":37i8,"id":"minecraft:diamond"}]});
+    let a = entity(-16, "minecraft:chest");
+    let b = entity(-15, "minecraft:barrel");
+    let c = entity(-14, "minecraft:chest");
+    let state = |dir| nbt!({"Name":"minecraft:chest","Properties":{"facing":dir}});
+    let old = nbt!({"DataVersion":3465,"xPos":-1,"zPos":0,"yPos":-4,"Status":"minecraft:full",
+      "sections":[{"Y":-1i8,"block_states":{"palette":[{"Name":"minecraft:air"},state("east"),{"Name":"minecraft:barrel"}],
+      "data":LongArray::new(data)}}],
+      "block_entities":[a.clone(),b.clone(),c.clone()],"block_ticks":[a.clone(),b.clone(),c.clone()]});
+    store(&src, "region", old.clone())?;
+    let dst = tmp.path().join("properties");
+    edit(
+        &src,
+        &dst,
+        r#"ReplaceBlocks="chest={Name:'minecraft:chest',Properties:{facing:'west'}},barrel=stone""#,
+    )?;
+    let result = read(&dst, "region")?;
+    assert_eq!(list(&result, "block_entities"), &[a, c]);
+    assert!(list(&result, "block_ticks").is_empty());
+    let states = get(&list(&result, "sections")[0], "block_states").unwrap();
+    assert_eq!(list(states, "palette")[0], state("west"));
+    let dst = tmp.path().join("template");
+    edit(
+        &src,
+        &dst,
+        r#"ReplaceBlocks="chest=chest;{id:'minecraft:chest',CustomName:'Empty'}""#,
+    )?;
+    let result = read(&dst, "region")?;
+    let entities = list(&result, "block_entities");
+    assert_eq!(entities.len(), 3);
+    assert_eq!(entities[0], b);
+    for entity in &entities[1..] {
+        assert_eq!(get(entity, "CustomName"), Some(&nbt!("Empty")));
+        assert!(get(entity, "Items").is_none());
+    }
+    let states = get(&list(&result, "sections")[0], "block_states").unwrap();
+    assert_eq!(list(states, "palette")[0], state("east"));
+    assert_eq!(read(&src, "region")?, old);
+    Ok(())
+}

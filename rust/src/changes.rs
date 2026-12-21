@@ -161,6 +161,15 @@ impl Changes {
                 name => bail!("unsupported field or value for {name}"),
             }
         }
+        // An entirely redundant replacement list requires no chunk decoding.
+        // Keep identity rules in mixed lists for legacy overlap checks.
+        if out
+            .replacements
+            .as_ref()
+            .is_some_and(Replacements::is_identity)
+        {
+            out.replacements = None;
+        }
         ensure!(
             !out.blend || !out.fields.iter().any(|(field, _)| *field == "DataVersion"),
             "ForceBlend can change DataVersion. Apply these fields separately."

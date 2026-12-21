@@ -76,9 +76,16 @@ pub(crate) fn split(input: &str, sep: char) -> Result<Vec<&str>> {
 
 struct Target {
     name: String,
+    same_block: bool,
     props: Option<Value>,
     tile: Option<(Tags, usize)>,
 }
+impl Target {
+    fn identity(&self) -> bool {
+        self.same_block && self.props.is_none() && self.tile.is_none()
+    }
+}
+
 #[derive(Clone)]
 struct NumericRule {
     target: Arc<Target>,
@@ -95,6 +102,10 @@ pub(crate) struct Replacements {
 }
 
 impl Replacements {
+    pub(crate) fn is_identity(&self) -> bool {
+        self.named.values().all(|target| target.identity())
+    }
+
     pub(crate) fn parse(text: &str) -> Result<Self> {
         let mut rules = HashMap::new();
         for clause in split(text, ',')? {
@@ -135,12 +146,14 @@ impl Replacements {
                 None
             };
             let from = id(from)?;
+            let same_block = from == to;
             ensure!(
                 rules
                     .insert(
                         from,
                         Arc::new(Target {
                             name: to,
+                            same_block,
                             props,
                             tile
                         })
@@ -161,6 +174,9 @@ struct Pending {
     edges: crate::legacy::PlantEdges,
     tiles: Tiles,
     keep_tiles: HashMap<(i32, usize), Variant>,
+    // Coordinate masks for property-only changes. Keep block entities at
+    // those positions while still invalidating lighting and scheduled ticks.
+    properties_only: Affected,
     affected: Affected,
     new_tiles: Vec<Value>,
     size: usize,
@@ -256,6 +272,9 @@ impl Replacements {
             };
             let Some(rule) = rule else { continue };
             let target = &rule.target;
+            if target.identity() {
+                continue;
+            }
             ensure!(
                 target.props.is_none(),
                 "numeric blocks cannot store modern properties"
@@ -292,7 +311,10 @@ impl Replacements {
                     || stored.is_some()
                     || target.tile.is_some()
             });
-            let next = if let Some(kind) = variant {
+            let next = if target.same_block {
+                // An explicit block entity by itself does not reset metadata.
+                state
+            } else if let Some(kind) = variant {
                 kind.state(state)
             } else {
                 rule.state
@@ -370,7 +392,9 @@ impl Replacements {
                 let block = name(entry).context("missing block ID")?;
                 let props = properties(entry);
                 Ok(self.named.get(block).filter(|rule| {
-                    rule.tile.is_some() || block != rule.name || props != rule.props.as_ref()
+                    rule.tile.is_some()
+                        || !rule.same_block
+                        || (rule.props.is_some() && props != rule.props.as_ref())
                 }))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -387,6 +411,7 @@ impl Replacements {
         };
 
         let mut mask = [0u64; 64];
+        let mut properties_only = [0u64; 64];
         let mut indices = [0u16; 4096];
         let mut remap = vec![None; states.palette.len()];
         let mut palette = Vec::<Value>::new();
@@ -395,8 +420,12 @@ impl Replacements {
             let old = states.index(i)?;
             if let Some(rule) = rules[old] {
                 mask[i / 64] |= 1 << (i % 64);
-                if write && let Some(tile) = &rule.tile {
-                    work.insert(tile, chunk, y, i)?;
+                if write {
+                    if let Some(tile) = &rule.tile {
+                        work.insert(tile, chunk, y, i)?;
+                    } else if rule.same_block {
+                        properties_only[i / 64] |= 1 << (i % 64);
+                    }
                 }
             }
             if !write {
@@ -404,11 +433,11 @@ impl Replacements {
             }
             *dst = *remap[old].get_or_insert_with(|| {
                 let value = match rules[old] {
-                    Some(rule) => rule.value(fmt),
-                    None if strings && fmt == Format::Modern => {
+                    Some(rule) if !rule.same_block || rule.props.is_some() => rule.value(fmt),
+                    _ if strings && fmt == Format::Modern => {
                         Value::Compound(Tags::from([(String::new(), states.palette[old].clone())]))
                     }
-                    None => states.palette[old].clone(),
+                    _ => states.palette[old].clone(),
                 };
                 let ids = by_name
                     .entry(name(&value).unwrap_or_default().to_owned())
@@ -430,6 +459,9 @@ impl Replacements {
         );
         if !write {
             return Ok(());
+        }
+        if properties_only.iter().any(|&word| word != 0) {
+            work.properties_only.0.insert(y, properties_only);
         }
         let nested = t.contains_key("block_states");
         // The palette can shrink without a corresponding repack. Only
@@ -502,7 +534,8 @@ impl Replacements {
         if work.affected.0.is_empty() {
             return Ok(false);
         }
-        work.affected.clean(t, chunk, moves, &work.keep_tiles)?;
+        work.affected
+            .clean(t, chunk, moves, &work.keep_tiles, &work.properties_only)?;
         if !work.new_tiles.is_empty() {
             let key = if legacy {
                 "TileEntities"
@@ -698,6 +731,7 @@ impl Affected {
         chunk: Point,
         moves: &mut Records,
         keep: &HashMap<(i32, usize), Variant>,
+        properties_only: &Affected,
     ) -> Result<()> {
         for key in [
             "block_entities",
@@ -720,6 +754,11 @@ impl Affected {
                         return true;
                     }
                     let i = ((y & 15) * 256 + (z & 15) * 16 + (x & 15)) as usize;
+                    if matches!(key, "block_entities" | "TileEntities")
+                        && properties_only.hit(chunk, x, y, z)
+                    {
+                        return true;
+                    }
                     if key == "TileEntities"
                         && let Some(kind) = keep.get(&(y >> 4, i))
                         && let Value::Compound(tags) = rec
