@@ -130,15 +130,12 @@ pub fn launch(
 ) {
     gpui_platform::application().run(move |cx| {
         cx.set_app_identity("vetoul.MCASelector", "MCA Selector");
-        let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(880.), px(680.))),
             titlebar: Some(TitlebarOptions {
                 title: Some("MCA Selector".into()),
                 ..Default::default()
             }),
-            ..Default::default()
+            ..preferences::placement::options(cx)
         };
         let task = cx.open_window(options, move |window, cx| {
             cx.new(|cx| Studio::new(startup, language, limits, trace, window, cx))

@@ -33,7 +33,7 @@ fn compact_window(
     })
 }
 
-fn compact_async(
+pub(super) fn compact_async(
     env: &str,
     exercise: impl AsyncFnOnce(&mut AsyncApp, AnyWindowHandle, Option<PathBuf>) -> Result<()> + 'static,
 ) -> Result<()> {

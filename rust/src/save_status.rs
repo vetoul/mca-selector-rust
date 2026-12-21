@@ -114,6 +114,7 @@ impl Studio {
         }
         let dirty = draft.is_some();
         if !dirty && !unsaved {
+            preferences::placement::remember(window, cx);
             return true;
         }
         let (title, detail) = match (dirty, unsaved) {
@@ -156,6 +157,7 @@ impl Studio {
                             })
                             .unwrap_or(true)
                         {
+                            preferences::placement::remember(window, cx);
                             window.remove_window();
                         }
                     });

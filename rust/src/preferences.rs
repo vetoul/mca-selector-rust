@@ -15,6 +15,9 @@ use std::{
     time::Duration,
 };
 
+#[path = "window_placement.rs"]
+pub(crate) mod placement;
+
 #[path = "dimension_view.rs"]
 mod dimension_view;
 pub(crate) use dimension_view::{DimensionView, Views};

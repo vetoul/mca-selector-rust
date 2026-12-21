@@ -8,6 +8,8 @@ Independent checks include Java 2.9 CSV comparisons, cross-codec reads, renderer
 
 ## Desktop workflows
 
+Run `cargo test --release --locked --bin mca-selector placement_on_clean_exit -- --ignored --nocapture` to check window settings across two hidden Windows sessions. The first session resizes the window and quits. The second reads its saved bounds and simulates a disconnected monitor. Both use a temporary settings folder. The default suite also checks negative screen coordinates, maximized restore bounds and smaller work areas.
+
 Run `cargo test --release --locked --test sampling -- --ignored --nocapture` on a Windows desktop with Direct3D 11. A hidden window checks 36,864 nearest-neighbor samples against a reference at two texture atlas positions. It also checks that a cropped block boundary stays sharp until smoothing is enabled.
 
 To check the F1 panel on a Windows GPU, run `cargo test --release --locked --bin mca-selector compact_help_in_every_language -- --ignored --nocapture`. The test opens a hidden 880 × 680 window in all 19 languages and checks selection and map bounds with a generated world in seven languages. Set `MCA_SELECTOR_HELP_FRAMES` to an unused folder path to save the frames for inspection. No desktop pixels are captured.
