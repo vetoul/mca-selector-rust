@@ -2,7 +2,7 @@
 
 # Command line
 
-Run `mca-selector-cli.exe` from the Windows package. Use `-h` for a summary, `--help` for mode descriptions and `-v`, `-V` or `--version` for the version. These examples assume you have a closed working copy called `WorldCopy` and unused output names.
+Run `mca-selector-cli.exe` from the Windows package. Commands with `-m` run independently. Without a mode, keep the matching `MCA Selector.exe` next to the CLI to open the desktop app. Use `-h` for a summary, `--help` for mode descriptions and `-v`, `-V` or `--version` for the version. These examples assume you have a closed working copy called `WorldCopy` and unused output names.
 
 ```powershell
 ./mca-selector-cli.exe -m scan -w WorldCopy

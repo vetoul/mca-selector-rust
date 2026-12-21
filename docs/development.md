@@ -15,6 +15,8 @@ cargo clippy --release --locked --all-targets -- -D warnings
 
 The GPU library tests need a Direct3D 12 adapter. The sampling test uses a hidden GPUI window on a Windows desktop and checks pixels rendered by Direct3D 11. The package is written to `target/package/MCA-Selector-Windows-x64.zip`. To keep a development build separate, use `./scripts/package.ps1 -OutputDirectory target/development`. Relative paths start at the repository root. The Cargo binary is `target/release/mca-selector.exe`. Use `--no-default-features` for a CLI-only build. See [measurements and reproduction](benchmarks.md).
 
+The packaging script builds the GUI first. It embeds that executable’s SHA-256 digest in the smaller console build using the `package-cli` feature. Calls without a mode verify and launch the adjacent GUI with the original arguments. Explicit modes run in the console executable alone. If signing binaries, sign the GUI before calculating its digest.
+
 ## Project layout
 
 - `rust/src` contains the GPUI app, CLI and shared world operations.
@@ -42,4 +44,4 @@ python scripts/check_package.py target/package/MCA-Selector-Windows-x64.zip --te
 
 The check reads the archive without executing it and verifies the x64 headers and Windows subsystems. Run it on the packaging checkout so file contents and line endings match.
 
-On Windows, add `--smoke` to run the two trusted local executables in `--tested` after their bytes match the archive. The CLI must report the correct version through all three aliases and log a scan without recording the world path. Both executables must select the expected 85 chunks in a temporary world without changing any world files.
+On Windows, add `--smoke` to run the two trusted local executables in `--tested` after their bytes match the archive. The checks cover paired launch, rejection of missing or mismatched companions and a standalone scan. The CLI must report the correct version through all three aliases and log a scan without recording the world path. Both executables must select the expected 85 chunks in a temporary world without changing any world files.

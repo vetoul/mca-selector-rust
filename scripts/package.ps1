@@ -8,8 +8,16 @@ try {
     cargo build --release --locked --features windowed
     if ($LASTEXITCODE) { throw 'Desktop build failed' }
     Copy-Item -LiteralPath 'target/release/mca-selector.exe' -Destination (Join-Path $out 'MCA Selector.exe')
-    cargo build --release --locked
-    if ($LASTEXITCODE) { throw 'Command-line build failed' }
+    # Bind no-mode launches to the matching windowed executable. Explicit
+    # CLI commands don't load the GUI or open the companion executable.
+    $previous = $env:MCA_SELECTOR_GUI_SHA256
+    try {
+        $env:MCA_SELECTOR_GUI_SHA256 = (Get-FileHash -LiteralPath (Join-Path $out 'MCA Selector.exe') -Algorithm SHA256).Hash
+        cargo build --release --locked --no-default-features --features package-cli
+        if ($LASTEXITCODE) { throw 'Command-line build failed' }
+    } finally {
+        $env:MCA_SELECTOR_GUI_SHA256 = $previous
+    }
     Copy-Item -LiteralPath 'target/release/mca-selector.exe' -Destination (Join-Path $out 'mca-selector-cli.exe')
     $version=(cargo metadata --format-version 1 --locked --no-deps | ConvertFrom-Json).packages |
         Where-Object name -EQ 'mca-selector' | Select-Object -ExpandProperty version

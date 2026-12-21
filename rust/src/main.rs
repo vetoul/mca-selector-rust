@@ -246,8 +246,15 @@ fn quantity(n: u64, unit: &str) -> String {
     format!("{n} {unit}{suffix}")
 }
 
+#[cfg(all(windows, feature = "package-cli", not(feature = "desktop")))]
+mod launcher;
+
 fn main() -> Result<()> {
     let args = Args::parse();
+    #[cfg(all(windows, feature = "package-cli", not(feature = "desktop")))]
+    if args.mode.is_none() {
+        return launcher::launch();
+    }
     let log = trace::Trace::open(args.debug)?;
     log.event(format_args!(
         "MCA Selector {} mode={:?}",

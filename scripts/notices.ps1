@@ -1,7 +1,7 @@
 #Requires -Version 7
 param([Parameter(Mandatory)][string]$OutputFile)
 $ErrorActionPreference='Stop'
-$metadata = cargo metadata --format-version 1 --locked --filter-platform x86_64-pc-windows-msvc | ConvertFrom-Json -AsHashtable
+$metadata = cargo metadata --format-version 1 --locked --features package-cli --filter-platform x86_64-pc-windows-msvc | ConvertFrom-Json -AsHashtable
 if ($LASTEXITCODE) { throw 'Failed to resolve the Windows dependency graph' }
 $out=[Text.StringBuilder]::new()
 [void]$out.AppendLine("MCA Selector — third-party notices")
