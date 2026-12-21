@@ -21,7 +21,7 @@ from validate_layer_filters import coordinates, create
 import validate_mounts as mounts
 import validate_shulkers as boxes
 from validate_scripts import canonical, run
-from validate_transfers import START, END, put, terrain
+from validate_transfers import START, put, terrain
 
 CLIENT_SHA256 = "4508d006323f24fa02876310c192d739af56516eb259000ac50f0909a68c9a2d"
 
@@ -153,24 +153,67 @@ def check_player(root, exe, original):
     print("Player position and spawn matched in both dimensions before and after the game upgrade")
 
 
-def move_entities(root, exe, entities, points):
+def import_records(root, exe, source, offset=(2, -3)):
     """Run a horizontal import between two newly generated inputs."""
     src, dst, out = root / "src", root / "dst", root / "out"
-    level = terrain(*START)
-    level["DataVersion"] = entities["DataVersion"]
-    files = [put(src, "region", level, START), put(src, "entities", entities, START),
-             put(src, "poi", points, START), put(dst, "region", terrain(1, 1), (1, 1))]
-    run(exe, "-m", "import", "-w", dst, "--source-world", src, "--x-offset", "2",
-        "--z-offset", "-3", "-o", out)
+    files = [put(src, name, record, START) for name, record in source.items()]
+    files.append(put(dst, "region", terrain(1, 1), (1, 1)))
+    dx, dz = offset
+    run(exe, "-m", "import", "-w", dst, "--source-world", src, "--x-offset", str(dx),
+        "--z-offset", str(dz), "-o", out)
     for file, data in files:
         assert file.read_bytes() == data
 
     def read(layer):
-        (slot, _, record), = records(out / layer / "r.0.0.mca")
-        assert slot == END[0] + END[1] * 32
+        target = START[0] + dx + (START[1] + dz) * 32
+        chunks = {slot: data for slot, _, data in records(out / layer / "r.0.0.mca")}
+        assert chunks.keys() == ({target, 33} if layer == "region" else {target})
+        record = chunks[target]
         return parse(record)
 
-    return read("entities"), read("poi")
+    # The output also contains the destination's original terrain chunk.
+    return {layer: read(layer) for layer in source}
+
+
+def move_entities(root, exe, entities, points):
+    level = terrain(*START)
+    level["DataVersion"] = entities["DataVersion"]
+    moved = import_records(root, exe, {"region": level, "entities": entities, "poi": points})
+    return moved["entities"], moved["poi"]
+
+
+def generate_listeners(root, exe):
+    """Link block entities to an actor in a separate region file."""
+    actor = nbt.IntArray([0, 1, 0, 2])
+    outside = nbt.IntArray([0, 3, 0, 4])
+    pos = nbt.List[nbt.Double]([61.5, 93.25, 122.75])
+
+    def event(source, owner):
+        return nbt.Compound({"game_event": nbt.String("minecraft:step"), "distance": nbt.Float(3),
+                             "pos": pos, "source": source, "projectile_owner": owner})
+
+    candidate = nbt.Compound({"event": event(outside, actor), "tick": nbt.Long(14)})
+    listener = nbt.Compound({"event": event(actor, outside), "selector": candidate, "event_delay": nbt.Int(2)})
+    stand = nbt.Compound({"id": nbt.String("minecraft:armor_stand"), "UUID": actor,
+                          "Pos": pos, "current_explosion_impact_pos": pos})
+    warden = nbt.Compound({"id": nbt.String("minecraft:warden"), "Pos": pos, "listener": listener})
+    spawn = nbt.Compound({"entity": nbt.Compound({"id": nbt.String("minecraft:breeze"), "Pos": pos})})
+    config = nbt.Compound({"spawn_potentials": nbt.List([nbt.Compound({"weight": nbt.Int(1), "data": spawn})])})
+    sensor = nbt.Compound({"id": nbt.String("minecraft:sculk_sensor"), "listener": listener,
+                           "x": nbt.Int(60), "y": nbt.Int(93), "z": nbt.Int(122)})
+    trial = nbt.Compound({"id": nbt.String("minecraft:trial_spawner"), "current_mobs": nbt.List([actor]),
+                          "spawn_data": spawn, "normal_config": config,
+                          "x": nbt.Int(61), "y": nbt.Int(93), "z": nbt.Int(122)})
+    level = terrain(*START)
+    level["DataVersion"] = nbt.Int(5023)
+    level["block_entities"] = nbt.List([sensor, trial])
+    mobs = nbt.File({"DataVersion": level["DataVersion"], "Position": nbt.IntArray(START),
+                     "Entities": nbt.List([stand, warden])})
+    for name, offset in [("copy", (0, 0)), ("shift", (2, -3))]:
+        case = root / name
+        result = import_records(case, exe, {"region": level, "entities": mobs}, offset)
+        for layer, record in result.items():
+            record.save(case / f"{layer}.dat", gzipped=True)
 
 
 def generate_entities(root, exe):
@@ -241,6 +284,7 @@ def verify(args):
         root = Path(tmp)
         player = generate_player(root)
         generate_entities(root, args.exe.resolve())
+        generate_listeners(root, args.exe.resolve())
         samples = [generate(root, args.exe.resolve(), shulkers, v) for v in (1343, 2230, 2730, 3465)]
         samples += [generate(root, args.exe.resolve(), mounted, v) for v in (1631, 2230, 2730, 3465)]
         for version in validate_air.VERSIONS:

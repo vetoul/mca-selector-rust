@@ -313,3 +313,120 @@ fn zero_offset_legacy_import_changes_only_entity_links() -> Result<()> {
     assert_eq!(get(level, "extra"), get(old_level, "extra"));
     Ok(())
 }
+
+fn listener(x: f64, actor: &Value) -> Value {
+    let event = nbt!({"game_event":"minecraft:step","distance":4f32,
+        "pos":[x,68.5,7.25],"source":actor.clone(),"projectile_owner":[I;5,6,7,8]});
+    nbt!({"event":event.clone(),"event_delay":3,
+          "selector":{"event":event,"tick":42i64}})
+}
+
+fn sensor_blocks(dx: i32, actor: &Value) -> Value {
+    let x = f64::from(dx) + 3.5;
+    let trial = nbt!({"entity":{"id":"minecraft:zombie","Pos":[x,64.,6.]}});
+    nbt!([
+        {"id":"minecraft:sculk_sensor","x":dx+2,"y":68,"z":4,"listener":listener(x, actor)},
+        {"id":"minecraft:calibrated_sculk_sensor","x":dx+3,"y":68,"z":4,"listener":listener(x, actor)},
+        {"id":"minecraft:sculk_shrieker","x":dx+4,"y":68,"z":4,"listener":listener(x, actor)},
+        {"id":"minecraft:trial_spawner","x":dx+5,"y":68,"z":4,
+            "spawn_data":trial.clone(),"current_mobs":[actor.clone(),[I;5,6,7,8]],
+            "registered_players":[[I;9,10,11,12]],
+            "normal_config":{"spawn_potentials":[{"weight":1,"data":trial}]},
+            "ominous_config":"minecraft:trial_chamber/ominous"},
+        {"id":"mod:sculk_sensor","x":dx+6,"y":68,"z":4,
+            "listener":listener(3.5,&nbt!([I;1,2,3,4]))}
+    ])
+}
+
+#[test]
+fn pasted_vibrations_and_trial_spawners_follow_the_copied_mob() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let base = temp.path().join("dst");
+    let src = temp.path().join("src");
+    let old = nbt!([I;1,2,3,4]);
+    let terrain =
+        nbt!({"DataVersion":5023,"xPos":0,"zPos":0,"block_entities":sensor_blocks(0,&old)});
+    let entities = nbt!({"DataVersion":5023,"Position":[I;0,0],"Entities":[
+        {"id":"minecraft:armor_stand","Pos":[1.,64.,2.],"UUID":old.clone(),
+         "current_explosion_impact_pos":[3.5,66.25,3.125]},
+        {"id":"minecraft:warden","Pos":[1.,66.,3.],"listener":listener(3.5,&old)},
+        {"id":"minecraft:allay","Pos":[1.,66.,4.],"listener":listener(3.5,&old)},
+        {"id":"mod:warden","Pos":[1.,66.,5.],"listener":listener(3.5,&old)}
+    ]});
+    put(&base, "region", 0, nbt!({"xPos":0,"zPos":0}))?;
+    put(&src, "region", 0, terrain.clone())?;
+    put(&src, "entities", 0, entities.clone())?;
+    let world = World::open(&base)?;
+    let source = World::open(&src)?;
+    let mut selection = Selection::default();
+    selection.set(0, 0, true);
+    for offset in [-32, 0] {
+        let out = temp.path().join(format!("out{offset}"));
+        apply(&world, &selection, paste(&source, offset), &out)?;
+        let mobs = actors(&out, offset)?;
+        let copy = key(&mobs[0]);
+        assert_ne!(copy, &old);
+        let dx = offset * 16;
+        let x = f64::from(dx) + 3.5;
+        assert_eq!(
+            get(&mobs[0], "current_explosion_impact_pos"),
+            Some(&nbt!([x, 66.25, 3.125]))
+        );
+        for mob in &mobs[1..3] {
+            assert_eq!(get(mob, "listener"), Some(&listener(x, copy)));
+        }
+        assert_eq!(get(&mobs[3], "listener"), Some(&listener(3.5, &old)));
+        let (r, i) = Region::at(offset, 0);
+        let mut reader = Reader::open(&out.join("region"), r)?;
+        let mut bytes = vec![];
+        reader.decode(i, &mut vec![], &mut bytes)?;
+        let chunk: Value = fastnbt::from_bytes(&bytes)?;
+        assert_eq!(
+            get(&chunk, "block_entities"),
+            Some(&sensor_blocks(dx, copy))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn spawner_only_chunk_links_across_regions_even_without_an_offset() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let base = temp.path().join("base");
+    let source = temp.path().join("source");
+    let out = temp.path().join("out");
+    let original = nbt!([I;1,2,3,4]);
+    put(&base, "region", 64, nbt!({"xPos":64,"zPos":0}))?;
+    put(&source, "region", 0, nbt!({"xPos":0,"zPos":0}))?;
+    put(
+        &source,
+        "entities",
+        0,
+        nbt!({"Position":[I;0,0],"Entities":[
+            {"id":"minecraft:breeze","UUID":original.clone(),"Pos":[1.,70.,2.]}
+        ]}),
+    )?;
+    let spawners = |mob: &Value| {
+        nbt!({"xPos":32,"zPos":0,"block_entities":[
+            {"id":"minecraft:trial_spawner","x":512,"y":70,"z":3,"current_mobs":[mob.clone()]},
+            {"id":"mod:trial_spawner","x":513,"y":70,"z":3,"current_mobs":[original.clone()]}
+        ]})
+    };
+    put(&source, "region", 32, spawners(&original))?;
+    let mut selection = Selection::default();
+    selection.set(0, 0, true);
+    selection.set(32, 0, true);
+    apply(
+        &World::open(&base)?,
+        &selection,
+        paste(&World::open(&source)?, 0),
+        &out,
+    )?;
+    let copy = &actors(&out, 0)?[0];
+    assert_ne!(key(copy), &original);
+    let mut reader = Reader::open(&out.join("region"), Region(1, 0))?;
+    let mut bytes = vec![];
+    reader.decode(0, &mut vec![], &mut bytes)?;
+    assert_eq!(fastnbt::from_bytes::<Value>(&bytes)?, spawners(key(copy)));
+    Ok(())
+}

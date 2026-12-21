@@ -2,7 +2,7 @@
 //! the original entity from the same data file.
 //! Index before starting parallel region writes so that links to passengers
 //! and to entities in later regions can be resolved in a single write pass.
-use super::{Mapping, Tags, Transfer};
+use super::{Mapping, Tags, Transfer, entities};
 use crate::{
     nbt_wire::uuid,
     operations::{WriteProgress, maybe_open},
@@ -21,7 +21,7 @@ use uuid::Uuid;
 pub(super) struct Plan {
     replacements: HashMap<Uuid, Uuid>,
     // At zero offset, keep the original compressed bytes for every slot
-    // without actors. A link can change even in an actor with no UUID.
+    // without actors or links to copied actors.
     embedded: Selection,
     standalone: Selection,
 }
@@ -38,6 +38,14 @@ struct Chunk {
     level: Option<Actors>,
     #[serde(default, rename = "Entities", alias = "entities")]
     entities: Vec<Value>,
+}
+
+// A terrain slot can link to a mob saved in a separate entity file.
+// Match the wire tag type and name only as a fast filter. The write pass
+// checks the block entity ID and path before changing any UUIDs.
+fn may_link_actors(bytes: &[u8]) -> bool {
+    memchr::memmem::find(bytes, b"\x0a\x00\x08listener").is_some()
+        || memchr::memmem::find(bytes, b"\x09\x00\x0ccurrent_mobs").is_some()
 }
 
 impl Transfer<'_> {
@@ -90,7 +98,10 @@ impl Transfer<'_> {
                         let (_, bytes) = reader.decode_view(i, &mut raw, &mut data)?;
                         let chunk: Chunk = fastnbt::from_bytes(bytes)?;
                         let entities = chunk.level.map_or(chunk.entities, |v| v.entities);
-                        if identity_only && !entities.is_empty() {
+                        if identity_only
+                            && (!entities.is_empty()
+                                || (layer == "region" && may_link_actors(bytes)))
+                        {
                             if layer == "region" {
                                 embedded.set(i, true);
                             } else {
@@ -212,6 +223,9 @@ impl Plan {
             for key in ["Entities", "entities"] {
                 super::each(t, key, |entity| remap.actor(entity, 0))?;
             }
+            for key in ["TileEntities", "block_entities"] {
+                super::each(t, key, |block| remap.block_entity(block))?;
+            }
         }
         Ok(remap.changed)
     }
@@ -228,6 +242,7 @@ impl Remap<'_> {
             depth < super::entities::MAX_DEPTH,
             "passenger nesting too deep"
         );
+        self.listener(t)?;
         self.pair(t, "UUIDMost", "UUIDLeast");
         for key in [
             "UUID",
@@ -262,6 +277,28 @@ impl Remap<'_> {
             self.actor(rider, depth + 1)?;
         }
         Ok(())
+    }
+
+    fn listener(&mut self, t: &mut Tags) -> Result<()> {
+        entities::vibrations(t, |event| {
+            for key in ["source", "projectile_owner"] {
+                if let Some(value) = event.get_mut(key) {
+                    self.replace(value);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn block_entity(&mut self, t: &mut Tags) -> Result<()> {
+        if entities::id(t) == "trial_spawner"
+            && let Some(Value::List(mobs)) = t.get_mut("current_mobs")
+        {
+            for value in mobs {
+                self.replace(value);
+            }
+        }
+        self.listener(t)
     }
 
     fn pair(&mut self, t: &mut Tags, high: &str, low: &str) {

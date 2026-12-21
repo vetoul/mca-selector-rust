@@ -8,12 +8,15 @@ import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.MappedRegistry;
 import net.minecraft.core.RegistrationInfo;
 import net.minecraft.core.RegistryAccess;
+import net.minecraft.core.UUIDUtil;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
@@ -41,12 +44,16 @@ import net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity;
 import net.minecraft.world.level.block.entity.SignBlockEntity;
 import net.minecraft.world.level.block.entity.SignTextSlot;
 import net.minecraft.world.level.block.entity.SkullBlockEntity;
+import net.minecraft.world.level.block.entity.trialspawner.TrialSpawnerConfig;
+import net.minecraft.world.level.block.entity.trialspawner.TrialSpawnerStateData;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Property;
 import net.minecraft.world.level.chunk.PalettedContainerFactory;
 import net.minecraft.world.level.chunk.storage.RegionFile;
 import net.minecraft.world.level.chunk.storage.RegionStorageInfo;
 import net.minecraft.world.level.chunk.storage.SerializableChunkData;
+import net.minecraft.world.level.gameevent.vibrations.VibrationSystem;
+import net.minecraft.world.phys.Vec3;
 
 class VanillaCheck {
     private final HolderLookup.Provider lookup;
@@ -261,6 +268,38 @@ class VanillaCheck {
         check(expected.isEmpty(), expected);
     }
 
+    private void verifyListeners(Path root, Vec3 expected) throws IOException {
+        var ops = lookup.createSerializationContext(NbtOps.INSTANCE);
+        var actors = NbtIo.readCompressed(root.resolve("entities.dat"), NbtAccounter.create(1 << 20))
+                .getList("Entities").orElseThrow();
+        var tiles = NbtIo.readCompressed(root.resolve("region.dat"), NbtAccounter.create(1 << 20))
+                .getList("block_entities").orElseThrow();
+        var stand = actors.getCompound(0).orElseThrow();
+        var copy = stand.read("UUID", UUIDUtil.CODEC).orElseThrow();
+        var outside = new UUID(3, 4);
+        check(!copy.equals(new UUID(1, 2)), copy);
+        check(stand.read("current_explosion_impact_pos", Vec3.CODEC).orElseThrow().equals(expected), stand);
+
+        for (var listener : List.of(actors.getCompound(1).orElseThrow(), tiles.getCompound(0).orElseThrow())) {
+            var data = listener.read("listener", VibrationSystem.Data.CODEC, ops).orElseThrow();
+            var active = data.getCurrentVibration();
+            var queued = data.getSelectionStrategy().chosenCandidate(15).orElseThrow();
+            check(data.getTravelTimeInTicks() == 2, listener);
+            check(active.pos().equals(expected) && queued.pos().equals(expected), listener);
+            check(copy.equals(active.uuid()) && outside.equals(active.projectileOwnerUuid()), active);
+            check(outside.equals(queued.uuid()) && copy.equals(queued.projectileOwnerUuid()), queued);
+        }
+
+        var spawner = tiles.getCompound(1).orElseThrow();
+        var state = spawner.read(TrialSpawnerStateData.Packed.MAP_CODEC, ops).orElseThrow();
+        check(state.currentMobs().equals(Set.of(copy)), state);
+        var config = spawner.read("normal_config", TrialSpawnerConfig.DIRECT_CODEC, ops).orElseThrow();
+        var potential = config.spawnPotentialsDefinition().unwrap().getFirst().value();
+        for (var spawn : List.of(state.nextSpawnData().orElseThrow(), potential)) {
+            check(spawn.entityToSpawn().read("Pos", Vec3.CODEC).orElseThrow().equals(expected), spawn);
+        }
+    }
+
     private static CompoundTag upgrade(DataFixTypes type, Path input, Path output) throws IOException {
         var record = NbtIo.readCompressed(input, NbtAccounter.create(1 << 20));
         int version = record.getInt("DataVersion").orElseThrow();
@@ -287,6 +326,9 @@ class VanillaCheck {
                         Path.of("upgraded", name + "-poi.dat"));
                 verifyHomes(points, name.equals("moved") ? new BlockPos(93, 93, 74) : new BlockPos(61, 93, 122));
             }
+            test.verifyListeners(Path.of("copy"), new Vec3(61.5, 93.25, 122.75));
+            test.verifyListeners(Path.of("shift"), new Vec3(93.5, 93.25, 74.75));
+            System.out.println("Minecraft decoded copied and shifted listeners, impact positions and trial spawners");
             for (String sample : args) {
                 check(sample.matches("(shulkers|mounted|air)-[0-9]{4}"), sample);
                 int version = Integer.parseInt(sample.split("-")[1]);

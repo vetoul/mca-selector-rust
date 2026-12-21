@@ -19,9 +19,32 @@ fn child<'a>(parent: &'a mut Tags, key: &str) -> Option<&'a mut Tags> {
     }
 }
 
-fn id(tags: &Tags) -> &str {
+pub(super) fn id(tags: &Tags) -> &str {
     let name = tags.get("id").and_then(Value::as_str).unwrap_or_default();
     name.strip_prefix("minecraft:").unwrap_or(name)
+}
+
+/// A listener can retain both an in-flight vibration and a candidate
+/// for the next tick. Both carry absolute positions and entity links.
+pub(super) fn vibrations(
+    t: &mut Tags,
+    mut visit: impl FnMut(&mut Tags) -> Result<()>,
+) -> Result<()> {
+    if !matches!(
+        id(t),
+        "warden" | "allay" | "sculk_sensor" | "calibrated_sculk_sensor" | "sculk_shrieker"
+    ) {
+        return Ok(());
+    }
+    if let Some(listener) = child(t, "listener") {
+        if let Some(event) = child(listener, "event") {
+            visit(event)?;
+        }
+        if let Some(event) = child(listener, "selector").and_then(|s| child(s, "event")) {
+            visit(event)?;
+        }
+    }
+    Ok(())
 }
 
 impl Offset<'_> {
@@ -138,6 +161,12 @@ impl Offset<'_> {
             height(t, y, self.dy)?;
         }
         self.memories(t)?;
+        if !id(t).contains(':')
+            && let Some(pos) = t.get_mut("current_explosion_impact_pos")
+        {
+            vec3(pos, self.blocks, self.dy)?;
+        }
+        vibrations(t, |event| self.positions_at(event, &["pos"]))?;
         match id(t) {
             // Since 1.21.5 the phantom's AX/AY/AZ are a single block
             // position. Other entities can use this name for custom data.
@@ -172,6 +201,7 @@ impl Offset<'_> {
         pair(t, "x", "z", self.blocks)?;
         height(t, "y", self.dy)?;
         self.positions_at(t, &["ExitPortal", "exit_portal"])?;
+        vibrations(t, |event| self.positions_at(event, &["pos"]))?;
         match id(t) {
             "bee_nest" | "beehive" => {
                 self.positions_at(t, &["FlowerPos", "flower_pos"])?;
@@ -184,6 +214,7 @@ impl Offset<'_> {
                     })?;
                 }
             }
+            "trial_spawner" => self.trial_spawner(t, depth + 1)?,
             "mob_spawner" | "spawner" | "MobSpawner" => self.spawner(t, depth + 1)?,
             _ => {}
         }
@@ -208,6 +239,26 @@ impl Offset<'_> {
             }
             Ok(())
         })
+    }
+
+    fn trial_spawner(&self, t: &mut Tags, depth: usize) -> Result<()> {
+        if let Some(entity) = child(t, "spawn_data").and_then(|data| child(data, "entity")) {
+            self.entity(entity, depth)?;
+        }
+        // Registry references are strings. Only inline configs contain templates.
+        for key in ["normal_config", "ominous_config"] {
+            if let Some(config) = child(t, key) {
+                each(config, "spawn_potentials", |entry| {
+                    if let Some(entity) =
+                        child(entry, "data").and_then(|data| child(data, "entity"))
+                    {
+                        self.entity(entity, depth)?;
+                    }
+                    Ok(())
+                })?;
+            }
+        }
+        Ok(())
     }
 
     fn inventory(&self, t: &mut Tags, depth: usize) -> Result<()> {

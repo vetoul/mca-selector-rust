@@ -56,7 +56,9 @@ fn mob(x: i32, y: i32, z: i32, dim: &str) -> Value {
         "sleeping_pos":[I;x,y,z],"custom":{"sleeping_pos":[I;3,10,8]}});
     let phantom = nbt!({"id":"minecraft:phantom","Pos":pos.clone(),
         "anchor_pos":[I;x,y,z],"Passengers":[sleeper]});
-    nbt!({"id":"minecraft:pillager","Pos":pos,"Passengers":[passenger,phantom],"leash":[I;x,y,z],
+    let warden = nbt!({"id":"minecraft:warden","Pos":pos.clone(),
+        "listener":{"event":{"pos":pos.clone()}},"current_explosion_impact_pos":pos.clone()});
+    nbt!({"id":"minecraft:pillager","Pos":pos,"Passengers":[passenger,phantom,warden],"leash":[I;x,y,z],
           "PatrolTarget":{"X":x,"Y":y,"Z":z},"Owner":[I;5,6,7,8]})
 }
 
