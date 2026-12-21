@@ -33,6 +33,7 @@ import net.minecraft.util.datafix.DataFixers;
 import net.minecraft.world.entity.ai.village.poi.PoiSection;
 import net.minecraft.world.entity.ai.village.poi.PoiTypes;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.trading.MerchantOffers;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelHeightAccessor;
@@ -290,6 +291,18 @@ class VanillaCheck {
             check(outside.equals(queued.uuid()) && copy.equals(queued.projectileOwnerUuid()), queued);
         }
 
+        var trader = actors.getCompound(2).orElseThrow();
+        var offer = trader.read("Offers", MerchantOffers.CODEC, ops).orElseThrow().getFirst();
+        var local = offer.getBaseCostA().get(DataComponents.LODESTONE_TRACKER).target().orElseThrow();
+        var remote = offer.getCostB().get(DataComponents.LODESTONE_TRACKER).target().orElseThrow();
+        var crossbow = offer.getResult().get(DataComponents.BUNDLE_CONTENTS).items().getFirst();
+        var arrow = crossbow.get(DataComponents.CHARGED_PROJECTILES).items().getFirst();
+        var compass = arrow.get(DataComponents.USE_REMAINDER).convertInto();
+        var nested = compass.get(DataComponents.LODESTONE_TRACKER).target().orElseThrow();
+        check(local.dimension().equals(Level.OVERWORLD) && local.pos().equals(BlockPos.containing(expected)), local);
+        check(remote.dimension().equals(Level.END) && remote.pos().equals(new BlockPos(61, 93, 122)), remote);
+        check(nested.equals(local), nested);
+
         var spawner = tiles.getCompound(1).orElseThrow();
         var state = spawner.read(TrialSpawnerStateData.Packed.MAP_CODEC, ops).orElseThrow();
         check(state.currentMobs().equals(Set.of(copy)), state);
@@ -328,7 +341,7 @@ class VanillaCheck {
             }
             test.verifyListeners(Path.of("copy"), new Vec3(61.5, 93.25, 122.75));
             test.verifyListeners(Path.of("shift"), new Vec3(93.5, 93.25, 74.75));
-            System.out.println("Minecraft decoded copied and shifted listeners, impact positions and trial spawners");
+            System.out.println("Minecraft decoded copied and shifted listeners, impact positions, trades and trial spawners");
             for (String sample : args) {
                 check(sample.matches("(shulkers|mounted|air)-[0-9]{4}"), sample);
                 int version = Integer.parseInt(sample.split("-")[1]);

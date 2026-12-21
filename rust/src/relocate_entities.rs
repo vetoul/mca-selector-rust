@@ -63,10 +63,8 @@ impl Offset<'_> {
         if !target.contains_key(pos) {
             return Ok(());
         }
-        if let Some((from, to)) = self.dimensions
-            && let Some(value) = target.get_mut(dimension)
-        {
-            let Value::String(name) = value else {
+        if let Some(value) = target.get_mut(dimension) {
+            let (Some((from, to)), Value::String(name)) = (self.dimensions, value) else {
                 return Ok(());
             };
             if name != from {
@@ -185,6 +183,20 @@ impl Offset<'_> {
                 }
             }
             "spawner_minecart" | "MinecartSpawner" => self.spawner(t, depth + 1)?,
+            "villager" | "wandering_trader" | "zombie_villager" | "Villager" => {
+                // A cured zombie restores its old offers. Item costs can match
+                // specific components, so move those targets with the result.
+                if let Some(offers) = child(t, "Offers") {
+                    each(offers, "Recipes", |recipe| {
+                        for key in ["buy", "buyB", "sell"] {
+                            if let Some(stack) = child(recipe, key) {
+                                self.item(stack, depth + 1)?;
+                            }
+                        }
+                        Ok(())
+                    })?;
+                }
+            }
             _ => {}
         }
         each(t, "Passengers", |e| self.entity(e, depth + 1))?;
@@ -291,8 +303,10 @@ impl Offset<'_> {
     /// minecraft:custom_data or arbitrary tag compounds for positions.
     fn item(&self, item: &mut Tags, depth: usize) -> Result<()> {
         nested(depth)?;
-        let compass = id(item) == "compass";
-        let bundle = id(item) == "bundle";
+        let name = id(item);
+        let compass = name == "compass";
+        let bundle = name == "bundle";
+        let crossbow = name == "crossbow";
         if let Some(tag) = child(item, "tag") {
             if compass {
                 self.global(tag, "LodestonePos", "LodestoneDimension")?;
@@ -302,6 +316,11 @@ impl Offset<'_> {
             }
             if bundle {
                 each(tag, "Items", |inner| self.item(inner, depth + 1))?;
+            }
+            if crossbow {
+                each(tag, "ChargedProjectiles", |inner| {
+                    self.item(inner, depth + 1)
+                })?;
             }
         }
         if let Some(parts) = child(item, "components") {
@@ -317,9 +336,12 @@ impl Offset<'_> {
                 }
                 Ok(())
             })?;
-            each(parts, "minecraft:bundle_contents", |stack| {
-                self.item(stack, depth + 1)
-            })?;
+            for key in ["minecraft:bundle_contents", "minecraft:charged_projectiles"] {
+                each(parts, key, |stack| self.item(stack, depth + 1))?;
+            }
+            if let Some(stack) = child(parts, "minecraft:use_remainder") {
+                self.item(stack, depth + 1)?;
+            }
         }
         Ok(())
     }

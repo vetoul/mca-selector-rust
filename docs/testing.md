@@ -52,6 +52,8 @@ The test also moves seven entities by two chunks east and three north. It compar
 
 A separate 26.3 fixture links a warden, a sculk sensor and a trial spawner to an armor stand in the entity layer. Minecraft decodes the outputs of two imports, one at the original coordinates and one shifted two chunks east and three north. Both must retain the active and queued vibration, the external UUID, the explosion impact position and the trial spawner’s next and potential spawn positions. The links to the armor stand must use its new UUID.
 
+Minecraft also reads a wandering trader’s offer in each copy. The price includes an Overworld compass and an End compass. A third compass is nested inside the result as the use remainder of a projectile in a bundled crossbow. The two Overworld targets must follow the move. The End target must keep its original coordinates.
+
 Preview 17 passed all 978 block positions, including 402 shulker boxes. After upgrade, 850 live block entities matched their controls and survived the second save. The other 128 positions were bed halves, which 26.3 stores as block states. The same test detected a changed facing in preview 16.
 
 Run `python scripts/validate_air.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar` to compare air replacement at DataVersions 1343, 2230, 2730, 3465 and 5023. The test checks 278,528 block positions, section heights, timestamps and biome palettes on temporary copies. In the optional Minecraft test, the game also upgrades these five edited chunks, writes them out and reads every block again.

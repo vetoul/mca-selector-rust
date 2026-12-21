@@ -372,6 +372,9 @@ impl Offset<'_> {
         Ok(())
     }
 }
+/// Translate a single record without world context. Explicitly dimensioned
+/// targets stay in place. World imports and swaps use the source and destination
+/// dimensions to decide which of those targets to move.
 pub fn translate(data: &[u8], layer: &str, from: Coord, to: Coord) -> Result<Vec<u8>> {
     transfer_record(data, layer, from, to, None, None, None)
 }

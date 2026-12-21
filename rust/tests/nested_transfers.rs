@@ -52,7 +52,9 @@ fn mob(x: i32, y: i32, z: i32, dim: &str) -> Value {
     }});
     let passenger = nbt!({"id":"minecraft:sniffer","Pos":pos.clone(),"Brain":brains,
                           "leash":[I;1,2,3,4],"equipment":{"mainhand":stack(x,y,z,dim)}});
-    let sleeper = nbt!({"id":"minecraft:villager","Pos":pos.clone(),
+    let offers = nbt!({"Recipes":[{"buy":stack(x,y,z,dim),"buyB":stack(x,y,z,dim),
+        "sell":stack(x,y,z,dim),"uses":2}]});
+    let sleeper = nbt!({"id":"minecraft:villager","Pos":pos.clone(),"Offers":offers,
         "sleeping_pos":[I;x,y,z],"custom":{"sleeping_pos":[I;3,10,8]}});
     let phantom = nbt!({"id":"minecraft:phantom","Pos":pos.clone(),
         "anchor_pos":[I;x,y,z],"Passengers":[sleeper]});
@@ -142,8 +144,9 @@ fn move_known_positions_once_across_regions_heights_and_dimensions() -> Result<(
 fn legacy_containers_and_projectile_targets_keep_types() -> Result<()> {
     let payload = |x: i32, z: i32| {
         let compass = nbt!({"id":"minecraft:compass","tag":{"LodestonePos":{"X":x,"Y":10,"Z":z}}});
-        let container =
-            nbt!({"id":"minecraft:shulker_box","tag":{"BlockEntityTag":{"Items":[compass]}}});
+        let crossbow =
+            nbt!({"id":"minecraft:crossbow","tag":{"ChargedProjectiles":[compass.clone()]}});
+        let container = nbt!({"id":"minecraft:shulker_box","tag":{"BlockEntityTag":{"Items":[compass,crossbow]}}});
         let bullet = nbt!({"id":"minecraft:shulker_bullet","Owner":{"X":x,"Y":10,"Z":z,"M":9i64,"L":2i64},
             "Target":[I;1,2,3,4],"Motion":[1.0,2.0,3.0]});
         let falling = nbt!({"id":"minecraft:falling_block","TileEntityData":{
@@ -252,5 +255,63 @@ fn anchor_positions_are_specific_to_phantoms_and_reject_damaged_data() -> Result
         let data = nbt!({"DataVersion":4325,"Position":[I;0,0],"Entities":[entity]});
         assert!(translate(data).is_err());
     }
+    Ok(())
+}
+
+#[test]
+fn nested_trade_items_move_only_in_known_offers() -> Result<()> {
+    let offers = |x, z| {
+        let target = stack(x, 93, z, "minecraft:overworld");
+        let arrow = nbt!({"id":"minecraft:arrow","components":{"minecraft:use_remainder":target}});
+        let result = nbt!({"id":"minecraft:crossbow","components":{"minecraft:charged_projectiles":[arrow]}});
+        nbt!({"Recipes":[{"buy":{"id":"minecraft:emerald"},"sell":result}]})
+    };
+    let payload = |x: i32, z: i32| {
+        nbt!({"DataVersion":5023,"Position":[I;x>>4,z>>4],"Entities":[
+            {"id":"minecraft:zombie_villager","Offers":offers(x,z)},
+            {"id":"wandering_trader","Offers":offers(x,z)},
+            {"id":"other:villager","Offers":offers(3,8)},
+            {"id":"minecraft:pig","Offers":offers(3,8)},
+            {"id":"minecraft:villager","custom":{"Offers":offers(3,8)}}
+        ]})
+    };
+    let temp = tempfile::tempdir()?;
+    let source = temp.path().join("world");
+    let out = temp.path().join("copy");
+    write(
+        &source,
+        "region",
+        nbt!({"DataVersion":5023,"xPos":0,"zPos":0}),
+    )?;
+    write(&source, "entities", payload(3, 8))?;
+    let world = World::open(&source)?;
+    apply(
+        &world,
+        &one(),
+        Edit::Paste {
+            source: &world,
+            overwrite: false,
+            offset: (2, -3),
+            destination: None,
+            sections: None,
+        },
+        &out,
+    )?;
+    assert_eq!(read(&out, "entities", 2, -3)?, payload(35, -40));
+    assert_eq!(read(&source, "entities", 0, 0)?, payload(3, 8));
+    Ok(())
+}
+
+#[test]
+fn standalone_record_preserves_dimension_qualified_targets() -> Result<()> {
+    let payload = |x: i32, z: i32| {
+        let compass = stack(3, 10, 8, "minecraft:overworld");
+        nbt!({"DataVersion":5023,"Position":[I;x>>4,z>>4],"Entities":[
+            {"id":"minecraft:item","Pos":[x as f64,10.0,z as f64],"Item":compass}
+        ]})
+    };
+    let input = fastnbt::to_bytes(&payload(3, 8))?;
+    let moved = mca_selector::relocate::translate(&input, "entities", (0, 0), (2, -3))?;
+    assert_eq!(fastnbt::from_bytes::<Value>(&moved)?, payload(35, -40));
     Ok(())
 }

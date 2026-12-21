@@ -182,6 +182,24 @@ def move_entities(root, exe, entities, points):
     return moved["entities"], moved["poi"]
 
 
+def trader(pos):
+    def stack(name, component, data):
+        return nbt.Compound({"id": nbt.String("minecraft:" + name), "count": nbt.Int(1),
+                             "components": nbt.Compound({"minecraft:" + component: data})})
+
+    def compass(dimension):
+        target = nbt.Compound({"dimension": nbt.String("minecraft:" + dimension),
+                               "pos": nbt.IntArray([61, 93, 122])})
+        return stack("compass", "lodestone_tracker", nbt.Compound({"target": target}))
+
+    arrow = stack("arrow", "use_remainder", compass("overworld"))
+    crossbow = stack("crossbow", "charged_projectiles", nbt.List([arrow]))
+    bundle = stack("bundle", "bundle_contents", nbt.List([crossbow]))
+    offer = nbt.Compound({"buy": compass("overworld"), "buyB": compass("the_end"), "sell": bundle})
+    return nbt.Compound({"id": nbt.String("minecraft:wandering_trader"), "Pos": pos,
+                         "Offers": nbt.Compound({"Recipes": nbt.List([offer])})})
+
+
 def generate_listeners(root, exe):
     """Link block entities to an actor in a separate region file."""
     actor = nbt.IntArray([0, 1, 0, 2])
@@ -208,7 +226,7 @@ def generate_listeners(root, exe):
     level["DataVersion"] = nbt.Int(5023)
     level["block_entities"] = nbt.List([sensor, trial])
     mobs = nbt.File({"DataVersion": level["DataVersion"], "Position": nbt.IntArray(START),
-                     "Entities": nbt.List([stand, warden])})
+                     "Entities": nbt.List([stand, warden, trader(pos)])})
     for name, offset in [("copy", (0, 0)), ("shift", (2, -3))]:
         case = root / name
         result = import_records(case, exe, {"region": level, "entities": mobs}, offset)
