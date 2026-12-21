@@ -351,6 +351,7 @@ async fn status_searches(
 ) -> Result<()> {
     use mca_selector::query::syntax::STATUS_NAMES;
     use rule_builder::{Edit, Pick};
+    use status_picker::Choice;
     let total = world.count;
     cx.update_window(handle, |root, _, cx| {
         root.downcast::<Studio>().unwrap().update(cx, |s, cx| {
@@ -393,13 +394,17 @@ async fn status_searches(
                 // Alternate exact empty/full after both toggles have been exercised.
                 let stage = if run == 1 || all { "full" } else { "empty" };
                 let i = STATUS_NAMES.iter().position(|&n| n == stage).unwrap();
-                for edit in [Edit::Open, Edit::Pick(Pick::Stage), Edit::Stage(i)] {
+                for edit in [
+                    Edit::Open,
+                    Edit::Pick(Pick::Stage),
+                    Edit::Status(Choice::Stage(i)),
+                ] {
                     s.act(Action::Rules(edit), win, cx);
                 }
                 if run == 1 {
-                    s.act(Action::Rules(Edit::ExactStatus), win, cx);
+                    s.act(Action::Rules(Edit::Status(Choice::Exact)), win, cx);
                 } else if run == 2 {
-                    s.act(Action::Rules(Edit::StatusNamespace), win, cx);
+                    s.act(Action::Rules(Edit::Status(Choice::Namespace)), win, cx);
                 }
             });
             win.draw(cx).clear(cx);

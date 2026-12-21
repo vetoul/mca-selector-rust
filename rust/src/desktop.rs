@@ -73,6 +73,8 @@ mod rule_builder;
 mod save_status;
 #[path = "scan_status.rs"]
 mod scan_status;
+#[path = "status_picker.rs"]
+mod status_picker;
 use scan_status::{Scan, ScanKind};
 #[path = "desktop_cache.rs"]
 mod desktop_cache;

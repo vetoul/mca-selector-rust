@@ -804,6 +804,7 @@ fn compact_overlay_scale_in_every_language() -> Result<()> {
 fn compact_status_in_every_language() -> Result<()> {
     use mca_selector::query::syntax::STATUS_NAMES;
     use rule_builder::{Edit, Pick};
+    use status_picker::Choice;
     compact_window("MCA_SELECTOR_STATUS_FRAMES", |cx, handle, output| {
         let temp = tempfile::tempdir()?;
         let folder = temp.path().join("Isles");
@@ -822,8 +823,8 @@ fn compact_status_in_every_language() -> Result<()> {
                     s.accept_index(world.clone());
                     s.filter.query = source.into();
                     s.act(Action::Rules(Edit::Open), window, cx);
-                    s.act(Action::Rules(Edit::ExactStatus), window, cx);
-                    s.act(Action::Rules(Edit::StatusNamespace), window, cx);
+                    s.act(Action::Rules(Edit::Status(Choice::Exact)), window, cx);
+                    s.act(Action::Rules(Edit::Status(Choice::Namespace)), window, cx);
                     s.act(Action::Rules(Edit::Pick(Pick::Stage)), window, cx);
                 });
                 for view in ["stages", "exact"] {
@@ -839,7 +840,11 @@ fn compact_status_in_every_language() -> Result<()> {
                         studio.update(cx, |s, cx| {
                             s.key(&key("escape"), window, cx);
                             s.act(Action::Rules(Edit::Pick(Pick::Stage)), window, cx);
-                            s.act(Action::Rules(Edit::Stage(index)), window, cx);
+                            s.act(
+                                Action::Rules(Edit::Status(Choice::Stage(index))),
+                                window,
+                                cx,
+                            );
                         });
                     }
                 }
@@ -850,6 +855,131 @@ fn compact_status_in_every_language() -> Result<()> {
                 Ok(())
             })??;
         }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires Windows and a GPU for native GPUI frame readback"]
+fn compact_change_status_in_every_language() -> Result<()> {
+    use field_editor::Edit;
+    use mca_selector::{
+        operations::{Changes, Edit as Operation, apply},
+        query::syntax::STATUS_NAMES,
+        region::{Writer, encode},
+        tags::Document,
+    };
+    use status_picker::Choice;
+    compact_async("MCA_SELECTOR_CHANGE_FRAMES", async |cx, handle, output| {
+        let temp = tempfile::tempdir()?;
+        let folder = temp.path().join("Isles");
+        std::fs::create_dir_all(folder.join("region"))?;
+        // A bare string on a modern chunk must remain bare with Use current.
+        let source = fastnbt::nbt!({
+            "DataVersion":5141,"xPos":0,"zPos":0,"yPos":-4,
+            "status":"full","Status":"mod:unrelated",
+            "sections":[{"Y":0i8,"block_states":{"palette":[{"Name":"minecraft:stone"}]}}]
+        });
+        let path = folder.join("region/r.0.0.mca");
+        let mut file = Writer::create(&path)?;
+        file.push(0, 1234, &encode(&fastnbt::to_bytes(&source)?)?)?;
+        file.finish()?;
+        let before = std::fs::read(&path)?;
+        let world = Arc::new(World::open(&folder)?);
+        let mut one = Selection::default();
+        one.set(0, 0, true);
+        let initial = "Status=empty";
+        cx.update_window(handle, |root, win, cx| {
+            root.downcast::<Studio>().unwrap().update(cx, |s, cx| {
+                s.accept_index(world.clone());
+                s.change(one.clone());
+                s.act(Action::Tools, win, cx);
+                s.tools.fields = initial.into();
+                s.act(Action::Fields(Edit::Open), win, cx);
+            });
+        })?;
+        let start = Instant::now();
+        loop {
+            let ready = cx.update_window(handle, |root, win, cx| {
+                win.draw(cx).clear(cx);
+                let studio = root.downcast::<Studio>().unwrap();
+                let s = studio.read(cx);
+                s.current_value("Status") == Some("full") && s.ready_tiles > 0
+            })?;
+            if ready {
+                break;
+            }
+            ensure!(
+                start.elapsed().as_secs() < 10,
+                "Status preview did not arrive"
+            );
+            cx.background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+        let i = STATUS_NAMES
+            .iter()
+            .position(|&v| v == "noise_biomes")
+            .unwrap();
+        for (locale, lang) in crate::language::LANGUAGES.iter().enumerate() {
+            cx.update_window(handle, |root, win, cx| -> Result<()> {
+                let studio = root.downcast::<Studio>().unwrap();
+                studio.update(cx, |s, cx| {
+                    ui_language::set(locale);
+                    s.act(Action::Fields(Edit::UseCurrent), win, cx);
+                    s.act(Action::Fields(Edit::ChooseStatus), win, cx);
+                });
+                for view in ["stages", "change"] {
+                    win.draw(cx).clear(cx);
+                    win.draw(cx).clear(cx);
+                    let frame = win.render_to_image()?;
+                    if let Some(dir) = &output {
+                        frame.save(dir.join(format!("{view}-{}.png", lang.code)))?;
+                    }
+                    let s = studio.read(cx);
+                    ensure!(!s.error && s.tools.fields == initial, "{}", s.status);
+                    if view == "stages" {
+                        ensure!(s.changes.as_ref().unwrap().value() == "'full'");
+                        studio.update(cx, |s, cx| {
+                            s.key(&key("escape"), win, cx);
+                            for edit in [
+                                Edit::ChooseStatus,
+                                Edit::Status(Choice::Stage(i)),
+                                Edit::Status(Choice::Namespace),
+                            ] {
+                                s.act(Action::Fields(edit), win, cx);
+                            }
+                        });
+                    } else {
+                        ensure!(s.changes.as_ref().unwrap().value() == "'minecraft:noise_biomes'");
+                    }
+                }
+                studio.update(cx, |s, cx| {
+                    s.key(&key("escape"), win, cx);
+                    s.act(Action::Fields(Edit::Open), win, cx);
+                });
+                ensure!(studio.read(cx).changes.as_ref().unwrap().value() == "empty");
+                Ok(())
+            })??;
+        }
+        let command = cx.update_window(handle, |root, win, cx| {
+            root.downcast::<Studio>().unwrap().update(cx, |s, cx| {
+                s.act(Action::Fields(Edit::UseCurrent), win, cx);
+                s.act(Action::Fields(Edit::Use), win, cx);
+                s.tools.fields.clone()
+            })
+        })?;
+        ensure!(command == "Status='full'");
+        let copy = temp.path().join("Edited");
+        apply(
+            &world,
+            &one,
+            Operation::Change(&Changes::parse(&command, false)?),
+            &copy,
+        )?;
+        let doc = Document::open(&World::open(&copy)?, &one)?;
+        ensure!(doc.get("region", &[])?.as_ref() == &source);
+        ensure!(std::fs::read(path)? == before);
         Ok(())
     })
 }

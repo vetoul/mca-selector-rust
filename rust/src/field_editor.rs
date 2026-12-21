@@ -2,6 +2,7 @@
 use super::*;
 use anyhow::ensure;
 use mca_selector::changes::fields::{BLEND_NOTICE, CODECS, Current, FIELDS, Input, Row};
+use status_picker::{Choice, Target};
 
 const PAGE: usize = 5;
 
@@ -10,6 +11,8 @@ pub(super) enum Edit {
     Open,
     Cancel,
     Choose,
+    ChooseStatus,
+    Status(Choice),
     Back,
     Add(usize),
     Select(usize),
@@ -19,24 +22,35 @@ pub(super) enum Edit {
     Use,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Fields,
+    Editor,
+    Stages,
+}
+
 pub(super) struct Draft {
     rows: Vec<Row>,
     selected: usize,
-    choosing: bool,
+    page: Page,
 }
 
 impl Draft {
     fn open(text: &str) -> anyhow::Result<Self> {
         let rows = Row::parse(text)?;
         Ok(Self {
-            choosing: rows.is_empty(),
+            page: if rows.is_empty() {
+                Page::Fields
+            } else {
+                Page::Editor
+            },
             rows,
             selected: 0,
         })
     }
 
     pub(super) fn editing_value(&self) -> bool {
-        !self.choosing && !self.rows.is_empty()
+        self.page == Page::Editor && !self.rows.is_empty()
     }
 
     pub(super) fn value(&self) -> &String {
@@ -48,7 +62,7 @@ impl Draft {
     }
 
     pub(super) fn escape(&self) -> Edit {
-        if self.choosing && !self.rows.is_empty() {
+        if self.page != Page::Editor && !self.rows.is_empty() {
             Edit::Back
         } else {
             Edit::Cancel
@@ -57,8 +71,26 @@ impl Draft {
 
     fn edit(&mut self, edit: Edit) -> anyhow::Result<()> {
         match edit {
-            Edit::Choose => self.choosing = true,
-            Edit::Back => self.choosing = false,
+            Edit::Choose => self.page = Page::Fields,
+            Edit::ChooseStatus | Edit::Status(_) => {
+                ensure!(
+                    self.rows
+                        .get(self.selected)
+                        .is_some_and(|row| row.field.name == "Status"),
+                    "Choose status"
+                );
+                if let Edit::Status(choice) = edit {
+                    ensure!(
+                        !matches!(choice, Choice::Stage(_)) || self.page == Page::Stages,
+                        "Choose status"
+                    );
+                    *self.value_mut() = choice.apply(self.value())?;
+                    self.page = Page::Editor;
+                } else {
+                    self.page = Page::Stages;
+                }
+            }
+            Edit::Back if !self.rows.is_empty() => self.page = Page::Editor,
             Edit::Add(i) => {
                 let Some(&field) = FIELDS.get(i) else {
                     return Ok(());
@@ -75,13 +107,17 @@ impl Draft {
                     });
                     self.rows.len() - 1
                 };
-                self.choosing = false;
+                self.page = Page::Editor;
             }
             Edit::Select(i) if i < self.rows.len() => self.selected = i,
             Edit::Remove if !self.rows.is_empty() => {
                 self.rows.remove(self.selected);
                 self.selected = self.selected.min(self.rows.len().saturating_sub(1));
-                self.choosing = self.rows.is_empty();
+                self.page = if self.rows.is_empty() {
+                    Page::Fields
+                } else {
+                    Page::Editor
+                };
             }
             Edit::Value(value) if !self.rows.is_empty() => *self.value_mut() = value.to_owned(),
             _ => {}
@@ -230,8 +266,21 @@ impl Draft {
                         .child(tr(BLEND_NOTICE)),
                 )
             })
-            .child(label("VALUE"))
+            .child(row().flex_wrap().child(label("VALUE")).when(
+                selected.field.name == "Status",
+                |d| {
+                    d.child(div().flex_1()).child(command(
+                        cx,
+                        "Choose status",
+                        Edit::ChooseStatus,
+                        false,
+                    ))
+                },
+            ))
             .child(studio.entry(cx, Field::ChangeValue))
+            .when(selected.field.name == "Status", |d| {
+                d.child(Target::Change.controls(&selected.value, cx))
+            })
             .when(!values.is_empty(), |d| {
                 d.child(
                     row()
@@ -253,7 +302,13 @@ impl Draft {
                         .child(format!(
                             "{}   ·   {}",
                             tr("Example"),
-                            selected.field.example
+                            if selected.field.name == "Status"
+                                && selected.value.trim().starts_with('\'')
+                            {
+                                "'minecraft:full'"
+                            } else {
+                                selected.field.example
+                            }
                         )),
                 )
             })
@@ -266,10 +321,10 @@ impl Draft {
         cx: &mut Context<Studio>,
     ) -> impl IntoElement + use<> {
         div()
-            .id(if self.choosing {
-                "change-picker"
-            } else {
-                "change-editor"
+            .id(match self.page {
+                Page::Fields => "change-picker",
+                Page::Stages => "change-stages",
+                Page::Editor => "change-editor",
             })
             .overflow_y_scroll()
             .h_full()
@@ -279,10 +334,10 @@ impl Draft {
             .border_r_1()
             .border_color(rgb(EDGE))
             .p_4()
-            .child(if self.choosing || self.rows.is_empty() {
-                self.picker(cx)
-            } else {
-                self.editor(studio, cx)
+            .child(match self.page {
+                Page::Fields => self.picker(cx),
+                Page::Stages => Target::Change.stages(self.value(), cx),
+                Page::Editor => self.editor(studio, cx),
             })
     }
 }
@@ -321,7 +376,15 @@ impl Studio {
                     && draft.editing_value()
                 {
                     let name = draft.rows[draft.selected].field.name;
-                    let value = self.current_value(name).map(str::to_owned);
+                    let value = self.current_value(name).map(|value| {
+                        // A noncanonical spelling can be intentional. Preserve
+                        // the exact stored tag when copying it into the draft.
+                        if name == "Status" {
+                            format!("'{value}'")
+                        } else {
+                            value.to_owned()
+                        }
+                    });
                     if let (Some(value), Some(draft)) = (value, &mut self.changes) {
                         *draft.value_mut() = value;
                     }
@@ -348,6 +411,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn status_choices_only_replace_the_active_status_row() -> anyhow::Result<()> {
+        use mca_selector::query::syntax::STATUS_NAMES;
+        let mut draft = Draft::open("LastUpdate=123")?;
+        assert!(draft.edit(Edit::ChooseStatus).is_err());
+        assert!(draft.edit(Edit::Status(Choice::Exact)).is_err());
+        draft.edit(Edit::Add(
+            FIELDS.iter().position(|f| f.name == "Status").unwrap(),
+        ))?;
+        assert!(draft.value().is_empty());
+        draft.edit(Edit::ChooseStatus)?;
+        assert!(!draft.editing_value());
+        draft.edit(draft.escape())?;
+        assert!(draft.editing_value() && draft.value().is_empty());
+        draft.edit(Edit::Value("full"))?;
+        draft.edit(Edit::Status(Choice::Exact))?;
+        draft.edit(Edit::Status(Choice::Namespace))?;
+        for (i, stage) in STATUS_NAMES.iter().enumerate() {
+            draft.edit(Edit::ChooseStatus)?;
+            draft.edit(Edit::Status(Choice::Stage(i)))?;
+            assert_eq!(
+                Row::command(&draft.rows, false)?,
+                format!("LastUpdate=123,Status='minecraft:{stage}'")
+            );
+        }
+        draft.edit(Edit::Value("'mod:custom'"))?;
+        assert!(draft.edit(Edit::Status(Choice::Namespace)).is_err());
+        assert_eq!(draft.value(), "'mod:custom'");
+        Ok(())
+    }
+
+    #[test]
     fn commands_stay_in_the_draft_until_validated() -> anyhow::Result<()> {
         let find = |name| FIELDS.iter().position(|f| f.name == name).unwrap();
         let original = "InhabitedTime=1200";
@@ -368,7 +462,7 @@ mod tests {
         draft.edit(Edit::Remove)?;
         assert_eq!(Row::command(&draft.rows, false)?, original);
         draft.edit(Edit::Remove)?;
-        assert!(draft.choosing);
+        assert!(draft.page == Page::Fields);
         assert!(matches!(draft.escape(), Edit::Cancel));
         Ok(())
     }
