@@ -95,6 +95,7 @@ impl Op {
 enum Test {
     Number(String, Op, i64),
     Names(String, Op, Vec<String>),
+    ExactStatus(bool, String),
     Custom(bool, Box<Program>),
     Circle(bool, Vec<(i32, i32, i32)>),
     Selection(bool, Selection),
@@ -215,6 +216,19 @@ impl Test {
                 op == Op::Eq,
                 Selection::load(Path::new(&value))?,
             )),
+            "status" if matches!(op, Op::Eq | Op::Ne) && !value.contains(',') => {
+                let name = value.trim();
+                if let Some(exact) = name.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+                    ensure!(!exact.is_empty(), "empty name");
+                    return Ok(Test::ExactStatus(op == Op::Eq, exact.to_owned()));
+                }
+                let name = short(name);
+                ensure!(!name.is_empty(), "empty name");
+                match index::status_code(name) {
+                    Some(code) => Ok(Test::Number(field, op, code)),
+                    None => Ok(Test::Names(field, op, vec![name.to_owned()])),
+                }
+            }
             "palette" | "biome" | "status" | "entities" | "structures" | "structurestarts" => {
                 let names: Vec<_> = value
                     .split(',')
@@ -423,6 +437,12 @@ impl<'a> Record<'a> {
             )
             .len() as i64,
             "#protoentities" => list(self.body().and_then(|r| get(r, "entities"))).len() as i64,
+            "status" => self
+                .fields
+                .status()
+                .map(short)
+                .and_then(index::status_code)
+                .unwrap_or(0),
             "border" => {
                 if !self.fields.status().is_some_and(|s| short(s) == "full") {
                     return 9;
@@ -443,12 +463,6 @@ impl<'a> Record<'a> {
     }
     fn names(&self, field: &str) -> HashSet<&str> {
         let mut out = HashSet::new();
-        if field == "status" {
-            if let Some(s) = self.fields.status() {
-                out.insert(short(s));
-            }
-            return out;
-        }
         if field == "entities"
             && let Some(c) = &self.lists
         {
@@ -541,7 +555,18 @@ impl Test {
             }
             Test::Number(field, op, v) => op.compare(r.number(field), *v),
             Test::Circle(..) | Test::Selection(..) | Test::Player(..) => self.position(r.x, r.z),
+            Test::ExactStatus(equal, value) => {
+                *equal == (r.fields.status() == Some(value.as_str()))
+            }
             Test::Names(field, op, wanted) => {
+                if field == "status" {
+                    let status = r.fields.status().map(short);
+                    return op.names(
+                        wanted,
+                        |name| status == Some(name.as_str()),
+                        || wanted.len() == usize::from(status.is_some()),
+                    );
+                }
                 if field == "structures" {
                     return op.names(
                         wanted,

@@ -318,24 +318,71 @@ fn time_range_edits() -> Result<()> {
 }
 
 fn time_ticks(range: bool) -> Result<()> {
+    let cases = [
+        1200, 2000, 3000, 4000, 5000, 6000, 7200, 9000, 250, 10, 11999,
+    ]
+    .into_iter()
+    .map(|threshold| {
+        let lower = if range { threshold / 3 } else { 0 };
+        let mut text = format!("InhabitedTime < {threshold}");
+        if range {
+            text = format!("InhabitedTime >= {lower} AND {text}");
+        }
+        (text, lower..threshold)
+    });
+    time_scale_filters(cases, |world, selected, expected| {
+        for (&r, m) in &world.regions {
+            let row = selected.mask(r);
+            for slot in m.indices() {
+                let (x, z) = r.chunk(slot);
+                let ticks = (193i64 * i64::from(x) + 317i64 * i64::from(z)).rem_euclid(12000);
+                assert_eq!(row.contains(slot), expected.contains(&ticks));
+            }
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires a generated --side 64 fixture at MCA_SELECTOR_SCALE_FIXTURE"]
+fn time_status_edits() -> Result<()> {
+    // Every generated slot is full. Exercise both positive and negative
+    // results, different names, multiple conditions and both spellings.
+    let cases = [
+        ("Status = full", true),
+        ("Status = empty", false),
+        ("Status != empty", true),
+        ("Status != full", false),
+        ("Status = minecraft:full", true),
+        ("Status = noise_biomes", false),
+        ("Status = full OR Status = biomes", true),
+        ("Status = spawn OR Status = light", false),
+        ("!(Status = terrain OR Status = features)", true),
+        ("Status != full AND Status != spawn", false),
+        ("Status = full AND Status != noise_biomes", true),
+    ];
+    time_scale_filters(cases, |world, selected, all| {
+        for (&region, occupied) in &world.regions {
+            assert_eq!(
+                selected.mask(region),
+                if all { *occupied } else { Default::default() }
+            );
+        }
+    })
+}
+
+fn time_scale_filters<S: AsRef<str>, T>(
+    cases: impl IntoIterator<Item = (S, T)>,
+    verify: impl Fn(&World, &Selection, T),
+) -> Result<()> {
     let path = std::env::var_os("MCA_SELECTOR_SCALE_FIXTURE").unwrap();
     let world = Arc::new(World::open(path.as_ref())?);
     assert_eq!(world.count, 4194304);
     let cache = FilterIndex::default();
     eprintln!("{} workers", rayon::current_num_threads());
     let mut elapsed = [vec![], vec![]];
-    for (round, threshold) in [
-        1200, 2000, 3000, 4000, 5000, 6000, 7200, 9000, 250, 10, 11999,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let lower = if range { threshold / 3 } else { 0 };
-        let mut text = format!("InhabitedTime < {threshold}");
-        if range {
-            text = format!("InhabitedTime >= {lower} AND {text}");
-        }
-        let q = Query::parse(&text)?;
+    for (round, (query, expected)) in cases.into_iter().enumerate() {
+        let text = query.as_ref();
+        let q = Query::parse(text)?;
         let mut results = [Selection::default(), Selection::default()];
         let mut times = [0.; 2];
         for which in [round % 2, 1 - round % 2] {
@@ -360,17 +407,10 @@ fn time_ticks(range: bool) -> Result<()> {
             times[1],
             cache.bytes()
         );
-        let selected = &results[1];
-        for (&r, m) in &world.regions {
-            let row = selected.mask(r);
-            for slot in m.indices() {
-                let (x, z) = r.chunk(slot);
-                let ticks = (193i64 * i64::from(x) + 317i64 * i64::from(z)).rem_euclid(12000);
-                assert_eq!(row.contains(slot), (lower..threshold).contains(&ticks));
-            }
-        }
+        verify(&world, &results[1], expected);
     }
     for mut elapsed in elapsed {
+        assert_eq!(elapsed.len(), 10);
         elapsed.sort_by(f64::total_cmp);
         eprintln!(
             "Median {:.2} ms, max {:.2} ms",
@@ -524,6 +564,85 @@ fn mixed_entity_and_palette_queries_match_the_full_decoder() -> Result<()> {
         for &i in slots {
             let (x, z) = r.chunk(i);
             assert!(selected.contains(x, z), "{expression} slot {i}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn status_filters_keep_custom_names_and_exact_spelling_distinct() -> Result<()> {
+    use fastnbt::nbt;
+    use mca_selector::region::{Writer, encode};
+
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().join("region");
+    fs::create_dir(&dir)?;
+    let pos = Region(0, 0);
+    let mut file = Writer::create(&dir.join(pos.name()))?;
+    let records = [
+        (0, nbt!({"DataVersion":3465,"Status":"minecraft:full"})),
+        (2, nbt!({"DataVersion":2230,"Level":{"Status":"full"}})),
+        (3, nbt!({"DataVersion":5136,"status":"mod:full"})),
+        (5, nbt!({"DataVersion":1343})),
+        (
+            7,
+            nbt!({"DataVersion":5141,"status":"minecraft:noise_biomes","Status":"full"}),
+        ),
+        (
+            63,
+            nbt!({"DataVersion":5115,"Status":"empty","status":"minecraft:full"}),
+        ),
+        (64, nbt!({"DataVersion":5116,"status":"minecraft:empty"})),
+        (1023, nbt!({"DataVersion":5141,"status":"mod:phase"})),
+    ];
+    for (slot, tag) in records.iter().rev() {
+        file.push(*slot, 10, &encode(&fastnbt::to_bytes(tag)?)?)?;
+    }
+    file.finish()?;
+    let world = Arc::new(World::open(tmp.path())?);
+    let cache = FilterIndex::default();
+    let mut scope = Selection::default();
+    for slot in [0, 1, 3, 7, 64, 1023] {
+        let (x, z) = pos.chunk(slot);
+        scope.set(x, z, true);
+    }
+    for (text, slots, cached) in [
+        ("Status=full", &[0, 2][..], true),
+        ("Status=minecraft:full", &[0, 2], true),
+        ("Status!='mod:phase'", &[0, 2, 3, 5, 7, 63, 64], false),
+        ("Status='full'", &[2], false),
+        ("Status='minecraft:full'", &[0], false),
+        ("Status=mod:full", &[3], false),
+        ("Status=mod:phase", &[1023], false),
+        ("Status=noise_biomes", &[7], true),
+        ("!(Status=full OR Status=empty)", &[3, 5, 7, 1023], true),
+        (
+            "Status != full AND Status != noise_biomes",
+            &[3, 5, 63, 64, 1023],
+            true,
+        ),
+        ("Status intersects \"full,empty\"", &[0, 2, 63, 64], false),
+    ] {
+        let query = Query::parse(text)?;
+        for limit in [None, Some(&scope)] {
+            let warm = cache.bytes() != 0;
+            let progress = Progress::default();
+            let found = cache.select(&query, &world, limit, &progress)?;
+            assert_eq!(progress.used_index(), warm && cached, "{text}");
+            assert_eq!(found, query.run(&world, limit)?, "{text}");
+            let expected: Vec<_> = slots
+                .iter()
+                .copied()
+                .filter(|&i| {
+                    let (x, z) = pos.chunk(i);
+                    limit.is_none_or(|s| s.contains(x, z))
+                })
+                .collect();
+            assert_eq!(
+                found.mask(pos).indices().collect::<Vec<_>>(),
+                expected,
+                "{text}"
+            );
         }
     }
     Ok(())

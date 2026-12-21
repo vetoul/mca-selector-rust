@@ -22,7 +22,7 @@ SLOTS = (
 )
 
 
-def create(world):
+def create(world, *, mixed_statuses=False):
     originals = {}
     for region in range(2):
         for ix, layer in enumerate(("region", "entities", "poi")):
@@ -38,6 +38,13 @@ def create(world):
                     value = nbt.File({"DataVersion": nbt.Int(3465), "Sections": nbt.Compound()})
                 else:
                     value = chunk(i, 0, ix == 1)
+                    if mixed_statuses and ix == 0:
+                        if i == 4:
+                            value["Status"] = nbt.String("minecraft:full")
+                        elif i == 5:
+                            value["Status"] = nbt.String("mod:phase")
+                        elif i == 11:
+                            del value["Status"]
                     if ix == 1:
                         value["Position"] = nbt.IntArray([region * 32 + i, 0])
                 value.write(stream)
@@ -100,6 +107,12 @@ def cases(player):
         f'PlayerLocation !contains "{player}"': all_slots - row(1, 10),
         f'PlayerSpawn contains "{player}"': row(0, 5),
         f'PlayerSpawn !contains "{player}"': all_slots - row(0, 5),
+        "Status = full": row(0, 1, 3, 4, 10),
+        'Status = "minecraft:full"': row(0, 1, 3, 4, 10),
+        "Status != full": all_slots - row(0, 1, 3, 4, 10),
+        "Status = \"'full'\"": row(0, 1, 3, 10),
+        "Status = \"'minecraft:full'\"": row(4),
+        "Status != \"'mod:phase'\"": all_slots - row(5),
         "Compression = GZIP": gzip_slots,
         "Compression = ZLIB": zlib_slots,
         "Compression != GZIP": all_slots - gzip_slots,
@@ -136,7 +149,7 @@ def main():
     with TemporaryDirectory() as directory:
         root = Path(directory)
         world = root / "sparse"
-        originals = create(world)
+        originals = create(world, mixed_statuses=True)
         player = player_cases(world, originals)
         for i, (query, expected) in enumerate(cases(player).items()):
             for name, cmd in tools.items():

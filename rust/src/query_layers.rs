@@ -83,8 +83,10 @@ impl super::Expr {
                 Test::Custom(..) => Some(false),
                 // Java tests player membership only for a present terrain record.
                 Test::Player(on, _) => Some(!on),
+                Test::ExactStatus(equal, _) => Some(!equal),
                 Test::Names(_, op, _) => Some(matches!(op, Op::Ne | Op::None)),
                 Test::Number(field, op, value) => Some(match field.as_str() {
+                    "status" => *op == Op::Ne,
                     "border" => op.compare(9, *value),
                     "inhabitedtime" | "lastupdate" | "lightpopulated" | "#tileentities"
                     | "#protoentities" => op.compare(0, *value),

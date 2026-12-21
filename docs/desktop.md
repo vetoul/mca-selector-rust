@@ -124,9 +124,11 @@ Before trimming, choose **Options → Deselect partial structures** to keep a st
 
 During a scan, the status bar shows the current operation and how many regions have been checked. **Linking structures** means all regions have been read and the editor is following the links between them. Press **Esc** to discard the pending result.
 
+To compare generation stages, run `Status = full` across the dimension. Try `Status = noise_biomes` or `Status != full` next. These can reuse the same index. For the exact spelling stored in NBT, use `Status = "'full'"` or `Status = "'minecraft:full'"`. Exact spellings and custom names read the chunks directly.
+
 To try several ranges, run a filter on one numeric field across the whole dimension. You can then change either bound, add comparisons on the same field or combine them with **AND**, **OR** and **NOT**. For example, try `InhabitedTime >= 400 AND InhabitedTime < 1200`, then change 1200 to 2400.
 
-The desktop remembers one numeric field at a time, with a 32 MiB limit on column storage. Regions with missing chunks only store values for generated chunks. Eligible fields are InhabitedTime, LastUpdate, Timestamp, DataVersion, LightPopulated, Compression (equality and inequality), Border, xPos, yPos, zPos, #Entities, #TileEntities and #ProtoEntities. A compression equality filter requires the same codec in every present layer at the chunk. For entity counts, a separate entity record takes precedence over the embedded list in terrain.
+The desktop remembers one filter field at a time, with a 32 MiB limit on column storage. Regions with missing chunks only store values for generated chunks. Eligible fields are Status (standard generation names with `=` or `!=`), InhabitedTime, LastUpdate, Timestamp, DataVersion, LightPopulated, Compression (equality and inequality), Border, xPos, yPos, zPos, #Entities, #TileEntities and #ProtoEntities. A compression equality filter requires the same codec in every present layer at the chunk. For entity counts, a separate entity record takes precedence over the embedded list in terrain.
 
 A search inside the current selection can reuse that index. A restricted search never widens the scan to build one. Larger indexes are discarded. Opening a world, reloading it or clearing cached tiles also discards this index. Before returning results the editor checks file metadata against the opened world. Direct filter exports and trims always run a fresh query.
 

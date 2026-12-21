@@ -53,6 +53,19 @@ The current build ran 4.91× as fast as Java on this export. The two Rust timing
 ./scripts/benchmark.ps1 -Jar $jar -World sample -ImageSelection sample.csv -JavaFxModulePath $mods -Rust $rust -BaselineRust $previous -Threads 1 -Runs 6
 ```
 
+## Status filters after preview 18
+
+On the 4,194,304-chunk fixture, the first indexed search took 2,105 ms. Changing the status filter then took a median **4.43 ms** with the desktop index and **2,651.57 ms** with a fresh Rust scan. Both paths used 12 workers and returned identical selections for all 11 queries. Every generated chunk has status `minecraft:full`, so the index stored one constant per region in 163,840 bytes. Mixed regions need up to one extra byte per generated chunk.
+
+The test alternates launch order for ten pairs after a warmup pair. It checks each region’s mask and includes file revision checks on the indexed path. Times exclude drawing and CSV output. Use the `time_threshold_edits` command below with `time_status_edits` in its place.
+
+The command line always scans the requested chunks. On a separate 147,456-chunk sample, `Status = full` took a median **325.50 ms** with the new filter, **341.06 ms** at `bbcf1b3` and **1,564.84 ms** with Java 2.9. Median peak working sets were 6.69, 6.70 and 702.37 MiB. The two Rust builds used `--no-default-features`. All 21 sorted CSVs contained the same 144 complete regions. The test used one worker, a warmup and all six launch orders on the Windows system below.
+
+```powershell
+& $rust -m fixture --side 12 -o statuses
+./scripts/benchmark.ps1 -Jar $jar -World statuses -Query 'Status = full' -Rust $rust -BaselineRust $previous -Threads 1 -Runs 6
+```
+
 ## Windows preview 17
 
 The packaged Rust CLI and [MCA Selector 2.9](https://github.com/Querz/mcaselector/releases/tag/2.9) ran on the same Windows 11 Pro machine with a Core i9-14900K, 64 GiB RAM, an RTX 4090 and JDK 24. Each pair used the same generated data, one processing worker and four writers for file operations. Each row shows medians for five timed pairs after one warmup pair. The tools alternated launch order.

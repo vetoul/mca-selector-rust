@@ -1,10 +1,44 @@
-//! Keep one numeric column for the open desktop world. Never reuse results
+//! Keep one compressed column for the open desktop world. Never reuse results
 //! across reloads or run a wider scan just to populate this index.
 use super::{Expr, Mask, Op, Phase, Progress, Query, Region, Selection, Test, World};
 use anyhow::{Result, ensure};
 use rayon::prelude::*;
 use std::mem::size_of_val;
 use std::sync::{Arc, Mutex, Weak};
+
+/// Stable only for the lifetime of the open world. A single byte covers
+/// all known status names. Zero represents both absent tags and other
+/// names, so only queries for known names may use these codes.
+pub(super) fn status_code(name: &str) -> Option<i64> {
+    const NAMES: &[&str] = &[
+        "full",
+        "empty",
+        "noise_biomes",
+        "biomes",
+        "structure_starts",
+        "structure_references",
+        "terrain",
+        "features",
+        "initialize_light",
+        "light",
+        "spawn",
+        "noise",
+        "surface",
+        "carvers",
+        "liquid_carvers",
+        "heightmaps",
+        "base",
+        "carved",
+        "decorated",
+        "finalized",
+        "fullchunk",
+        "lighted",
+        "liquid_carved",
+        "mobs_spawned",
+        "postprocessed",
+    ];
+    NAMES.iter().position(|&s| s == name).map(|i| i as i64 + 1)
+}
 
 const LIMIT: usize = 32 * 1024 * 1024;
 type Row = [i64; 1024];
