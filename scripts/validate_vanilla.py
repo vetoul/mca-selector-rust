@@ -312,6 +312,56 @@ def generate_grids(root, exe, release):
 
     if version >= 5116:
         generate_retrogen(root / "retrogen", exe, version)
+        generate_grid_imports(root / "retrogen", exe, version)
+
+
+def generate_grid_imports(root, exe, version):
+    # Both source and destination use the same DataVersion. Only one
+    # chunk has completed the transition from noise_biomes to biomes.
+    coarse = grids.sample(root, version, 4, grids.BIOMES, "coarse", pending=True)
+    fine = grids.sample(root, version, 16, grids.BIOMES, "fine")
+    expanded, reduced, rejected = (root / name for name in ("expanded", "reduced", "rejected"))
+
+    def paste(src, dst, output, invalid=False):
+        originals = {folder: (folder / REGION).read_bytes() for folder in (src, dst)}
+        cmd = [exe, "-m", "import", "-w", dst, "--source-world", src, "--overwrite",
+               "--sections", "0", "-o", output]
+        if invalid:
+            result = subprocess.run(cmd, capture_output=True, timeout=90)
+            assert result.returncode and b"biome detail would be lost" in result.stderr, result
+            assert not output.exists()
+        else:
+            run(*cmd)
+        for folder, contents in originals.items():
+            assert (folder / REGION).read_bytes() == contents
+
+    paste(coarse, fine, expanded)
+    paste(expanded, coarse, reduced)
+    paste(fine, coarse, rejected, invalid=True)
+
+
+def check_grid_imports(root):
+    for name, status, field, side in [("expanded", "full", "biomes", 16),
+                                      ("reduced", "noise_biomes", "noise_biomes", 4)]:
+        for suffix in ("", "-resaved"):
+            record, = records(root / (name + suffix) / REGION)
+            chunk = parse(record[2])
+            assert chunk["status"] == "minecraft:" + status
+            if side == 4:
+                assert chunk["retrogen"]["statuses_to_rerun"] == ["minecraft:biomes"]
+            else:
+                assert "retrogen" not in chunk
+            section, = (s for s in chunk["sections"] if s["Y"] == 0)
+            grid = section[field]
+            assert sorted(grid["palette"]) == sorted("minecraft:" + b for b in grids.BIOMES)
+            assert len(grid["data"]) == (side ** 3 + 20) // 21
+            block = side // 4
+            for i in range(side ** 3):
+                x, z, y = i % side, i // side % side, i // side ** 2
+                expected = grids.BIOMES[(x // block + 3 * (z // block) + y // block) % 5]
+                index = int(grid["data"][i // 21]) >> (3 * (i % 21)) & 7
+                assert grid["palette"][index] == "minecraft:" + expected, (name, suffix, x, y, z)
+    print("Verified all 4,096 expanded and 64 reduced biome cells before and after Minecraft resaved them")
 
 
 def generate_retrogen(root, exe, version):
@@ -410,6 +460,7 @@ def verify(args):
         if args.version != "26.3":
             check_pending_grid(root, args.exe.resolve())
             check_retrogen(root / "retrogen")
+            check_grid_imports(root / "retrogen")
         assert all(text not in result.stdout for text in ("/WARN]", "/ERROR]", "Serialization errors"))
 
 

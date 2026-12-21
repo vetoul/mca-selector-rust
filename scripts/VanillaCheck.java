@@ -218,7 +218,7 @@ class VanillaCheck {
     private void verifyRetrogen() throws IOException {
         if (SharedConstants.getCurrentVersion().dataVersion().version() < 5116) return;
         var root = Path.of("retrogen");
-        for (String name : List.of("input", "edited")) {
+        for (String name : List.of("input", "edited", "expanded", "reduced")) {
             var chunk = read(root.resolve(name).resolve("region"), false);
             var resaved = Files.createDirectories(root.resolve(name + "-resaved").resolve("region"));
             try (var file = region(resaved); var output = file.getChunkDataOutputStream(origin)) {

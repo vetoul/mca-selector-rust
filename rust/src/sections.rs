@@ -7,6 +7,9 @@ use anyhow::{Context, Result, bail, ensure};
 use fastnbt::Value;
 use std::collections::HashMap;
 
+#[path = "section_biomes.rs"]
+mod section_biomes;
+
 type Tags = HashMap<String, Value>;
 const LISTS: &[&str] = &[
     "sections",
@@ -379,6 +382,9 @@ impl Sections {
         ensure!(span.min == other.min, "different dimension minimum heights");
         ensure!(span.grid == other.grid, "incompatible legacy biome grids");
         let (s, d) = (body(source)?, body(dest)?);
+        if layer == "region" && span.version >= crate::chunk_status::NOISE_BIOMES {
+            section_biomes::align(s, d, span.version)?;
+        }
         if layer == "poi" {
             if let Some(Value::Compound(entries)) = s.remove("Sections") {
                 let Value::Compound(to) = d
