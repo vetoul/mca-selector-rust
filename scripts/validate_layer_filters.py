@@ -102,9 +102,14 @@ def main():
     parser.add_argument("exe", type=Path)
     parser.add_argument("jar", type=Path, nargs="?")
     args = parser.parse_args()
-    tools = {"Rust": [args.exe.resolve()]}
+    # Keep the reference deterministic. The 2.9 JAR predates the concurrent
+    # merge fix in Querz/mcaselector#636. Exercise parallel Rust separately.
+    tools = {
+        "Rust": [args.exe.resolve(), "--process-threads", "1"],
+        "Rust-12": [args.exe.resolve(), "--process-threads", "12"],
+    }
     if args.jar:
-        tools["Java"] = ["java", "-jar", args.jar.resolve()]
+        tools["Java"] = ["java", "-jar", args.jar.resolve(), "--process-threads", "1"]
     with TemporaryDirectory() as directory:
         root = Path(directory)
         world = root / "sparse"
