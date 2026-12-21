@@ -99,6 +99,14 @@ def legacy_states(blocks):
     # the four sides. Start with north as the default target on placement.
     blocks["wall_sign"] = [68 * 16 + face for face in range(2, 6)]
 
+    # Old filters include reserved metadata zero for these blocks. Preserve
+    # every match, but write the valid default (north or an X-axis portal).
+    for name in ("chest", "trapped_chest", "ender_chest", "wall_banner", "portal", "nether_portal"):
+        variants = blocks[name]
+        preferred = (variants[0] // 16) * 16 + (1 if name.endswith("portal") else 2)
+        variants.remove(preferred)
+        variants.insert(0, preferred)
+
     # Unambiguous names for legacy blocks. Keep the historical aliases too.
     for new, old in {
         "redstone_wire": "redstone_dust", "spawner": "mob_spawner",
@@ -150,16 +158,23 @@ def original_names(base, blocks, states):
     # Never redefine a modern name such as grass or snow, or a Java alias.
     existing = {row.split()[1] for row in base.splitlines() if row.startswith("B ")}
     rows = []
-    for block in names:
-        name, number = block["name"], block["id"]
+    # The 1.12.2 client uses silver for these two light gray blocks.
+    original = {block["id"]: block["name"] for block in names}
+    original.update({227: "silver_shulker_box", 243: "silver_glazed_terracotta"})
+    # Metadata of each nonzero default state, checked by BlockDefaults112.java.
+    # Keep existing modern names and Java-compatible defaults in the base table.
+    defaults = {18: 8, 36: 2, 64: 3, 67: 3, 75: 5, 91: 2, 93: 2, 94: 2,
+                107: 2, 143: 4, 149: 2, 150: 2, 161: 8, 227: 1, 243: 2}
+    for number, name in original.items():
         if name in existing:
             continue
-        # Metadata 5 is an upright torch. An upper plant half resolves
-        # through the actual lower half, never just its metadata bits.
-        order = [5, 1, 2, 3, 4] if number == 75 else range(8 if number == 175 else 16)
-        values = [str(number * 16 + m) for m in order if f"{number}:{m}" in known]
-        if not values:
-            raise ValueError(f"No valid metadata for {name}")
+        # Upper plant halves are resolved through the actual lower half.
+        variants = [m for m in range(8 if number == 175 else 16) if f"{number}:{m}" in known]
+        default = defaults.get(number, 0)
+        if default not in variants:
+            raise ValueError(f"No valid default metadata for {name}")
+        variants.remove(default)
+        values = [str(number * 16 + m) for m in [default, *variants]]
         rows.append(f"B {name} " + " ".join(values))
     return "\n".join(sorted(rows)) + "\n"
 

@@ -619,11 +619,44 @@ mod tests {
             variants("golden_rail"),
             &[432, 433, 434, 435, 436, 437, 440, 441, 442, 443, 444, 445]
         );
-        assert_eq!(variants("wooden_door"), (1024..1036).collect::<Vec<_>>());
+        let door = variants("wooden_door");
+        assert_eq!(door[0], 1027);
+        let mut all = door.to_vec();
+        all.sort_unstable();
+        assert_eq!(all, (1024..1036).collect::<Vec<_>>());
+        for (name, state) in [
+            ("leaves", 18 * 16 + 8),
+            ("piston_extension", 36 * 16 + 2),
+            ("stone_stairs", 67 * 16 + 3),
+            ("lit_pumpkin", 91 * 16 + 2),
+            ("unpowered_repeater", 93 * 16 + 2),
+            ("powered_repeater", 94 * 16 + 2),
+            ("fence_gate", 107 * 16 + 2),
+            ("wooden_button", 143 * 16 + 4),
+            ("unpowered_comparator", 149 * 16 + 2),
+            ("powered_comparator", 150 * 16 + 2),
+            ("leaves2", 161 * 16 + 8),
+            ("silver_shulker_box", 227 * 16 + 1),
+            ("silver_glazed_terracotta", 243 * 16 + 2),
+        ] {
+            assert_eq!(variants(name)[0], state, "{name}");
+        }
         assert_eq!(
             variants("unlit_redstone_torch"),
             &[1205, 1201, 1202, 1203, 1204]
         );
+        for (name, id) in [
+            ("chest", 54),
+            ("ender_chest", 130),
+            ("trapped_chest", 146),
+            ("wall_banner", 177),
+            ("portal", 90),
+            ("nether_portal", 90),
+        ] {
+            let values = variants(name);
+            assert_eq!(values[0], id * 16 + if id == 90 { 1 } else { 2 });
+            assert!(values.contains(&(id * 16)), "keep reserved states readable");
+        }
         assert_eq!(variants("snow_layer"), variants("snow"));
         assert_eq!(variants("snow_block"), &[1280]);
         assert_eq!(variants("grass"), &[497]);

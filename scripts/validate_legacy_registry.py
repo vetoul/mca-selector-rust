@@ -1,10 +1,12 @@
 """Check every registered numeric block state on disposable 1.12 regions.
 
 Use the pinned PrismarineJS data/pc/common/legacy.json in the test guide.
-No Minecraft installation or Java runtime is required.
+Only the optional client cross-check needs a local Minecraft jar and JDK.
 """
 import argparse
+import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -88,7 +90,31 @@ def check_changes(root, cmd, source, names, states, registry):
         assert count == len(states) * 2
 
 
-def check_targets(exe, aliases):
+def client_registry(jar, classpath):
+    """Query the game's block registry and getMetaFromState(getDefaultState())."""
+    if hashlib.sha1(jar.read_bytes()).hexdigest() != "0f275bc1547d01fa5f56ba34bdc87d981ee12daf":
+        raise ValueError("Expected the official 1.12.2 client")
+    helper = Path(__file__).resolve().with_name("BlockDefaults112.java")
+    cp = os.pathsep.join([str(jar.resolve()), classpath])
+    with TemporaryDirectory() as tmp:
+        config = Path(tmp) / "log4j2.xml"
+        config.write_text('<Configuration><Loggers><Root level="off"/></Loggers></Configuration>',
+                          encoding="utf8")
+        text = subprocess.check_output(
+            ["java", "-Djava.awt.headless=true", f"-Dlog4j2.configurationFile={config.as_uri()}",
+             "-cp", cp, helper], cwd=tmp, timeout=60, encoding="utf8")
+    names, defaults = {}, {}
+    for line in text.splitlines():
+        if line.startswith("BLOCK "):
+            _, number, key, meta = line.split()
+            assert key.startswith("minecraft:") and int(number) not in names
+            names[int(number)] = key.removeprefix("minecraft:")
+            defaults[int(number)] = int(meta)
+    assert len(names) == len(set(names.values())) == 254
+    return names, defaults
+
+
+def check_targets(exe, targets, defaults):
     with TemporaryDirectory() as tmp:
         world = Path(tmp) / "input"
         source = world / REGION
@@ -96,7 +122,7 @@ def check_targets(exe, aliases):
         original = make_region([16])  # plain stone and a modded control
         source.write_bytes(original)
         stone, control = records(source)
-        for number, name in aliases.items():
+        for number, name in targets:
             out = Path(tmp) / name
             run(exe, "-w", world, "-m", "change", "-o", out,
                 "--fields", f"ReplaceBlocks=stone=minecraft:{name}")
@@ -104,22 +130,44 @@ def check_targets(exe, aliases):
             assert first[:2] == stone[:2] and second == control, name
             section, = parse(first[2])["Level"]["Sections"]
             assert bytes(section["Blocks"]) == bytes([number]) * 4096, name
-            expected = 5 if number == 75 else 0
+            expected = defaults.get(number, 0)
             assert bytes(section["Data"]) == bytes([expected * 17]) * 2048, name
         assert source.read_bytes() == original
 
 
-def check_original(exe, mapping, blocks):
+def check_original(exe, mapping, blocks, client, classpath):
     original = json.loads(checked(blocks, "4ff204c27ac0d8486ad126615ac19a1609e2df41"))
     table = Path(__file__).resolve().parents[1] / "rust/data/legacy.txt"
     current = {row.split()[1] for row in table.read_text().splitlines() if row.startswith("B ")}
-    aliases = {b["id"]: b["name"] for b in original if b["name"] not in current}
-    assert len(aliases) == 56
+    names = {b["id"]: b["name"] for b in original}
+    names.update({227: "silver_shulker_box", 243: "silver_glazed_terracotta"})
+    if client:
+        game, defaults = client_registry(client, classpath)
+        assert game == names, game.items() ^ names.items()
+        print("Matched 254 block names against the 1.12.2 client")
+    else:
+        defaults = {18: 8, 36: 2, 64: 3, 67: 3, 75: 5, 91: 2, 93: 2, 94: 2,
+                    107: 2, 143: 4, 149: 2, 150: 2, 161: 8, 227: 1, 243: 2}
+    aliases = {number: name for number, name in names.items() if name not in current}
+    assert len(aliases) == 58
     # Check all four-bit patterns. Reserved values are negative controls.
     cases = {state: aliases[block] if state in mapping else None
              for block in aliases for state in range(block * 16, block * 16 + 16)}
     check_states(exe, cases)
-    check_targets(exe, aliases)
+    # Reserved metadata zero remains readable, but must not be written.
+    more = [(54, "chest"), (130, "ender_chest"), (146, "trapped_chest"),
+            (177, "wall_banner"), (90, "portal"), (90, "nether_portal")]
+    if not client:
+        defaults.update({54: 2, 130: 2, 146: 2, 177: 2, 90: 1})
+    check_targets(exe, [*aliases.items(), *more], defaults)
+    count = 0
+    for data in (table, table.with_name("legacy_aliases.txt")):
+        for row in data.read_text(encoding="utf8").splitlines():
+            if row.startswith("B "):
+                _, name, first, *_ = row.split()
+                assert int(first) in mapping, (name, "reserved target", first)
+                count += 1
+    print(f"Checked {count} replacement defaults for reserved metadata")
     with TemporaryDirectory() as tmp:
         world = Path(tmp) / "input"
         source = world / REGION
@@ -132,7 +180,7 @@ def check_original(exe, mapping, blocks):
                                 timeout=60, capture_output=True)
         assert result.returncode and b"overlapping numeric" in result.stderr and not out.exists()
         assert source.read_bytes() == before
-    print(f"Checked {len(aliases)} original names, default states and overlapping rules")
+    print(f"Checked {len(aliases) + len(more)} written defaults and overlapping rules")
 
 
 def check_states(exe, mapping):
@@ -162,11 +210,16 @@ def main():
     parser.add_argument("exe", type=Path)
     parser.add_argument("mapping", type=Path)
     parser.add_argument("--original", type=Path, help="also verify the 1.12 blocks.json names")
+    parser.add_argument("--client-1122", type=Path, help="query the official 1.12.2 client registry")
+    parser.add_argument("--client-classpath", help="trusted absolute classpath for client dependencies")
     args = parser.parse_args()
+    if args.client_1122 or args.client_classpath:
+        if not (args.original and args.client_1122 and args.client_classpath):
+            parser.error("client check requires --original, --client-1122 and --client-classpath")
     mapping = registry(args.mapping)
     check_states(args.exe.resolve(), mapping)
     if args.original:
-        check_original(args.exe.resolve(), mapping, args.original)
+        check_original(args.exe.resolve(), mapping, args.original, args.client_1122, args.client_classpath)
 
 
 if __name__ == "__main__":
