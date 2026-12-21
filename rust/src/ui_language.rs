@@ -201,6 +201,10 @@ pub(crate) fn tr(value: &str) -> &str {
         .with_borrow(|t| t.labels.get(value).copied())
         .unwrap_or(value)
 }
+pub(super) fn region_error(message: &str, r: Region, error: &anyhow::Error) -> String {
+    format!("{}   ·   {}, {}   /   {error:#}", tr(message), r.0, r.1)
+}
+
 pub(super) fn selection_message(before: u64, after: u64) -> String {
     let delta = before.abs_diff(after);
     let sign = if after > before {
@@ -373,6 +377,25 @@ mod tests {
     }
 
     #[test]
+    fn translated_map_errors_preserve_coordinates_paths_and_cause() {
+        use super::{Region, region_error, set};
+        let path = r"C:\地图\region\r.-41.27.mca";
+        let error = anyhow::anyhow!("invalid tag 17").context(path);
+        for (index, language) in LANGUAGES.iter().enumerate() {
+            set(index);
+            for key in [
+                "Could not load map tile",
+                "Could not load structure markers",
+            ] {
+                let message = region_error(key, Region(-41, 27), &error);
+                assert_eq!(message.starts_with(key), index == 0, "{}", language.code);
+                assert!(message.ends_with(&format!("-41, 27   /   {path}: invalid tag 17")));
+            }
+        }
+        set(0);
+    }
+
+    #[test]
     fn selection_results_use_localized_counts_without_signed_overflow() {
         use super::{selection_message, set, tr};
         set(0);
@@ -483,6 +506,10 @@ mod tests {
                 "Select exactly two existing chunks to swap",
                 "Select exactly one existing chunk to inspect",
                 "Place copied chunks on the map first",
+                "Using factory defaults",
+                "Could not update recent worlds",
+                "Chunks to import",
+                "Outside world limits",
             ] {
                 assert_eq!(tr(key) == key, i == 0, "{} {key}", language.code);
             }

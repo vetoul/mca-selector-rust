@@ -350,12 +350,13 @@ impl Studio {
         let mut studio = Self::empty(trace, window, cx);
         studio.processing = processing::Panel::new(limits);
         studio.recent = crate::recent::list().unwrap_or_default();
-        if let Err(err) = preferences::Defaults::load(&mut studio) {
-            studio.error = true;
-            studio.status = format!("Using factory defaults   ·   {err}");
-        }
+        let preferences = preferences::Defaults::load(&mut studio);
         if let Some(i) = language {
             ui_language::set(i);
+        }
+        if let Err(err) = preferences {
+            studio.error = true;
+            studio.status = format!("{}   ·   {err}", tr("Using factory defaults"));
         }
         if let Some(startup) = startup {
             studio.open_startup(startup);
@@ -734,7 +735,11 @@ impl Studio {
                     {
                         image.markers = Some(result.unwrap_or_else(|e| {
                             self.error = true;
-                            self.status = format!("Structures {}, {}   /   {e:#}", r.0, r.1);
+                            self.status = ui_language::region_error(
+                                "Could not load structure markers",
+                                r,
+                                &e,
+                            );
                             Default::default()
                         }));
                     }
@@ -774,7 +779,8 @@ impl Studio {
                             Err(e) => {
                                 self.failed.insert(r);
                                 self.error = true;
-                                self.status = format!("Tile {}, {}   /   {e:#}", r.0, r.1);
+                                self.status =
+                                    ui_language::region_error("Could not load map tile", r, &e);
                             }
                         }
                     }
@@ -811,7 +817,11 @@ impl Studio {
             Ok(items) => self.recent = items,
             Err(e) => {
                 self.error = true;
-                self.status = format!("World ready   ·   Could not update recent worlds   ·   {e}");
+                self.status = format!(
+                    "{}   ·   {}   ·   {e}",
+                    tr("World ready"),
+                    tr("Could not update recent worlds")
+                );
             }
         }
     }
