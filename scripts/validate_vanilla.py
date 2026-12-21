@@ -15,6 +15,7 @@ import tempfile
 
 import nbtlib as nbt
 
+import validate_air
 from validate_anvil import REGION, parse, records
 from validate_layer_filters import coordinates, create
 import validate_mounts as mounts
@@ -242,6 +243,9 @@ def verify(args):
         generate_entities(root, args.exe.resolve())
         samples = [generate(root, args.exe.resolve(), shulkers, v) for v in (1343, 2230, 2730, 3465)]
         samples += [generate(root, args.exe.resolve(), mounted, v) for v in (1631, 2230, 2730, 3465)]
+        for version in validate_air.VERSIONS:
+            validate_air.generate(root, args.exe.resolve(), version)
+            samples.append(f"air-{version}")
         command = [str(Path(java).resolve()), "-Xmx2g", "-Djava.awt.headless=true", "-cp", cp, check, *samples]
         result = subprocess.run(command, cwd=root, timeout=180, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")

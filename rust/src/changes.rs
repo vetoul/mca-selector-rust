@@ -325,7 +325,14 @@ impl Changes {
                 changed = true;
             }
             let replaced = match &self.replacements {
-                Some(rules) => rules.replace(body, version, chunk, legacy, &mut records, sites)?,
+                Some(rules) => {
+                    rules.prepare_air(
+                        body,
+                        version,
+                        span.context("missing terrain dimensions")?,
+                    )?;
+                    rules.replace(body, version, chunk, legacy, &mut records, sites)?
+                }
                 None => false,
             };
             changed |= replaced;

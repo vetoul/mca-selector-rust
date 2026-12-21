@@ -34,6 +34,7 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BannerBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity;
@@ -180,6 +181,36 @@ class VanillaCheck {
         System.out.println("Verified " + root + " with " + live.size() + " live block entities");
     }
 
+    private static void checkAirSections(SerializableChunkData chunk, int version) {
+        int low = version < 2834 ? 0 : -4;
+        int high = version < 2834 ? 15 : 5;
+        int count = 0;
+        for (var section : chunk.sectionData()) {
+            int y = section.y();
+            if (y < low || y > high) continue;
+            var expected = y == 2 ? Blocks.STONE : Blocks.GLASS;
+            for (int i = 0; i < 4096; i++) {
+                var state = section.chunkSection().getBlockState(i & 15, i >> 8, (i >> 4) & 15);
+                if (state.getBlock() != expected) {
+                    throw new AssertionError(version + " section " + y + " index " + i + " got " + state);
+                }
+            }
+            count++;
+        }
+        check(count == high - low + 1, version);
+    }
+
+    private void verifyAir(Path root, int version) throws IOException {
+        var chunk = read(root.resolve("edited/region"), true);
+        checkAirSections(chunk, version);
+        var resaved = Files.createDirectory(root.resolve("resaved"));
+        try (var file = region(resaved); var output = file.getChunkDataOutputStream(origin)) {
+            NbtIo.write(chunk.write(), output);
+        }
+        checkAirSections(read(resaved, false), version);
+        System.out.println("Verified " + root + " through upgrade and second save");
+    }
+
     // A mixed edit invalidates the section. Let the game rescan actual edited
     // block states and check that it reuses each existing villager claim.
     private void verifyBedClaims(Path root, SerializableChunkData chunk) throws IOException {
@@ -257,8 +288,10 @@ class VanillaCheck {
                 verifyHomes(points, name.equals("moved") ? new BlockPos(93, 93, 74) : new BlockPos(61, 93, 122));
             }
             for (String sample : args) {
-                check(sample.matches("(shulkers|mounted)-[0-9]{4}"), sample);
-                test.verify(Path.of(sample), Integer.parseInt(sample.split("-")[1]));
+                check(sample.matches("(shulkers|mounted|air)-[0-9]{4}"), sample);
+                int version = Integer.parseInt(sample.split("-")[1]);
+                if (sample.startsWith("air-")) test.verifyAir(Path.of(sample), version);
+                else test.verify(Path.of(sample), version);
             }
         } finally {
             Util.shutdownExecutors();

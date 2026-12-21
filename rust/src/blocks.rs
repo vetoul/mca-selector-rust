@@ -74,6 +74,8 @@ pub(crate) fn split(input: &str, sep: char) -> Result<Vec<&str>> {
     Ok(parts)
 }
 
+#[path = "air_sections.rs"]
+mod air_sections;
 #[path = "block_change.rs"]
 mod block_change;
 use block_change::BlockChange;
