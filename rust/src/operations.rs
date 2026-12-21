@@ -342,19 +342,16 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
                 && (sections.is_some() || transfer.is_some_and(Transfer::cross_dimension)))
         {
             let codec = reader.decode(j, &mut buf, &mut nbt)?;
-            writer.encode(
-                &mut buf,
-                &transfer_record(
-                    &nbt,
-                    layer,
-                    origin,
-                    destination,
-                    sections,
-                    existing,
-                    transfer,
-                )?,
-                codec,
+            transfer_record(
+                &mut nbt,
+                layer,
+                origin,
+                destination,
+                sections,
+                existing,
+                transfer,
             )?;
+            writer.encode(&mut buf, &nbt, codec)?;
             new_record = true;
         } else if slots[i].is_some() && identities.contains(i) {
             let codec = reader.decode(j, &mut buf, &mut nbt)?;

@@ -398,17 +398,19 @@ impl Offset<'_> {
 /// targets stay in place. World imports and swaps use the source and destination
 /// dimensions to decide which of those targets to move.
 pub fn translate(data: &[u8], layer: &str, from: Coord, to: Coord) -> Result<Vec<u8>> {
-    transfer_record(data, layer, from, to, None, None, None)
+    let mut output = data.to_vec();
+    transfer_record(&mut output, layer, from, to, None, None, None)?;
+    Ok(output)
 }
 pub(crate) fn transfer_record(
-    data: &[u8],
+    data: &mut Vec<u8>,
     layer: &str,
     from: Coord,
     to: Coord,
     sections: Option<&Sections>,
     base: Option<&[u8]>,
     transfer: Option<&Transfer<'_>>,
-) -> Result<Vec<u8>> {
+) -> Result<()> {
     let structures = transfer.and_then(|tr| tr.structures.as_ref());
     let chunks = (
         to.0.checked_sub(from.0).context("offset overflow")?,
@@ -425,6 +427,9 @@ pub(crate) fn transfer_record(
             chunks.1.checked_mul(16).context("Z offset overflow")?,
         ),
     };
+    if layer == "region" && sections.is_none() && crate::nbt_wire::move_plain_terrain(data, to)? {
+        return Ok(());
+    }
     let mut value: Value = fastnbt::from_bytes(data)?;
     let mut edits = crate::nbt_wire::SectionEdits::default();
     let span = if let Some(slice) = sections {
@@ -493,5 +498,6 @@ pub(crate) fn transfer_record(
     if sections.is_some() && layer == "region" {
         span.refresh(crate::sections::body(&mut value)?)?;
     }
-    edits.encode(&value, data, base)
+    *data = edits.encode(&value, data, base)?;
+    Ok(())
 }

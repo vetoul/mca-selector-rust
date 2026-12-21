@@ -17,6 +17,9 @@ pub(crate) use list_types::{IndexEdit, ListEdit};
 #[path = "query_fields.rs"]
 mod query_fields;
 pub(crate) use query_fields::Fields;
+#[path = "terrain_position.rs"]
+mod terrain_position;
+pub(crate) use terrain_position::move_plain_terrain;
 #[path = "terrain_actors.rs"]
 mod terrain_actors;
 pub(crate) use terrain_actors::skip_terrain_actors;
