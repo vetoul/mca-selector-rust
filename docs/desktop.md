@@ -106,6 +106,8 @@ On Windows, **Check for updates** requests the public list of releases from GitH
 
 Click a field to select its contents. Click again to place the caret, double-click a word or drag to select a range. Ctrl+Left and Ctrl+Right move by word. Hold Shift to extend the selection. Ctrl+Z and Ctrl+Y undo or redo typing within the field. Esc restores the original text.
 
+In a filter, change command, field value or overlay script, press **Shift+Enter** for a new line. Enter keeps its usual action, which can run the filter or apply an overlay. The active field shows up to six lines. Use ↑ and ↓ to move between lines, Home and End for the current line, or Ctrl+Home and Ctrl+End for the entire field. Hold Shift while moving to select across lines.
+
 ## Select and filter chunks
 
 The world name and selection count stay visible as you scroll the filter controls. Use the mouse wheel, drag the scrollbar or click the track to jump. The selection count includes only generated chunks. In a large world, **<0.1%** means at least one chunk is selected and **>99.9%** means some chunks are still unselected. Only a complete selection shows **100.0%**.

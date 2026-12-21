@@ -6,6 +6,8 @@ mod field_canvas;
 mod native_input;
 #[path = "text_edit.rs"]
 mod text_edit;
+#[path = "text_lines.rs"]
+mod text_lines;
 
 use field_canvas::Geometry;
 use text_edit::{Buffer, Caret};
@@ -48,6 +50,7 @@ pub(super) struct Editing {
     buffer: Buffer,
     geometry: Geometry,
     dragging: bool,
+    column: Option<usize>,
 }
 
 impl Studio {
@@ -87,6 +90,7 @@ impl Studio {
             original,
             geometry: Geometry::default(),
             dragging: false,
+            column: None,
         });
     }
 
@@ -158,6 +162,13 @@ impl Studio {
                     edit,
                     self.focus.clone(),
                     cx.entity(),
+                    match kind {
+                        Field::Query => Some(ScrollPanel::Selection),
+                        Field::Changes | Field::ChangeValue => Some(ScrollPanel::Tools),
+                        Field::OverlayData => Some(ScrollPanel::View),
+                        _ => None,
+                    }
+                    .map(|panel| self.panel_scroll(panel).clone()),
                 ));
         } else {
             let end = value
@@ -250,6 +261,9 @@ impl Studio {
         let value = self.text(edit.field);
         let ctrl = k.modifiers.control && !k.modifiers.alt;
         let shift = k.modifiers.shift;
+        if !matches!(k.key.as_str(), "up" | "down") {
+            edit.column = None;
+        }
         let buffer = &mut edit.buffer;
         let mut result = Ok(());
         let mut changed = false;
@@ -258,7 +272,16 @@ impl Studio {
                 *value = edit.original;
                 return;
             }
+            "enter" if shift && !ctrl && edit.field.multiline() => {
+                // Handle this once even when the platform supplies a newline
+                // to the native input handler after the key event.
+                cx.stop_propagation();
+                let newline = if value.contains("\r\n") { "\r\n" } else { "\n" };
+                result = buffer.insert(value, None, newline, true, false, None);
+                changed = true;
+            }
             "enter" => {
+                cx.stop_propagation();
                 self.submit(edit.field, win, cx);
                 return;
             }
@@ -289,6 +312,22 @@ impl Studio {
                 changed = true;
             }
             "left" | "right" => buffer.caret.move_by(value, k.key == "left", ctrl, shift),
+            "up" | "down" if !ctrl && edit.field.multiline() => {
+                let pos =
+                    text_lines::vertical(value, buffer.caret.head, k.key == "up", &mut edit.column);
+                buffer.caret.go(pos, shift);
+            }
+            "home" | "end" if !ctrl && edit.field.multiline() => {
+                let line = text_lines::current(value, buffer.caret.head);
+                buffer.caret.go(
+                    if k.key == "home" {
+                        line.start
+                    } else {
+                        line.end
+                    },
+                    shift,
+                );
+            }
             "home" | "end" => buffer
                 .caret
                 .go(if k.key == "home" { 0 } else { value.len() }, shift),
@@ -337,6 +376,160 @@ mod tests {
         assert_eq!(updated.paste, original.paste);
         cx.simulate_keystrokes("escape");
         assert_eq!(colors(cx), original);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires a Windows GPU for native GPUI text and frame readback"]
+    fn compact_script_editor() -> anyhow::Result<()> {
+        use super::super::{Action, compact_layout, map_controls::Section, ui_language};
+        use super::ScrollPanel;
+        use anyhow::ensure;
+        use gpui::{AppContext, Keystroke};
+        use mca_selector::overlay::{Metric, Overlay};
+        compact_layout::compact_async("MCA_SELECTOR_SCRIPT_FRAMES", async |cx, handle, output| {
+            let temp = tempfile::tempdir()?;
+            let folder = temp.path().join("Script test");
+            mca_selector::fixture::generate(&folder, 1, false)?;
+            let world = Arc::new(super::World::open(&folder)?);
+            let source = "Script: // Activity\r\nlet t = region.getLong(\r\n    \"InhabitedTime\"\r\n);\r\n\r\n// 最近の訪問\r\nt < 1200";
+            mca_selector::query::Query::parse(source)?;
+            let change = source.replace("t < 1200", "region.putLong(\"ticks\", t);");
+            let overlay = source
+                .trim_start_matches("Script: ")
+                .replace("t < 1200", "t");
+            for (field, scroll, script, source) in [
+                (Field::Query, ScrollPanel::Selection, "query", source),
+                (
+                    Field::Changes,
+                    ScrollPanel::Tools,
+                    "change",
+                    change.as_str(),
+                ),
+                (
+                    Field::OverlayData,
+                    ScrollPanel::View,
+                    "overlay",
+                    overlay.as_str(),
+                ),
+            ] {
+                for (index, lang) in crate::language::LANGUAGES.iter().enumerate() {
+                    cx.update_window(handle, |root, win, cx| -> anyhow::Result<()> {
+                        let studio = root.downcast::<Studio>().unwrap();
+                        studio.update(cx, |s, cx| {
+                            ui_language::set(index);
+                            s.accept_index(world.clone());
+                            s.tools_open = field == Field::Changes;
+                            s.map.open = field == Field::OverlayData;
+                            if s.map.open {
+                                s.map.section = Section::Overlay;
+                                s.map.overlay = Overlay::preset(Metric::Script);
+                            }
+                            *s.text(field) = source.to_owned();
+                            s.panel_scroll(scroll).set_offset(Default::default());
+                            s.act(Action::Edit(field), win, cx);
+                        });
+                        win.draw(cx).clear(cx);
+                        for (name, key, pos) in [
+                            ("top", "ctrl-home", 0),
+                            ("bottom", "ctrl-end", source.len()),
+                        ] {
+                            win.dispatch_keystroke(Keystroke::parse(key)?, cx);
+                            win.draw(cx).clear(cx);
+                            win.draw(cx).clear(cx);
+                            let s = studio.read(cx);
+                            let edit = s.editing.as_ref().unwrap();
+                            ensure!(
+                                edit.buffer.caret.head == pos && s.field_value(field).1 == source
+                            );
+                            let caret = edit.geometry.bounds(pos..pos).unwrap();
+                            let panel = s.panel_scroll(scroll).bounds();
+                            ensure!(
+                                caret.top() >= panel.top() && caret.bottom() <= panel.bottom(),
+                                "hidden {script} {name} caret {caret:?} in {panel:?}"
+                            );
+                            let image = win.render_to_image()?;
+                            if let Some(dir) = &output {
+                                image
+                                    .save(dir.join(format!("{}-{script}-{name}.png", lang.code)))?;
+                            }
+                        }
+                        win.dispatch_keystroke(Keystroke::parse("shift-enter")?, cx);
+                        ensure!(studio.read(cx).field_value(field).1 == &format!("{source}\r\n"));
+                        win.dispatch_keystroke(Keystroke::parse("escape")?, cx);
+                        ensure!(
+                            studio.read(cx).field_value(field).1 == source
+                                && studio.read(cx).editing.is_none()
+                        );
+                        Ok(())
+                    })??;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    #[gpui::test]
+    fn multiline_scripts_move_select_insert_and_cancel(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(temp.path().join("region")).unwrap();
+        let world = super::World::open(temp.path()).unwrap();
+        let original = "Script: 1\r\n雪\r\nlast line";
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut studio = Studio::empty(None, window, cx);
+            studio.world = Some(Arc::new(world));
+            studio.filter.query = original.into();
+            studio.edit(Field::Query);
+            studio
+        });
+        let query = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.filter.query.clone());
+        let range = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |v, _| v.editing.as_ref().unwrap().buffer.caret.range())
+        };
+        let pos = |cx: &mut VisualTestContext, i: usize| {
+            view.read_with(cx, |v, _| {
+                v.editing
+                    .as_ref()
+                    .unwrap()
+                    .geometry
+                    .bounds(i..i)
+                    .unwrap()
+                    .center()
+            })
+        };
+        let last = original.find("last").unwrap();
+        let snow = pos(cx, original.find('雪').unwrap());
+        cx.simulate_mouse_down(snow, gpui::MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(snow, gpui::MouseButton::Left, Default::default());
+        assert_eq!(range(cx), 11..11);
+        let from = pos(cx, 8);
+        let to = pos(cx, last + 4);
+        assert!(from.y < to.y);
+        cx.simulate_mouse_down(from, gpui::MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(to, gpui::MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(to, gpui::MouseButton::Left, Default::default());
+        assert_eq!(&original[range(cx)], "1\r\n雪\r\nlast");
+        cx.simulate_keystrokes("shift-enter");
+        assert_eq!(query(cx), "Script: \r\n line");
+        cx.simulate_keystrokes("ctrl-z ctrl-home right right right down down");
+        assert_eq!(range(cx), last + 3..last + 3);
+        cx.simulate_keystrokes("home shift-end");
+        assert_eq!(&original[range(cx)], "last line");
+        cx.simulate_keystrokes("up home shift-end");
+        assert_eq!(&original[range(cx)], "雪");
+        cx.simulate_keystrokes("ctrl-end shift-enter");
+        cx.simulate_input("tail");
+        assert_eq!(query(cx), format!("{original}\r\ntail"));
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input(&"abc\n".repeat(1000));
+        assert!(view.read_with(cx, |v, _| {
+            v.editing.as_ref().unwrap().geometry.bounds(0..0).is_none()
+        }));
+        cx.simulate_keystrokes("ctrl-home shift-down");
+        assert_eq!(range(cx), 0..4);
+        assert!(pos(cx, 0).y < pos(cx, 4).y);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(query(cx), original);
     }
 
     #[gpui::test]

@@ -17,6 +17,7 @@ impl Studio {
         let Some(mut edit) = self.editing.take() else {
             return;
         };
+        edit.column = None;
         let result = edit.buffer.insert(
             self.text(edit.field),
             range,
@@ -70,6 +71,7 @@ impl EntityInputHandler for Studio {
         };
         let selection = Caret::select(bytes(self.field_value(edit.field).1, units));
         if let Some(edit) = &mut self.editing {
+            edit.column = None;
             edit.buffer.caret = selection;
             cx.notify();
         }
@@ -131,7 +133,7 @@ impl EntityInputHandler for Studio {
     ) -> Option<usize> {
         let edit = self.editing.as_ref()?;
         let text = self.field_value(edit.field).1;
-        let pos = text.floor_char_boundary(edit.geometry.hit(point.x)?.min(text.len()));
+        let pos = text.floor_char_boundary(edit.geometry.hit(point)?.min(text.len()));
         Some(text[..pos].encode_utf16().count())
     }
 

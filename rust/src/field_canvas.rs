@@ -1,22 +1,32 @@
-//! Draw only the visible part of long queries. Keep the shaped line for
+//! Shape only the visible rows of long queries and keep their glyphs for
 //! hit testing and native composition windows, including fallback fonts.
 use super::*;
 use gpui::{Bounds, Pixels, ShapedLine, TextAlign, TextRun};
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
 #[derive(Clone, Default)]
-pub(super) struct Geometry(Rc<RefCell<Option<Line>>>);
+pub(super) struct Geometry {
+    lines: Rc<RefCell<Vec<Line>>>,
+    last_view: Rc<Cell<Option<(Caret, Pixels, Pixels)>>>,
+}
 
 struct Line {
     glyphs: ShapedLine,
+    row: Range<usize>,
     start: usize,
     origin: Point<Pixels>,
     height: Pixels,
 }
 
 impl Line {
+    fn overlaps(&self, range: &Range<usize>) -> bool {
+        !range.is_empty() && range.start <= self.row.end && range.end > self.row.start
+    }
     fn x(&self, pos: usize) -> Pixels {
-        self.origin.x + self.glyphs.x_for_index(pos.saturating_sub(self.start))
+        self.origin.x
+            + self
+                .glyphs
+                .x_for_index(pos.saturating_sub(self.start).min(self.glyphs.len()))
     }
     fn bounds(&self, range: Range<usize>) -> Bounds<Pixels> {
         let x = self.x(range.start);
@@ -29,12 +39,30 @@ impl Line {
 
 impl Geometry {
     pub fn bounds(&self, range: Range<usize>) -> Option<Bounds<Pixels>> {
-        self.0.borrow().as_ref().map(|line| line.bounds(range))
+        let lines = self.lines.borrow();
+        let line = lines
+            .iter()
+            .find(|line| (line.row.start..=line.row.end).contains(&range.start))
+            .or_else(|| lines.iter().find(|line| line.overlaps(&range)))?;
+        Some(line.bounds(range.start..range.end.min(line.row.end)))
     }
-    pub fn hit(&self, x: Pixels) -> Option<usize> {
-        let current = self.0.borrow();
-        let line = current.as_ref()?;
-        Some(line.start + line.glyphs.closest_index_for_x(x - line.origin.x))
+    pub fn hit(&self, pos: Point<Pixels>) -> Option<usize> {
+        let lines = self.lines.borrow();
+        let line = lines
+            .iter()
+            .find(|line| pos.y < line.origin.y + line.height)
+            .or_else(|| lines.last())?;
+        let x = pos.x - line.origin.x;
+        let mut offset = line.glyphs.closest_index_for_x(x);
+        // GPUI returns the end immediately past the final glyph's origin
+        // on longer lines. Split that glyph at its midpoint, too.
+        if offset == line.glyphs.len()
+            && let Some(last) = line.glyphs.index_for_x(x)
+            && x - line.glyphs.x_for_index(last) <= line.glyphs.width - x
+        {
+            offset = last;
+        }
+        Some(line.start + offset)
     }
 }
 
@@ -61,6 +89,7 @@ pub(super) fn active_field(
     edit: &Editing,
     focus: FocusHandle,
     view: Entity<Studio>,
+    panel: Option<ScrollHandle>,
 ) -> impl IntoElement + use<> {
     let caret = edit.buffer.caret;
     let selection = caret.range();
@@ -71,52 +100,117 @@ pub(super) fn active_field(
     } else {
         caret.head.min(value.len())
     };
-    let (start, text) = excerpt(value, value.floor_char_boundary(head));
+    let first = geometry
+        .lines
+        .borrow()
+        .first()
+        .map_or(0, |line| line.row.start);
+    let rows = text_lines::visible(value, head, first);
+    let height = px(20.);
+    let total = height * rows.len() as f32;
+    let visible: Vec<_> = rows
+        .into_iter()
+        .map(|row| {
+            let local = head.saturating_sub(row.start).min(row.len());
+            let cursor = (row.start..=row.end).contains(&head);
+            let (offset, text) = excerpt(&value[row.clone()], if cursor { local } else { 0 });
+            let start = row.start + offset;
+            (row, start, text, cursor)
+        })
+        .collect();
+    let previous = geometry.last_view.clone();
     div().w_full().min_w_0().overflow_hidden().child(
         canvas(
-            |_, _, _| {},
+            move |bounds, win, _| {
+                if let Some(panel) = panel {
+                    let view = panel.bounds();
+                    let state = (caret, total, view.size.height);
+                    if previous.replace(Some(state)) == Some(state) || view.size.height <= px(0.) {
+                        return;
+                    }
+                    // Reveal the expanded field when typing or moving the caret.
+                    // Leave a manual scroll alone between edits.
+                    let margin = px(10.);
+                    let shift = if bounds.bottom() + margin > view.bottom() {
+                        view.bottom() - bounds.bottom() - margin
+                    } else if bounds.top() - margin < view.top() {
+                        view.top() - bounds.top() + margin
+                    } else {
+                        return;
+                    };
+                    let at = panel.offset();
+                    let y = (at.y + shift).clamp(-panel.max_offset().y, px(0.));
+                    if y != at.y {
+                        panel.set_offset(point(at.x, y));
+                        win.on_next_frame(|win, _| win.refresh());
+                    }
+                }
+            },
             move |bounds, _, window, cx| {
                 window.handle_input(&focus, ElementInputHandler::new(bounds, view), cx);
-                let run = TextRun {
-                    len: text.len(),
-                    font: font("Consolas"),
-                    color: rgb(FG).into(),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                let glyphs = window.text_system().shape_line(text, px(13.), &[run], None);
-                let x = glyphs.x_for_index(head - start);
-                let scroll = (x - bounds.size.width + px(3.)).max(px(0.));
-                let line = Line {
-                    glyphs,
-                    start,
-                    origin: point(bounds.origin.x - scroll, bounds.origin.y),
-                    height: bounds.size.height,
-                };
-                if !selection.is_empty() {
-                    window.paint_quad(fill(line.bounds(selection.clone()), rgb(0x265f69)));
+                let mut lines = geometry.lines.borrow_mut();
+                lines.clear();
+                for (index, (row, start, text, cursor)) in visible.into_iter().enumerate() {
+                    let run = TextRun {
+                        len: text.len(),
+                        font: font("Consolas"),
+                        color: rgb(FG).into(),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let glyphs = window.text_system().shape_line(text, px(13.), &[run], None);
+                    let scroll = if cursor {
+                        let x = glyphs.x_for_index(head - start);
+                        (x - bounds.size.width + px(3.)).max(px(0.))
+                    } else {
+                        px(0.)
+                    };
+                    let line = Line {
+                        glyphs,
+                        start,
+                        row,
+                        origin: point(
+                            bounds.origin.x - scroll,
+                            bounds.origin.y + height * index as f32,
+                        ),
+                        height,
+                    };
+                    if line.overlaps(&selection) {
+                        let mut area = line.bounds(selection.clone());
+                        if selection.end > line.row.end {
+                            // Include the selected line break on empty rows too.
+                            area.size.width += px(5.);
+                        }
+                        window.paint_quad(fill(area, rgb(0x265f69)));
+                    }
+                    if let Err(e) = line.glyphs.paint(
+                        line.origin,
+                        line.height,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    ) {
+                        eprintln!("Cannot draw text input: {e}");
+                    }
+                    if let Some(part) = &mark
+                        && line.overlaps(part)
+                    {
+                        let mut underline = line.bounds(part.clone());
+                        underline.origin.y += line.height - px(1.);
+                        underline.size.height = px(1.);
+                        window.paint_quad(fill(underline, rgb(ACCENT)));
+                    }
+                    if cursor && selection.is_empty() {
+                        window.paint_quad(fill(line.bounds(selection.clone()), rgb(ACCENT)));
+                    }
+                    lines.push(line);
                 }
-                if let Err(e) =
-                    line.glyphs
-                        .paint(line.origin, line.height, TextAlign::Left, None, window, cx)
-                {
-                    eprintln!("Cannot draw text input: {e}");
-                }
-                if let Some(part) = mark {
-                    let mut underline = line.bounds(part);
-                    underline.origin.y += line.height - px(1.);
-                    underline.size.height = px(1.);
-                    window.paint_quad(fill(underline, rgb(ACCENT)));
-                }
-                if selection.is_empty() {
-                    window.paint_quad(fill(line.bounds(selection), rgb(ACCENT)));
-                }
-                *geometry.0.borrow_mut() = Some(line);
             },
         )
         .w_full()
-        .h(px(20.)),
+        .h(total),
     )
 }
 
@@ -130,7 +224,7 @@ impl Studio {
         let Some(edit) = self.editing.as_ref() else {
             return;
         };
-        let Some(pos) = edit.geometry.hit(e.position.x) else {
+        let Some(pos) = edit.geometry.hit(e.position) else {
             return;
         };
         let text = self.field_value(edit.field).1;
@@ -142,6 +236,7 @@ impl Studio {
             _ => caret = Caret::select(0..text.len()),
         }
         if let Some(edit) = self.editing.as_mut() {
+            edit.column = None;
             edit.buffer.caret = caret;
             edit.buffer.marked = None;
             edit.dragging = e.click_count == 1;
@@ -159,12 +254,13 @@ impl Studio {
         let Some(edit) = self.editing.as_ref().filter(|v| v.dragging) else {
             return;
         };
-        let Some(pos) = edit.geometry.hit(e.position.x) else {
+        let Some(pos) = edit.geometry.hit(e.position) else {
             return;
         };
         let text = self.field_value(edit.field).1;
         let pos = text.floor_char_boundary(pos.min(text.len()));
         if let Some(edit) = self.editing.as_mut() {
+            edit.column = None;
             edit.buffer.caret.go(pos, true);
         }
         win.notify_text_selection_changed(&self.focus);
