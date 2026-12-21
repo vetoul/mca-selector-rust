@@ -55,11 +55,13 @@ The current build ran 4.91× as fast as Java on this export. The two Rust timing
 
 ## Status filters after preview 18
 
-On the 4,194,304-chunk fixture, the first indexed search took 2,105 ms. Changing the status filter then took a median **4.43 ms** with the desktop index and **2,651.57 ms** with a fresh Rust scan. Both paths used 12 workers and returned identical selections for all 11 queries. Every generated chunk has status `minecraft:full`, so the index stored one constant per region in 163,840 bytes. Mixed regions need up to one extra byte per generated chunk.
+On the 4,194,304-chunk fixture, the first indexed search took 2,242 ms. Changing the status filter then took a median **4.54 ms** with the desktop index and **2,674.91 ms** with a fresh Rust scan. Both paths used 12 workers and returned identical selections for all 15 queries, including exact names and a list of stages. Every generated chunk has status `minecraft:full`, so the index stored one constant per region in 163,840 bytes. Mixed regions need up to one extra byte per generated chunk.
 
-The test alternates launch order for ten pairs after a warmup pair. It checks each region’s mask and includes file revision checks on the indexed path. Times exclude drawing and CSV output. Use the `time_threshold_edits` command below with `time_status_edits` in its place.
+The test alternates execution order for 14 pairs after a warmup pair. It checks each region’s mask and includes file revision checks on the indexed path. Times exclude drawing and CSV output. Use the `time_threshold_edits` command below with `time_status_edits` in its place.
 
-The command line always scans the requested chunks. On a separate 147,456-chunk sample, `Status = full` took a median **325.50 ms** with the new filter, **341.06 ms** at `bbcf1b3` and **1,564.84 ms** with Java 2.9. Median peak working sets were 6.69, 6.70 and 702.37 MiB. The two Rust builds used `--no-default-features`. All 21 sorted CSVs contained the same 144 complete regions. The test used one worker, a warmup and all six launch orders on the Windows system below.
+A [hidden Windows test](testing.md#desktop-workflows) includes the background job and the completed GPUI draw. On the same 4,194,304 chunks, **Run filter** took 2,589 ms on first use and a median **6.11 ms** for ten edits. The map was already open at detail zoom. Timings exclude frame readback and monitor presentation. The test checked map pixels and selection counts after every edit, Undo and Redo.
+
+The command line always scans the requested chunks. On a separate 147,456-chunk sample, `Status = full` took a median **343.28 ms** with the new filter, **345.68 ms** at `b864803` and **1,611.98 ms** with Java 2.9. Median peak working sets were 6.70, 6.70 and 700.49 MiB. The Rust timings overlap. Both were about 4.7 times as fast as Java on this sample. The two Rust builds used `--no-default-features`. All 21 sorted CSVs contained the same 144 complete regions. The test used one worker, a warmup and all six launch orders on the Windows system below.
 
 ```powershell
 & $rust -m fixture --side 12 -o statuses

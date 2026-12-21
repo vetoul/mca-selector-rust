@@ -359,6 +359,10 @@ fn time_status_edits() -> Result<()> {
         ("!(Status = terrain OR Status = features)", true),
         ("Status != full AND Status != spawn", false),
         ("Status = full AND Status != noise_biomes", true),
+        ("Status = 'full'", false),
+        ("Status = 'minecraft:full'", true),
+        ("Status != 'minecraft:full'", false),
+        ("Status intersects \"empty,full\"", true),
     ];
     time_scale_filters(cases, |world, selected, all| {
         for (&region, occupied) in &world.regions {
@@ -410,12 +414,13 @@ fn time_scale_filters<S: AsRef<str>, T>(
         verify(&world, &results[1], expected);
     }
     for mut elapsed in elapsed {
-        assert_eq!(elapsed.len(), 10);
+        assert!(!elapsed.is_empty());
         elapsed.sort_by(f64::total_cmp);
+        let last = elapsed.len() - 1;
         eprintln!(
             "Median {:.2} ms, max {:.2} ms",
-            (elapsed[4] + elapsed[5]) / 2.,
-            elapsed[9]
+            (elapsed[last / 2] + elapsed[elapsed.len() / 2]) / 2.,
+            elapsed[last]
         );
     }
     Ok(())
@@ -610,8 +615,18 @@ fn status_filters_keep_custom_names_and_exact_spelling_distinct() -> Result<()> 
         ("Status=full", &[0, 2][..], true),
         ("Status=minecraft:full", &[0, 2], true),
         ("Status!='mod:phase'", &[0, 2, 3, 5, 7, 63, 64], false),
-        ("Status='full'", &[2], false),
-        ("Status='minecraft:full'", &[0], false),
+        ("Status='full'", &[2], true),
+        ("Status='minecraft:full'", &[0], true),
+        ("Status='minecraft:noise_biomes'", &[7], true),
+        (
+            "Status!='minecraft:empty'",
+            &[0, 2, 3, 5, 7, 63, 1023],
+            true,
+        ),
+        ("Status='full' OR Status='minecraft:empty'", &[2, 64], true),
+        ("Status=full AND Status!='full'", &[0], true),
+        ("Status='mod:full'", &[3], false),
+        ("Status='minecraft:minecraft:full'", &[], false),
         ("Status=mod:full", &[3], false),
         ("Status=mod:phase", &[1023], false),
         ("Status=noise_biomes", &[7], true),
@@ -621,7 +636,9 @@ fn status_filters_keep_custom_names_and_exact_spelling_distinct() -> Result<()> 
             &[3, 5, 63, 64, 1023],
             true,
         ),
-        ("Status intersects \"full,empty\"", &[0, 2, 63, 64], false),
+        ("Status intersects \"full,empty\"", &[0, 2, 63, 64], true),
+        ("Status contains \"full,empty\"", &[], true),
+        ("Status intersects \"full,mod:phase\"", &[0, 2, 1023], false),
     ] {
         let query = Query::parse(text)?;
         for limit in [None, Some(&scope)] {

@@ -124,7 +124,7 @@ Before trimming, choose **Options → Deselect partial structures** to keep a st
 
 During a scan, the status bar shows the current operation and how many regions have been checked. **Linking structures** means all regions have been read and the editor is following the links between them. Press **Esc** to discard the pending result.
 
-To compare generation stages, run `Status = full` across the dimension. Try `Status = noise_biomes` or `Status != full` next. These can reuse the same index. For the exact spelling stored in NBT, use `Status = "'full'"` or `Status = "'minecraft:full'"`. Exact spellings and custom names read the chunks directly.
+To compare generation stages, run `Status = full` across the dimension. Try `Status = noise_biomes` or `Status != full` next. These can reuse the same index. For the exact spelling stored in NBT, use `Status = "'full'"` or `Status = "'minecraft:full'"`. Both spellings of built-in stages share the same index. Queries for custom names read chunks directly.
 
 To try several ranges, run a filter on one numeric field across the whole dimension. You can then change either bound, add comparisons on the same field or combine them with **AND**, **OR** and **NOT**. For example, try `InhabitedTime >= 400 AND InhabitedTime < 1200`, then change 1200 to 2400.
 

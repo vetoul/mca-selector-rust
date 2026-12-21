@@ -95,6 +95,7 @@ impl Op {
 enum Test {
     Number(String, Op, i64),
     Names(String, Op, Vec<String>),
+    Stages(index::Stages),
     ExactStatus(bool, String),
     Custom(bool, Box<Program>),
     Circle(bool, Vec<(i32, i32, i32)>),
@@ -220,14 +221,17 @@ impl Test {
                 let name = value.trim();
                 if let Some(exact) = name.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
                     ensure!(!exact.is_empty(), "empty name");
-                    return Ok(Test::ExactStatus(op == Op::Eq, exact.to_owned()));
+                    return Ok(match index::Stages::single(op, exact, true) {
+                        Some(stages) => Test::Stages(stages),
+                        None => Test::ExactStatus(op == Op::Eq, exact.to_owned()),
+                    });
                 }
                 let name = short(name);
                 ensure!(!name.is_empty(), "empty name");
-                match index::status_code(name) {
-                    Some(code) => Ok(Test::Number(field, op, code)),
-                    None => Ok(Test::Names(field, op, vec![name.to_owned()])),
-                }
+                Ok(match index::Stages::single(op, name, false) {
+                    Some(stages) => Test::Stages(stages),
+                    None => Test::Names(field, op, vec![name.to_owned()]),
+                })
             }
             "palette" | "biome" | "status" | "entities" | "structures" | "structurestarts" => {
                 let names: Vec<_> = value
@@ -242,6 +246,11 @@ impl Test {
                     })
                     .collect();
                 ensure!(names.iter().all(|n| !n.is_empty()), "empty name");
+                if field == "status"
+                    && let Some(stages) = index::Stages::aliases(op, &names)
+                {
+                    return Ok(Test::Stages(stages));
+                }
                 Ok(Test::Names(field, op, names))
             }
             "inhabitedtime" | "lastupdate" | "dataversion" | "timestamp" | "xpos" | "ypos"
@@ -440,7 +449,6 @@ impl<'a> Record<'a> {
             "status" => self
                 .fields
                 .status()
-                .map(short)
                 .and_then(index::status_code)
                 .unwrap_or(0),
             "border" => {
@@ -555,6 +563,7 @@ impl Test {
             }
             Test::Number(field, op, v) => op.compare(r.number(field), *v),
             Test::Circle(..) | Test::Selection(..) | Test::Player(..) => self.position(r.x, r.z),
+            Test::Stages(stages) => stages.matches(r.number("status")),
             Test::ExactStatus(equal, value) => {
                 *equal == (r.fields.status() == Some(value.as_str()))
             }

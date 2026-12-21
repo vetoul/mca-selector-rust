@@ -1,19 +1,59 @@
 //! Keep one compressed column for the open desktop world. Never reuse results
 //! across reloads or run a wider scan just to populate this index.
+use super::syntax::STATUS_NAMES;
 use super::{Expr, Mask, Op, Phase, Progress, Query, Region, Selection, Test, World};
 use anyhow::{Result, ensure};
 use rayon::prelude::*;
 use std::mem::size_of_val;
 use std::sync::{Arc, Mutex, Weak};
 
-/// Stable only for the lifetime of the open world. A single byte covers
-/// all known status names. Zero represents both absent tags and other
-/// names, so only queries for known names may use these codes.
-pub(super) fn status_code(name: &str) -> Option<i64> {
-    super::syntax::STATUS_NAMES
+// Two codes per known stage distinguish the bare and namespaced forms.
+// Code zero groups missing and custom values. Never index a query that
+// would have to distinguish them.
+const _: () = assert!(2 * STATUS_NAMES.len() < u64::BITS as usize);
+
+fn bare_code(name: &str) -> Option<i64> {
+    STATUS_NAMES
         .iter()
         .position(|&s| s == name)
-        .map(|i| i as i64 + 1)
+        .map(|i| 2 * i as i64 + 1)
+}
+
+pub(super) fn status_code(name: &str) -> Option<i64> {
+    let bare = super::short(name);
+    Some(bare_code(bare)? + i64::from(name != bare))
+}
+
+/// A bit per stored code. Compile the match once for direct scans and cached rows.
+pub(super) struct Stages(u64);
+
+impl Stages {
+    pub(super) fn single(op: Op, name: &str, exact: bool) -> Option<Self> {
+        let bits = if exact {
+            1u64 << status_code(name)?
+        } else {
+            0b11u64 << bare_code(name)?
+        };
+        Some(Self(if op == Op::Eq { bits } else { !bits }))
+    }
+
+    pub(super) fn aliases(op: Op, names: &[String]) -> Option<Self> {
+        if !names.iter().all(|n| bare_code(n).is_some()) {
+            return None;
+        }
+        let includes = |name: &str| op.names(names, |n| n == name, || names.len() == 1);
+        let mut bits = u64::from(includes(""));
+        for (i, stage) in STATUS_NAMES.iter().enumerate() {
+            if includes(stage) {
+                bits |= 0b11 << (2 * i + 1);
+            }
+        }
+        Some(Self(bits))
+    }
+
+    pub(super) fn matches(&self, code: i64) -> bool {
+        self.0 & (1 << code) != 0
+    }
 }
 
 const LIMIT: usize = 32 * 1024 * 1024;
@@ -94,6 +134,9 @@ impl Column {
         }
         match expr {
             Expr::Test(_, Test::Number(_, op, value)) => self.select(occupied, active, *op, *value),
+            Expr::Test(_, Test::Stages(stages)) => {
+                self.matching(occupied, active, |v| stages.matches(v))
+            }
             Expr::And(a, b) => {
                 let left = self.evaluate(occupied, active, a);
                 self.evaluate(occupied, left, b)
@@ -109,6 +152,10 @@ impl Column {
     }
 
     fn select(&self, occupied: Mask, active: Mask, op: Op, threshold: i64) -> Mask {
+        self.matching(occupied, active, |v| op.compare(v, threshold))
+    }
+
+    fn matching(&self, occupied: Mask, active: Mask, matches: impl Fn(i64) -> bool) -> Mask {
         debug_assert_eq!(active.intersect(occupied), active);
         if active.is_empty() {
             return active;
@@ -116,8 +163,7 @@ impl Column {
         fn collect(
             occupied: Mask,
             active: Mask,
-            op: Op,
-            threshold: i64,
+            matches: impl Fn(i64) -> bool,
             value: impl Fn(usize) -> i64,
         ) -> Mask {
             let mut result = Mask::default();
@@ -127,13 +173,13 @@ impl Column {
                 for (i, word) in result.0.iter_mut().enumerate() {
                     let mut hits = 0;
                     for bit in 0..64 {
-                        hits |= u64::from(op.compare(value(i * 64 + bit), threshold)) << bit;
+                        hits |= u64::from(matches(value(i * 64 + bit))) << bit;
                     }
                     *word = hits;
                 }
             } else if occupied == Mask::FULL {
                 for i in active.indices() {
-                    result.set(i, op.compare(value(i), threshold));
+                    result.set(i, matches(value(i)));
                 }
             } else if active == occupied {
                 let mut offset = 0;
@@ -141,7 +187,7 @@ impl Column {
                     let mut hits = 0;
                     while bits != 0 {
                         let bit = bits.isolate_lowest_one();
-                        if op.compare(value(offset), threshold) {
+                        if matches(value(offset)) {
                             hits |= bit;
                         }
                         offset += 1;
@@ -157,7 +203,7 @@ impl Column {
                     while bits != 0 {
                         let bit = bits.isolate_lowest_one();
                         let offset = base + (all & (bit - 1)).count_ones() as usize;
-                        if op.compare(value(offset), threshold) {
+                        if matches(value(offset)) {
                             result.0[word] |= bit;
                         }
                         bits &= bits - 1;
@@ -169,22 +215,22 @@ impl Column {
         }
         match self {
             Self::Constant(v) => {
-                if op.compare(*v, threshold) {
+                if matches(*v) {
                     active
                 } else {
                     Mask::default()
                 }
             }
-            Self::Bytes(base, row) => collect(occupied, active, op, threshold, |i| {
-                *base + i64::from(row[i])
-            }),
-            Self::Shorts(base, row) => collect(occupied, active, op, threshold, |i| {
-                *base + i64::from(row[i])
-            }),
-            Self::Ints(base, row) => collect(occupied, active, op, threshold, |i| {
-                *base + i64::from(row[i])
-            }),
-            Self::Full(row) => collect(occupied, active, op, threshold, |i| row[i]),
+            Self::Bytes(base, row) => {
+                collect(occupied, active, matches, |i| *base + i64::from(row[i]))
+            }
+            Self::Shorts(base, row) => {
+                collect(occupied, active, matches, |i| *base + i64::from(row[i]))
+            }
+            Self::Ints(base, row) => {
+                collect(occupied, active, matches, |i| *base + i64::from(row[i]))
+            }
+            Self::Full(row) => collect(occupied, active, matches, |i| row[i]),
         }
     }
 }
@@ -197,6 +243,7 @@ fn indexed_field(expr: &Expr) -> Option<&str> {
         Expr::Test(Phase::Header | Phase::Metadata | Phase::Counts, Test::Number(field, ..)) => {
             Some(field)
         }
+        Expr::Test(Phase::Metadata, Test::Stages(_)) => Some("status"),
         Expr::Test(Phase::Compression, Test::Number(field, Op::Eq | Op::Ne, _)) => Some(field),
         Expr::And(a, b) | Expr::Or(a, b) => {
             let field = indexed_field(a)?;
@@ -333,6 +380,39 @@ impl FilterIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_stage_distinguishes_bare_and_namespaced_spellings() {
+        let mut stored = vec!["mod:full".to_string()];
+        for stage in STATUS_NAMES {
+            stored.extend([stage.to_string(), format!("minecraft:{stage}")]);
+        }
+        for (i, name) in stored.iter().enumerate() {
+            assert_eq!(status_code(name).unwrap_or(0), i as i64);
+            for op in [Op::Eq, Op::Ne] {
+                for exact in [false, true] {
+                    let target = if exact {
+                        name
+                    } else {
+                        super::super::short(name)
+                    };
+                    let set = Stages::single(op, target, exact);
+                    if i == 0 {
+                        assert!(set.is_none());
+                        continue;
+                    }
+                    let set = set.unwrap();
+                    for (code, raw) in stored.iter().enumerate() {
+                        let value = if exact { raw } else { super::super::short(raw) };
+                        assert_eq!(
+                            set.matches(code as i64),
+                            (op == Op::Eq) == (value == target)
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn packed_columns_preserve_signed_extremes_and_holes() {

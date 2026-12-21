@@ -22,7 +22,14 @@ fn change_activity_range() -> Result<()> {
     measure(Exercise::Range)
 }
 
+#[test]
+#[ignore = "Requires a generated 12 or 64 region side fixture and a Windows GPU"]
+fn search_generation_status() -> Result<()> {
+    measure(Exercise::Status)
+}
+
 enum Exercise {
+    Status,
     Zoom,
     Pan,
     Range,
@@ -31,7 +38,12 @@ enum Exercise {
 fn measure(exercise: Exercise) -> Result<()> {
     let path = std::env::var("MCA_SELECTOR_BENCH_WORLD")?;
     let world = Arc::new(World::open(std::path::Path::new(&path))?);
-    if !matches!(exercise, Exercise::Zoom) {
+    if matches!(exercise, Exercise::Status) {
+        ensure!(
+            matches!(world.regions.len(), 144 | 4096),
+            "Use a 12 or 64 region side fixture"
+        );
+    } else if !matches!(exercise, Exercise::Zoom) {
         ensure!(world.regions.len() == 144, "Use a 12 × 12 region fixture");
     } else {
         ensure!(
@@ -87,6 +99,7 @@ fn measure(exercise: Exercise) -> Result<()> {
                     })
                 })?;
                 match exercise {
+                    Exercise::Status => return status_searches(cx, handle, world, &changes).await,
                     Exercise::Pan => return pan_views(cx, handle, world, &changes).await,
                     Exercise::Range => return change_ranges(cx, handle, world, &changes).await,
                     Exercise::Zoom => {}
@@ -299,7 +312,7 @@ async fn change_ranges(
     Ok(())
 }
 
-// Both workflows use the same viewport over a 12 × 12 fixture. Wait for
+// Each workflow uses the same viewport over the center of the fixture. Wait for
 // actual notifications and include the completed draw in the measured time.
 async fn wait_for_tiles(
     cx: &mut AsyncApp,
@@ -328,4 +341,116 @@ async fn wait_for_tiles(
         }
         ensure!(changes.recv().await.is_ok(), "Map did not settle");
     }
+}
+
+async fn status_searches(
+    cx: &mut AsyncApp,
+    handle: AnyWindowHandle,
+    world: Arc<World>,
+    changes: &async_channel::Receiver<()>,
+) -> Result<()> {
+    use mca_selector::query::syntax::STATUS_NAMES;
+    use rule_builder::{Edit, Pick};
+    let total = world.count;
+    cx.update_window(handle, |root, _, cx| {
+        root.downcast::<Studio>().unwrap().update(cx, |s, cx| {
+            s.accept_index(world);
+            s.camera.scale = 6.;
+            s.status = "Ready".into();
+            s.filter.query = "Status = empty".into();
+            cx.notify();
+        });
+    })?;
+    wait_for_tiles(cx, handle, changes).await?;
+    let map = |cx: &mut AsyncApp, expected, name: &str| -> Result<u32> {
+        cx.update_window(handle, |root, win, cx| {
+            win.draw(cx).clear(cx);
+            let studio = root.downcast::<Studio>().unwrap();
+            let s = studio.read(cx);
+            ensure!(
+                !s.busy && !s.error && s.count == expected,
+                "{name} expected {expected}, got {} ({})",
+                s.count,
+                s.status
+            );
+            let frame = win.render_to_image()?;
+            if let Some(path) = std::env::var_os("MCA_SELECTOR_FILTER_FRAMES") {
+                frame.save(PathBuf::from(path).join(format!("{name}.png")))?;
+            }
+            s.map_checksum(win, &frame)
+        })?
+    };
+    let empty = map(cx, 0, "before")?;
+    let mut full = None;
+    let mut warm = Vec::new();
+    for run in 0..11 {
+        let all = run % 2 == 0;
+        let expected = if all { total } else { 0 };
+        let (start, progress) = cx.update_window(handle, |root, win, cx| {
+            let studio = root.downcast::<Studio>().unwrap();
+            studio.update(cx, |s, cx| {
+                // The first three searches are full, 'full', 'minecraft:full'.
+                // Alternate exact empty/full after both toggles have been exercised.
+                let stage = if run == 1 || all { "full" } else { "empty" };
+                let i = STATUS_NAMES.iter().position(|&n| n == stage).unwrap();
+                for edit in [Edit::Open, Edit::Pick(Pick::Stage), Edit::Stage(i)] {
+                    s.act(Action::Rules(edit), win, cx);
+                }
+                if run == 1 {
+                    s.act(Action::Rules(Edit::ExactStatus), win, cx);
+                } else if run == 2 {
+                    s.act(Action::Rules(Edit::StatusNamespace), win, cx);
+                }
+            });
+            win.draw(cx).clear(cx);
+            let start = Instant::now();
+            studio.update(cx, |s, cx| s.act(Action::Rules(Edit::Run), win, cx));
+            let s = studio.read(cx);
+            ensure!(s.busy && s.builder.is_none(), "{}", s.status);
+            Ok::<_, anyhow::Error>((start, s.scan.as_ref().unwrap().progress.clone()))
+        })??;
+        let bytes = loop {
+            ensure!(changes.recv().await.is_ok(), "Filter did not finish");
+            if let Some(bytes) = cx.update_window(handle, |root, win, cx| {
+                win.draw(cx).clear(cx);
+                let studio = root.downcast::<Studio>().unwrap();
+                let s = studio.read(cx);
+                (!s.busy).then(|| s.filter.index.bytes())
+            })? {
+                break bytes;
+            }
+        };
+        let ms = start.elapsed().as_secs_f64() * 1000.;
+        ensure!(
+            bytes > 0 && progress.used_index() == (run > 0),
+            "Unexpected index use on run {run}, allocated {bytes} bytes"
+        );
+        let hash = map(cx, expected, &format!("result-{run}"))?;
+        ensure!(
+            if all {
+                hash != empty && hash == *full.get_or_insert(hash)
+            } else {
+                hash == empty
+            },
+            "Wrong map after search {run}"
+        );
+        println!("run {run} selected={expected} bytes={bytes} latency_ms={ms:.2} hash={hash}");
+        if run > 0 {
+            warm.push(ms);
+        }
+    }
+    for (action, name, count, hash) in [
+        (Action::Undo, "undo", 0, empty),
+        (Action::Redo, "redo", total, full.unwrap()),
+    ] {
+        cx.update_window(handle, |root, win, cx| {
+            root.downcast::<Studio>()
+                .unwrap()
+                .update(cx, |s, cx| s.act(action, win, cx));
+        })?;
+        ensure!(map(cx, count, name)? == hash, "Map changed after {name}");
+    }
+    warm.sort_by(f64::total_cmp);
+    println!("Median {:.2} ms", (warm[4] + warm[5]) / 2.);
+    Ok(())
 }
