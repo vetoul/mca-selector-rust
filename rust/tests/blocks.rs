@@ -1252,3 +1252,96 @@ fn numeric_banners_keep_custom_fields_and_create_new_records() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn numeric_beds_track_each_half_and_respect_the_color_version_boundary() -> Result<()> {
+    use fastnbt::ByteArray;
+    use mca_selector::{
+        overlay::{Metric, Overlay},
+        query::Query,
+    };
+    for version in [0, 1124, 1125, 1343] {
+        let temp = tempfile::tempdir()?;
+        let src = temp.path().join("beds");
+        let dst = temp.path().join("result");
+        let mut ids = vec![0; 4096];
+        ids[..5].copy_from_slice(&[26, 26, 26, 26, 1]);
+        let mut bits = vec![0; 2048];
+        bits[..2].copy_from_slice(&[0xf7u8 as i8, 0xb3u8 as i8]);
+        let section = nbt!({"Y":1i8,"Blocks":ByteArray::new(ids),"Data":ByteArray::new(bits)});
+        let tile = |x, c| nbt!({"id":"minecraft:bed","x":x,"y":16,"z":0,"color":c,"Extra":"keep"});
+        let colored = version >= 1125;
+        let mut original = nbt!({"Level":{"xPos":-1,"zPos":0,"Sections":[section.clone()]}});
+        if let Value::Compound(root) = &mut original {
+            if version != 0 {
+                root.insert("DataVersion".into(), Value::Int(version));
+            }
+            if colored && let Some(Value::Compound(level)) = root.get_mut("Level") {
+                level.insert(
+                    "TileEntities".into(),
+                    nbt!([tile(-16, 14i8), tile(-15, 0i8), tile(-14, 15i8)]),
+                );
+            }
+        }
+        store(&src, "region", original.clone())?;
+        let world = World::open(&src)?;
+        for (name, want) in [
+            ("bed", 4),
+            ("red_bed", if colored { 1 } else { 4 }),
+            ("white_bed", i64::from(colored)),
+            ("bed,black_bed", 4),
+        ] {
+            let values = Overlay::preset(Metric::Blocks)
+                .with_data(name)?
+                .read(&src, Region(-1, 0))?;
+            assert_eq!(values[31], want, "{version} {name}");
+        }
+        let count = if colored { 3 } else { 0 };
+        for suffix in ["".to_string(), format!(" AND #TileEntities = {count}")] {
+            for (name, found) in [
+                ("red_bed", true),
+                ("black_bed", colored),
+                ("blue_bed", false),
+            ] {
+                let q = Query::parse(&format!("Palette contains {name}{suffix}"))?;
+                assert_eq!(
+                    world.count_selected(&q.run(&world, None)?),
+                    u64::from(found),
+                    "{version} {name} {suffix}"
+                );
+            }
+        }
+        for rules in ["bed=air,red_bed=stone", "stone=blue_bed"] {
+            assert!(edit(&src, &dst, &format!(r#"ReplaceBlocks="{rules}""#)).is_err());
+            assert!(!dst.exists());
+        }
+        let change = edit(
+            &src,
+            &dst,
+            r#"ReplaceBlocks="red_bed=light_blue_bed,black_bed=bed""#,
+        );
+        if colored {
+            change?;
+            let after = read(&dst, "region")?;
+            let level = get(&after, "Level").unwrap();
+            assert_eq!(list(level, "Sections"), [section]);
+            assert_eq!(
+                list(level, "TileEntities"),
+                [tile(-16, 3i8), tile(-15, 0i8), tile(-14, 15i8)]
+            );
+        } else {
+            assert!(change.is_err());
+            assert!(!dst.exists());
+            edit(&src, &dst, "ReplaceBlocks=red_bed=air")?;
+            let after = read(&dst, "region")?;
+            let level = get(&after, "Level").unwrap();
+            let Some(Value::ByteArray(ids)) = get(&list(level, "Sections")[0], "Blocks") else {
+                panic!()
+            };
+            assert_eq!(&ids[..5], &[0, 0, 0, 0, 1]);
+            assert!(get(level, "TileEntities").is_none());
+        }
+        assert_eq!(read(&src, "region")?, original);
+    }
+    Ok(())
+}

@@ -886,9 +886,9 @@ impl Query {
                         rec.root = Some(Arc::new(fastnbt::from_bytes(bytes)?));
                     }
                     if n.palette
-                        && let Some(body) = rec.body()
+                        && let Some(root) = rec.root.as_deref()
                     {
-                        rec.legacy_blocks = crate::legacy::palette(body)
+                        rec.legacy_blocks = crate::legacy::palette(root)
                             .with_context(|| format!("Palette in chunk {x},{z}"))?;
                     }
                     if n.biomes {

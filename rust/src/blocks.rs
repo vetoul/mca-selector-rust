@@ -264,7 +264,9 @@ impl Replacements {
                 // A record can change while the physical state remains
                 // identical. Conversely, an identity edit must not drop
                 // custom tag data, stale metadata or ticks.
-                if target.name == "minecraft:skull" && tiles::is_skull(state) {
+                if (target.name == "minecraft:skull" && tiles::is_skull(state))
+                    || (target.name == "minecraft:bed" && tiles::is_bed(state))
+                {
                     continue;
                 }
                 if let Some(kind) = variant
@@ -272,6 +274,14 @@ impl Replacements {
                 {
                     continue;
                 }
+            }
+            // Color is local to a single half. Never turn an unrelated
+            // block into an unpaired colored bed or change the other half.
+            if matches!(variant, Some(Variant::Bed(_))) {
+                ensure!(
+                    tiles::can_color_bed(state, version),
+                    "a colored bed target requires a bed half from 17w15a or later"
+                );
             }
             let variant = variant.filter(|kind| {
                 !matches!(kind, Variant::Pot(_))
@@ -455,7 +465,7 @@ impl Replacements {
             }
         }
         let mut work = Pending {
-            tiles: Tiles::read(t)?,
+            tiles: Tiles::read(t, version)?,
             ..Pending::default()
         };
         if let Some(list) = t.get_mut(if t.contains_key("sections") {

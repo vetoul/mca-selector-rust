@@ -362,7 +362,13 @@ impl Palette {
     }
 }
 
-pub fn palette(body: &Value) -> Result<Option<Palette>> {
+pub fn palette(root: &Value) -> Result<Option<Palette>> {
+    use crate::query::get;
+    let body = get(root, "Level").unwrap_or(root);
+    let version = get(root, "DataVersion")
+        .or_else(|| get(body, "DataVersion"))
+        .and_then(Value::as_i64)
+        .unwrap_or_default();
     let Value::Compound(body) = body else {
         return Ok(None);
     };
@@ -370,7 +376,7 @@ pub fn palette(body: &Value) -> Result<Option<Palette>> {
         return Ok(None);
     };
     let edges = PlantEdges::read(sections)?;
-    let tiles = Tiles::read(body)?;
+    let tiles = Tiles::read(body, version)?;
     let mut seen = None;
     let mut has_palette = false;
     for section in sections {

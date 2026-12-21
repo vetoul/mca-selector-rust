@@ -8,11 +8,14 @@ use std::collections::HashMap;
 
 #[path = "legacy_banners.rs"]
 mod banners;
+#[path = "legacy_beds.rs"]
+mod beds;
 #[path = "legacy_heads.rs"]
 mod heads;
 #[path = "legacy_pots.rs"]
 mod pots;
 use banners::Banner;
+use beds::Bed;
 use heads::Head;
 use pots::Plant;
 pub(crate) use pots::canonical;
@@ -22,6 +25,7 @@ pub(crate) enum Variant {
     Pot(&'static Plant),
     Head(Head),
     Banner(Banner),
+    Bed(Bed),
 }
 
 impl Variant {
@@ -39,6 +43,7 @@ impl Variant {
             .map(Self::Pot)
             .or_else(|| Head::named(name).map(Self::Head))
             .or_else(|| Banner::named(name).map(Self::Banner))
+            .or_else(|| Bed::named(name).map(Self::Bed))
     }
 
     /// A generic mount target keeps an existing banner's base color.
@@ -58,6 +63,7 @@ impl Variant {
             Self::Pot(_) => None,
             Self::Head(_) => Some("skull"),
             Self::Banner(b) => Some(b.alias()),
+            Self::Bed(_) => Some("bed"),
         }
     }
 
@@ -66,6 +72,7 @@ impl Variant {
             Self::Pot(p) => p.name,
             Self::Head(h) => h.name(),
             Self::Banner(b) => b.name(),
+            Self::Bed(b) => b.name(),
         }
     }
 
@@ -74,6 +81,7 @@ impl Variant {
             Self::Pot(_) => u16::from(pots::ID) << 4,
             Self::Head(head) => head.state(previous),
             Self::Banner(b) => b.state(previous),
+            Self::Bed(_) => previous,
         }
     }
 
@@ -82,28 +90,51 @@ impl Variant {
             Self::Pot(p) => p.tile(version, old),
             Self::Head(h) => h.tile(version, old.map_or(0, |v| v.rotation)),
             Self::Banner(b) => b.tile(version),
+            Self::Bed(b) => b.tile(),
         }
     }
 
-    /// Keep the original list position for custom skins and banner patterns.
+    /// Keep the original list position for custom skins, colors and patterns.
     pub fn keep_entity(self, old: Option<&Stored>) -> bool {
         match (self, old.and_then(|v| v.variant)) {
             (Self::Head(a), Some(Self::Head(b))) => a.same_type(b),
-            (Self::Banner(_), Some(Self::Banner(_))) => true,
+            (Self::Banner(_), Some(Self::Banner(_))) | (Self::Bed(_), Some(Self::Bed(_))) => true,
             _ => false,
         }
     }
 
     pub fn update_kept(self, tags: &mut Tags) {
-        if let Self::Banner(b) = self {
-            b.recolor(tags);
+        match self {
+            Self::Banner(b) => b.recolor(tags),
+            Self::Bed(b) => b.recolor(tags),
+            _ => {}
         }
     }
 }
 
+fn set_color(tags: &mut Tags, key: &str, color: u8) {
+    match tags.get_mut(key) {
+        Some(Value::Byte(v)) => *v = color as i8,
+        Some(Value::Short(v)) => *v = color.into(),
+        Some(Value::Int(v)) => *v = color.into(),
+        Some(Value::Long(v)) => *v = color.into(),
+        _ => unreachable!("only a known numeric color can be changed in place"),
+    }
+}
+
+pub fn is_bed(state: u16) -> bool {
+    state >> 4 == u16::from(beds::ID)
+}
+
+pub fn can_color_bed(state: u16, version: i64) -> bool {
+    is_bed(state) && version >= beds::FIRST_COLORED
+}
+
 pub fn needs_record(name: &str) -> bool {
-    matches!(canonical(name), "skull" | "standing_banner" | "wall_banner")
-        || Variant::named(name).is_some()
+    matches!(
+        canonical(name),
+        "bed" | "skull" | "standing_banner" | "wall_banner"
+    ) || Variant::named(name).is_some()
 }
 
 pub fn matches(name: &str, wanted: &str) -> bool {
@@ -111,6 +142,7 @@ pub fn matches(name: &str, wanted: &str) -> bool {
     name == wanted
         || match wanted {
             "skull" => Head::named(name).is_some(),
+            "bed" => Bed::named(name).is_some(),
             "standing_banner" | "wall_banner" => {
                 Banner::named(name).is_some_and(|b| b.alias() == wanted)
             }
@@ -137,25 +169,34 @@ pub fn is_skull(state: u16) -> bool {
 }
 
 fn relevant(id: u16) -> bool {
-    [pots::ID, heads::ID, banners::STANDING, banners::WALL]
-        .map(u16::from)
-        .contains(&id)
+    [
+        beds::ID,
+        pots::ID,
+        heads::ID,
+        banners::STANDING,
+        banners::WALL,
+    ]
+    .map(u16::from)
+    .contains(&id)
 }
 
 fn may_contain(blocks: &[i8]) -> bool {
-    // Look for two IDs per pass using the platform's vectorized byte search.
+    // Look for two or three IDs per pass using the platform's vectorized byte search.
     // Check the high bits separately if an Add array exists.
     let bytes = bytemuck::cast_slice(blocks);
-    memchr::memchr2(pots::ID, heads::ID, bytes).is_some()
+    memchr::memchr3(beds::ID, pots::ID, heads::ID, bytes).is_some()
         || memchr::memchr2(banners::STANDING, banners::WALL, bytes).is_some()
 }
 
-/// Only allocate this sparse index when a pot, skull or banner is present. Unknown
+/// Only allocate this sparse index when a bed, pot, skull or banner is present. Unknown
 /// items stay distinct from empty pots and never match a vanilla name.
 #[derive(Default)]
-pub(crate) struct Tiles(HashMap<(i32, usize), Stored>);
+pub(crate) struct Tiles {
+    records: HashMap<(i32, usize), Stored>,
+    implicit_red: bool,
+}
 
-/// Only retain arrays for sections that may contain a pot, skull or banner.
+/// Only retain arrays for sections that may contain a bed, pot, skull or banner.
 /// Use the full twelve-bit ID to exclude modded blocks sharing the same low bytes.
 #[derive(Default)]
 pub(crate) struct Locations<'a>(Vec<(i32, Section<'a>)>);
@@ -182,14 +223,26 @@ impl<'a> Locations<'a> {
             return Ok(Tiles::default());
         }
         // Skip light, entities, inventories and tick lists. This second
-        // read is only needed for numeric chunks that contain a pot, skull or banner.
+        // read is only needed for numeric chunks that contain a bed, pot, skull or banner.
         let mut root: Chunk = fastnbt::from_bytes(bytes)?;
+        let version = root.version;
         let body = root.level.take().map_or(root, |level| *level);
-        self.resolve(body.x, body.z, body.tiles.unwrap_or_default())
+        self.resolve(
+            body.x,
+            body.z,
+            body.tiles.unwrap_or_default(),
+            i64::from(version.or(body.version).unwrap_or_default()),
+        )
     }
 
-    fn resolve(&self, cx: Option<i32>, cz: Option<i32>, tiles: Vec<Tile>) -> Result<Tiles> {
-        let mut tiles_by_position = Tiles::default();
+    fn resolve(
+        &self,
+        cx: Option<i32>,
+        cz: Option<i32>,
+        tiles: Vec<Tile>,
+        version: i64,
+    ) -> Result<Tiles> {
+        let mut tiles_by_position = Tiles::new(version);
         for tile in tiles {
             let kind = tile.id.as_deref();
             let pot = matches!(
@@ -198,7 +251,8 @@ impl<'a> Locations<'a> {
             );
             let head = matches!(kind, Some("Skull" | "minecraft:skull" | "skull"));
             let banner = matches!(kind, Some("Banner" | "minecraft:banner" | "banner"));
-            let known = pot || head || banner;
+            let bed = matches!(kind, Some("minecraft:bed" | "bed"));
+            let known = pot || head || banner || bed;
             let (Some(x), Some(y), Some(z)) = (tile.x, tile.y, tile.z) else {
                 ensure!(!known, "missing block entity coordinate");
                 continue;
@@ -218,6 +272,9 @@ impl<'a> Locations<'a> {
             }
             // relevant() has already excluded extended IDs.
             let variant = match id as u8 {
+                beds::ID if bed && !tiles_by_position.implicit_red => {
+                    Bed::read(&tile).map(Variant::Bed)
+                }
                 pots::ID if pot => Plant::read(&tile).map(Variant::Pot),
                 heads::ID if head => Head::read(&tile, state).map(Variant::Head),
                 banners::STANDING | banners::WALL if banner => {
@@ -239,9 +296,13 @@ impl<'a> Locations<'a> {
                 },
             };
             ensure!(
-                tiles_by_position.0.insert((y >> 4, index), entry).is_none(),
+                tiles_by_position
+                    .records
+                    .insert((y >> 4, index), entry)
+                    .is_none(),
                 "duplicate {} coordinates",
                 match id as u8 {
+                    beds::ID => "bed",
                     pots::ID => "flower pot",
                     heads::ID => "skull",
                     _ => "banner",
@@ -254,6 +315,8 @@ impl<'a> Locations<'a> {
 
 #[derive(Deserialize)]
 struct Chunk {
+    #[serde(rename = "DataVersion")]
+    version: Option<i32>,
     #[serde(rename = "Level")]
     level: Option<Box<Self>>,
     #[serde(rename = "xPos")]
@@ -276,6 +339,7 @@ struct Tile {
     data: Option<Value>,
     #[serde(rename = "Base")]
     base: Option<Value>,
+    color: Option<Value>,
     #[serde(rename = "SkullType")]
     skull_type: Option<Value>,
     #[serde(rename = "Rot")]
@@ -290,11 +354,18 @@ fn integer(v: &Value) -> Option<i64> {
 }
 
 impl Tiles {
-    pub fn read(body: &Tags) -> Result<Self> {
+    fn new(version: i64) -> Self {
+        Self {
+            implicit_red: version < beds::FIRST_COLORED,
+            ..Self::default()
+        }
+    }
+
+    pub fn read(body: &Tags, version: i64) -> Result<Self> {
         let (Some(Value::List(sections)), Some(tiles)) =
             (body.get("Sections"), body.get("TileEntities"))
         else {
-            return Ok(Self::default());
+            return Ok(Self::new(version));
         };
         let mut locations = Locations::default();
         for section in sections {
@@ -305,20 +376,36 @@ impl Tiles {
             }
         }
         if locations.0.is_empty() {
-            return Ok(Self::default());
+            return Ok(Self::new(version));
         }
         let coord = |key| i32::try_from(integer(body.get(key)?)?).ok();
-        locations.resolve(coord("xPos"), coord("zPos"), fastnbt::from_value(tiles)?)
+        locations.resolve(
+            coord("xPos"),
+            coord("zPos"),
+            fastnbt::from_value(tiles)?,
+            version,
+        )
     }
 
     pub fn at(&self, state: u16, y: Option<i32>, i: usize) -> Option<&Stored> {
-        if !relevant(state >> 4) || self.0.is_empty() {
+        if !relevant(state >> 4) {
             return None;
         }
-        self.0.get(&(y?, i))
+        if !self.records.is_empty()
+            && let Some(key) = y
+            && let Some(tile) = self.records.get(&(key, i))
+        {
+            return Some(tile);
+        }
+        // Older chunks have no bed records. Don't allocate one per half.
+        (self.implicit_red && is_bed(state)).then_some(&beds::RED)
     }
 
     pub fn in_section(&self, blocks: &[i8]) -> bool {
-        !self.0.is_empty() && may_contain(blocks)
+        if !self.records.is_empty() {
+            may_contain(blocks)
+        } else {
+            self.implicit_red && memchr::memchr(beds::ID, bytemuck::cast_slice(blocks)).is_some()
+        }
     }
 }

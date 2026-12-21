@@ -114,12 +114,6 @@ impl Banner {
     pub(super) fn recolor(self, tags: &mut Tags) {
         // Keeping the original compound in its list preserves pattern order,
         // custom fields and element declarations inside nested empty lists.
-        match tags.get_mut("Base") {
-            Some(Value::Byte(v)) => *v = self.base as i8,
-            Some(Value::Short(v)) => *v = self.base.into(),
-            Some(Value::Int(v)) => *v = self.base.into(),
-            Some(Value::Long(v)) => *v = self.base.into(),
-            _ => unreachable!("only a known numeric banner can be recolored"),
-        }
+        super::set_color(tags, "Base", self.base);
     }
 }
