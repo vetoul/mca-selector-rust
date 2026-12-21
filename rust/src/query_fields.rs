@@ -19,10 +19,22 @@ pub(crate) struct Fields {
     pub yPos: Option<i32>,
     pub zPos: Option<i32>,
     pub Status: Option<Cow<'static, str>>,
+    #[serde(rename = "status")]
+    pub modern_status: Option<Cow<'static, str>>,
     pub Level: Option<Box<Fields>>,
 }
 
 impl Fields {
+    pub(crate) fn status(&self) -> Option<&str> {
+        let body = self.Level.as_deref().unwrap_or(self);
+        let version = self.DataVersion.or(body.DataVersion).unwrap_or_default();
+        if i64::from(version) >= crate::chunk_status::NOISE_BIOMES {
+            body.modern_status.as_deref()
+        } else {
+            body.Status.as_deref()
+        }
+    }
+
     pub(crate) fn read(bytes: &[u8]) -> Result<Self> {
         let (mut input, _) = Walk::new(bytes)?;
         if let Some(fields) = Self::project(&mut input, true)? {
@@ -68,16 +80,8 @@ impl Fields {
                 b"xPos" => field!(5, xPos, Int, Some(i32::from_be_bytes(input.take()?))),
                 b"yPos" => field!(6, yPos, Int, Some(i32::from_be_bytes(input.take()?))),
                 b"zPos" => field!(7, zPos, Int, Some(i32::from_be_bytes(input.take()?))),
-                b"Status" => field!(
-                    8,
-                    Status,
-                    String,
-                    Some(match input.string()? {
-                        b"minecraft:full" => Cow::Borrowed("minecraft:full"),
-                        b"full" => Cow::Borrowed("full"),
-                        raw => Cow::Owned(cesu8::from_java_cesu8(raw)?.into_owned()),
-                    })
-                ),
+                b"Status" => field!(8, Status, String, Some(read_status(input)?)),
+                b"status" => field!(10, modern_status, String, Some(read_status(input)?)),
                 b"Level" if root => field!(9, Level, Compound, {
                     let Some(level) = Self::project(input, false)? else {
                         return Ok(None);
@@ -92,6 +96,15 @@ impl Fields {
             }
         }
     }
+}
+
+fn read_status(input: &mut Walk<'_>) -> Result<Cow<'static, str>> {
+    Ok(match input.string()? {
+        b"minecraft:full" => Cow::Borrowed("minecraft:full"),
+        b"full" => Cow::Borrowed("full"),
+        b"minecraft:noise_biomes" => Cow::Borrowed("minecraft:noise_biomes"),
+        raw => Cow::Owned(cesu8::from_java_cesu8(raw)?.into_owned()),
+    })
 }
 
 #[cfg(test)]

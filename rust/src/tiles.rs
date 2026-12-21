@@ -177,7 +177,8 @@ impl Tiles {
         } else {
             format!("v4-region:{}:", layers.region.canonicalize()?.display())
         };
-        let key = format!("{prefix}grid6:{display:?}");
+        // grid7 reads the original biome grid while 26.4 upscaling is pending.
+        let key = format!("{prefix}grid7:{display:?}");
         Ok(Self {
             db,
             layers,

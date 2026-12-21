@@ -1,6 +1,7 @@
 mod blocks;
 pub mod cache_export;
 pub mod changes;
+mod chunk_status;
 mod copy_file;
 mod entity_lists;
 pub mod fixture;

@@ -273,6 +273,8 @@ impl Changes {
                         continue;
                     };
                     key
+                } else if name == "Status" {
+                    crate::chunk_status::key(version)
                 } else {
                     name
                 };
@@ -313,7 +315,7 @@ impl Changes {
         if layer == "region" {
             if self.fix_status
                 && matches!(body.get(if legacy{"Sections"}else{"sections"}),Some(Value::List(list)) if !list.is_empty())
-                && let Some(Value::String(status)) = body.get_mut("Status")
+                && let Some(Value::String(status)) = body.get_mut(crate::chunk_status::key(version))
                 && matches!(status.as_str(), "empty" | "minecraft:empty")
             {
                 *status = if status.starts_with("minecraft:") {
@@ -360,9 +362,7 @@ impl Changes {
             }
             if self.retrogen {
                 ensure!(!legacy, "PreventRetrogen requires modern chunk data");
-                body.remove("below_zero_retrogen");
-                body.insert("Status".into(), Value::String("full".into()));
-                changed = true;
+                changed |= crate::chunk_status::prevent_retrogen(body, version)?;
             }
         }
         if !changed {

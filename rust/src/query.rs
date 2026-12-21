@@ -424,7 +424,7 @@ impl<'a> Record<'a> {
             .len() as i64,
             "#protoentities" => list(self.body().and_then(|r| get(r, "entities"))).len() as i64,
             "border" => {
-                if !f.Status.as_deref().is_some_and(|s| short(s) == "full") {
+                if !self.fields.status().is_some_and(|s| short(s) == "full") {
                     return 9;
                 }
                 let mut empty = 0;
@@ -444,8 +444,7 @@ impl<'a> Record<'a> {
     fn names(&self, field: &str) -> HashSet<&str> {
         let mut out = HashSet::new();
         if field == "status" {
-            let f = self.fields.Level.as_deref().unwrap_or(&self.fields);
-            if let Some(s) = f.Status.as_deref() {
+            if let Some(s) = self.fields.status() {
                 out.insert(short(s));
             }
             return out;
@@ -473,9 +472,21 @@ impl<'a> Record<'a> {
                 }
             }
             _ => {
+                let pending = field == "biome"
+                    && crate::chunk_status::pending(
+                        self.root
+                            .as_deref()
+                            .and_then(|r| get(r, "DataVersion"))
+                            .and_then(Value::as_i64)
+                            .unwrap_or_default(),
+                        get(body, "status").and_then(Value::as_str),
+                    );
                 for section in list(get(body, "sections").or_else(|| get(body, "Sections"))) {
                     let entries = if field == "biome" {
-                        get(section, "biomes").and_then(|b| get(b, "palette"))
+                        let noise = pending.then(|| get(section, "noise_biomes")).flatten();
+                        noise
+                            .or_else(|| get(section, "biomes"))
+                            .and_then(|b| get(b, "palette"))
                     } else {
                         get(section, "block_states")
                             .and_then(|b| get(b, "palette"))

@@ -52,7 +52,9 @@ impl Current {
         if let Some(v) = version {
             values.push(("DataVersion", v.to_string()));
         }
-        if let Some(s) = get(body, "Status").and_then(Value::as_str) {
+        if let Some(s) =
+            get(body, crate::chunk_status::key(version.unwrap_or_default())).and_then(Value::as_str)
+        {
             values.push(("Status", s.into()));
         }
         for key in [

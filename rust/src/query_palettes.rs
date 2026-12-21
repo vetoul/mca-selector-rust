@@ -9,7 +9,9 @@ use fastnbt::{ByteArray, Value};
 use serde::{Deserialize, de::IgnoredAny};
 
 #[derive(Deserialize)]
-struct Chunk<S, E, L> {
+struct Chunk<'a, S, E, L> {
+    #[serde(borrow)]
+    status: Option<Name<'a>>,
     #[serde(rename = "DataVersion")]
     version: Option<i32>,
     #[serde(rename = "Level")]
@@ -30,6 +32,8 @@ struct Chunk<S, E, L> {
 struct BiomeSection<'a> {
     #[serde(borrow)]
     biomes: Option<Storage<'a>>,
+    #[serde(borrow)]
+    noise_biomes: Option<Storage<'a>>,
 }
 
 #[derive(Deserialize)]
@@ -50,6 +54,8 @@ struct Section<'a> {
     block_states: Option<Storage<'a>>,
     #[serde(borrow)]
     biomes: Option<Storage<'a>>,
+    #[serde(borrow)]
+    noise_biomes: Option<Storage<'a>>,
 }
 
 #[derive(Deserialize)]
@@ -99,6 +105,7 @@ pub(super) enum Lists {
 #[derive(Default)]
 pub(super) struct Palettes<'a> {
     pub version: i64,
+    pending: bool,
     pub grid: Option<Value>,
     pub lists: Option<EntityLists>,
     pub blocks: Vec<Name<'a>>,
@@ -129,7 +136,7 @@ impl<'a> Palettes<'a> {
         let mut out = Self::default();
         if projection == Projection::Biomes {
             for section in out.sections::<BiomeSection>(bytes, lists)? {
-                out.add_biomes(section.biomes);
+                out.add_biomes(section.biomes, section.noise_biomes);
             }
             return Some(out);
         }
@@ -189,7 +196,7 @@ impl<'a> Palettes<'a> {
             {
                 out.blocks.extend(palette);
             }
-            out.add_biomes(section.biomes);
+            out.add_biomes(section.biomes, section.noise_biomes);
         }
         Some(out)
     }
@@ -217,18 +224,21 @@ impl<'a> Palettes<'a> {
         bytes: &'a [u8],
         collect: impl FnOnce(Option<E>, Option<L>, Option<L>) -> Option<EntityLists>,
     ) -> Option<Vec<S>> {
-        let chunk: Chunk<S, E, L> = fastnbt::from_bytes(bytes).ok()?;
+        let chunk: Chunk<'a, S, E, L> = fastnbt::from_bytes(bytes).ok()?;
         self.version = chunk.version.unwrap_or_default().into();
         let body = match chunk.level {
             Some(body) => *body,
             None => chunk,
         };
+        self.pending =
+            crate::chunk_status::pending(self.version, body.status.as_ref().map(Name::as_str));
         self.grid = body.grid;
         self.lists = collect(body.entities, body.blocks, body.proto);
         Some(body.sections.unwrap_or_default())
     }
 
-    fn add_biomes(&mut self, storage: Option<Storage<'a>>) {
+    fn add_biomes(&mut self, full: Option<Storage<'a>>, noise: Option<Storage<'a>>) {
+        let storage = if self.pending { noise.or(full) } else { full };
         if let Some(palette) = storage.and_then(|s| s.palette) {
             self.biomes.extend(palette);
         }

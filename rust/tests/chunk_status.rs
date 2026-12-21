@@ -1,0 +1,137 @@
+//! Generation state and biome storage on either side of MoveNoiseBiomesFix.
+use anyhow::Result;
+use fastnbt::{Value, nbt};
+use mca_selector::{
+    changes::fields::Current,
+    operations::{Changes, Edit, apply},
+    query::{Query, get},
+    region::{Writer, encode},
+    selection::Selection,
+    tags::Document,
+    world::World,
+};
+use std::{fs, path::Path};
+
+fn fixture(root: &Path, version: i32, state: &str) -> Result<World> {
+    fs::create_dir_all(root.join("region"))?;
+    let mut writer = Writer::create(&root.join("region/r.0.0.mca"))?;
+    let (key, pending) = if version >= 5116 {
+        ("status", "retrogen")
+    } else {
+        ("Status", "below_zero_retrogen")
+    };
+    let value = nbt!({
+        "DataVersion":version,"xPos":0,"zPos":0,"yPos":-4,
+        key:state,pending:{"target_status":"minecraft:full","statuses_to_rerun":["minecraft:biomes","minecraft:terrain"],
+        "missing_bedrock":[L;42],"has_below_zero_retrogen":1i8},
+        "sections":[{"Y":0i8,
+            "biomes":{"palette":["minecraft:plains"]},
+            "noise_biomes":{"palette":["minecraft:desert"], "extra":2},
+            "block_states":{"palette":[{"Name":"minecraft:stone"}]}
+        }]
+    });
+    writer.push(0, 134, &encode(&fastnbt::to_bytes(&value)?)?)?;
+    writer.finish()?;
+    World::open(root)
+}
+
+fn one() -> Selection {
+    let mut one = Selection::default();
+    one.set(0, 0, true);
+    one
+}
+
+fn change(source: &World, root: &Path, fields: &str) -> Result<Value> {
+    let target = root.join(fields);
+    apply(
+        source,
+        &one(),
+        Edit::Change(&Changes::parse(fields, false)?),
+        &target,
+    )?;
+    let doc = Document::open(&World::open(&target)?, &one())?;
+    Ok(doc.get("region", &[])?.into_owned())
+}
+
+fn hit(source: &World, query: &str) -> Result<bool> {
+    Ok(Query::parse(query)?.run(source, None)?.contains(0, 0))
+}
+
+#[test]
+fn status_filters_border_and_edits_follow_the_chunk_version() -> Result<()> {
+    for version in [5115, 5116, 5136, 5141] {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let world = fixture(&root.join("input"), version, "minecraft:full")?;
+        assert!(hit(&world, "Status=full AND Border=8")?);
+        assert_eq!(
+            Current::read(&world, &one())?.value("Status"),
+            Some("minecraft:full")
+        );
+        let (key, other, pending) = if version >= 5116 {
+            ("status", "Status", "retrogen")
+        } else {
+            ("Status", "status", "below_zero_retrogen")
+        };
+        let edit = change(&world, root, "Status=empty")?;
+        assert_eq!(get(&edit, key), Some(&nbt!("empty")));
+        assert!(get(&edit, other).is_none());
+        let empty = World::open(&root.join("Status=empty"))?;
+        assert!(hit(&empty, "Status=empty AND Border=9")?);
+        let fixed = change(&empty, root, "FixStatus=true")?;
+        assert_eq!(get(&fixed, key), Some(&nbt!("full")));
+        let prevented = change(&world, root, "PreventRetrogen=true")?;
+        assert!(get(&prevented, pending).is_none());
+        assert!(get(&prevented, other).is_none());
+        assert!(hit(&world, "Biome contains plains")?);
+        assert!(!hit(&world, "Biome contains desert")?);
+    }
+    Ok(())
+}
+
+#[test]
+fn pending_biomes_override_placeholder_only_until_upscaled() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let world = fixture(&root.join("input"), 5141, "minecraft:noise_biomes")?;
+    for clause in [
+        "",
+        " AND Palette contains stone",
+        " AND #Entities = 0",
+        " AND Custom = \"return true\"",
+    ] {
+        assert!(hit(&world, &format!("Biome contains desert{clause}"))?);
+        assert!(!hit(&world, &format!("Biome contains plains{clause}"))?);
+    }
+    assert!(hit(&world, "Status=noise_biomes")?);
+    let edited = change(&world, root, "Biome=swamp")?;
+    let Some(Value::List(sections)) = get(&edited, "sections") else {
+        panic!()
+    };
+    assert_eq!(
+        get(&sections[0], "noise_biomes"),
+        Some(&nbt!({"palette":["minecraft:swamp"], "extra":2}))
+    );
+    assert_eq!(
+        get(&sections[0], "biomes"),
+        Some(&nbt!({"palette":["minecraft:plains"]}))
+    );
+    assert!(hit(
+        &World::open(&root.join("Biome=swamp"))?,
+        "Biome contains swamp"
+    )?);
+    let repaired = change(&world, root, "FixHeightmaps=true")?;
+    assert!(get(&repaired, "Heightmaps").is_none());
+    let stopped = change(&world, root, "PreventRetrogen=true")?;
+    assert_eq!(
+        get(&stopped, "status"),
+        Some(&nbt!("minecraft:noise_biomes"))
+    );
+    assert_eq!(
+        get(&stopped, "retrogen"),
+        Some(&nbt!({
+            "target_status":"minecraft:full","statuses_to_rerun":["minecraft:biomes"]
+        }))
+    );
+    Ok(())
+}

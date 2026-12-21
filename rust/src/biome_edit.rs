@@ -94,6 +94,7 @@ pub(super) fn apply(
         ensure!(!palettes, "Ambiguous biome layout");
         return numeric(body, version, name, force);
     }
+    let pending = crate::chunk_status::pending(version, body.get("status").and_then(Value::as_str));
     let Some(sections) = body.get_mut(key) else {
         return Ok(false);
     };
@@ -113,10 +114,17 @@ pub(super) fn apply(
         let Value::Compound(tags) = section else {
             bail!("Invalid section")
         };
+        // The game upscales noise_biomes after a 26.4 upgrade. An existing
+        // biomes palette may only be a temporary plains placeholder.
+        let key = if pending && (force || tags.contains_key("noise_biomes")) {
+            "noise_biomes"
+        } else {
+            "biomes"
+        };
         let value = if force {
-            tags.entry("biomes".into())
+            tags.entry(key.into())
                 .or_insert_with(|| Value::Compound(Tags::new()))
-        } else if let Some(value) = tags.get_mut("biomes") {
+        } else if let Some(value) = tags.get_mut(key) {
             value
         } else {
             continue;

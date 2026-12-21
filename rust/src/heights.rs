@@ -188,11 +188,14 @@ impl StoredMaps {
 
     // Status alone is insufficient across versions. Some early chunks
     // have live heights, others only have the original generation snapshots.
-    fn awaiting_generation(self, tags: &Tags) -> bool {
+    fn awaiting_generation(self, tags: &Tags, version: i64) -> bool {
         if self != Self::Uninitialized {
             return false;
         }
-        let Some(status) = tags.get("Status").and_then(Value::as_str) else {
+        let Some(status) = tags
+            .get(crate::chunk_status::key(version))
+            .and_then(Value::as_str)
+        else {
             return false;
         };
         matches!(
@@ -201,6 +204,7 @@ impl StoredMaps {
                 | "structure_starts"
                 | "structure_references"
                 | "biomes"
+                | "noise_biomes"
                 | "noise"
                 | "surface"
                 | "carvers"
@@ -349,7 +353,7 @@ fn rebuild(tags: &mut Tags, span: Span, explicit: bool) -> Result<bool> {
         );
         return Ok(false);
     };
-    if span.stored.awaiting_generation(tags) {
+    if span.stored.awaiting_generation(tags, version) {
         ensure!(
             matches!(tags.get("Heightmaps"), None | Some(Value::Compound(_))),
             "invalid Heightmaps"
