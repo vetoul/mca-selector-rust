@@ -51,6 +51,8 @@ impl Progress {
 
 #[path = "query_palettes.rs"]
 mod palettes;
+#[path = "query_positions.rs"]
+mod positions;
 
 #[path = "query_layers.rs"]
 mod layers;
@@ -506,7 +508,7 @@ impl Test {
             Test::Circle(on, circles) => {
                 *on == circles.iter().any(|&(a, b, d)| {
                     (x as i128 - a as i128).pow(2) + (z as i128 - b as i128).pow(2)
-                        <= (10 * d as i128 + 3).pow(2) / 100
+                        <= positions::radius_squared(d)
                 })
             }
             Test::Selection(on, sel) => *on == sel.contains(x, z),
@@ -800,7 +802,20 @@ impl Query {
             .map(|(pos, mask)| -> Result<_> {
                 check()?;
                 let within = limit.map_or(Mask::FULL, |l| l.mask(pos));
-                let mut selected = Mask::default();
+                let within = if all_slots {
+                    within
+                } else {
+                    within.intersect(mask)
+                };
+                let n = &self.needs;
+                let (mut selected, undecided) = if n.positions && !within.is_empty() {
+                    self.expr.positions(pos, mask, within)
+                } else {
+                    (Mask::default(), within)
+                };
+                if undecided.is_empty() {
+                    return Ok((pos, selected));
+                }
                 // Only standalone scripts can declare this callback. An inline
                 // Custom clause is never allowed to suppress other OR branches.
                 if let Expr::Test(_, Test::Custom(true, program)) = &self.expr
@@ -812,29 +827,14 @@ impl Query {
                 let mut sidecar = layers::Sidecar::new(world, pos, "entities");
                 let mut poi_file = layers::Sidecar::new(world, pos, "poi");
                 if all_slots && mask != Mask::FULL {
-                    selected = self.vacant_slots(
-                        within.intersect(mask.inverted()),
+                    selected = selected.union(self.vacant_slots(
+                        undecided.intersect(mask.inverted()),
                         &mut sidecar,
                         &mut poi_file,
                         check,
-                    )?;
+                    )?);
                 }
-                let mut pending = mask.intersect(within);
-                let n = &self.needs;
-                if n.positions {
-                    // Resolve location-only decisions before even opening the region.
-                    for i in pending.indices() {
-                        check()?;
-                        let (x, z) = pos.chunk(i);
-                        if let Some(hit) = self
-                            .expr
-                            .evaluate(&Record::empty(world, x, z), Phase::Position)?
-                        {
-                            selected.set(i, hit);
-                            pending.set(i, false);
-                        }
-                    }
-                }
+                let pending = mask.intersect(undecided);
                 if pending.is_empty() {
                     return Ok((pos, selected));
                 }

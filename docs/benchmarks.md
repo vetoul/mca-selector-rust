@@ -70,6 +70,30 @@ In a separate three-way check, each program ran first, second and last once. All
 
 On four smaller worlds, each candidate ran first six times in twelve timed pairs after one warmup pair. With the hint, the median for 147,456 chunks changed from 305.90 to 306.28 ms. The 16,384-chunk terrain filter changed from 79.75 to 79.73 ms. On the FastAnvil stone search the median rose from 121.17 to 123.46 ms. On MCWorldLib with `LastUpdate > 0` the median fell from 84.39 to 75.64 ms. Every output matched.
 
+## Position filters after preview 17
+
+The current source evaluates circles, player filters and saved selections on 32 × 32 regions. Conditions that still need chunk data proceed to the usual scan. The baseline was [0d69343](https://github.com/vetoul/mca-selector-rust/commit/0d69343171091e2278f0fad368ecee2d635c8888), which already included the player fixes. Both Rust builds used `--release --locked --no-default-features`.
+
+| Filter | Rust ms | Baseline ms | Java 2.9 ms | CSV rows |
+|---|---:|---:|---:|---:|
+| One circle | 216.74 | 259.34 | 1,162.36 | 15,112 |
+| 16 circles | 193.54 | 375.62 | 1,154.12 | 27,216 |
+| Two circles and activity | 202.81 | 276.35 | 777.85 | 203 |
+
+Each row is a separate experiment on the same generated 4,194,304-chunk world and Windows system as preview 17. Each had one warmup and six timed runs per program, one for each launch order. The medians include startup, opening the world and writing the CSV. Compare builds within each row. The file cache was left intact. All 63 outputs matched their respective reference rows after sorting. Median peak working sets across the three tests ranged from 6.8 to 6.9 MiB for Rust, 8.2 to 8.5 MiB for the baseline and 249 to 562 MiB for Java.
+
+To reproduce, use the [CLI benchmark setup](#reproduce-the-cli-benchmarks), set `$world` to the fixture generated with `--side 64` and `$baseline` to the earlier executable.
+
+```powershell
+$common = @{ Jar=$jar; Rust=$exe; BaselineRust=$baseline; World=$world; Threads=1; WriteThreads=4; Runs=6 }
+./scripts/benchmark.ps1 @common -Query 'Circle contains "40;16;127"'
+$centers = foreach ($x in -700,-250,250,700) {
+    foreach ($z in -700,-250,250,700) { "$x;$z;23" }
+}
+./scripts/benchmark.ps1 @common -Query ('Circle contains "' + ($centers -join ',') + '"')
+./scripts/benchmark.ps1 @common -Query 'Circle contains "-200;70;21,100;-12;9" AND InhabitedTime < 1200'
+```
+
 ## Earlier comparisons
 
 <details>

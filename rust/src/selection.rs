@@ -65,6 +65,9 @@ impl Mask {
     pub fn intersect(self, other: Self) -> Self {
         Self(std::array::from_fn(|i| self.0[i] & other.0[i]))
     }
+    pub fn union(self, other: Self) -> Self {
+        Self(std::array::from_fn(|i| self.0[i] | other.0[i]))
+    }
     /// The two bounding slots may themselves be empty. Each word covers two
     /// adjacent rows, so folding the halves gives the occupied X coordinates.
     pub fn bounds(&self) -> Option<(usize, usize)> {
@@ -129,11 +132,7 @@ impl Selection {
             }
             Combine::Add => {
                 for (&r, selected) in &self.regions {
-                    let mut merged = incoming.mask(r);
-                    for (dst, src) in merged.0.iter_mut().zip(selected.0) {
-                        *dst |= src;
-                    }
-                    incoming.set_mask(r, merged);
+                    incoming.set_mask(r, incoming.mask(r).union(*selected));
                 }
                 incoming
             }
