@@ -200,7 +200,9 @@ impl Studio {
             Field::Query | Field::Radius => {
                 self.act(Action::Filter(filter_panel::Purpose::Select), win, cx)
             }
-            Field::Changes => self.act(Action::Job(Command::Change), win, cx),
+            Field::Changes => {
+                self.act(Action::Job(Command::Change(ChangeScope::Selected)), win, cx)
+            }
             Field::ProcessThreads | Field::WriteThreads => {
                 self.act(Action::Map(Control::SaveThreads), win, cx)
             }

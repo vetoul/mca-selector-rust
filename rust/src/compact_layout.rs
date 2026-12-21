@@ -296,3 +296,50 @@ fn structure_views(
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires Windows and a GPU for native GPUI frame readback"]
+fn compact_field_scopes_in_every_language() -> Result<()> {
+    compact_window("MCA_SELECTOR_FIELD_FRAMES", field_views)
+}
+
+fn field_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathBuf>) -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let folder = temp.path().join("Isles");
+    mca_selector::fixture::generate(&folder, 1, false)?;
+    let world = Arc::new(World::open(&folder)?);
+    let mut selected = Selection::default();
+    selected.set(2, 3, true);
+    let selected = Arc::new(selected);
+    for (index, lang) in crate::language::LANGUAGES.iter().enumerate() {
+        cx.update_window(handle, |root, window, cx| -> Result<()> {
+            let studio = root.downcast::<Studio>().unwrap();
+            studio.update(cx, |s, cx| {
+                ui_language::set(index);
+                s.accept_index(world.clone());
+                s.apply(selected.clone());
+                s.map.style.level = 1;
+                s.status = "Ready".into();
+                if !s.tools_open {
+                    s.act(Action::Tools, window, cx);
+                }
+            });
+            window.draw(cx).clear(cx);
+            studio.update(cx, |s, cx| s.act(Action::Fit, window, cx));
+            let scroll = studio.read(cx).panel_scroll(ScrollPanel::Tools);
+            scroll.set_offset(point(px(0.), -scroll.max_offset().y));
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+            let s = studio.read(cx);
+            ensure!(s.tools_open && *s.selected == *selected && !s.busy);
+            let frame = window.render_to_image()?;
+            ensure!(frame.width() >= 880 && frame.height() >= 680);
+            if let Some(dir) = &output {
+                frame.save(dir.join(format!("{}.png", lang.code)))?;
+            }
+            println!("{} field change scopes", lang.code);
+            Ok(())
+        })??;
+    }
+    Ok(())
+}

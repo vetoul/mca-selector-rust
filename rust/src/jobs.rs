@@ -196,7 +196,36 @@ pub enum Command {
     Compact,
     Warm,
     Swap,
-    Change,
+    Change(ChangeScope),
+}
+
+/// The target belongs to this save action. It must never persist in Tools
+/// or replace the user's current selection or its undo history.
+#[derive(Clone, Copy)]
+pub enum ChangeScope {
+    Selected,
+    Dimension,
+}
+
+impl ChangeScope {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Selected => "Selection only",
+            Self::Dimension => "Whole dimension",
+        }
+    }
+
+    fn target(self, selection: Arc<Selection>) -> Arc<Selection> {
+        match self {
+            Self::Selected => selection,
+            // Include entity and POI records even where terrain is absent,
+            // just like CLI change mode without a selection or query.
+            Self::Dimension => Arc::new(Selection {
+                inverted: true,
+                ..Default::default()
+            }),
+        }
+    }
 }
 
 impl Command {
@@ -382,6 +411,10 @@ pub fn run(
             },
         )?));
     }
+    let selection = match action {
+        Command::Change(scope) => scope.target(selection),
+        _ => selection,
+    };
     let count = w.count_selected(&selection);
     if matches!(action, Command::Warm) {
         let all = Selection {
@@ -413,10 +446,13 @@ pub fn run(
             selection.inverted || !selection.regions.is_empty(),
             "Select chunks on the map first"
         );
-    } else if !matches!(action, Command::Compact) {
+    } else if !matches!(
+        action,
+        Command::Compact | Command::Change(ChangeScope::Dimension)
+    ) {
         anyhow::ensure!(count > 0, "Select chunks on the map first");
     }
-    let changes = if matches!(action, Command::Change) {
+    let changes = if matches!(action, Command::Change(_)) {
         Some(Changes::parse(&tools.fields, tools.force)?)
     } else {
         None
@@ -459,13 +495,21 @@ pub fn run(
             .set_title(tr("Choose a new directory name for selected chunks"))
             .set_file_name(tr("Selected chunks"))
             .save_file(),
-        Command::Paste | Command::Change | Command::Swap | Command::Compact => dialog
+        Command::Change(scope) => dialog
+            .set_title(format!(
+                "{}   ·   {}   ·   {}",
+                tr("Save edited copy"),
+                tr(scope.label()),
+                w.dimensions[w.dimension].0
+            ))
+            .set_file_name(tr("Edited world"))
+            .save_file(),
+        Command::Paste | Command::Swap | Command::Compact => dialog
             .set_title(tr("Save as a new world outside the original"))
             .set_file_name(match action {
                 Command::Paste => tr("Imported world"),
                 Command::Swap => tr("Swapped world"),
-                Command::Compact => tr("Compacted world"),
-                _ => tr("Edited world"),
+                _ => tr("Compacted world"),
             })
             .save_file(),
         Command::Delete => dialog
@@ -511,7 +555,7 @@ pub fn run(
                 &path,
             )?;
         }
-        Command::Change => job.save_copy(
+        Command::Change(_) => job.save_copy(
             &w,
             &selection,
             Edit::Change(&changes.context("Missing fields")?),
@@ -621,6 +665,83 @@ mod tests {
         std::fs::write(&custom, b"not a directory")?;
         assert_eq!(choose(), Some(vanilla));
         assert_eq!(start_directory(Some(Path::new(".")), None), None);
+        Ok(())
+    }
+
+    #[test]
+    fn dimension_change_reaches_sidecars_without_modifying_the_map_or_other_dimensions()
+    -> Result<()> {
+        use fastnbt::nbt;
+        use mca_selector::region::{Writer, encode};
+        use std::fs;
+
+        let temp = tempfile::tempdir()?;
+        let base = temp.path().join("source");
+        fixture::generate(&base, 1, false)?;
+        let nether = base.join("DIM-1");
+        let layers = [("region", [0, 1]), ("entities", [0, 35]), ("poi", [0, 65])];
+        let pos = Region(0, 0);
+        let mut originals = Vec::new();
+        for (layer, slots) in layers {
+            let dir = nether.join(layer);
+            fs::create_dir_all(&dir)?;
+            let path = dir.join(pos.name());
+            let mut file = Writer::create(&path)?;
+            for i in slots {
+                let (x, z) = pos.chunk(i);
+                let bytes = match layer {
+                    "region" => fixture::chunk(x, z, false)?,
+                    "entities" => encode(&fastnbt::to_bytes(
+                        &nbt!({"DataVersion":3465, "Position":[I;x,z], "Entities":[]}),
+                    )?)?,
+                    _ => encode(&fastnbt::to_bytes(
+                        &nbt!({"DataVersion":3465, "Sections":{}}),
+                    )?)?,
+                };
+                file.push(i, 321, &bytes)?;
+            }
+            file.finish()?;
+            originals.push((path.clone(), fs::read(&path)?));
+        }
+        let overworld = Path::new("region/r.0.0.mca");
+        let original = fs::read(base.join(overworld))?;
+        let world = World::open_dimension(&base, Some("the_nether"))?;
+        let mut map = Selection::default();
+        map.set(0, 0, true);
+        let selected = Arc::new(map.clone());
+        let edits = Changes::parse("Timestamp=987", false)?;
+        for (name, scope, all) in [
+            ("whole", ChangeScope::Dimension, true),
+            ("selection", ChangeScope::Selected, false),
+        ] {
+            let target = scope.target(selected.clone());
+            let path = temp.path().join(name);
+            let job = OutputJob {
+                writers: 2,
+                progress: Arc::default(),
+            };
+            job.save_copy(&world, &target, Edit::Change(&edits), &path)?;
+            for (layer, slots) in layers {
+                let dir = path.join("DIM-1").join(layer);
+                let mut expected = fs::read(nether.join(layer).join(pos.name()))?;
+                for i in slots {
+                    if all || i == 0 {
+                        let offset = 4096 + i * 4;
+                        expected[offset..offset + 4].copy_from_slice(&987u32.to_be_bytes());
+                    }
+                }
+                assert!(
+                    expected == fs::read(dir.join(pos.name()))?,
+                    "{name} {layer}"
+                );
+            }
+            assert_eq!(original, fs::read(path.join(overworld))?);
+            assert_eq!(*selected, map);
+            for (path, bytes) in &originals {
+                assert_eq!(fs::read(path)?, *bytes);
+            }
+        }
+        assert_eq!(original, fs::read(base.join(overworld))?);
         Ok(())
     }
 

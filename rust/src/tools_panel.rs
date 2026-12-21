@@ -162,12 +162,17 @@ impl Studio {
                         Action::Force,
                         self.tools.force,
                     ))
-                    .child(button(
-                        cx,
-                        "Save edited copy",
-                        Action::Job(Command::Change),
-                        false,
-                    ))
+                    .child(label("Save edited copy"))
+                    .children(
+                        [ChangeScope::Selected, ChangeScope::Dimension].map(|scope| {
+                            button(
+                                cx,
+                                scope.label(),
+                                Action::Job(Command::Change(scope)),
+                                matches!(scope, ChangeScope::Selected) && self.count > 0,
+                            )
+                        }),
+                    )
                     .child(divider())
                     .child(label("WORLD COPIES"))
                     .child(button(

@@ -1,5 +1,5 @@
 use crate::{
-    jobs::{self, Command, Message, ScriptTarget, Update},
+    jobs::{self, ChangeScope, Command, Message, ScriptTarget, Update},
     viewport::{self, Camera, Grid, Rect, Scene, SelectionEdit, Stroke, Tile},
 };
 // Keep Rust's unit-test attribute unambiguous when GPUI exports its own.
@@ -845,7 +845,7 @@ impl Studio {
             Command::Swap => "Swapping chunks in a new copy…",
             Command::Compact => "Repacking the world…",
             Command::Warm => "Caching terrain…",
-            Command::Change => "Applying changes to a new copy…",
+            Command::Change(_) => "Applying changes to a new copy…",
         };
         let world = self.world.clone();
         let display = self.display;
