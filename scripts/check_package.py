@@ -4,6 +4,7 @@ Python 3.11+. Never extracts files or executes code from the archive.
 """
 import argparse
 import hashlib
+import os
 from pathlib import Path
 import posixpath
 import re
@@ -64,17 +65,21 @@ def check_executable(data, path):
             f"Wrong Windows subsystem in {path}")
 
 
-def smoke_test(tested):
+def smoke_test(tested, version):
     require(sys.platform == "win32", "Use --smoke on Windows")
     tested = tested.resolve()
     with tempfile.TemporaryDirectory(prefix="MCA Selector check ") as folder:
         root = Path(folder)
         world = root / "test world"
 
+        appdata = root / "local settings"
+        env = dict(os.environ, LOCALAPPDATA=str(appdata))
+
         def run(name, *args):
-            process = subprocess.run([tested / name, *args], cwd=root, timeout=60,
+            process = subprocess.run([tested / name, *args], cwd=root, env=env, timeout=60,
                                      capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
             require(process.returncode == 0, f"{name} failed: {process.stderr!r}")
+            return process.stdout.decode("utf8").strip()
 
         def snapshot():
             return {p.relative_to(world): hashlib.sha256(p.read_bytes()).digest()
@@ -83,6 +88,17 @@ def smoke_test(tested):
         run("mca-selector-cli.exe", "-m", "fixture", "-o", world, "--side", "1")
         before = snapshot()
         require(Path("region/r.0.0.mca") in before, "Test world has no region")
+        cli = "mca-selector-cli.exe"
+        for option in ("-v", "-V", "--version"):
+            require(run(cli, option) == "MCA Selector " + version,
+                    f"Wrong version for {option}")
+        count = run(cli, "-d", "-m", "scan", "-w", world)
+        require(count == "1 region | 1024 chunks", f"Unexpected scan result: {count}")
+        log = (appdata / "MCA Selector" / "cli.log").read_text(encoding="utf8")
+        require("index regions=1 chunks=1024" in log and "result=ok" in log, "Invalid scan log")
+        require(world.name not in log and str(root) not in log, "World path in debug log")
+        require(snapshot() == before, "Scan changed the test world")
+        print("CLI version aliases and debug scan verified")
         # Independent of either program's CSV and query implementation.
         expected = {f"0;0;{x};{z}" for z in range(32) for x in range(32)
                     if (193 * x + 317 * z) % 12000 < 1200}
@@ -129,6 +145,7 @@ def check(archive, tested):
         links = check_links(guides, files)
     print(f"{tag} verified {len(files)} files, {len(guides)} guides and {links} local links")
     print(archive.name, hashlib.sha256(archive.read_bytes()).hexdigest())
+    return package["version"]
 
 
 if __name__ == "__main__":
@@ -139,6 +156,6 @@ if __name__ == "__main__":
     parser.add_argument("--smoke", action="store_true",
                         help="run the trusted local --tested binaries on a disposable world")
     args = parser.parse_args()
-    check(args.archive, args.tested)
+    version = check(args.archive, args.tested)
     if args.smoke:
-        smoke_test(args.tested)
+        smoke_test(args.tested, version)

@@ -28,26 +28,41 @@ use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, ValueEnum, PartialEq)]
 enum Mode {
+    /// Generate a disposable sample world in a new folder.
     Fixture,
+    /// Print the catalog selected by --locale.
     #[value(name = "printTranslation")]
     PrintTranslation,
+    /// List translation keys.
     #[value(name = "printTranslationKeys")]
     PrintTranslationKeys,
+    /// Report missing translations.
     #[value(name = "printMissingTranslations")]
     PrintMissingTranslations,
+    /// Report the indexed regions and chunks in a dimension.
     Scan,
     /// Sum unscaled overlay values over the selected generated chunks.
     Sum,
+    /// Save matching chunk coordinates as a CSV file.
     Select,
+    /// Render a PNG of the selected area.
     Image,
+    /// Warm the tile cache or export PNG tiles with -o.
     Cache,
+    /// Remove cached tiles for the specified area.
     ClearCache,
+    /// Copy the selected chunks to a new world.
     Export,
+    /// Create a copy without the selected chunks.
     Delete,
+    /// Paste chunks from --source-world into a new copy of --world.
     Import,
+    /// Apply --fields or a change script to a new copy.
     Change,
+    /// Rewrite selected regions in a new copy without unused sectors.
     #[value(alias = "defragment")]
     Compact,
+    /// Exchange two selected chunks in a new copy.
     Swap,
 }
 
@@ -65,23 +80,31 @@ enum OverlayStyle {
 #[command(
     name = "MCA Selector",
     version,
+    disable_version_flag = true,
     about = "MCA Selector • Native Minecraft world tools"
 )]
 struct Args {
+    /// Choose an operation. Omit to open the desktop editor when available.
     #[arg(long, short)]
     mode: Option<Mode>,
     /// Write CLI or desktop timings to the local app data directory.
-    #[arg(long)]
+    #[arg(long, short)]
     debug: bool,
+    /// Print version.
+    #[arg(long, short = 'v', visible_short_alias = 'V', action = clap::ArgAction::Version)]
+    version: Option<bool>,
     /// Translation locale, for example de_DE or zh_TW.
     #[arg(long)]
     locale: Option<String>,
+    /// Input world or dimension folder. For imports, the destination world to copy.
     #[arg(long, short)]
     world: Option<PathBuf>,
+    /// Dimension name, such as the_nether or the_end.
     #[arg(long)]
     dimension: Option<String>,
     #[command(flatten)]
     inputs: input_paths::InputPaths,
+    /// New output file or directory. World edits always write a separate copy.
     #[arg(long, short, visible_alias = "output-world")]
     output: Option<PathBuf>,
     /// Export terrain into this new directory.
@@ -115,6 +138,7 @@ struct Args {
     /// Input CSV. With a desktop world, load this selection after the map opens.
     #[arg(long, short, visible_alias = "input")]
     selection: Option<PathBuf>,
+    /// Expand matches by a radius of 0 to 128 chunks.
     #[arg(long, short, default_value_t = 0)]
     radius: i32,
     /// In select mode only, add all chunks linked via matching structure starts.
@@ -129,24 +153,33 @@ struct Args {
     /// Write one PNG cache level (1, 2, 4, 8, 16 or 32). Omit to write all six.
     #[arg(long, requires = "output")]
     zoom_level: Option<usize>,
+    /// Width and depth of a sample world in regions (1 to 64).
     #[arg(long, default_value_t = 2)]
     side: i32,
+    /// Generate varied terrain for a sample world.
     #[arg(long)]
     terrain: bool,
     #[command(flatten)]
     threads: threads::Limits,
+    /// Shade the map according to the slope of the terrain.
     #[arg(long,default_value_t=true,action=clap::ArgAction::Set)]
     render_shade: bool,
+    /// Highest block Y to render. Layer and cave views default to 319.
     #[arg(long, allow_hyphen_values = true)]
     render_height: Option<i32>,
+    /// Look for the first cave floor below a roof.
     #[arg(long, conflicts_with = "render_layer_only")]
     render_caves: bool,
+    /// Render only the horizontal layer at --render-height.
     #[arg(long)]
     render_layer_only: bool,
+    /// Vary water color by depth.
     #[arg(long,default_value_t=true,action=clap::ArgAction::Set)]
     render_water_shade: bool,
+    /// Vary brightness by elevation.
     #[arg(long,default_value_t=true,action=clap::ArgAction::Set)]
     render_height_shade: bool,
+    /// Overlay to draw or sum, such as InhabitedTime or #Blocks.
     #[arg(long)]
     overlay_type: Option<String>,
     /// Overlay interpolation for PNG files. Defaults to smooth.
@@ -155,20 +188,28 @@ struct Args {
     /// Comma-separated block IDs for #Blocks or an NBT path for Path.
     #[arg(long, requires = "overlay_type")]
     overlay_data: Option<String>,
+    /// Value at the low end of the color scale.
     #[arg(long, requires = "overlay_type", allow_negative_numbers = true)]
     overlay_min_value: Option<String>,
+    /// Value at the high end of the color scale.
     #[arg(long, requires = "overlay_type", allow_negative_numbers = true)]
     overlay_max_value: Option<String>,
+    /// Hue at the minimum value, from 0 to 1.
     #[arg(long, requires = "overlay_type", default_value_t = 0.6666667)]
     overlay_min_hue: f32,
+    /// Hue at the maximum value, from 0 to 1.
     #[arg(long, requires = "overlay_type", default_value_t = 0.0)]
     overlay_max_hue: f32,
+    /// Changes to apply, for example InhabitedTime=1200.
     #[arg(long)]
     fields: Option<String>,
+    /// Create missing fields where the chunk format permits.
     #[arg(long)]
     force: bool,
+    /// Allow imported chunks to replace existing terrain in the output copy.
     #[arg(long)]
     overwrite: bool,
+    /// World or dimension to copy chunks from in import mode.
     #[arg(long)]
     source_world: Option<PathBuf>,
     /// Override the import source's terrain directory.
@@ -183,10 +224,13 @@ struct Args {
     /// Filter the imported chunks in their original coordinates.
     #[arg(long)]
     source_selection: Option<PathBuf>,
+    /// Dimension to read from --source-world.
     #[arg(long)]
     source_dimension: Option<String>,
+    /// Move imported chunks east by this many chunks. Use negative values for west.
     #[arg(long, default_value_t = 0, allow_negative_numbers = true)]
     x_offset: i32,
+    /// Move imported chunks south by this many chunks. Use negative values for north.
     #[arg(long, default_value_t = 0, allow_negative_numbers = true)]
     z_offset: i32,
     /// Move imported sections vertically in 16-block steps.
@@ -195,6 +239,11 @@ struct Args {
     /// Source section indices or inclusive ranges (e.g. -2:0,3,9:).
     #[arg(long, allow_hyphen_values = true)]
     sections: Option<String>,
+}
+
+fn quantity(n: u64, unit: &str) -> String {
+    let suffix = if n == 1 { "" } else { "s" };
+    format!("{n} {unit}{suffix}")
 }
 
 fn main() -> Result<()> {
@@ -404,7 +453,11 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
         limits.writers()
     ));
     if args.mode == Some(Mode::Scan) {
-        println!("{} regions | {} chunks", world.regions.len(), world.count);
+        println!(
+            "{} | {}",
+            quantity(world.regions.len() as u64, "region"),
+            quantity(world.count, "chunk")
+        );
         return Ok(());
     }
     let overlay = match overlay {
@@ -533,17 +586,17 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
                 display,
                 args.zoom_level,
             )?;
-            println!("Exported {count} PNG tiles");
+            println!("Exported {}", quantity(count as u64, "PNG tile"));
         }
         Some(Mode::Cache | Mode::ClearCache) => {
             use mca_selector::tiles::{Tiles, cache_path};
             let db = cache_path()?;
             if args.mode == Some(Mode::Cache) {
                 let count = Tiles::warm(&world, &db, display, &selected)?;
-                println!("Rendered {count} regions");
+                println!("Rendered {}", quantity(count as u64, "region"));
             } else {
                 let count = Tiles::open_world(&world, &db, display)?.clear(&selected)?;
-                println!("Cleared {count} cached tiles");
+                println!("Cleared {}", quantity(count as u64, "cached tile"));
             }
         }
         Some(Mode::Sum) => {
@@ -570,9 +623,13 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
                 .map(|m| u64::from(m.len()))
                 .sum::<u64>();
             if !selected.inverted && positions != present {
-                println!("{positions} positions ({present} generated chunks)");
+                println!(
+                    "{} ({})",
+                    quantity(positions, "position"),
+                    quantity(present, "generated chunk")
+                );
             } else {
-                println!("{present} chunks");
+                println!("{}", quantity(present, "chunk"));
             }
         }
         Some(Mode::Export) => mca_selector::operations::export_layers(
@@ -614,4 +671,74 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
         _ => bail!("select a mode with --mode"),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod cli_options {
+    use super::{Args, Mode};
+    use clap::{CommandFactory, Parser, ValueEnum, error::ErrorKind};
+    use std::path::Path;
+
+    #[test]
+    fn version_and_help_exit_before_loading_a_world() {
+        for option in ["-v", "-V", "--version"] {
+            let reply = Args::try_parse_from(["mca-selector", option])
+                .err()
+                .unwrap();
+            assert_eq!(reply.kind(), ErrorKind::DisplayVersion);
+            assert_eq!(
+                reply.to_string().trim(),
+                concat!("MCA Selector ", env!("CARGO_PKG_VERSION"))
+            );
+        }
+        for option in ["-h", "--help"] {
+            let reply = Args::try_parse_from(["mca-selector", option])
+                .err()
+                .unwrap();
+            assert_eq!(reply.kind(), ErrorKind::DisplayHelp);
+        }
+    }
+
+    #[test]
+    fn short_options_match_the_java_selector() {
+        let args = Args::try_parse_from([
+            "mca-selector",
+            "-d",
+            "-m",
+            "select",
+            "-w",
+            "World A",
+            "-r",
+            "12",
+            "-q",
+            "Status = full",
+            "-s",
+            "limit.csv",
+            "-o",
+            "output.csv",
+        ])
+        .unwrap();
+        assert!(args.debug);
+        assert_eq!(args.mode, Some(Mode::Select));
+        assert_eq!(args.world.as_deref(), Some(Path::new("World A")));
+        assert_eq!(args.radius, 12);
+        assert_eq!(args.query.as_deref(), Some("Status = full"));
+        assert_eq!(args.selection.as_deref(), Some(Path::new("limit.csv")));
+        assert_eq!(args.output.as_deref(), Some(Path::new("output.csv")));
+    }
+
+    #[test]
+    fn all_options_and_modes_explain_their_purpose() {
+        let mut command = Args::command();
+        command.build();
+        for option in command.get_arguments() {
+            assert!(option.get_help().is_some(), "{}", option.get_id());
+        }
+        for mode in Mode::value_variants() {
+            assert!(
+                mode.to_possible_value().unwrap().get_help().is_some(),
+                "{mode:?}"
+            );
+        }
+    }
 }

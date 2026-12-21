@@ -42,4 +42,4 @@ python scripts/check_package.py target/package/MCA-Selector-Windows-x64.zip --te
 
 The check reads the archive without executing it and verifies the x64 headers and Windows subsystems. Run it on the packaging checkout so file contents and line endings match.
 
-On Windows, add `--smoke` to run the two trusted local executables in `--tested` after their bytes match the archive. Each must select the expected 85 chunks in a temporary world without changing any world files.
+On Windows, add `--smoke` to run the two trusted local executables in `--tested` after their bytes match the archive. The CLI must report the correct version through all three aliases and log a scan without recording the world path. Both executables must select the expected 85 chunks in a temporary world without changing any world files.
