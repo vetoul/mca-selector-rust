@@ -106,6 +106,8 @@ struct Snapshot {
 /// it are redo targets. Both directions share a single memory budget.
 #[derive(Default)]
 struct History {
+    // Only a pending close confirmation holds a second reference.
+    revision: Rc<()>,
     entries: VecDeque<Snapshot>,
     cursor: usize,
 }
@@ -115,7 +117,7 @@ impl History {
         self.entries.truncate(self.cursor);
         self.entries.push_back(before);
         self.cursor += 1;
-        self.trim();
+        self.revise_and_trim();
     }
 
     fn step(&mut self, current: Snapshot, forward: bool) -> Result<Snapshot> {
@@ -129,11 +131,13 @@ impl History {
         };
         let next = std::mem::replace(&mut self.entries[index], current);
         self.cursor = index + usize::from(forward);
-        self.trim();
+        self.revise_and_trim();
         Ok(next)
     }
 
-    fn trim(&mut self) {
+    fn revise_and_trim(&mut self) {
+        // Invalidate pending confirmations for an edit, undo or redo.
+        Rc::make_mut(&mut self.revision);
         // Keep the nearest revisions when restoring a larger document.
         let mut bytes: usize = self.entries.iter().map(|s| s.doc.edit_bytes()).sum();
         while self.entries.len() > 12 || bytes > 16 * 1024 * 1024 {
@@ -192,6 +196,10 @@ impl Editor {
     }
     pub(super) fn dirty(&self) -> bool {
         self.doc.dirty()
+    }
+
+    pub(super) fn dirty_revision(&self) -> Option<Rc<()>> {
+        self.dirty().then(|| self.history.revision.clone())
     }
 
     pub(super) fn rename_needed(&self, new_name: &str) -> bool {

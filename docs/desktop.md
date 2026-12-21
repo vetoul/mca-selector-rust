@@ -80,6 +80,7 @@ On Windows, **Check for updates** requests the public list of releases from GitH
 | Ctrl+I, Ctrl+S | Open or save a selection CSV |
 | Ctrl+Shift+I, Ctrl+Shift+E | Choose an import folder or export selected chunks |
 | Ctrl+U, Ctrl+Shift+U, Ctrl+L | Invert, invert within selected regions or clear |
+| Ctrl+Q | Close the window, with the same checks as the title bar close button |
 | Ctrl+F, Ctrl+N, Ctrl+H | Focus the query, field changes or overlay controls |
 | Ctrl+D, Ctrl+M | Save a new world with the selection removed or two chunks swapped |
 | Ctrl+K, Ctrl+Shift+K, Ctrl+J | Clear cached tiles for visible regions, this dimension or selected regions |

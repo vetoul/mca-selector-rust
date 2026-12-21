@@ -1197,7 +1197,11 @@ impl Studio {
     }
     fn key(&mut self, e: &KeyDownEvent, win: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
-        if k.key == "escape" && self.sidebar == Sidebar::Help && self.inspector.is_none() {
+        if k.key == "q" && k.modifiers.control && !k.modifiers.alt && !k.modifiers.shift {
+            if !e.is_held {
+                Self::quit(win, cx);
+            }
+        } else if k.key == "escape" && self.sidebar == Sidebar::Help && self.inspector.is_none() {
             self.act(Action::Help, win, cx);
         } else if k.key == "escape" && self.writing.is_some() {
             self.act(Action::CancelJob, win, cx);

@@ -67,11 +67,21 @@ impl Studio {
         });
     }
 
+    pub(super) fn quit(window: &Window, cx: &mut Context<Self>) {
+        let studio = cx.weak_entity();
+        // Run the native close checks after the key handler releases the view.
+        window.defer(cx, move |window, cx| {
+            if Self::request_close(studio, window, cx) {
+                window.remove_window();
+            }
+        });
+    }
+
     fn request_close(studio: WeakEntity<Self>, window: &mut Window, cx: &mut App) -> bool {
-        let Ok((writing, dirty, unsaved, selection)) = studio.read_with(cx, |s, _| {
+        let Ok((writing, draft, unsaved, selection)) = studio.read_with(cx, |s, _| {
             (
                 s.writing.clone(),
-                s.inspector.as_ref().is_some_and(Editor::dirty),
+                s.inspector.as_ref().and_then(Editor::dirty_revision),
                 s.unsaved_selection(),
                 Arc::downgrade(&s.selected),
             )
@@ -102,6 +112,7 @@ impl Studio {
             .detach();
             return false;
         }
+        let dirty = draft.is_some();
         if !dirty && !unsaved {
             return true;
         }
@@ -134,7 +145,14 @@ impl Studio {
                             .read_with(cx, |s, _| {
                                 s.writing.is_none()
                                     && selection.as_ptr() == Arc::as_ptr(&s.selected)
-                                    && (dirty || !s.inspector.as_ref().is_some_and(Editor::dirty))
+                                    && s.inspector
+                                        .as_ref()
+                                        .and_then(Editor::dirty_revision)
+                                        .is_none_or(|revision| {
+                                            draft
+                                                .as_ref()
+                                                .is_some_and(|shown| Rc::ptr_eq(shown, &revision))
+                                        })
                             })
                             .unwrap_or(true)
                         {
@@ -249,6 +267,69 @@ mod tests {
             assert_eq!(s.count, 4);
             assert_eq!(s.undo.len(), 2);
         });
+    }
+
+    #[gpui::test]
+    fn quit_confirms_only_the_draft_that_was_visible(cx: &mut TestAppContext) {
+        use mca_selector::{fixture, tags::Document};
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("test");
+        fixture::generate(&path, 1, false).unwrap();
+        let world = World::open(&path).unwrap();
+        let mut selection = Selection::default();
+        selection.set(0, 0, true);
+        let doc = Document::open(&world, &selection).unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut studio = Studio::empty(None, window, cx);
+            studio.world = Some(Arc::new(world));
+            studio.inspector = Some(Editor::new(doc));
+            studio
+        });
+        view.update_in(cx, |s, win, cx| s.act(Action::Tag(Tool::Row(1)), win, cx));
+        cx.simulate_keystrokes("ctrl-c ctrl-v");
+        assert!(!cx.update(|win, cx| Studio::request_close(view.downgrade(), win, cx)));
+        assert_eq!(
+            cx.pending_prompt().unwrap().0,
+            "Discard unsaved NBT changes?"
+        );
+        view.update_in(cx, |s, win, cx| s.act(Action::Tag(Tool::Paste), win, cx));
+        cx.simulate_prompt_answer("Discard and close");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.windows().len(),
+            1,
+            "A newer edit must keep the window open"
+        );
+        view.read_with(cx, |s, _| assert_eq!(s.tags.name, "InhabitedTime2"));
+
+        cx.simulate_keystrokes("ctrl-q");
+        assert!(cx.has_pending_prompt());
+        view.update_in(cx, |s, win, cx| s.act(Action::Tag(Tool::Undo), win, cx));
+        cx.simulate_prompt_answer("Discard and close");
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1);
+        cx.simulate_keystrokes("ctrl-q");
+        cx.simulate_prompt_answer("Discard and close");
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty());
+    }
+
+    #[gpui::test]
+    fn quit_keeps_a_pending_save_open(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut studio = Studio::empty(None, window, cx);
+            studio.writing = Some(Arc::new(WriteProgress::default()));
+            studio
+        });
+        cx.simulate_keystrokes("ctrl-q");
+        assert_eq!(cx.pending_prompt().unwrap().0, "Save in progress");
+        cx.simulate_prompt_answer("Keep open");
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1);
+        view.update(cx, |s, _| s.writing = None);
+        cx.simulate_keystrokes("ctrl-q");
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty());
     }
 
     #[gpui::test]
