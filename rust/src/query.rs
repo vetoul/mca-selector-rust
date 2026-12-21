@@ -1,5 +1,6 @@
 use crate::entity_lists::EntityLists;
 use crate::lighting::LightFlag;
+use crate::nbt_wire::Fields;
 use crate::script::{self, Program};
 use crate::{
     region::Reader,
@@ -9,7 +10,6 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::Value;
 use rayon::prelude::*;
-use serde::Deserialize;
 use std::sync::Arc;
 use std::{
     collections::HashSet,
@@ -46,22 +46,6 @@ impl Progress {
     pub fn completed(&self) -> usize {
         self.finished.load(Ordering::Relaxed)
     }
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-#[allow(non_snake_case)]
-struct Fields {
-    DataVersion: Option<i32>,
-    InhabitedTime: i64,
-    LastUpdate: i64,
-    LightPopulated: i8,
-    isLightOn: i8,
-    xPos: Option<i32>,
-    yPos: Option<i32>,
-    zPos: Option<i32>,
-    Status: Option<String>,
-    Level: Option<Box<Fields>>,
 }
 
 #[path = "query_palettes.rs"]
@@ -878,7 +862,7 @@ impl Query {
                         &[][..]
                     };
                     if n.fields {
-                        rec.fields = fastnbt::from_bytes(bytes)?;
+                        rec.fields = Fields::read(bytes)?;
                     }
                     if !n.counts
                         && let (Some(index), Some(row)) = (capture, &mut values)

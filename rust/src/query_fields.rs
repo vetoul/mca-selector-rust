@@ -1,0 +1,228 @@
+//! Fields used by the metadata phase of a query. Use the same bounded NBT
+//! walk as counter edits so unrequested sections can be skipped as a unit.
+use super::Walk;
+use anyhow::Result;
+use fastnbt::Tag;
+use serde::Deserialize;
+use std::borrow::Cow;
+
+#[derive(Default, Deserialize, Debug, PartialEq)]
+#[serde(default)]
+#[allow(non_snake_case)]
+pub(crate) struct Fields {
+    pub DataVersion: Option<i32>,
+    pub InhabitedTime: i64,
+    pub LastUpdate: i64,
+    pub LightPopulated: i8,
+    pub isLightOn: i8,
+    pub xPos: Option<i32>,
+    pub yPos: Option<i32>,
+    pub zPos: Option<i32>,
+    pub Status: Option<Cow<'static, str>>,
+    pub Level: Option<Box<Fields>>,
+}
+
+impl Fields {
+    pub(crate) fn read(bytes: &[u8]) -> Result<Self> {
+        let (mut input, _) = Walk::new(bytes)?;
+        if let Some(fields) = Self::project(&mut input, true)? {
+            return Ok(fields);
+        }
+        // Preserve Serde's checked conversions, duplicate field handling
+        // and support for unusual modded encodings.
+        Ok(fastnbt::from_bytes(bytes)?)
+    }
+
+    fn project(input: &mut Walk<'_>, root: bool) -> Result<Option<Self>> {
+        let mut fields = Self::default();
+        let mut seen = 0_u16;
+        loop {
+            let tag = input.tag()?;
+            if tag == Tag::End {
+                return Ok(Some(fields));
+            }
+            let name = input.string()?;
+            // Each field has a unique bit. Do not consume a value until
+            // we know the tag width and that it is the first occurrence.
+            macro_rules! field {
+                ($bit:literal, $field:ident, $kind:ident, $value:expr) => {{
+                    if tag != Tag::$kind || seen & (1 << $bit) != 0 {
+                        return Ok(None);
+                    }
+                    seen |= 1 << $bit;
+                    fields.$field = $value;
+                }};
+            }
+            match name {
+                b"DataVersion" => {
+                    field!(0, DataVersion, Int, Some(i32::from_be_bytes(input.take()?)))
+                }
+                b"InhabitedTime" => {
+                    field!(1, InhabitedTime, Long, i64::from_be_bytes(input.take()?))
+                }
+                b"LastUpdate" => field!(2, LastUpdate, Long, i64::from_be_bytes(input.take()?)),
+                b"LightPopulated" => {
+                    field!(3, LightPopulated, Byte, i8::from_be_bytes(input.take()?))
+                }
+                b"isLightOn" => field!(4, isLightOn, Byte, i8::from_be_bytes(input.take()?)),
+                b"xPos" => field!(5, xPos, Int, Some(i32::from_be_bytes(input.take()?))),
+                b"yPos" => field!(6, yPos, Int, Some(i32::from_be_bytes(input.take()?))),
+                b"zPos" => field!(7, zPos, Int, Some(i32::from_be_bytes(input.take()?))),
+                b"Status" => field!(
+                    8,
+                    Status,
+                    String,
+                    Some(match input.string()? {
+                        b"minecraft:full" => Cow::Borrowed("minecraft:full"),
+                        b"full" => Cow::Borrowed("full"),
+                        raw => Cow::Owned(cesu8::from_java_cesu8(raw)?.into_owned()),
+                    })
+                ),
+                b"Level" if root => field!(9, Level, Compound, {
+                    let Some(level) = Self::project(input, false)? else {
+                        return Ok(None);
+                    };
+                    Some(Box::new(level))
+                }),
+                b"Level" => return Ok(None),
+                // Serde checks the encoding of field names and rejects
+                // special array tokens. Delegate unfamiliar keys to it.
+                _ if name.starts_with(b"__") || !name.is_ascii() => return Ok(None),
+                _ => input.skip_value(tag)?,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fastnbt::{ByteArray, IntArray, LongArray, nbt};
+
+    #[test]
+    fn projection_matches_serde_in_flat_and_nested_chunks() -> Result<()> {
+        let ignored = nbt!({
+            "num":[1i32,2i32], "empty":[], "InhabitedTime":-7i64,
+            "nested":[[{"Level":{"Status":"full","LastUpdate":333i64}}]],
+            "text":["foo","bar"], "precise":[1.5f64, -4.5f64],
+            "raw":ByteArray::new(vec![0;256]),
+            "heights":IntArray::new(vec![-7;256]),
+            "states":LongArray::new(vec![i64::MIN;320])
+        });
+        for status in ["full", "minecraft:full", "mod:résumé", "mod:🌍"] {
+            let flat = nbt!({"DataVersion":3465,"InhabitedTime": i64::MAX,
+                "LastUpdate":-50i64,"Status":status,"sections":[ignored.clone()],
+                "xPos":-129,"zPos":i32::MAX,"yPos":-4,"LightPopulated":-1i8,"isLightOn":1i8});
+            let legacy = nbt!({"DataVersion":1343, "Level":flat.clone(),
+                "InhabitedTime":90i64, "Status":"empty"});
+            for input in [flat, legacy, nbt!({"sections":[ignored.clone()]})] {
+                let data = fastnbt::to_bytes(&input)?;
+                let (mut walk, _) = Walk::new(&data)?;
+                let fields = Fields::project(&mut walk, true)?.unwrap();
+                assert_eq!(fields, fastnbt::from_bytes::<Fields>(&data)?);
+                assert!(walk.path.capacity() == 0 && walk.bytes.is_empty());
+                assert_eq!(Fields::read(&data)?, fields);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn nonstandard_fields_use_serde_semantics() -> Result<()> {
+        for input in [
+            nbt!({"LastUpdate":1i32,"Status":"full"}),
+            nbt!({"xPos":2i16,"InhabitedTime":300i32}),
+            nbt!({"InhabitedTime":"123"}),
+            nbt!({"Level":{"Level":{"DataVersion":9}}}),
+            nbt!({"Level":"unexpected"}),
+            nbt!({"mod:世界":6i8}),
+            nbt!({"__custom":-1i32}),
+            nbt!({"Status":42i64}),
+        ] {
+            let data = fastnbt::to_bytes(&input)?;
+            let (mut walk, _) = Walk::new(&data)?;
+            assert!(Fields::project(&mut walk, true)?.is_none());
+            let actual = Fields::read(&data);
+            let expected = fastnbt::from_bytes::<Fields>(&data);
+            assert_eq!(actual.is_ok(), expected.is_ok());
+            assert_eq!(actual.ok(), expected.ok());
+        }
+        for key in [b"__fastnbt_byte_array".as_slice(), &[0xff]] {
+            let mut raw = vec![10, 0, 0, 1, 0, key.len() as u8];
+            raw.extend_from_slice(key);
+            raw.extend([1, 0]);
+            assert!(fastnbt::from_bytes::<Fields>(&raw).is_err());
+            assert!(Fields::read(&raw).is_err());
+        }
+        let mut dup = fastnbt::to_bytes(&nbt!({"InhabitedTime":77i64}))?;
+        let again = dup[3..].to_vec();
+        dup.pop();
+        dup.extend(again);
+        assert!(Fields::read(&dup).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn truncated_or_too_deep_unrequested_sections_are_rejected() -> Result<()> {
+        let data = fastnbt::to_bytes(&nbt!({
+            "Level":{"Sections":[{"Y":1i8,"data":LongArray::new(vec![1,2,3])}],
+            "InhabitedTime":420i64}
+        }))?;
+        for end in 0..data.len() {
+            assert!(Fields::read(&data[..end]).is_err(), "byte {end}");
+        }
+        let mut deep = vec![10, 0, 0];
+        for _ in 0..260 {
+            deep.extend_from_slice(&[10, 0, 1, b'x']);
+        }
+        deep.extend_from_slice(&[0; 261]);
+        assert!(Fields::read(&deep).is_err());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the MCWorldLib copy at MCA_SELECTOR_ENTITY_FIXTURE"]
+    fn measure_metadata_projection() -> Result<()> {
+        use crate::{region::Reader, world::World};
+        use std::{hint::black_box, time::Instant};
+
+        let path = std::env::var_os("MCA_SELECTOR_ENTITY_FIXTURE").unwrap();
+        let world = World::open(path.as_ref())?;
+        assert_eq!(world.count, 1967);
+        let mut chunks = Vec::new();
+        let (mut buf, mut nbt) = (Vec::new(), Vec::new());
+        for (&pos, mask) in &world.regions {
+            let mut file = Reader::open(&world.layers.region, pos)?;
+            for slot in mask.indices() {
+                file.decode(slot, &mut buf, &mut nbt)?;
+                let (mut walk, _) = Walk::new(&nbt)?;
+                let fields = Fields::project(&mut walk, true)?.unwrap();
+                assert_eq!(fields, fastnbt::from_bytes::<Fields>(&nbt)?);
+                chunks.push(nbt.clone());
+            }
+        }
+        assert_eq!(chunks.len(), 1967);
+        let mut times = [vec![], vec![]];
+        for round in 0..=20 {
+            for k in [round % 2, 1 - round % 2] {
+                let start = Instant::now();
+                for bytes in black_box(&chunks) {
+                    black_box(if k == 0 {
+                        fastnbt::from_bytes::<Fields>(bytes)?
+                    } else {
+                        Fields::read(bytes)?
+                    });
+                }
+                if round > 0 {
+                    times[k].push(start.elapsed());
+                }
+            }
+        }
+        for (label, samples) in ["Serde", "Projection"].into_iter().zip(&mut times) {
+            samples.sort_unstable();
+            let median = (samples[9] + samples[10]) / 2;
+            println!("{label} median {median:?} for {} chunks", chunks.len());
+        }
+        Ok(())
+    }
+}

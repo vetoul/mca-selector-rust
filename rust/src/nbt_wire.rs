@@ -13,6 +13,9 @@ pub(crate) use record_lists::{Records, SectionEdits, Start};
 #[path = "list_types.rs"]
 mod list_types;
 pub(crate) use list_types::{IndexEdit, ListEdit};
+#[path = "query_fields.rs"]
+mod query_fields;
+pub(crate) use query_fields::Fields;
 #[path = "counters.rs"]
 mod counters;
 pub(crate) use counters::{CounterEdit, edit_counters};
@@ -57,6 +60,7 @@ impl<'a> Walk<'a> {
         usize::try_from(i32::from_be_bytes(self.take()?)).context("negative NBT length")
     }
 
+    #[inline(always)]
     fn string(&mut self) -> Result<&'a [u8]> {
         let n = usize::from(u16::from_be_bytes(self.take()?));
         let text = self.bytes.split_off(..n).context("truncated NBT string")?;
@@ -80,7 +84,23 @@ impl<'a> Walk<'a> {
         count: usize,
         found: &mut impl FnMut(&[Step<'a>], Tag, usize, usize) -> Result<()>,
     ) -> Result<()> {
-        ensure!(self.path.len() <= 256, "NBT nesting limit exceeded");
+        self.visit_inner::<true>(kind, count, self.path.len(), found)
+    }
+
+    /// Reading scalar fields needs the same bounds checks, but no list
+    /// callbacks or path allocation for the sections we pass over.
+    fn skip_value(&mut self, kind: Tag) -> Result<()> {
+        self.visit_inner::<false>(kind, 1, 0, &mut |_, _, _, _| Ok(()))
+    }
+
+    fn visit_inner<const TRACK: bool>(
+        &mut self,
+        kind: Tag,
+        count: usize,
+        depth: usize,
+        found: &mut impl FnMut(&[Step<'a>], Tag, usize, usize) -> Result<()>,
+    ) -> Result<()> {
+        ensure!(depth <= 256, "NBT nesting limit exceeded");
         match kind {
             Tag::Byte => return self.skip(count, 1),
             Tag::Short => return self.skip(count, 2),
@@ -111,9 +131,13 @@ impl<'a> Walk<'a> {
                         break;
                     }
                     let key = self.string()?;
-                    self.path.push(Step::Key(key));
-                    self.visit(next, 1, found)?;
-                    self.path.pop();
+                    if TRACK {
+                        self.path.push(Step::Key(key));
+                    }
+                    self.visit_inner::<TRACK>(next, 1, depth + 1, found)?;
+                    if TRACK {
+                        self.path.pop();
+                    }
                 },
                 Tag::List => {
                     let remaining = self.bytes.len();
@@ -124,13 +148,17 @@ impl<'a> Walk<'a> {
                         continue;
                     }
                     if matches!(item, Tag::Compound | Tag::List) {
-                        for index in 0..n {
-                            self.path.push(Step::Index(index));
-                            self.visit(item, 1, found)?;
-                            self.path.pop();
+                        if TRACK {
+                            for index in 0..n {
+                                self.path.push(Step::Index(index));
+                                self.visit_inner::<TRACK>(item, 1, depth + 1, found)?;
+                                self.path.pop();
+                            }
+                        } else {
+                            self.visit_inner::<TRACK>(item, n, depth + 1, found)?;
                         }
                     } else {
-                        self.visit(item, n, found)?;
+                        self.visit_inner::<TRACK>(item, n, depth, found)?;
                     }
                 }
                 _ => unreachable!(),

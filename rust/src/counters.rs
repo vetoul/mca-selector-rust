@@ -32,7 +32,7 @@ fn locate(cursor: &mut Walk<'_>, size: usize, root: bool) -> Result<Locations> {
             ensure!(fields[i].is_none(), "duplicate counter {}", NAMES[i]);
             fields[i] = Some((tag, size - cursor.bytes.len()));
         }
-        cursor.visit(tag, 1, &mut |_, _, _, _| Ok(()))?;
+        cursor.skip_value(tag)?;
     }
 }
 
@@ -135,6 +135,34 @@ mod tests {
             fastnbt::from_bytes::<Value>(&edited)?,
             nbt!({"InhabitedTime":4i64})
         );
+        Ok(())
+    }
+
+    #[test]
+    fn locating_counters_skips_nested_data_without_allocating_a_path() -> Result<()> {
+        let bytes = fastnbt::to_bytes(&nbt!({
+            "InhabitedTime":17i64, "sections":[{"block_states":{
+                "palette":[{"Name":"minecraft:oak_stairs","Properties":{"facing":"east"}}]
+            }}],"nested":[[{"LastUpdate":88i64}],[{"LastUpdate":77i64}]]
+        }))?;
+        let (mut cursor, _) = Walk::new(&bytes)?;
+        cursor.check_strings = true;
+        let [inhabited, last] = locate(&mut cursor, bytes.len(), true)?;
+        let (Tag::Long, start) = inhabited.unwrap() else {
+            panic!("expected long counter")
+        };
+        assert_eq!(&bytes[start..start + 8], &17i64.to_be_bytes());
+        assert!(last.is_none() && cursor.bytes.is_empty());
+        assert_eq!(cursor.path.capacity(), 0);
+        // The tracking walk still records typed lists for structured edits.
+        let (mut tracked, _) = Walk::new(&bytes)?;
+        let mut lists = 0;
+        tracked.visit(Tag::Compound, 1, &mut |_, _, _, _| {
+            lists += 1;
+            Ok(())
+        })?;
+        assert_eq!(lists, 5);
+        assert!(tracked.path.capacity() > 0 && tracked.bytes.is_empty());
         Ok(())
     }
 

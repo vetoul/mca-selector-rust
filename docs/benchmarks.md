@@ -453,6 +453,22 @@ $env:LOCALAPPDATA = (New-Item -ItemType Directory -Path "target/jump-$([guid]::N
 cargo test --release --locked --bin mca-selector zoom_during_activity -- --ignored --nocapture
 ```
 
+## First search after preview 16
+
+The development build reads common metadata directly and skips unrelated tags without allocating a path for each chunk. On the [MCWorldLib sample](testing.md#imports-and-split-worlds), all fields matched the previous Serde reader. Reading 1,967 decompressed chunks took a median 6.13 ms, down from 7.85 ms. Set `MCA_SELECTOR_ENTITY_FIXTURE` to the sample copy and run `cargo test --release --locked --lib measure_metadata_projection -- --ignored --nocapture` to repeat the 20 alternating pairs after one warmup.
+
+These Windows CLI medians include launch, decompression and writing the CSV. Each run used one worker and a fresh process. The first comparison used a warmup and all six launch orders of the three programs. All selections matched.
+
+| Fixture and filter | Preview 16 ms | Development ms | Java 2.9 ms |
+|---|---:|---:|---:|
+| 147,456 single-state chunks, `InhabitedTime < 1200` | 348.06 | 336.72 | 1,601.75 |
+| 16,384 terrain chunks, `InhabitedTime < 1200` | 122.23 | 105.37 | 920.89 |
+| MCWorldLib, `LastUpdate > 0` | 101.13 | 111.57 | 1,035.12 |
+
+The slower result on MCWorldLib did not repeat consistently. In a second comparison of just the Rust builds, each ran first in 15 of 30 timed pairs after two warmup pairs. The development build ran faster in 26 pairs on MCWorldLib (73.16 to 71.26 ms), 20 on terrain (81.14 to 77.77 ms) and 27 on the single-state fixture (324.49 to 300.61 ms). The shuffled two-counter edit showed little change, winning 17 of 30 pairs. All 64 copies matched the files from the independently checked edit.
+
+Use the [fixture commands](#reproduce-the-cli-benchmarks) with `-BaselineRust PATH_TO_PREVIEW_16_CLI` and `-Rust PATH_TO_DEVELOPMENT_CLI` for the three-program comparison. Supply `-Query 'LastUpdate > 0'` for MCWorldLib.
+
 ## Repeated numeric filters
 
 These measurements compare two Rust index layouts. The desktop keeps the most recent eligible field for adjusting filter thresholds. The old layout stored a value for every slot in a nonconstant region. The new layout stores values only for generated chunks, using the world’s existing occupancy mask to recover coordinates.
