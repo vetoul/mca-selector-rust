@@ -476,3 +476,74 @@ fn benchmark_key_pages() {
         println!("{name} median {:?}", (t[15] + t[16]) / 2);
     }
 }
+
+#[test]
+fn disjoint_array_edits_preserve_types_and_commit_once_per_layer() -> Result<()> {
+    use mca_selector::tags::ArrayFill::{Packed, Raw};
+    let temp = tempfile::tempdir()?;
+    let world = create(&temp.path().join("source"), 1)?;
+    let mut doc = Document::open(&world, &selection())?;
+    let original = doc.clone();
+    let five = Packing::new(5, true)?;
+    let words = path("nested/array");
+    let all = 0..2;
+    for ranges in [
+        vec![],
+        vec![0..1, 3..4],
+        vec![1..2, 0..1],
+        vec![0..2, 1..3],
+        vec![0..1, 2..2],
+    ] {
+        assert!(
+            doc.fill_array("region", &words, &ranges, Raw("4L"))
+                .is_err()
+        );
+    }
+    for bad in [Raw("1"), Packed(five, 32)] {
+        assert!(
+            doc.fill_array("region", &words, &[0..1, 2..3], bad)
+                .is_err()
+        );
+    }
+    assert!(
+        doc.fill_array("region", &words, &[1..2, 37..39], Packed(five, 15))
+            .is_err()
+    );
+    assert!(!doc.dirty());
+    assert_eq!(doc.get("region", &[])?, original.get("region", &[])?);
+    doc.fill_array("region", &words, &[0..1, 2..3], Raw("-44L"))?;
+    doc.fill_array(
+        "region",
+        &path("nested/bytes"),
+        std::slice::from_ref(&all),
+        Raw("-7b"),
+    )?;
+    doc.fill_array(
+        "poi",
+        &path("nested/ints"),
+        std::slice::from_ref(&all),
+        Raw("-52"),
+    )?;
+    doc.fill_array("entities", &words, &[0..2, 12..14], Packed(five, 15))?;
+    let out = temp.path().join("saved");
+    apply(&world, &selection(), Edit::Tags(&doc), &out)?;
+    let saved = Document::open(&World::open(&out)?, &selection())?;
+    assert_eq!(*saved.get("region", &words)?, nbt!([L;-44,5,-44]));
+    assert_eq!(
+        *saved.get("region", &path("nested/bytes"))?,
+        nbt!([B;-7,-7])
+    );
+    assert_eq!(*saved.get("poi", &path("nested/ints"))?, nbt!([I;-52,-52]));
+    assert_eq!(
+        *saved.get("entities", &words)?,
+        nbt!([L;-1152921504606846481,30,-7])
+    );
+    for layer in LAYERS {
+        assert_eq!(saved.get(layer, &[])?, doc.get(layer, &[])?);
+        assert_eq!(
+            Document::open(&world, &selection())?.get(layer, &[])?,
+            original.get(layer, &[])?
+        );
+    }
+    Ok(())
+}

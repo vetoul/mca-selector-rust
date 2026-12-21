@@ -13,6 +13,9 @@ use std::{borrow::Cow, sync::Arc};
 #[path = "tag_clipboard.rs"]
 mod clipboard;
 pub use clipboard::CopiedTag;
+#[path = "tag_fill.rs"]
+mod fill;
+pub use fill::ArrayFill;
 
 #[derive(Clone)]
 pub struct Document {
