@@ -30,6 +30,19 @@ impl Crop {
             height: bottom - top,
         })
     }
+    // Borrow only the visible span of each GPU row.
+    fn rows<'a>(&self, image: &'a RgbaImage) -> impl Iterator<Item = &'a [u8]> {
+        let stride = image.width() as usize * 4;
+        let left = self.x as usize * 4;
+        let right = left + self.width as usize * 4;
+        image
+            .as_raw()
+            .chunks_exact(stride)
+            .skip(self.y as usize)
+            .take(self.height as usize)
+            .map(move |row| &row[left..right])
+    }
+
     fn save(&self, image: RgbaImage, path: &Path) -> Result<()> {
         let mut file =
             tempfile::NamedTempFile::new_in(path.parent().context("Choose a file name")?)?;
@@ -39,17 +52,8 @@ impl Crop {
         encoder.set_compression(png::Compression::Fast);
         let mut writer = encoder.write_header()?;
         let mut stream = writer.stream_writer_with_size(128 * 1024)?;
-        // Borrow the map's span of each GPU row, avoiding a second image buffer.
-        let stride = image.width() as usize * 4;
-        let left = self.x as usize * 4;
-        let right = left + self.width as usize * 4;
-        for row in image
-            .as_raw()
-            .chunks_exact(stride)
-            .skip(self.y as usize)
-            .take(self.height as usize)
-        {
-            stream.write_all(&row[left..right])?;
+        for row in self.rows(&image) {
+            stream.write_all(row)?;
         }
         stream.finish()?;
         writer.finish()?;
@@ -60,6 +64,13 @@ impl Crop {
 }
 
 impl Studio {
+    /// Ignore hover styling outside the map when comparing hidden GPU frames.
+    #[cfg(test)]
+    pub(super) fn map_checksum(&self, win: &Window, image: &RgbaImage) -> Result<u32> {
+        let crop = Crop::new(self.bounds.get(), win.scale_factor(), image.dimensions())?;
+        Ok(crop.rows(image).fold(0, twox_hash::XxHash32::oneshot))
+    }
+
     pub(super) fn screenshot(&mut self, win: &Window) {
         if self.busy || self.world.is_none() {
             return;

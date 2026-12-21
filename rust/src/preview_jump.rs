@@ -7,19 +7,31 @@ use std::time::{Duration, Instant};
 #[test]
 #[ignore = "Requires a large generated terrain fixture and a Windows GPU"]
 fn zoom_during_activity() -> Result<()> {
-    measure(false)
+    measure(Exercise::Zoom)
 }
 
 #[test]
 #[ignore = "Requires a generated --side 12 --terrain world and a Windows GPU"]
 fn pan_back_and_forth() -> Result<()> {
-    measure(true)
+    measure(Exercise::Pan)
 }
 
-fn measure(pan: bool) -> Result<()> {
+#[test]
+#[ignore = "Requires a generated --side 12 --terrain world and a Windows GPU"]
+fn change_activity_range() -> Result<()> {
+    measure(Exercise::Range)
+}
+
+enum Exercise {
+    Zoom,
+    Pan,
+    Range,
+}
+
+fn measure(exercise: Exercise) -> Result<()> {
     let path = std::env::var("MCA_SELECTOR_BENCH_WORLD")?;
     let world = Arc::new(World::open(std::path::Path::new(&path))?);
-    if pan {
+    if !matches!(exercise, Exercise::Zoom) {
         ensure!(world.regions.len() == 144, "Use a 12 × 12 region fixture");
     } else {
         ensure!(
@@ -74,8 +86,10 @@ fn measure(pan: bool) -> Result<()> {
                         let _ = notify.try_send(());
                     })
                 })?;
-                if pan {
-                    return pan_views(cx, handle, world, &changes).await;
+                match exercise {
+                    Exercise::Pan => return pan_views(cx, handle, world, &changes).await,
+                    Exercise::Range => return change_ranges(cx, handle, world, &changes).await,
+                    Exercise::Zoom => {}
                 }
                 let mut times = Vec::new();
                 for run in 0..9 {
@@ -178,31 +192,18 @@ async fn pan_views(
                     cx.notify();
                 });
             })?;
-            let mut first = true;
-            loop {
-                let (ready, pending, failed, pixels) =
-                    cx.update_window(handle, |root, win, cx| {
-                        win.draw(cx).clear(cx);
-                        let studio = root.downcast::<Studio>().unwrap();
-                        let s = studio.read(cx);
-                        let pixels = s.retained_pixels();
-                        (s.ready_tiles, s.pending.len(), s.failed.len(), pixels)
-                    })?;
-                peak = peak.max(pixels);
-                ensure!(failed == 0 && ready <= 24, "Unexpected tile count");
-                if first {
-                    missing += 24 - ready;
-                    first = false;
-                }
-                if ready == 24 && pending == 0 {
-                    break;
-                }
-                ensure!(changes.recv().await.is_ok(), "Map did not settle");
-            }
+            let (missing_here, retained) = wait_for_tiles(cx, handle, changes).await?;
+            missing += missing_here;
+            peak = peak.max(retained);
             total += start.elapsed();
-            // Compare every displayed pixel after timing each step.
-            let frame = cx.update_window(handle, |_, win, _| win.render_to_image())??;
-            let hash = twox_hash::XxHash32::oneshot(0, frame.as_raw());
+            // Compare every displayed map pixel after timing each step.
+            let hash = cx.update_window(handle, |root, win, cx| {
+                let frame = win.render_to_image()?;
+                root.downcast::<Studio>()
+                    .unwrap()
+                    .read(cx)
+                    .map_checksum(win, &frame)
+            })??;
             if run == 0 {
                 hashes.push(hash);
             } else {
@@ -231,4 +232,100 @@ async fn pan_views(
     println!("Frames {hashes:?}");
     println!("Median {:.3} ms", steps[steps.len() / 2]);
     Ok(())
+}
+
+async fn change_ranges(
+    cx: &mut AsyncApp,
+    handle: AnyWindowHandle,
+    world: Arc<World>,
+    changes: &async_channel::Receiver<()>,
+) -> Result<()> {
+    cx.update_window(handle, |root, _, cx| {
+        root.downcast::<Studio>().unwrap().update(cx, |s, _| {
+            s.accept_index(world);
+            s.camera.scale = 6.;
+        });
+    })?;
+    let mut hashes = [(0, 0); 2];
+    let mut times = Vec::new();
+    for run in 0..10 {
+        let range = run % 2;
+        let start = Instant::now();
+        cx.update_window(handle, |root, _, cx| {
+            root.downcast::<Studio>().unwrap().update(cx, |s, cx| {
+                s.map.high = ["12000", "2400"][range].into();
+                s.control(Control::Apply);
+                cx.notify();
+            });
+        })?;
+        let (missing, _) = wait_for_tiles(cx, handle, changes).await?;
+        let ms = start.elapsed().as_secs_f64() * 1000.;
+        ensure!(missing == 24, "Expected all 24 tiles to be recolored");
+        let (frame, hash, tiles) = cx.update_window(handle, |root, win, cx| -> Result<_> {
+            let studio = root.downcast::<Studio>().unwrap();
+            let s = studio.read(cx);
+            let mut images = s.images.iter().collect::<Vec<_>>();
+            images.sort_unstable_by_key(|(region, _)| **region);
+            let hash = images.into_iter().fold(0, |seed, (_, image)| {
+                twox_hash::XxHash32::oneshot(seed, image.image.as_bytes(0).unwrap())
+            });
+            let frame = win.render_to_image()?;
+            let map = s.map_checksum(win, &frame)?;
+            Ok((frame, map, hash))
+        })??;
+        println!("run {run} range={range} latency_ms={ms:.2} hash={hash} tiles={tiles}");
+        if let Some(dir) = std::env::var_os("MCA_SELECTOR_RANGE_FRAMES") {
+            let path = std::path::PathBuf::from(dir).join(format!("{range}-{hash}.png"));
+            if !path.exists() {
+                frame.save(path)?;
+            }
+        }
+        if run < 2 {
+            hashes[range] = (hash, tiles);
+        } else {
+            ensure!(
+                (hash, tiles) == hashes[range],
+                "Activity colors changed on pass {run}"
+            );
+            times.push(ms);
+        }
+    }
+    ensure!(
+        hashes[0].0 != hashes[1].0 && hashes[0].1 != hashes[1].1,
+        "The two ranges look identical"
+    );
+    times.sort_by(f64::total_cmp);
+    println!("Median {:.2} ms", (times[3] + times[4]) / 2.);
+    Ok(())
+}
+
+// Both workflows use the same viewport over a 12 × 12 fixture. Wait for
+// actual notifications and include the completed draw in the measured time.
+async fn wait_for_tiles(
+    cx: &mut AsyncApp,
+    handle: AnyWindowHandle,
+    changes: &async_channel::Receiver<()>,
+) -> Result<(usize, usize)> {
+    let mut missing = None;
+    let mut peak = 0;
+    loop {
+        let (ready, pending, failed, pixels) = cx.update_window(handle, |root, win, cx| {
+            win.draw(cx).clear(cx);
+            let studio = root.downcast::<Studio>().unwrap();
+            let s = studio.read(cx);
+            (
+                s.ready_tiles,
+                s.pending.len(),
+                s.failed.len(),
+                s.retained_pixels(),
+            )
+        })?;
+        peak = peak.max(pixels);
+        ensure!(failed == 0 && ready <= 24, "Unexpected tile count");
+        let initial = *missing.get_or_insert(24 - ready);
+        if ready == 24 && pending == 0 {
+            return Ok((initial, peak));
+        }
+        ensure!(changes.recv().await.is_ok(), "Map did not settle");
+    }
 }

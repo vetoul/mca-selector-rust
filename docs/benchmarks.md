@@ -17,6 +17,24 @@ The [workstation test](#workstation-edits-after-preview-17) filled 512 cauldrons
 
 The [hidden desktop test](#zooming-during-a-scan) requested detail during an activity scan. After two warmups, the four center tiles reached full resolution in a median 19.36 ms on 4,194,304 single-state chunks and 20.95 ms on 2,166,784 terrain chunks. The slowest of seven timed jumps on each world took 50.93 and 54.20 ms respectively. These are application timings before monitor presentation. The single-state median was slower than the previous release’s separate run.
 
+## Zooming and recoloring after preview 18
+
+On the same Windows PC, the first jump to full detail on a 2,166,784-chunk terrain map took a median **52 ms**, down from **89 ms** in preview 18. Changing the activity range over 24 visible regions went from 52 ms to 25 ms. The app can now stop obsolete reads within a region, start the new resolution while old jobs finish and reuse up to 1 MiB of raw overlay values.
+
+| Hidden GPUI window | Preview 18 median / p95 (ms) | Development median / p95 (ms) |
+|---|---:|---:|
+| First zoom, 4,194,304 single-state chunks | 54.42 / — | 37.24 / — |
+| Repeat zoom, same world | 19.11 / 38.27 | 17.95 / 33.47 |
+| First zoom, 2,166,784 terrain chunks | 89.42 / — | 52.14 / — |
+| Repeat zoom, same world | 21.02 / 36.41 | 19.14 / 33.71 |
+| Change activity range, 147,456 terrain chunks | 51.52 / 65.56 | 24.87 / 36.76 |
+
+The [zoom test](#zooming-during-a-scan) ran eight alternating pairs of launches per world with 12 Rayon threads and fresh SQLite caches. First zooms have eight samples per build. Repeat figures pool seven measurements per launch after two warmups. Individual timings overlap. The timer ends at the completed draw, before monitor presentation.
+
+The range test used the [panning fixture](#panning-back-over-recently-viewed-terrain) with the same thread and cache settings. It alternated the maximum between 12,000 and 2,400 ticks in ten pairs of launches. Each launch measured eight changes after two warmups. For each range the checksums of the visible map and the underlying 24 tiles matched across all 200 draws, including warmups. Checks exclude sidebar hover effects and run outside the timer. Both builds passed separate panning checks at 32 and 64 MiB.
+
+Run `cargo test --release --locked --bin mca-selector change_activity_range -- --ignored --nocapture` with the panning fixture. For a comparison with the tag, copy the same test in `rust/src/preview_jump.rs` and the map crop helper in `rust/src/screenshot.rs` into a separate preview 18 checkout. These measurements compare Rust builds only.
+
 ## Windows preview 17
 
 The packaged Rust CLI and [MCA Selector 2.9](https://github.com/Querz/mcaselector/releases/tag/2.9) ran on the same Windows 11 Pro machine with a Core i9-14900K, 64 GiB RAM, an RTX 4090 and JDK 24. Each pair used the same generated data, one processing worker and four writers for file operations. Each row shows medians for five timed pairs after one warmup pair. The tools alternated launch order.

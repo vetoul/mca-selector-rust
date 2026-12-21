@@ -146,6 +146,8 @@ Open the save root and choose **PlayerLocation** or **PlayerSpawn** in the rule 
 
 **View → Style → Map tile memory** limits the raw image pixels retained for navigation. Choose 32, 64, 128 or 256 MiB. The default is 64 MiB. Lower settings keep fewer nearby tiles and may use coarser images when many regions are visible. A higher limit can make it quicker to pan back. It allocates space as the map fills. Use **Save view defaults** to keep your choice. The limit excludes graphics driver memory, worker buffers, overlays and the SQLite file. It has no effect on exported images.
 
+In builds after preview 18, the map can reuse up to 1 MiB of recently read overlay values when you zoom or change the color range. This covers activity, last update, timestamp, data version, block entity count and average height. Reloading a dimension or clearing the terrain cache discards those values. Scripts and exported maps always read their own data.
+
 **View → Style → Smooth rendering** blends neighboring terrain pixels on the map. Turn it off for crisp block edges when zoomed in. The setting takes effect immediately and leaves exported PNGs unchanged. New profiles start with sharp edges. Existing saved styles retain smoothing. **Smooth overlay** controls the heatmap separately.
 
 **View → Style → Show nonexistent regions** shades missing region files gray. Empty chunks inside an existing file keep the chosen background pattern. This distinction applies to the tile map and its screenshots. The distant coverage view and exported PNGs are unchanged. The setting starts on for new profiles. Profiles with a previously saved background keep their existing appearance.
