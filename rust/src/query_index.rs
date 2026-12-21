@@ -10,34 +10,10 @@ use std::sync::{Arc, Mutex, Weak};
 /// all known status names. Zero represents both absent tags and other
 /// names, so only queries for known names may use these codes.
 pub(super) fn status_code(name: &str) -> Option<i64> {
-    const NAMES: &[&str] = &[
-        "full",
-        "empty",
-        "noise_biomes",
-        "biomes",
-        "structure_starts",
-        "structure_references",
-        "terrain",
-        "features",
-        "initialize_light",
-        "light",
-        "spawn",
-        "noise",
-        "surface",
-        "carvers",
-        "liquid_carvers",
-        "heightmaps",
-        "base",
-        "carved",
-        "decorated",
-        "finalized",
-        "fullchunk",
-        "lighted",
-        "liquid_carved",
-        "mobs_spawned",
-        "postprocessed",
-    ];
-    NAMES.iter().position(|&s| s == name).map(|i| i as i64 + 1)
+    super::syntax::STATUS_NAMES
+        .iter()
+        .position(|&s| s == name)
+        .map(|i| i as i64 + 1)
 }
 
 const LIMIT: usize = 32 * 1024 * 1024;

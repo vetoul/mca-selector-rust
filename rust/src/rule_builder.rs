@@ -3,9 +3,13 @@
 use super::*;
 use mca_selector::query::syntax::{FIELDS, Op, Rule};
 
+#[path = "rule_status.rs"]
+mod status;
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Pick {
     Replace,
+    Stage,
     And,
     Or,
 }
@@ -20,6 +24,9 @@ pub(super) enum Edit {
     Pick(Pick),
     Back,
     Field(usize),
+    Stage(usize),
+    ExactStatus,
+    StatusNamespace,
     Compare(Op),
     Negate,
     Switch,
@@ -131,11 +138,21 @@ impl Builder {
                     .clone();
                 self.path = path;
             }
-            Edit::Pick(pick) => self.picker = Some(pick),
+            Edit::Pick(pick) => {
+                ensure!(
+                    pick != Pick::Stage || self.status_value().is_some(),
+                    "Choose a status comparison"
+                );
+                self.picker = Some(pick);
+            }
+            Edit::Stage(index) => self.select_stage(index)?,
+            Edit::ExactStatus => self.toggle_exact()?,
+            Edit::StatusNamespace => self.toggle_namespace()?,
             Edit::Back => self.picker = None,
             Edit::Field(index) => {
                 let field = FIELDS.get(index).context("Unknown field")?;
                 let pick = self.picker.context("Choose an operation first")?;
+                ensure!(pick != Pick::Stage, "Choose a field");
                 if pick != Pick::Replace {
                     ensure!(
                         self.path.len() < 125 && self.rows().len() < 254,
@@ -395,8 +412,21 @@ impl Builder {
                                     }))
                             })),
                     )
-                    .child(label("VALUE"))
+                    .child(row().flex_wrap().child(label("VALUE")).when(
+                        self.status_value().is_some(),
+                        |d| {
+                            d.child(div().flex_1()).child(command(
+                                cx,
+                                "Choose status",
+                                Edit::Pick(Pick::Stage),
+                                false,
+                            ))
+                        },
+                    ))
                     .child(studio.entry(cx, Field::RuleValue));
+                if let Some(value) = self.status_value() {
+                    controls = controls.child(self.status_controls(value, cx));
+                }
             }
             Rule::And(..) | Rule::Or(..) => {
                 let and = matches!(selected, Rule::And(..));
@@ -457,7 +487,9 @@ impl Builder {
             .border_r_1()
             .border_color(rgb(EDGE))
             .p_4()
-            .child(if self.picker.is_some() {
+            .child(if self.picker == Some(Pick::Stage) {
+                self.stages(cx)
+            } else if self.picker.is_some() {
                 self.fields(cx)
             } else {
                 self.editor(studio, cx)
@@ -507,6 +539,48 @@ mod tests {
         builder.edit(Edit::Select(2))?;
         builder.edit(Edit::Remove)?;
         assert_eq!(builder.root.source()?, "zPos = 0");
+        Ok(())
+    }
+
+    #[test]
+    fn status_picker_preserves_exact_names_and_never_edits_other_rules() -> Result<()> {
+        use mca_selector::query::syntax::STATUS_NAMES;
+        let mut editor = Builder::open("xPos = 2")?;
+        assert!(editor.edit(Edit::Pick(Pick::Stage)).is_err());
+        editor.edit(Edit::Pick(Pick::And))?;
+        editor.edit(field("Status"))?;
+        assert!(matches!(editor.root, Rule::And(..)));
+        assert_eq!(editor.root.source()?, r#"xPos = 2 AND Status = "full""#);
+        editor.edit(Edit::Compare(Op::Ne))?;
+        editor.edit(Edit::ExactStatus)?;
+        editor.edit(Edit::StatusNamespace)?;
+        assert_eq!(editor.value(), "'minecraft:full'");
+        editor.edit(Edit::StatusNamespace)?;
+        assert_eq!(editor.value(), "'full'");
+        editor.edit(Edit::StatusNamespace)?;
+        for (index, name) in STATUS_NAMES.iter().enumerate() {
+            editor.edit(Edit::Pick(Pick::Stage))?;
+            editor.edit(Edit::Stage(index))?;
+            assert_eq!(editor.value(), &format!("'minecraft:{name}'"));
+            let query = editor.root.source()?;
+            assert_eq!(
+                query,
+                format!(r#"xPos = 2 AND Status != "'minecraft:{name}'""#)
+            );
+            Query::parse(&query)?;
+        }
+        editor.edit(Edit::ExactStatus)?;
+        assert!(!editor.value().contains('\''));
+        *editor.value_mut() = "mod:phase".into();
+        editor.edit(Edit::ExactStatus)?;
+        assert!(editor.edit(Edit::StatusNamespace).is_err());
+        editor.edit(Edit::Pick(Pick::Stage))?;
+        assert!(editor.edit(Edit::Stage(usize::MAX)).is_err());
+        editor.edit(editor.escape())?;
+        assert_eq!(editor.value(), "'mod:phase'");
+        let mut saved = Builder::open(r#"Status contains "full,empty""#)?;
+        assert!(saved.edit(Edit::ExactStatus).is_err());
+        assert_eq!(saved.root.source()?, r#"Status contains "full,empty""#);
         Ok(())
     }
 

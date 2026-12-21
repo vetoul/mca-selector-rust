@@ -24,6 +24,8 @@ pub struct FieldSpec {
 }
 
 const NUMBER: &[Op] = &[Op::Eq, Op::Ne, Op::Lt, Op::Le, Op::Gt, Op::Ge];
+// Keep set comparisons for filters saved by earlier Rust builds.
+const STATUS: &[Op] = &[Op::Eq, Op::Ne, Op::Any, Op::All, Op::None];
 const NAMES: &[Op] = &[Op::All, Op::None, Op::Any, Op::Eq, Op::Ne];
 const SET: &[Op] = &[Op::All, Op::None];
 const EQUALITY: &[Op] = &[Op::Eq, Op::Ne];
@@ -34,6 +36,35 @@ const fn field(name: &'static str, operators: &'static [Op], initial: &'static s
         initial,
     }
 }
+
+/// Built-in generation stages shared by the editor and the in-memory filter index.
+pub const STATUS_NAMES: &[&str] = &[
+    "full",
+    "empty",
+    "noise_biomes",
+    "biomes",
+    "structure_starts",
+    "structure_references",
+    "terrain",
+    "features",
+    "initialize_light",
+    "light",
+    "spawn",
+    "noise",
+    "surface",
+    "carvers",
+    "liquid_carvers",
+    "heightmaps",
+    "base",
+    "carved",
+    "decorated",
+    "finalized",
+    "fullchunk",
+    "lighted",
+    "liquid_carved",
+    "mobs_spawned",
+    "postprocessed",
+];
 
 pub const FIELDS: &[FieldSpec] = &[
     field("InhabitedTime", NUMBER, "0"),
@@ -48,7 +79,7 @@ pub const FIELDS: &[FieldSpec] = &[
     field("Border", NUMBER, "1"),
     field("Biome", NAMES, "plains"),
     field("Palette", NAMES, "stone"),
-    field("Status", NAMES, "full"),
+    field("Status", STATUS, "full"),
     field("LightPopulated", NUMBER, "1"),
     field("Entities", NAMES, "villager"),
     field("#Entities", NUMBER, "0"),

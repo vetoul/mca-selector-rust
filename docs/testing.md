@@ -8,6 +8,8 @@ Independent checks include Java 2.9 CSV comparisons, cross-codec reads, renderer
 
 ## Desktop workflows
 
+Run `cargo test --release --locked --bin mca-selector compact_status_in_every_language -- --ignored --nocapture` to check the stage picker and exact spelling controls at 880 × 680 in all 19 languages. Set `MCA_SELECTOR_STATUS_FRAMES` to a new folder to keep the 38 frames. The test checks that choosing a stage leaves the original query intact until **Use filter**.
+
 For array edits, use `cargo test --release --locked --no-default-features --test tags benchmark_large_array_patch -- --ignored --nocapture`. Updating one long in a generated 5 MiB record took 2.82 ms using the array editor and 6.98 ms with a full rebuild on Windows. These are medians of 16 alternating pairs after a warmup. The editor rewrites the array payload and decodes the record to verify the change. A separate byte comparison checks an unrelated NaN, a named root, a typed empty list and two array fields with the same name in different list entries.
 
 Run the same command with `benchmark_packed_array_edits` for two ranges of 512 five-bit fields in a generated 256-word array. The median was 2.70 µs as a batch and 2.03 ms as individual document edits over 12 alternating pairs. Both benchmarks time only in-memory Rust edits and reopen both saved copies for verification. The regular tests cover widths 1 to 64 in both layouts, padding bits, invalid input, mouse selection across pages, Ctrl+A and Undo.
