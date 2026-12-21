@@ -1,6 +1,6 @@
 """Check disposable Rust outputs through a local Minecraft Java installation.
 
-Requires a JDK 25, NumPy and nbtlib. Only the installed client and its
+Requires a JDK 25, NumPy, Pillow and nbtlib. Only the installed client and its
 libraries are used. No credentials, launcher profiles or saves are read.
 """
 
@@ -16,6 +16,7 @@ import tempfile
 import nbtlib as nbt
 
 import validate_air
+import validate_colors
 import validate_biome_grids as grids
 from validate_anvil import REGION, parse, records
 from validate_layer_filters import coordinates, create
@@ -24,6 +25,7 @@ import validate_shulkers as boxes
 from validate_scripts import canonical, run
 from validate_transfers import START, put, terrain
 
+DATA_VERSIONS = {"26.3": 5023, "26.4": 5136, "26.4.1": 5141}
 CLIENT_SHA256 = {
     "26.3": "4508d006323f24fa02876310c192d739af56516eb259000ac50f0909a68c9a2d",
     "26.4": "14299f656b8cd21c26192296a43617c345479f7223e7e58b5383c90e3c459bb3",
@@ -298,7 +300,7 @@ def check_entities(root, exe):
 
 
 def generate_grids(root, exe, release):
-    version = {"26.3": 5023, "26.4": 5136, "26.4.1": 5141}[release]
+    version = DATA_VERSIONS[release]
     side = 4 if version == 5023 else 16
     for size in (2, 3, 5):
         folder = root / f"grid-{size}"
@@ -482,6 +484,10 @@ def verify(args):
             raise RuntimeError(f"Minecraft verification exited with {result.returncode}")
         assert result.stdout.count("Verified ") == len(samples)
         check_heights(root / "heights", args.exe.resolve())
+        client = args.minecraft / "versions" / args.version / (args.version + ".jar")
+        validate_colors.check(root / "heights", args.exe.resolve(), client, args.version)
+        validate_colors.check_defaults(root / "heights", args.exe.resolve(), DATA_VERSIONS[args.version])
+        validate_colors.check_mixed(root / "mixed", args.exe.resolve())
         check_player(root, args.exe.resolve(), player)
         check_entities(root, args.exe.resolve())
         if args.version != "26.3":

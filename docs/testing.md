@@ -42,7 +42,7 @@ Run `cargo test --release --locked --test tags` to exercise the single-chunk edi
 
 ## Block edits and Minecraft compatibility
 
-For an optional game-format check, install an unmodified Minecraft Java Edition client locally. The verifier defaults to 26.3. Append `--version 26.4` or `--version 26.4.1` to test either newer client. Use JDK 25, Python 3.11 or newer, nbtlib and NumPy. Point the command at the installation directory containing `versions` and `libraries`. The game files stay local.
+For an optional game-format check, install an unmodified Minecraft Java Edition client locally. The verifier defaults to 26.3. Append `--version 26.4` or `--version 26.4.1` to test either newer client. Use JDK 25, Python 3.11 or newer, nbtlib, NumPy and Pillow. Point the command at the installation directory containing `versions` and `libraries`. The game files stay local.
 
 ```powershell
 python scripts/validate_vanilla.py PATH_TO_CLI "$env:APPDATA\.minecraft" --java "C:\path\to\jdk-25\bin\java.exe"
@@ -51,6 +51,10 @@ python scripts/validate_vanilla.py PATH_TO_CLI "$env:APPDATA\.minecraft" --java 
 The test builds temporary regions and changes them with the Rust CLI. It uses Minecraft’s region reader, data upgrades, chunk parser and block entity loaders to compare each edited chunk with a separate, untouched control. It then writes the upgraded chunks with Minecraft’s serializer, reopens them and checks the same data again. It never opens the saves directory. This checks how the game reads and writes the data. Support blocks, neighbor updates and gameplay still need testing in a running world.
 
 For height repair, the game places every registered block state at Y=15 in its own column above air. It loads the vanilla data pack, evaluates all four live heightmap predicates and writes the sections with its own block-state codec. The CLI runs `FixHeightmaps` on a copy. The verifier compares every packed height, timestamp and unchanged tag, then checks the original region bytes. The current build matched 35,723 states in 26.3 and 37,840 each in 26.4 and 26.4.1. Preview 18 disagreed on 2,377 states in 26.4.1. Customized data pack tags may change the expected heights.
+
+With shading off, the verifier compares each test column with the average visible RGB values from the local client textures. It checks all 32 concrete stair and slab variants and calcite in 26.3 (1,377 pixels), plus 25 new blocks in 26.4 and 26.4.1 (3,492 pixels per version).
+
+A separate comparison renders compact palettes and explicit defaults from Minecraft’s block registry. It covers all 1,286 registered blocks in 26.3 and 1,311 in each newer release. A mixed region puts 1.12 wool, a 26.3 concrete slab and two 26.4.1 chunks side by side. Each color must match the standalone control across four rotations and two physical storage orders.
 
 The test also moves seven entities by two chunks east and three north. It compares importing before and after Minecraft upgrades the entities from DataVersion 3465. The two routes must produce identical typed NBT, including a phantom’s flight anchor, a villager’s sleeping position, a painting’s attachment point, a vex’s bound position, a turtle’s home, a bee’s hive and a pillager’s patrol target. Minecraft loads and repacks both bed records. The villager’s home memory and sleeping position must point to the claimed bed, and the adjacent bed must stay free. The source and destination files must remain byte-identical to their inputs.
 

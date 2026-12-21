@@ -209,6 +209,9 @@ class VanillaCheck {
                 .flatMap(block -> block.getStateDefinition().getPossibleStates().stream()).toList();
         var version = SharedConstants.getCurrentVersion().dataVersion().version();
         var root = Files.createDirectories(Path.of("heights", "input", "region"));
+        try (var defaults = Files.newBufferedWriter(Path.of("heights", "defaults.txt"))) {
+            for (var block : BuiltInRegistries.BLOCK) defaults.write(block.defaultBlockState() + "\n");
+        }
         try (var file = region(root); var expected = Files.newBufferedWriter(Path.of("heights", "expected.tsv"))) {
             for (int first = 0; first < states.size(); first += 256) {
                 int slot = first / 256;
