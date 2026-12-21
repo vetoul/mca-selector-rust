@@ -10,6 +10,11 @@ use std::{
     sync::{Arc, LazyLock, Mutex},
 };
 
+#[cfg(windows)]
+#[path = "script_replace.rs"]
+mod replace;
+#[cfg(windows)]
+pub use replace::{replace_file, script_path};
 #[path = "script_tags.rs"]
 mod access;
 #[path = "script_template.rs"]

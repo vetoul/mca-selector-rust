@@ -347,7 +347,7 @@ mod tests {
             view.update(cx, |s, _| {
                 for (target, _) in s.unsaved_scripts() {
                     let text = target.body(s.script_field(target)).unwrap().to_owned();
-                    s.finish_script(target, text, Ok(()));
+                    s.finish_script(target, text, PathBuf::from("saved.rhai"), Ok(()));
                 }
             })
         });

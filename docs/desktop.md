@@ -108,6 +108,8 @@ Click a field to select its contents. Click again to place the caret, double-cli
 
 In a filter, change command, field value or overlay script, press **Shift+Enter** for a new line. Enter keeps its usual action, which can run the filter or apply an overlay. The active field shows up to six lines. Use ↑ and ↓ to move between lines, Home and End for the current line, or Ctrl+Home and Ctrl+End for the entire field. Hold Shift while moving to select across lines.
 
+While editing a [script](scripting.md), **Ctrl+S** saves the script and **Ctrl+Shift+S** saves it under a new name. To save a selection CSV, leave the text field first or use **Save CSV**.
+
 ## Select and filter chunks
 
 The world name and selection count stay visible as you scroll the filter controls. Use the mouse wheel, drag the scrollbar or click the track to jump. The selection count includes only generated chunks. In a large world, **<0.1%** means at least one chunk is selected and **>99.9%** means some chunks are still unselected. Only a complete selection shows **100.0%**.

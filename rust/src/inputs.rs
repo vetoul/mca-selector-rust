@@ -47,6 +47,7 @@ impl Field {
 pub(super) struct Editing {
     field: Field,
     original: String,
+    prior_script: Option<(ScriptTarget, Arc<script_files::Snapshot>)>,
     buffer: Buffer,
     geometry: Geometry,
     dragging: bool,
@@ -88,10 +89,24 @@ impl Studio {
             field,
             buffer: Buffer::selected(&original),
             original,
+            prior_script: None,
             geometry: Geometry::default(),
             dragging: false,
             column: None,
         });
+    }
+
+    fn script_target(&self, field: Field) -> Option<ScriptTarget> {
+        match field {
+            Field::Query => Some(ScriptTarget::Filter),
+            Field::Changes => Some(ScriptTarget::Change),
+            Field::OverlayData
+                if self.map.overlay.metric == mca_selector::overlay::Metric::Script =>
+            {
+                Some(ScriptTarget::Overlay)
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn new_script_field(&mut self, target: ScriptTarget) {
@@ -104,6 +119,9 @@ impl Studio {
         self.edit(field);
         *self.text(field) = start.to_owned();
         if let Some(editor) = &mut self.editing {
+            editor.prior_script = self.scripts.clean[target as usize]
+                .take()
+                .map(|file| (target, file));
             editor.buffer.caret.go(start.len(), false);
         }
     }
@@ -274,22 +292,20 @@ impl Studio {
         }
         let ctrl = k.modifiers.control && !k.modifiers.alt;
         let shift = k.modifiers.shift;
-        if ctrl && shift && k.key == "s" {
-            let target = match edit.field {
-                Field::Query => Some(ScriptTarget::Filter),
-                Field::Changes => Some(ScriptTarget::Change),
-                Field::OverlayData
-                    if self.map.overlay.metric == mca_selector::overlay::Metric::Script =>
-                {
-                    Some(ScriptTarget::Overlay)
-                }
-                _ => None,
-            };
+        if ctrl && k.key == "s" {
+            let target = self.script_target(edit.field);
             self.editing = Some(edit);
-            if let Some(target) = target {
+            if let Some(target) = target
+                && !self.busy
+                && target.body(self.script_field(target)).is_some()
+            {
                 cx.stop_propagation();
-                self.save_script(target);
-                cx.notify();
+                let action = if shift {
+                    Action::SaveScriptAs(target)
+                } else {
+                    Action::SaveScript(target)
+                };
+                self.act(action, win, cx);
             }
             return;
         }
@@ -303,6 +319,9 @@ impl Studio {
         match k.key.as_str() {
             "escape" => {
                 *value = edit.original;
+                if let Some((target, file)) = edit.prior_script {
+                    self.scripts.clean[target as usize] = Some(file);
+                }
                 return;
             }
             "enter" if shift && !ctrl && edit.field.multiline() => {
@@ -418,7 +437,7 @@ mod tests {
         use super::super::{Action, compact_layout, map_controls::Section, ui_language};
         use super::ScrollPanel;
         use anyhow::ensure;
-        use gpui::{AppContext, Keystroke};
+        use gpui::{AppContext, Keystroke, px};
         use mca_selector::overlay::{Metric, Overlay};
         compact_layout::compact_async("MCA_SELECTOR_SCRIPT_FRAMES", async |cx, handle, output| {
             let temp = tempfile::tempdir()?;
@@ -458,7 +477,17 @@ mod tests {
                                 s.map.section = Section::Overlay;
                                 s.map.overlay = Overlay::preset(Metric::Script);
                             }
+                            s.filter.options = true;
                             *s.text(field) = source.to_owned();
+                            let target = s.script_target(field).unwrap();
+                            let path = folder
+                                .join("Very long saved script name - Unicode example 森林 🌲.rhai");
+                            s.finish_script(
+                                target,
+                                target.body(source).unwrap().to_owned(),
+                                path,
+                                Ok(()),
+                            );
                             s.panel_scroll(scroll).set_offset(Default::default());
                             s.act(Action::Edit(field), win, cx);
                         });
@@ -476,6 +505,11 @@ mod tests {
                                 edit.buffer.caret.head == pos && s.field_value(field).1 == source
                             );
                             let caret = edit.geometry.bounds(pos..pos).unwrap();
+                            ensure!(
+                                s.panel_scroll(scroll).max_offset().x <= px(1.),
+                                "wide script controls for {}",
+                                lang.code
+                            );
                             let panel = s.panel_scroll(scroll).bounds();
                             ensure!(
                                 caret.top() >= panel.top() && caret.bottom() <= panel.bottom(),

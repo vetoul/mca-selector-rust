@@ -178,6 +178,7 @@ enum Action {
     NewScript(ScriptTarget),
     Script(ScriptTarget),
     SaveScript(ScriptTarget),
+    SaveScriptAs(ScriptTarget),
     RecentScripts(ScriptTarget),
     OpenScript(ScriptTarget, usize),
     ClearScripts(ScriptTarget),
@@ -693,7 +694,7 @@ impl Studio {
                         }
                         Ok(Update::SavedScript(target, body, path, history)) => {
                             self.status = saved_message(&path);
-                            self.finish_script(target, body, history);
+                            self.finish_script(target, body, path, history);
                         }
                         Ok(Update::Script(target, draft, path, before, history)) => {
                             let content = draft.field;
@@ -732,7 +733,7 @@ impl Studio {
                                     format!("{name}   ·   {error:#}")
                                 }
                             };
-                            self.finish_script(target, body, history);
+                            self.finish_script(target, body, path, history);
                         }
                         Ok(Update::Limits(saved)) => {
                             self.processing.writers = saved.writers();
@@ -948,7 +949,8 @@ impl Studio {
                     });
                 }
             }
-            Action::SaveScript(target) => self.save_script(target),
+            Action::SaveScript(target) => self.save_script(target, false, win, cx),
+            Action::SaveScriptAs(target) => self.save_script(target, true, win, cx),
             Action::NewScript(target) => {
                 self.request_script(target, script_files::Request::New, win, cx)
             }

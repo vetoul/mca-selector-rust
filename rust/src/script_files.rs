@@ -7,20 +7,34 @@ pub(super) enum Request {
     Load(Option<PathBuf>),
 }
 
+pub(super) struct Snapshot {
+    path: PathBuf,
+    source: String,
+}
+
 #[derive(Default)]
 pub(super) struct ScriptFiles {
     pub(super) recent: Option<(ScriptTarget, Vec<PathBuf>)>,
     pub(super) reveal: Rc<Cell<bool>>,
     // Snapshots belong to this session. SQLite stores paths only.
-    clean: [Option<String>; 3],
+    pub(super) clean: [Option<Arc<Snapshot>>; 3],
 }
 
 impl ScriptFiles {
+    #[cfg(windows)]
+    fn destination(&self, target: ScriptTarget) -> Option<&Arc<Snapshot>> {
+        self.clean[target as usize]
+            .as_ref()
+            .filter(|s| mca_selector::script::script_path(&s.path))
+    }
+
     fn unsaved(&self, target: ScriptTarget, field: &str) -> bool {
         let Some(body) = target.body(field) else {
             return false;
         };
-        let saved = self.clean[target as usize].as_deref();
+        let saved = self.clean[target as usize]
+            .as_ref()
+            .map(|s| s.source.as_str());
         if target == ScriptTarget::Overlay
             && saved.is_none()
             && Some(body) == Metric::Script.default_data()
@@ -56,9 +70,10 @@ impl Studio {
         &mut self,
         target: ScriptTarget,
         source: String,
+        path: PathBuf,
         history: anyhow::Result<()>,
     ) {
-        self.scripts.clean[target as usize] = Some(source);
+        self.scripts.clean[target as usize] = Some(Arc::new(Snapshot { path, source }));
         self.scripts.recent = None;
         if history.is_err() {
             self.status.push_str("   ·   ");
@@ -66,13 +81,68 @@ impl Studio {
         }
     }
 
-    pub(super) fn save_script(&mut self, target: ScriptTarget) {
-        if !self.busy
-            && let Some(source) = target.body(self.script_field(target)).map(str::to_owned)
-        {
-            let progress = self.prepare_output(true).progress;
-            self.start("Save script as…", move || target.save(&source, &progress));
+    pub(super) fn save_script(
+        &mut self,
+        target: ScriptTarget,
+        save_as: bool,
+        win: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
         }
+        let Some(source) = target.body(self.script_field(target)).map(str::to_owned) else {
+            return;
+        };
+        #[cfg(windows)]
+        if !save_as && let Some(previous) = self.scripts.destination(target).cloned() {
+            let answer = win.prompt(
+                PromptLevel::Warning,
+                tr("Replace script file?"),
+                Some(&previous.path.display().to_string()),
+                &[
+                    PromptButton::cancel(tr("Cancel")),
+                    PromptButton::ok(tr("Replace")),
+                ],
+                cx,
+            );
+            cx.spawn_in(win, async move |this, cx| {
+                if answer.await == Ok(1) {
+                    let _ = this.update(cx, |s, cx| {
+                        if !s.busy
+                            && target.body(s.script_field(target)) == Some(source.as_str())
+                            && s.scripts
+                                .destination(target)
+                                .is_some_and(|now| Arc::ptr_eq(now, &previous))
+                        {
+                            let progress = s.prepare_output(true).progress;
+                            s.start("Saving", move || {
+                                mca_selector::script::replace_file(
+                                    &previous.path,
+                                    &previous.source,
+                                    &source,
+                                    &progress,
+                                )?;
+                                // Saving the same file must not repopulate a cleared history.
+                                Ok(Update::SavedScript(
+                                    target,
+                                    source,
+                                    previous.path.clone(),
+                                    Ok(()),
+                                ))
+                            });
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .detach();
+            return;
+        }
+        #[cfg(not(windows))]
+        let _ = (save_as, win, cx);
+        let progress = self.prepare_output(true).progress;
+        self.start("Save script as…", move || target.save(&source, &progress));
     }
 
     fn begin_script(&mut self, target: ScriptTarget, request: Request, before: String) {
@@ -241,10 +311,28 @@ impl Studio {
             }
         }
         if target.body(self.script_field(target)).is_some() {
+            #[cfg(windows)]
+            if let Some(file) = self.scripts.destination(target) {
+                let name = file.path.file_name().unwrap_or_default().to_string_lossy();
+                panel = panel.child(
+                    row()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_ellipsis_middle()
+                                .text_size(px(12.))
+                                .text_color(rgb(MUTED))
+                                .child(name.into_owned()),
+                        )
+                        .child(button(cx, "Save", Action::SaveScript(target), false)),
+                );
+            }
             panel = panel.child(button(
                 cx,
                 "Save script as…",
-                Action::SaveScript(target),
+                Action::SaveScriptAs(target),
                 false,
             ));
         }
@@ -322,6 +410,104 @@ mod tests {
         )
     }
 
+    #[cfg(windows)]
+    #[gpui::test]
+    fn confirmed_script_save_publishes_only_when_the_file_is_unchanged(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("サンプル.rhai");
+        std::fs::write(&path, "false").unwrap();
+        let target = ScriptTarget::Filter;
+        let (view, cx) = cx.add_window_view(|win, cx| {
+            let mut s = Studio::empty(None, win, cx);
+            s.finish_script(target, "false".into(), path.clone(), Ok(()));
+            s.filter.query = "Script: true".into();
+            s
+        });
+        // GPUI's deterministic executor cannot be woken by a system thread.
+        // Receive the real worker response here, then deliver it on the test thread.
+        let (tx, rx) = async_channel::unbounded();
+        view.update(cx, |s, _| s.tx = tx);
+        for conflict in [false, true] {
+            if conflict {
+                std::fs::write(&path, "outside edit").unwrap();
+                view.update(cx, |s, _| s.filter.query = "Script: x > 5".into());
+            }
+            view.update_in(cx, |s, win, cx| s.act(Action::SaveScript(target), win, cx));
+            cx.simulate_prompt_answer("Replace");
+            cx.run_until_parked();
+            view.read_with(cx, |s, _| assert!(s.busy && s.writing.is_some()));
+            let start = std::time::Instant::now();
+            let message = loop {
+                if let Ok(message) = rx.try_recv() {
+                    break message;
+                }
+                assert!(start.elapsed().as_secs() < 5);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            };
+            view.update(cx, |s, cx| {
+                s.inbox.push_back(message);
+                s.poll(cx);
+                assert!(!s.busy);
+            });
+            view.read_with(cx, |s, _| {
+                assert!(s.writing.is_none());
+                assert_eq!(s.error, conflict, "{}", s.status);
+                assert_eq!(s.scripts.unsaved(target, &s.filter.query), conflict);
+            });
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                if conflict { "outside edit" } else { "true" }
+            );
+        }
+        assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(windows)]
+    #[gpui::test]
+    fn script_save_requires_the_same_file_and_draft_as_the_prompt(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("🗺.rhai");
+        std::fs::write(&path, "false").unwrap();
+        let target = ScriptTarget::Filter;
+        let (view, cx) = cx.add_window_view(|win, cx| {
+            let mut s = Studio::empty(None, win, cx);
+            s.finish_script(target, "false".into(), path.clone(), Ok(()));
+            s.filter.query = "Script: true".into();
+            s.edit(Field::Query);
+            s
+        });
+        cx.simulate_keystrokes("ctrl-s");
+        let (title, detail) = cx.pending_prompt().unwrap();
+        assert_eq!(title, "Replace script file?");
+        assert_eq!(detail, path.display().to_string());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        for switch_file in [false, true] {
+            view.update_in(cx, |s, win, cx| {
+                assert!(!s.busy);
+                s.act(Action::SaveScript(target), win, cx);
+                if switch_file {
+                    s.finish_script(
+                        target,
+                        "false".into(),
+                        temp.path().join("other.rhai"),
+                        Ok(()),
+                    );
+                } else {
+                    s.filter.query = "Script: x < 3".into();
+                }
+            });
+            cx.simulate_prompt_answer("Replace");
+            cx.run_until_parked();
+        }
+        view.read_with(cx, |s, _| {
+            assert!(!s.busy && s.writing.is_none());
+            assert_eq!(s.filter.query, "Script: x < 3");
+        });
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "false");
+        assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 1);
+    }
+
     #[gpui::test]
     fn new_script_starts_after_the_prefix_and_escape_restores_the_field(cx: &mut TestAppContext) {
         let temp = tempfile::tempdir().unwrap();
@@ -364,12 +550,24 @@ mod tests {
                 assert_eq!(target.body(s.script_field(target)), Some("x"))
             });
             view.update_in(cx, |s, win, cx| {
-                s.finish_script(target, "x".into(), Ok(()));
+                s.finish_script(
+                    target,
+                    "x".into(),
+                    temp.path().join("original.rhai"),
+                    Ok(()),
+                );
                 s.act(Action::NewScript(target), win, cx);
             });
             assert!(!cx.has_pending_prompt());
+            view.read_with(cx, |s, _| {
+                assert!(s.scripts.clean[target as usize].is_none())
+            });
             cx.simulate_keystrokes("escape");
             view.read_with(cx, |s, _| {
+                assert_eq!(
+                    s.scripts.clean[target as usize].as_ref().unwrap().path,
+                    temp.path().join("original.rhai")
+                );
                 assert!(!s.scripts.unsaved(target, s.script_field(target)))
             });
         }
@@ -457,7 +655,10 @@ mod tests {
         assert!(!state.unsaved(filter, "Status = full"));
         assert!(!state.unsaved(overlay, Metric::Script.default_data().unwrap()));
         assert!(state.unsaved(filter, "Script: true"));
-        state.clean[filter as usize] = Some("true".into());
+        state.clean[filter as usize] = Some(Arc::new(Snapshot {
+            source: "true".into(),
+            path: "sample.rhai".into(),
+        }));
         assert!(!state.unsaved(filter, "Script: true"));
         assert!(state.unsaved(filter, "Script: false"));
         assert!(state.unsaved(ScriptTarget::Change, "Script: true"));
