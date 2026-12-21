@@ -764,7 +764,7 @@ fn replacement_preserves_worldgen_snapshots_and_rebuilds_live_heights() -> Resul
 #[test]
 fn dry_and_waterlogged_states_have_distinct_motion_heights() -> Result<()> {
     let tmp = tempfile::tempdir()?;
-    for version in [2730, 3465, 5023] {
+    for version in [2730, 3465, 4997, 4998, 5023, 5141] {
         let src = tmp.path().join(format!("source-{version}"));
         let dst = tmp.path().join(format!("repaired-{version}"));
         let state = |id: &str, wet: &str| {
@@ -807,7 +807,7 @@ fn dry_and_waterlogged_states_have_distinct_motion_heights() -> Result<()> {
             );
             assert_eq!(
                 column(maps, "MOTION_BLOCKING_NO_LEAVES", i, true),
-                [0, 80, 0, 80, 0, 0][id]
+                [0, 80, 0, 80, 0, if version >= 4998 { 80 } else { 0 }][id]
             );
         }
     }

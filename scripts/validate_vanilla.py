@@ -431,6 +431,32 @@ def check_pending_grid(root, exe):
     print(f"Verified {changed} pending biome grids and generation metadata in a game-written chunk")
 
 
+def check_heights(root, exe):
+    src, dst = root / "input", root / "edited"
+    original = (src / REGION).read_bytes()
+    expected = (root / "expected.tsv").read_text(encoding="utf-8").splitlines()
+    run(exe, "-m", "change", "-w", src, "-o", dst, "--fields", "FixHeightmaps=true")
+    assert (src / REGION).read_bytes() == original
+    names = ["WORLD_SURFACE", "OCEAN_FLOOR", "MOTION_BLOCKING", "MOTION_BLOCKING_NO_LEAVES"]
+    checked = 0
+    for before, after in zip(records(src / REGION), records(dst / REGION), strict=True):
+        assert before[:2] == after[:2] and after[0] * 256 == checked
+        chunk = parse(after[2])
+        maps = chunk.pop("Heightmaps")
+        assert canonical(chunk) == canonical(parse(before[2]))
+        assert set(maps) == set(names) and all(len(maps[k]) == 37 for k in names)
+        for i, line in enumerate(expected[checked:checked + 256]):
+            mask, state = line.split("\t")
+            for bit, name in enumerate(names):
+                # One block at Y=15 above a dimension floor of -64.
+                height = int(maps[name][i // 7]) >> (9 * (i % 7)) & 511
+                target = 80 if int(mask) & (1 << bit) else 0
+                assert height == target, (state, name, height, target)
+            checked += 1
+    assert checked == len(expected) and checked > 10000
+    print(f"All four heightmaps matched Minecraft on {checked:,} block states")
+
+
 def verify(args):
     cp = classpath(args.minecraft, args.version)
     java = shutil.which(args.java)
@@ -455,6 +481,7 @@ def verify(args):
         if result.returncode:
             raise RuntimeError(f"Minecraft verification exited with {result.returncode}")
         assert result.stdout.count("Verified ") == len(samples)
+        check_heights(root / "heights", args.exe.resolve())
         check_player(root, args.exe.resolve(), player)
         check_entities(root, args.exe.resolve())
         if args.version != "26.3":

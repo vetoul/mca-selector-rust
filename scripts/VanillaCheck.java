@@ -27,6 +27,10 @@ import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.nbt.NbtOps;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.server.packs.PackType;
+import net.minecraft.server.packs.repository.ServerPacksSource;
+import net.minecraft.server.packs.resources.MultiPackResourceManager;
+import net.minecraft.tags.TagLoader;
 import net.minecraft.util.Util;
 import net.minecraft.util.datafix.DataFixTypes;
 import net.minecraft.util.datafix.DataFixers;
@@ -49,11 +53,13 @@ import net.minecraft.world.level.block.entity.trialspawner.TrialSpawnerConfig;
 import net.minecraft.world.level.block.entity.trialspawner.TrialSpawnerStateData;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Property;
+import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.PalettedContainerFactory;
 import net.minecraft.world.level.chunk.storage.RegionFile;
 import net.minecraft.world.level.chunk.storage.RegionStorageInfo;
 import net.minecraft.world.level.chunk.storage.SerializableChunkData;
 import net.minecraft.world.level.gameevent.vibrations.VibrationSystem;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.Vec3;
 
 class VanillaCheck {
@@ -187,6 +193,54 @@ class VanillaCheck {
         var reloaded = inspect(expected, read(roundTrip, false), version);
         check(reloaded.equals(live), root);
         System.out.println("Verified " + root + " with " + live.size() + " live block entities");
+    }
+
+    // Let the game's own block registry, data pack tags and heightmap
+    // predicates supply a reference column for every possible block state.
+    private void generateHeights() throws IOException {
+        try (var resources = new MultiPackResourceManager(PackType.SERVER_DATA,
+                List.of(ServerPacksSource.createVanillaPackSource().fullResources()))) {
+            var registries = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
+            TagLoader.loadTagsForExistingRegistries(resources, registries).forEach(tags -> tags.apply());
+        }
+        var maps = List.of(Heightmap.Types.WORLD_SURFACE, Heightmap.Types.OCEAN_FLOOR,
+                Heightmap.Types.MOTION_BLOCKING, Heightmap.Types.MOTION_BLOCKING_NO_LEAVES);
+        var states = BuiltInRegistries.BLOCK.stream()
+                .flatMap(block -> block.getStateDefinition().getPossibleStates().stream()).toList();
+        var version = SharedConstants.getCurrentVersion().dataVersion().version();
+        var root = Files.createDirectories(Path.of("heights", "input", "region"));
+        try (var file = region(root); var expected = Files.newBufferedWriter(Path.of("heights", "expected.tsv"))) {
+            for (int first = 0; first < states.size(); first += 256) {
+                int slot = first / 256;
+                check(slot < 1024, slot);
+                var pos = new ChunkPos(slot % 32, slot / 32);
+                var section = new LevelChunkSection(palettes);
+                for (int i = 0; i < 256 && first + i < states.size(); i++) {
+                    var state = states.get(first + i);
+                    section.setBlockState(i % 16, 15, i / 16, state);
+                    int flags = 0;
+                    for (int k = 0; k < maps.size(); k++) {
+                        if (maps.get(k).isOpaque().test(state)) flags |= 1 << k;
+                    }
+                    expected.write(flags + "\t" + state + "\n");
+                }
+                var row = new CompoundTag();
+                row.putByte("Y", (byte) 0);
+                row.store("block_states", palettes.blockStatesContainerCodec(), section.getStates());
+                var list = new ListTag();
+                list.add(row);
+                var chunk = new CompoundTag();
+                chunk.put("sections", list);
+                chunk.putInt("DataVersion", version);
+                chunk.putInt("xPos", pos.x());
+                chunk.putInt("yPos", -4);
+                chunk.putInt("zPos", pos.z());
+                chunk.putString(version >= 5116 ? "status" : "Status", "minecraft:full");
+                try (var output = file.getChunkDataOutputStream(pos)) {
+                    NbtIo.write(chunk, output);
+                }
+            }
+        }
     }
 
     private void verifyBiomeGrids() throws IOException {
@@ -389,6 +443,7 @@ class VanillaCheck {
                 if (sample.startsWith("air-")) test.verifyAir(Path.of(sample), version);
                 else test.verify(Path.of(sample), version);
             }
+            test.generateHeights();
         } finally {
             Util.shutdownExecutors();
         }

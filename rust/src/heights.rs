@@ -1,5 +1,5 @@
 //! Build all requested maps in one top-down scan. Versioned classification
-//! data is generated from Querz/MCA Selector by scripts/heightmaps.py (MIT).
+//! data comes from Querz/MCA Selector and tests against vanilla Minecraft.
 use crate::{
     blocks::{States, name, pack, properties},
     query::get,
@@ -308,18 +308,19 @@ fn classify(state: &Value, column: usize) -> Result<u8> {
         return Ok(UNKNOWN);
     }
     let mut flags = TABLE.flags.get(id).map_or(0, |v| v[column] - b'A');
-    // The table combines all states of a block. For a non-solid surface
-    // (e.g. ladder), the fluid determines both motion heights. Solids
-    // including leaves must retain their separate no-leaves rule.
+    // Non-solid blocks use their fluid for motion heights. Since 26.3
+    // the no-leaves predicate also counts the water in waterlogged leaves.
     const SURFACE: u8 = 1;
     const FLOOR: u8 = 1 << 1;
     const MOTION: u8 = (1 << 2) | (1 << 3);
-    if flags & (SURFACE | FLOOR) == SURFACE {
+    let non_solid = flags & (SURFACE | FLOOR) == SURFACE;
+    let leaves = flags == 0b0111;
+    if non_solid || (leaves && TABLE.versions[column] >= 4998) {
         match properties(state)
             .and_then(|p| get(p, "waterlogged"))
             .and_then(Value::as_str)
         {
-            Some("false") => flags &= !MOTION,
+            Some("false") if non_solid => flags &= !MOTION,
             Some("true") => flags |= MOTION,
             _ => {}
         }
@@ -429,4 +430,51 @@ fn rebuild(tags: &mut Tags, span: Span, explicit: bool) -> Result<bool> {
         }
     }
     Ok(changed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fastnbt::nbt;
+
+    #[test]
+    fn compact_states_use_the_blocks_default_fluid() -> Result<()> {
+        for (id, mask) in [
+            ("mangrove_propagule", 1),
+            ("ladder", 1),
+            ("dead_brain_coral", 15),
+            ("brain_coral", 13),
+            ("bubble_column", 13),
+            ("sea_pickle", 13),
+            ("water", 13),
+        ] {
+            let name = format!("minecraft:{id}");
+            let state = nbt!({"":name});
+            let column = TABLE.versions.binary_search(&5009).unwrap();
+            assert_eq!(classify(&state, column)?, mask, "{id}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ice_and_building_blocks_follow_snapshot_boundaries() -> Result<()> {
+        for (id, version, mask) in [
+            ("ice_crystal", 5122, 1),
+            ("icicle", 5122, 15),
+            ("brittle_ice", 5124, 15),
+            ("packed_ice_bricks", 5125, 15),
+            ("snow_brick_slab", 5126, 15),
+            ("chiseled_soulshale", 5127, 15),
+            ("polished_calcite_wall", 5127, 15),
+        ] {
+            let name = format!("minecraft:{id}");
+            let state = nbt!({"":name.clone()});
+            let column = TABLE.versions.binary_search(&version).unwrap();
+            assert_eq!(classify(&state, column - 1)?, 0, "{id}");
+            assert_eq!(classify(&state, column)?, mask, "{id}");
+            let wet = nbt!({"id":name,"properties":{"waterlogged":"true"}});
+            assert_eq!(classify(&wet, column)?, mask | 12, "{id}");
+        }
+        Ok(())
+    }
 }
