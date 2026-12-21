@@ -494,6 +494,7 @@ impl<'a> BiomeGrid<'a> {
         }
     }
 
+    #[cfg(test)]
     pub fn distinct(self) -> HashSet<i32> {
         match self {
             Self::Columns(ids) => ids

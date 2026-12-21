@@ -49,6 +49,8 @@ impl Progress {
     }
 }
 
+#[path = "query_biomes.rs"]
+mod biomes;
 #[path = "query_palettes.rs"]
 mod palettes;
 #[path = "query_positions.rs"]
@@ -95,6 +97,7 @@ impl Op {
 enum Test {
     Number(String, Op, i64),
     Names(String, Op, Vec<String>),
+    Biomes(Op, Box<biomes::Filter>),
     Stages(index::Stages),
     ExactStatus(bool, String),
     Custom(bool, Box<Program>),
@@ -251,6 +254,9 @@ impl Test {
                 {
                     return Ok(Test::Stages(stages));
                 }
+                if field == "biome" {
+                    return Ok(Test::Biomes(op, Box::new(biomes::Filter::new(names))));
+                }
                 Ok(Test::Names(field, op, names))
             }
             "inhabitedtime" | "lastupdate" | "dataversion" | "timestamp" | "xpos" | "ypos"
@@ -371,7 +377,7 @@ struct Record<'a> {
     references: HashSet<String>,
     starts: Vec<String>,
     legacy_blocks: Option<crate::legacy::Palette>,
-    legacy_biomes: Option<HashSet<i32>>,
+    legacy_biomes: Option<biomes::Ids>,
     world: &'a World,
 }
 impl<'a> Record<'a> {
@@ -531,7 +537,7 @@ impl Test {
             Self::Player(..) | Self::Selection(..) | Self::Circle(..) => Phase::Position,
             Self::Number(s, ..) if s == "timestamp" => Phase::Header,
             Self::Number(s, ..) if s == "compression" => Phase::Compression,
-            Self::Custom(..) => Phase::Full,
+            Self::Custom(..) | Self::Biomes(..) => Phase::Full,
             Self::Number(s, ..) if s.starts_with('#') => Phase::Counts,
             Self::Names(s, ..) if matches!(s.as_str(), "structures" | "structurestarts") => {
                 Phase::Structures
@@ -567,6 +573,7 @@ impl Test {
             Test::ExactStatus(equal, value) => {
                 *equal == (r.fields.status() == Some(value.as_str()))
             }
+            Test::Biomes(op, filter) => filter.matches(*op, r),
             Test::Names(field, op, wanted) => {
                 if field == "status" {
                     let status = r.fields.status().map(short);
@@ -599,73 +606,18 @@ impl Test {
                         || found.only_names(wanted),
                     );
                 }
-                if field == "biome"
-                    && let Some(found) = &r.legacy_biomes
-                {
-                    let resolve = |s: &str| {
-                        match crate::legacy::biome_id(s) {
-                            // In byte columns the invalid sentinel occupies 0xff.
-                            Some(-1) if matches!(r.grid(), Some(Value::ByteArray(_))) => Some(255),
-                            id => id,
-                        }
-                    };
-                    return op.names(
-                        wanted,
-                        |s| resolve(s).is_some_and(|id| found.contains(&id)),
-                        || {
-                            found
-                                .iter()
-                                .all(|&id| wanted.iter().any(|s| resolve(s) == Some(id)))
-                        },
-                    );
-                }
-                // A short membership list can test the borrowed names
-                // directly, without allocating and hashing a set per chunk.
-                if matches!(op, Op::All | Op::Any | Op::None)
+                if field == "palette"
+                    && matches!(op, Op::All | Op::Any | Op::None)
                     && wanted.len() <= 4
                     && let Some(p) = r.palettes
-                    && matches!(field.as_str(), "palette" | "biome")
                 {
-                    let has = |name: &String| {
-                        if field == "biome" {
-                            crate::legacy::palette_biome(name, p.version)
-                                .is_some_and(|id| p.biomes.iter().any(|e| short(e.as_str()) == id))
-                        } else {
-                            p.blocks.iter().any(|e| short(e.as_str()) == name)
-                        }
-                    };
-                    return op.names(wanted, has, || {
-                        unreachable!("membership does not need equality")
-                    });
-                }
-                let found = r.names(field);
-                if field == "biome" {
-                    let version = r
-                        .palettes
-                        .as_ref()
-                        .map(|p| p.version)
-                        .or_else(|| {
-                            r.root
-                                .as_deref()
-                                .and_then(|v| get(v, "DataVersion"))
-                                .and_then(Value::as_i64)
-                        })
-                        .unwrap_or_default();
                     return op.names(
                         wanted,
-                        |s| {
-                            crate::legacy::palette_biome(s, version)
-                                .is_some_and(|n| found.contains(n))
-                        },
-                        || {
-                            found.iter().all(|&n| {
-                                wanted
-                                    .iter()
-                                    .any(|s| crate::legacy::palette_biome(s, version) == Some(n))
-                            })
-                        },
+                        |name| p.blocks.iter().any(|e| short(e.as_str()) == name),
+                        || unreachable!("membership does not need equality"),
                     );
                 }
+                let found = r.names(field);
                 op.names(
                     wanted,
                     |s| found.contains(s.as_str()),
@@ -744,7 +696,7 @@ impl Expr {
                     n.poi |= program.mentions("poi");
                 }
                 n.palette |= matches!(t,Test::Names(k,..) if k=="palette");
-                n.biomes |= matches!(t,Test::Names(k,..) if k=="biome");
+                n.biomes |= matches!(t, Test::Biomes(..));
                 if matches!(t,Test::Names(k,..) if k=="entities") {
                     n.entity_names = true;
                     n.entities = true;
@@ -761,15 +713,12 @@ impl Query {
         {
             let grid = crate::legacy::BiomeGrid::read(value)
                 .with_context(|| format!("Biomes in chunk {},{}", rec.x, rec.z))?;
-            if let Expr::Test(_, Test::Names(field, op, names)) = &self.expr
-                && field == "biome"
-                && let [name] = names.as_slice()
+            if let Expr::Test(_, Test::Biomes(op, filter)) = &self.expr
+                && let Some(hit) = filter.direct(*op, &grid)
             {
-                let exact = matches!(op, Op::Eq | Op::Ne);
-                let hit = crate::legacy::biome_id(name).is_some_and(|id| grid.matches(id, exact));
-                return Ok(hit != matches!(op, Op::Ne | Op::None));
+                return Ok(hit);
             }
-            rec.legacy_biomes = Some(grid.distinct());
+            rec.legacy_biomes = Some(biomes::Ids::read(grid));
         }
         self.expr
             .evaluate(&rec, Phase::Full)?

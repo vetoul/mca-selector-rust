@@ -359,6 +359,51 @@ fn pre_flattening_biome_names_are_local_to_numeric_storage() -> Result<()> {
 }
 
 #[test]
+fn biome_lists_use_all_layers_and_preserve_custom_ids() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut bytes = vec![1_i8; 256];
+    bytes[255] = -1;
+    let cells = |id| {
+        let mut ids = vec![1; 64 * 256];
+        // An otherwise identical row can differ by one value near the end.
+        ids[64 * 255 + 31] = id;
+        nbt!({"DataVersion":2730,"Level":{"Biomes":IntArray::new(ids)}})
+    };
+    let world = write(
+        &dir.path().join("lists"),
+        &[
+            nbt!({"DataVersion":1343,"Level":{"Biomes":ByteArray::new(bytes)}}),
+            cells(-1),
+            cells(255),
+            cells(256),
+            cells(3),
+            cells(1),
+            palette(4189, "minecraft:windswept_hills"),
+            palette(4189, "mod:marsh"),
+        ],
+    )?;
+    for (query, expected) in [
+        (r#"Biome = "plains,invalid""#, &[0, 1][..]),
+        (r#"Biome contains "255,plains""#, &[0, 2]),
+        (r#"Biome = "1,invalid,255""#, &[0]),
+        (r#"Biome = "plains,3,extreme_hills""#, &[4]),
+        (r#"Biome !contains "plains,256""#, &[0, 1, 2, 4, 5, 6, 7]),
+        (r#"Biome intersects "3,mod:marsh""#, &[4, 6, 7]),
+        (r#"Biome != "mod:marsh,plains""#, &[0, 1, 2, 3, 4, 5, 6, 7]),
+        (r#"Biome contains "plains,3" OR Biome = "1,256""#, &[3, 4]),
+        (r#"Biome = "plains,1" AND Biome !contains "1,256""#, &[5]),
+    ] {
+        let found = Query::parse(query)?.run(&world, None)?;
+        assert_eq!(
+            found.mask(Region(0, 0)).indices().collect::<Vec<_>>(),
+            expected,
+            "{query}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn direct_biome_search_agrees_with_set_evaluation_and_rejects_malformed_arrays() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let mut data = vec![];

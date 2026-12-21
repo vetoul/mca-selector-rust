@@ -85,7 +85,9 @@ impl super::Expr {
                 Test::Player(on, _) => Some(!on),
                 Test::Stages(stages) => Some(stages.matches(0)),
                 Test::ExactStatus(equal, _) => Some(!equal),
-                Test::Names(_, op, _) => Some(matches!(op, Op::Ne | Op::None)),
+                Test::Names(_, op, _) | Test::Biomes(op, _) => {
+                    Some(matches!(op, Op::Ne | Op::None))
+                }
                 Test::Number(field, op, value) => Some(match field.as_str() {
                     "border" => op.compare(9, *value),
                     "inhabitedtime" | "lastupdate" | "lightpopulated" | "#tileentities"

@@ -527,6 +527,26 @@ cargo test --release --locked --no-default-features --lib measure_numeric_biome_
 ./scripts/benchmark.ps1 -World $world -Rust $exe -BaselineRust $previous -Jar $jar -Threads 1 -Runs 18 -Query 'Biome contains "lukewarm_ocean"'
 ```
 
+### Searching for multiple biomes
+
+For numeric grids, each query resolves aliases once. IDs 0–255 fit in four 64-bit words. Modded integer IDs outside that range use a separate set. Repeated rows contribute no new IDs. The in-memory test above also compares four multi-name filters on 1,845 decoded arrays. They took 0.31–0.36 ms each, down from 1.88–1.97 ms using a hash set per chunk.
+
+Median full command times for `Biome intersects "lukewarm_ocean,mountains"` with one processing thread on Windows 11, i9-14900K and JDK 24.0.2. After a warmup, the six timed rounds used every ordering of the three programs.
+
+| Input | [Previous Rust](https://github.com/vetoul/mca-selector-rust/commit/156f104) | Rust | Java 2.9 | Selected |
+| --- | ---: | ---: | ---: | ---: |
+| MCWorldLib, 1,967 chunks | 105.8 ms | 102.6 ms | 1,046.1 ms | 805 chunks |
+| Generated, 65,536 chunks | 444.1 ms | 245.8 ms | 1,888.0 ms | 48 regions |
+
+The MCWorldLib timings overlap between Rust builds. The generated fixture isolates numeric grids with repeated layers and no terrain. Its 45% reduction in command time is specific to this workload. All 42 CSVs including warmups agreed with independent checks of the sample NBT or the generated pattern. Input file hashes stayed unchanged.
+
+```powershell
+python scripts/biome_fixture.py BiomeTest
+foreach ($inputWorld in $world, 'BiomeTest') {
+    ./scripts/benchmark.ps1 -World $inputWorld -Rust $exe -BaselineRust $previous -Jar $jar -Threads 1 -Runs 6 -Query 'Biome intersects "lukewarm_ocean,mountains"'
+}
+```
+
 ### Checking every packed block index
 
 A `#Blocks` count now checks every stored index even when all or none of a section’s block types match the filter. For common layouts the counter checks several indices per word. Uniform sections without packed data still return immediately.

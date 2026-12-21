@@ -311,6 +311,7 @@ mod tests {
             }
         }
         assert_eq!(grids.len(), 1845);
+        super::super::biomes::measure_multiple(&grids);
         for (id, exact, expected) in [
             (45, false, 603),
             (45, true, 237),
