@@ -176,13 +176,10 @@ class VanillaCheck {
         System.out.println("Verified " + root + " with " + live.size() + " live block entities");
     }
 
-    private static void upgradePlayer() throws IOException {
-        String player = "00000000-0000-0002-0000-000000000003.dat";
-        var input = Path.of("old/playerdata").resolve(player);
-        var output = Path.of("upgraded/players/data").resolve(player);
+    private static void upgrade(DataFixTypes type, Path input, Path output) throws IOException {
         var record = NbtIo.readCompressed(input, NbtAccounter.create(1 << 20));
         int version = record.getInt("DataVersion").orElseThrow();
-        var updated = DataFixTypes.PLAYER.updateToCurrentVersion(DataFixers.getDataFixer(), record, version);
+        var updated = type.updateToCurrentVersion(DataFixers.getDataFixer(), record, version);
         updated.putInt("DataVersion", SharedConstants.getCurrentVersion().dataVersion().version());
         Files.createDirectories(output.getParent());
         try (var out = Files.newOutputStream(output, java.nio.file.StandardOpenOption.CREATE_NEW)) {
@@ -195,7 +192,12 @@ class VanillaCheck {
             SharedConstants.tryDetectVersion();
             Bootstrap.bootStrap();
             var test = new VanillaCheck();
-            upgradePlayer();
+            String player = "00000000-0000-0002-0000-000000000003.dat";
+            upgrade(DataFixTypes.PLAYER, Path.of("old/playerdata").resolve(player),
+                    Path.of("upgraded/players/data").resolve(player));
+            for (String file : List.of("stationary.dat", "moved.dat")) {
+                upgrade(DataFixTypes.ENTITY_CHUNK, Path.of("old").resolve(file), Path.of("upgraded").resolve(file));
+            }
             for (String sample : args) {
                 check(sample.matches("(shulkers|mounted)-[0-9]{4}"), sample);
                 test.verify(Path.of(sample), Integer.parseInt(sample.split("-")[1]));

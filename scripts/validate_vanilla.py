@@ -15,11 +15,12 @@ import tempfile
 
 import nbtlib as nbt
 
-from validate_anvil import REGION
+from validate_anvil import REGION, parse, records
 from validate_layer_filters import coordinates, create
 import validate_mounts as mounts
 import validate_shulkers as boxes
-from validate_scripts import run
+from validate_scripts import canonical, run
+from validate_transfers import START, END, put, terrain
 
 CLIENT_SHA256 = "4508d006323f24fa02876310c192d739af56516eb259000ac50f0909a68c9a2d"
 
@@ -133,6 +134,59 @@ def check_player(root, exe, original):
     print("Player position and spawn matched in both dimensions before and after the game upgrade")
 
 
+def move_entities(root, exe, entities):
+    """Run a horizontal import between two newly generated inputs."""
+    src, dst, out = root / "src", root / "dst", root / "out"
+    level = terrain(*START)
+    level["DataVersion"] = entities["DataVersion"]
+    files = [put(src, "region", level, START), put(src, "entities", entities, START),
+             put(dst, "region", terrain(1, 1), (1, 1))]
+    run(exe, "-m", "import", "-w", dst, "--source-world", src, "--x-offset", "2",
+        "--z-offset", "-3", "-o", out)
+    for file, data in files:
+        assert file.read_bytes() == data
+    (slot, _, record), = records(out / "entities/r.0.0.mca")
+    assert slot == END[0] + END[1] * 32
+    return parse(record)
+
+
+def generate_entities(root, exe):
+    def mob(name, **fields):
+        return nbt.Compound({"id": nbt.String("minecraft:" + name),
+                             "Pos": nbt.List[nbt.Double]([55.5, 72., 121.75]), **fields})
+
+    def triple(prefix):
+        return {prefix + key: nbt.Int(v) for key, v in zip("XYZ", [61, 93, 122], strict=True)}
+
+    mobs = [
+        mob("phantom", **triple("A")),
+        mob("villager", **triple("Sleeping")),
+        mob("painting", **triple("Tile")),
+        mob("vex", **triple("Bound")),
+        mob("turtle", **triple("HomePos")),
+        mob("bee", HivePos=nbt.Compound(triple(""))),
+        mob("pillager", PatrolTarget=nbt.Compound(triple(""))),
+    ]
+    old = nbt.File({"DataVersion": nbt.Int(3465), "Position": nbt.IntArray(START),
+                    "Entities": nbt.List(mobs)})
+    old.save(root / "old/stationary.dat", gzipped=True)
+    move_entities(root / "legacy", exe, old).save(root / "old/moved.dat", gzipped=True)
+
+
+def check_entities(root, exe):
+    # Minecraft upgrades both records. The move must commute with that upgrade.
+    start = nbt.load(root / "upgraded/stationary.dat")
+    want = nbt.load(root / "upgraded/moved.dat")
+    moved = move_entities(root / "modern", exe, start)
+    fields = ["anchor_pos", "sleeping_pos", "block_pos", "bound_pos", "home_pos", "hive_pos", "patrol_target"]
+    for key, old, new, actual in zip(fields, start["Entities"], want["Entities"], moved["Entities"], strict=True):
+        assert list(old[key]) == [61, 93, 122], key
+        assert list(new[key]) == [93, 93, 74], key
+        assert canonical(actual) == canonical(new), (key, actual, new)
+    assert canonical(moved) == canonical(want)
+    print("Seven entity positions and targets matched before and after the game upgrade")
+
+
 def verify(args):
     cp = classpath(args.minecraft)
     java = shutil.which(args.java)
@@ -142,6 +196,7 @@ def verify(args):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         player = generate_player(root)
+        generate_entities(root, args.exe.resolve())
         samples = [generate(root, args.exe.resolve(), shulkers, v) for v in (1343, 2230, 2730, 3465)]
         samples += [generate(root, args.exe.resolve(), mounted, v) for v in (1631, 2230, 2730, 3465)]
         command = [str(Path(java).resolve()), "-Xmx2g", "-Djava.awt.headless=true", "-cp", cp, check, *samples]
@@ -152,6 +207,7 @@ def verify(args):
             raise RuntimeError(f"Minecraft verification exited with {result.returncode}")
         assert result.stdout.count("Verified ") == len(samples)
         check_player(root, args.exe.resolve(), player)
+        check_entities(root, args.exe.resolve())
         assert all(text not in result.stdout for text in ("/WARN]", "/ERROR]", "Serialization errors"))
 
 

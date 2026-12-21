@@ -101,6 +101,7 @@ impl Offset<'_> {
                 "beam_target",
                 "HomePos",
                 "SleepingPos",
+                "sleeping_pos",
                 "block_pos",
                 "home_pos",
                 "bound_pos",
@@ -138,6 +139,9 @@ impl Offset<'_> {
         }
         self.memories(t)?;
         match id(t) {
+            // Since 1.21.5 the phantom's AX/AY/AZ are a single block
+            // position. Other entities can use this name for custom data.
+            "phantom" => self.positions_at(t, &["anchor_pos"])?,
             "shulker_bullet" | "ShulkerBullet" => {
                 for key in ["Owner", "Target"] {
                     if let Some(target) = child(t, key) {

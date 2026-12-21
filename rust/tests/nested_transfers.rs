@@ -52,7 +52,11 @@ fn mob(x: i32, y: i32, z: i32, dim: &str) -> Value {
     }});
     let passenger = nbt!({"id":"minecraft:sniffer","Pos":pos.clone(),"Brain":brains,
                           "leash":[I;1,2,3,4],"equipment":{"mainhand":stack(x,y,z,dim)}});
-    nbt!({"id":"minecraft:pillager","Pos":pos,"Passengers":[passenger],"leash":[I;x,y,z],
+    let sleeper = nbt!({"id":"minecraft:villager","Pos":pos.clone(),
+        "sleeping_pos":[I;x,y,z],"custom":{"sleeping_pos":[I;3,10,8]}});
+    let phantom = nbt!({"id":"minecraft:phantom","Pos":pos.clone(),
+        "anchor_pos":[I;x,y,z],"Passengers":[sleeper]});
+    nbt!({"id":"minecraft:pillager","Pos":pos,"Passengers":[passenger,phantom],"leash":[I;x,y,z],
           "PatrolTarget":{"X":x,"Y":y,"Z":z},"Owner":[I;5,6,7,8]})
 }
 
@@ -221,5 +225,30 @@ fn standalone_dimension_inputs_translate_only_matching_references() -> Result<()
     assert!(!out.join("level.dat").exists());
     let moved = read(&out, "region", 1, -1)?;
     assert_eq!(get(&moved, "block_entities"), Some(&tiles(19, 10, -8, to)));
+    Ok(())
+}
+
+#[test]
+fn anchor_positions_are_specific_to_phantoms_and_reject_damaged_data() -> Result<()> {
+    let payload = |x: i32, z: i32| {
+        nbt!({"DataVersion":4325,"Position":[I;x>>4,z>>4],"Entities":[
+            {"id":"phantom","anchor_pos":[I;x,83,z]},
+            {"id":"minecraft:fox","sleeping_pos":[I;x,61,z],"anchor_pos":[I;7,83,9]},
+            {"id":"example:phantom","anchor_pos":[I;7,83,9]}
+        ]})
+    };
+    let translate = |doc: Value| -> Result<Value> {
+        let input = fastnbt::to_bytes(&doc)?;
+        let moved = mca_selector::relocate::translate(&input, "entities", (0, 0), (2, -3))?;
+        Ok(fastnbt::from_bytes(&moved)?)
+    };
+    assert_eq!(translate(payload(7, 9))?, payload(39, -39));
+    for entity in [
+        nbt!({"id":"minecraft:phantom","anchor_pos":[I;1,2]}),
+        nbt!({"id":"minecraft:villager","sleeping_pos":[I;i32::MAX,80,7]}),
+    ] {
+        let data = nbt!({"DataVersion":4325,"Position":[I;0,0],"Entities":[entity]});
+        assert!(translate(data).is_err());
+    }
     Ok(())
 }
