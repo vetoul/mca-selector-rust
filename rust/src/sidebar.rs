@@ -6,6 +6,7 @@ impl Studio {
         regions: usize,
         total: u64,
         compact: bool,
+        overlay_sample: Option<i64>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let world_name = self
@@ -212,6 +213,22 @@ impl Studio {
                         self.map.active,
                     )),
             )
+            .when(self.map.active, |panel| {
+                panel.child(
+                    overlay_scale::scale(&self.map.overlay, overlay_sample)
+                        .id("overlay-scale")
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(rgb(EDGE)))
+                        .on_click(cx.listener(|this, _, win, cx| {
+                            this.act(
+                                Action::Map(Control::Section(map_controls::Section::Overlay)),
+                                win,
+                                cx,
+                            );
+                        })),
+                )
+            })
             .child(
                 row()
                     .child(button(
@@ -245,24 +262,7 @@ impl Studio {
                     )
                     .child(button(cx, "+1", Action::Height(1), false))
                     .child(button(cx, "+16", Action::Height(16), false)),
-            )
-            .when(self.map.active, |d| {
-                d.child(
-                    row()
-                        .text_size(px(12.))
-                        .child(
-                            div()
-                                .text_color(rgb(0x84bcff))
-                                .child(self.map.overlay.low.to_string()),
-                        )
-                        .child(div().flex_1())
-                        .child(
-                            div()
-                                .text_color(rgb(0xffbe65))
-                                .child(self.map.overlay.high.to_string()),
-                        ),
-                )
-            });
+            );
         let output = div()
             .flex_none()
             .border_t_1()

@@ -687,3 +687,87 @@ fn compact_errors_in_every_language() -> Result<()> {
         Ok(())
     })
 }
+
+#[test]
+#[ignore = "requires Windows and a GPU for native GPUI frame readback"]
+fn compact_overlay_scale_in_every_language() -> Result<()> {
+    compact_async("MCA_SELECTOR_SCALE_FRAMES", async |cx, handle, output| {
+        let temp = tempfile::tempdir()?;
+        let folder = temp.path().join("Isles");
+        mca_selector::fixture::generate(&folder, 1, true)?;
+        let world = Arc::new(World::open(&folder)?);
+        cx.update_window(handle, |root, win, cx| {
+            root.downcast::<Studio>().unwrap().update(cx, |s, cx| {
+                s.accept_index(world);
+                s.camera.x = 16.;
+                s.camera.z = 16.;
+                s.camera.scale = 18.;
+                s.status = "Ready".into();
+                s.act(Action::Heat(true), win, cx);
+            });
+        })?;
+        let timeout = Instant::now();
+        loop {
+            let ready = cx.update_window(handle, |root, win, cx| {
+                win.draw(cx).clear(cx);
+                let studio = root.downcast::<Studio>().unwrap();
+                let s = studio.read(cx);
+                s.ready_tiles == 1 && s.pending.is_empty()
+            })?;
+            if ready {
+                break;
+            }
+            ensure!(timeout.elapsed().as_secs() < 10, "Preview did not arrive");
+            cx.background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+        for (index, lang) in crate::language::LANGUAGES.iter().enumerate() {
+            cx.update_window(handle, |root, win, cx| -> Result<()> {
+                let studio = root.downcast::<Studio>().unwrap();
+                studio.update(cx, |s, cx| {
+                    ui_language::set(index);
+                    s.map.open = false;
+                    s.hover = Some((14, 12));
+                    cx.notify();
+                });
+                win.draw(cx).clear(cx);
+                let scroll = studio.read(cx).panel_scroll(ScrollPanel::Selection).clone();
+                scroll.set_offset(point(px(0.), -scroll.max_offset().y));
+                win.draw(cx).clear(cx);
+                overlay_scale::RAMP.set(None);
+                win.draw(cx).clear(cx);
+                ensure!(studio.read(cx).overlay_sample(false) == Some(6506));
+                let ramp = overlay_scale::RAMP.get().expect("visible activity scale");
+                ensure!(
+                    ramp.size.width >= px(64.) && scroll.bounds().contains(&ramp.center()),
+                    "Scale outside sidebar in {}",
+                    lang.code
+                );
+                let frame = win.render_to_image()?;
+                if let Some(dir) = &output {
+                    frame.save(dir.join(format!("{}.png", lang.code)))?;
+                }
+                studio.update(cx, |s, cx| {
+                    s.act(
+                        Action::Map(Control::Section(map_controls::Section::Overlay)),
+                        win,
+                        cx,
+                    );
+                });
+                win.draw(cx).clear(cx);
+                overlay_scale::RAMP.set(None);
+                win.draw(cx).clear(cx);
+                ensure!(studio.read(cx).overlay_sample(false) == Some(6506));
+                let ramp = overlay_scale::RAMP.get().expect("visible settings scale");
+                ensure!(ramp.size.width >= px(64.) && ramp.right() < px(panel_width()));
+                let frame = win.render_to_image()?;
+                if let Some(dir) = &output {
+                    frame.save(dir.join(format!("overlay-{}.png", lang.code)))?;
+                }
+                Ok(())
+            })??;
+        }
+        Ok(())
+    })
+}

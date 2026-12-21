@@ -464,6 +464,7 @@ impl Studio {
     pub(super) fn map_panel(
         &self,
         counts: std::collections::BTreeMap<String, usize>,
+        overlay_sample: Option<i64>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let divider = || div().h(px(1.)).bg(rgb(EDGE)).my_1();
@@ -549,21 +550,7 @@ impl Studio {
                     .child(hint(
                         "Set the gradient endpoints. Hover over a chunk to read its value.",
                     ))
-                    .child(
-                        div()
-                            .flex()
-                            .h(px(7.))
-                            .rounded_md()
-                            .overflow_hidden()
-                            .children((0..32).map(|i| {
-                                let overlay = &self.map.overlay;
-                                let value = (i128::from(overlay.low)
-                                    + (i128::from(overlay.high) - i128::from(overlay.low)) * i / 31)
-                                    as i64;
-                                let [r, g, b, _] = overlay.color(value).to_le_bytes();
-                                div().flex_1().bg(rgb(u32::from_be_bytes([0, r, g, b])))
-                            })),
-                    )
+                    .child(overlay_scale::scale(&self.map.overlay, overlay_sample))
                     .when(self.map.overlay.metric.default_data().is_some(), |panel| {
                         let blocks = self.map.overlay.metric == Metric::Blocks;
                         let script = self.map.overlay.metric == Metric::Script;

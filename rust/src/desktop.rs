@@ -49,6 +49,8 @@ mod markers;
 mod overlay_controls;
 #[path = "overlay_presets.rs"]
 mod overlay_presets;
+#[path = "overlay_scale.rs"]
+mod overlay_scale;
 #[path = "panel_scroll.rs"]
 mod panel_scroll;
 use panel_scroll::Panel as ScrollPanel;
@@ -1384,6 +1386,7 @@ impl Render for Studio {
             .as_ref()
             .map(|w| (w.regions.len(), w.count))
             .unwrap_or_default();
+        let overlay_sample = self.overlay_sample(overview);
         let info = self
             .hover
             .map(|(x, z)| {
@@ -1403,22 +1406,8 @@ impl Render for Studio {
                         r.1
                     );
                 }
-                let overlay = self.map.current().filter(|_| {
-                    !overview
-                        && self
-                            .world
-                            .as_ref()
-                            .and_then(|w| w.regions.get(&r))
-                            .is_some_and(|m| m.contains(i))
-                });
-                let prefix = overlay
-                    .and_then(|o| {
-                        self.images
-                            .get(&r)?
-                            .values
-                            .as_ref()
-                            .map(|v| format!("{}  {}      ", o.metric.name(), v[i]))
-                    })
+                let prefix = overlay_sample
+                    .map(|value| format!("{}  {value}      ", self.map.overlay.metric.name()))
                     .unwrap_or_default();
                 let names = if overview {
                     String::new()
@@ -1597,7 +1586,8 @@ impl Render for Studio {
         } else if !loaded {
             div().into_any_element()
         } else if self.map.open && loaded {
-            self.map_panel(legend.counts, cx).into_any_element()
+            self.map_panel(legend.counts, overlay_sample, cx)
+                .into_any_element()
         } else if self.tools_open && loaded {
             if let Some(draft) = &self.changes
                 && self.tools.offset.is_none()
@@ -1609,7 +1599,7 @@ impl Render for Studio {
         } else if let Some(editor) = &self.builder {
             editor.panel(self, cx).into_any_element()
         } else {
-            self.sidebar(regions, total, sz.height < px(910.), cx)
+            self.sidebar(regions, total, sz.height < px(910.), overlay_sample, cx)
                 .into_any_element()
         };
         let bottom = row()
