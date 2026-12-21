@@ -1502,3 +1502,74 @@ fn lighting_legacy_furnaces_keeps_facing_and_items_but_clears_stale_ticks() -> R
     assert_eq!(read(&src, "region")?, old);
     Ok(())
 }
+
+#[test]
+fn remount_signs_keeps_the_text_and_rotates_only_valid_vanilla_states() -> Result<()> {
+    use fastnbt::ByteArray;
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("source");
+    let mut ids = vec![0i8; 4096];
+    ids[..8].copy_from_slice(&[63, 63, 68, 68, 68, 63, 68, 1]);
+    ids[261..263].fill(3); // Dirt above the two modded blocks bounds height repair.
+    let mut data = vec![0i8; 2048];
+    data[..4].copy_from_slice(&[0x2c, 0x52, 0x71, 0x04]);
+    let mut add = vec![0i8; 2048];
+    add[2..4].copy_from_slice(&[0x10, 0x01]);
+    let entities: Vec<_> = (0..7)
+        .map(|i| {
+            nbt!({
+                "x":-16+i,"y":0,"z":0,"id":"minecraft:sign","Text1":format!("Line {i}"),
+                "custom":{"Name":"世界","Slot":i as i8}
+            })
+        })
+        .collect();
+    let old = nbt!({"DataVersion":1343,"Level":{"xPos":-1,"zPos":0,
+        "Sections":[{"Y":0i8,"Blocks":ByteArray::new(ids),"Data":ByteArray::new(data),
+            "Add":ByteArray::new(add.clone())}],
+        "TileEntities":entities.clone(),"TileTicks":[{"x":-16,"y":0,"z":0},{"x":-12,"y":0,"z":0}] }});
+    store(&src, "region", old.clone())?;
+    let dst = tmp.path().join("aliases");
+    edit(
+        &src,
+        &dst,
+        r#"ReplaceBlocks="standing_sign=oak_sign,wall_sign=oak_wall_sign""#,
+    )?;
+    assert_eq!(
+        fs::read(src.join("region/r.-1.0.mca"))?,
+        fs::read(dst.join("region/r.-1.0.mca"))?
+    );
+    let dst = tmp.path().join("swap");
+    edit(
+        &src,
+        &dst,
+        r#"ReplaceBlocks="oak_sign=wall_sign,oak_wall_sign=sign,stone=wall_sign""#,
+    )?;
+    let output = read(&dst, "region")?;
+    let body = get(&output, "Level").unwrap();
+    let section = &list(body, "Sections")[0];
+    let Some(Value::ByteArray(ids)) = get(section, "Blocks") else {
+        panic!()
+    };
+    let Some(Value::ByteArray(data)) = get(section, "Data") else {
+        panic!()
+    };
+    assert_eq!(&ids[..8], &[68, 68, 63, 63, 68, 63, 68, 68]);
+    assert_eq!(&data[..4], &[0x45, 0xc8u8 as i8, 0x71, 0x24]);
+    assert_eq!(
+        get(section, "Add"),
+        Some(&Value::ByteArray(ByteArray::new(add)))
+    );
+    assert_eq!(list(body, "TileEntities"), &entities);
+    assert_eq!(list(body, "TileTicks"), &[nbt!({"x":-12,"y":0,"z":0})]);
+    assert!(
+        edit(
+            &src,
+            &tmp.path().join("bad"),
+            r#"ReplaceBlocks="sign=stone,oak_sign=dirt""#
+        )
+        .is_err()
+    );
+    assert!(!tmp.path().join("bad").exists());
+    assert_eq!(read(&src, "region")?, old);
+    Ok(())
+}

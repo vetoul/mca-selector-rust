@@ -94,9 +94,15 @@ def legacy_states(blocks):
     for meta, plant in enumerate(pots, 1):
         blocks["potted_" + plant] = [140 * 16 + meta]
 
+    # Signs in numeric sections are oak. A wall mount must face one of
+    # the four sides. Start with north as the default target on placement.
+    blocks["wall_sign"] = [68 * 16 + face for face in range(2, 6)]
+
     # Unambiguous names for legacy blocks. Keep the historical aliases too.
     for new, old in {
         "redstone_wire": "redstone_dust", "spawner": "mob_spawner",
+        "lit_furnace": "furnace_on", "standing_sign": "sign",
+        "oak_sign": "sign", "oak_wall_sign": "wall_sign",
         "infested_chiseled_stone_bricks": "infested_chiseled:stone_bricks",
         "dirt_path": "grass_path", "short_grass": "grass",
     }.items():

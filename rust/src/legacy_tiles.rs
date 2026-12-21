@@ -20,6 +20,28 @@ use heads::Head;
 use pots::Plant;
 pub(crate) use pots::canonical;
 
+/// Numeric ID changes that keep the original block entity and its contents.
+/// The target nibble is a placement default, not a requested direction.
+pub(crate) fn remap_state(source: u16, target: u16) -> Option<u16> {
+    let facing = source & 15;
+    let metadata = match (source >> 4, target >> 4) {
+        // Lit and unlit furnaces have separate IDs but share their facing.
+        (61 | 62, 61 | 62) | (63, 63) | (68, 68) => facing,
+        // Standing signs count 16 steps clockwise from south. Round to
+        // the nearest wall direction, breaking exact ties clockwise.
+        (63, 68) => [3, 4, 2, 5][usize::from((facing + 2) / 4 % 4)],
+        (68, 63) => match facing {
+            2 => 8,
+            3 => 0,
+            4 => 4,
+            5 => 12,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some((target & !15) | metadata)
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Variant {
     Pot(&'static Plant),

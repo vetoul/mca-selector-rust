@@ -110,11 +110,14 @@ def additions(checkout, mapping):
             obsolete.add((name, state))
         if name in {"player_head", "player_wall_head"} and state // 16 == 144:
             obsolete.add((name, state))
-    assert len(obsolete) == 116
+    obsolete.update(("wall_sign", 68 * 16 + meta) for meta in range(16)
+                    if f"68:{meta}" not in registry)
+    assert len(obsolete) == 128
     assert obsolete <= baseline
     baseline -= obsolete
     aliases = {"bed": "red_bed", "dirt_path": "grass_path", "short_grass": "grass",
-               "portal": "nether_portal"}
+               "portal": "nether_portal", "lit_furnace": "furnace", "standing_sign": "sign",
+               "oak_sign": "sign", "oak_wall_sign": "wall_sign"}
     table = Path(__file__).resolve().parents[1] / "rust/data/legacy.txt"
     changes = {}
     for row in table.read_text().splitlines():
@@ -129,6 +132,8 @@ def additions(checkout, mapping):
             external = registry[f"{block}:{meta}"]
             expected = aliases.get(name, name).removesuffix("_top")
             assert external.split("[")[0] == "minecraft:" + expected, (state, name, external)
+            if name == "lit_furnace":
+                assert "lit=true" in external
             if name.endswith("_top"):
                 assert "type=top" in external
             changes.setdefault(name, set()).add(state)
@@ -139,7 +144,7 @@ def additions(checkout, mapping):
         block, meta = map(int, key.split(":"))
         if block in {43, 125, 181, 204}:
             assert block * 16 + meta in known, key
-    assert sum(map(len, changes.values())) == 234
+    assert sum(map(len, changes.values())) == 274
     return changes, baseline
 
 
@@ -205,7 +210,7 @@ def main():
     args = parser.parse_args()
     changes, baseline = additions(args.checkout, args.mapping)
     states = sorted(set.union(*changes.values()))
-    assert len(states) == 232
+    assert len(states) == 256
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         check_sandstone(root, args)
@@ -221,7 +226,7 @@ def main():
             expect = {i for i, value in enumerate(states) if value in matches or (name, value) in baseline}
             assert rows(csv) == expect, (name, rows(csv) ^ expect)
         print(f"Verified all {len(changes)} names, {len(states)} states and {len(states)} Add controls")
-        names = sorted(changes.keys() - {"portal"})
+        names = sorted(changes.keys() - {"portal", "standing_sign"})
         total = subprocess.check_output([*cmd, "-m", "sum", "--overlay-type", "#Blocks",
                                          "--overlay-data", ",".join(names)], timeout=60)
         assert int(total) == len(states) * 4096

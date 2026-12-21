@@ -321,11 +321,9 @@ impl Replacements {
                 rule.state
                     .with_context(|| format!("no numeric ID for {}", target.name))?
             };
-            // Before flattening, lighting a furnace changed its ID, while
-            // both IDs shared the same facing nibble and block entity.
-            let furnace = matches!(state >> 4, 61 | 62) && matches!(next >> 4, 61 | 62);
-            let next = if furnace {
-                (next & !15) | (state & 15)
+            let compatible = tiles::remap_state(state, next);
+            let next = if let Some(remapped) = compatible {
+                remapped
             } else if matched != state && crate::legacy::plant_base(next) {
                 // A different tall plant changes species at the lower block.
                 // Keep the upper flag and any orientation bits intact.
@@ -344,7 +342,7 @@ impl Replacements {
                 crate::legacy::put_nibble(bits, i, next);
                 if let Some(tile) = &target.tile {
                     work.insert(tile, chunk, y, i)?;
-                } else if furnace {
+                } else if compatible.is_some() {
                     properties_only[i / 64] |= 1 << (i % 64);
                 } else if let Some(kind) = variant {
                     if kind.keep_entity(stored) {
