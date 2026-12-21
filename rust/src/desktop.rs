@@ -132,6 +132,8 @@ pub fn load_limits() -> Limits {
 
 #[path = "open_files.rs"]
 mod open_files;
+#[path = "png_options.rs"]
+mod png_options;
 pub use open_files::Startup;
 
 pub fn launch(
@@ -172,6 +174,9 @@ pub fn launch(
 #[derive(Clone, Copy)]
 enum Action {
     Help,
+    PngOptions,
+    PngScale(mca_selector::tiles::PngScale),
+    ClosePng,
     Dimensions,
     OpenDimension,
     CloseDimensions,
@@ -310,6 +315,7 @@ struct Studio {
     saved_selection: Option<Arc<Selection>>,
     opening_from: Option<std::sync::Weak<Selection>>,
     dimension_picker: Option<dimension_picker::Picker>,
+    png: Option<png_options::Options>,
     count: u64,
     undo: VecDeque<SelectionEdit>,
     redo: Vec<SelectionEdit>,
@@ -435,6 +441,7 @@ impl Studio {
             saved_selection: None,
             opening_from: None,
             dimension_picker: None,
+            png: None,
             count: 0,
             undo: Default::default(),
             redo: Default::default(),
@@ -502,6 +509,9 @@ impl Studio {
         self.swap_selection(&mut SelectionEdit::Replace(selection));
     }
     fn swap_selection(&mut self, edit: &mut SelectionEdit) {
+        if self.png.take().is_some() {
+            self.status = "Ready".into();
+        }
         if let Some(scan) = &self.scan
             && !matches!(scan.kind, ScanKind::Index(_))
         {
@@ -598,10 +608,14 @@ impl Studio {
                             self.status = "Ready".into();
                         }
                         Ok(Update::Dimensions(list)) => {
+                            self.png = None;
                             self.sidebar = Sidebar::Main;
                             self.status = "Select dimension".into();
                             self.dimension_picker =
                                 Some(dimension_picker::Picker::new(list, opening_from));
+                        }
+                        Ok(Update::PngSize(selection, bounds)) => {
+                            self.accept_png_size(&selection, bounds)
                         }
                         Ok(Update::Opened(world, history, csv, view)) => {
                             if opening_from
@@ -932,6 +946,18 @@ impl Studio {
         self.dispatch(action, win, cx);
     }
     fn dispatch(&mut self, action: Action, win: &mut Window, cx: &mut Context<Self>) {
+        // A button from the last painted frame may outlive the selection.
+        if let Action::Job(Command::Image(scale)) = action
+            && self
+                .png
+                .as_ref()
+                .is_none_or(|options| options.scale != scale)
+        {
+            return;
+        }
+        if !matches!(action, Action::PngScale(_)) {
+            self.png = None;
+        }
         if !matches!(action, Action::OpenDimension) && self.dimension_picker.take().is_some() {
             self.status = "Ready".into();
         }
@@ -953,6 +979,13 @@ impl Studio {
         match action {
             Action::History | Action::Languages | Action::Help | Action::CloseDimensions => {}
             Action::Dimensions => self.switch_dimension(),
+            Action::PngOptions => self.prepare_png(),
+            Action::PngScale(scale) => {
+                if let Some(options) = &mut self.png {
+                    options.select(scale);
+                }
+            }
+            Action::ClosePng => self.status = "Ready".into(),
             Action::OpenDimension => self.open_focused_dimension(win, cx),
             Action::OpenRecent(index) => {
                 if let Some(entry) = self.recent.get(index).cloned() {
@@ -1332,6 +1365,8 @@ impl Studio {
             if !e.is_held {
                 Self::quit(win, cx);
             }
+        } else if self.png.is_some() && !k.modifiers.control && !k.modifiers.alt {
+            self.png_key(k, win, cx);
         } else if self.dimension_picker.is_some() && !k.modifiers.control && !k.modifiers.alt {
             self.dimension_key(k, win, cx);
         } else if k.key == "escape" && self.sidebar == Sidebar::Help && self.inspector.is_none() {
@@ -1723,7 +1758,9 @@ impl Render for Studio {
                 .child(button(cx, "+", Action::Zoom(1.4), false))
                 .child(button(cx, "Fit", Action::Fit, false))
             });
-        let side = if let Some(picker) = &self.dimension_picker {
+        let side = if let Some(options) = &self.png {
+            options.panel(cx).into_any_element()
+        } else if let Some(picker) = &self.dimension_picker {
             picker.panel(cx).into_any_element()
         } else if self.sidebar == Sidebar::Help {
             self.help_panel(cx).into_any_element()

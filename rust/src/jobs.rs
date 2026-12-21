@@ -103,6 +103,7 @@ pub enum Update {
     SavedScript(ScriptTarget, String, PathBuf, Result<()>),
     ScriptList(ScriptTarget, Vec<PathBuf>),
     Dimensions(DimensionList),
+    PngSize(Arc<Selection>, tiles::PngBounds),
     Opened(
         Arc<World>,
         Result<Vec<crate::recent::Recent>>,
@@ -253,7 +254,7 @@ pub enum Command {
     ExportMatches,
     TrimMatches,
     Delete,
-    Image,
+    Image(tiles::PngScale),
     Source,
     Paste,
     Compact,
@@ -298,7 +299,7 @@ impl Command {
             Self::Demo => "Preparing generated terrain…",
             Self::Open => "Opening world…",
             Self::Save => "Saving selection…",
-            Self::Image => "Writing image…",
+            Self::Image(_) => "Writing image…",
             Self::TrimMatches => "Creating copy without matches…",
             Self::Delete => "Creating copy without selection…",
             Self::ExportMatches => "Copying matching chunks…",
@@ -559,7 +560,7 @@ pub fn run(
             .add_filter("MCA Selector CSV", &["csv"])
             .set_file_name("selection.csv")
             .save_file(),
-        Command::Image => dialog
+        Command::Image(_) => dialog
             .set_title(tr("Save PNG"))
             .add_filter("PNG", &["png"])
             .set_file_name("map.png")
@@ -618,15 +619,12 @@ pub fn run(
             selection.save_csv(&path, progress)?;
             return Ok(Update::SavedSelection(selection, path));
         }
-        Command::Image => tiles::export_tracked(
-            &w,
-            &selection,
-            &path,
-            &tiles::cache_path()?,
+        Command::Image(scale) => tiles::PngExport {
+            scale,
             display,
-            overlay,
-            progress,
-        )?,
+            overlay: overlay.as_ref(),
+        }
+        .save(&w, &selection, &path, &tiles::cache_path()?, progress)?,
         Command::Export | Command::ExportMatches => {
             job.save_copy(&w, &selection, Edit::Export, &path)?
         }

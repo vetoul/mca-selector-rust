@@ -239,6 +239,8 @@ Long arrays open as signed **Raw** words. Choose a bit width from 1 to 64, then 
 
 ## Save and export
 
+Choose **Save PNG** to see the image dimensions at each resolution. The editor selects the highest detail that fits the [image limits](cli.md#tile-cache-and-image-export). Choose **1** for one pixel per block or **16** for one pixel per chunk. The arrow keys change resolution. Press **Enter** or click **Save PNG** to choose a filename, or press **Esc** to return to the map. The image includes the active terrain settings and overlay. Zooming the map does not change the export resolution.
+
 **Export chunks** produces region files for importing. **Save copy without selection** produces a new world directory with selected records omitted in the active dimension. Select a new, unused output name outside the input directory.
 
 When saving a world or exporting chunks, the status bar shows the layer and number of prepared region files. Choose **Cancel** or press **Esc** to stop before the final rename. Allow the editor to finish removing temporary files. A cancelled save keeps the original selection or NBT draft and never publishes the copy. Once the final rename begins, cancellation is disabled.

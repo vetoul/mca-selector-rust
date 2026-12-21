@@ -123,6 +123,7 @@ impl Studio {
         {
             if self.world.is_some() {
                 self.dimension_picker = None;
+                self.png = None;
                 self.load_csv(path.clone(), self.filter.mode);
             } else {
                 self.error = true;
@@ -132,6 +133,7 @@ impl Studio {
             let files = files.clone();
             self.guard_open(window, cx, move |s, _, _| {
                 s.dimension_picker = None;
+                s.png = None;
                 s.editing = None;
                 s.opening_from = Some(Arc::downgrade(&s.selected));
                 s.start_scan(ScanKind::OPEN, move |progress| {

@@ -272,7 +272,7 @@ impl Studio {
                         Action::Job(Command::Export),
                         false,
                     ))
-                    .child(button(cx, "Save PNG", Action::Job(Command::Image), false)),
+                    .child(button(cx, "Save PNG", Action::PngOptions, false)),
             )
             .child(button(
                 cx,

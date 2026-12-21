@@ -153,6 +153,9 @@ struct Args {
     /// Write one PNG cache level (1, 2, 4, 8, 16 or 32). Omit to write all six.
     #[arg(long, requires = "output")]
     zoom_level: Option<usize>,
+    /// Map PNG resolution in blocks per pixel (1, 2, 4, 8 or 16). Defaults to 1.
+    #[arg(long, requires = "mode")]
+    blocks_per_pixel: Option<mca_selector::tiles::PngScale>,
     /// Width and depth of a sample world in regions (1 to 64).
     #[arg(long, default_value_t = 2)]
     side: i32,
@@ -289,6 +292,10 @@ fn main() -> Result<()> {
 }
 
 fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
+    anyhow::ensure!(
+        args.blocks_per_pixel.is_none() || args.mode == Some(Mode::Image),
+        "--blocks-per-pixel requires image mode"
+    );
     anyhow::ensure!(
         !(args.include_structures
             || args.include_structure_pieces
@@ -647,13 +654,19 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
                 .statistics(&world, &selected, None)?;
             println!("{}", stats.sum);
         }
-        Some(Mode::Image) => mca_selector::tiles::export_with_overlay(
+        Some(Mode::Image) => mca_selector::tiles::PngExport {
+            display,
+            overlay: overlay.as_ref(),
+            scale: args
+                .blocks_per_pixel
+                .unwrap_or(mca_selector::tiles::PngScale::FULL),
+        }
+        .save(
             &world,
             &selected,
             output()?,
             &mca_selector::tiles::cache_path()?,
-            display,
-            overlay,
+            &Default::default(),
         )?,
         Some(Mode::Select) => {
             save_selection(output()?, &selected, world.count_selected(&selected))?

@@ -1,4 +1,6 @@
-pub use crate::map_export::{export_image, export_tracked, export_with_overlay};
+pub use crate::map_export::{
+    PngBounds, PngExport, PngScale, export_image, export_tracked, export_with_overlay,
+};
 #[path = "cache_clear.rs"]
 mod cache_clear;
 #[path = "tile_damage.rs"]
@@ -249,7 +251,7 @@ impl Tiles {
         self.render_at(r, overlay, 1)
     }
     /// Render directly at a power-of-two stride in blocks per output pixel.
-    /// PNG exports always use stride 1, independent of the current viewport.
+    /// PNG exports choose a stride independent of the current viewport.
     pub fn render_at(
         &self,
         r: Region,
@@ -345,13 +347,15 @@ impl Tiles {
         &self,
         r: Region,
         mask: &crate::selection::Mask,
+        scale: PngScale,
         overlay: Option<&Overlay>,
         progress: &WriteProgress,
     ) -> Result<Vec<u8>> {
         progress.check()?;
-        let mut pixels = self.tile(r)?;
+        let mut pixels = self.tile_at(r, scale.blocks(), None, || progress.cancelled())?;
+        progress.check()?;
         if let Some(overlay) = overlay {
-            let samples = overlay.export_samples(mask);
+            let samples = overlay.export_samples(mask, scale.blocks());
             let scope = crate::overlay::Scope {
                 chunks: Some(&samples),
                 output: Some(progress),
@@ -364,7 +368,7 @@ impl Tiles {
                 scope,
                 preview: false,
             };
-            overlay.paint_selection(&mut pixels, &values, mask, tile)?;
+            overlay.paint_selection(&mut pixels, &values, mask, tile, scale.blocks())?;
         }
         Ok(pixels)
     }

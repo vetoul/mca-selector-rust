@@ -509,7 +509,7 @@ mod tests {
                 Command::ExportMatches,
                 Command::TrimMatches,
                 Command::Delete,
-                Command::Image,
+                Command::Image(mca_selector::tiles::PngScale::FULL),
                 Command::Source,
                 Command::Paste,
                 Command::Compact,

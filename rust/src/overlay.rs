@@ -293,8 +293,8 @@ impl Overlay {
         self
     }
 
-    pub(crate) fn export_samples(&self, mask: &Mask) -> Mask {
-        if self.smooth && self.metric != Metric::Script {
+    pub(crate) fn export_samples(&self, mask: &Mask, stride: usize) -> Mask {
+        if stride < 16 && self.smooth && self.metric != Metric::Script {
             smooth::neighbours(mask)
         } else {
             *mask
@@ -461,14 +461,17 @@ impl Overlay {
         values: &[i64; 1024],
         mask: &Mask,
         tile: Tile<'_>,
+        stride: usize,
     ) -> Result<()> {
         let colors = values.map(|v| self.color(v));
         if self.smooth {
             let mut grid = edges::Grid::new(&colors);
-            grid.extend(self, tile, mask)?;
-            smooth::paint(pixels, &grid, 1, mask);
+            if stride < 16 {
+                grid.extend(self, tile, mask)?;
+            }
+            smooth::paint(pixels, &grid, stride, mask);
         } else {
-            blend_selected(pixels, &colors, mask, 1);
+            blend_selected(pixels, &colors, mask, stride);
         }
         Ok(())
     }

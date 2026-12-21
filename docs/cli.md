@@ -97,6 +97,12 @@ Run `mca-selector-cli.exe` from the Windows package. Commands with `-m` run inde
 
 ## Tile cache and image export
 
+In image mode, `--blocks-per-pixel` accepts 1, 2, 4, 8 or 16. The default is 1. Larger values sample the terrain directly at a lower resolution. A value of 16 gives one pixel per chunk, useful for an overview of a large selection. Map size limits apply to the resulting image.
+
+```powershell
+./mca-selector-cli.exe -m image -w WorldCopy -s selected.csv --blocks-per-pixel 16 -o overview.png
+```
+
 * Cache without an output directory warms SQLite. With `--output` it writes a new folder of region PNGs under the Java world identifier. Set `--zoom-level` to 1, 2, 4, 8, 16 or 32 to select one scale, or omit it for all six. At zoom 32 each pixel samples the first column of a 2 × 2 chunk area. Java 2.9 has a coordinate bug at that level. Cache operations accept `--selection` and `--query`.
 * With an explicit CSV selection, PNG export keeps the full selected rectangle, including transparent margins for missing region files. Smooth overlays also color selected vacant slots inside existing files. Whole-world and inverted selections use the bounds of the remaining generated terrain.
 * `#Blocks` totals and overlays check the stored block indices. A value outside the section palette stops the count, including when no listed block matches. If this happens, check the reported region against a separate backup.

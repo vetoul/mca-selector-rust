@@ -17,16 +17,65 @@ use std::{
 const STRIP_BYTES: usize = 16 * 1024 * 1024;
 const MAX_WIDTH: usize = STRIP_BYTES / (16 * 4);
 
-struct Layout {
+/// Terrain sampling interval in blocks per output pixel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PngScale(usize);
+
+impl PngScale {
+    pub const FULL: Self = Self(1);
+    pub const ALL: [Self; 5] = [Self::FULL, Self(2), Self(4), Self(8), Self(16)];
+
+    pub fn blocks(self) -> usize {
+        self.0
+    }
+    fn chunk(self) -> usize {
+        16 / self.0
+    }
+    fn tile_row(self) -> usize {
+        self.chunk() * (WIDTH / self.0) * 4
+    }
+}
+
+impl std::str::FromStr for PngScale {
+    type Err = &'static str;
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
+        let n = input.parse::<usize>().ok();
+        Self::ALL
+            .into_iter()
+            .find(|s| Some(s.0) == n)
+            .ok_or("expected 1, 2, 4, 8 or 16 blocks per pixel")
+    }
+}
+
+/// Preflight uses the same geometry as the encoder, without allocating the
+/// region schedule or reading the chunk payloads.
+#[derive(Debug, Clone, Copy)]
+pub struct PngBounds {
     left: i32,
     top: i32,
     width: usize,
     height: usize,
-    rows: BTreeMap<i32, Vec<(Region, Mask)>>,
 }
-impl Layout {
-    fn new(world: &World, chosen: &Selection) -> Result<Self> {
-        let mut rows: BTreeMap<i32, Vec<(Region, Mask)>> = BTreeMap::new();
+
+impl PngBounds {
+    pub fn measure(world: &World, chosen: &Selection) -> Result<Self> {
+        Self::collect(world, chosen, |_, _| {})
+    }
+
+    pub fn dimensions(self, scale: PngScale) -> (usize, usize) {
+        (self.width * scale.chunk(), self.height * scale.chunk())
+    }
+
+    pub fn fits(self, scale: PngScale) -> bool {
+        let (width, height) = self.dimensions(scale);
+        width <= MAX_WIDTH && height <= i32::MAX as usize && width * height <= 1usize << 32
+    }
+
+    fn collect(
+        world: &World,
+        chosen: &Selection,
+        mut visit: impl FnMut(Region, Mask),
+    ) -> Result<Self> {
         let mut lo = (i32::MAX, i32::MAX);
         let mut hi = (i32::MIN, i32::MIN);
         let mut add = |r: Region, m: Mask, available: bool| {
@@ -34,7 +83,7 @@ impl Layout {
                 return;
             };
             if available {
-                rows.entry(r.1).or_default().push((r, m));
+                visit(r, m);
             }
             let mut include = |i| {
                 let (x, z) = r.chunk(i);
@@ -60,25 +109,43 @@ impl Layout {
             }
         }
         ensure!(hi.0 >= lo.0, "no chunks selected");
-        let width = (hi.0 - lo.0 + 1) as usize * 16;
-        let height = (hi.1 - lo.1 + 1) as usize * 16;
-        ensure!(
-            width <= MAX_WIDTH && height <= i32::MAX as usize && width * height <= 1usize << 32,
-            "PNG exceeds 262144 pixels wide or 4 gigapixels. Export a smaller area."
-        );
         Ok(Self {
             left: lo.0,
             top: lo.1,
-            width,
-            height,
+            width: (hi.0 - lo.0 + 1) as usize,
+            height: (hi.1 - lo.1 + 1) as usize,
+        })
+    }
+}
+
+struct Layout {
+    bounds: PngBounds,
+    scale: PngScale,
+    rows: BTreeMap<i32, Vec<(Region, Mask)>>,
+}
+impl Layout {
+    fn new(world: &World, chosen: &Selection, scale: PngScale) -> Result<Self> {
+        let mut rows: BTreeMap<i32, Vec<(Region, Mask)>> = BTreeMap::new();
+        let bounds = PngBounds::collect(world, chosen, |r, m| {
+            rows.entry(r.1).or_default().push((r, m));
+        })?;
+        ensure!(
+            bounds.fits(scale),
+            "PNG exceeds 262144 pixels wide or 4 gigapixels. Export a smaller area or increase the blocks per pixel."
+        );
+        Ok(Self {
+            bounds,
+            scale,
             rows,
         })
     }
     // Copy each contiguous run in one operation per scanline, including
     // complete rows. The source starts at the first local chunk row in-band.
     fn copy(&self, out: &mut [u8], r: Region, mask: &Mask, start: usize, src: &[u8]) {
-        let pitch = self.width * 4;
-        for (offset, tile_row) in src.as_chunks::<TILE_ROW>().0.iter().enumerate() {
+        let chunk = self.scale.chunk();
+        let bytes = chunk * 4;
+        let pitch = self.bounds.width * bytes;
+        for (offset, tile_row) in src.chunks_exact(self.scale.tile_row()).enumerate() {
             let mut bits = selected_columns(mask, start + offset);
             while bits != 0 {
                 let x = bits.trailing_zeros() as usize;
@@ -89,10 +156,10 @@ impl Layout {
                 } else {
                     bits & (u32::MAX << stop)
                 };
-                let dx = (r.0 * 32 + x as i32 - self.left) as usize;
-                for (line, row) in tile_row.as_chunks::<{ WIDTH * 4 }>().0.iter().enumerate() {
-                    let dest = (offset * 16 + line) * pitch + dx * 64;
-                    out[dest..dest + len * 64].copy_from_slice(&row[x * 64..stop * 64]);
+                let dx = (r.0 * 32 + x as i32 - self.bounds.left) as usize;
+                for (line, row) in tile_row.chunks_exact(32 * bytes).enumerate() {
+                    let dest = (offset * chunk + line) * pitch + dx * bytes;
+                    out[dest..dest + len * bytes].copy_from_slice(&row[x * bytes..stop * bytes]);
                 }
             }
         }
@@ -102,17 +169,19 @@ impl Layout {
         &self,
         out: &mut impl Write,
         workers: &mut [Tiles],
-        overlay: Option<Overlay>,
+        overlay: Option<&Overlay>,
         progress: &WriteProgress,
         scratch: &Path,
     ) -> Result<()> {
-        let strip_rows = (STRIP_BYTES / (self.width * 64))
-            .min(32)
-            .min(self.height / 16);
-        let mut pixels = vec![0; strip_rows * self.width * 64];
-        let mut top = self.top;
-        let bottom = top + (self.height / 16) as i32;
-        progress.layer("PNG", self.height)?;
+        let chunk = self.scale.chunk();
+        let tile_row = self.scale.tile_row();
+        let (width, height) = self.bounds.dimensions(self.scale);
+        let row_bytes = width * chunk * 4;
+        let strip_rows = (STRIP_BYTES / row_bytes).min(32).min(self.bounds.height);
+        let mut pixels = vec![0; strip_rows * row_bytes];
+        let mut top = self.bounds.top;
+        let bottom = top + self.bounds.height as i32;
+        progress.layer("PNG", height)?;
         while top < bottom {
             progress.check()?;
             let start = top.rem_euclid(32) as usize;
@@ -132,17 +201,17 @@ impl Layout {
                     .par_iter_mut()
                     .zip(batch.par_iter())
                     .map(|(tiles, (r, mask))| {
-                        tiles.export_tile(*r, mask, overlay.as_ref(), progress)
+                        tiles.export_tile(*r, mask, self.scale, overlay, progress)
                     })
                     .collect::<Result<Vec<_>>>()?;
                 for (i, ((r, mask), tile)) in batch.iter().zip(images).enumerate() {
                     progress.check()?;
-                    let area = &tile[start * TILE_ROW..(start + rows) * TILE_ROW];
-                    let mut slices = area.chunks(strip_rows * TILE_ROW);
+                    let area = &tile[start * tile_row..(start + rows) * tile_row];
+                    let mut slices = area.chunks(strip_rows * tile_row);
                     self.copy(&mut pixels, *r, mask, start, slices.next().unwrap());
                     for (index, (band, slice)) in pending.iter_mut().zip(slices).enumerate() {
                         let y = start + (index + 1) * strip_rows;
-                        if (y..y + slice.len() / TILE_ROW).any(|z| selected_columns(mask, z) != 0) {
+                        if (y..y + slice.len() / tile_row).any(|z| selected_columns(mask, z) != 0) {
                             band.store(batch_id * workers.len() + i, slice)?;
                         }
                     }
@@ -150,8 +219,8 @@ impl Layout {
             }
             let mut flush = |pixels: &[u8], n: usize| -> Result<()> {
                 progress.check()?;
-                out.write_all(&pixels[..n * self.width * 64])?;
-                progress.advance(n * 16);
+                out.write_all(&pixels[..n * row_bytes])?;
+                progress.advance(n * chunk);
                 Ok(())
             };
             flush(&pixels, rows.min(strip_rows))?;
@@ -159,7 +228,7 @@ impl Layout {
                 let offset = (index + 1) * strip_rows;
                 let n = (rows - offset).min(strip_rows);
                 pixels.fill(0);
-                band.read(n, |column, slice| {
+                band.read(n * tile_row, |column, slice| {
                     progress.check()?;
                     let (r, mask) = &columns[column];
                     self.copy(&mut pixels, *r, mask, start + offset, slice);
@@ -173,7 +242,6 @@ impl Layout {
     }
 }
 
-const TILE_ROW: usize = 16 * WIDTH * 4;
 const SPOOL_BYTES: usize = 4 * 1024 * 1024;
 
 fn selected_columns(mask: &Mask, row: usize) -> u32 {
@@ -202,12 +270,12 @@ impl Band {
     }
     fn read(
         &mut self,
-        rows: usize,
+        size: usize,
         mut visit: impl FnMut(usize, &[u8]) -> Result<()>,
     ) -> Result<()> {
         self.data.rewind()?;
         let mut bytes = Vec::new();
-        let mut pixels = vec![0; rows * TILE_ROW];
+        let mut pixels = vec![0; size];
         for &(column, len) in &self.parts {
             bytes.resize(len, 0);
             self.data.read_exact(&mut bytes)?;
@@ -258,36 +326,66 @@ pub fn export_tracked(
     overlay: Option<Overlay>,
     progress: &WriteProgress,
 ) -> Result<()> {
-    progress.save_file(output, |file| {
-        let layout = Layout::new(world, selection)?;
-        let workers = layout
-            .rows
-            .values()
-            .map(Vec::len)
-            .max()
-            .unwrap_or_default()
-            .min(rayon::current_num_threads())
-            .min(4);
-        let mut workers = (0..workers)
-            .map(|_| Tiles::open_world(world, db, display))
-            .collect::<Result<Vec<_>>>()?;
-        let mut encoder = png::Encoder::new(file, layout.width as u32, layout.height as u32);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder.set_compression(png::Compression::Fast);
-        let mut png = encoder.write_header()?;
-        let mut stream = png.stream_writer_with_size(128 * 1024)?;
-        layout.write(
-            &mut stream,
-            &mut workers,
+    PngExport {
+        display,
+        overlay: overlay.as_ref(),
+        scale: PngScale::FULL,
+    }
+    .save(world, selection, output, db, progress)
+}
+
+pub struct PngExport<'a> {
+    pub display: Display,
+    pub overlay: Option<&'a Overlay>,
+    pub scale: PngScale,
+}
+
+impl PngExport<'_> {
+    pub fn save(
+        self,
+        world: &World,
+        selection: &Selection,
+        output: &Path,
+        db: &Path,
+        progress: &WriteProgress,
+    ) -> Result<()> {
+        let Self {
+            display,
             overlay,
-            progress,
-            output.parent().unwrap_or_else(|| Path::new(".")),
-        )?;
-        stream.finish()?;
-        png.finish()?;
-        Ok(())
-    })
+            scale,
+        } = self;
+        progress.save_file(output, |file| {
+            let layout = Layout::new(world, selection, scale)?;
+            let (width, height) = layout.bounds.dimensions(scale);
+            let workers = layout
+                .rows
+                .values()
+                .map(Vec::len)
+                .max()
+                .unwrap_or_default()
+                .min(rayon::current_num_threads())
+                .min(4);
+            let mut workers = (0..workers)
+                .map(|_| Tiles::open_world(world, db, display))
+                .collect::<Result<Vec<_>>>()?;
+            let mut encoder = png::Encoder::new(file, width as u32, height as u32);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.set_compression(png::Compression::Fast);
+            let mut png = encoder.write_header()?;
+            let mut stream = png.stream_writer_with_size(128 * 1024)?;
+            layout.write(
+                &mut stream,
+                &mut workers,
+                overlay,
+                progress,
+                output.parent().unwrap_or_else(|| Path::new(".")),
+            )?;
+            stream.finish()?;
+            png.finish()?;
+            Ok(())
+        })
+    }
 }
 
 #[cfg(test)]
@@ -297,17 +395,18 @@ mod tests {
     #[test]
     fn band_spill_round_trips_non_consecutive_columns_in_order() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let first = (0..TILE_ROW * 3)
+        let size = PngScale::FULL.tile_row() * 3;
+        let first = (0..size)
             .map(|i| ((i * 73) ^ (i / 7)) as u8)
             .collect::<Vec<_>>();
-        let second = vec![42; TILE_ROW * 3];
+        let second = vec![42; size];
         for limit in [1, SPOOL_BYTES] {
             let mut band = Band::new(dir.path(), limit);
             band.store(1, &first)?;
             band.store(512, &second)?;
             assert_eq!(band.data.is_rolled(), limit == 1);
             let mut columns = Vec::new();
-            band.read(3, |column, data| {
+            band.read(size, |column, data| {
                 columns.push(column);
                 assert!(data == if column == 1 { &first } else { &second });
                 Ok(())
