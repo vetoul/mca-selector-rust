@@ -408,6 +408,9 @@ impl Stroke {
     }
 }
 
+#[path = "paste_overview.rs"]
+mod paste_overview;
+
 #[path = "selection_images.rs"]
 mod selection_images;
 use selection_images::Layer;
@@ -614,6 +617,9 @@ impl Scene {
             );
             quad(win, x - r, y - r, r * 2., r * 2., (tint << 8) | 255);
         }
+        if self.paste.is_none() || s >= TERRAIN_SCALE as f32 {
+            masks.paste = Default::default();
+        }
         if let Some((chunks, (dx, dz))) = self.paste {
             let [lo, top, hi, bottom] = cam.source_bounds((dx, dz));
             let visible = chunks
@@ -628,15 +634,16 @@ impl Scene {
                     let (x, y) = pos(a * 32 + dx, b * 32 + dz);
                     let w = (c - a + 1) as f32 * edge;
                     let h = (d - b + 1) as f32 * edge;
-                    quad(
-                        win,
-                        x - pad,
-                        y - pad,
-                        w + 2. * pad,
-                        h + 2. * pad,
-                        colors.paste,
-                    );
+                    let area = [x - pad, y - pad, w + 2. * pad, h + 2. * pad];
+                    #[cfg(all(windows, test))]
+                    if masks.reference_paste {
+                        let [x, y, w, h] = area;
+                        quad(win, x, y, w, h, colors.paste);
+                        return;
+                    }
+                    masks.paste.push(win, area, colors.paste);
                 });
+                masks.paste.flush(win, colors.paste);
             } else {
                 for (&r, mask) in visible {
                     let (x, y) = pos(r.0 * 32 + dx, r.1 * 32 + dz);

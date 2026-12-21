@@ -34,6 +34,8 @@ Separately, `cargo test --release --locked --test placement -- --ignored --nocap
 
 The hidden GPUI placement test moves **4,194,304 copied chunks** in 65,536 contiguous regions at three zoom levels. Combining neighboring markers cut median draw time from 15.77 to 0.41 ms at 0.0625 pixels per chunk and from 6.36 to 0.36 ms at 0.125. Detail zoom at 0.5 took 0.67 and 0.60 ms. Each median covers 13 draws after two warmups. These times exclude background counting and disk writes. At the widest zoom, the same 1,052,676 pixels remained highlighted with less overdraw. The other two frames matched pixel for pixel.
 
+With an empty row and column between regions, the same test compares a cached marker image with individual GPUI rectangles. Median draw time fell from **14.96 to 1.68 ms** for overlapping markers, from **6.35 to 2.77 ms** for separated markers and from **4.98 to 2.76 ms** at fractional zoom. The test compares all pixels in the final frames, allowing one level of rounding per color channel.
+
 Run `cargo test --release --locked --bin mca-selector drag_large_placement -- --ignored --nocapture` on Windows. Set `MCA_SELECTOR_DRAG_FRAMES` to a new directory to capture each zoom level.
 
 ## Zooming and recoloring after preview 18

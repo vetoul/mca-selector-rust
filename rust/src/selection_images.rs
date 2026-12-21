@@ -62,6 +62,9 @@ struct Entry {
 
 #[derive(Default)]
 pub struct MaskCache {
+    pub(super) paste: super::paste_overview::Overview,
+    #[cfg(all(windows, test))]
+    pub(crate) reference_paste: bool,
     entries: HashMap<Key, Entry>,
     bytes: usize,
 }

@@ -181,64 +181,107 @@ fn placement_ignores_superseded_counts() -> anyhow::Result<()> {
 #[test]
 #[ignore = "benchmarks GPUI draw time for a large placement, requires a Windows GPU"]
 fn drag_large_placement() -> anyhow::Result<()> {
-    use mca_selector::selection::Mask;
-    use std::time::Instant;
     compact_layout::compact_async("MCA_SELECTOR_DRAG_FRAMES", async |cx, handle, output| {
-        let temp = tempfile::tempdir()?;
-        let folder = temp.path().join("Test");
-        mca_selector::fixture::generate(&folder, 1, false)?;
-        let world = Arc::new(World::open(&folder)?);
-        let mut src = World::open(&folder)?;
-        // 64 occupied chunks per region, with each column ending at Z=127.
-        let mut mask = Mask::default();
-        mask.0[0] = u64::MAX;
-        for x in -128..128 {
-            for z in -128..128 {
-                src.regions.insert(Region(x, z), mask);
-            }
+        for sparse in [false, true] {
+            measure_drag(cx, handle, output.as_deref(), sparse)?;
         }
-        src.count = 4_194_304;
-        let all = Selection {
-            inverted: true,
-            ..Default::default()
-        };
-        let clip = jobs::Clipboard::copy(Arc::new(src), &all)?;
-        assert_eq!(clip.count, 4_194_304);
-        cx.update_window(handle, |root, window, cx| -> anyhow::Result<()> {
-            let studio = root.downcast::<Studio>().unwrap();
-            studio.update(cx, |s, _| {
-                s.accept_index(world);
-                s.tools.clipboard = Some(clip);
-                s.place_at((0, 0));
-                s.camera.x = 0.;
-                s.camera.z = 0.;
-            });
-            for (name, scale) in [("overlap", 0.0625), ("adjacent", 0.125), ("detail", 0.5)] {
-                let mut samples = Vec::new();
-                for i in -7..=7 {
-                    studio.update(cx, |s, _| {
-                        s.camera.scale = scale;
-                        s.tools.offset = Some((i * 16, i * 8));
-                    });
-                    let start = Instant::now();
-                    window.draw(cx).clear(cx);
-                    if i >= -5 {
-                        samples.push(start.elapsed());
-                    }
-                }
-                samples.sort_unstable();
-                println!(
-                    "4,194,304 chunks / 65,536 regions {name} median {:?}, slowest {:?}",
-                    samples[6], samples[12]
-                );
-                if let Some(dir) = &output {
-                    window
-                        .render_to_image()?
-                        .save(dir.join(format!("{name}.png")))?;
-                }
-            }
-            Ok(())
-        })??;
         Ok(())
     })
+}
+
+#[cfg(all(windows, test))]
+fn measure_drag(
+    cx: &mut AsyncApp,
+    handle: AnyWindowHandle,
+    output: Option<&std::path::Path>,
+    sparse: bool,
+) -> anyhow::Result<()> {
+    use mca_selector::selection::Mask;
+    use std::time::Instant;
+    let temp = tempfile::tempdir()?;
+    let folder = temp.path().join("Test");
+    mca_selector::fixture::generate(&folder, 1, false)?;
+    let world = Arc::new(World::open(&folder)?);
+    let mut src = World::open(&folder)?;
+    // Populate the same number of regions in both layouts. Empty rows and
+    // columns between isolated regions prevent adjacent-quad batching.
+
+    let step = if sparse { 2 } else { 1 };
+    let mut mask = Mask::default();
+    mask.0[0] = u64::MAX;
+    for x in -128..128 {
+        for z in -128..128 {
+            src.regions.insert(Region(x * step, z * step), mask);
+        }
+    }
+    src.count = 4_194_304;
+    let all = Selection {
+        inverted: true,
+        ..Default::default()
+    };
+    let clip = jobs::Clipboard::copy(Arc::new(src), &all)?;
+    assert_eq!(clip.count, 4_194_304);
+    cx.update_window(handle, |root, window, cx| -> anyhow::Result<()> {
+        let studio = root.downcast::<Studio>().unwrap();
+        studio.update(cx, |s, _| {
+            s.accept_index(world);
+            s.tools.clipboard = Some(clip);
+            s.place_at((0, 0));
+            s.camera.x = 0.;
+            s.camera.z = 0.;
+        });
+        let zooms = if sparse {
+            [
+                ("sparse-overlap", 0.03125),
+                ("isolated", 0.0625),
+                ("fractional", 0.071),
+            ]
+        } else {
+            [("overlap", 0.0625), ("adjacent", 0.125), ("detail", 0.5)]
+        };
+        for (name, scale) in zooms {
+            let mut draw = |reference: bool| -> anyhow::Result<_> {
+                studio.read(cx).mask_cache.borrow_mut().reference_paste = reference;
+                let mut samples = Vec::new();
+                for i in -7..=7 {
+                studio.update(cx, |s, _| {
+                    s.camera.scale = scale;
+                    s.tools.offset = Some((i * 16, i * 8));
+                });
+                let start = Instant::now();
+                window.draw(cx).clear(cx);
+                if i >= -5 {
+                    samples.push(start.elapsed());
+                }
+            }
+            samples.sort_unstable();
+            println!(
+                "4,194,304 chunks / 65,536 regions {name}{} median {:?}, slowest {:?}, {} quads",
+                if reference { " reference" } else { "" }, samples[6], samples[12], window.painted_quads().len()
+            );
+            window.render_to_image()
+            };
+            let actual = draw(false)?;
+            if let Some(dir) = output {
+                actual.save(dir.join(format!("{name}.png")))?;
+            }
+            if sparse {
+                // Rerender the same frame using individual GPUI rectangles.
+                // A single 8-bit rounding step can differ at blended edges.
+                let reference = draw(true)?;
+                assert_eq!(reference.dimensions(), actual.dimensions());
+                let error = actual
+                    .as_raw()
+                    .iter()
+                    .zip(reference.as_raw())
+                    .map(|(a, b)| a.abs_diff(*b))
+                    .max()
+                    .unwrap();
+                assert!(error <= 1, "{name} maximum channel error {error}");
+            }
+        }
+        studio.read(cx).mask_cache.borrow_mut().reference_paste = false;
+        Ok(())
+    })??;
+    Ok(())
 }
