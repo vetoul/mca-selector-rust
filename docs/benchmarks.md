@@ -74,6 +74,20 @@ The current build ran 4.91× as fast as Java on this export. The two Rust timing
 ./scripts/benchmark.ps1 -Jar $jar -World sample -ImageSelection sample.csv -JavaFxModulePath $mods -Rust $rust -BaselineRust $previous -Threads 1 -Runs 6
 ```
 
+### Scaled PNG exports
+
+With `--blocks-per-pixel 16`, a 64 × 64 region fixture becomes a 2,048 × 2,048 overview. Each pixel represents one chunk. Switching scaled exports to the PNG Up filter and DEFLATE level 1 reduced file size without changing any decoded pixels.
+
+| Input | [Previous encoder](https://github.com/vetoul/mca-selector-rust/commit/8e06401) | Current encoder |
+|---|---:|---:|
+| 4,194,304 chunks with repeating sand and grass | 11,406,281 bytes | 155,777 bytes |
+| 16,384 chunks of varied terrain | 40,826 bytes | 20,882 bytes |
+| Same terrain with an activity overlay | 43,405 bytes | 32,397 bytes |
+
+The repeating pattern compresses unusually well. Ten alternating pairs on that fixture with four workers and a populated SQLite cache took a median **210.59 ms before and 181.16 ms after**. Median peak working set rose from 18.74 to 19.14 MiB. All 24 images including warmups matched the expected pattern. Source hashes matched after the runs. The smaller terrain and overlay comparisons also matched at 2, 4 and 8 blocks per pixel.
+
+The default one-block export kept the original encoder. Repeating the full-detail test above with [8e06401](https://github.com/vetoul/mca-selector-rust/commit/8e06401) gave 560.19 ms and 19.90 MiB against 2,881.75 ms and 676.87 MiB for Java 2.9. All 21 decodes matched. The Rust build immediately before scaling took 558.25 ms.
+
 ## Combined filters after preview 18
 
 On the 4,194,304-chunk fixture, `InhabitedTime < 1200 AND Status = full` built both columns in one scan in **2,030 ms**. The columns used 8,716,288 bytes together. The next ten searches took a median **5.39 ms** using the index and **2,666.23 ms** with fresh Rust scans. They included thresholds, single fields, negation, ranges and both AND and OR. Both paths used 12 workers, with alternating launch order and one initial pair excluded from the medians. The test verified every coordinate against the generator’s tick formula. It includes revision checks on the indexed path and excludes drawing and CSV output.

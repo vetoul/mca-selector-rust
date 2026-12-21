@@ -89,6 +89,41 @@ fn png_matches_viewer_across_four_regions_and_transparent_gaps() -> Result<()> {
 }
 
 #[test]
+fn repeating_overview_uses_a_fraction_of_the_raw_pixel_bytes() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("uniform");
+    fixture::generate(&root, 2, false)?;
+    let dest = temp.path().join("overview.png");
+    let all = Selection {
+        inverted: true,
+        ..Default::default()
+    };
+    PngExport {
+        display: Display::default(),
+        scale: "16".parse().unwrap(),
+        overlay: None,
+    }
+    .save(
+        &World::open(&root)?,
+        &all,
+        &dest,
+        &temp.path().join("tiles"),
+        &Default::default(),
+    )?;
+    let map = image::open(&dest)?.into_rgba8();
+    assert_eq!(map.dimensions(), (64, 64));
+    let sand = map.get_pixel(0, 0);
+    let grass = map.get_pixel(1, 0);
+    assert_ne!(sand, grass);
+    for (x, z, pixel) in map.enumerate_pixels() {
+        assert_eq!(pixel, if (x + z) % 4 == 0 { sand } else { grass });
+    }
+    // Leave ample room for differences between supported compressor builds.
+    assert!(fs::metadata(dest)?.len() < map.as_raw().len() as u64 / 4);
+    Ok(())
+}
+
+#[test]
 fn downsampled_strip_keeps_pixels_in_the_last_chunk_row() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("world");

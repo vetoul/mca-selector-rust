@@ -371,7 +371,15 @@ impl PngExport<'_> {
             let mut encoder = png::Encoder::new(file, width as u32, height as u32);
             encoder.set_color(png::ColorType::Rgba);
             encoder.set_depth(png::BitDepth::Eight);
-            encoder.set_compression(png::Compression::Fast);
+            if scale == PngScale::FULL {
+                encoder.set_compression(png::Compression::Fast);
+            } else {
+                // Downsampling turns wide areas of one color into short
+                // repeated patterns. Match across rows in the DEFLATE window
+                // instead of emitting each nonzero color as a literal.
+                encoder.set_deflate_compression(png::DeflateCompression::Level(1));
+                encoder.set_filter(png::Filter::Up);
+            }
             let mut png = encoder.write_header()?;
             let mut stream = png.stream_writer_with_size(128 * 1024)?;
             layout.write(
