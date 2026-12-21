@@ -74,15 +74,42 @@ pub(crate) fn split(input: &str, sep: char) -> Result<Vec<&str>> {
     Ok(parts)
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum BlockChange {
+    Same,
+    Recolor,
+    Replace,
+}
+
+impl BlockChange {
+    fn between(from: &str, to: &str) -> Self {
+        // All dyed shulker boxes already have exact names in the numeric
+        // registry. Keep unknown dyes and mod namespaces out of this family.
+        let shulker = |id: &str| {
+            id == "minecraft:shulker_box"
+                || (id.starts_with("minecraft:")
+                    && id.ends_with("_shulker_box")
+                    && !crate::legacy::variants(id).is_empty())
+        };
+        if from == to {
+            Self::Same
+        } else if shulker(from) && shulker(to) {
+            Self::Recolor
+        } else {
+            Self::Replace
+        }
+    }
+}
+
 struct Target {
     name: String,
-    same_block: bool,
+    change: BlockChange,
     props: Option<Value>,
     tile: Option<(Tags, usize)>,
 }
 impl Target {
     fn identity(&self) -> bool {
-        self.same_block && self.props.is_none() && self.tile.is_none()
+        self.change == BlockChange::Same && self.props.is_none() && self.tile.is_none()
     }
 }
 
@@ -146,14 +173,14 @@ impl Replacements {
                 None
             };
             let from = id(from)?;
-            let same_block = from == to;
+            let change = BlockChange::between(&from, &to);
             ensure!(
                 rules
                     .insert(
                         from,
                         Arc::new(Target {
                             name: to,
-                            same_block,
+                            change,
                             props,
                             tile
                         })
@@ -173,10 +200,10 @@ impl Replacements {
 struct Pending {
     edges: crate::legacy::PlantEdges,
     tiles: Tiles,
-    keep_tiles: HashMap<(i32, usize), Variant>,
-    // Coordinate masks for property-only changes. Keep block entities at
-    // those positions while still invalidating lighting and scheduled ticks.
-    properties_only: Affected,
+    update_tiles: HashMap<(i32, usize), Variant>,
+    // Compatible changes keep the original block entity, but still
+    // invalidate lighting and scheduled ticks.
+    preserve_entities: Affected,
     affected: Affected,
     new_tiles: Vec<Value>,
     size: usize,
@@ -254,7 +281,7 @@ impl Replacements {
         let rules = self.numeric_rules()?;
         let mut changes = None;
         let mut mask = [0u64; 64];
-        let mut properties_only = [0u64; 64];
+        let mut preserve_entities = [0u64; 64];
         for i in 0..4096 {
             let state = section.state(i);
             let matched = work.edges.resolve(&section, Some(y), i, state);
@@ -312,7 +339,7 @@ impl Replacements {
                     || stored.is_some()
                     || target.tile.is_some()
             });
-            let next = if target.same_block {
+            let next = if target.change == BlockChange::Same {
                 // An explicit block entity by itself does not reset metadata.
                 state
             } else if let Some(kind) = variant {
@@ -343,10 +370,10 @@ impl Replacements {
                 if let Some(tile) = &target.tile {
                     work.insert(tile, chunk, y, i)?;
                 } else if compatible.is_some() {
-                    properties_only[i / 64] |= 1 << (i % 64);
+                    preserve_entities[i / 64] |= 1 << (i % 64);
                 } else if let Some(kind) = variant {
                     if kind.keep_entity(stored) {
-                        work.keep_tiles.insert((y, i), kind);
+                        work.update_tiles.insert((y, i), kind);
                     } else {
                         work.insert(&kind.tile(version, stored), chunk, y, i)?;
                     }
@@ -358,8 +385,8 @@ impl Replacements {
                 work.affected.0.insert(y, mask).is_none(),
                 "duplicate section Y"
             );
-            if properties_only.iter().any(|&word| word != 0) {
-                work.properties_only.0.insert(y, properties_only);
+            if preserve_entities.iter().any(|&word| word != 0) {
+                work.preserve_entities.0.insert(y, preserve_entities);
             }
             if let Some((ids, bits)) = changes {
                 t.insert(
@@ -402,7 +429,7 @@ impl Replacements {
                 let props = properties(entry);
                 Ok(self.named.get(block).filter(|rule| {
                     rule.tile.is_some()
-                        || !rule.same_block
+                        || rule.change != BlockChange::Same
                         || (rule.props.is_some() && props != rule.props.as_ref())
                 }))
             })
@@ -420,7 +447,7 @@ impl Replacements {
         };
 
         let mut mask = [0u64; 64];
-        let mut properties_only = [0u64; 64];
+        let mut preserve_entities = [0u64; 64];
         let mut indices = [0u16; 4096];
         let mut remap = vec![None; states.palette.len()];
         let mut palette = Vec::<Value>::new();
@@ -432,8 +459,8 @@ impl Replacements {
                 if write {
                     if let Some(tile) = &rule.tile {
                         work.insert(tile, chunk, y, i)?;
-                    } else if rule.same_block {
-                        properties_only[i / 64] |= 1 << (i % 64);
+                    } else if rule.change != BlockChange::Replace {
+                        preserve_entities[i / 64] |= 1 << (i % 64);
                     }
                 }
             }
@@ -442,7 +469,9 @@ impl Replacements {
             }
             *dst = *remap[old].get_or_insert_with(|| {
                 let value = match rules[old] {
-                    Some(rule) if !rule.same_block || rule.props.is_some() => rule.value(fmt),
+                    Some(rule) if rule.change != BlockChange::Same || rule.props.is_some() => {
+                        rule.value(fmt, &states.palette[old])
+                    }
                     _ if strings && fmt == Format::Modern => {
                         Value::Compound(Tags::from([(String::new(), states.palette[old].clone())]))
                     }
@@ -469,8 +498,8 @@ impl Replacements {
         if !write {
             return Ok(());
         }
-        if properties_only.iter().any(|&word| word != 0) {
-            work.properties_only.0.insert(y, properties_only);
+        if preserve_entities.iter().any(|&word| word != 0) {
+            work.preserve_entities.0.insert(y, preserve_entities);
         }
         let nested = t.contains_key("block_states");
         // The palette can shrink without a corresponding repack. Only
@@ -544,7 +573,7 @@ impl Replacements {
             return Ok(false);
         }
         work.affected
-            .clean(t, chunk, moves, &work.keep_tiles, &work.properties_only)?;
+            .clean(t, chunk, moves, &work.update_tiles, &work.preserve_entities)?;
         if !work.new_tiles.is_empty() {
             let key = if legacy {
                 "TileEntities"
@@ -600,18 +629,22 @@ enum Format {
 }
 
 impl Target {
-    fn value(&self, fmt: Format) -> Value {
+    fn value(&self, fmt: Format, original: &Value) -> Value {
         let n = Value::String(self.name.clone());
         if fmt == Format::Strings {
             return n;
         }
+        let values = match (&self.props, self.change) {
+            (None, BlockChange::Recolor) => properties(original),
+            (props, _) => props.as_ref(),
+        };
         let (id, props) = match fmt {
             Format::Classic => ("Name", "Properties"),
-            _ if self.props.is_some() => ("id", "properties"),
+            _ if values.is_some() => ("id", "properties"),
             _ => ("", "properties"),
         };
         let mut t = Tags::from([(id.into(), n)]);
-        if let Some(v) = &self.props {
+        if let Some(v) = values {
             t.insert(props.into(), v.clone());
         }
         Value::Compound(t)
@@ -740,7 +773,7 @@ impl Affected {
         chunk: Point,
         moves: &mut Records,
         keep: &HashMap<(i32, usize), Variant>,
-        properties_only: &Affected,
+        preserve_entities: &Affected,
     ) -> Result<()> {
         for key in [
             "block_entities",
@@ -764,7 +797,7 @@ impl Affected {
                     }
                     let i = ((y & 15) * 256 + (z & 15) * 16 + (x & 15)) as usize;
                     if matches!(key, "block_entities" | "TileEntities")
-                        && properties_only.hit(chunk, x, y, z)
+                        && preserve_entities.hit(chunk, x, y, z)
                     {
                         return true;
                     }

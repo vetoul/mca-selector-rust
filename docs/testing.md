@@ -30,6 +30,8 @@ Run `cargo test --release --locked --test tags` to exercise the single-chunk edi
 
 Run `python scripts/validate_signs.py PATH_TO_CLI --jar PATH_TO_MCA_SELECTOR_2.9.jar` to verify 16 standing rotations, four wall directions, 12 invalid wall states, 32 extended IDs and explicit text replacement in each of two generated worlds. It checks the Java modified UTF-8 bytes of a map emoji, Chinese text and typed empty lists. On DataVersion 1343, Java 2.9 retained 0 of 16 converted sign records. The development CLI retained all 16 and wrote valid wall directions. Java receives its own disposable copy.
 
+Run `python scripts/validate_shulkers.py PATH_TO_CLI --jar PATH_TO_MCA_SELECTOR_2.9.jar` to recolor 402 generated [shulker boxes](https://minecraft.wiki/w/Shulker_box#Block_states) across DataVersions 1343, 2230, 2730 and 3465. The verifier checks all six directions, typed inventory data, timestamps and the original region bytes. The development build kept all 402 inventories. Preview 16 kept none. In a separate red-to-blue comparison, Java 2.9 kept all six inventories in 1343 and none in the three newer formats. The development build kept all six in each format. Java edits a separate temporary copy.
+
 Run `python scripts/validate_inventories.py PATH_TO_CLI` with nbtlib and NumPy to check chest inventories in four generated saves. The verifier checks identical compressed payloads for same-block replacements, the new facing and retained typed data after a property change, and explicit replacement of a chest's entire block entity. It also checks lit and unlit furnaces facing all four directions, cooking progress and custom tags, with eight extended block IDs as controls. It checks each source file after every operation.
 
 ## Terrain and overlays

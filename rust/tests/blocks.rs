@@ -1573,3 +1573,100 @@ fn remount_signs_keeps_the_text_and_rotates_only_valid_vanilla_states() -> Resul
     assert_eq!(read(&src, "region")?, old);
     Ok(())
 }
+
+#[test]
+fn shulker_recolors_keep_inventories_but_respect_explicit_templates() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let entity = |x| {
+        nbt!({"x":x,"y":-15,"z":0,"id":"minecraft:shulker_box","Lock":"Key",
+        "Items":[{"Slot":2i8,"Count":37i8,"id":"minecraft:diamond"}]})
+    };
+    for modern in [false, true] {
+        let state = |id: &str, facing: &str| {
+            if modern {
+                nbt!({"id":id,"properties":{"facing":facing}})
+            } else {
+                nbt!({"Name":id,"Properties":{"facing":facing}})
+            }
+        };
+        let root = temp.path().join(if modern { "compact" } else { "classic" });
+        let src = root.join("source");
+        let mut data = vec![0_i64; 256];
+        data[16] = 0x4321;
+        let a = entity(-16);
+        let b = entity(-15);
+        let air = if modern {
+            nbt!({"":"minecraft:air"})
+        } else {
+            nbt!({"Name":"minecraft:air"})
+        };
+        let original = nbt!({"DataVersion":if modern {5000} else {3465},"xPos":-1,"zPos":0,"yPos":-4,
+            "sections":[{"Y":-1i8,"block_states":{"palette":[air,
+                state("minecraft:shulker_box","down"),state("minecraft:red_shulker_box","east"),
+                state("minecraft:blue_shulker_box","south"),state("mod:red_shulker_box","north")],
+                "data":LongArray::new(data)}}],
+            "block_entities":[a.clone(),b.clone(),entity(-14),entity(-13)],"block_ticks":[a.clone(),b.clone()]});
+        store(&src, "region", original.clone())?;
+        let dst = root.join("result");
+        edit(
+            &src,
+            &dst,
+            r#"ReplaceBlocks="shulker_box=red_shulker_box,red_shulker_box={Name:'minecraft:shulker_box',Properties:{facing:'west'}},blue_shulker_box=white_shulker_box;{id:'minecraft:shulker_box',CustomName:'New'},mod:red_shulker_box=white_shulker_box""#,
+        )?;
+        let result = read(&dst, "region")?;
+        let entities = list(&result, "block_entities");
+        assert_eq!(entities.len(), 3);
+        assert_eq!(&entities[..2], &[a, b]);
+        assert_eq!(get(&entities[2], "CustomName"), Some(&nbt!("New")));
+        assert_eq!(get(&entities[2], "x"), Some(&nbt!(-14)));
+        assert!(get(&entities[2], "Items").is_none());
+        assert!(list(&result, "block_ticks").is_empty());
+        let states = get(&list(&result, "sections")[0], "block_states").unwrap();
+        let palette = list(states, "palette");
+        assert_eq!(palette[1], state("minecraft:red_shulker_box", "down"));
+        assert_eq!(palette[2], state("minecraft:shulker_box", "west"));
+        assert_eq!(palette[3], state("minecraft:white_shulker_box", "south"));
+        assert_ne!(palette[4], state("minecraft:white_shulker_box", "north"));
+        assert_eq!(read(&src, "region")?, original);
+    }
+    Ok(())
+}
+
+#[test]
+fn numeric_shulker_recolors_leave_invalid_and_extended_ids_untouched() -> Result<()> {
+    use fastnbt::ByteArray;
+    let temp = tempfile::tempdir()?;
+    let src = temp.path().join("source");
+    let mut ids = vec![0_i8; 4096];
+    ids[..8].fill(233_u8 as i8);
+    ids[256..264].fill(1);
+    let mut data = vec![0_i8; 2048];
+    data[..4].copy_from_slice(&[0x10, 0x32, 0x54, 0x36]);
+    let mut add = vec![0_i8; 2048];
+    add[3] = 0x10;
+    let boxes = (0..8)
+        .map(|i| {
+            nbt!({"x":i-16,"y":0,"z":0,"id":"minecraft:shulker_box",
+        "Items":[{"Slot":1i8,"Count":i as i8,"id":"minecraft:coal"}]})
+        })
+        .collect::<Vec<_>>();
+    let original = nbt!({"DataVersion":1343,"Level":{"xPos":-1,"zPos":0,
+        "Sections":[{"Y":0i8,"Blocks":ByteArray::new(ids.clone()),"Data":ByteArray::new(data.clone()),"Add":ByteArray::new(add.clone())}],
+        "TileEntities":boxes.clone()}});
+    store(&src, "region", original.clone())?;
+    let dst = temp.path().join("blue");
+    edit(&src, &dst, "ReplaceBlocks=red_shulker_box=blue_shulker_box")?;
+    let result = read(&dst, "region")?;
+    let level = get(&result, "Level").unwrap();
+    let section = &list(level, "Sections")[0];
+    ids[..6].fill(230_u8 as i8);
+    for (key, values) in [("Blocks", ids), ("Data", data), ("Add", add)] {
+        assert_eq!(
+            get(section, key),
+            Some(&Value::ByteArray(ByteArray::new(values)))
+        );
+    }
+    assert_eq!(list(level, "TileEntities"), boxes);
+    assert_eq!(read(&src, "region")?, original);
+    Ok(())
+}

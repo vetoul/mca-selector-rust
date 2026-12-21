@@ -27,6 +27,8 @@ pub(crate) fn remap_state(source: u16, target: u16) -> Option<u16> {
     let metadata = match (source >> 4, target >> 4) {
         // Lit and unlit furnaces have separate IDs but share their facing.
         (61 | 62, 61 | 62) | (63, 63) | (68, 68) => facing,
+        // All 16 shulker box colors share the six direction values.
+        (219..=234, 219..=234) if facing < 6 => facing,
         // Standing signs count 16 steps clockwise from south. Round to
         // the nearest wall direction, breaking exact ties clockwise.
         (63, 68) => [3, 4, 2, 5][usize::from((facing + 2) / 4 % 4)],

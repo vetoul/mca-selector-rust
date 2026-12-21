@@ -170,7 +170,9 @@ See [import behavior](cli.md#import-and-swap) for vertical slices, structures, e
 
 Under **Save edited copy**, choose **Selection only** to edit the selected coordinates. Pressing Enter in the command box always uses this scope. Choose **Whole dimension** to apply the same changes across the open dimension, even with nothing selected. This includes applicable entity and POI records at positions without terrain. The save dialog shows the scope and dimension. Pick a new output folder. Both options keep your selection and copy other dimensions unchanged.
 
-For **ReplaceBlocks** on worlds saved before 1.13, check the [numeric block rules](cli.md#field-changes-and-compaction) first. Preview 14 and earlier could apply a `smooth_stone` rule to ordinary stone or treat a mob skull as a player head. Review older edited copies against your backup.
+**Check copies made with ReplaceBlocks in preview 16 or earlier.** Recoloring shulker boxes could empty them. Switching signs between the ground and a wall could erase their text. Restore missing data from a backup.
+
+For worlds saved before 1.13, check the [numeric block rules](cli.md#field-changes-and-compaction) first. Preview 14 and earlier could apply a `smooth_stone` rule to ordinary stone or treat a mob skull as a player head. Review older edited copies against your backup.
 
 **ForceBlend** changes the version number of chunks with DataVersion 4317–4323 to 4189. This [compatibility workaround](cli.md#field-changes-and-compaction) does not convert their data.
 
