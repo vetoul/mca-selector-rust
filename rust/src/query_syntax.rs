@@ -37,34 +37,7 @@ const fn field(name: &'static str, operators: &'static [Op], initial: &'static s
     }
 }
 
-/// Built-in generation stages shared by the editor and the in-memory filter index.
-pub const STATUS_NAMES: &[&str] = &[
-    "full",
-    "empty",
-    "noise_biomes",
-    "biomes",
-    "structure_starts",
-    "structure_references",
-    "terrain",
-    "features",
-    "initialize_light",
-    "light",
-    "spawn",
-    "noise",
-    "surface",
-    "carvers",
-    "liquid_carvers",
-    "heightmaps",
-    "base",
-    "carved",
-    "decorated",
-    "finalized",
-    "fullchunk",
-    "lighted",
-    "liquid_carved",
-    "mobs_spawned",
-    "postprocessed",
-];
+pub use crate::chunk_status::STATUS_NAMES;
 
 pub const FIELDS: &[FieldSpec] = &[
     field("InhabitedTime", NUMBER, "0"),

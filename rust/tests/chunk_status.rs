@@ -74,12 +74,12 @@ fn status_filters_border_and_edits_follow_the_chunk_version() -> Result<()> {
             ("Status", "status", "below_zero_retrogen")
         };
         let edit = change(&world, root, "Status=empty")?;
-        assert_eq!(get(&edit, key), Some(&nbt!("empty")));
+        assert_eq!(get(&edit, key), Some(&nbt!("minecraft:empty")));
         assert!(get(&edit, other).is_none());
         let empty = World::open(&root.join("Status=empty"))?;
         assert!(hit(&empty, "Status=empty AND Border=9")?);
         let fixed = change(&empty, root, "FixStatus=true")?;
-        assert_eq!(get(&fixed, key), Some(&nbt!("full")));
+        assert_eq!(get(&fixed, key), Some(&nbt!("minecraft:full")));
         let prevented = change(&world, root, "PreventRetrogen=true")?;
         assert!(get(&prevented, pending).is_none());
         assert!(get(&prevented, other).is_none());
@@ -180,5 +180,65 @@ fn finishing_an_upgrade_keeps_saved_biomes_and_requires_explicit_retrogen_remova
     assert_eq!(fs::read(root.join(record))?, fs::read(replay.join(record))?);
     assert_eq!(change(&waiting, &replay, "Status=full")?, updated);
     assert_eq!(fs::read(path)?, original);
+    Ok(())
+}
+
+#[test]
+fn status_edits_follow_generation_format_and_keep_literals() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    for version in [
+        1343, 1465, 1466, 2230, 2843, 2844, 3206, 3207, 5115, 5116, 5141,
+    ] {
+        let case = root.path().join(version.to_string());
+        let source = case.join("input");
+        let dir = source.join("region");
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("r.0.0.mca");
+        let mut file = Writer::create(&path)?;
+        let (key, other) = if version >= 5116 {
+            ("status", "Status")
+        } else {
+            ("Status", "status")
+        };
+        let input = if version < 2844 {
+            nbt!({"DataVersion":version,"Level":{"Status":"empty","status":"mod:other","Sections":[{"Y":0i8}]}})
+        } else {
+            nbt!({"DataVersion":version,key:"empty",other:"mod:other","sections":[{"Y":0i8}]})
+        };
+        file.push(0, 42, &encode(&fastnbt::to_bytes(&input)?)?)?;
+        file.finish()?;
+        let original = fs::read(&path)?;
+        let world = World::open(&source)?;
+        assert_eq!(hit(&world, "Status=empty")?, version >= 1466);
+        let full = if version >= 3207 {
+            "minecraft:full"
+        } else {
+            "full"
+        };
+        for (fields, name) in [
+            ("Status=full", full),
+            ("FixStatus=true", full),
+            ("Status='full'", "full"),
+        ] {
+            let result = change(&world, &case, fields)?;
+            let body = get(&result, "Level").unwrap_or(&result);
+            let expected = if version >= 1466 { name } else { "empty" };
+            assert_eq!(
+                get(body, key).and_then(Value::as_str),
+                Some(expected),
+                "{version} {fields}"
+            );
+            assert_eq!(get(body, other), Some(&nbt!("mod:other")));
+        }
+        assert_eq!(fs::read(path)?, original);
+    }
+    for invalid in [
+        "Status=''",
+        "Status='full",
+        "Status=full'",
+        "Status=minecraft:",
+    ] {
+        assert!(Changes::parse(invalid, false).is_err(), "{invalid}");
+    }
     Ok(())
 }

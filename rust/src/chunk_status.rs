@@ -8,6 +8,112 @@ type Tags = HashMap<String, Value>;
 
 pub(crate) const NOISE_BIOMES: i64 = 5116;
 
+/// Built-in generation stages shared by the editor and the in-memory filter index.
+pub const STATUS_NAMES: &[&str] = &[
+    "full",
+    "empty",
+    "noise_biomes",
+    "biomes",
+    "structure_starts",
+    "structure_references",
+    "terrain",
+    "features",
+    "initialize_light",
+    "light",
+    "spawn",
+    "noise",
+    "surface",
+    "carvers",
+    "liquid_carvers",
+    "heightmaps",
+    "base",
+    "carved",
+    "decorated",
+    "finalized",
+    "fullchunk",
+    "lighted",
+    "liquid_carved",
+    "mobs_spawned",
+    "postprocessed",
+];
+
+// From 18w06a onward status is a generation field. MCA Selector's
+// status writer uses namespaced identifiers from DataVersion 3207.
+const FIRST_STATUS: i64 = 1466;
+const NAMESPACED: i64 = 3207;
+
+pub(crate) fn supported(version: i64, wrapped: bool) -> bool {
+    version >= FIRST_STATUS || (version == 0 && !wrapped)
+}
+
+pub(crate) fn full(version: i64) -> &'static str {
+    if version >= NAMESPACED {
+        "minecraft:full"
+    } else {
+        "full"
+    }
+}
+
+/// Parse once for a whole edit, including mixed-version selections.
+pub(crate) struct Assignment {
+    name: String,
+    namespaced: Option<String>,
+}
+
+impl Assignment {
+    pub(crate) fn parse(value: &str) -> Result<Self> {
+        let value = value.trim();
+        ensure!(!value.is_empty(), "Missing status name");
+        if value.starts_with('\'') || value.ends_with('\'') {
+            let Some(literal) = value.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) else {
+                bail!("Unmatched single quote in status name")
+            };
+            ensure!(!literal.is_empty(), "Missing status name");
+            return Ok(Self {
+                name: literal.into(),
+                namespaced: None,
+            });
+        }
+        let name = value.strip_prefix("minecraft:").unwrap_or(value);
+        ensure!(!name.is_empty(), "Missing status name");
+        if STATUS_NAMES.contains(&name) {
+            Ok(Self {
+                name: name.into(),
+                namespaced: Some(format!("minecraft:{name}")),
+            })
+        } else {
+            // Preserve custom namespaces even when the field was unquoted.
+            Ok(Self {
+                name: value.into(),
+                namespaced: None,
+            })
+        }
+    }
+
+    pub(crate) fn apply(
+        &self,
+        tags: &mut Tags,
+        version: i64,
+        force: bool,
+        prevent_below_zero: bool,
+    ) -> Result<bool> {
+        let name = if version >= NAMESPACED {
+            self.namespaced.as_ref().unwrap_or(&self.name)
+        } else {
+            &self.name
+        };
+        let field = key(version);
+        match tags.get(field) {
+            None if !force => return Ok(false),
+            Some(Value::String(current)) if current == name => return Ok(false),
+            _ => {}
+        }
+        transition(tags, version, name, prevent_below_zero)?;
+        tags.insert(field.into(), Value::String(name.clone()));
+        Ok(true)
+    }
+}
+
 pub(crate) fn key(version: i64) -> &'static str {
     if version >= NOISE_BIOMES {
         "status"
@@ -22,14 +128,9 @@ pub(crate) fn pending(version: i64, status: Option<&str>) -> bool {
 
 /// A status edit can switch the active grid. Preserve the saved cells and
 /// never silently discard another generation job when retiring the old grid.
-pub(crate) fn transition(
-    tags: &mut Tags,
-    version: i64,
-    next: Option<&str>,
-    prevent_below_zero: bool,
-) -> Result<()> {
+fn transition(tags: &mut Tags, version: i64, next: &str, prevent_below_zero: bool) -> Result<()> {
     let expanding = pending(version, tags.get("status").and_then(Value::as_str));
-    if expanding == pending(version, next) {
+    if expanding == pending(version, Some(next)) {
         return Ok(());
     }
     if expanding && prevent_below_zero {

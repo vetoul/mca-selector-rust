@@ -28,6 +28,9 @@ impl Fields {
     pub(crate) fn status(&self) -> Option<&str> {
         let body = self.Level.as_deref().unwrap_or(self);
         let version = self.DataVersion.or(body.DataVersion).unwrap_or_default();
+        if !crate::chunk_status::supported(version.into(), self.Level.is_some()) {
+            return None;
+        }
         if i64::from(version) >= crate::chunk_status::NOISE_BIOMES {
             body.modern_status.as_deref()
         } else {

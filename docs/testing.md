@@ -66,6 +66,8 @@ Minecraft also reads a wandering trader’s offer in each copy. The price includ
 
 Preview 17 passed all 978 block positions, including 402 shulker boxes. After upgrade, 850 live block entities matched their controls and survived the second save. The other 128 positions were bed halves, which 26.3 stores as block states. The same test detected a changed facing in preview 16.
 
+Run `python scripts/validate_status.py PATH_TO_CLI --jar PATH_TO_MCA_SELECTOR_2.9.jar` to check 128 field edits across 16 data versions. The Rust verifier compares all tags, timestamps and original region bytes. It includes forced writes, exact names and a second tag with different capitalization. Java operates on its own generated copies at 12 versions. Java 2.9 matched 89 of 96 cases. Its section lookup missed all seven flat-format `FixStatus` repairs. The [upstream patch](https://github.com/Querz/mcaselector/pull/645) matched all 96.
+
 Run `python scripts/validate_air.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar` to compare air replacement at DataVersions 1343, 2230, 2730, 3465 and 5023. The test checks 278,528 block positions, section heights, timestamps and biome palettes on temporary copies. In the optional Minecraft test, the game also upgrades these five edited chunks, writes them out and reads every block again.
 
 For the mounted-block cases at DataVersions 2230, 2730 and 3465, the verifier gives Minecraft’s point-of-interest scanner the edited sections. All 48 recolored bed heads must keep their original ticket counts, covering 24 claimed and 24 available beds. Before the fix, the first occupied bed became available after the scan.

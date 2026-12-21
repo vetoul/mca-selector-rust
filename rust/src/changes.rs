@@ -1,4 +1,5 @@
 use crate::blocks::{Affected, Replacements, split};
+use crate::chunk_status;
 use crate::lighting::LightFlag;
 use crate::nbt_wire::{CounterEdit, edit_counters};
 use crate::query::{compression, duration, timestamp};
@@ -33,6 +34,7 @@ pub struct Changes {
     fields: Vec<(&'static str, Value)>,
     force: bool,
     pub(crate) replacements: Option<Replacements>,
+    status: Option<chunk_status::Assignment>,
     fix_status: bool,
     fix_references: bool,
     fix_heights: bool,
@@ -114,11 +116,7 @@ impl Changes {
                     .push(("TerrainPopulated", Value::Byte(flag(v)? as i8))),
                 "islighton" => out.fields.push(("isLightOn", Value::Byte(flag(v)? as i8))),
                 "dataversion" => out.fields.push(("DataVersion", Value::Int(v.parse()?))),
-                "status" if !v.is_empty() => {
-                    // Apply one grid conversion for the final requested status.
-                    out.fields.retain(|(name, _)| *name != "Status");
-                    out.fields.push(("Status", Value::String(v.to_owned())))
-                }
+                "status" => out.status = Some(chunk_status::Assignment::parse(v)?),
                 "timestamp" => out.timestamp = Some(timestamp(v)? as u32),
                 "compression" => {
                     let codec = compression(v)? as u8;
@@ -193,6 +191,7 @@ impl Changes {
             || (layer == "entities" && self.entities)
             || (layer == "region"
                 && (!self.fields.is_empty()
+                    || self.status.is_some()
                     || !self.structures.is_empty()
                     || self.biome.is_some()
                     || self.lighting
@@ -217,6 +216,7 @@ impl Changes {
             return Ok(None);
         }
         if script.is_none()
+            && self.status.is_none()
             && !self.fix_status
             && !self.fix_references
             && !self.fix_heights
@@ -275,8 +275,6 @@ impl Changes {
                         continue;
                     };
                     key
-                } else if name == "Status" {
-                    crate::chunk_status::key(version)
                 } else {
                     name
                 };
@@ -289,14 +287,6 @@ impl Changes {
                 };
                 let current = tags.get(name);
                 if (current.is_some() || self.force) && current != Some(value) {
-                    if name == "status" {
-                        crate::chunk_status::transition(
-                            tags,
-                            version,
-                            value.as_str(),
-                            self.retrogen,
-                        )?;
-                    }
                     tags.insert(name.to_string(), value.clone());
                     changed = true;
                 }
@@ -324,17 +314,17 @@ impl Changes {
             }
         }
         if layer == "region" {
+            let supports_status = chunk_status::supported(version, legacy);
+            if supports_status && let Some(status) = &self.status {
+                changed |= status.apply(body, version, self.force, self.retrogen)?;
+            }
             if self.fix_status
+                && supports_status
                 && matches!(body.get(if legacy{"Sections"}else{"sections"}),Some(Value::List(list)) if !list.is_empty())
-                && let Some(Value::String(status)) = body.get_mut(crate::chunk_status::key(version))
+                && let Some(Value::String(status)) = body.get_mut(chunk_status::key(version))
                 && matches!(status.as_str(), "empty" | "minecraft:empty")
             {
-                *status = if status.starts_with("minecraft:") {
-                    "minecraft:full"
-                } else {
-                    "full"
-                }
-                .into();
+                *status = chunk_status::full(version).into();
                 changed = true;
             }
             let replaced = match &self.replacements {
