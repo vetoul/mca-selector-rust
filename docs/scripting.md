@@ -8,6 +8,8 @@ The native [Rhai](https://github.com/rhaiscript/rhai) engine runs a fresh scope 
 
 To edit a loaded script, click its field. **Shift+Enter** adds a line. Use **Save script as…** next to the load control and choose a new filename. Saving writes the script body as UTF-8, keeping indentation and line endings and omitting the editor’s `Script:` prefix for filters and changes. You can save an unfinished draft without running it. Reopening a file checks syntax. The file must be nonempty and at most 64 KiB.
 
+**Open recent** lists up to ten local file paths for the current kind of script. Filters, changes and overlays have separate lists. Choose an entry to load its current contents for review. Loading does not run the script. If you have unsaved script text, you can cancel before replacing it. **Clear script history** removes only that list, leaving the files and other histories intact.
+
 ```powershell
 ./mca-selector-cli.exe -m select -w WorldCopy --filter-script visits.rhai -o visits.csv
 ./mca-selector-cli.exe -m change -w WorldCopy -s visits.csv --change-script update.rhai -o NewWorld

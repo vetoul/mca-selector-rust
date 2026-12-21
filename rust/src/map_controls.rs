@@ -572,17 +572,7 @@ impl Studio {
                                 "NBT PATH"
                             }))
                             .child(self.entry(cx, Field::OverlayData))
-                            .when(script, |p| {
-                                p.child(button(
-                                    cx,
-                                    "Load overlay script…",
-                                    Action::Script(ScriptTarget::Overlay),
-                                    false,
-                                ))
-                                .when(ScriptTarget::Overlay.body(&self.map.data).is_some(), |p| {
-                                    p.child(button(cx, "Save script as…", Action::SaveScript(ScriptTarget::Overlay), false))
-                                })
-                            })
+                            .when(script, |p| p.child(self.script_controls(cx, ScriptTarget::Overlay)))
                             .child(hint(if blocks {
                                 "Separate block IDs with commas."
                             } else if script {

@@ -9,7 +9,18 @@ use std::{
     time::Duration,
 };
 
+#[path = "recent_scripts.rs"]
+pub(crate) mod scripts;
+
 const LIMIT: usize = 10;
+
+fn table(db: &Connection, name: &str) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
+        [name],
+        |row| row.get(0),
+    )?)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Recent {
@@ -62,6 +73,9 @@ fn load(path: &Path) -> Result<Vec<Recent>> {
     }
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     db.busy_timeout(Duration::from_millis(30))?;
+    if !table(&db, "recent")? {
+        return Ok(Vec::new());
+    }
     entries(&db)
 }
 

@@ -112,23 +112,7 @@ impl Studio {
                     Action::Fields(field_editor::Edit::Open),
                     false,
                 ))
-                .child(button(
-                    cx,
-                    "Load change script…",
-                    Action::Script(ScriptTarget::Change),
-                    false,
-                ))
-                .when(
-                    ScriptTarget::Change.body(&self.tools.fields).is_some(),
-                    |p| {
-                        p.child(button(
-                            cx,
-                            "Save script as…",
-                            Action::SaveScript(ScriptTarget::Change),
-                            false,
-                        ))
-                    },
-                )
+                .child(self.script_controls(cx, ScriptTarget::Change))
                 .child(button(
                     cx,
                     "Create missing fields",

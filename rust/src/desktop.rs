@@ -55,6 +55,8 @@ mod overlay_scale;
 mod panel_scroll;
 #[path = "placement_preview.rs"]
 mod placement_preview;
+#[path = "script_files.rs"]
+mod script_files;
 use panel_scroll::Panel as ScrollPanel;
 #[path = "preferences.rs"]
 mod preferences;
@@ -175,6 +177,9 @@ enum Action {
     LoadSelection(Combine),
     Script(ScriptTarget),
     SaveScript(ScriptTarget),
+    RecentScripts(ScriptTarget),
+    OpenScript(ScriptTarget, usize),
+    ClearScripts(ScriptTarget),
     Sum,
     CopySum,
     Screenshot,
@@ -284,6 +289,7 @@ struct Studio {
     #[cfg(windows)]
     updates: help::Updates,
     recent: Vec<crate::recent::Recent>,
+    scripts: script_files::ScriptFiles,
     grab: Option<(i64, i64)>,
     world: Option<Arc<World>>,
     welcome_image: Option<Arc<RenderImage>>,
@@ -400,6 +406,7 @@ impl Studio {
             tags: Default::default(),
             tools_open: false,
             recent: Default::default(),
+            scripts: Default::default(),
             welcome_image: None,
             mask_cache: Default::default(),
             timing: trace.map(preview_timing::Timing::new),
@@ -678,7 +685,23 @@ impl Studio {
                             self.accept_selection(original, s, false);
                         }
                         Ok(Update::Cleared(count)) => self.cache_cleared(clear, count),
-                        Ok(Update::Script(target, content, name)) => {
+                        Ok(Update::ScriptList(target, paths)) => {
+                            self.scripts.reveal.set(true);
+                            self.scripts.recent = Some((target, paths));
+                            self.status = tr("Open recent").to_string();
+                        }
+                        Ok(Update::SavedScript(target, body, path, history)) => {
+                            self.status = saved_message(&path);
+                            self.finish_script(target, body, history);
+                        }
+                        Ok(Update::Script(target, content, path, before, history)) => {
+                            if self.script_field(target) != before {
+                                self.status =
+                                    tr("Script changed while loading. Kept your edits.").into();
+                                continue;
+                            }
+                            let body = target.body(&content).unwrap_or_default().to_owned();
+                            let name = path.file_name().unwrap_or_default().to_string_lossy();
                             self.editing = None;
                             match target {
                                 ScriptTarget::Filter => {
@@ -701,6 +724,7 @@ impl Studio {
                                 }
                             }
                             self.status = ui_language::script_message(target, &name);
+                            self.finish_script(target, body, history);
                         }
                         Ok(Update::Limits(saved)) => {
                             self.processing.writers = saved.writers();
@@ -917,17 +941,40 @@ impl Studio {
                 }
             }
             Action::SaveScript(target) => {
-                let field = match target {
-                    ScriptTarget::Filter => &self.filter.query,
-                    ScriptTarget::Change => &self.tools.fields,
-                    ScriptTarget::Overlay => &self.map.data,
-                };
+                let field = self.script_field(target);
                 if let Some(source) = target.body(field).map(str::to_owned) {
                     self.start("Save script as…", move || target.save(&source));
                 }
             }
-            Action::Script(target) => {
-                self.start("Loading script…", move || jobs::load_script(target))
+            Action::Script(target) => self.request_script(target, None, win, cx),
+            Action::RecentScripts(target) => {
+                if self
+                    .scripts
+                    .recent
+                    .take()
+                    .is_none_or(|(old, _)| old != target)
+                {
+                    self.start("Open recent", move || {
+                        Ok(Update::ScriptList(
+                            target,
+                            crate::recent::scripts::list(target)?,
+                        ))
+                    });
+                }
+            }
+            Action::OpenScript(target, index) => {
+                if let Some((kind, paths)) = &self.scripts.recent
+                    && target == *kind
+                    && let Some(path) = paths.get(index).cloned()
+                {
+                    self.request_script(target, Some(path), win, cx);
+                }
+            }
+            Action::ClearScripts(target) => {
+                self.start("Clear", move || {
+                    crate::recent::scripts::clear(target)?;
+                    Ok(Update::ScriptList(target, Vec::new()))
+                });
             }
             Action::Screenshot => self.screenshot(win),
             Action::SavesFolder(reset) => self.change_saves_folder(reset),

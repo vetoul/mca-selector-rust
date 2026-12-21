@@ -232,23 +232,7 @@ impl Studio {
                     Action::Structures(StructureRule::ExcludePartial),
                     false,
                 ))
-                .child(button(
-                    cx,
-                    "Load filter script…",
-                    Action::Script(ScriptTarget::Filter),
-                    false,
-                ))
-                .when(
-                    ScriptTarget::Filter.body(&self.filter.query).is_some(),
-                    |p| {
-                        p.child(button(
-                            cx,
-                            "Save script as…",
-                            Action::SaveScript(ScriptTarget::Filter),
-                            false,
-                        ))
-                    },
-                );
+                .child(self.script_controls(cx, ScriptTarget::Filter));
         } else if changed {
             panel = panel.child(
                 div()

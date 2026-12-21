@@ -5,6 +5,11 @@ use crate::language::LANGUAGES;
 use std::cell::RefCell;
 
 const LABELS: &[(&str, &str)] = &[
+    ("Unsaved script", "dialog.unsaved_script.title"),
+    (
+        "There is an unsaved script.",
+        "dialog.unsaved_script.header",
+    ),
     ("Unsaved selection", "dialog.unsaved_selection.title"),
     (
         "There is an unsaved selection.",

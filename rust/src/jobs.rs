@@ -15,7 +15,7 @@ use std::{
     sync::Arc,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ScriptTarget {
     Filter,
     Change,
@@ -51,22 +51,26 @@ impl ScriptTarget {
             return Ok(Update::Cancelled);
         };
         mca_selector::script::save_file(&path, source)?;
-        Ok(Update::Done(crate::desktop::saved_message(&path)))
+        let history = crate::recent::scripts::record(self, &path);
+        Ok(Update::SavedScript(self, source.to_owned(), path, history))
     }
 }
 
-pub fn load_script(target: ScriptTarget) -> Result<Update> {
-    let Some(path) = rfd::FileDialog::new()
-        .set_title(tr("Open a local script"))
-        .add_filter("Rhai / Groovy / TXT", &["rhai", "groovy", "txt"])
-        .pick_file()
-    else {
+pub fn load_script(target: ScriptTarget, path: Option<PathBuf>, before: String) -> Result<Update> {
+    let Some(path) = path.or_else(|| {
+        rfd::FileDialog::new()
+            .set_title(tr("Open a local script"))
+            .add_filter("Rhai / Groovy / TXT", &["rhai", "groovy", "txt"])
+            .pick_file()
+    }) else {
         return Ok(Update::Cancelled);
     };
-    open_script(target, &path)
+    let content = open_script(target, &path)?;
+    let history = crate::recent::scripts::record(target, &path);
+    Ok(Update::Script(target, content, path, before, history))
 }
 
-fn open_script(target: ScriptTarget, path: &Path) -> Result<Update> {
+fn open_script(target: ScriptTarget, path: &Path) -> Result<String> {
     let source = mca_selector::script::read_file(path)?;
     // Parse now to report syntax errors. Evaluation is always a separate action.
     let content = match target {
@@ -85,12 +89,7 @@ fn open_script(target: ScriptTarget, path: &Path) -> Result<Update> {
             source
         }
     };
-    let name = path
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
-    Ok(Update::Script(target, content, name))
+    Ok(content)
 }
 
 pub enum Update {
@@ -98,7 +97,9 @@ pub enum Update {
         mca_selector::overlay::Overlay,
         mca_selector::overlay::Statistics,
     ),
-    Script(ScriptTarget, String, String),
+    Script(ScriptTarget, String, PathBuf, String, Result<()>),
+    SavedScript(ScriptTarget, String, PathBuf, Result<()>),
+    ScriptList(ScriptTarget, Vec<PathBuf>),
     Opened(
         Arc<World>,
         Result<Vec<crate::recent::Recent>>,
@@ -743,9 +744,7 @@ mod tests {
         {
             let file = folder.path().join(format!("試験 {i}.rhai"));
             save_file(&file, body)?;
-            let Update::Script(_, content, _) = open_script(target, &file)? else {
-                panic!("Expected a standalone script");
-            };
+            let content = open_script(target, &file)?;
             let source = target.body(&content).unwrap();
             assert_eq!(source, body);
             assert!(save_file(&file, "different").is_err());
