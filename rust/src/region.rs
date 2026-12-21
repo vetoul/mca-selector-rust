@@ -20,6 +20,12 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// Java interprets the four timestamp bytes as a signed Unix time.
+    /// Keep the original bits for byte-preserving copies and script exchange.
+    pub(crate) fn epoch_seconds(self) -> i32 {
+        self.timestamp as i32
+    }
+
     fn stored_bytes(self) -> usize {
         usize::from(self.sectors) * SECTOR - usize::from(self.missing_padding)
     }

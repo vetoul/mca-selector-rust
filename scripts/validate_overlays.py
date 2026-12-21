@@ -2,6 +2,7 @@
 import argparse
 import os
 from pathlib import Path
+import struct
 import subprocess
 import tempfile
 
@@ -42,7 +43,15 @@ def main():
             ("version", full, "DataVersion", 0, 5000, []),
             ("header", full, "Timestamp", 1700000000, 1700001023, []),
             ("layer", sparse, "InhabitedTime", 0, 12000, ["--render-height", "205", "--render-layer-only"]),
+            ("signed", full, "Timestamp", -512, 511, []),
         ]:
+            if name == "signed":
+                # Last case only. Generate both sides of the epoch directly in each region.
+                times = struct.pack(">1024i", *range(-512, 512))
+                for path in (fixture / "region").glob("r.*.*.mca"):
+                    with path.open("r+b") as stream:
+                        stream.seek(4096)
+                        stream.write(times)
             images = []
             for label, program in [("java", java), ("rust", rust)]:
                 folder = root / f"{label}-{name}"

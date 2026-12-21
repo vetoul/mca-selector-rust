@@ -152,7 +152,7 @@ impl Metric {
     }
     fn value(self, s: &str) -> Result<i64> {
         match self {
-            Self::Timestamp => timestamp(s),
+            Self::Timestamp => timestamp(s).map(i64::from),
             Self::InhabitedTime | Self::LastUpdate => duration(s),
             _ => Ok(s.parse()?),
         }
@@ -181,7 +181,7 @@ impl Metric {
         for i in region.scan_order(scope.mask(region.mask)) {
             scope.check()?;
             if self == Self::Timestamp {
-                values[i] = region.slots[i].timestamp.into();
+                values[i] = region.slots[i].epoch_seconds().into();
                 continue;
             }
             let reader = entities

@@ -240,7 +240,7 @@ impl Test {
                 let number = match field.as_str() {
                     "inhabitedtime" | "lastupdate" => duration(&value)?,
                     "compression" => compression(&value)?,
-                    "timestamp" => timestamp(&value)?,
+                    "timestamp" => timestamp(&value)?.into(),
                     _ => value.parse().context("expected an integer")?,
                 };
                 Ok(Test::Number(field, op, number))
@@ -249,14 +249,16 @@ impl Test {
         }
     }
 }
-pub(crate) fn timestamp(input: &str) -> Result<i64> {
+pub(crate) fn timestamp(input: &str) -> Result<i32> {
     use jiff::{
         civil::{Date, Time},
         tz::TimeZone,
     };
+    const RANGE: &str =
+        "Timestamp must fit signed 32-bit epoch seconds (-2147483648 to 2147483647)";
     let input = input.trim();
     if let Ok(n) = input.parse::<i64>() {
-        return Ok(n);
+        return i32::try_from(n).context(RANGE);
     }
     let (day, clock) = input.split_once(' ').unwrap_or((input, "00"));
     let date = Date::strptime("%Y-%m-%d", day)?;
@@ -267,11 +269,12 @@ pub(crate) fn timestamp(input: &str) -> Result<i64> {
         _ => bail!("expected YYYY-MM-DD HH:MM:SS or epoch seconds"),
     };
     let time = Time::strptime(format, clock)?;
-    Ok(date
-        .to_datetime(time)
+    date.to_datetime(time)
         .to_zoned(TimeZone::system())?
         .timestamp()
-        .as_second())
+        .as_second()
+        .try_into()
+        .context(RANGE)
 }
 
 pub(crate) fn duration(s: &str) -> Result<i64> {
@@ -337,7 +340,7 @@ fn list(v: Option<&Value>) -> &[Value] {
 struct Record<'a> {
     x: i32,
     z: i32,
-    stamp: u32,
+    stamp: i32,
     method: u8,
     mixed: bool,
     fields: Fields,
@@ -832,7 +835,7 @@ impl Query {
                     check()?;
                     let (x, z) = pos.chunk(i);
                     let mut rec = Record::empty(world, x, z);
-                    rec.stamp = file.slots[i].timestamp;
+                    rec.stamp = file.slots[i].epoch_seconds();
                     if n.timestamps
                         && let Some(hit) = self.expr.evaluate(&rec, Phase::Header)?
                     {

@@ -54,6 +54,9 @@ def chunk(x, z, sidecar):
     })
 
 
+SIGNED_TIMES = (-2147483648, -2147483647, -1, 0, 1, 2147483647)
+
+
 def make_world(path):
     for layer in ("region", "entities"):
         data = bytearray(8192)
@@ -64,7 +67,8 @@ def make_world(path):
             record = b"\1" + gzip.compress(raw, mtime=0) if i % 7 == 0 else b"\2" + zlib.compress(raw)
             assert len(record) <= 4092
             struct.pack_into(">I", data, i * 4, ((2 + i) << 8) | 1)
-            struct.pack_into(">I", data, 4096 + i * 4, 1700000000 + i)
+            stamp = SIGNED_TIMES[i] if i < len(SIGNED_TIMES) else 1700000000 + i
+            struct.pack_into(">i", data, 4096 + i * 4, stamp)
             data += (struct.pack(">I", len(record)) + record).ljust(4096, b"\0")
         (path / layer).mkdir(parents=True)
         (path / layer / "r.0.0.mca").write_bytes(data)
@@ -90,7 +94,13 @@ def cases(player, csv):
         ("xPos >= 8", lambda x, z: x >= 8),
         ("yPos = -4", lambda x, z: x < 8),
         ("zPos != 3", lambda x, z: z != 3),
-        ("Timestamp >= 1700001000", lambda x, z: z * 32 + x >= 1000),
+        ("Timestamp >= 1700001000", lambda x, z: z * 32 + x >= 1000 or (x, z) == (5, 0)),
+        ("Timestamp < 0", lambda x, z: z == 0 and x < 3),
+        ("Timestamp = -2147483648", lambda x, z: (x, z) == (0, 0)),
+        ("Timestamp = -1", lambda x, z: (x, z) == (2, 0)),
+        ("Timestamp = 0", lambda x, z: (x, z) == (3, 0)),
+        ("Timestamp > 0", lambda x, z: z * 32 + x >= 4),
+        ("Timestamp > 2147483646", lambda x, z: (x, z) == (5, 0)),
         ("Compression = GZIP", lambda x, z: (z * 32 + x) % 7 == 0),
         ("LastUpdate <= 5100", lambda x, z: z * 32 + x <= 100),
         ("Palette contains sand", lambda x, z: x % 4 == 0),

@@ -112,7 +112,7 @@ impl Changes {
                 "status" if !v.is_empty() => {
                     out.fields.push(("Status", Value::String(v.to_owned())))
                 }
-                "timestamp" => out.timestamp = Some(timestamp(v)?.try_into()?),
+                "timestamp" => out.timestamp = Some(timestamp(v)? as u32),
                 "compression" => {
                     let codec = compression(v)? as u8;
                     ensure!(matches!(codec & 127, 1..=4), "unsupported codec {v}");

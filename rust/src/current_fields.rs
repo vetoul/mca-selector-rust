@@ -32,10 +32,10 @@ impl Current {
         let mut buffer = Vec::new();
         let (codec, nbt) = reader.decode_view(i, &mut buffer, &mut scratch)?;
         let root: Value = fastnbt::from_bytes(nbt)?;
-        Self::from_tags(r.chunk(i), &root, reader.slots[i].timestamp, codec)
+        Self::from_tags(r.chunk(i), &root, reader.slots[i].epoch_seconds(), codec)
     }
 
-    fn from_tags(chunk: (i32, i32), root: &Value, stamp: u32, codec: u8) -> Result<Self> {
+    fn from_tags(chunk: (i32, i32), root: &Value, stamp: i32, codec: u8) -> Result<Self> {
         let body = get(root, "Level").unwrap_or(root);
         ensure!(matches!(body, Value::Compound(_)), "Invalid chunk root");
         let method = CODECS
