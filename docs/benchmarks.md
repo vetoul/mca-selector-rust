@@ -35,6 +35,24 @@ The range test used the [panning fixture](#panning-back-over-recently-viewed-ter
 
 Run `cargo test --release --locked --bin mca-selector change_activity_range -- --ignored --nocapture` with the panning fixture. For a comparison with the tag, copy the same test in `rust/src/preview_jump.rs` and the map crop helper in `rust/src/screenshot.rs` into a separate preview 18 checkout. These measurements compare Rust builds only.
 
+## Terrain colors after preview 18
+
+The renderer now chooses a color table for each chunk in a single pass. A [separate test](testing.md) checks mixed versions. To measure the cost on uniform terrain, all three CLIs exported the same 16,384 chunks to a 2,048 × 2,048 PNG. All 21 images, including warmups, had identical dimensions and decoded RGBA bytes. The input files stayed byte-identical.
+
+| Windows x64 CLI | Median ms | Range ms | Median peak MiB |
+|---|---:|---:|---:|
+| Per-chunk colors | 579.27 | 570.58–590.46 | 26.56 |
+| Rust before the change (`40ed7ed`) | 586.31 | 565.67–617.62 | 26.27 |
+| Java 2.9 | 2,841.64 | 2,787.08–3,003.55 | 684.86 |
+
+The current build ran 4.91× as fast as Java on this export. The two Rust timing ranges overlap and peak memory rose by about 0.3 MiB. Runs used the same Windows system described below, one processing worker, a warmup and all six launch orders. Timing includes startup and PNG encoding. The harness samples peak working set every 5 ms and checks pixels with FFmpeg outside the timer.
+
+```powershell
+& $rust -m fixture --terrain --side 4 -o sample
+& $rust -m select -w sample -q 'Status = full' -o sample.csv
+./scripts/benchmark.ps1 -Jar $jar -World sample -ImageSelection sample.csv -JavaFxModulePath $mods -Rust $rust -BaselineRust $previous -Threads 1 -Runs 6
+```
+
 ## Windows preview 17
 
 The packaged Rust CLI and [MCA Selector 2.9](https://github.com/Querz/mcaselector/releases/tag/2.9) ran on the same Windows 11 Pro machine with a Core i9-14900K, 64 GiB RAM, an RTX 4090 and JDK 24. Each pair used the same generated data, one processing worker and four writers for file operations. Each row shows medians for five timed pairs after one warmup pair. The tools alternated launch order.

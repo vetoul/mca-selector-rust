@@ -25,7 +25,7 @@ $work=New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) (
 $jarPath=(Resolve-Path -LiteralPath $Jar).Path
 $rustPath=(Resolve-Path -LiteralPath $Rust).Path
 if ($BaselineRust) {
-    if ($ImageSelection -or $ExportSelection) {throw 'BaselineRust supports selection queries and generated field edits'}
+    if ($ExportSelection) {throw 'BaselineRust supports selection queries, map images and generated field edits'}
     $baselinePath=(Resolve-Path -LiteralPath $BaselineRust).Path
     if (!$PSBoundParameters.ContainsKey('Runs')) { $Runs=6 }
     # Each program runs first, second and last twice per six measurements.
@@ -204,8 +204,11 @@ $rows=foreach ($i in 0..$Runs) {
     }
     if ($ImageSelection) {
         $a=Get-MapDigest "$work/Java-$i.png"
-        $b=Get-MapDigest "$work/Rust-$i.png"
-        if ($a -cne $b) { throw "Pixel mismatch on run $i. Java $a vs Rust $b" }
+        $builds=if ($BaselineRust) { @('Rust','Baseline') } else { @('Rust') }
+        foreach ($build in $builds) {
+            $b=Get-MapDigest "$work/$build-$i.png"
+            if ($a -cne $b) { throw "Pixel mismatch on run $i. Java $a vs $build $b" }
+        }
         Write-Host "Run $i matched $a"
         continue
     }
