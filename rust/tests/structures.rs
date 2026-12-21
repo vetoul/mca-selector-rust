@@ -135,3 +135,82 @@ fn repair_only_repoints_out_of_range_references_on_selected_records() -> Result<
     }
     Ok(())
 }
+
+#[test]
+fn structure_exclusion_is_a_reviewable_selection_before_trimming() -> Result<()> {
+    use std::{fs, process::Command};
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("input");
+    let dir = src.join("region");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join("r.0.0.mca");
+    let mut writer = Writer::create(&path)?;
+    for i in 0..5 {
+        let mut tag = nbt!({"xPos":i as i32, "zPos":0});
+        if i == 0 || i == 3 {
+            let x = i as i32 * 16;
+            tag = nbt!({"xPos":i as i32, "zPos":0, "structures":{"starts":{
+                "ruin":{"id":"ruin","BB":fastnbt::IntArray::new(vec![x,1,0,x+31,2,15])}
+            }}});
+        }
+        writer.push(i, 77, &encode(&fastnbt::to_bytes(&tag)?)?)?;
+    }
+    writer.finish()?;
+    let original = fs::read(&path)?;
+    let cli = |mode: &str| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_mca-selector"));
+        cmd.args(["-m", mode, "-w"]).arg(&src);
+        cmd
+    };
+    let option = "--exclude-partial-structures";
+    let csv = tmp.path().join("review.csv");
+    let selection = cli("select")
+        .args(["-q", "xPos > 0", option, "-o"])
+        .arg(&csv)
+        .output()?;
+    assert!(
+        selection.status.success(),
+        "{}",
+        String::from_utf8_lossy(&selection.stderr)
+    );
+    // Exclude the partial ruin at 0,1. Keep the isolated slot and entire second ruin.
+    assert_eq!(
+        fs::read_to_string(&csv)?.lines().collect::<Vec<_>>(),
+        ["0;0;2;0", "0;0;3;0", "0;0;4;0"]
+    );
+    for (mode, extra) in [
+        ("delete", &[][..]),
+        ("export", &[]),
+        ("change", &["--fields", "Timestamp=0"]),
+        ("select", &["--include-structures"]),
+        ("select", &["--include-structure-pieces"]),
+    ] {
+        let refused = tmp.path().join("refused");
+        let result = cli(mode)
+            .args(extra)
+            .args([option, "-s"])
+            .arg(&csv)
+            .arg("-o")
+            .arg(&refused)
+            .output()?;
+        assert!(!result.status.success() && !refused.exists(), "{mode}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains(option));
+    }
+    let out = tmp.path().join("trimmed");
+    let trimmed = cli("delete")
+        .arg("-s")
+        .arg(&csv)
+        .arg("-o")
+        .arg(&out)
+        .output()?;
+    assert!(
+        trimmed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&trimmed.stderr)
+    );
+    let world = World::open(&out)?;
+    let m = world.regions[&Region(0, 0)];
+    assert!(m.len() == 2 && m.contains(0) && m.contains(1));
+    assert_eq!(original, fs::read(path)?);
+    Ok(())
+}

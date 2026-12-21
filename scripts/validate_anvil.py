@@ -193,11 +193,55 @@ def verify_connected(exe, src, work):
     assert (len(boxes), len(linked), len(covered)) == (465, 61, 185)
     exercise_expansion(exe, src, work, row, starts, links, "--include-structures")
     exercise_expansion(exe, src, work, row, starts, links + pieces, "--include-structure-pieces")
+    exercise_exclusion(exe, src, work, row, occupied, links + pieces)
     # Expansion is strictly a selection preview. An edit must refuse the option.
     dest = work / "refused"
     reject = subprocess.run([exe.resolve(), "-m", "change", "-w", src, "--include-structure-pieces",
                              "--fields", "InhabitedTime=7", "-o", dest], capture_output=True)
     assert reject.returncode and b"require select mode" in reject.stderr and not dest.exists()
+
+
+def exercise_exclusion(exe, src, work, row, occupied, links):
+    """Remove both ends of each split link to a fixed point."""
+    option = "--exclude-partial-structures"
+    selected = work / "partial.csv"
+    vertices = sorted(set().union(*links))
+    untouched = (src / REGION).read_bytes()
+    patterns = [set(vertices), set(vertices[::2]), set(occupied)]
+    patterns.extend(occupied - {i} for i in vertices[::7])
+    counts = []
+    for i, mask in enumerate(patterns):
+        expected = mask.copy()
+        while True:
+            before = len(expected)
+            for link in links:
+                if not link <= expected:
+                    expected.difference_update(link)
+            if len(expected) == before:
+                break
+        counts.append(len(mask - expected))
+        for inverse in (False, True):
+            # CSVs can contain generated and vacant coordinates. An inverted
+            # input here excludes only occupied chunks outside the chosen set.
+            prefix = ["inverted"] if inverse else []
+            entries = occupied - mask if inverse else mask
+            selected.write_text("\n".join(prefix + [row(s) for s in entries]) + "\n")
+            out = work / f"whole-{i}-{inverse}.csv"
+            subprocess.run([exe.resolve(), "-m", "select", "-w", src, "-s", selected,
+                            option, "-o", out], check=True, stdout=subprocess.DEVNULL)
+            lines = out.read_text().splitlines()
+            assert (lines[:1] == ["inverted"]) == inverse
+            desired = occupied - expected if inverse else expected
+            assert set(lines[len(prefix):]) == {row(s) for s in desired}, (i, inverse)
+    assert max(counts) > 1 and counts[0] == counts[2] == 0
+    for mode, extra in [("delete", []), ("select", ["--include-structures"]),
+                        ("select", ["--include-structure-pieces"])]:
+        dest = work / "refused-exclusion"
+        reject = subprocess.run([exe.resolve(), "-m", mode, "-w", src, "-s", selected,
+                                 option, *extra, "-o", dest], capture_output=True)
+        assert reject.returncode and not dest.exists()
+    assert (src / REGION).read_bytes() == untouched
+    print(f"Verified {len(patterns)*2} exclusion masks, up to {max(counts)} chunks deselected")
 
 
 def exercise_expansion(exe, src, work, row, starts, links, option):

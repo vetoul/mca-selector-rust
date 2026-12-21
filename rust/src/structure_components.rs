@@ -93,7 +93,7 @@ impl Components {
         self.parent[b] = a as isize;
     }
 
-    fn expand(mut self, seed: &Selection, progress: &Progress) -> Result<Selection> {
+    fn expand(mut self, seed: Selection, progress: &Progress) -> Result<Selection> {
         let mut touched = vec![false; self.parent.len()];
         for (r, page) in &self.pages {
             check(progress)?;
@@ -101,10 +101,10 @@ impl Components {
                 touched[root(&mut self.parent, page.node(i))] = true;
             }
         }
-        let mut result = seed.clone();
+        let mut result = seed;
         for (r, page) in self.pages {
             check(progress)?;
-            let mut mask = seed.mask(r);
+            let mut mask = result.mask(r);
             for (j, i) in page.mask.indices().enumerate() {
                 if touched[root(&mut self.parent, page.first + j)] {
                     mask.set(i, true);
@@ -121,7 +121,7 @@ impl Index {
     pub(super) fn connected(
         self,
         regions: &BTreeMap<Region, Mask>,
-        seed: &Selection,
+        seed: Selection,
         progress: &Progress,
     ) -> Result<Selection> {
         // Two directions of a sorted edge cost 32 bytes. When there are
@@ -214,9 +214,9 @@ mod tests {
             }
             seed.set(5000, -5000, !seed.inverted);
             let progress = Progress::default();
-            let expected = index.clone().expand(&seed, &progress)?;
+            let expected = index.clone().expand(seed.clone(), &progress)?;
             assert_eq!(
-                index.clone().connected(&regions, &seed, &progress)?,
+                index.clone().connected(&regions, seed, &progress)?,
                 expected
             );
         }
@@ -265,9 +265,9 @@ mod tests {
         let progress = Progress::default();
         let t = Instant::now();
         let output = if old {
-            index.expand(&seed, &progress)?
+            index.expand(seed, &progress)?
         } else {
-            index.connected(&regions, &seed, &progress)?
+            index.connected(&regions, seed, &progress)?
         };
         println!(
             "Prior={old} elapsed={:.3} ms",

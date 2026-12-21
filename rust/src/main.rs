@@ -121,6 +121,9 @@ struct Args {
     /// In select mode, follow structure links and include generated chunks inside piece bounds.
     #[arg(long, requires = "mode")]
     include_structure_pieces: bool,
+    /// In select mode, deselect structures that cross the selection boundary.
+    #[arg(long, requires = "mode", conflicts_with_all = ["include_structures", "include_structure_pieces"])]
+    exclude_partial_structures: bool,
     /// Write one PNG cache level (1, 2, 4, 8, 16 or 32). Omit to write all six.
     #[arg(long, requires = "output")]
     zoom_level: Option<usize>,
@@ -210,9 +213,11 @@ fn main() -> Result<()> {
 
 fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
     anyhow::ensure!(
-        !(args.include_structures || args.include_structure_pieces)
+        !(args.include_structures
+            || args.include_structure_pieces
+            || args.exclude_partial_structures)
             || args.mode == Some(Mode::Select),
-        "--include-structures and --include-structure-pieces require select mode. Review the output CSV before editing."
+        "--include-structures, --include-structure-pieces and --exclude-partial-structures require select mode. Review the output CSV before editing."
     );
     match args.mode {
         Some(Mode::PrintTranslationKeys) => return language::print_keys(std::io::stdout().lock()),
@@ -484,14 +489,16 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
         }
     }
     drop(limit);
-    if args.include_structures || args.include_structure_pieces {
-        use mca_selector::structures::Coverage;
-        let coverage = if args.include_structure_pieces {
-            Coverage::ReferencesAndPieces
+    if args.include_structures || args.include_structure_pieces || args.exclude_partial_structures {
+        use mca_selector::structures::{Coverage, StructureRule};
+        let rule = if args.exclude_partial_structures {
+            StructureRule::ExcludePartial
+        } else if args.include_structure_pieces {
+            StructureRule::Include(Coverage::ReferencesAndPieces)
         } else {
-            Coverage::References
+            StructureRule::Include(Coverage::References)
         };
-        selected = coverage.expand(filter_world, &selected, &Default::default())?;
+        selected = rule.apply(filter_world, selected, &Default::default())?;
     }
     log.event(format_args!(
         "selection regions={} inverted={}",

@@ -150,7 +150,7 @@ impl Index {
     }
     // Sparse inputs use a compact edge list, which also serves as a
     // reference traversal for the dense component algorithm.
-    fn expand(self, seed: &Selection, progress: &Progress) -> Result<Selection> {
+    fn expand(self, seed: Selection, progress: &Progress) -> Result<Selection> {
         let mut edges = Vec::new();
         for family in self.families.into_values() {
             check(progress)?;
@@ -169,7 +169,6 @@ impl Index {
         edges.par_sort_unstable();
         edges.dedup();
         check(progress)?;
-        let mut selected = seed.clone();
         let mut frontier = Vec::new();
         // Adjacent entries with the same source form one adjacency list.
         // Keep the graph flat and use the result mask as the visited set.
@@ -179,6 +178,7 @@ impl Index {
                 frontier.push(from);
             }
         }
+        let mut selected = seed;
         while let Some(chunk) = frontier.pop() {
             check(progress)?;
             let first = edges.partition_point(|e| e.0 < chunk);
@@ -210,20 +210,53 @@ pub fn include_connected(
 
 impl Coverage {
     pub fn expand(self, world: &World, seed: &Selection, progress: &Progress) -> Result<Selection> {
-        check(progress)?;
-        let count = world.count_selected(seed);
+        StructureRule::Include(self).apply(world, seed.clone(), progress)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum StructureRule {
+    Include(Coverage),
+    ExcludePartial,
+}
+
+impl StructureRule {
+    /// Work on the caller's private mask. Excluding a partial structure is
+    /// the complement of expanding from the unselected chunks. Toggling
+    /// the default costs one bit even when the world spans millions of slots.
+    pub fn apply(
+        self,
+        world: &World,
+        mut seed: Selection,
+        progress: &Progress,
+    ) -> Result<Selection> {
+        let check_source = || world.check_revision_while(|| check(progress));
+        check_source()?;
+        let count = world.count_selected(&seed);
         if count == 0 || count == world.count {
-            return Ok(seed.clone());
+            return Ok(seed);
         }
+        let coverage = match self {
+            Self::Include(coverage) => coverage,
+            Self::ExcludePartial => {
+                seed.inverted = !seed.inverted;
+                Coverage::ReferencesAndPieces
+            }
+        };
         let index = world
             .regions
             .par_iter()
             .map(|(&r, _)| {
-                Index::region(world, r, progress, self)
+                Index::region(world, r, progress, coverage)
                     .with_context(|| format!("Reading {}", r.name()))
             })
             .try_reduce(Index::default, |a, b| Ok(a.merge(b)))?;
-        index.connected(&world.regions, seed, progress)
+        let mut result = index.connected(&world.regions, seed, progress)?;
+        if matches!(self, Self::ExcludePartial) {
+            result.inverted = !result.inverted;
+        }
+        check_source()?;
+        Ok(result)
     }
 }
 
@@ -371,6 +404,39 @@ mod tests {
             include_connected(&world, &seed, &Progress::default())?,
             seed
         );
+        let protect =
+            |seed| StructureRule::ExcludePartial.apply(&world, seed, &Progress::default());
+        // All or none of this component must survive. Check each missing
+        // member in ordinary and inverted CSVs, including a negative region.
+        assert_eq!(protect(expected.clone())?, expected);
+        for (x, z) in group {
+            let mut partial = expected.clone();
+            partial.set(x, z, false);
+            partial.set(1, 0, true);
+            partial.set(999, -98, true); // unrelated vacant CSV position
+            let clean = protect(partial)?;
+            assert!(clean.contains(1, 0) && clean.contains(999, -98));
+            assert_eq!(world.count_selected(&clean), 1);
+            assert_eq!(protect(clean.clone())?, clean);
+
+            let mut outside = Selection {
+                inverted: true,
+                ..Selection::default()
+            };
+            outside.set(x, z, false);
+            let clean = protect(outside)?;
+            assert!(clean.inverted && clean.contains(1, 0));
+            assert!(group.iter().all(|&(x, z)| !clean.contains(x, z)));
+        }
+        let cancelled = Progress::default();
+        cancelled.cancel();
+        assert!(
+            StructureRule::ExcludePartial
+                .apply(&world, expected.clone(), &cancelled)
+                .is_err()
+        );
+        std::fs::write(dir.join("c.99.99.mcc"), b"added during scan")?;
+        assert!(protect(expected).is_err());
         Ok(())
     }
 
