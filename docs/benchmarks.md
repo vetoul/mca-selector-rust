@@ -459,12 +459,29 @@ Run `python scripts/benchmark_counts.py PREVIOUS_CLI CHECKED_CLI PATH_TO_MCWORLD
 
 ## Import safety and speed
 
+### Zero-offset imports after Preview 18
+
+When a layer has no free sectors and all its stored chunks are selected, Rust can stream it in disk order. A partial selection, a surviving destination chunk or a required change to a mob link still goes through the record editor. Empty slots lose any stale timestamps.
+
+| Generated terrain | Current source ms / MiB | Preview 18 ms / MiB | Java 2.9 ms / MiB |
+|---|---:|---:|---:|
+| 8,192 shuffled chunks | 69.08 / 15.35 | 86.69 / 15.53 | 970.70 / 565.16 |
+| 16,384 sequential chunks | 86.57 / 15.35 | 83.40 / 15.42 | 1,229.08 / 606.17 |
+
+The Windows CLIs ran all six launch orders after a warmup, with four processing workers, two writers and a fresh destination containing one empty region. The table gives median launch-to-exit time and median peak working set. The verifier reads the Windows process counters after exit and starts the JDK 24 JVM directly. It checked region names, occupied slots, timestamps and NBT for all 42 outputs. The Rust candidate used the Windows package configuration and had SHA-256 `bf78e32875b3af4f394f9ab6de8d66ef6a60cd988546bd617230404330f2689c`.
+
+The sequential result varied. One candidate run took 674 ms. In 36 further alternating pairs, the candidate took 81.25 ms and Preview 18 took 83.91 ms. The ranges overlap. To repeat the three-way runs, add `--baseline PATH_TO_PREVIEW_18_CLI` to the [import command](#reproduce-the-cli-benchmarks). Add `--sparse` for the shuffled case.
+
+On the [MCWorldLib sample](testing.md#imports-and-split-worlds), add `--import-baseline PATH_TO_PREVIEW_18_CLI` to the validation command. A single processing worker and one writer copied the six regions in 107.68 ms, down from 116.67 ms. The medians cover 12 alternating pairs after a warmup pair. All 26 outputs retained the compressed data for 1,967 terrain chunks and had fresh IDs for all 395 mobs across 201 entity records.
+
+### Earlier full-region imports
+
 A separate zero-offset import used 16,384 generated terrain chunks, four processing workers, two writers and a fresh destination containing one empty region file outside the import area. Java 2.9 skips destinations with no region files. Six timed runs per build followed a warmup. Each trial checked region names, slots, timestamps and decoded NBT, reusing verified file hashes when outputs matched exactly.
 
 | Build | Median ms |
 |---|---:|
 | Preview 13 | 71.00 |
-| Current Rust build with entity ID checks | 87.29 |
+| Rust with entity ID checks | 87.29 |
 | Java 2.9 | 1,313.00 |
 
 The extra ID scan costs time on this fixture, which has no live entities. It prevents a paste from a cloned save from reusing IDs. Separate tests verify passenger and leash references. A Rust-only comparison kept the ID scan enabled and measured the effect of streaming fully allocated region files.
@@ -474,7 +491,7 @@ The extra ID scan costs time on this fixture, which has no live entities. It pre
 | Sequential | 87.96 ms | 87.58 ms |
 | Shuffled | 157.93 ms | 81.60 ms |
 
-These are medians of 14 alternating pairs after a warmup, comparing [`5f50268`](https://github.com/vetoul/mca-selector-rust/commit/5f50268) with [`a4a49fd`](https://github.com/vetoul/mca-selector-rust/commit/a4a49fd). The sequential ranges overlap. Streaming requires a full selection, no free sectors and no pending changes to the records in that layer.
+These are medians of 14 alternating pairs after a warmup, comparing [`5f50268`](https://github.com/vetoul/mca-selector-rust/commit/5f50268) with [`a4a49fd`](https://github.com/vetoul/mca-selector-rust/commit/a4a49fd). The sequential ranges overlap. Those builds required every slot to be occupied for streaming.
 
 ### Vertical imports
 

@@ -10,6 +10,8 @@ from hashlib import sha1
 import json
 import os
 from pathlib import Path
+from statistics import median
+from time import perf_counter_ns
 import subprocess
 from tempfile import TemporaryDirectory
 
@@ -294,6 +296,33 @@ def compare_maps(exe, jar, javafx, src, root):
         print(f"{mode} matched all 1,572,864 pixels")
 
 
+def benchmark_imports(baseline, candidate, source, destination, root):
+    """Compare identical copies including entity IDs and untouched terrain."""
+    binaries = [baseline.resolve(), candidate.resolve()]
+    elapsed = [[], []]
+    ids = set()
+    for i in range(13):
+        for k in (i % 2, 1 - i % 2):
+            with TemporaryDirectory(dir=root) as tmp:
+                out = Path(tmp) / "out"
+                command = [binaries[k], "-m", "import", "-w", destination, "--source-world", source,
+                           "--process-threads", "1", "--write-threads", "1", "-o", out]
+                start = perf_counter_ns()
+                subprocess.run(command, check=True, stdout=subprocess.PIPE, timeout=120)
+                ms = (perf_counter_ns() - start) / 1e6
+                if i:
+                    elapsed[k].append(ms)
+                compare_terrain(source, out, 0, 0)
+                current = compare_entities(source, out, 0, 0)
+                assert current.isdisjoint(ids)
+                ids.update(current)
+                sample(source)
+                assert not any((destination / "region").iterdir())
+                print(i, binaries[k].name, f"{ms:.2f} ms verified", flush=True)
+    for name, times in zip(("baseline", "candidate"), elapsed, strict=True):
+        print(name, f"median {median(times):.2f} ms")
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Run with assertions enabled")
@@ -301,6 +330,7 @@ def main():
     parser.add_argument("exe", type=Path)
     parser.add_argument("sample", type=Path)
     parser.add_argument("--jar", type=Path)
+    parser.add_argument("--import-baseline", type=Path, help="compare zero-offset imports with another Rust CLI")
     parser.add_argument("--diamond-benchmark", type=Path, help="benchmark.ps1 directory for the six timed triples")
     parser.add_argument("--javafx", help="JavaFX module path for the optional PNG comparisons")
     args = parser.parse_args()
@@ -311,6 +341,8 @@ def main():
         src, dst = root / "source", root / "destination"
         sample(args.sample, src)
         (dst / "region").mkdir(parents=True)
+        if args.import_baseline:
+            benchmark_imports(args.import_baseline, args.exe, src, dst, root)
         compare_filter([args.exe.resolve()], src, root / "rust.csv")
         if args.jar:
             compare_filter(["java", "-jar", args.jar.resolve()], src, root / "java.csv")
