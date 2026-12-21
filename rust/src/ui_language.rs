@@ -73,6 +73,10 @@ const LABELS: &[(&str, &str)] = &[
     ("Copy total", "dialog.error.button.copy_to_clipboard"),
     ("Copy chunks", "menu.selection.copy_chunks"),
     ("Import folder", "menu.tools.import_chunks"),
+    (
+        tools_panel::COMMAND_WARNING,
+        "dialog.import_chunks_confirmation.warning",
+    ),
     ("Overwrite", "dialog.import_selection.overwrite"),
     ("Swap two selected chunks", "menu.tools.swap_chunks"),
     ("CHANGE CHUNK DATA", "menu.tools.change_fields"),

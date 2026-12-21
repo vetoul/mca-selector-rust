@@ -62,6 +62,58 @@ fn selected() -> Selection {
 }
 
 #[test]
+fn shifted_command_blocks_keep_commands_and_output_literal() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("src");
+    fs::create_dir_all(root.join("region"))?;
+    let file = root.join("region/r.0.0.mca");
+    let mut writer = Writer::create(&file)?;
+    let command = r#"execute positioned 2 5 1 run say ~ ~1 ~ 🚀"#;
+    let output = r#"{"text":"2, 5, 1"}"#;
+    let block = nbt!({"id":"minecraft:command_block","x":2,"y":5,"z":1,
+                      "Command":command, "LastOutput":output, "SuccessCount":7});
+    let chunk = nbt!({"DataVersion":3465, "xPos":0, "zPos":0, "yPos":-1, "Status":"minecraft:full",
+        "sections":[{"Y":0i8,"block_states":{"palette":[{"Name":"minecraft:command_block"}]},
+                     "biomes":{"palette":["minecraft:plains"]}}],
+        "block_entities":[block.clone()]});
+    writer.push(0, 123, &encode(&fastnbt::to_bytes(&chunk)?)?)?;
+    writer.finish()?;
+    let original = fs::read(&file)?;
+    let source = World::open(&root)?;
+    let destination = create(&temp.path().join("dst"), "destination", false)?;
+    for (x, dy) in [(0, 1), (-32, -1)] {
+        let ranges = Sections::parse("0", dy)?;
+        let out = temp.path().join(format!("shift-{dy}"));
+        apply(
+            &destination,
+            &selected(),
+            Edit::Paste {
+                source: &source,
+                offset: (x, 0),
+                destination: None,
+                overwrite: true,
+                sections: Some(&ranges),
+            },
+            &out,
+        )?;
+        let result = read(&out, "region", x)?;
+        let mut expected = block.clone();
+        let Value::Compound(tags) = &mut expected else {
+            unreachable!()
+        };
+        tags.insert("x".into(), nbt!(x * 16 + 2));
+        tags.insert("y".into(), nbt!(5 + dy * 16));
+        let moved = list(&result, "block_entities")
+            .iter()
+            .filter(|e| get(e, "Command").is_some())
+            .collect::<Vec<_>>();
+        assert_eq!(moved, [&expected]);
+        assert_eq!(fs::read(&file)?, original);
+    }
+    Ok(())
+}
+
+#[test]
 fn partial_section_merge_preserves_unselected_data_in_all_layers() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let dst = create(&tmp.path().join("dst"), "destination", true)?;

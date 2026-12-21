@@ -176,7 +176,14 @@ For **Sum selection**, select chunks, enable **Activity**, then open **View → 
 
 ## Copy and import chunks
 
-**Tools** opens the copy and edit panel. Use **Import folder** to load a source at its original coordinates or copy a selection and press **Ctrl+V** to center it on the map. The gold area shows the source footprint. Set **Source sections** to an inclusive range or leave `:` to import all. The Y controls shift content by 16 blocks per step. Press **Ctrl+V** again to save a new world. Overwrite is off by default. **Limit to selection** clips the destination. On Windows, Ctrl+C copies a selection as CSV with a local reference for pasting between native windows. Large selections use a short summary in place of the CSV. The latest copied source path, dimension and region masks are stored in `%LOCALAPPDATA%\MCA Selector\clipboard.sqlite`. Source paths are never read from clipboard text. The source world must stay available and closed. The same panel can swap two selected chunks, apply field changes and compact a world.
+Use **Tools → Import folder** to load chunks at their original coordinates. To center a copied selection on the map, press **Ctrl+V**. The placement panel shows the source world and chunk count.
+
+1. Drag the gold preview or use the arrow keys. X and Z offsets are in chunks. Each Y step moves 16 blocks.
+2. Leave **Source sections** at `:` for all sections or enter an inclusive range. **Limit to selection** clips the destination. Turn on **Overwrite** only to replace existing chunks.
+3. Review the notice above **Save import**. Moving a command block leaves the command text unchanged. Check absolute coordinates before running the copied world. **Reset offset** restores the original position on all three axes.
+4. Choose **Save import** or press **Ctrl+V** again to save a new world. **Cancel** or **Esc** returns to the other tools.
+
+On Windows, Ctrl+C copies a selection as CSV with a local reference for pasting between native windows. Large selections use a short summary in place of the CSV. The latest copied source path, dimension and region masks are stored in `%LOCALAPPDATA%\MCA Selector\clipboard.sqlite`. Source paths are never read from clipboard text. The source world must stay available and closed. Outside placement mode, **Tools** also lets you swap two selected chunks, apply field changes and compact a world.
 
 On Windows, **Tools → Copy for Java** places a single MCA Selector 2.9 selection on the clipboard. It includes the local paths of the source dimension's region, POI and entity folders. Only use it when you intend to share those paths. In the Java editor, paste as usual. For the other direction, copy in Java and use **Tools → Paste from Java**. Select the matching source world or dimension when prompted. Rust decodes region masks and ignores all incoming path data. It bounds the selection to generated terrain, then lets you position the import. The Java format is limited to 32 MiB and 200,000 regions. Use selection CSV for other releases and larger transfers.
 

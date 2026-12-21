@@ -502,13 +502,19 @@ impl Studio {
             self.undo.pop_front();
         }
     }
+    fn place_at(&mut self, offset: (i32, i32)) {
+        self.pointer = PointerMode::Select;
+        self.map.open = false;
+        self.tools_open = true;
+        self.editing = None;
+        self.error = false;
+        self.tools.offset = Some(offset);
+        self.panel_scroll(ScrollPanel::Tools)
+            .set_offset(point(px(0.), px(0.)));
+    }
     fn begin_placement(&mut self) {
         if let Some(clip) = self.tools.clipboard.as_ref() {
-            self.pointer = PointerMode::Select;
-            self.map.open = false;
-            self.tools_open = true;
-            self.error = false;
-            self.tools.offset = Some((
+            self.place_at((
                 self.camera.x.floor() as i32 - clip.center.0,
                 self.camera.z.floor() as i32 - clip.center.1,
             ));
@@ -634,13 +640,9 @@ impl Studio {
                             self.begin_placement();
                         }
                         Ok(Update::Copied(clip)) => {
-                            self.editing = None;
                             self.tools.clipboard = Some(clip);
-                            self.tools.offset = Some((0, 0));
                             self.tools.reset_import();
-                            self.map.open = false;
-                            self.tools_open = true;
-                            self.pointer = PointerMode::Select;
+                            self.place_at((0, 0));
                             self.status = "Source ready at original coordinates".into();
                         }
                         Ok(Update::Inspected(doc)) => {

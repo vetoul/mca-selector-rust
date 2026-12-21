@@ -308,6 +308,90 @@ fn structure_views(
 
 #[test]
 #[ignore = "requires Windows and a GPU for native GPUI frame readback"]
+fn compact_imports_in_every_language() -> Result<()> {
+    compact_window("MCA_SELECTOR_IMPORT_FRAMES", import_views)
+}
+
+fn import_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathBuf>) -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let folder = temp.path().join("Isles");
+    mca_selector::fixture::generate(&folder, 1, false)?;
+    let world = Arc::new(World::open(&folder)?);
+    let mut selected = Selection::default();
+    selected.set(2, 3, true);
+    let clip = jobs::Clipboard::copy(world.clone(), &selected)?;
+    for (index, lang) in crate::language::LANGUAGES.iter().enumerate() {
+        cx.update_window(handle, |root, window, cx| -> Result<()> {
+            let studio = root.downcast::<Studio>().unwrap();
+            studio.update(cx, |s, cx| {
+                ui_language::set(index);
+                s.accept_index(world.clone());
+                s.map.style.level = 1;
+                s.apply(Arc::new(selected.clone()));
+                s.tools.clipboard = Some(clip.clone());
+                s.tools.reset_import();
+                s.panel_scroll(ScrollPanel::Tools)
+                    .set_offset(point(px(0.), px(-300.)));
+                s.begin_placement();
+                s.act(Action::Original, window, cx);
+            });
+            window.draw(cx).clear(cx);
+            let scroll = studio.read(cx).panel_scroll(ScrollPanel::Tools).clone();
+            ensure!(scroll.offset().y == px(0.));
+            let origin = scroll.bounds().bottom();
+            let map = studio.read(cx).bounds.get();
+            let warning = tools_panel::COMMAND_WARNING;
+            ensure!(
+                !tr(warning).is_empty() && (tr(warning) == warning) == (index == 0),
+                "{}",
+                lang.code
+            );
+            for (step, action) in [
+                Action::Vertical(1),
+                Action::Original,
+                Action::Move(1, 0),
+                Action::Overwrite,
+                Action::CancelPaste,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                studio.update(cx, |s, cx| s.act(action, window, cx));
+                window.draw(cx).clear(cx);
+                scroll.set_offset(point(px(0.), -scroll.max_offset().y));
+                window.draw(cx).clear(cx);
+                let s = studio.read(cx);
+                ensure!(
+                    s.bounds.get() == map && !s.busy,
+                    "map moved in {}",
+                    lang.code
+                );
+                // The pinned controls reduce the scroll area. The warning
+                // occupies space for a Y-only shift or any chunk offset.
+                let edge = scroll.bounds().bottom();
+                match step {
+                    1 => ensure!(edge == origin && s.tools.vertical == 0),
+                    4 => ensure!(edge > origin && s.tools.offset.is_none()),
+                    _ => ensure!(edge < origin && scroll.bounds().size.height > px(220.)),
+                }
+                if matches!(step, 0 | 3)
+                    && let Some(dir) = &output
+                {
+                    let name = if step == 0 { "vertical" } else { "overwrite" };
+                    window
+                        .render_to_image()?
+                        .save(dir.join(format!("{name}-{}.png", lang.code)))?;
+                }
+            }
+            println!("{} placement warning and reset", lang.code);
+            Ok(())
+        })??;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Windows and a GPU for native GPUI frame readback"]
 fn compact_field_scopes_in_every_language() -> Result<()> {
     compact_window("MCA_SELECTOR_FIELD_FRAMES", field_views)
 }
