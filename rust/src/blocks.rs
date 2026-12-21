@@ -254,6 +254,7 @@ impl Replacements {
         let rules = self.numeric_rules()?;
         let mut changes = None;
         let mut mask = [0u64; 64];
+        let mut properties_only = [0u64; 64];
         for i in 0..4096 {
             let state = section.state(i);
             let matched = work.edges.resolve(&section, Some(y), i, state);
@@ -320,9 +321,14 @@ impl Replacements {
                 rule.state
                     .with_context(|| format!("no numeric ID for {}", target.name))?
             };
-            // A different tall plant changes species at the lower block.
-            // Keep the upper flag and any orientation bits intact.
-            let next = if matched != state && crate::legacy::plant_base(next) {
+            // Before flattening, lighting a furnace changed its ID, while
+            // both IDs shared the same facing nibble and block entity.
+            let furnace = matches!(state >> 4, 61 | 62) && matches!(next >> 4, 61 | 62);
+            let next = if furnace {
+                (next & !15) | (state & 15)
+            } else if matched != state && crate::legacy::plant_base(next) {
+                // A different tall plant changes species at the lower block.
+                // Keep the upper flag and any orientation bits intact.
                 state
             } else {
                 next
@@ -338,6 +344,8 @@ impl Replacements {
                 crate::legacy::put_nibble(bits, i, next);
                 if let Some(tile) = &target.tile {
                     work.insert(tile, chunk, y, i)?;
+                } else if furnace {
+                    properties_only[i / 64] |= 1 << (i % 64);
                 } else if let Some(kind) = variant {
                     if kind.keep_entity(stored) {
                         work.keep_tiles.insert((y, i), kind);
@@ -352,6 +360,9 @@ impl Replacements {
                 work.affected.0.insert(y, mask).is_none(),
                 "duplicate section Y"
             );
+            if properties_only.iter().any(|&word| word != 0) {
+                work.properties_only.0.insert(y, properties_only);
+            }
             if let Some((ids, bits)) = changes {
                 t.insert(
                     "Blocks".into(),

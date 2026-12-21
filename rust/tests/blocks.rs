@@ -1447,3 +1447,58 @@ fn property_edits_keep_only_the_matching_block_entities() -> Result<()> {
     assert_eq!(read(&src, "region")?, old);
     Ok(())
 }
+
+#[test]
+fn lighting_legacy_furnaces_keeps_facing_and_items_but_clears_stale_ticks() -> Result<()> {
+    use fastnbt::ByteArray;
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("source");
+    let mut ids = vec![0i8; 4096];
+    ids[..9].copy_from_slice(&[61, 61, 61, 61, 62, 62, 62, 62, 54]);
+    let mut data = vec![0i8; 2048];
+    data[..5].copy_from_slice(&[0x32, 0x54, 0x32, 0x54, 5]);
+    let entities: Vec<_> = (0..9)
+        .map(|i| {
+            let name = if i == 8 {
+                "minecraft:chest"
+            } else {
+                "minecraft:furnace"
+            };
+            nbt!({"x":-16+i,"y":0,"z":0,"id":name,"BurnTime":120i16,
+            "Items":[{"Slot":0i8,"Count":i as i8+1,"id":"minecraft:iron_ore"}]})
+        })
+        .collect();
+    let old = nbt!({"DataVersion":1343,"Level":{"xPos":-1,"zPos":0,
+        "Sections":[{"Y":0i8,"Blocks":ByteArray::new(ids),"Data":ByteArray::new(data.clone())}],
+        "TileEntities":entities.clone(),
+        "TileTicks":[{"x":-16,"y":0,"z":0},{"x":-12,"y":0,"z":0},{"x":-8,"y":0,"z":0}] }});
+    store(&src, "region", old.clone())?;
+    let dst = tmp.path().join("lit");
+    edit(
+        &src,
+        &dst,
+        r#"ReplaceBlocks="furnace=furnace_on,chest=air""#,
+    )?;
+    let result = read(&dst, "region")?;
+    let body = get(&result, "Level").unwrap();
+    let section = &list(body, "Sections")[0];
+    let Some(Value::ByteArray(ids)) = get(section, "Blocks") else {
+        panic!()
+    };
+    assert_eq!(&ids[..9], &[62, 62, 62, 62, 62, 62, 62, 62, 0]);
+    data[4] = 0;
+    assert_eq!(
+        get(section, "Data"),
+        Some(&Value::ByteArray(ByteArray::new(data)))
+    );
+    assert_eq!(list(body, "TileEntities"), &entities[..8]);
+    assert_eq!(list(body, "TileTicks"), &[nbt!({"x":-12,"y":0,"z":0})]);
+    let generic = tmp.path().join("generic");
+    edit(&src, &generic, "ReplaceBlocks=furnace_on=furnace")?;
+    assert_eq!(
+        fs::read(src.join("region/r.-1.0.mca"))?,
+        fs::read(generic.join("region/r.-1.0.mca"))?
+    );
+    assert_eq!(read(&src, "region")?, old);
+    Ok(())
+}

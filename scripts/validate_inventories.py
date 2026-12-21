@@ -88,6 +88,53 @@ def verify(exe, root, version):
     print(f"DataVersion {version} verified chest facing, contents and explicit replacement")
 
 
+def verify_furnaces(exe, root):
+    """Exercise both numeric IDs, four facings, modded lookalikes and explicit resets."""
+    world = root / "source"
+    (world / REGION).parent.mkdir(parents=True)
+    blocks = [61] * 4 + [62] * 4
+    entities = n.List[n.Compound]()
+    for x in range(16):
+        item = n.Compound(id=n.String("minecraft:iron_ore"), Count=n.Byte(x + 1), Slot=n.Byte(0))
+        entities.append(n.Compound(id=n.String("minecraft:furnace"), x=n.Int(x), y=n.Int(0), z=n.Int(0),
+                                   Items=n.List[n.Compound]([item]), BurnTime=n.Short(120 + x),
+                                   CookTime=n.Short(x), history=n.List[n.Int]()))
+    # Cover modded IDs with stone so height repair can resolve every column.
+    roof = [0] * 240 + [1] * 16 + [0] * 3824
+    section = n.Compound(Y=n.Byte(0), Blocks=n.ByteArray(blocks * 2 + roof),
+                         Data=n.ByteArray([0x32, 0x54] * 4 + [0] * 2040),
+                         Add=n.ByteArray([0] * 4 + [17] * 4 + [0] * 2040))
+    body = n.Compound(xPos=n.Int(0), zPos=n.Int(0), Sections=n.List([section]), TileEntities=entities)
+    buf = io.BytesIO()
+    n.File({"Level": body, "DataVersion": n.Int(1343)}).write(buf)
+    source = bytes(fixture(buf.getvalue(), 0, 0))
+    (world / REGION).write_bytes(source)
+    before, = records(world / REGION)
+    for label, rule in (("lit", "furnace=furnace_on"), ("generic", "furnace_on=furnace"),
+                        ("template", "furnace=furnace_on;{id:'minecraft:furnace',CustomName:'New'}")):
+        dst = root / label
+        run(exe, "-m", "change", "-w", world, "-o", dst, "--fields", f'ReplaceBlocks="{rule}"')
+        after, = records(dst / REGION)
+        assert (world / REGION).read_bytes() == source and before[:2] == after[:2]
+        if label == "generic":
+            assert after == before
+            continue
+        output = parse(after[2])["Level"]
+        result, = output["Sections"]
+        assert bytes(result["Blocks"]) == bytes([62] * 8 + blocks + roof)
+        for name in ("Data", "Add"):
+            assert bytes(result[name]) == bytes(section[name])
+        assert len(output["TileEntities"]) == 16
+        for x, tile in enumerate(sorted(output["TileEntities"], key=lambda t: t["x"])):
+            assert tile["x"] == x
+            if label == "template" and x < 8:
+                assert tile["CustomName"] == "New" and "Items" not in tile
+            else:
+                assert canonical(tile) == canonical(entities[x])
+                assert tile["history"].subtype == n.Int
+    print("Verified furnace inventories, cook times, facings, Add controls and explicit replacements")
+
+
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Run with assertions enabled")
@@ -97,3 +144,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         for version in (1343, 2230, 2730, 3465):
             verify(args.exe.resolve(), Path(tmp) / str(version), version)
+        verify_furnaces(args.exe.resolve(), Path(tmp) / "furnaces")
