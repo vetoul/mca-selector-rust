@@ -21,6 +21,7 @@ param(
     [ValidateRange(1, 86400)][int]$TimeoutSeconds = 60
 )
 $ErrorActionPreference='Stop'
+. "$PSScriptRoot/benchmark_process.ps1"
 $work=New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ("mca-bench-"+[guid]::NewGuid()))
 $jarPath=(Resolve-Path -LiteralPath $Jar).Path
 $rustPath=(Resolve-Path -LiteralPath $Rust).Path
@@ -162,21 +163,12 @@ function Measure-SelectorRun([string]$program,[string]$output) {
     }
     $timer=[Diagnostics.Stopwatch]::StartNew()
     $p=[Diagnostics.Process]::Start($info)
-    $stdout=$p.StandardOutput.ReadToEndAsync()
-    $stderr=$p.StandardError.ReadToEndAsync()
-    [long]$peak=0
-    while (!$p.WaitForExit(5)) {
-        if ($timer.Elapsed.TotalSeconds -gt $TimeoutSeconds) {
-            $p.Kill()
-            $p.WaitForExit()
-            throw "Benchmark timeout for $program after $TimeoutSeconds seconds"
-        }
-        $p.Refresh()
-        try { $peak=[Math]::Max($peak,$p.PeakWorkingSet64) } catch { if (!$p.HasExited) { throw } }
-    }
-    $timer.Stop()
-    if ($p.ExitCode -or !(Test-Path -LiteralPath $output)) {throw ($stderr.Result+$stdout.Result)}
-    $p.Dispose()
+    try {
+        $stdout=$p.StandardOutput.ReadToEndAsync()
+        $stderr=$p.StandardError.ReadToEndAsync()
+        $peak=Wait-SelectorBenchmark -Process $p -Timer $timer -TimeoutSeconds $TimeoutSeconds
+        if ($p.ExitCode -or !(Test-Path -LiteralPath $output)) {throw ($stderr.Result+$stdout.Result)}
+    } finally { $p.Dispose() }
     [PSCustomObject]@{Program=$program;Milliseconds=[math]::Round($timer.Elapsed.TotalMilliseconds,2);PeakMiB=[math]::Round($peak/1MB,2)}
 }
 $rows=foreach ($i in 0..$Runs) {

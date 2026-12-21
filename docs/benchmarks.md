@@ -2,6 +2,8 @@
 
 [Back to MCA Selector](../README.md) · [Test guide](testing.md) · [Earlier measurements](benchmark-history.md)
 
+On Windows, the PowerShell benchmarks now read [peak working set](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters) through the launched process handle after it exits. This captures short runs that finished between samples. Earlier results marked as sampled may understate the peak. Timings end before the memory query.
+
 ## Windows preview 18
 
 Preview 18 selected chunks in 16 circles across a **4,194,304-chunk world in 207 ms**. Preview 17 took 407 ms and Java 2.9 took 1,202 ms. All three returned the same 27,216 CSV rows. On the [MCWorldLib sample](testing.md#imports-and-split-worlds), filtering for diamond ore and at least one entity returned the same 100 rows.

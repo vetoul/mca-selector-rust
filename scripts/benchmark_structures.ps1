@@ -5,6 +5,7 @@ param(
     [switch]$Sparse
 )
 $ErrorActionPreference='Stop'
+. "$PSScriptRoot/benchmark_process.ps1"
 $messages = cargo test --no-run --release --locked --no-default-features --lib --message-format=json-render-diagnostics
 if ($LASTEXITCODE) { throw 'Failed to build the graph benchmark' }
 $artifacts = @($messages | ConvertFrom-Json | Where-Object {
@@ -30,12 +31,7 @@ function Measure-StructureExpansion([bool]$Prior) {
     $process = [Diagnostics.Process]::Start($info)
     try {
         $output = $process.StandardOutput.ReadToEndAsync()
-        $peak = 0L
-        while (!$process.WaitForExit(2)) {
-            $process.Refresh()
-            try { $peak = [Math]::Max($peak, $process.PeakWorkingSet64) }
-            catch [InvalidOperationException] { if (!$process.HasExited) { throw } }
-        }
+        $peak = Wait-SelectorBenchmark -Process $process
         $result = $output.GetAwaiter().GetResult()
         if ($process.ExitCode -or $result -notmatch 'elapsed=([0-9.]+) ms' -or !$peak) {
             throw "Invalid graph measurement $result"

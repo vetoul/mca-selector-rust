@@ -8,6 +8,7 @@ param(
     [ValidateRange(1,20)][int]$Runs=5
 )
 $ErrorActionPreference='Stop'
+. "$PSScriptRoot/benchmark_process.ps1"
 $world=(Resolve-Path -LiteralPath $Fixture).Path
 foreach($x in -32..31) {
     if(!(Test-Path -LiteralPath "$world/region/r.$x.0.mca" -PathType Leaf)){throw "Missing region $x,0"}
@@ -32,14 +33,8 @@ function Measure-MapExport([string]$build,[string]$mode,[int]$pair) {
     foreach($option in $options) { $info.ArgumentList.Add($option) }
     $timer=[Diagnostics.Stopwatch]::StartNew()
     $p=[Diagnostics.Process]::Start($info)
-    [long]$peak=0
     try {
-        while(!$p.WaitForExit(5)) {
-            if($timer.Elapsed.TotalSeconds -gt 300) { $p.Kill();$p.WaitForExit();throw "Export timed out" }
-            $p.Refresh()
-            try { $peak=[Math]::Max($peak,$p.PeakWorkingSet64) } catch { if(!$p.HasExited){throw} }
-        }
-        $timer.Stop()
+        $peak=Wait-SelectorBenchmark -Process $p -Timer $timer
         if($p.ExitCode -or !(Test-Path -LiteralPath $image)){throw "Failed $mode $pair $build"}
     } finally { $p.Dispose() }
     [PSCustomObject]@{Mode=$mode;Pair=$pair;Build=$build;Milliseconds=[Math]::Round($timer.Elapsed.TotalMilliseconds,2);PeakMiB=[Math]::Round($peak/1MB,2);SHA256=(Get-FileHash -LiteralPath $image).Hash}
