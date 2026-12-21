@@ -4,6 +4,8 @@
 
 This project is licensed under the [MIT license](../LICENSE). It is independent of Mojang, Microsoft and the upstream maintainers.
 
+The optional [game-format check](testing.md#block-edits-and-minecraft-compatibility) runs against a locally installed copy of Mojang’s Minecraft Java Edition. No game binaries, libraries or assets are distributed with the editor. For named signs and other mounted blocks we consulted [PrismarineJS’s Java 1.20 block states](https://github.com/PrismarineJS/minecraft-data/blob/0472b895985a7be903a86dfd8ce814c1edb8d8d2/data/pc/1.20/blocks.json) and the [Minecraft Wiki’s hanging sign reference](https://minecraft.wiki/w/Hanging_Sign#Block_states).
+
 ## MCA Selector
 
 [Querz/MCA Selector](https://github.com/Querz/mcaselector) supplies the reference behavior, formats and color mapping data, numeric block and biome registries, versioned heightmap tables and the [19 language files](https://github.com/Querz/mcaselector/tree/88884a9b41dc834189eb90a872388fb226d77985/src/main/resources/lang) in `rust/data/lang`. Thanks to the [upstream translation contributors](https://github.com/Querz/mcaselector/wiki/Translation).

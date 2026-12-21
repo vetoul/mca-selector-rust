@@ -1,0 +1,191 @@
+// Optional integration test using the locally installed Java Edition 26.3.
+// The Python runner supplies only disposable, generated copies. No game UI,
+// world session, login or server is started.
+import com.mojang.serialization.Lifecycle;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import net.minecraft.SharedConstants;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.MappedRegistry;
+import net.minecraft.core.RegistrationInfo;
+import net.minecraft.core.RegistryAccess;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.data.registries.VanillaRegistries;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.NbtIo;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.util.Util;
+import net.minecraft.util.datafix.DataFixTypes;
+import net.minecraft.util.datafix.DataFixers;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LevelHeightAccessor;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.block.entity.BannerBlockEntity;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity;
+import net.minecraft.world.level.block.entity.SignBlockEntity;
+import net.minecraft.world.level.block.entity.SignTextSlot;
+import net.minecraft.world.level.block.entity.SkullBlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.Property;
+import net.minecraft.world.level.chunk.PalettedContainerFactory;
+import net.minecraft.world.level.chunk.storage.RegionFile;
+import net.minecraft.world.level.chunk.storage.RegionStorageInfo;
+import net.minecraft.world.level.chunk.storage.SerializableChunkData;
+
+class VanillaCheck {
+    private final HolderLookup.Provider lookup;
+    private final PalettedContainerFactory palettes;
+    private final ChunkPos origin = new ChunkPos(0, 0);
+    private final RegionStorageInfo info = new RegionStorageInfo("test", Level.OVERWORLD, "chunk");
+
+    private VanillaCheck() {
+        lookup = VanillaRegistries.createWorldLookup();
+        BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build(lookup).forEach(pending -> pending.apply());
+        var biomes = new MappedRegistry<Biome>(Registries.BIOME, Lifecycle.stable());
+        lookup.lookupOrThrow(Registries.BIOME).listElements().forEach(entry ->
+            biomes.register(entry.key(), entry.value(), RegistrationInfo.BUILT_IN));
+        var access = new RegistryAccess.ImmutableRegistryAccess(List.of(biomes.freeze()));
+        palettes = PalettedContainerFactory.create(access);
+    }
+
+    private static void check(boolean ok, Object detail) {
+        if (!ok) throw new AssertionError(detail);
+    }
+
+    private RegionFile region(Path folder) throws IOException {
+        return new RegionFile(info, folder.resolve("r.0.0.mca"), folder, false);
+    }
+
+    private SerializableChunkData read(Path folder, boolean upgrade) throws IOException {
+        try (var file = region(folder); var input = file.getChunkDataInputStream(origin)) {
+            var tag = NbtIo.read(input);
+            int version = tag.getIntOr("DataVersion", -1);
+            check(version > 0, folder);
+            if (upgrade) {
+                var context = new CompoundTag();
+                context.putString("dimension", "minecraft:overworld");
+                context.putString("generator", "minecraft:noise");
+                tag.put("__context", context);
+                tag = DataFixTypes.CHUNK.updateToCurrentVersion(DataFixers.getDataFixer(), tag, version);
+            } else {
+                check(version == SharedConstants.getCurrentVersion().dataVersion().version(), version);
+            }
+            var chunk = SerializableChunkData.parse(LevelHeightAccessor.create(-64, 384), palettes, tag);
+            check(chunk != null && chunk.chunkPos().equals(origin), folder);
+            return chunk;
+        }
+    }
+
+    private static <T extends Comparable<T>> String property(BlockState state, Property<T> key) {
+        return key.getName(state.getValue(key));
+    }
+
+    private static void verifyEntity(BlockEntity entity, BlockPos pos, int version) {
+        int x = pos.getX(), y = pos.getY() >> 4, z = pos.getZ();
+        switch (entity) {
+            case ShulkerBoxBlockEntity box -> {
+                var stack = box.getItem(2);
+                check(stack.getItem() == Items.DIAMOND && stack.getCount() == 1 + x + y, pos);
+                var data = stack.get(DataComponents.CUSTOM_DATA);
+                String note = "地図 " + x + "," + y + "," + z;
+                check(data != null && note.equals(data.copyTag().getStringOr("note", "")), pos);
+            }
+            case SignBlockEntity sign -> {
+                var front = sign.getText(SignTextSlot.FRONT);
+                String line = "世界 " + x + "," + y;
+                check(front.getMessages(false).getFirst().getString().equals(line), pos);
+                if (version >= 3465) {
+                    var back = sign.getText(SignTextSlot.BACK);
+                    check(back.getMessages(false).get(1).getString().equals("back_text"), pos);
+                    check(sign.isWaxed() && front.hasGlowingText() && back.hasGlowingText(), pos);
+                }
+            }
+            case BannerBlockEntity banner -> {
+                var layers = banner.getPatterns().layers();
+                check(layers.size() == 1 && layers.getFirst().color().getId() == y, pos);
+            }
+            case SkullBlockEntity skull ->
+                check(skull.getOwnerProfile().name().orElseThrow().equals("Player"), pos);
+            default -> throw new AssertionError("Unexpected block entity " + entity);
+        }
+    }
+
+    private Map<BlockPos, CompoundTag> inspect(Path expected, SerializableChunkData chunk, int version)
+        throws IOException {
+        Map<BlockPos, BlockState> states = new HashMap<>();
+        int beds = 0;
+        for (String row : Files.readAllLines(expected)) {
+            String[] fields = row.split("\\t");
+            int x = Integer.parseInt(fields[0]), y = Integer.parseInt(fields[1]), z = Integer.parseInt(fields[2]);
+            var pos = new BlockPos(x, y, z);
+            var section = chunk.sectionData().stream().filter(s -> s.y() == (y >> 4)).findFirst().orElseThrow();
+            var state = section.chunkSection().getBlockState(x & 15, y & 15, z & 15);
+            check(BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString().equals(fields[3]), row + " got " + state);
+            Map<String, String> props = new HashMap<>();
+            for (var key : state.getProperties()) props.put(key.getName(), property(state, key));
+            for (int i = 4; i < fields.length; i++) {
+                String[] pair = fields[i].split("=");
+                check(pair[1].equals(props.get(pair[0])), row + " got " + state);
+            }
+            if (fields[3].endsWith("_bed")) beds++;
+            check(states.put(pos, state) == null, pos);
+        }
+        Map<BlockPos, CompoundTag> live = new HashMap<>();
+        for (var tag : chunk.blockEntities()) {
+            var pos = BlockEntity.getPosFromTag(origin, tag);
+            var state = states.get(pos);
+            check(state != null, pos);
+            var entity = BlockEntity.loadStatic(pos, state, tag, lookup);
+            check(entity != null && entity.getType().isValid(state), tag);
+            verifyEntity(entity, pos, version);
+            check(live.put(pos, entity.saveWithFullMetadata(lookup)) == null, pos);
+        }
+        // 26.3 upgrades beds to block states without a block entity.
+        check(!live.isEmpty() && live.size() + beds == states.size(), expected);
+        return live;
+    }
+
+    private void verify(Path root, int version) throws IOException {
+        var control = inspect(root.resolve("before.tsv"), read(root.resolve("control"), true), version);
+        var expected = root.resolve("after.tsv");
+        var chunk = read(root.resolve("edited/region"), true);
+        var live = inspect(expected, chunk, version);
+        check(live.equals(control), "Upgraded block entity differs from control in " + root);
+        var roundTrip = Files.createDirectory(root.resolve("resaved"));
+        try (var file = region(roundTrip); var output = file.getChunkDataOutputStream(origin)) {
+            var tag = chunk.write();
+            var entities = new ListTag();
+            entities.addAll(live.values());
+            tag.put("block_entities", entities);
+            NbtIo.write(tag, output);
+        }
+        var reloaded = inspect(expected, read(roundTrip, false), version);
+        check(reloaded.equals(live), root);
+        System.out.println("Verified " + root + " with " + live.size() + " live block entities");
+    }
+
+    public static void main(String[] args) throws IOException {
+        try {
+            SharedConstants.tryDetectVersion();
+            Bootstrap.bootStrap();
+            var test = new VanillaCheck();
+            for (String sample : args) {
+                check(sample.matches("(shulkers|mounted)-[0-9]{4}"), sample);
+                test.verify(Path.of(sample), Integer.parseInt(sample.split("-")[1]));
+            }
+        } finally {
+            Util.shutdownExecutors();
+        }
+    }
+}

@@ -1,0 +1,124 @@
+"""Check disposable Rust outputs through a local Minecraft Java 26.3 installation.
+
+Requires a JDK 25, NumPy and nbtlib. Only the installed client and its
+libraries are used. No credentials, launcher profiles or saves are read.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+from validate_anvil import REGION
+import validate_mounts as mounts
+import validate_shulkers as boxes
+from validate_scripts import run
+
+CLIENT_SHA256 = "4508d006323f24fa02876310c192d739af56516eb259000ac50f0909a68c9a2d"
+
+
+def classpath(home):
+    version = home / "versions" / "26.3"
+    client = version / "26.3.jar"
+    if hashlib.sha256(client.read_bytes()).hexdigest() != CLIENT_SHA256:
+        raise ValueError("Expected the unmodified Minecraft Java Edition 26.3 client")
+    manifest = json.loads((version / "26.3.json").read_text(encoding="utf-8"))
+    jars = [client]
+    for library in manifest["libraries"]:
+        artifact = library["downloads"]["artifact"]
+        path = artifact["path"]
+        if any(token in path for token in ("natives-", "-linux-", "-osx-", "-macos-")):
+            continue
+        file = home / "libraries" / path
+        # Platform-dependent and optional dependencies can be absent.
+        # The verifier uses only the installed class path and never downloads JARs.
+        if not file.is_file():
+            continue
+        if hashlib.sha1(file.read_bytes()).hexdigest() != artifact["sha1"]:
+            raise ValueError(f"Library does not match the installed manifest: {path}")
+        jars.append(file)
+    return os.pathsep.join(str(file.resolve()) for file in jars)
+
+
+def shulkers(version):
+    names = boxes.DYED if version == 1343 else boxes.DYED + ["shulker_box"]
+    rules = dict(zip(names, names[1:] + names[:1], strict=True))
+
+    # Check the game upgrade against a control with no edits as well.
+    def upgraded(name):
+        if version == 1343 and name == "purple_shulker_box":
+            return "minecraft:shulker_box"
+        return "minecraft:" + name
+
+    before, after = {}, {}
+    for i, name in enumerate(names):
+        for x, direction in enumerate(boxes.FACINGS):
+            pos = (x, (i % 16) * 16, i // 16)
+            before[pos] = (upgraded(name), {"facing": direction})
+            after[pos] = (upgraded(rules[name]), {"facing": direction})
+    return boxes.source(version, names), rules, before, after
+
+
+def mounted(version):
+    source, _, _, rules = mounts.source(version)
+    before, after = {}, {}
+    aliases = {"sign": "oak_sign", "wall_sign": "oak_wall_sign"}
+    for y in range(16):
+        for x, (old, new, _, (initial, target)) in enumerate(mounts.pairs(version, y)):
+            before[x, y * 16, 0] = ("minecraft:" + aliases.get(old, old), initial)
+            after[x, y * 16, 0] = ("minecraft:" + aliases.get(new, new), target)
+    return source, rules, before, after
+
+
+def generate(root, exe, factory, version):
+    sample = f"{factory.__name__}-{version}"
+    case = root / sample
+    source, rules, before, after = factory(version)
+    folder = case / "input"
+    (folder / REGION).parent.mkdir(parents=True)
+    (folder / REGION).write_bytes(source)
+    fields = ",".join(f"{old}={new}" for old, new in rules.items())
+    run(exe, "-m", "change", "-w", folder, "-o", case / "edited", "--fields", f'ReplaceBlocks="{fields}"')
+    assert (folder / REGION).read_bytes() == source
+    # RegionFile can repair malformed headers on open. Give it its own copy.
+    (case / "control").mkdir()
+    (case / "control" / REGION.name).write_bytes(source)
+    for label, states in (("before", before), ("after", after)):
+        with (case / f"{label}.tsv").open("w", encoding="utf-8") as out:
+            for pos, (name, properties) in states.items():
+                print(*pos, name, *(f"{k}={v}" for k, v in properties.items()), sep="\t", file=out)
+    return sample
+
+
+def verify(args):
+    cp = classpath(args.minecraft)
+    java = shutil.which(args.java)
+    if java is None:
+        raise FileNotFoundError("Set --java to the Java executable in a JDK 25 installation")
+    check = Path(__file__).with_name("VanillaCheck.java").resolve()
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        samples = [generate(root, args.exe.resolve(), shulkers, v) for v in (1343, 2230, 2730, 3465)]
+        samples += [generate(root, args.exe.resolve(), mounted, v) for v in (1631, 2230, 2730, 3465)]
+        command = [str(Path(java).resolve()), "-Xmx2g", "-Djava.awt.headless=true", "-cp", cp, check, *samples]
+        result = subprocess.run(command, cwd=root, timeout=180, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+        print(result.stdout)
+        if result.returncode:
+            raise RuntimeError(f"Minecraft verification exited with {result.returncode}")
+        assert result.stdout.count("Verified ") == len(samples)
+        assert all(text not in result.stdout for text in ("/WARN]", "/ERROR]", "Serialization errors"))
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Run with assertions enabled")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("exe", type=Path)
+    parser.add_argument("minecraft", type=Path, help="Game folder containing versions and libraries")
+    parser.add_argument("--java", default="java", help="Path to java from a JDK 25 installation")
+    verify(parser.parse_args())

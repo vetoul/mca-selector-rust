@@ -28,6 +28,18 @@ Run `cargo test --release --locked --bin mca-selector dimension_change_reaches_s
 
 Run `cargo test --release --locked --test tags` to exercise the single-chunk editor. The tests read the serialized bytes back from an edited copy and check the original region byte for byte. They cover named roots, Unicode renames, moving tags between compounds, dragging or swapping list entries and deleting the last element of a typed list. Clipboard cases check cross-layer copies, numeric suffixes, inserts after indexed rows, and raw types inside both copied and displaced items. Run `cargo test --release --locked --bin mca-selector tag_editor::` for shortcut and history tests. These cover paging, finding names, jumping by index, returning to a parent, text editing and clipboard actions. Use `cargo test --release --locked --no-default-features --test tags benchmark_key_pages -- --ignored --nocapture` to compare the ten visible names with a full sort of a 65,536-key compound. It checks the results on each of 32 timed pairs after one warmup pair and alternates which algorithm runs first. On Windows, `cargo test --release --locked --bin mca-selector compact_tags_in_every_language -- --ignored --nocapture` navigates into a list, returns to its parent, pastes twice in each locale, searches for the new tags and undoes both changes. Set `MCA_SELECTOR_TAG_FRAMES` to an unused folder to inspect all 19 rendered frames.
 
+## Block edits and Minecraft compatibility
+
+For an optional game-format check, install the unmodified Minecraft Java Edition 26.3 client locally. Use JDK 25, Python 3.11 or newer, nbtlib and NumPy. Point the command at the installation directory containing `versions` and `libraries`. The game files stay local.
+
+```powershell
+python scripts/validate_vanilla.py PATH_TO_CLI "$env:APPDATA\.minecraft" --java "C:\path\to\jdk-25\bin\java.exe"
+```
+
+The test builds eight temporary regions and changes them with the Rust CLI. It uses Minecraft’s region reader, data upgrades, chunk parser and block entity loaders to compare each edited chunk with a separate, untouched control. It then writes the upgraded chunks with Minecraft’s serializer, reopens them and checks the same data again. It never opens the saves directory. This checks how the game reads and writes the data. Support blocks, neighbor updates and gameplay still need testing in a running world.
+
+The development build passed all 978 block positions, including 402 shulker boxes. After upgrade, 850 live block entities matched their controls and survived the second save. The other 128 positions were bed halves, which 26.3 stores as block states. The same test detected a changed facing in preview 16.
+
 Run `python scripts/validate_signs.py PATH_TO_CLI --jar PATH_TO_MCA_SELECTOR_2.9.jar` to verify 16 standing rotations, four wall directions, 12 invalid wall states, 32 extended IDs and explicit text replacement in each of two generated worlds. It checks the Java modified UTF-8 bytes of a map emoji, Chinese text and typed empty lists. On DataVersion 1343, Java 2.9 retained 0 of 16 converted sign records. The development CLI retained all 16 and wrote valid wall directions. Java receives its own disposable copy.
 
 Run `python scripts/validate_mounts.py PATH_TO_CLI --jar PATH_TO_MCA_SELECTOR_2.9.jar` to check 576 generated block entities across DataVersions 1631, 2230, 2730 and 3465. The verifier compares complete typed records, block names, mounting directions, waterlogging, banner patterns and bed halves. It checks rotation ties and both sides of hanging signs. The development build preserved all 576. Java 2.9 converted all 64 signs in a separate comparison and dropped their text records. Java edits only generated copies.
