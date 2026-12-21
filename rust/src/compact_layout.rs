@@ -199,3 +199,91 @@ fn tag_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathBuf>
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires Windows and a GPU for native GPUI frame readback"]
+fn compact_structures_in_every_language() -> Result<()> {
+    compact_window("MCA_SELECTOR_STRUCTURE_FRAMES", structure_views)
+}
+
+fn structure_views(
+    cx: &mut AsyncApp,
+    handle: AnyWindowHandle,
+    output: Option<PathBuf>,
+) -> Result<()> {
+    use mca_selector::region::{Writer, encode};
+    let fixture = tempfile::tempdir()?;
+    let folder = fixture.path().join("Isles");
+    let dir = folder.join("region");
+    std::fs::create_dir_all(&dir)?;
+    let mut writer = Writer::create(&dir.join("r.0.0.mca"))?;
+    let start =
+        fastnbt::nbt!({"structures":{"starts":{"test":{"id":"test","BB":[I;0,0,0,31,10,15]}}}});
+    writer.push(0, 0, &encode(&fastnbt::to_bytes(&start)?)?)?;
+    for i in [1, 2] {
+        writer.push(i, 0, &mca_selector::fixture::chunk(i as i32, 0, false)?)?;
+    }
+    writer.finish()?;
+    let world = Arc::new(World::open(&folder)?);
+    let mut seed = Selection::default();
+    seed.set(0, 0, true);
+    seed.set(2, 0, true);
+    let seed = Arc::new(seed);
+    for (index, lang) in crate::language::LANGUAGES.iter().enumerate() {
+        cx.update_window(handle, |root, window, cx| -> Result<()> {
+            let studio = root.downcast::<Studio>().unwrap();
+            studio.update(cx, |s, cx| {
+                ui_language::set(index);
+                s.accept_index(world.clone());
+                s.apply(seed.clone());
+                s.status = "Ready".into();
+                s.map.style.level = 1;
+                if !s.filter.options {
+                    s.act(Action::FilterOptions, window, cx);
+                }
+            });
+            window.draw(cx).clear(cx);
+            studio.update(cx, |s, cx| s.act(Action::Fit, window, cx));
+            let scroll = studio.read(cx).panel_scroll(ScrollPanel::Selection);
+            scroll.set_offset(point(px(0.), -scroll.max_offset().y));
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+            let frame = window.render_to_image()?;
+            ensure!(frame.width() >= 880 && frame.height() >= 680);
+            if let Some(dir) = &output {
+                frame.save(dir.join(format!("{}.png", lang.code)))?;
+            }
+            studio.update(cx, |s, cx| -> Result<()> {
+                ensure!(s.count == 2 && s.filter.options);
+                // The test owns the event loop during frame readback. Capture only
+                // this worker's completion, then feed it to the normal dispatcher.
+                let (tx, rx) = async_channel::unbounded();
+                let main = std::mem::replace(&mut s.tx, tx);
+                s.act(
+                    Action::Structures(StructureRule::ExcludePartial),
+                    window,
+                    cx,
+                );
+                s.tx = main;
+                ensure!(s.busy);
+                s.inbox.push_back(rx.recv_blocking()?);
+                s.poll(cx);
+                ensure!(
+                    !s.error && !s.busy && s.count == 1 && s.selected.contains(2, 0),
+                    "{}",
+                    s.status
+                );
+                ensure!(s.status == ui_language::selection_message(2, 1));
+                s.act(Action::Undo, window, cx);
+                ensure!(s.status == ui_language::selection_message(1, 2));
+                ensure!(s.count == 2 && *s.selected == *seed);
+                s.act(Action::Redo, window, cx);
+                ensure!(s.count == 1 && s.selected.contains(2, 0));
+                s.act(Action::Undo, window, cx);
+                println!("{} filtered and restored a partial structure", lang.code);
+                Ok(())
+            })
+        })??;
+    }
+    Ok(())
+}

@@ -129,7 +129,7 @@ impl Studio {
             },
         );
     }
-    pub(super) fn include_structures(&mut self, coverage: Coverage) {
+    pub(super) fn adjust_structures(&mut self, rule: StructureRule) {
         if self.busy {
             return;
         }
@@ -143,7 +143,7 @@ impl Studio {
         }
         let seed = self.selected.clone();
         self.start_scan(ScanKind::Structures, move |progress| {
-            let found = coverage.expand(&world, &seed, progress)?;
+            let found = rule.apply(&world, (*seed).clone(), progress)?;
             Ok(Update::Selection(seed, found))
         });
     }
@@ -217,13 +217,19 @@ impl Studio {
                 .child(button(
                     cx,
                     "Include linked structures",
-                    Action::IncludeStructures(Coverage::References),
+                    Action::Structures(StructureRule::Include(Coverage::References)),
                     false,
                 ))
                 .child(button(
                     cx,
                     "Include structure pieces",
-                    Action::IncludeStructures(Coverage::ReferencesAndPieces),
+                    Action::Structures(StructureRule::Include(Coverage::ReferencesAndPieces)),
+                    false,
+                ))
+                .child(button(
+                    cx,
+                    "Deselect partial structures",
+                    Action::Structures(StructureRule::ExcludePartial),
                     false,
                 ))
                 .child(button(

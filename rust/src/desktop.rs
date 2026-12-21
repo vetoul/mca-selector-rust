@@ -9,7 +9,7 @@ use gpui::{prelude::*, *};
 use mca_selector::tiles::{Display, VerticalView};
 use mca_selector::{
     selection::{Combine, Region, Selection},
-    structures::Coverage,
+    structures::{Coverage, StructureRule},
     world::World,
 };
 use std::{
@@ -178,7 +178,7 @@ enum Action {
     Fields(field_editor::Edit),
     Filter(filter_panel::Purpose),
     CancelJob,
-    IncludeStructures(Coverage),
+    Structures(StructureRule),
     Within,
     Combine(Combine),
     FilterOptions,
@@ -773,11 +773,12 @@ impl Studio {
             self.status = "Selection changed while loading. Kept the current selection.".into();
             return;
         }
+        let before = self.count;
         self.change(next);
         if from_csv {
             self.saved_selection = Some(self.selected.clone());
         }
-        self.status = "Selection updated".into();
+        self.status = ui_language::selection_message(before, self.count);
     }
     fn accept_index(&mut self, world: Arc<World>) {
         if let Some(t) = &mut self.timing {
@@ -923,7 +924,7 @@ impl Studio {
             Action::Rules(edit) => self.rules(edit),
             Action::Fields(edit) => self.fields(edit),
             Action::Filter(purpose) => self.run_filter(purpose),
-            Action::IncludeStructures(coverage) => self.include_structures(coverage),
+            Action::Structures(rule) => self.adjust_structures(rule),
             Action::CancelJob => {
                 if let Some(p) = &self.writing {
                     p.cancel();
@@ -1032,13 +1033,17 @@ impl Studio {
             }
             Action::Undo => {
                 if let Some(mut prev) = self.undo.pop_back() {
+                    let before = self.count;
                     self.swap_selection(&mut prev);
+                    self.status = ui_language::selection_message(before, self.count);
                     self.redo.push(prev);
                 }
             }
             Action::Redo => {
                 if let Some(mut next) = self.redo.pop() {
+                    let before = self.count;
                     self.swap_selection(&mut next);
+                    self.status = ui_language::selection_message(before, self.count);
                     self.undo.push_back(next);
                 }
             }

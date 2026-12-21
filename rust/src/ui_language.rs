@@ -196,6 +196,23 @@ pub(crate) fn tr(value: &str) -> &str {
         .with_borrow(|t| t.labels.get(value).copied())
         .unwrap_or(value)
 }
+pub(super) fn selection_message(before: u64, after: u64) -> String {
+    let delta = before.abs_diff(after);
+    let sign = if after > before {
+        "+"
+    } else if after < before {
+        "−"
+    } else {
+        "±"
+    };
+    format!(
+        "{}   ·   {sign}{} {}",
+        tr("Selection updated"),
+        formatted(delta),
+        tr(if delta == 1 { "chunk" } else { "chunks" })
+    )
+}
+
 pub(crate) fn saved_message(path: &std::path::Path) -> String {
     format!("{}   ·   {}", tr("Saved"), path.display())
 }
@@ -334,6 +351,21 @@ mod tests {
             std::thread::spawn(job).join().unwrap();
             assert_eq!(current(), next);
         }
+    }
+
+    #[test]
+    fn selection_results_use_localized_counts_without_signed_overflow() {
+        use super::{selection_message, set, tr};
+        set(0);
+        assert_eq!(selection_message(2, 1), "Selection updated   ·   −1 chunk");
+        assert_eq!(selection_message(1, 1), "Selection updated   ·   ±0 chunks");
+        assert_eq!(
+            selection_message(0, u64::MAX),
+            "Selection updated   ·   +18,446,744,073,709,551,615 chunks"
+        );
+        set(crate::language::index("de_DE").unwrap());
+        assert!(selection_message(1, 1001).ends_with(&format!("+1.000 {}", tr("chunks"))));
+        set(0);
     }
 
     #[test]
