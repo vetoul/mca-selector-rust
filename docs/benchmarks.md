@@ -221,6 +221,42 @@ $opts = @{ Jar=$jar; Rust=$exe; World=$world; ImageSelection=$csv; JavaFxModuleP
 ./scripts/benchmark.ps1 @opts -ImageView Opaque
 ```
 
+## Filtering by compression
+
+On the preview 15 machine, the development CLI checked compression before decoding terrain. With 36,864 GZIP and 110,592 ZLIB chunks, the activity filter restricted to GZIP took 49% less time than [the previous Rust build](https://github.com/vetoul/mca-selector-rust/commit/3443e6e39364cae0b96f5317f3332f77850184fc). The unrestricted activity filter took 1.1% longer. The median sampled peak working set across the four queries ranged from 13.16 to 13.77 MiB for the new CLI and 722.65 to 727.11 MiB for Java.
+
+| Query | Matches | Previous Rust ms | New Rust ms | Java 2.9 ms | Java / new Rust |
+|---|---:|---:|---:|---:|---:|
+| Activity and GZIP | 3,691 | 497.46 | 252.36 | 2,530.58 | 10.03× |
+| Activity and ZLIB | 11,067 | 494.87 | 420.05 | 2,522.98 | 6.01× |
+| Activity only | 14,758 | 507.49 | 513.23 | 2,527.22 | 4.92× |
+| GZIP only | 36,864 | 189.30 | 158.58 | 2,521.46 | 15.90× |
+
+Each program ran once to warm up and six times with one worker, once in each possible launch order. Times are medians from launch to exit. All 84 CSVs matched the coordinates computed independently from the compression pattern and the fixture's activity rule `(193*x + 317*z) mod 12000 < 1200`.
+
+<details>
+<summary>Reproduce the mixed world and all four searches</summary>
+
+Use fresh output paths and set `$rust`, `$previous` and `$jar` to the two CLI executables and the 2.9 JAR.
+
+```powershell
+& $previous -m fixture --side 12 --terrain -o target/uniform
+python -c "for x in range(-192,192):
+ for z in range(-192,192):
+  if (x+z)%4==0: print(x//32,z//32,x,z,sep=';')" | Set-Content -Encoding ascii target/quarter.csv
+& $previous -m change -w target/uniform -s target/quarter.csv --fields 'Compression=GZIP' -o target/mixed --process-threads 4
+foreach ($query in 'InhabitedTime < 1200 AND Compression = GZIP',
+                   'InhabitedTime < 1200 AND Compression = ZLIB',
+                   'InhabitedTime < 1200', 'Compression = GZIP') {
+    ./scripts/benchmark.ps1 -World target/mixed -Rust $rust -BaselineRust $previous -Jar $jar -Query $query
+}
+```
+
+- Previous CLI SHA-256 `8e76bdedd86b3de1f6089429d08ccbd98c4be3b9c77636b6f1293dacb9a8275b`
+- New CLI SHA-256 `bc68b5c8055f186d090ba95659fb0df17fa03deee3a4d1b8db2c43704588f636`
+
+</details>
+
 ## Entity, biome and palette searches
 
 These runs use the same [six-region sample](testing.md#imports-and-split-worlds), with 1,967 terrain chunks and 201 separate entity records. Both CLIs scanned the same copy using one worker. Each row gives the median of five timed pairs after one warmup pair, alternating launch order. All 24 pairs matched the selected CSV rows. The times include process startup. The Windows CLI had SHA-256 `135093db96b09532c998fc31e3e0599cc5ecff1df12fda0a82aa230dbacd71bf`.

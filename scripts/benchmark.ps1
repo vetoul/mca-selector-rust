@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory,ParameterSetName="Change")][ValidateSet("Timestamp","Script","Counters")][string]$ChangeFixture,
     [Parameter(ParameterSetName="Change")][ValidateRange(1,12)][int]$Side=4,
     [string]$Rust = "$PSScriptRoot/../target/release/mca-selector.exe",
+    [Parameter(ParameterSetName="World")][string]$BaselineRust,
     [Parameter(ParameterSetName="World")][string]$Query = 'InhabitedTime < 1200',
     [Parameter(ParameterSetName="World")][string]$ImageSelection,
     [Parameter(ParameterSetName="World")][switch]$ActivityOverlay,
@@ -23,6 +24,17 @@ $ErrorActionPreference='Stop'
 $work=New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ("mca-bench-"+[guid]::NewGuid()))
 $jarPath=(Resolve-Path -LiteralPath $Jar).Path
 $rustPath=(Resolve-Path -LiteralPath $Rust).Path
+if ($BaselineRust) {
+    if ($ImageSelection -or $ExportSelection) {throw 'BaselineRust compares selection queries only'}
+    $baselinePath=(Resolve-Path -LiteralPath $BaselineRust).Path
+    if (!$PSBoundParameters.ContainsKey('Runs')) { $Runs=6 }
+    # Each program runs first, second and last twice per six measurements.
+    $orders=@(
+        @('Baseline','Rust','Java'), @('Baseline','Java','Rust'),
+        @('Rust','Baseline','Java'), @('Rust','Java','Baseline'),
+        @('Java','Baseline','Rust'), @('Java','Rust','Baseline')
+    )
+}
 if ($ChangeFixture) {
     # The original editor changes files in place. Never accept a user world
     # for these modes. Generate a new corpus and clone it before each launch.
@@ -87,7 +99,11 @@ function Measure-SelectorRun([string]$program,[string]$output) {
     $info.CreateNoWindow=$true
     $info.RedirectStandardOutput=$true
     $info.RedirectStandardError=$true
-    $info.FileName=if ($program -eq 'Java') {$javaPath} else {$rustPath}
+    $info.FileName=switch ($program) {
+        'Java' { $javaPath }
+        'Baseline' { $baselinePath }
+        'Rust' { $rustPath }
+    }
     if ($program -eq 'Java') {
         if ($ImageSelection -and $JavaFxModulePath) {
             foreach ($param in @('--module-path',$JavaFxModulePath,'--add-modules','javafx.controls,javafx.swing')) {
@@ -157,7 +173,9 @@ function Measure-SelectorRun([string]$program,[string]$output) {
     [PSCustomObject]@{Program=$program;Milliseconds=[math]::Round($timer.Elapsed.TotalMilliseconds,2);PeakMiB=[math]::Round($peak/1MB,2)}
 }
 $rows=foreach ($i in 0..$Runs) {
-    $order=if ($i%2) {@('Rust','Java')}else{@('Java','Rust')}
+    $order=if ($BaselineRust) {
+        $orders[[Math]::Max(0, $i-1) % $orders.Length]
+    } elseif ($i%2) {@('Rust','Java')} else {@('Java','Rust')}
     foreach ($program in $order) {
         $result=Measure-SelectorRun $program "$work/$program-$i.$extension"
         if ($i) { $result }
@@ -186,6 +204,15 @@ $rows=foreach ($i in 0..$Runs) {
     [Array]::Sort($a,[StringComparer]::Ordinal)
     [Array]::Sort($b,[StringComparer]::Ordinal)
     if (($a -join "`n") -cne ($b -join "`n")) { Write-Warning "CSV mismatch on run $i. Java $($a.Length) vs Rust $($b.Length)"; $mismatch=$true; continue }
+    if ($BaselineRust) {
+        $baseline=[IO.File]::ReadAllLines("$work/Baseline-$i.csv")
+        [Array]::Sort($baseline,[StringComparer]::Ordinal)
+        if (($a -join "`n") -cne ($baseline -join "`n")) {
+            Write-Warning "Baseline CSV mismatch on run $i"
+            $mismatch=$true
+            continue
+        }
+    }
     Write-Host "Run $i matched all $($a.Length) CSV rows"
 }
 $rows | Export-Csv -LiteralPath "$work/runs.csv"
