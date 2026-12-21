@@ -28,7 +28,14 @@ fn search_generation_status() -> Result<()> {
     measure(Exercise::Status)
 }
 
+#[test]
+#[ignore = "Requires a generated 12 or 64 region side fixture and a Windows GPU"]
+fn search_combined_filters() -> Result<()> {
+    measure(Exercise::Combined)
+}
+
 enum Exercise {
+    Combined,
     Status,
     Zoom,
     Pan,
@@ -38,7 +45,7 @@ enum Exercise {
 fn measure(exercise: Exercise) -> Result<()> {
     let path = std::env::var("MCA_SELECTOR_BENCH_WORLD")?;
     let world = Arc::new(World::open(std::path::Path::new(&path))?);
-    if matches!(exercise, Exercise::Status) {
+    if matches!(exercise, Exercise::Status | Exercise::Combined) {
         ensure!(
             matches!(world.regions.len(), 144 | 4096),
             "Use a 12 or 64 region side fixture"
@@ -99,7 +106,9 @@ fn measure(exercise: Exercise) -> Result<()> {
                     })
                 })?;
                 match exercise {
-                    Exercise::Status => return status_searches(cx, handle, world, &changes).await,
+                    Exercise::Status | Exercise::Combined => {
+                        return filter_searches(cx, handle, world, &changes, matches!(exercise, Exercise::Combined)).await;
+                    }
                     Exercise::Pan => return pan_views(cx, handle, world, &changes).await,
                     Exercise::Range => return change_ranges(cx, handle, world, &changes).await,
                     Exercise::Zoom => {}
@@ -343,16 +352,35 @@ async fn wait_for_tiles(
     }
 }
 
-async fn status_searches(
+async fn filter_searches(
     cx: &mut AsyncApp,
     handle: AnyWindowHandle,
     world: Arc<World>,
     changes: &async_channel::Receiver<()>,
+    combined: bool,
 ) -> Result<()> {
     use mca_selector::query::syntax::STATUS_NAMES;
     use rule_builder::{Edit, Pick};
     use status_picker::Choice;
-    let total = world.count;
+    // The generated world has only full chunks. Independently reconstruct
+    // the less-visited half and verify all selected coordinates after drawing.
+    let mut less_visited = Selection::default();
+    let total = if combined {
+        for (&region, occupied) in &world.regions {
+            let mut selected = *occupied;
+            for i in occupied.indices() {
+                let (x, z) = region.chunk(i);
+                let ticks = (193 * i64::from(x) + 317 * i64::from(z)).rem_euclid(12000);
+                selected.set(i, ticks < 6000);
+            }
+            if !selected.is_empty() {
+                less_visited.regions.insert(region, selected);
+            }
+        }
+        world.count_selected(&less_visited)
+    } else {
+        world.count
+    };
     cx.update_window(handle, |root, _, cx| {
         root.downcast::<Studio>().unwrap().update(cx, |s, cx| {
             s.accept_index(world);
@@ -374,6 +402,12 @@ async fn status_searches(
                 s.count,
                 s.status
             );
+            if combined && expected != 0 {
+                ensure!(
+                    s.selected.as_ref() == &less_visited,
+                    "Wrong selection after {name}"
+                );
+            }
             let frame = win.render_to_image()?;
             if let Some(path) = std::env::var_os("MCA_SELECTOR_FILTER_FRAMES") {
                 frame.save(PathBuf::from(path).join(format!("{name}.png")))?;
@@ -382,17 +416,31 @@ async fn status_searches(
         })?
     };
     let empty = map(cx, 0, "before")?;
-    let mut full = None;
+    let mut highlight = None;
     let mut warm = Vec::new();
+    let warmups = if combined { 2 } else { 1 };
+    // Alternate a nonempty mask and an empty mask, ending with a highlight.
     for run in 0..11 {
-        let all = run % 2 == 0;
-        let expected = if all { total } else { 0 };
+        let select = run % 2 == 0;
+        let expected = if select { total } else { 0 };
         let (start, progress) = cx.update_window(handle, |root, win, cx| {
             let studio = root.downcast::<Studio>().unwrap();
             studio.update(cx, |s, cx| {
+                if combined {
+                    s.filter.query = match run {
+                        0 => "InhabitedTime < 6000",
+                        1 => "Status = empty",
+                        2 | 8 => "InhabitedTime < 6000 AND Status = full",
+                        4 | 10 => "Status = empty OR InhabitedTime < 6000",
+                        6 => "InhabitedTime < 6000",
+                        _ => "Status != full AND InhabitedTime > 0",
+                    }
+                    .into();
+                    return;
+                }
                 // The first three searches are full, 'full', 'minecraft:full'.
                 // Alternate exact empty/full after both toggles have been exercised.
-                let stage = if run == 1 || all { "full" } else { "empty" };
+                let stage = if run == 1 || select { "full" } else { "empty" };
                 let i = STATUS_NAMES.iter().position(|&n| n == stage).unwrap();
                 for edit in [
                     Edit::Open,
@@ -409,7 +457,12 @@ async fn status_searches(
             });
             win.draw(cx).clear(cx);
             let start = Instant::now();
-            studio.update(cx, |s, cx| s.act(Action::Rules(Edit::Run), win, cx));
+            let action = if combined {
+                Action::Filter(filter_panel::Purpose::Select)
+            } else {
+                Action::Rules(Edit::Run)
+            };
+            studio.update(cx, |s, cx| s.act(action, win, cx));
             let s = studio.read(cx);
             ensure!(s.busy && s.builder.is_none(), "{}", s.status);
             Ok::<_, anyhow::Error>((start, s.scan.as_ref().unwrap().progress.clone()))
@@ -427,26 +480,26 @@ async fn status_searches(
         };
         let ms = start.elapsed().as_secs_f64() * 1000.;
         ensure!(
-            bytes > 0 && progress.used_index() == (run > 0),
+            bytes > 0 && progress.used_index() == (run >= warmups),
             "Unexpected index use on run {run}, allocated {bytes} bytes"
         );
         let hash = map(cx, expected, &format!("result-{run}"))?;
         ensure!(
-            if all {
-                hash != empty && hash == *full.get_or_insert(hash)
+            if select {
+                hash != empty && hash == *highlight.get_or_insert(hash)
             } else {
                 hash == empty
             },
             "Wrong map after search {run}"
         );
         println!("run {run} selected={expected} bytes={bytes} latency_ms={ms:.2} hash={hash}");
-        if run > 0 {
+        if run >= warmups {
             warm.push(ms);
         }
     }
     for (action, name, count, hash) in [
         (Action::Undo, "undo", 0, empty),
-        (Action::Redo, "redo", total, full.unwrap()),
+        (Action::Redo, "redo", total, highlight.unwrap()),
     ] {
         cx.update_window(handle, |root, win, cx| {
             root.downcast::<Studio>()
@@ -456,6 +509,10 @@ async fn status_searches(
         ensure!(map(cx, count, name)? == hash, "Map changed after {name}");
     }
     warm.sort_by(f64::total_cmp);
-    println!("Median {:.2} ms", (warm[4] + warm[5]) / 2.);
+    let middle = warm.len() / 2;
+    println!(
+        "Median {:.2} ms",
+        (warm[(warm.len() - 1) / 2] + warm[middle]) / 2.
+    );
     Ok(())
 }

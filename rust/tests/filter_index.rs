@@ -62,6 +62,75 @@ fn hot_numeric_filters_match_fresh_scans_and_restricted_results() -> Result<()> 
 }
 
 #[test]
+fn mixed_fields_reuse_complete_columns_only_on_the_same_open_world() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("world");
+    fixture::generate(&path, 3, false)?;
+    let world = Arc::new(World::open(&path)?);
+    let cache = FilterIndex::default();
+    let mut scope = Selection::default();
+    for x in [-31, 0, 14, 32, 48] {
+        for z in [-32, 12, 38] {
+            scope.set(x, z, true);
+        }
+    }
+    let mut inverse = scope.clone();
+    inverse.inverted = true;
+    let check = |world: &Arc<World>, text: &str, limit: Option<&Selection>, reuse| -> Result<()> {
+        let query = Query::parse(text)?;
+        let progress = Progress::default();
+        let actual = cache.select(&query, world, limit, &progress)?;
+        assert_eq!(actual, query.run(world, limit)?, "{text}");
+        assert_eq!(progress.completed(), world.regions.len());
+        assert_eq!(progress.used_index(), reuse, "{text}");
+        Ok(())
+    };
+    let mixed = "Status = full AND InhabitedTime > 499";
+    check(&world, mixed, None, false)?;
+    assert_eq!(cache.bytes(), 0);
+    check(&world, "Status = empty", None, false)?;
+    let bytes = cache.bytes();
+    check(&world, mixed, None, false)?;
+    check(&world, "InhabitedTime < 900", Some(&scope), false)?;
+    check(&world, mixed, Some(&inverse), false)?;
+    assert_eq!(cache.bytes(), bytes);
+    for field in [
+        "InhabitedTime < 200",
+        "xPos >= 0",
+        "Timestamp > 10",
+        "Compression = ZLIB",
+        "#Entities = 0",
+    ] {
+        check(&world, field, None, false)?;
+    }
+    let bytes = cache.bytes();
+    for limit in [None, Some(&scope), Some(&inverse)] {
+        for expr in [
+            mixed,
+            "InhabitedTime >= 6000",
+            "Status != 'full' AND (xPos >= -8 OR InhabitedTime < 2300)",
+            "!(Timestamp < 1 OR xPos < 0) AND (InhabitedTime < 4000 OR #Entities > 0)",
+            "(xPos < 0 AND Status = full) OR !(Compression != ZLIB OR InhabitedTime > 9000)",
+            "!(InhabitedTime < 1000 AND #Entities < 1) OR (xPos <= 2 AND InhabitedTime = 1000)",
+        ] {
+            check(&world, expr, limit, true)?;
+        }
+        for expr in [
+            "Status = mod:custom OR xPos = 2",
+            "xPos < 0 OR Palette contains water",
+            "xPos = 1 AND LastUpdate > 2",
+        ] {
+            check(&world, expr, limit, false)?;
+        }
+    }
+    assert_eq!(cache.bytes(), bytes);
+    let other = Arc::new(World::open(&path)?);
+    check(&other, mixed, None, false)?;
+    assert_eq!(cache.bytes(), 0);
+    Ok(())
+}
+
+#[test]
 fn ranges_nested_logic_and_timestamps_preserve_holes_and_scope() -> Result<()> {
     use fastnbt::nbt;
     use mca_selector::region::{Writer, encode};
@@ -130,6 +199,12 @@ fn ranges_nested_logic_and_timestamps_preserve_holes_and_scope() -> Result<()> {
             Index::Reuse,
         ),
         ("Timestamp < 0", &[0, 1, 2], Index::Reuse),
+        ("InhabitedTime > 0 AND Timestamp < 2", &[4], Index::Reuse),
+        (
+            "!(Timestamp < 0 OR InhabitedTime = 1200)",
+            &[3, 4, 6],
+            Index::Reuse,
+        ),
     ] {
         let query = Query::parse(text)?;
         let mut wanted = Selection::default();
@@ -330,16 +405,46 @@ fn time_ticks(range: bool) -> Result<()> {
         }
         (text, lower..threshold)
     });
-    time_scale_filters(cases, |world, selected, expected| {
-        for (&r, m) in &world.regions {
-            let row = selected.mask(r);
-            for slot in m.indices() {
-                let (x, z) = r.chunk(slot);
-                let ticks = (193i64 * i64::from(x) + 317i64 * i64::from(z)).rem_euclid(12000);
-                assert_eq!(row.contains(slot), expected.contains(&ticks));
-            }
+    time_scale_filters(cases, 1, verify_ticks)
+}
+
+#[test]
+#[ignore = "requires a generated --side 64 fixture at MCA_SELECTOR_SCALE_FIXTURE"]
+fn time_combined_edits() -> Result<()> {
+    // Warm both complete columns, then alternate launch order as the user
+    // switches between conditions. Verify all slots against the fixture.
+    let cases = [
+        ("InhabitedTime < 1200", 0..1200),
+        ("Status = full", 0..12000),
+        ("InhabitedTime >= 1000", 1000..12000),
+        ("Status = full AND InhabitedTime < 4000", 0..4000),
+        ("Status != empty", 0..12000),
+        ("Status = empty OR InhabitedTime >= 10000", 10000..12000),
+        ("InhabitedTime < 1", 0..1),
+        ("!(Status != full OR InhabitedTime >= 3000)", 0..3000),
+        (
+            "Status = full AND InhabitedTime >= 4000 AND InhabitedTime < 10000",
+            4000..10000,
+        ),
+        ("Status = empty", 0..0),
+        ("InhabitedTime >= 6999 AND Status != empty", 6999..12000),
+        (
+            "Status = 'minecraft:full' AND InhabitedTime < 5900",
+            0..5900,
+        ),
+    ];
+    time_scale_filters(cases, 2, verify_ticks)
+}
+
+fn verify_ticks(world: &World, selected: &Selection, expected: std::ops::Range<i64>) {
+    for (&region, occupied) in &world.regions {
+        let row = selected.mask(region);
+        for slot in occupied.indices() {
+            let (x, z) = region.chunk(slot);
+            let ticks = (193i64 * i64::from(x) + 317i64 * i64::from(z)).rem_euclid(12000);
+            assert_eq!(row.contains(slot), expected.contains(&ticks));
         }
-    })
+    }
 }
 
 #[test]
@@ -364,7 +469,7 @@ fn time_status_edits() -> Result<()> {
         ("Status != 'minecraft:full'", false),
         ("Status intersects \"empty,full\"", true),
     ];
-    time_scale_filters(cases, |world, selected, all| {
+    time_scale_filters(cases, 1, |world, selected, all| {
         for (&region, occupied) in &world.regions {
             assert_eq!(
                 selected.mask(region),
@@ -376,6 +481,7 @@ fn time_status_edits() -> Result<()> {
 
 fn time_scale_filters<S: AsRef<str>, T>(
     cases: impl IntoIterator<Item = (S, T)>,
+    warmups: usize,
     verify: impl Fn(&World, &Selection, T),
 ) -> Result<()> {
     let path = std::env::var_os("MCA_SELECTOR_SCALE_FIXTURE").unwrap();
@@ -398,8 +504,8 @@ fn time_scale_filters<S: AsRef<str>, T>(
                 cache.select(&q, &world, None, &progress)?
             };
             times[which] = start.elapsed().as_secs_f64() * 1000.;
-            assert_eq!(progress.used_index(), which == 1 && round > 0);
-            if round > 0 {
+            assert_eq!(progress.used_index(), which == 1 && round >= warmups);
+            if round >= warmups {
                 elapsed[which].push(times[which]);
             }
         }

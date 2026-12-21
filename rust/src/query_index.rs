@@ -1,4 +1,4 @@
-//! Keep one compressed column for the open desktop world. Never reuse results
+//! Keep recent compressed columns for the open desktop world. Never reuse results
 //! across reloads or run a wider scan just to populate this index.
 use super::syntax::STATUS_NAMES;
 use super::{Expr, Mask, Op, Phase, Progress, Query, Region, Selection, Test, World};
@@ -61,13 +61,68 @@ type Row = [i64; 1024];
 
 #[derive(Default)]
 pub struct FilterIndex {
-    saved: Mutex<Option<Arc<Snapshot>>>,
+    saved: Mutex<Columns>,
+}
+
+// There are fewer than twenty eligible fields. Keep the most recently
+// used at the end so pressure from a new field evicts old ones first.
+#[derive(Default)]
+struct Columns {
+    world: Weak<World>,
+    entries: Vec<Arc<Snapshot>>,
+    bytes: usize,
 }
 
 struct Snapshot {
-    world: Weak<World>,
     field: String,
     data: Data,
+}
+
+impl Columns {
+    fn for_world(&mut self, world: &Weak<World>) {
+        if !self.world.ptr_eq(world) {
+            *self = Self {
+                world: world.clone(),
+                ..Self::default()
+            };
+        }
+    }
+
+    fn acquire(&mut self, fields: &[&str]) -> Option<Vec<Arc<Snapshot>>> {
+        // A partial hit cannot answer the query. Leave recency unchanged.
+        let inputs = fields
+            .iter()
+            .map(|name| {
+                self.entries
+                    .iter()
+                    .find(|entry| entry.field == *name)
+                    .cloned()
+            })
+            .collect::<Option<Vec<_>>>()?;
+        self.entries
+            .retain(|entry| !fields.contains(&entry.field.as_str()));
+        self.entries.extend(inputs.iter().cloned());
+        Some(inputs)
+    }
+
+    fn reserve(&mut self, bytes: usize) {
+        debug_assert!(bytes <= LIMIT);
+        while self.bytes > LIMIT - bytes {
+            self.bytes -= self.entries.remove(0).data.bytes;
+        }
+    }
+
+    fn publish(&mut self, world: &Weak<World>, field: &str, data: Data) {
+        // A reload, clear or concurrent completion can supersede a scan.
+        if self.world.ptr_eq(world) && !self.entries.iter().any(|e| e.field == field) {
+            self.reserve(data.bytes);
+            self.bytes += data.bytes;
+            self.entries.push(Arc::new(Snapshot {
+                field: field.to_owned(),
+                data,
+            }));
+        }
+    }
 }
 
 struct Data {
@@ -128,25 +183,34 @@ impl Column {
 
     /// Combine the comparisons as masks. Only undecided slots need the
     /// second operand, and NOT can never include a hole or leave the limit.
-    fn evaluate(&self, occupied: Mask, active: Mask, expr: &Expr) -> Mask {
+    fn evaluate<'a>(
+        occupied: Mask,
+        active: Mask,
+        expr: &Expr,
+        column: &impl Fn(&str) -> &'a Self,
+    ) -> Mask {
         if active.is_empty() {
             return active;
         }
         match expr {
-            Expr::Test(_, Test::Number(_, op, value)) => self.select(occupied, active, *op, *value),
+            Expr::Test(_, Test::Number(name, op, value)) => {
+                column(name).select(occupied, active, *op, *value)
+            }
             Expr::Test(_, Test::Stages(stages)) => {
-                self.matching(occupied, active, |v| stages.matches(v))
+                column("status").matching(occupied, active, |v| stages.matches(v))
             }
             Expr::And(a, b) => {
-                let left = self.evaluate(occupied, active, a);
-                self.evaluate(occupied, left, b)
+                let left = Self::evaluate(occupied, active, a, column);
+                Self::evaluate(occupied, left, b, column)
             }
             Expr::Or(a, b) => {
-                let left = self.evaluate(occupied, active, a);
-                let right = self.evaluate(occupied, active.intersect(left.inverted()), b);
+                let left = Self::evaluate(occupied, active, a, column);
+                let right = Self::evaluate(occupied, active.intersect(left.inverted()), b, column);
                 Mask(std::array::from_fn(|i| left.0[i] | right.0[i]))
             }
-            Expr::Not(inner) => active.intersect(self.evaluate(occupied, active, inner).inverted()),
+            Expr::Not(inner) => {
+                active.intersect(Self::evaluate(occupied, active, inner, column).inverted())
+            }
             _ => unreachable!("only validated numeric predicates use a column"),
         }
     }
@@ -238,31 +302,37 @@ impl Column {
 /// Verify the entire expression before reading a column. In particular,
 /// a mixed-layer codec mismatch has no numeric ordering. Ordered codec
 /// comparisons use the terrain header directly and must bypass the index.
-fn indexed_field(expr: &Expr) -> Option<&str> {
-    match expr {
+fn indexed_fields<'a>(expr: &'a Expr, fields: &mut Vec<&'a str>) -> Option<()> {
+    let name = match expr {
         Expr::Test(Phase::Header | Phase::Metadata | Phase::Counts, Test::Number(field, ..)) => {
-            Some(field)
+            field.as_str()
         }
-        Expr::Test(Phase::Metadata, Test::Stages(_)) => Some("status"),
-        Expr::Test(Phase::Compression, Test::Number(field, Op::Eq | Op::Ne, _)) => Some(field),
+        Expr::Test(Phase::Metadata, Test::Stages(_)) => "status",
+        Expr::Test(Phase::Compression, Test::Number(field, Op::Eq | Op::Ne, _)) => field.as_str(),
         Expr::And(a, b) | Expr::Or(a, b) => {
-            let field = indexed_field(a)?;
-            (field == indexed_field(b)?).then_some(field)
+            indexed_fields(a, fields)?;
+            return indexed_fields(b, fields);
         }
-        Expr::Not(inner) => indexed_field(inner),
-        _ => None,
+        Expr::Not(inner) => return indexed_fields(inner, fields),
+        _ => return None,
+    };
+    if !fields.contains(&name) {
+        fields.push(name);
     }
+    Some(())
 }
 
 pub(super) struct Capture<'a> {
     pub field: &'a str,
     expr: &'a Expr,
+    index: &'a FilterIndex,
+    owner: &'a Weak<World>,
     data: Mutex<Option<Data>>,
 }
 impl Capture<'_> {
     pub fn add(&self, region: Region, mask: Mask, row: Box<Row>) -> Mask {
         let packed = Column::pack(mask, row);
-        let selected = packed.evaluate(mask, mask, self.expr);
+        let selected = Column::evaluate(mask, mask, self.expr, &|_| &packed);
         let mut guard = self.data.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(data) = guard.as_mut() {
             data.bytes += packed.heap_bytes();
@@ -270,6 +340,9 @@ impl Capture<'_> {
                 // Keep the actual query running even if the index cannot fit.
                 *guard = None;
             } else {
+                if packed.heap_bytes() != 0 {
+                    self.index.reserve(self.owner, data.bytes);
+                }
                 data.rows.push((region, packed));
             }
         }
@@ -278,15 +351,20 @@ impl Capture<'_> {
 }
 
 impl FilterIndex {
+    fn columns(&self) -> std::sync::MutexGuard<'_, Columns> {
+        self.saved.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn reserve(&self, world: &Weak<World>, bytes: usize) {
+        let mut saved = self.columns();
+        if saved.world.ptr_eq(world) {
+            saved.reserve(bytes);
+        }
+    }
     pub fn clear(&self) {
-        *self.saved.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.columns() = Columns::default();
     }
     pub fn bytes(&self) -> usize {
-        self.saved
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .map_or(0, |s| s.data.bytes)
+        self.columns().bytes
     }
 
     /// An index is only used for adjusting a selection. Direct export and
@@ -298,35 +376,49 @@ impl FilterIndex {
         limit: Option<&Selection>,
         progress: &Progress,
     ) -> Result<Selection> {
-        let Some(field) = indexed_field(&query.expr) else {
+        let mut fields = vec![];
+        if indexed_fields(&query.expr, &mut fields).is_none() {
             return query.run_with_progress(world, limit, progress);
-        };
+        }
         let check = || {
             ensure!(!progress.cancelled(), "Filter cancelled");
             Ok(())
         };
         check()?;
         let owner = Arc::downgrade(world);
-        let snapshot = self.saved.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if let Some(saved) = snapshot
-            && owner.ptr_eq(&saved.world)
-            && saved.field == field
-        {
+        let inputs = {
+            let mut saved = self.columns();
+            saved.for_world(&owner);
+            saved.acquire(&fields)
+        };
+        if let Some(inputs) = inputs {
             progress
                 .indexed
                 .store(true, std::sync::atomic::Ordering::Relaxed);
-            let hits = saved
+            let hits = inputs[0]
                 .data
                 .rows
                 .par_iter()
-                .map(|(region, column)| -> Result<_> {
+                .enumerate()
+                .map(|(i, (region, first))| -> Result<_> {
                     check()?;
                     let occupied = world.regions[region];
                     let mut mask = occupied;
                     if let Some(only) = limit {
                         mask = mask.intersect(only.mask(*region));
                     }
-                    let selected = column.evaluate(occupied, mask, &query.expr);
+                    // Every completed column covers the same nonempty
+                    // regions in sorted order for this world instance.
+                    let lookup = |field: &str| {
+                        if field == inputs[0].field {
+                            return first;
+                        }
+                        let input = inputs[1..].iter().find(|s| s.field == field).unwrap();
+                        let (other, column) = &input.data.rows[i];
+                        debug_assert_eq!(region, other);
+                        column
+                    };
+                    let selected = Column::evaluate(occupied, mask, &query.expr, &lookup);
                     progress.finish_region();
                     Ok((*region, selected))
                 })
@@ -346,6 +438,11 @@ impl FilterIndex {
             });
         }
 
+        // Capturing multiple fields would require decoding chunks that a
+        // direct scan can short-circuit. Combine only complete, warm columns.
+        let [field] = fields.as_slice() else {
+            return query.run_with_progress(world, limit, progress);
+        };
         let bytes = world
             .regions
             .len()
@@ -353,11 +450,12 @@ impl FilterIndex {
         if limit.is_some() || bytes > LIMIT {
             return query.run_with_progress(world, limit, progress);
         }
-        // Release the old field before allocating the next one.
-        self.clear();
+        self.reserve(&owner, bytes);
         let capture = Capture {
             field,
             expr: &query.expr,
+            index: self,
+            owner: &owner,
             data: Mutex::new(Some(Data {
                 rows: Vec::with_capacity(world.regions.len()),
                 bytes,
@@ -366,12 +464,9 @@ impl FilterIndex {
         let result = query.run_inner(world, None, false, Some(progress), Some(&capture))?;
         world.check_revision_while(check)?;
         check()?;
-        if let Some(data) = capture.data.into_inner().unwrap_or_else(|e| e.into_inner()) {
-            *self.saved.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(Snapshot {
-                world: owner,
-                field: field.to_owned(),
-                data,
-            }));
+        if let Some(mut data) = capture.data.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            data.rows.sort_unstable_by_key(|(region, _)| *region);
+            self.columns().publish(&owner, field, data);
         }
         Ok(result)
     }
@@ -510,8 +605,39 @@ mod tests {
     }
 
     #[test]
+    fn active_columns_share_one_budget_and_evict_the_least_recently_used() {
+        let mut saved = Columns::default();
+        let owner = Weak::new();
+        let data = |bytes| Data {
+            rows: vec![],
+            bytes,
+        };
+        saved.publish(&owner, "status", data(200));
+        saved.publish(&owner, "timestamp", data(800));
+        saved.publish(&owner, "border", data(100));
+        // Reuse status and border. A partial miss must not promote timestamp.
+        assert!(saved.acquire(&["border", "status"]).is_some());
+        assert!(saved.acquire(&["timestamp", "missing"]).is_none());
+        saved.publish(&owner, "inhabitedtime", data(LIMIT - 300));
+        assert_eq!(saved.bytes, LIMIT);
+        assert!(saved.acquire(&["timestamp"]).is_none());
+        assert!(
+            saved
+                .acquire(&["status", "border", "inhabitedtime"])
+                .is_some()
+        );
+        saved.publish(&owner, "status", data(LIMIT));
+        assert_eq!(saved.entries.len(), 3);
+        saved.reserve(LIMIT);
+        assert_eq!(saved.bytes, 0);
+        assert!(saved.entries.is_empty());
+    }
+
+    #[test]
     fn budget_overflow_discards_all_rows() {
         let capture = Capture {
+            index: &FilterIndex::default(),
+            owner: &Weak::new(),
             field: "lastupdate",
             expr: &Expr::Test(
                 Phase::Metadata,
