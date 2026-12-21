@@ -7,13 +7,17 @@ import hashlib
 from pathlib import Path
 import posixpath
 import re
+import subprocess
+import sys
+import tempfile
 import tomllib
 from urllib.parse import unquote, urlsplit
 import zipfile
 
 REPO = Path(__file__).resolve().parents[1]
 PREFIX = "MCA Selector/"
-BINARIES = {"MCA Selector.exe", "mca-selector-cli.exe"}
+SUBSYSTEMS = {"MCA Selector.exe": 2, "mca-selector-cli.exe": 3}
+BINARIES = set(SUBSYSTEMS)
 RELEASES = "https://github.com/vetoul/mca-selector-rust/releases/"
 
 
@@ -43,6 +47,56 @@ def check_links(guides, files):
     return links
 
 
+def check_executable(data, path):
+    # PE32+ on x86-64, with the correct Windows subsystem for each entry point.
+    require(len(data) >= 64 and data[:2] == b"MZ", f"Missing DOS header in {path}")
+    pe = int.from_bytes(data[60:64], "little")
+    opt = pe + 24
+    require(pe >= 64 and opt + 70 <= len(data) and data[pe:pe + 4] == b"PE\0\0",
+            f"Missing PE header in {path}")
+    require(int.from_bytes(data[pe + 4:pe + 6], "little") == 0x8664,
+            f"Expected x86-64 machine in {path}")
+    size = int.from_bytes(data[pe + 20:pe + 22], "little")
+    require(size >= 70 and opt + size <= len(data)
+            and int.from_bytes(data[opt:opt + 2], "little") == 0x20B,
+            f"Invalid PE32+ header in {path}")
+    require(int.from_bytes(data[opt + 68:opt + 70], "little") == SUBSYSTEMS[path],
+            f"Wrong Windows subsystem in {path}")
+
+
+def smoke_test(tested):
+    require(sys.platform == "win32", "Use --smoke on Windows")
+    tested = tested.resolve()
+    with tempfile.TemporaryDirectory(prefix="MCA Selector check ") as folder:
+        root = Path(folder)
+        world = root / "test world"
+
+        def run(name, *args):
+            process = subprocess.run([tested / name, *args], cwd=root, timeout=60,
+                                     capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+            require(process.returncode == 0, f"{name} failed: {process.stderr!r}")
+
+        def snapshot():
+            return {p.relative_to(world): hashlib.sha256(p.read_bytes()).digest()
+                    for p in world.rglob("*") if p.is_file()}
+
+        run("mca-selector-cli.exe", "-m", "fixture", "-o", world, "--side", "1")
+        before = snapshot()
+        require(Path("region/r.0.0.mca") in before, "Test world has no region")
+        # Independent of either program's CSV and query implementation.
+        expected = {f"0;0;{x};{z}" for z in range(32) for x in range(32)
+                    if (193 * x + 317 * z) % 12000 < 1200}
+        for name in SUBSYSTEMS:
+            csv = root / (name + ".csv")
+            run(name, "-m", "select", "-w", world, "-q",
+                "Status = full AND InhabitedTime < 1200", "-o", csv)
+            rows = csv.read_text(encoding="utf8").splitlines()
+            require(len(rows) == len(expected) and set(rows) == expected,
+                    f"Unexpected selection in {name}")
+            require(snapshot() == before, f"{name} modified the test world")
+            print(f"{name} selected all {len(expected)} expected chunks without changing the world")
+
+
 def check(archive, tested):
     package = tomllib.loads((REPO / "rust/Cargo.toml").read_text(encoding="utf8"))["package"]
     tag = "v" + package["version"]
@@ -52,6 +106,8 @@ def check(archive, tested):
         notices = z.read(PREFIX + "THIRD-PARTY.txt").decode("utf8")
         refs = set(re.findall(r"^See (licenses/[\w.-]+\.txt)\.", notices, re.M))
         require(refs and "gpui " in notices and "plotters " in notices, "Incomplete notices")
+        require("licenses/minecraft-data.txt" in refs and "PrismarineJS minecraft-data " in notices,
+                "Missing minecraft-data attribution")
         sources = {"README.md", "LICENSE", "licenses/conic-worldmap.txt",
                    "licenses/mca-selector.txt"} | refs
         sources.update("docs/" + p.name for p in (REPO / "docs").glob("*.md"))
@@ -66,6 +122,7 @@ def check(archive, tested):
             if path.endswith(".md"):
                 guides[path] = data.decode("utf8")
             if path in BINARIES:
+                check_executable(data, path)
                 print(path, hashlib.sha256(data).hexdigest())
         for url in (f"download/{tag}/{archive.name}", f"tag/{tag}"):
             require(f"]({RELEASES}{url})" in guides["README.md"], f"README missing {url}")
@@ -79,5 +136,9 @@ if __name__ == "__main__":
     parser.add_argument("archive", type=Path)
     parser.add_argument("--tested", required=True, type=Path,
                         help="folder containing both previously tested Windows executables")
+    parser.add_argument("--smoke", action="store_true",
+                        help="run the trusted local --tested binaries on a disposable world")
     args = parser.parse_args()
     check(args.archive, args.tested)
+    if args.smoke:
+        smoke_test(args.tested)

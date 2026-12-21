@@ -50,9 +50,20 @@ try {
             foreach ($file in $files) {
                 $source = Get-Item -LiteralPath (Join-Path $out $file) -Force
                 if (!$source.Length -or $source.LinkType) { throw "Invalid package file $file" }
-                $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-                    $archive, $source.FullName, "MCA Selector/$file"
-                )
+                # Do not let checkout times or regenerated notices change the ZIP digest.
+                $entry = $archive.CreateEntry("MCA Selector/$file")
+                $entry.LastWriteTime = [DateTimeOffset]::new(1980, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
+                $inputStream = $source.OpenRead()
+                try {
+                    $outputStream = $entry.Open()
+                    try {
+                        $inputStream.CopyTo($outputStream)
+                    } finally {
+                        $outputStream.Dispose()
+                    }
+                } finally {
+                    $inputStream.Dispose()
+                }
             }
         } finally {
             $archive.Dispose()
