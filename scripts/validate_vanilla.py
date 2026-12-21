@@ -1,4 +1,4 @@
-"""Check disposable Rust outputs through a local Minecraft Java 26.3 installation.
+"""Check disposable Rust outputs through a local Minecraft Java installation.
 
 Requires a JDK 25, NumPy and nbtlib. Only the installed client and its
 libraries are used. No credentials, launcher profiles or saves are read.
@@ -16,6 +16,7 @@ import tempfile
 import nbtlib as nbt
 
 import validate_air
+import validate_biome_grids as grids
 from validate_anvil import REGION, parse, records
 from validate_layer_filters import coordinates, create
 import validate_mounts as mounts
@@ -23,15 +24,19 @@ import validate_shulkers as boxes
 from validate_scripts import canonical, run
 from validate_transfers import START, put, terrain
 
-CLIENT_SHA256 = "4508d006323f24fa02876310c192d739af56516eb259000ac50f0909a68c9a2d"
+CLIENT_SHA256 = {
+    "26.3": "4508d006323f24fa02876310c192d739af56516eb259000ac50f0909a68c9a2d",
+    "26.4": "14299f656b8cd21c26192296a43617c345479f7223e7e58b5383c90e3c459bb3",
+    "26.4.1": "32a48281531d930e37901a7dda4bfa945f4ad92cbd3bd00308bfcc63a52809a1",
+}
 
 
-def classpath(home):
-    version = home / "versions" / "26.3"
-    client = version / "26.3.jar"
-    if hashlib.sha256(client.read_bytes()).hexdigest() != CLIENT_SHA256:
-        raise ValueError("Expected the unmodified Minecraft Java Edition 26.3 client")
-    manifest = json.loads((version / "26.3.json").read_text(encoding="utf-8"))
+def classpath(home, release="26.3"):
+    version = home / "versions" / release
+    client = version / f"{release}.jar"
+    if hashlib.sha256(client.read_bytes()).hexdigest() != CLIENT_SHA256[release]:
+        raise ValueError(f"Expected the unmodified Minecraft Java Edition {release} client")
+    manifest = json.loads((version / f"{release}.json").read_text(encoding="utf-8"))
     jars = [client]
     for library in manifest["libraries"]:
         artifact = library["downloads"]["artifact"]
@@ -292,8 +297,92 @@ def check_entities(root, exe):
     print("Seven entity positions, a villager's home and both bed claims matched across the upgrade")
 
 
+def generate_grids(root, exe, release):
+    version = {"26.3": 5023, "26.4": 5136, "26.4.1": 5141}[release]
+    side = 4 if version == 5023 else 16
+    for size in (2, 3, 5):
+        folder = root / f"grid-{size}"
+        src = grids.sample(folder, version, side, grids.BIOMES[:size], "input")
+        original = (src / REGION).read_bytes()
+        selected = folder / "selected.csv"
+        run(exe, "-m", "select", "-w", src, "-q", "Status=full AND Border=8", "-o", selected)
+        assert selected.read_text().splitlines() == ["0;0;0;0"]
+        run(exe, "-m", "change", "-w", src, "-o", folder / "edited", "--fields", "Biome=swamp")
+        assert (src / REGION).read_bytes() == original
+
+    if version >= 5116:
+        generate_retrogen(root / "retrogen", exe, version)
+
+
+def generate_retrogen(root, exe, version):
+    row = grids.section(16, ["plains"])
+    row["noise_biomes"] = grids.section(4, ["desert"])["biomes"]
+    job = nbt.Compound(target_status=nbt.String("minecraft:full"),
+                       statuses_to_rerun=nbt.List([nbt.String("minecraft:biomes"),
+                                                  nbt.String("minecraft:terrain")]),
+                       has_below_zero_retrogen=nbt.Byte(1),
+                       missing_bedrock=nbt.LongArray([42]))
+    tag = nbt.File(dict(DataVersion=nbt.Int(version), xPos=nbt.Int(0), zPos=nbt.Int(0), yPos=nbt.Int(-4),
+                        status=nbt.String("minecraft:noise_biomes"), retrogen=job, sections=nbt.List([row])))
+    src, out = root / "input", root / "edited"
+    file, original = put(src, "region", tag, (0, 0))
+    run(exe, "-m", "change", "-w", src, "-o", out, "--fields", "PreventRetrogen=true,Biome=swamp")
+    assert file.read_bytes() == original
+    before, = records(file)
+    after, = records(out / REGION)
+    expected = parse(before[2])
+    expected["retrogen"] = nbt.Compound(target_status=nbt.String("minecraft:full"),
+                                         statuses_to_rerun=nbt.List([nbt.String("minecraft:biomes")]))
+    expected["sections"][0]["noise_biomes"] = grids.section(4, ["swamp"])["biomes"]
+    assert before[:2] == after[:2] and canonical(parse(after[2])) == canonical(expected)
+
+
+def check_retrogen(root):
+    # Compare the records Minecraft decoded and serialized with its own codecs.
+    for name, biome in [("input", "desert"), ("edited", "swamp")]:
+        src, = records(root / name / REGION)
+        resaved, = records(root / (name + "-resaved") / REGION)
+        expected, actual = parse(src[2]), parse(resaved[2])
+        assert actual["status"] == expected["status"] == "minecraft:noise_biomes"
+        assert canonical(actual["retrogen"]) == canonical(expected["retrogen"])
+        row, = (s for s in actual["sections"] if s["Y"] == 0)
+        assert row["noise_biomes"]["palette"] == ["minecraft:" + biome]
+        assert row["biomes"]["palette"] == ["minecraft:plains"]
+    print("Minecraft kept the pending biome conversion after below-zero generation was removed")
+
+
+def check_pending_grid(root, exe):
+    # This region was upgraded and written by the game, including its temporary
+    # plains sections and the original desert grid used by the next stage.
+    src, out = root / "pending", root / "changed"
+    shutil.copytree(root / "air-5023/resaved", src / "region")
+    original = (src / REGION).read_bytes()
+    status = "Status=noise_biomes"
+    for name, expression in [("desert", "Biome contains desert"),
+                             ("mixed", "Biome contains desert AND Palette contains glass"),
+                             ("full", 'Biome contains desert AND Custom = "return true"')]:
+        csv = root / f"{name}.csv"
+        run(exe, "-m", "select", "-w", src, "-q", f"{status} AND {expression}", "-o", csv)
+        assert csv.read_text().splitlines() == ["0;0;0;0"], expression
+    run(exe, "-m", "change", "-w", src, "-o", out, "--fields", "Biome=swamp")
+    before, = records(src / REGION)
+    after, = records(out / REGION)
+    assert before[:2] == after[:2]
+    expected = parse(before[2])
+    assert expected["status"] == "minecraft:noise_biomes"
+    assert expected["retrogen"]["statuses_to_rerun"] == ["minecraft:biomes"]
+    changed = 0
+    for row in expected["sections"]:
+        if "noise_biomes" in row:
+            row["noise_biomes"] = nbt.Compound(palette=nbt.List([nbt.String("minecraft:swamp")]))
+            changed += 1
+    assert changed and canonical(parse(after[2])) == canonical(expected)
+    assert (src / REGION).read_bytes() == original
+    print(f"Verified {changed} pending biome grids and generation metadata in a game-written chunk")
+
+
 def verify(args):
-    cp = classpath(args.minecraft)
+    cp = classpath(args.minecraft, args.version)
     java = shutil.which(args.java)
     if java is None:
         raise FileNotFoundError("Set --java to the Java executable in a JDK 25 installation")
@@ -303,6 +392,7 @@ def verify(args):
         player = generate_player(root)
         generate_entities(root, args.exe.resolve())
         generate_listeners(root, args.exe.resolve())
+        generate_grids(root, args.exe.resolve(), args.version)
         samples = [generate(root, args.exe.resolve(), shulkers, v) for v in (1343, 2230, 2730, 3465)]
         samples += [generate(root, args.exe.resolve(), mounted, v) for v in (1631, 2230, 2730, 3465)]
         for version in validate_air.VERSIONS:
@@ -317,6 +407,9 @@ def verify(args):
         assert result.stdout.count("Verified ") == len(samples)
         check_player(root, args.exe.resolve(), player)
         check_entities(root, args.exe.resolve())
+        if args.version != "26.3":
+            check_pending_grid(root, args.exe.resolve())
+            check_retrogen(root / "retrogen")
         assert all(text not in result.stdout for text in ("/WARN]", "/ERROR]", "Serialization errors"))
 
 
@@ -326,5 +419,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=Path)
     parser.add_argument("minecraft", type=Path, help="Game folder containing versions and libraries")
+    parser.add_argument("--version", choices=CLIENT_SHA256, default="26.3")
     parser.add_argument("--java", default="java", help="Path to java from a JDK 25 installation")
     verify(parser.parse_args())

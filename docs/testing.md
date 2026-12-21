@@ -42,17 +42,17 @@ Run `cargo test --release --locked --test tags` to exercise the single-chunk edi
 
 ## Block edits and Minecraft compatibility
 
-For an optional game-format check, install the unmodified Minecraft Java Edition 26.3 client locally. Use JDK 25, Python 3.11 or newer, nbtlib and NumPy. Point the command at the installation directory containing `versions` and `libraries`. The game files stay local.
+For an optional game-format check, install an unmodified Minecraft Java Edition client locally. The verifier defaults to 26.3. Append `--version 26.4` or `--version 26.4.1` to test either newer client. Use JDK 25, Python 3.11 or newer, nbtlib and NumPy. Point the command at the installation directory containing `versions` and `libraries`. The game files stay local.
 
 ```powershell
 python scripts/validate_vanilla.py PATH_TO_CLI "$env:APPDATA\.minecraft" --java "C:\path\to\jdk-25\bin\java.exe"
 ```
 
-The test builds eight temporary regions and changes them with the Rust CLI. It uses Minecraft’s region reader, data upgrades, chunk parser and block entity loaders to compare each edited chunk with a separate, untouched control. It then writes the upgraded chunks with Minecraft’s serializer, reopens them and checks the same data again. It never opens the saves directory. This checks how the game reads and writes the data. Support blocks, neighbor updates and gameplay still need testing in a running world.
+The test builds temporary regions and changes them with the Rust CLI. It uses Minecraft’s region reader, data upgrades, chunk parser and block entity loaders to compare each edited chunk with a separate, untouched control. It then writes the upgraded chunks with Minecraft’s serializer, reopens them and checks the same data again. It never opens the saves directory. This checks how the game reads and writes the data. Support blocks, neighbor updates and gameplay still need testing in a running world.
 
 The test also moves seven entities by two chunks east and three north. It compares importing before and after Minecraft upgrades the entities from DataVersion 3465. The two routes must produce identical typed NBT, including a phantom’s flight anchor, a villager’s sleeping position, a painting’s attachment point, a vex’s bound position, a turtle’s home, a bee’s hive and a pillager’s patrol target. Minecraft loads and repacks both bed records. The villager’s home memory and sleeping position must point to the claimed bed, and the adjacent bed must stay free. The source and destination files must remain byte-identical to their inputs.
 
-A separate 26.3 fixture links a warden, a sculk sensor and a trial spawner to an armor stand in the entity layer. Minecraft decodes the outputs of two imports, one at the original coordinates and one shifted two chunks east and three north. Both must retain the active and queued vibration, the external UUID, the explosion impact position and the trial spawner’s next and potential spawn positions. The links to the armor stand must use its new UUID.
+A separate fixture links a warden, a sculk sensor and a trial spawner to an armor stand in the entity layer. Minecraft decodes the outputs of two imports, one at the original coordinates and one shifted two chunks east and three north. Both must retain the active and queued vibration, the external UUID, the explosion impact position and the trial spawner’s next and potential spawn positions. The links to the armor stand must use its new UUID.
 
 Minecraft also reads a wandering trader’s offer in each copy. The price includes an Overworld compass and an End compass. A third compass is nested inside the result as the use remainder of a projectile in a bundled crossbow. The two Overworld targets must follow the move. The End target must keep its original coordinates.
 
@@ -76,7 +76,9 @@ Run `python scripts/validate_inventories.py PATH_TO_CLI` with nbtlib and NumPy t
 
 Run `python scripts/validate_biome_grids.py PATH_TO_CLI --jar PATH_TO_MCA_SELECTOR_2.9.jar --javafx MODULE_PATH` with NumPy, nbtlib and Pillow. This models a [reported rendering problem at biome boundaries](https://github.com/Querz/mcaselector/issues/619). The generated sections use 64 biome cells at DataVersion 5023 and 4,096 at DataVersion 5136. Each grid has variants with two, three and five biomes. Both renderers matched all five single-biome controls in both layouts.
 
-Preview 17 matched all 1,536 mixed pixels, selected the expected chunk in every case and matched the new color at every pixel after `Biome=swamp`. The verifier checks the resulting typed chunk, timestamp and source bytes. Java 2.9 matched 560 of 768 mixed pixels on the 64-cell layout and none on the 4,096-cell layout. This checks the [finer biome grid](https://www.minecraft.net/en-us/article/minecraft-java-edition-26-4) with generated data. Broader 26.4 save compatibility is still unverified.
+The current build also tests a 26.4.1 chunk awaiting conversion to the [finer biome grid](https://www.minecraft.net/en-us/article/minecraft-java-edition-26-4). Its temporary plains palette must never hide the saved biomes. All 2,304 mixed pixels matched before and after `Biome=swamp`. The verifier checks the selection, typed chunk, timestamp and source bytes. Java 2.9 matched 560 of 768 mixed pixels on the original 64-cell layout and none on the 4,096-cell layout.
+
+The game-format check above reads the three palette sizes before and after editing. Minecraft 26.3 verified 384 cells. Versions 26.4 and 26.4.1 each verified 24,576 cells. Both newer versions also wrote a chunk with ten pending biome grids. The verifier checks that the editor changes those grids and keeps the conversion scheduled. In a separate test Minecraft reopens a chunk after `PreventRetrogen` removes below-zero generation from a combined job. These checks cover generated data and the game’s save format. They do not exercise live terrain generation.
 
 The unrestricted `FixHeightmaps` checks compare compressed records and timestamps across 4,697 terrain chunks from FastAnvil, MCWorldLib, rust-anvil and LeafAnvil. They cover early generation stages, dry glow lichen and ladders, and 700 partially upgraded chunks with a single integer height array. The Rust tests also clear that array deliberately, verify its repair and remove water beneath glass to check the new height.
 

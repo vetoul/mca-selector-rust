@@ -30,19 +30,27 @@ def section(side, names):
     return n.Compound(Y=n.Byte(0), block_states=blocks, biomes=biomes)
 
 
-def sample(root, version, side, names, label):
+def sample(root, version, side, names, label, pending=False):
     folder = root / label
     (folder / REGION).parent.mkdir(parents=True)
-    doc = n.File(dict(DataVersion=n.Int(version), Status=n.String("minecraft:full"),
+    doc = n.File(dict(DataVersion=n.Int(version),
                       xPos=n.Int(0), yPos=n.Int(-4), zPos=n.Int(0),
                       sections=n.List([section(side, names)])))
+    doc["status" if version >= 5116 else "Status"] = n.String("minecraft:full")
+    if pending:
+        row = doc["sections"][0]
+        row["noise_biomes"] = row["biomes"]
+        row["biomes"] = section(16, ["plains"])["biomes"]
+        doc["status"] = n.String("minecraft:noise_biomes")
+        doc["retrogen"] = n.Compound(target_status=n.String("minecraft:full"),
+                                     statuses_to_rerun=n.List([n.String("minecraft:biomes")]))
     buf = io.BytesIO()
     doc.write(buf)
     (folder / REGION).write_bytes(fixture(buf.getvalue(), 0, 0))
     return folder
 
 
-def verify(root, rust, java, version, side):
+def verify(root, rust, java, version, side, pending=False):
     scope = root / "scope.csv"
     scope.write_text("0;0;0;0\n", encoding="ascii")
     colors = []
@@ -56,7 +64,7 @@ def verify(root, rust, java, version, side):
     assert len({tuple(img[8, 8]) for img in colors}) == len(colors)
     for size in (2, 3, 5):
         label = f"mix-{size}"
-        folder = sample(root, version, side, BIOMES[:size], label)
+        folder = sample(root, version, side, BIOMES[:size], label, pending)
         original = (folder / REGION).read_bytes()
         indices = np.arange(16) // (16 // side)
         expected = np.empty_like(colors[0])
@@ -75,7 +83,8 @@ def verify(root, rust, java, version, side):
         record, = records(result / REGION)
         assert before[:2] == record[:2]
         expected_doc = parse(before[2])
-        expected_doc["sections"][0] = section(side, ["swamp"])
+        key = "noise_biomes" if pending else "biomes"
+        expected_doc["sections"][0][key] = section(side, ["swamp"])["biomes"]
         assert canonical(parse(record[2])) == canonical(expected_doc)
         assert np.array_equal(render(rust, label + "-changed", result, scope), colors[2])
         print(f"Rust {version} with {size} biomes matched 256 pixels before and after editing")
@@ -103,3 +112,5 @@ if __name__ == "__main__":
     for version, side in ((5023, 4), (5136, 16)):
         with tempfile.TemporaryDirectory() as tmp:
             verify(Path(tmp), [args.exe.resolve()], java, version, side)
+    with tempfile.TemporaryDirectory() as tmp:
+        verify(Path(tmp), [args.exe.resolve()], None, 5141, 4, pending=True)

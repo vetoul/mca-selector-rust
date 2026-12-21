@@ -1,4 +1,4 @@
-// Optional integration test using the locally installed Java Edition 26.3.
+// Optional integration test using a local Java Edition client.
 // The Python runner supplies only disposable, generated copies. No game UI,
 // world session, login or server is started.
 import com.mojang.serialization.Lifecycle;
@@ -189,6 +189,45 @@ class VanillaCheck {
         System.out.println("Verified " + root + " with " + live.size() + " live block entities");
     }
 
+    private void verifyBiomeGrids() throws IOException {
+        int side = SharedConstants.getCurrentVersion().dataVersion().version() >= 5116 ? 16 : 4;
+        var names = List.of("plains", "badlands", "swamp", "jungle", "desert");
+        int checked = 0;
+        for (int size : List.of(2, 3, 5)) {
+            for (String folder : List.of("input", "edited")) {
+                var path = Path.of("grid-" + size, folder, "region");
+                var chunk = read(path, false);
+                check(chunk.chunkStatus() == net.minecraft.world.level.chunk.status.ChunkStatus.FULL, path);
+                var section = chunk.sectionData().stream().filter(s -> s.y() == 0).findFirst().orElseThrow();
+                var grid = section.chunkSection().getBiomes();
+                for (int y = 0; y < side; y++) {
+                    for (int z = 0; z < side; z++) {
+                        for (int x = 0; x < side; x++) {
+                            var actual = grid.get(x, y, z).unwrapKey().orElseThrow().identifier();
+                            var expected = folder.equals("edited") ? "swamp" : names.get((x + 3 * z + y) % size);
+                            check(actual.getPath().equals(expected), actual);
+                            checked++;
+                        }
+                    }
+                }
+            }
+        }
+        System.out.println("Minecraft decoded " + checked + " biome cells across three palettes before and after editing");
+    }
+
+    private void verifyRetrogen() throws IOException {
+        if (SharedConstants.getCurrentVersion().dataVersion().version() < 5116) return;
+        var root = Path.of("retrogen");
+        for (String name : List.of("input", "edited")) {
+            var chunk = read(root.resolve(name).resolve("region"), false);
+            var resaved = Files.createDirectories(root.resolve(name + "-resaved").resolve("region"));
+            try (var file = region(resaved); var output = file.getChunkDataOutputStream(origin)) {
+                NbtIo.write(chunk.write(), output);
+            }
+            check(read(resaved, false).chunkStatus() == chunk.chunkStatus(), name);
+        }
+    }
+
     private static void checkAirSections(SerializableChunkData chunk, int version) {
         int low = version < 2834 ? 0 : -4;
         int high = version < 2834 ? 15 : 5;
@@ -339,6 +378,8 @@ class VanillaCheck {
                         Path.of("upgraded", name + "-poi.dat"));
                 verifyHomes(points, name.equals("moved") ? new BlockPos(93, 93, 74) : new BlockPos(61, 93, 122));
             }
+            test.verifyBiomeGrids();
+            test.verifyRetrogen();
             test.verifyListeners(Path.of("copy"), new Vec3(61.5, 93.25, 122.75));
             test.verifyListeners(Path.of("shift"), new Vec3(93.5, 93.25, 74.75));
             System.out.println("Minecraft decoded copied and shifted listeners, impact positions, trades and trial spawners");
