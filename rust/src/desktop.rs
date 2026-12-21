@@ -25,6 +25,8 @@ use std::{
 mod compact_layout;
 #[path = "coordinates.rs"]
 mod coordinates;
+#[path = "error_details.rs"]
+mod error_details;
 #[path = "field_editor.rs"]
 mod field_editor;
 #[path = "field_preview.rs"]
@@ -829,23 +831,7 @@ impl Studio {
     }
 
     fn run_job(&mut self, cmd: Command, selection: Arc<Selection>) {
-        let label = match cmd {
-            Command::Reload => "Reloading world…",
-            Command::Dimension => "Switching dimension…",
-            Command::Demo => "Preparing generated terrain…",
-            Command::Open => "Opening world…",
-            Command::Save => "Saving selection…",
-            Command::Image => "Writing image…",
-            Command::TrimMatches | Command::Delete => "Creating trimmed copy…",
-            Command::ExportMatches => "Copying matching chunks…",
-            Command::Export => "Copying selected chunks…",
-            Command::Source => "Reading import source…",
-            Command::Paste => "Importing to a new copy…",
-            Command::Swap => "Swapping chunks in a new copy…",
-            Command::Compact => "Repacking the world…",
-            Command::Warm => "Caching terrain…",
-            Command::Change(_) => "Applying changes to a new copy…",
-        };
+        let label = cmd.progress_label();
         let world = self.world.clone();
         let display = self.display;
         let tools = self.tools.clone();
@@ -1639,17 +1625,15 @@ impl Render for Studio {
             } else {
                 ACCENT
             })))
-            .child(
-                div()
-                    .flex_1()
-                    .truncate()
-                    .when(self.error, |d| d.text_color(rgb(0xffaaaa)))
-                    .child(tr(&status).to_owned()),
-            )
+            .child(error_details::message(
+                &status,
+                self.error && !self.busy,
+                cx,
+            ))
             .when(self.scan.is_some() || self.can_cancel_save(), |bar| {
                 bar.child(button(cx, "Cancel  ·  Esc", Action::CancelJob, false))
             })
-            .when(loaded, |d| {
+            .when(loaded && !self.error, |d| {
                 d.child(div().child(info))
                     .child(div().ml_4().text_color(rgb(ACCENT)).child(tr(
                         if self.camera.region_mode() {

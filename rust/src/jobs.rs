@@ -240,6 +240,27 @@ impl ChangeScope {
 }
 
 impl Command {
+    pub fn progress_label(self) -> &'static str {
+        match self {
+            Self::Reload => "Reloading world…",
+            Self::Dimension => "Switching dimension…",
+            Self::Demo => "Preparing generated terrain…",
+            Self::Open => "Opening world…",
+            Self::Save => "Saving selection…",
+            Self::Image => "Writing image…",
+            Self::TrimMatches => "Creating copy without matches…",
+            Self::Delete => "Creating copy without selection…",
+            Self::ExportMatches => "Copying matching chunks…",
+            Self::Export => "Copying selected chunks…",
+            Self::Source => "Reading import source…",
+            Self::Paste => "Importing to a new copy…",
+            Self::Swap => "Swapping chunks in a new copy…",
+            Self::Compact => "Repacking the world…",
+            Self::Warm => "Caching terrain…",
+            Self::Change(_) => "Applying changes to a new copy…",
+        }
+    }
+
     pub fn writes(self) -> bool {
         !matches!(
             self,

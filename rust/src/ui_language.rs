@@ -77,6 +77,7 @@ const LABELS: &[(&str, &str)] = &[
     ("Swap two selected chunks", "menu.tools.swap_chunks"),
     ("CHANGE CHUNK DATA", "menu.tools.change_fields"),
     ("Cancel", "button.cancel"),
+    ("Error", "dialog.error.title"),
     ("Delete", "dialog.filter_chunks.delete"),
     ("VALUE", "dialog.edit_array.value"),
     ("MAP VIEW", "menu.view"),
@@ -433,6 +434,55 @@ mod tests {
             assert!(apply.contains(tr("Apply overlay")));
             assert!(change.contains(tr("Selection only")));
             assert!(change.contains(tr("Whole dimension")));
+        }
+        set(0);
+    }
+
+    #[test]
+    fn desktop_commands_and_selection_errors_have_localized_labels() {
+        use super::{ChangeScope, Command, set, tr};
+        for (i, language) in LANGUAGES.iter().enumerate() {
+            set(i);
+            for command in [
+                Command::Open,
+                Command::Demo,
+                Command::Reload,
+                Command::Dimension,
+                Command::Save,
+                Command::Export,
+                Command::ExportMatches,
+                Command::TrimMatches,
+                Command::Delete,
+                Command::Image,
+                Command::Source,
+                Command::Paste,
+                Command::Compact,
+                Command::Warm,
+                Command::Swap,
+                Command::Change(ChangeScope::Selected),
+                Command::Change(ChangeScope::Dimension),
+            ] {
+                let key = command.progress_label();
+                assert!(!tr(key).trim().is_empty());
+                assert_eq!(tr(key) == key, i == 0, "{} {key}", language.code);
+            }
+            assert_ne!(
+                tr(Command::TrimMatches.progress_label()),
+                tr(Command::Delete.progress_label()),
+                "{}",
+                language.code
+            );
+            for key in [
+                "Enter a radius between 0 and 128 chunks",
+                "Enter a radius above zero to grow the selection",
+                "No chunks matched the filter",
+                "Select exactly two existing chunks to swap",
+                "Select exactly one existing chunk to inspect",
+                "Place copied chunks on the map first",
+            ] {
+                assert_eq!(tr(key) == key, i == 0, "{} {key}", language.code);
+            }
+            assert!(tr("Enter a radius between 0 and 128 chunks").contains("128"));
         }
         set(0);
     }

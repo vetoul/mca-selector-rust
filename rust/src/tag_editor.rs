@@ -929,17 +929,18 @@ impl Studio {
                     .child(edit),
             )
             .child(
-                div()
+                row()
                     .bg(rgb(PANEL))
                     .px_5()
-                    .py_2()
+                    .h(px(36.))
+                    .flex_none()
                     .text_size(px(13.))
-                    .truncate()
-                    .text_color(rgb(if self.error { 0xffaaaa } else { ACCENT }))
-                    .child(
-                        self.save_status()
-                            .unwrap_or_else(|| tr(&self.status).to_owned()),
-                    ),
+                    .text_color(rgb(ACCENT))
+                    .child(error_details::message(
+                        self.save_status().as_deref().unwrap_or(&self.status),
+                        self.error && !self.busy,
+                        cx,
+                    )),
             )
             .into_any_element()
     }

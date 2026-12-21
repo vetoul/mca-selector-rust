@@ -631,3 +631,59 @@ fn compact_intersection_in_every_language() -> Result<()> {
         Ok(())
     })
 }
+
+#[test]
+#[ignore = "requires Windows and a GPU for native GPUI frame readback"]
+fn compact_errors_in_every_language() -> Result<()> {
+    compact_window("MCA_SELECTOR_ERROR_FRAMES", |cx, handle, output| {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("Isles");
+        mca_selector::fixture::generate(&dir, 1, false)?;
+        let world = Arc::new(World::open(&dir)?);
+        let mut selection = Selection::default();
+        selection.set(0, 0, true);
+        let doc = mca_selector::tags::Document::open(&world, &selection)?;
+        for (i, lang) in crate::language::LANGUAGES.iter().enumerate() {
+            cx.update_window(handle, |root, window, cx| -> Result<()> {
+                let studio = root.downcast::<Studio>().unwrap();
+                for screen in ["map", "nbt"] {
+                    studio.update(cx, |s, _| {
+                        ui_language::set(i);
+                        s.map.style.level = 1;
+                        s.accept_index(world.clone());
+                        s.camera.fit(&world);
+                        s.inspector = (screen == "nbt").then(|| Editor::new(doc.clone()));
+                        s.status = if screen == "map" {
+                            "Select exactly two existing chunks to swap".into()
+                        } else {
+                            format!("NBT / {} / sections[0].Y\nInt", "世界abc".repeat(90))
+                        };
+                        s.error = true;
+                    });
+                    window.draw(cx).clear(cx);
+                    window.draw(cx).clear(cx);
+                    let frame = window.render_to_image()?;
+                    // The Details button must leave a visible hit target
+                    // beside a long unbroken path, even at minimum size.
+                    let (w, h) = frame.dimensions();
+                    let fill = frame
+                        .rows()
+                        .skip((h * 94 / 100) as usize)
+                        .flatten()
+                        .filter(|pixel| pixel.0[..3] == [0x46, 0x2f, 0x39])
+                        .count();
+                    ensure!(
+                        fill > (w / 4) as usize,
+                        "{} {screen} has {fill} button pixels",
+                        lang.code
+                    );
+                    if let Some(dir) = &output {
+                        frame.save(dir.join(format!("{screen}-{}.png", lang.code)))?;
+                    }
+                }
+                Ok(())
+            })??;
+        }
+        Ok(())
+    })
+}

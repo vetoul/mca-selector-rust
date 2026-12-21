@@ -8,6 +8,8 @@ Independent checks include Java 2.9 CSV comparisons, cross-codec reads, renderer
 
 ## Desktop workflows
 
+Run `cargo test --release --locked --bin mca-selector compact_errors_in_every_language -- --ignored --nocapture` to check **Details** beside a translated selection error and a long NBT error at 880 × 680. Set `MCA_SELECTOR_ERROR_FRAMES` to a new folder to keep the 38 frames. The default suite clicks the buttons in GPUI’s test environment, checks that **Back** keeps the previous clipboard and verifies that **Copy full message** copies the entire original error after the status changes.
+
 Run `cargo test --release --locked --bin mca-selector placement_on_clean_exit -- --ignored --nocapture` to check window settings across two hidden Windows sessions. The first session resizes the window and quits. The second reads its saved bounds and simulates a disconnected monitor. Both use a temporary settings folder. The default suite also checks negative screen coordinates, maximized restore bounds and smaller work areas.
 
 Run `cargo test --release --locked --test sampling -- --ignored --nocapture` on a Windows desktop with Direct3D 11. A hidden window checks 36,864 nearest-neighbor samples against a reference at two texture atlas positions. It also checks that a cropped block boundary stays sharp until smoothing is enabled.
