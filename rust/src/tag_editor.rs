@@ -357,12 +357,19 @@ impl Editor {
             Tool::Page(step) => {
                 let root = self.doc.get(self.layer, &self.path)?;
                 let count = self.count(&root);
-                self.page = self
+                let page = self
                     .page
                     .saturating_add_signed(step)
                     .min(count.saturating_sub(1) / PAGE);
-                if self.marked.count > 0 {
+                if self.page == page {
                     return Ok(());
+                }
+                self.page = page;
+                if self.marked.count > 1 {
+                    return Ok(());
+                }
+                if let Some(index) = self.marked.change_page(page) {
+                    return self.apply(Tool::Row(index), input);
                 }
                 if !matches!(root.as_ref(), Value::Compound(_)) {
                     jump.clear();
@@ -404,6 +411,10 @@ impl Editor {
                         text.clear();
                         return Ok(());
                     };
+                    // Ctrl-click can leave a single row on another page.
+                    if self.marked.count == 1 {
+                        self.page = active / PAGE;
+                    }
                     *jump = active.to_string();
                     *name = jump.clone();
                     *text = if let (Some(layout), Value::LongArray(words)) =

@@ -23,12 +23,26 @@ pub(super) struct Rows {
     pub ranges: Vec<Range<usize>>,
     pub count: usize,
     anchor: usize,
+    parked: Option<usize>,
 }
 
 impl Rows {
     pub fn clear(&mut self) {
         self.ranges.clear();
         self.count = 0;
+        self.parked = None;
+    }
+
+    /// Keep a single off-page row as an anchor for Shift/Ctrl, never an edit target.
+    /// Return its index when paging back so the editor can reload the value.
+    pub fn change_page(&mut self, page: usize) -> Option<usize> {
+        debug_assert!(self.count <= 1);
+        if self.count == 1 {
+            let index = self.ranges[0].start;
+            self.clear();
+            self.parked = Some(index);
+        }
+        self.parked.filter(|i| i / super::PAGE == page)
     }
 
     pub fn contains(&self, index: usize) -> bool {
@@ -38,6 +52,12 @@ impl Rows {
 
     pub fn select(&mut self, tool: Pick, index: usize, len: usize) -> Option<usize> {
         debug_assert!(index < len);
+        if let Some(previous) = self.parked.take()
+            && matches!(tool, Pick::Extend | Pick::Toggle)
+        {
+            self.toggle(previous);
+            self.anchor = previous;
+        }
         if self.count == 0 || !matches!(tool, Pick::Extend) {
             self.anchor = index;
         }
@@ -124,10 +144,24 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn array_picks_span_pages_without_overriding_text_shortcuts(cx: &mut gpui::TestAppContext) {
-        use super::super::{Editor, Studio, Tool};
-        use gpui::{Modifiers, point, px};
+    use super::super::{Editor, Studio, Tool};
+    use gpui::{Modifiers, point, px};
+
+    fn words(state: &Editor) -> Vec<i64> {
+        let data = state.doc.get("region", &state.path).unwrap();
+        let Value::LongArray(a) = data.as_ref() else {
+            panic!("missing array")
+        };
+        a.to_vec()
+    }
+
+    fn array_view(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        gpui::Entity<Studio>,
+        &mut gpui::VisualTestContext,
+    ) {
         use mca_selector::{fixture, selection::Selection, tags::Document, world::World};
         use std::sync::Arc;
         let temp = tempfile::tempdir().unwrap();
@@ -140,20 +174,83 @@ mod tests {
         editor.path = ["sections", "0", "block_states", "data"]
             .map(String::from)
             .to_vec();
-        let words = |state: &Editor| {
-            let data = state.doc.get("region", &state.path).unwrap();
-            let Value::LongArray(a) = data.as_ref() else {
-                panic!("missing array")
-            };
-            a.to_vec()
-        };
-        let before = words(&editor);
         let (view, cx) = cx.add_window_view(|win, cx| {
             let mut studio = Studio::empty(None, win, cx);
             studio.world = Some(Arc::new(world));
             studio.inspector = Some(editor);
             studio
         });
+        (temp, view, cx)
+    }
+
+    #[gpui::test]
+    fn off_page_rows_are_range_anchors_only(cx: &mut gpui::TestAppContext) {
+        let (_world, view, cx) = array_view(cx);
+        cx.simulate_keystrokes("home pagedown");
+        for key in ["delete", "ctrl-x", "ctrl-c"] {
+            cx.simulate_keystrokes(key);
+            view.read_with(cx, |s, _| {
+                let e = s.inspector.as_ref().unwrap();
+                assert!(s.error && !e.dirty(), "{key} acted on a hidden row");
+                assert!(e.selected.is_none() && !e.can_set());
+                assert!(e.clipboard.is_none());
+                assert_eq!(e.marked.count, 0);
+                assert!(s.tags.index.is_empty() && s.tags.value.is_empty());
+            });
+        }
+        cx.simulate_keystrokes("pageup");
+        view.read_with(cx, |s, _| {
+            let e = s.inspector.as_ref().unwrap();
+            assert_eq!(e.selected.as_deref(), Some("0"));
+            assert!(e.can_set());
+            assert_eq!(s.tags.value, format!("{}L", words(e)[0]));
+        });
+        cx.simulate_keystrokes("pagedown shift-down");
+        view.read_with(cx, |s, _| {
+            let e = s.inspector.as_ref().unwrap();
+            assert_eq!(e.marked.count, 11);
+            assert_eq!(e.marked.ranges[0], 0..11);
+        });
+        cx.simulate_keystrokes("home pagedown");
+        for count in [2, 1] {
+            cx.simulate_click(
+                point(px(60.), px(254.)),
+                Modifiers {
+                    control: true,
+                    ..Default::default()
+                },
+            );
+            view.read_with(cx, |s, _| {
+                let e = s.inspector.as_ref().unwrap();
+                assert_eq!(e.marked.count, count);
+                assert!(e.marked.contains(0));
+                assert_eq!(e.marked.contains(12), count == 2);
+                assert_eq!(e.page, count - 1);
+                assert!(!s.error && !e.dirty());
+            });
+        }
+        view.update(cx, |s, cx| {
+            s.tags.bits = "5".into();
+            s.tag_action(Tool::Split(true));
+            cx.notify();
+        });
+        cx.simulate_keystrokes("home pagedown enter");
+        view.read_with(cx, |s, _| {
+            assert!(s.editing.is_none());
+            assert!(!s.inspector.as_ref().unwrap().can_set());
+        });
+        cx.simulate_keystrokes("shift-down");
+        view.read_with(cx, |s, _| {
+            let e = s.inspector.as_ref().unwrap();
+            assert_eq!(e.marked.count, 11);
+            assert!(e.can_set());
+        });
+    }
+
+    #[gpui::test]
+    fn array_picks_span_pages_without_overriding_text_shortcuts(cx: &mut gpui::TestAppContext) {
+        let (_world, view, cx) = array_view(cx);
+        let before = view.read_with(cx, |s, _| words(s.inspector.as_ref().unwrap()));
         cx.simulate_keystrokes("home shift-down");
         cx.simulate_click(
             point(px(60.), px(294.)),
