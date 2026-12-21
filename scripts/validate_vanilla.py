@@ -134,20 +134,24 @@ def check_player(root, exe, original):
     print("Player position and spawn matched in both dimensions before and after the game upgrade")
 
 
-def move_entities(root, exe, entities):
+def move_entities(root, exe, entities, points):
     """Run a horizontal import between two newly generated inputs."""
     src, dst, out = root / "src", root / "dst", root / "out"
     level = terrain(*START)
     level["DataVersion"] = entities["DataVersion"]
     files = [put(src, "region", level, START), put(src, "entities", entities, START),
-             put(dst, "region", terrain(1, 1), (1, 1))]
+             put(src, "poi", points, START), put(dst, "region", terrain(1, 1), (1, 1))]
     run(exe, "-m", "import", "-w", dst, "--source-world", src, "--x-offset", "2",
         "--z-offset", "-3", "-o", out)
     for file, data in files:
         assert file.read_bytes() == data
-    (slot, _, record), = records(out / "entities/r.0.0.mca")
-    assert slot == END[0] + END[1] * 32
-    return parse(record)
+
+    def read(layer):
+        (slot, _, record), = records(out / layer / "r.0.0.mca")
+        assert slot == END[0] + END[1] * 32
+        return parse(record)
+
+    return read("entities"), read("poi")
 
 
 def generate_entities(root, exe):
@@ -158,9 +162,12 @@ def generate_entities(root, exe):
     def triple(prefix):
         return {prefix + key: nbt.Int(v) for key, v in zip("XYZ", [61, 93, 122], strict=True)}
 
+    home = nbt.Compound({"dimension": nbt.String("minecraft:overworld"),
+                         "pos": nbt.IntArray([61, 93, 122])})
+    memories = nbt.Compound({"minecraft:home": nbt.Compound({"value": home})})
     mobs = [
         mob("phantom", **triple("A")),
-        mob("villager", **triple("Sleeping")),
+        mob("villager", Brain=nbt.Compound({"memories": memories}), **triple("Sleeping")),
         mob("painting", **triple("Tile")),
         mob("vex", **triple("Bound")),
         mob("turtle", **triple("HomePos")),
@@ -169,22 +176,40 @@ def generate_entities(root, exe):
     ]
     old = nbt.File({"DataVersion": nbt.Int(3465), "Position": nbt.IntArray(START),
                     "Entities": nbt.List(mobs)})
-    old.save(root / "old/stationary.dat", gzipped=True)
-    move_entities(root / "legacy", exe, old).save(root / "old/moved.dat", gzipped=True)
+    beds = nbt.List([
+        nbt.Compound({"type": nbt.String("minecraft:home"), "pos": nbt.IntArray([x, 93, 122]),
+                      "free_tickets": nbt.Int(tickets)})
+        for x, tickets in [(61, 0), (60, 1)]
+    ])
+    section = nbt.Compound({"Valid": nbt.Byte(1), "Records": beds})
+    points = nbt.File({"DataVersion": old["DataVersion"], "Sections": nbt.Compound({"5": section})})
+    moved, moved_points = move_entities(root / "legacy", exe, old, points)
+    for name, entities, poi in [("stationary", old, points), ("moved", moved, moved_points)]:
+        entities.save(root / "old" / f"{name}.dat", gzipped=True)
+        poi.save(root / "old" / f"{name}-poi.dat", gzipped=True)
 
 
 def check_entities(root, exe):
     # Minecraft upgrades both records. The move must commute with that upgrade.
     start = nbt.load(root / "upgraded/stationary.dat")
     want = nbt.load(root / "upgraded/moved.dat")
-    moved = move_entities(root / "modern", exe, start)
+    points = nbt.load(root / "upgraded/stationary-poi.dat")
+    want_points = nbt.load(root / "upgraded/moved-poi.dat")
+    moved, moved_points = move_entities(root / "modern", exe, start, points)
     fields = ["anchor_pos", "sleeping_pos", "block_pos", "bound_pos", "home_pos", "hive_pos", "patrol_target"]
     for key, old, new, actual in zip(fields, start["Entities"], want["Entities"], moved["Entities"], strict=True):
         assert list(old[key]) == [61, 93, 122], key
         assert list(new[key]) == [93, 93, 74], key
         assert canonical(actual) == canonical(new), (key, actual, new)
     assert canonical(moved) == canonical(want)
-    print("Seven entity positions and targets matched before and after the game upgrade")
+    assert canonical(moved_points) == canonical(want_points)
+    villager = moved["Entities"][1]
+    home = villager["Brain"]["memories"]["minecraft:home"]["value"]
+    assert home["dimension"] == "minecraft:overworld"
+    claimed, free = moved_points["Sections"]["5"]["Records"]
+    assert (claimed["free_tickets"], free["free_tickets"]) == (0, 1)
+    assert list(home["pos"]) == list(villager["sleeping_pos"]) == list(claimed["pos"])
+    print("Seven entity positions, a villager's home and both bed claims matched across the upgrade")
 
 
 def verify(args):

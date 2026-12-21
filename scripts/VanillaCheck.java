@@ -22,10 +22,13 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
+import net.minecraft.nbt.NbtOps;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.util.Util;
 import net.minecraft.util.datafix.DataFixTypes;
 import net.minecraft.util.datafix.DataFixers;
+import net.minecraft.world.entity.ai.village.poi.PoiSection;
+import net.minecraft.world.entity.ai.village.poi.PoiTypes;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
@@ -176,7 +179,22 @@ class VanillaCheck {
         System.out.println("Verified " + root + " with " + live.size() + " live block entities");
     }
 
-    private static void upgrade(DataFixTypes type, Path input, Path output) throws IOException {
+    private static void verifyHomes(CompoundTag chunk, BlockPos bed) {
+        var access = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
+        var ops = access.createSerializationContext(NbtOps.INSTANCE);
+        var tag = chunk.getCompoundOrEmpty("Sections").getCompoundOrEmpty("5");
+        var section = PoiSection.Packed.CODEC.parse(ops, tag).getOrThrow().unpack(() -> {});
+        check(section.isValid(), tag);
+        // Unpacking indexes by position. Repacking must retain both distinct homes.
+        var expected = new HashMap<>(Map.of(bed, 0, bed.west(), 1));
+        for (var record : section.pack().records()) {
+            check(record.poiType().is(PoiTypes.HOME), record.pos());
+            check(Integer.valueOf(record.freeTickets()).equals(expected.remove(record.pos())), record.pos());
+        }
+        check(expected.isEmpty(), expected);
+    }
+
+    private static CompoundTag upgrade(DataFixTypes type, Path input, Path output) throws IOException {
         var record = NbtIo.readCompressed(input, NbtAccounter.create(1 << 20));
         int version = record.getInt("DataVersion").orElseThrow();
         var updated = type.updateToCurrentVersion(DataFixers.getDataFixer(), record, version);
@@ -185,6 +203,7 @@ class VanillaCheck {
         try (var out = Files.newOutputStream(output, java.nio.file.StandardOpenOption.CREATE_NEW)) {
             NbtIo.writeCompressed(updated, out);
         }
+        return updated;
     }
 
     public static void main(String[] args) throws IOException {
@@ -195,8 +214,11 @@ class VanillaCheck {
             String player = "00000000-0000-0002-0000-000000000003.dat";
             upgrade(DataFixTypes.PLAYER, Path.of("old/playerdata").resolve(player),
                     Path.of("upgraded/players/data").resolve(player));
-            for (String file : List.of("stationary.dat", "moved.dat")) {
-                upgrade(DataFixTypes.ENTITY_CHUNK, Path.of("old").resolve(file), Path.of("upgraded").resolve(file));
+            for (String name : List.of("stationary", "moved")) {
+                upgrade(DataFixTypes.ENTITY_CHUNK, Path.of("old", name + ".dat"), Path.of("upgraded", name + ".dat"));
+                var points = upgrade(DataFixTypes.POI_CHUNK, Path.of("old", name + "-poi.dat"),
+                        Path.of("upgraded", name + "-poi.dat"));
+                verifyHomes(points, name.equals("moved") ? new BlockPos(93, 93, 74) : new BlockPos(61, 93, 122));
             }
             for (String sample : args) {
                 check(sample.matches("(shulkers|mounted)-[0-9]{4}"), sample);
