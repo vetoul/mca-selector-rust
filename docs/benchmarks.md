@@ -320,6 +320,21 @@ $common = @{Jar=$jar; Rust=$exe; BaselineRust=$previous; Threads=1; Runs=6}
 
 Add `--diamond-benchmark DIR0` to the [MCWorldLib validation command](testing.md#imports-and-split-worlds) with the first output directory. Pass the last three output directories to `python scripts/palette_fixture.py 1.19.4.mca --lichen DIR1 --caves DIR2 --both DIR3` to verify every CSV in those runs.
 
+### Checking every packed block index
+
+A `#Blocks` count now checks every stored index even when all or none of a section’s block types match the filter. For common layouts the counter checks several indices per word. Uniform sections without packed data still return immediately.
+
+On the same 1,967-chunk MCWorldLib sample, the following medians include startup and output with one worker. Each row used one warmup pair and 12 timed pairs, alternating launch order. NumPy and nbtlib independently decoded the indices. All 52 pairs matched those totals. The absent-block control took 1.39 ms longer with the added validation.
+
+| Block | Count | [Before](https://github.com/vetoul/mca-selector-rust/commit/16ad646) | Checked |
+|---|---:|---:|---:|
+| Stone | 17,622,689 | 144.10 ms | 107.49 ms |
+| Diamond ore | 3,669 | 114.02 ms | 105.59 ms |
+| Air | 89,749,093 | 133.57 ms | 111.82 ms |
+| Barrier | 0 | 104.52 ms | 105.91 ms |
+
+Run `python scripts/benchmark_counts.py PREVIOUS_CLI CHECKED_CLI PATH_TO_MCWORLDLIB_SAMPLE` with Python 3.11 or later. The script verifies the pinned files, benchmarks a temporary copy and checks its bytes again. The baseline is the Rust executable used for the palette searches above. The checked CLI SHA-256 was `bbd8f222c0243bee63948067ecd4771a540a721194a95717b0105905dec9890c`.
+
 ## Import safety and speed
 
 A separate zero-offset import used 16,384 generated terrain chunks, four processing workers, two writers and a fresh destination containing one empty region file outside the import area. Java 2.9 skips destinations with no region files. Six timed runs per build followed a warmup. Each trial checked region names, slots, timestamps and decoded NBT, reusing verified file hashes when outputs matched exactly.

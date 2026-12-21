@@ -10,6 +10,9 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+#[path = "block_totals.rs"]
+mod totals;
+
 type Tags = HashMap<String, Value>;
 type Point = (i32, i32);
 
@@ -618,37 +621,6 @@ impl<'a, T> States<'a, T> {
         Ok(view)
     }
 
-    pub(crate) fn count(&self, hits: &[bool]) -> Result<i64> {
-        ensure!(hits.len() == self.palette.len(), "palette length changed");
-        if hits.iter().all(|&v| v) {
-            return Ok(4096);
-        }
-        if !hits.iter().any(|&v| v) {
-            return Ok(0);
-        }
-        if self.words.len() == 256 {
-            // Four bits per index. A byte holds two independent indices in
-            // both layouts. Invalid entries must fail even on the last byte.
-            const INVALID: u32 = 4097;
-            let mut table = [INVALID; 16];
-            for (slot, &hit) in table.iter_mut().zip(hits) {
-                *slot = u32::from(hit);
-            }
-            let mut total = 0u32;
-            for word in self.words {
-                for b in word.to_ne_bytes() {
-                    total += table[(b & 15) as usize] + table[(b >> 4) as usize];
-                }
-            }
-            ensure!(total < INVALID, "invalid packed block index");
-            return Ok(i64::from(total));
-        }
-        let mut total = 0;
-        for i in 0..4096 {
-            total += i64::from(hits[self.index(i)?]);
-        }
-        Ok(total)
-    }
     pub fn index(&self, i: usize) -> Result<usize> {
         conic_worldmap::decode_block_index(self.words, self.palette.len(), i)
             .context("invalid packed block index")

@@ -81,6 +81,8 @@ Run `python scripts/validate_banners.py PATH_TO_CLI PATH_TO_LEGACY_JSON` to chec
 
 Run `python scripts/validate_heads.py PATH_TO_CLI PATH_TO_LEGACY_JSON` with the same PrismarineJS registry. It checks the six skull types on floors and walls, owner data during 24 changes of mount, 144 type changes and 144 extended IDs. It also checks unknown types, missing records, custom entities and overlapping replacements.
 
+Run `cargo test --release --locked --lib blocks::totals` to check packed block counts. The tests exercise compact and padded sections from 4 to 12 bits, invalid codes near word boundaries and in the last slot, unused padding and palettes in which all, none or some entries match. See [count benchmarks](benchmarks.md#checking-every-packed-block-index) for the independent NumPy comparison.
+
 ## Images and scripts
 
 With Pillow 10 or newer installed, use `python scripts/validate_overlays.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar --javafx $mods` to compare decoded RGBA pixels across full and sparse selections, a reversed hue range, and a slice above the terrain.
