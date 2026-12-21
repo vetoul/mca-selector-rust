@@ -579,6 +579,9 @@ impl Studio {
                                     Action::Script(ScriptTarget::Overlay),
                                     false,
                                 ))
+                                .when(ScriptTarget::Overlay.body(&self.map.data).is_some(), |p| {
+                                    p.child(button(cx, "Save script as…", Action::SaveScript(ScriptTarget::Overlay), false))
+                                })
                             })
                             .child(hint(if blocks {
                                 "Separate block IDs with commas."

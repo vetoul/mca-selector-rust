@@ -118,6 +118,17 @@ impl Studio {
                     Action::Script(ScriptTarget::Change),
                     false,
                 ))
+                .when(
+                    ScriptTarget::Change.body(&self.tools.fields).is_some(),
+                    |p| {
+                        p.child(button(
+                            cx,
+                            "Save script as…",
+                            Action::SaveScript(ScriptTarget::Change),
+                            false,
+                        ))
+                    },
+                )
                 .child(button(
                     cx,
                     "Create missing fields",

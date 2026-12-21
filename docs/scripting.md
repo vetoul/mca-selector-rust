@@ -6,6 +6,8 @@
 
 The native [Rhai](https://github.com/rhaiscript/rhai) engine runs a fresh scope for each generated chunk. Use reviewed local scripts only. Choose **Options → Load filter script**, **Tools → Load change script** or **View → Overlay → Script → Load overlay script**. Review the file in your text editor before choosing the run, save or apply button. Script overlays last for the session.
 
+To edit a loaded script, click its field. **Shift+Enter** adds a line. Use **Save script as…** next to the load control and choose a new filename. Saving writes the script body as UTF-8, keeping indentation and line endings and omitting the editor’s `Script:` prefix for filters and changes. You can save an unfinished draft without running it. Reopening a file checks syntax. The file must be nonempty and at most 64 KiB.
+
 ```powershell
 ./mca-selector-cli.exe -m select -w WorldCopy --filter-script visits.rhai -o visits.csv
 ./mca-selector-cli.exe -m change -w WorldCopy -s visits.csv --change-script update.rhai -o NewWorld

@@ -5,7 +5,7 @@ use anyhow::{Context, Result, ensure};
 use fastnbt::Value;
 use rhai::{AST, Dynamic, Engine, EvalAltResult, Scope};
 use std::{
-    io::Read,
+    io::{Read, Write},
     path::Path,
     sync::{Arc, LazyLock, Mutex},
 };
@@ -32,12 +32,27 @@ pub fn read_file(path: &Path) -> Result<String> {
     let text = std::str::from_utf8(&bytes)
         .context("Expected UTF-8 script text")?
         .trim_start_matches('\u{feff}');
+    validate_text(text)?;
+    Ok(text.to_owned())
+}
+
+/// Save a draft as a new UTF-8 file without compiling or running it.
+pub fn save_file(path: &Path, text: &str) -> Result<()> {
+    validate_text(text)?;
+    crate::write_progress::WriteProgress::default().save_file(path, |out| {
+        out.write_all(text.as_bytes())?;
+        out.sync_all()?;
+        Ok(())
+    })
+}
+
+fn validate_text(text: &str) -> Result<()> {
     ensure!(
         text.len() <= 65536 && !text.trim().is_empty(),
         "Expected a script up to 64 KiB"
     );
     ensure!(!text.contains('\0'), "Script contains a NUL byte");
-    Ok(text.to_owned())
+    Ok(())
 }
 
 const CHANGE_LIMIT: usize = 1024 * 1024;

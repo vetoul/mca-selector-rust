@@ -22,6 +22,39 @@ pub enum ScriptTarget {
     Overlay,
 }
 
+impl ScriptTarget {
+    // Filter and change fields include a command prefix. Only remove the
+    // single separator the loader adds, retaining the author's indentation.
+    pub fn body(self, field: &str) -> Option<&str> {
+        let source = match self {
+            Self::Filter | Self::Change => {
+                let body = field.trim_start().strip_prefix("Script:")?;
+                body.strip_prefix(' ').unwrap_or(body)
+            }
+            Self::Overlay => field,
+        };
+        (!source.trim().is_empty()).then_some(source)
+    }
+
+    pub fn save(self, source: &str) -> Result<Update> {
+        let name = match self {
+            Self::Filter => "filter.rhai",
+            Self::Change => "change.rhai",
+            Self::Overlay => "overlay.rhai",
+        };
+        let Some(path) = rfd::FileDialog::new()
+            .set_title(tr("Save script as…"))
+            .set_file_name(name)
+            .add_filter("Rhai / Groovy / TXT", &["rhai", "groovy", "txt"])
+            .save_file()
+        else {
+            return Ok(Update::Cancelled);
+        };
+        mca_selector::script::save_file(&path, source)?;
+        Ok(Update::Done(crate::desktop::saved_message(&path)))
+    }
+}
+
 pub fn load_script(target: ScriptTarget) -> Result<Update> {
     let Some(path) = rfd::FileDialog::new()
         .set_title(tr("Open a local script"))
@@ -30,7 +63,11 @@ pub fn load_script(target: ScriptTarget) -> Result<Update> {
     else {
         return Ok(Update::Cancelled);
     };
-    let source = mca_selector::script::read_file(&path)?;
+    open_script(target, &path)
+}
+
+fn open_script(target: ScriptTarget, path: &Path) -> Result<Update> {
+    let source = mca_selector::script::read_file(path)?;
     // Parse now to report syntax errors. Evaluation is always a separate action.
     let content = match target {
         ScriptTarget::Filter => {
@@ -685,6 +722,52 @@ fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn standalone_scripts_round_trip_without_running_or_overwriting() -> Result<()> {
+        use ScriptTarget::{Change, Filter, Overlay};
+        use mca_selector::script::{read_file, save_file};
+        let folder = tempfile::tempdir()?;
+        for (i, (target, body)) in [
+            (
+                Filter,
+                "  // 雪\r\nregion.getLong(\"InhabitedTime\") < 1200\r\n",
+            ),
+            (
+                Change,
+                "\t// 🌲\r\nregion.putLong(\"InhabitedTime\", 17);\r\n",
+            ),
+            (Overlay, "  // visits\nregion.getLong(\"InhabitedTime\")\n"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let file = folder.path().join(format!("試験 {i}.rhai"));
+            save_file(&file, body)?;
+            let Update::Script(_, content, _) = open_script(target, &file)? else {
+                panic!("Expected a standalone script");
+            };
+            let source = target.body(&content).unwrap();
+            assert_eq!(source, body);
+            assert!(save_file(&file, "different").is_err());
+            assert_eq!(read_file(&file)?, body);
+            let dest = folder.path().join(format!("edited {i}.rhai"));
+            save_file(&dest, source)?;
+            assert_eq!(std::fs::read(dest)?, body.as_bytes());
+        }
+        assert_eq!(Filter.body("InhabitedTime < 1200"), None);
+        assert_eq!(Change.body("Script:   "), None);
+        assert_eq!(Overlay.body("Script: "), Some("Script: "));
+        let draft = folder.path().join("draft.rhai");
+        for invalid in ["", "\0", "  ", &"雪".repeat(22000)] {
+            assert!(save_file(&draft, invalid).is_err());
+            assert!(!draft.exists());
+        }
+        save_file(&draft, "let a = ")?;
+        assert_eq!(read_file(&draft)?, "let a = ");
+        assert_eq!(std::fs::read_dir(folder.path())?.count(), 7);
+        Ok(())
+    }
+
     #[test]
     fn input_picker_prefers_custom_saves_and_falls_back_without_creating_paths() -> Result<()> {
         let temp = tempfile::tempdir()?;

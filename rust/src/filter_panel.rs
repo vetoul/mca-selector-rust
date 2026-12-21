@@ -237,7 +237,18 @@ impl Studio {
                     "Load filter script…",
                     Action::Script(ScriptTarget::Filter),
                     false,
-                ));
+                ))
+                .when(
+                    ScriptTarget::Filter.body(&self.filter.query).is_some(),
+                    |p| {
+                        p.child(button(
+                            cx,
+                            "Save script as…",
+                            Action::SaveScript(ScriptTarget::Filter),
+                            false,
+                        ))
+                    },
+                );
         } else if changed {
             panel = panel.child(
                 div()

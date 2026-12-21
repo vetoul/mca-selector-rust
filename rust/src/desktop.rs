@@ -174,6 +174,7 @@ enum Action {
     Job(Command),
     LoadSelection(Combine),
     Script(ScriptTarget),
+    SaveScript(ScriptTarget),
     Sum,
     CopySum,
     Screenshot,
@@ -913,6 +914,16 @@ impl Studio {
                         preferences::Defaults::save_language(lang.code)?;
                         Ok(Update::Done("Ready".into()))
                     });
+                }
+            }
+            Action::SaveScript(target) => {
+                let field = match target {
+                    ScriptTarget::Filter => &self.filter.query,
+                    ScriptTarget::Change => &self.tools.fields,
+                    ScriptTarget::Overlay => &self.map.data,
+                };
+                if let Some(source) = target.body(field).map(str::to_owned) {
+                    self.start("Save script as…", move || target.save(&source));
                 }
             }
             Action::Script(target) => {
