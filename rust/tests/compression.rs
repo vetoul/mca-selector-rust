@@ -202,3 +202,40 @@ fn only_open_payloads_that_can_still_affect_the_result() -> Result<()> {
     assert!(run("InhabitedTime > 0 AND Compression = GZIP").is_err());
     Ok(())
 }
+
+#[test]
+fn skip_excluded_sidecar_payloads_at_coordinates_without_terrain() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    fs::create_dir(root.join("region"))?;
+    fs::create_dir(root.join("entities"))?;
+    let mut terrain = Writer::create(&root.join("region/r.0.0.mca"))?;
+    terrain.push(0, 0, &fixture::chunk(0, 0, false)?)?;
+    terrain.finish()?;
+    let mut file = Writer::create(&root.join("entities/r.0.0.mca"))?;
+    file.push(1, 0, &[0, 0, 0, 2, 1, 0])?; // damaged GZIP stream
+    let pigs = fastnbt::nbt!({"Entities":[{"id":"minecraft:pig"}]});
+    file.push(2, 0, &encode_as(&fastnbt::to_bytes(&pigs)?, 2)?)?;
+    file.finish()?;
+    let world = World::open(root)?;
+    let csv = |s| Query::parse(s)?.select(&world, None);
+    let mut expected = Selection::default();
+    expected.set(2, 0, true);
+    for q in [
+        "Entities contains pig AND Compression = ZLIB",
+        "Compression != GZIP AND #Entities > 0",
+        "#Entities > 0 AND Circle contains 2;0;0",
+        "!(Compression = GZIP OR #Entities = 0)",
+    ] {
+        assert_eq!(csv(q)?, expected, "{q}");
+    }
+    expected.set(1, 0, true);
+    assert_eq!(csv("#Entities > 0 OR Compression = GZIP")?, expected);
+    assert_eq!(
+        csv("Circle contains 1;0;0 OR Entities contains pig")?,
+        expected
+    );
+    assert!(csv("Compression = GZIP AND #Entities > 0").is_err());
+    assert!(csv("Circle contains 1;0;0 AND Entities contains pig").is_err());
+    Ok(())
+}

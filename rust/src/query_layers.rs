@@ -1,7 +1,7 @@
 //! A Java selection CSV can include coordinates without terrain. Load the
 //! other Anvil layers lazily and share each reader with the terrain scan.
-use super::{Mask, Reader, Record, Region, World};
-use anyhow::Result;
+use super::{Mask, Op, Phase, Reader, Record, Region, Test, World};
+use anyhow::{Context, Result};
 use std::collections::BTreeSet;
 
 pub(super) fn extra_regions(world: &World) -> BTreeSet<Region> {
@@ -58,9 +58,77 @@ impl<'a> Sidecar<'a> {
     }
 }
 
+impl super::Expr {
+    /// Without terrain, Java treats some missing numbers as zero and others
+    /// (including xPos) as absent even for !=. An entity or POI record may
+    /// still decide the answer at this coordinate.
+    pub(super) fn vacant(
+        &self,
+        x: i32,
+        z: i32,
+        available: Phase,
+        extra: Option<&Record>,
+    ) -> Result<Option<bool>> {
+        self.resolve(&|_, test| {
+            Ok(match test {
+                Test::Names(field, op, _) if field == "entities" => (available == Phase::Full)
+                    .then(|| extra.map_or(matches!(op, Op::Ne | Op::None), |r| test.matches(r))),
+                Test::Number(field, op, value) if field == "#entities" => (available
+                    == Phase::Full)
+                    .then(|| extra.map_or_else(|| op.compare(0, *value), |r| test.matches(r))),
+                Test::Number(field, op @ (Op::Eq | Op::Ne), _) if field == "compression" => {
+                    (available >= Phase::Compression)
+                        .then(|| extra.map_or(*op == Op::Ne, |r| test.matches(r)))
+                }
+                Test::Custom(..) => Some(false),
+                Test::Names(_, op, _) => Some(matches!(op, Op::Ne | Op::None)),
+                Test::Number(field, op, value) => Some(match field.as_str() {
+                    "border" => op.compare(9, *value),
+                    "inhabitedtime" | "lastupdate" | "lightpopulated" | "#tileentities"
+                    | "#protoentities" => op.compare(0, *value),
+                    _ => false,
+                }),
+                Test::Circle(..) | Test::Selection(..) => Some(test.position(x, z)),
+            })
+        })
+    }
+}
+
 impl super::Query {
-    /// Fill ungenerated slots for CLI interchange only. Avoid walking all
-    /// 1,024 slots in sparse regions when the result is known from the query.
+    /// Resolve coordinates before opening sidecars. With no position filter
+    /// a single evaluation can decide the entire mask at once.
+    fn classify_vacant(
+        &self,
+        pos: Region,
+        mask: Mask,
+        result: &mut Mask,
+        phase: Phase,
+    ) -> Result<Mask> {
+        if mask.is_empty() {
+            return Ok(mask);
+        }
+        if !self.needs.positions {
+            return match self.expr.vacant(0, 0, phase, None)? {
+                None => Ok(mask),
+                Some(hit) => {
+                    if hit {
+                        *result = mask;
+                    }
+                    Ok(Mask::default())
+                }
+            };
+        }
+        let mut pending = mask;
+        for i in mask.indices() {
+            let (x, z) = pos.chunk(i);
+            if let Some(hit) = self.expr.vacant(x, z, phase, None)? {
+                result.set(i, hit);
+                pending.set(i, false);
+            }
+        }
+        Ok(pending)
+    }
+
     pub(super) fn vacant_slots(
         &self,
         mask: Mask,
@@ -68,18 +136,11 @@ impl super::Query {
         poi: &mut Sidecar<'_>,
         check: impl Fn() -> Result<()>,
     ) -> Result<Mask> {
-        let mut result = Mask::default();
-        if mask.is_empty() {
-            return Ok(result);
-        }
         let pos = entities.region;
-        if self.needs.positions {
-            for i in mask.indices() {
-                let (x, z) = pos.chunk(i);
-                result.set(i, self.expr.vacant(x, z, None));
-            }
-        } else if self.expr.vacant(0, 0, None) {
-            result = mask;
+        let mut result = Mask::default();
+        let pending = self.classify_vacant(pos, mask, &mut result, Phase::Position)?;
+        if pending.is_empty() {
+            return Ok(result);
         }
         let methods = self.needs.layer_methods;
         let counts = self.needs.entities && (self.needs.counts || self.needs.entity_names);
@@ -94,14 +155,26 @@ impl super::Query {
                 *word |= extra;
             }
         }
+        self.classify_vacant(
+            pos,
+            pending.intersect(occupied.inverted()),
+            &mut result,
+            Phase::Full,
+        )?;
         let (mut buf, mut data) = (Vec::new(), Vec::new());
-        for i in mask.intersect(occupied).indices() {
+        for i in pending.intersect(occupied).indices() {
             check()?;
             let (x, z) = pos.chunk(i);
             let mut rec = Record::empty(entities.world, x, z);
             if methods {
                 entities.add_method(i, &mut rec)?;
                 poi.add_method(i, &mut rec)?;
+                if counts
+                    && let Some(hit) = self.expr.vacant(x, z, Phase::Compression, Some(&rec))?
+                {
+                    result.set(i, hit);
+                    continue;
+                }
             }
             if counts && let Some(reader) = entities.get(i)? {
                 let (_, bytes) = reader.decode_view(i, &mut buf, &mut data)?;
@@ -110,7 +183,12 @@ impl super::Query {
                     self.needs.entity_names,
                 )?);
             }
-            result.set(i, self.expr.vacant(x, z, Some(&rec)));
+            result.set(
+                i,
+                self.expr
+                    .vacant(x, z, Phase::Full, Some(&rec))?
+                    .context("missing sidecar filter data")?,
+            );
         }
         Ok(result)
     }

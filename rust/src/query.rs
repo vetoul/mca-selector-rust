@@ -619,63 +619,42 @@ impl Test {
     }
 }
 impl Expr {
-    /// Java's selection CSV can include unused slots. Missing NBT fields
-    /// such as xPos have no numeric value, even for a != comparison.
-    fn vacant(&self, x: i32, z: i32, extra: Option<&Record>) -> bool {
-        match self {
-            Self::Not(a) => !a.vacant(x, z, extra),
-            Self::And(a, b) => a.vacant(x, z, extra) && b.vacant(x, z, extra),
-            Self::Or(a, b) => a.vacant(x, z, extra) || b.vacant(x, z, extra),
-            Self::Test(_, test) => match test {
-                Test::Custom(..) => false,
-                Test::Names(field, op, _) => {
-                    if field == "entities"
-                        && let Some(r) = extra
-                    {
-                        test.matches(r)
-                    } else {
-                        matches!(op, Op::Ne | Op::None)
-                    }
+    fn evaluate(&self, r: &Record, available: Phase) -> Result<Option<bool>> {
+        self.resolve(&|required, test| {
+            if required > available {
+                return Ok(None);
+            }
+            Ok(Some(match test {
+                Test::Custom(on, program) => {
+                    *on == program.test(
+                        r.root.as_ref().context("Missing script input")?,
+                        r.entities.as_ref(),
+                        r.poi.as_ref(),
+                        (r.x, r.z),
+                    )?
                 }
-                Test::Number(field, op, value) => match field.as_str() {
-                    "compression" => match op {
-                        Op::Eq | Op::Ne => extra.map_or(*op == Op::Ne, |r| test.matches(r)),
-                        _ => false,
-                    },
-                    "#entities" => extra.map_or_else(|| op.compare(0, *value), |r| test.matches(r)),
-                    "border" => op.compare(9, *value),
-                    "inhabitedtime" | "lastupdate" | "lightpopulated" | "#tileentities"
-                    | "#protoentities" => op.compare(0, *value),
-                    _ => false,
-                },
-                Test::Circle(..) | Test::Selection(..) => test.position(x, z),
-            },
-        }
+                _ => test.matches(r),
+            }))
+        })
     }
     /// None means the result depends on data we have not read yet. Either
     /// operand may decide AND or OR, regardless of the user's clause order.
-    fn evaluate(&self, r: &Record, available: Phase) -> Result<Option<bool>> {
+    fn resolve(
+        &self,
+        leaf: &impl Fn(Phase, &Test) -> Result<Option<bool>>,
+    ) -> Result<Option<bool>> {
         Ok(match self {
-            Self::Test(required, _) if *required > available => None,
-            Self::Test(_, Test::Custom(on, program)) => Some(
-                *on == program.test(
-                    r.root.as_ref().context("Missing script input")?,
-                    r.entities.as_ref(),
-                    r.poi.as_ref(),
-                    (r.x, r.z),
-                )?,
-            ),
-            Self::Test(_, test) => Some(test.matches(r)),
-            Self::Not(a) => a.evaluate(r, available)?.map(|v| !v),
-            Self::And(a, b) => match a.evaluate(r, available)? {
+            Self::Test(phase, test) => leaf(*phase, test)?,
+            Self::Not(a) => a.resolve(leaf)?.map(|v| !v),
+            Self::And(a, b) => match a.resolve(leaf)? {
                 Some(false) => Some(false),
-                Some(true) => b.evaluate(r, available)?,
-                None => b.evaluate(r, available)?.filter(|v| !*v),
+                Some(true) => b.resolve(leaf)?,
+                None => b.resolve(leaf)?.filter(|v| !*v),
             },
-            Self::Or(a, b) => match a.evaluate(r, available)? {
+            Self::Or(a, b) => match a.resolve(leaf)? {
                 Some(true) => Some(true),
-                Some(false) => b.evaluate(r, available)?,
-                None => b.evaluate(r, available)?.filter(|v| *v),
+                Some(false) => b.resolve(leaf)?,
+                None => b.resolve(leaf)?.filter(|v| *v),
             },
         })
     }
@@ -773,9 +752,7 @@ impl Query {
         let projection = palettes::Projection::for_query(self);
         let extra = if all_slots
             && (self.needs.positions
-                || self.needs.layer_methods
-                || self.needs.entities
-                || self.expr.vacant(0, 0, None))
+                || self.expr.vacant(0, 0, Phase::Position, None)? != Some(false))
         {
             layers::extra_regions(world)
         } else {

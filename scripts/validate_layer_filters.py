@@ -73,6 +73,8 @@ def cases():
     all_slots = {(x, z) for x in range(64) for z in range(32)}
     gzip_slots = row(0, 5, 6, 7, 35, 37, 38, 39, 43)
     zlib_slots = row(1, 4, 34, 36)
+    # At x = 36, the entity chunk has one pig, ZLIB and no terrain.
+    center = row(36)
     pigs = row(*(offset + i for offset in (0, 32) for i in (2, 4, 5, 8, 10, 11)))
     return {
         "Compression = GZIP": gzip_slots,
@@ -84,6 +86,12 @@ def cases():
         "#Entities > 0": pigs,
         "Entities contains pig": pigs,
         "Compression = GZIP AND Entities contains pig": gzip_slots & pigs,
+        "Entities contains pig AND Compression = ZLIB": pigs & zlib_slots,
+        "#Entities > 0 OR Compression = GZIP": pigs | gzip_slots,
+        "!(Compression = GZIP OR #Entities = 0)": pigs - gzip_slots,
+        "#Entities > 0 AND Circle contains \"36;0;0\"": pigs & center,
+        "Circle contains \"36;0;0\" OR Compression = GZIP": center | gzip_slots,
+        "InhabitedTime > 0 AND Entities contains pig": row(2, 4, 5, 10, 11),
     }
 
 
@@ -105,6 +113,7 @@ def main():
             for name, cmd in tools.items():
                 output = root / f"{name}{i}.csv"
                 run(*cmd, "-m", "select", "-w", world, "-q", query, "-o", output)
+                assert output.is_file(), (name, query, "missing CSV")
                 actual = coordinates(output)
                 assert expected == actual, (name, query, len(actual), sorted(expected ^ actual)[:10])
             print(query, len(expected), "coordinates matched", flush=True)
