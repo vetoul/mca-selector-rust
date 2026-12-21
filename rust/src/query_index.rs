@@ -138,6 +138,10 @@ enum Column {
     // that mask so a missing field never widens a column or compares true.
     Partial(Box<(Mask, Column)>),
     Constant(i64),
+    // Store the origin only after checking every occupied TAG_Int against
+    // its slot. The terrain header alone cannot answer an NBT predicate.
+    X(i64),
+    Z(i64),
     Bytes(i64, Box<[u8]>),
     Shorts(i64, Box<[u16]>),
     Ints(i64, Box<[u32]>),
@@ -175,22 +179,46 @@ impl Column {
         }
     }
 
-    fn pack_present(occupied: Mask, missing: Mask, row: Box<Row>) -> Self {
-        if missing.is_empty() {
-            return Self::pack(occupied, row);
-        }
+    fn pack_present(
+        field: &str,
+        region: Region,
+        occupied: Mask,
+        missing: Mask,
+        row: Box<Row>,
+    ) -> Self {
         let present = occupied.intersect(missing.inverted());
         if present.is_empty() {
             return Self::Absent;
         }
-        Self::Partial(Box::new((present, Self::pack(present, row))))
+        let column = match field {
+            "xpos"
+                if present
+                    .indices()
+                    .all(|i| row[i] == i64::from(region.chunk(i).0)) =>
+            {
+                Self::X(i64::from(region.chunk(0).0))
+            }
+            "zpos"
+                if present
+                    .indices()
+                    .all(|i| row[i] == i64::from(region.chunk(i).1)) =>
+            {
+                Self::Z(i64::from(region.chunk(0).1))
+            }
+            _ => Self::pack(present, row),
+        };
+        if present == occupied {
+            column
+        } else {
+            Self::Partial(Box::new((present, column)))
+        }
     }
 
     fn heap_bytes(&self) -> usize {
         match self {
             Self::Absent => 0,
             Self::Partial(data) => size_of_val(data.as_ref()) + data.1.heap_bytes(),
-            Self::Constant(_) => 0,
+            Self::Constant(_) | Self::X(_) | Self::Z(_) => 0,
             Self::Bytes(_, row) => size_of_val(row.as_ref()),
             Self::Shorts(_, row) => size_of_val(row.as_ref()),
             Self::Ints(_, row) => size_of_val(row.as_ref()),
@@ -307,6 +335,28 @@ impl Column {
                     Mask::default()
                 }
             }
+            Self::X(x) => {
+                // Every 32-bit row has the same horizontal pattern.
+                let mut row = 0u64;
+                for dx in 0..32 {
+                    row |= u64::from(matches(x + dx)) << dx;
+                }
+                active.intersect(Mask([row | (row << 32); 16]))
+            }
+            Self::Z(z) => {
+                // Each word represents two consecutive rows.
+                let row = |dz| {
+                    if matches(z + dz) {
+                        u64::from(u32::MAX)
+                    } else {
+                        0
+                    }
+                };
+                active.intersect(Mask(std::array::from_fn(|word| {
+                    let dz = word as i64 * 2;
+                    row(dz) | (row(dz + 1) << 32)
+                })))
+            }
             Self::Bytes(base, row) => {
                 collect(occupied, active, matches, |i| *base + i64::from(row[i]))
             }
@@ -380,7 +430,9 @@ impl Capture<'_> {
         let packed = rows
             .0
             .into_iter()
-            .map(|(name, row, missing)| (name, Column::pack_present(mask, missing, row)))
+            .map(|(name, row, missing)| {
+                (name, Column::pack_present(name, region, mask, missing, row))
+            })
             .collect::<Vec<_>>();
         let selected = Column::evaluate(mask, mask, self.expr, &|field| {
             &packed.iter().find(|(name, _)| *name == field).unwrap().1
@@ -546,6 +598,58 @@ impl FilterIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coordinate_columns_only_encode_verified_slots() {
+        let region = Region(-12, 31);
+        let sparse = Mask([0x8000_0001_aaa1_00c0; 16]);
+        for (field, axis) in [("xpos", 0), ("zpos", 1)] {
+            let coord = |i| {
+                let (x, z) = region.chunk(i);
+                i64::from([x, z][axis])
+            };
+            for occupied in [Mask::FULL, sparse] {
+                let mut row = Box::new(std::array::from_fn(coord));
+                let absent = occupied.indices().nth(4).unwrap();
+                let mut missing = Mask::default();
+                missing.set(absent, true);
+                let dense =
+                    Column::pack_present(field, region, occupied, Mask::default(), row.clone());
+                assert_eq!(dense.heap_bytes(), 0);
+                assert!(matches!(dense, Column::X(_) | Column::Z(_)));
+                row[absent] = i64::from(i32::MAX);
+                let nullable = Column::pack_present(field, region, occupied, missing, row.clone());
+                let unusual =
+                    Column::pack_present(field, region, occupied, Mask::default(), row.clone());
+                assert!(unusual.heap_bytes() > 0);
+                for op in [Op::Eq, Op::Ne, Op::Lt, Op::Le, Op::Gt, Op::Ge] {
+                    for t in [
+                        i64::MIN,
+                        coord(0),
+                        coord(546),
+                        coord(1023),
+                        i64::from(i32::MAX),
+                        i64::MAX,
+                    ] {
+                        for active in [occupied, occupied.intersect(Mask([0xdead_beef; 16]))] {
+                            let mut expected = Mask::default();
+                            for i in active.indices() {
+                                expected.set(i, op.compare(coord(i), t));
+                            }
+                            assert_eq!(dense.select(occupied, active, op, t), expected);
+                            expected.set(absent, false);
+                            assert_eq!(nullable.select(occupied, active, op, t), expected);
+                            expected.set(
+                                absent,
+                                active.contains(absent) && op.compare(row[absent], t),
+                            );
+                            assert_eq!(unusual.select(occupied, active, op, t), expected);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn every_stage_distinguishes_bare_and_namespaced_spellings() {

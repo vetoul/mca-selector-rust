@@ -503,6 +503,42 @@ fn time_combined_edits() -> Result<()> {
     time_scale_filters(cases, verify_ticks)
 }
 
+#[test]
+#[ignore = "requires a generated --side 64 fixture at MCA_SELECTOR_SCALE_FIXTURE"]
+fn time_coordinate_edits() -> Result<()> {
+    // Check every slot against the independently generated rectangle. Moving
+    // a threshold across zero exercises both positive and negative regions.
+    let cases = [
+        (-700, -500, 250, 710),
+        (-1024, -1024, 1024, 1024),
+        (0, 0, 1, 1),
+        (-999, -874, -127, -18),
+        (-13, -14, 16, 15),
+        (1023, 1023, 1024, 1024),
+        (0, -1024, 1024, 1024),
+        (-1024, 0, 1024, 1024),
+        (1120, 1291, 1130, 1400),
+        (-1024, -1024, 1023, 1023),
+        (-501, -424, 362, 42),
+    ]
+    .into_iter()
+    .map(|(left, top, right, bottom)| {
+        (
+            format!("xPos >= {left} AND zPos >= {top} AND xPos < {right} AND zPos < {bottom}"),
+            (left..right, top..bottom),
+        )
+    });
+    time_scale_filters(cases, |world, selected, (xs, zs)| {
+        for (&region, occupied) in &world.regions {
+            let mask = selected.mask(region);
+            for slot in occupied.indices() {
+                let (x, z) = region.chunk(slot);
+                assert_eq!(mask.contains(slot), xs.contains(&x) && zs.contains(&z));
+            }
+        }
+    })
+}
+
 fn verify_ticks(world: &World, selected: &Selection, expected: std::ops::Range<i64>) {
     for (&region, occupied) in &world.regions {
         let row = selected.mask(region);

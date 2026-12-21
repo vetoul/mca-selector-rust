@@ -25,18 +25,30 @@ fn change_activity_range() -> Result<()> {
 #[test]
 #[ignore = "Requires a generated 12 or 64 region side fixture and a Windows GPU"]
 fn search_generation_status() -> Result<()> {
-    measure(Exercise::Status)
+    measure(Exercise::Search(Search::Status))
 }
 
 #[test]
 #[ignore = "Requires a generated 12 or 64 region side fixture and a Windows GPU"]
 fn search_combined_filters() -> Result<()> {
-    measure(Exercise::Combined)
+    measure(Exercise::Search(Search::Combined))
+}
+
+#[test]
+#[ignore = "Requires a generated 12 or 64 region side fixture and a Windows GPU"]
+fn search_stored_coordinates() -> Result<()> {
+    measure(Exercise::Search(Search::Coordinates))
+}
+
+#[derive(Clone, Copy)]
+enum Search {
+    Combined,
+    Coordinates,
+    Status,
 }
 
 enum Exercise {
-    Combined,
-    Status,
+    Search(Search),
     Zoom,
     Pan,
     Range,
@@ -45,7 +57,7 @@ enum Exercise {
 fn measure(exercise: Exercise) -> Result<()> {
     let path = std::env::var("MCA_SELECTOR_BENCH_WORLD")?;
     let world = Arc::new(World::open(std::path::Path::new(&path))?);
-    if matches!(exercise, Exercise::Status | Exercise::Combined) {
+    if matches!(exercise, Exercise::Search(_)) {
         ensure!(
             matches!(world.regions.len(), 144 | 4096),
             "Use a 12 or 64 region side fixture"
@@ -106,8 +118,8 @@ fn measure(exercise: Exercise) -> Result<()> {
                     })
                 })?;
                 match exercise {
-                    Exercise::Status | Exercise::Combined => {
-                        return filter_searches(cx, handle, world, &changes, matches!(exercise, Exercise::Combined)).await;
+                    Exercise::Search(search) => {
+                        return filter_searches(cx, handle, world, &changes, search).await;
                     }
                     Exercise::Pan => return pan_views(cx, handle, world, &changes).await,
                     Exercise::Range => return change_ranges(cx, handle, world, &changes).await,
@@ -357,27 +369,34 @@ async fn filter_searches(
     handle: AnyWindowHandle,
     world: Arc<World>,
     changes: &async_channel::Receiver<()>,
-    combined: bool,
+    search: Search,
 ) -> Result<()> {
     use mca_selector::query::syntax::STATUS_NAMES;
     use rule_builder::{Edit, Pick};
     use status_picker::Choice;
-    // The generated world has only full chunks. Independently reconstruct
-    // the less-visited half and verify all selected coordinates after drawing.
-    let mut less_visited = Selection::default();
-    let total = if combined {
+    // The generated world has only full chunks. Reconstruct the requested
+    // subset independently and verify every coordinate after drawing.
+    let subset = !matches!(search, Search::Status);
+    let mut expected_mask = Selection::default();
+    let total = if subset {
         for (&region, occupied) in &world.regions {
             let mut selected = *occupied;
             for i in occupied.indices() {
                 let (x, z) = region.chunk(i);
-                let ticks = (193 * i64::from(x) + 317 * i64::from(z)).rem_euclid(12000);
-                selected.set(i, ticks < 6000);
+                let include = match search {
+                    Search::Coordinates => x >= -7 && z < 6,
+                    Search::Combined => {
+                        (193 * i64::from(x) + 317 * i64::from(z)).rem_euclid(12000) < 6000
+                    }
+                    Search::Status => unreachable!(),
+                };
+                selected.set(i, include);
             }
             if !selected.is_empty() {
-                less_visited.regions.insert(region, selected);
+                expected_mask.regions.insert(region, selected);
             }
         }
-        world.count_selected(&less_visited)
+        world.count_selected(&expected_mask)
     } else {
         world.count
     };
@@ -402,9 +421,9 @@ async fn filter_searches(
                 s.count,
                 s.status
             );
-            if combined && expected != 0 {
+            if subset && expected != 0 {
                 ensure!(
-                    s.selected.as_ref() == &less_visited,
+                    s.selected.as_ref() == &expected_mask,
                     "Wrong selection after {name}"
                 );
             }
@@ -426,7 +445,16 @@ async fn filter_searches(
         let (start, progress) = cx.update_window(handle, |root, win, cx| {
             let studio = root.downcast::<Studio>().unwrap();
             studio.update(cx, |s, cx| {
-                if combined {
+                if matches!(search, Search::Coordinates) {
+                    s.filter.query = match run {
+                        0 | 4 | 8 => "xPos >= -7 AND zPos < 6",
+                        2 | 6 | 10 => "!(xPos < -7 OR zPos >= 6)",
+                        _ => "zPos < 6 AND xPos >= -7 AND zPos >= 6",
+                    }
+                    .into();
+                    return;
+                }
+                if matches!(search, Search::Combined) {
                     s.filter.query = match run {
                         1 => "Status = empty",
                         0 | 2 | 8 => "InhabitedTime < 6000 AND Status = full",
@@ -456,7 +484,7 @@ async fn filter_searches(
             });
             win.draw(cx).clear(cx);
             let start = Instant::now();
-            let action = if combined {
+            let action = if subset {
                 Action::Filter(filter_panel::Purpose::Select)
             } else {
                 Action::Rules(Edit::Run)

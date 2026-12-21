@@ -101,6 +101,12 @@ The [hidden Windows test](testing.md#desktop-workflows) starts with `InhabitedTi
 
 To repeat the engine comparison, set `MCA_SELECTOR_SCALE_FIXTURE` to the generated `--side 64` world and `RAYON_NUM_THREADS` to 12. Run `cargo test --release --locked --no-default-features --test filter_index time_combined_edits -- --ignored --nocapture`.
 
+On the same 4,194,304-chunk world, the desktop coordinate index used **320 KiB** for `xPos` and `zPos` together, down from **8,512 KiB** in the [previous build](https://github.com/vetoul/mca-selector-rust/commit/b5f115f). Each region stores an axis origin only after verifying every present coordinate against its slot. Missing values remain absent. A mismatch keeps the stored values.
+
+Four runs per build alternated which version went first. Each run checked 11 rectangles against every slot, alternating fresh scans and indexed searches with 12 workers. After the first rectangle built the index, the 40 remaining searches per build took a median **4.30 ms** with the new index and **6.08 ms** previously. This includes checking the world revision and excludes drawing. To repeat, substitute `time_coordinate_edits` for `time_combined_edits` above.
+
+In a separate [desktop test](testing.md#desktop-workflows), `xPos >= -7 AND zPos < 6` selected 1,061,930 chunks on the open map. The first search including index creation and GPUI drawing took **2,251.43 ms**. Ten edits alternating between this rectangle and an empty result took a median **3.81 ms** through drawing. Frame readback and monitor presentation are excluded.
+
 ### Fresh CLI scans
 
 The Windows command-line builds ran `Status = full AND InhabitedTime < 1200` with one worker each. Each program read the same files and wrote a separate selection CSV. After a warmup, the six timed rounds used all launch orders. All 63 selections matched the other builds on their respective worlds, including warmups. Source file hashes were unchanged. The measured Rust executable had SHA-256 `12c041c20f5d3221ff249aed9c587912ad1f8bc312cd3e322f930fc59fcc6792`. Times include startup. Memory is the median peak working set.
