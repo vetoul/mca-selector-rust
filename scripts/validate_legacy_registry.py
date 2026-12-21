@@ -1,0 +1,119 @@
+"""Check every registered numeric block state on disposable 1.12 regions.
+
+Use the pinned PrismarineJS data/pc/common/legacy.json in the test guide.
+No Minecraft installation or Java runtime is required.
+"""
+import argparse
+import json
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+
+from validate_anvil import REGION, parse, records
+from validate_legacy_states import checked, distinct_name, make_region
+from validate_scripts import rows, run
+
+
+# An old ID can distinguish states that flatten to the same modern key.
+# The samples have no tile entities. Match beds, skulls and banners by
+# their generic name without inferring a color or owner.
+BY_ID = {
+    8: "flowing_water", 10: "flowing_lava", 26: "bed",
+    144: "skull", 176: "standing_banner", 177: "wall_banner",
+}
+COLORS = ("white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray",
+          "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black")
+
+
+def registry(path):
+    data = checked(path, "ec4c09040d3554643962e57b851ba6dc19d9aca2")
+    external = json.loads(data)["blocks"]
+    by_state = {}
+    for key in external:
+        block, meta = map(int, key.split(":"))
+        if not (0 <= block < 256 and 0 <= meta < 16):
+            continue
+        state = block * 16 + meta
+        name = BY_ID.get(block, distinct_name(external, state))
+        if (block, meta) == (60, 7):
+            name = "farmland_moist"
+        assert name and state not in by_state
+        by_state[state] = name
+    assert len(by_state) == 1682
+    return by_state
+
+
+def check_filters(root, cmd, names, states, registry):
+    # Give each name a unique bit pattern. Checking both halves of every
+    # split catches extra matches as well as missed ones, without launching
+    # a new process for each name. Modded controls must never match.
+    for bit in range((len(names) - 1).bit_length()):
+        for side in range(2):
+            group = {name for i, name in enumerate(names) if (i >> bit) & 1 == side}
+            wanted = ",".join(sorted(group))
+            expected = {i for i, state in enumerate(states) if registry[state] in group}
+            csv = root / f"mask-{bit}-{side}.csv"
+            run(*cmd, "-m", "select", "-q", f'Palette intersects "{wanted}"', "-o", csv)
+            actual = rows(csv)
+            if actual != expected:
+                raise AssertionError([(divmod(states[i % len(states)], 16), i >= len(states),
+                                       registry[states[i % len(states)]], i in expected)
+                                      for i in sorted(actual ^ expected)[:20]])
+            total = subprocess.check_output([*cmd, "-m", "sum", "--overlay-type", "#Blocks",
+                                             "--overlay-data", wanted], timeout=90)
+            assert int(total) == len(expected) * 4096, (bit, side, total, len(expected))
+
+
+def check_changes(root, cmd, source, names, states, registry):
+    # Encode every source name as a sequence of wool colors. Always edit
+    # a fresh copy. Exclude air because replacing it fills missing sections.
+    index = {name: i for i, name in enumerate(names) if name != "air"}
+    for shift in range(0, (len(names) - 1).bit_length(), 4):
+        color = {name: (i >> shift) & 15 for name, i in index.items()}
+        rules = ",".join(f"{name}={COLORS[c]}_wool" for name, c in color.items())
+        dest = root / f"colors-{shift}"
+        run(*cmd, "-m", "change", "--fields", f'ReplaceBlocks="{rules}"', "-o", dest)
+        count = 0
+        for old, new in zip(records(source), records(dest / REGION), strict=True):
+            count += 1
+            slot = old[0]
+            assert old[:2] == new[:2]
+            if slot >= len(states) or registry[states[slot]] == "air":
+                assert old == new, slot
+                continue
+            name = registry[states[slot]]
+            section, = parse(new[2])["Level"]["Sections"]
+            assert bytes(section["Blocks"]) == bytes([35]) * 4096, (name, states[slot])
+            assert bytes(section["Data"]) == bytes([color[name] * 17]) * 2048, (name, states[slot])
+        assert count == len(states) * 2
+
+
+def main():
+    if not __debug__:
+        raise RuntimeError("Run with assertions enabled")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("exe", type=Path)
+    parser.add_argument("mapping", type=Path)
+    args = parser.parse_args()
+    mapping = registry(args.mapping)
+    ordered = sorted(mapping)
+    names = sorted(set(mapping.values()))
+    for offset in range(0, len(ordered), 512):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            world = root / "input"
+            source = world / REGION
+            source.parent.mkdir(parents=True)
+            states = ordered[offset:offset + 512]
+            original = make_region(states, pair_plants=True)
+            source.write_bytes(original)
+            cmd = [args.exe.resolve(), "-w", world]
+            check_filters(root, cmd, names, states, mapping)
+            check_changes(root, cmd, source, names, states, mapping)
+            assert source.read_bytes() == original
+            print(f"Verified {len(states)} states and {len(states)} Add controls")
+    print(f"Verified {len(ordered)} states and {len(names)} names")
+
+
+if __name__ == "__main__":
+    main()

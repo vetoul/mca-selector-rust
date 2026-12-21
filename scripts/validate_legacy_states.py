@@ -148,7 +148,7 @@ def additions(checkout, mapping):
     return changes, baseline
 
 
-def make_region(states):
+def make_region(states, *, pair_plants=False):
     result = bytearray(8192)
     # Add a second set of chunks with identical low bytes but a nonzero Add
     # nibble. None of those modded IDs should select, count or change.
@@ -157,6 +157,10 @@ def make_region(states):
         block, variant = divmod(state, 16)
         section = nbt.Compound(Y=nbt.Byte(3), Blocks=nbt.ByteArray([block if block < 128 else block - 256] * 4096),
                                Data=nbt.ByteArray([variant * 17 if variant < 8 else variant * 17 - 256] * 2048))
+        if pair_plants and block == 175 and variant >= 8:
+            # Upper halves take their species from the row below.
+            section["Data"] = nbt.ByteArray(([(variant - 8) * 17] * 128 +
+                                             [variant * 17 - 256] * 128) * 8)
         if i >= len(states):
             section["Add"] = nbt.ByteArray([17] * 2048)
         level = nbt.Compound(xPos=nbt.Int(x), zPos=nbt.Int(z), Sections=nbt.List([section]),
