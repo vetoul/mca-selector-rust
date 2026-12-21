@@ -269,6 +269,58 @@ fn mask_bounds_match_naive_extrema() {
 }
 
 #[test]
+fn metadata_scans_reset_missing_fields_and_preserve_preselected_slots() -> Result<()> {
+    use fastnbt::nbt;
+    use mca_selector::region::{Writer, encode};
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path().join("region");
+    fs::create_dir(&dir)?;
+    let region = Region(-1, 0);
+    let mut writer = Writer::create(&dir.join(region.name()))?;
+    for (slot, data) in [
+        (
+            1023,
+            nbt!({"DataVersion":3465,"InhabitedTime":501i64,"Status":"minecraft:full","xPos":19}),
+        ),
+        (2, nbt!({"DataVersion":3465})),
+        (
+            66,
+            nbt!({"DataVersion":2730,"Level":{"Status":"full","InhabitedTime":9i64}}),
+        ),
+        (
+            0,
+            nbt!({"DataVersion":5116,"status":"minecraft:noise_biomes","Status":"full"}),
+        ),
+    ] {
+        writer.push(slot, 42, &encode(&fastnbt::to_bytes(&data)?)?)?;
+    }
+    writer.finish()?;
+    let world = World::open(temp.path())?;
+    for (expr, expected) in [
+        ("Status = full", &[66, 1023][..]),
+        ("InhabitedTime = 0 AND xPos = -30", &[2]),
+        ("xPos = 19 OR Status = noise_biomes", &[0, 1023]),
+        ("Circle contains -30;0;0 OR Status = full", &[2, 66, 1023]),
+        ("Circle contains -30;2;0 AND InhabitedTime > 0", &[66]),
+    ] {
+        let direct = Query::parse(expr)?.run(&world, None)?;
+        let general = Query::parse(&format!("Timestamp = 42 AND ({expr})"))?.run(&world, None)?;
+        assert_eq!(direct, general, "{expr}");
+        assert_eq!(
+            direct.mask(region).indices().collect::<Vec<_>>(),
+            expected,
+            "{expr}"
+        );
+    }
+    let csv = Query::parse("Circle contains -31;0;0 OR Status = full")?.select(&world, None)?;
+    assert_eq!(
+        csv.mask(region).indices().collect::<Vec<_>>(),
+        [1, 66, 1023]
+    );
+    Ok(())
+}
+
+#[test]
 fn mixed_queries_only_decode_when_the_boolean_result_requires_it() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let dir = temp.path().join("region");
@@ -285,6 +337,8 @@ fn mixed_queries_only_decode_when_the_boolean_result_requires_it() -> Result<()>
         ("Timestamp=124 OR Status=full", 2),
         ("NOT (Palette contains sand OR Timestamp=124)", 0),
         ("Palette contains sand AND Circle contains 0;0;0", 1),
+        ("Circle contains 0;0;0 AND Status = full", 1),
+        ("Circle contains 1;0;0 OR InhabitedTime = 0", 2),
         (
             "Circle !contains 0;0;0 OR (Palette contains sand AND DataVersion=3465)",
             2,

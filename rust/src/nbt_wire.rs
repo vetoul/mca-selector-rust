@@ -119,6 +119,9 @@ impl<'a> Walk<'a> {
         self.visit_inner::<false>(kind, count, 0, &mut |_, _, _, _| Ok(()))
     }
 
+    // Only lists and compounds need a new stack frame. In particular, a
+    // palette can contain thousands of names and scalar properties.
+    #[inline(always)]
     fn visit_inner<const TRACK: bool>(
         &mut self,
         kind: Tag,
@@ -128,29 +131,42 @@ impl<'a> Walk<'a> {
     ) -> Result<()> {
         ensure!(depth <= 256, "NBT nesting limit exceeded");
         match kind {
-            Tag::Byte => return self.skip(count, 1),
-            Tag::Short => return self.skip(count, 2),
-            Tag::Int | Tag::Float => return self.skip(count, 4),
-            Tag::Long | Tag::Double => return self.skip(count, 8),
+            Tag::Byte => self.skip(count, 1),
+            Tag::Short => self.skip(count, 2),
+            Tag::Int | Tag::Float => self.skip(count, 4),
+            Tag::Long | Tag::Double => self.skip(count, 8),
             Tag::End => bail!("unexpected NBT end tag"),
-            _ => {}
-        }
-        for _ in 0..count {
-            match kind {
-                Tag::String => {
+            Tag::String => {
+                for _ in 0..count {
                     self.string()?;
                 }
-                Tag::ByteArray | Tag::IntArray | Tag::LongArray => {
+                Ok(())
+            }
+            Tag::ByteArray | Tag::IntArray | Tag::LongArray => {
+                let width = match kind {
+                    Tag::ByteArray => 1,
+                    Tag::IntArray => 4,
+                    _ => 8,
+                };
+                for _ in 0..count {
                     let len = self.len()?;
-                    self.skip(
-                        len,
-                        match kind {
-                            Tag::ByteArray => 1,
-                            Tag::IntArray => 4,
-                            _ => 8,
-                        },
-                    )?;
+                    self.skip(len, width)?;
                 }
+                Ok(())
+            }
+            Tag::Compound | Tag::List => self.containers::<TRACK>(kind, count, depth, found),
+        }
+    }
+
+    fn containers<const TRACK: bool>(
+        &mut self,
+        kind: Tag,
+        count: usize,
+        depth: usize,
+        found: &mut impl FnMut(&[Step<'a>], Tag, usize, usize) -> Result<()>,
+    ) -> Result<()> {
+        for _ in 0..count {
+            match kind {
                 Tag::Compound => loop {
                     let next = self.tag()?;
                     if next == Tag::End {
@@ -286,6 +302,44 @@ fn same_tags(left: &Value, right: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tracked_and_untracked_walks_agree_on_all_leaf_types_and_truncations() -> Result<()> {
+        use fastnbt::{ByteArray, IntArray, LongArray, nbt};
+        let value = nbt!({
+            "byte": -1i8, "short": -2i16, "int": 3i32, "long": -4i64,
+            "floats": [0.25f32, 0.5f32], "double": 1.5f64,
+            "names": ["", "mixed", "🌏"], "rows": [{"id":"foo"},{"id":"bar"}],
+            "byte_arrays": [ByteArray::new(vec![1, 2]), ByteArray::new(vec![])],
+            "int_arrays": [IntArray::new(vec![]), IntArray::new(vec![3, 4])],
+            "long_arrays": [LongArray::new(vec![5, 6]), LongArray::new(vec![7])],
+        });
+        let bytes = fastnbt::to_bytes(&value)?;
+        let read = |data: &[u8], track| -> Result<()> {
+            let (mut reader, _) = Walk::new(data)?;
+            if track {
+                reader.visit(Tag::Compound, 1, &mut |_, _, _, _| Ok(()))?;
+            } else {
+                reader.skip_value(Tag::Compound)?;
+            }
+            assert!(reader.path.is_empty() && reader.bytes.is_empty());
+            Ok(())
+        };
+        for track in [false, true] {
+            read(&bytes, track)?;
+            for n in 0..bytes.len() {
+                assert!(read(&bytes[..n], track).is_err(), "truncated at {n}");
+            }
+            // Root is depth 0. The leaf must count toward the depth limit.
+            for depth in [256, 257] {
+                let mut nested = [10, 0, 0].repeat(depth);
+                nested.extend([1, 0, 0, 42]);
+                nested.resize(nested.len() + depth, 0);
+                assert_eq!(read(&nested, track).is_ok(), depth == 256);
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn round_trip_preserves_float_bits_when_editing_a_sibling() -> Result<()> {

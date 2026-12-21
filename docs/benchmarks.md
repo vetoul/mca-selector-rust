@@ -55,6 +55,35 @@ The current build ran 4.91× as fast as Java on this export. The two Rust timing
 ./scripts/benchmark.ps1 -Jar $jar -World sample -ImageSelection sample.csv -JavaFxModulePath $mods -Rust $rust -BaselineRust $previous -Threads 1 -Runs 6
 ```
 
+## Combined filters after preview 18
+
+On the 4,194,304-chunk fixture, `InhabitedTime < 1200 AND Status = full` built both columns in one scan in **2,030 ms**. The columns used 8,716,288 bytes together. The next ten searches took a median **5.39 ms** using the index and **2,666.23 ms** with fresh Rust scans. They included thresholds, single fields, negation, ranges and both AND and OR. Both paths used 12 workers, with alternating launch order and one initial pair excluded from the medians. The test verified every coordinate against the generator’s tick formula. It includes revision checks on the indexed path and excludes drawing and CSV output.
+
+The [hidden Windows test](testing.md#desktop-workflows) starts with `InhabitedTime < 6000 AND Status = full`. Times include the background search and completed GPUI draw on an open map. Frame readback and monitor presentation are excluded.
+
+| Generated chunks | Selected | First search | Median of ten edits |
+|---:|---:|---:|---:|
+| 147,456 with terrain | 73,718 | 50.53 ms | 1.18 ms |
+| 4,194,304 single-state | 2,097,148 | 2,592.42 ms | 6.27 ms |
+
+To repeat the engine comparison, set `MCA_SELECTOR_SCALE_FIXTURE` to the generated `--side 64` world and `RAYON_NUM_THREADS` to 12. Run `cargo test --release --locked --no-default-features --test filter_index time_combined_edits -- --ignored --nocapture`.
+
+### Fresh CLI scans
+
+The Windows command-line builds ran `Status = full AND InhabitedTime < 1200` with one worker each. Each program read the same files and wrote a separate selection CSV. After a warmup, the six timed rounds used all launch orders. All 63 selections matched the other builds on their respective worlds, including warmups. Source file hashes were unchanged. The measured Rust executable had SHA-256 `12c041c20f5d3221ff249aed9c587912ad1f8bc312cd3e322f930fc59fcc6792`. Times include startup. Memory is the median peak working set.
+
+| Sample | CSV rows | Rust ms | [Earlier Rust](https://github.com/vetoul/mca-selector-rust/commit/ad224db) ms | Java 2.9 ms | Rust MiB | Java MiB |
+|---|---:|---:|---:|---:|---:|---:|
+| 147,456 single-state chunks | 14,758 | 327.44 | 328.19 | 1,599.94 | 14.61 | 701.12 |
+| 147,456 terrain chunks | 14,758 | 467.72 | 470.45 | 2,510.64 | 14.65 | 730.82 |
+| [Six MCWorldLib regions](testing.md#imports-and-split-worlds) | 1,665 | 98.11 | 100.25 | 1,019.50 | 14.54 | 402.66 |
+
+The two Rust builds had overlapping timings on every sample. One terrain run took 687 ms in the new build. The speedup from retaining columns applies to repeated desktop searches. To reproduce the CLI comparison, use the command below for each world. Generate the first two with `-m fixture --side 12`, adding `--terrain` for the second.
+
+```powershell
+./scripts/benchmark.ps1 -Jar $jar -World $world -Query 'Status = full AND InhabitedTime < 1200' -Rust $rust -BaselineRust $previous -Threads 1 -Runs 6
+```
+
 ## Status filters after preview 18
 
 On the 4,194,304-chunk fixture, the first indexed search took 2,242 ms. Changing the status filter then took a median **4.54 ms** with the desktop index and **2,674.91 ms** with a fresh Rust scan. Both paths used 12 workers and returned identical selections for all 15 queries, including exact names and a list of stages. Every generated chunk has status `minecraft:full`, so the index stored one constant per region in 163,840 bytes. Mixed regions need up to one extra byte per generated chunk.
@@ -627,7 +656,7 @@ Use the [fixture commands](#reproduce-the-cli-benchmarks) with `-BaselineRust PA
 
 ## Repeated numeric filters
 
-These measurements compare two Rust index layouts. The desktop keeps the most recent eligible field for adjusting filter thresholds. The old layout stored a value for every slot in a nonconstant region. The new layout stores values only for generated chunks, using the world’s existing occupancy mask to recover coordinates.
+These measurements compare two Rust index layouts. This earlier benchmark used a single field. [Recent fields now share the same memory limit](#combined-filters-after-preview-18). The old layout stored a value for every slot in a nonconstant region. The new layout stores values only for generated chunks, using the world’s existing occupancy mask to recover coordinates.
 
 | Chunks per region | Regions | Previous MiB | Current MiB | Previous ms | Current ms |
 |---:|---:|---:|---:|---:|---:|
