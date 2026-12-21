@@ -70,6 +70,18 @@ In a separate three-way check, each program ran first, second and last once. All
 
 On four smaller worlds, each candidate ran first six times in twelve timed pairs after one warmup pair. With the hint, the median for 147,456 chunks changed from 305.90 to 306.28 ms. The 16,384-chunk terrain filter changed from 79.75 to 79.73 ms. On the FastAnvil stone search the median rose from 121.17 to 123.46 ms. On MCWorldLib with `LastUpdate > 0` the median fell from 84.39 to 75.64 ms. Every output matched.
 
+## Uniform block replacements after preview 17
+
+A one-entry palette without stored indices, or with the classic all-zero index array, can be replaced in one step. Templates that create block entities still visit all coordinates. Nonzero arrays still go through index validation.
+
+Filling air with glass across one generated 1,024-chunk region took **126.84 ms** with this change and **353.40 ms** [before the optimization](https://github.com/vetoul/mca-selector-rust/commit/176060c). Both Rust builds include the same handling of missing sections. Each chunk contains one section of stone and 23 sections of explicit or implicit air. The test verified all 24 palettes and heights, chunk positions, timestamps and original file bytes on every run.
+
+The CLI-only release builds used one processing worker and four writers. The numbers include startup and writing a new copy. Each build ran first three times across six timed pairs after a warmup pair. The command also compares five save formats with Java 2.9 outside the timer.
+
+```powershell
+python scripts/validate_air.py $new $jar --baseline $old
+```
+
 ## Workstation edits after preview 17
 
 Filling 512 cauldrons across 4,096 generated chunks took **168.09 ms**, down from **238.85 ms** in [the previous build](https://github.com/vetoul/mca-selector-rust/commit/c319006). The editor now passes changed block positions directly to the point-of-interest writer for the same chunk. It no longer decompresses and scans the terrain twice. All 4,096 leatherworker records retained their positions and free-ticket counts.

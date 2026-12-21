@@ -439,7 +439,14 @@ impl Replacements {
         let mut remap = vec![None; states.palette.len()];
         let mut palette = Vec::<Value>::new();
         let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
-        for (i, dst) in indices.iter_mut().enumerate() {
+        // A single-state section with no stored indices (or the classic
+        // all-zero array) needs one remap. Explicit tile templates still
+        // need every coordinate, and nonzero words need full validation.
+        let uniform = matches!(rules.as_slice(), [Some((rule, _))] if rule.tile.is_none())
+            && (states.words.is_empty()
+                || (states.words.len() == 256 && states.words.iter().all(|&word| word == 0)));
+        let count = if uniform { 1 } else { indices.len() };
+        for (i, dst) in indices[..count].iter_mut().enumerate() {
             let old = states.index(i)?;
             if let Some((rule, remove_site)) = rules[old] {
                 let bit = 1 << (i % 64);
@@ -479,6 +486,13 @@ impl Replacements {
             };
             remap[old] = Some(*dst);
         }
+        if uniform {
+            for bits in [&mut mask, &mut preserve_entities, &mut remove_sites] {
+                if bits[0] != 0 {
+                    bits.fill(u64::MAX);
+                }
+            }
+        }
         if mask.iter().all(|v| *v == 0) {
             return Ok(());
         }
@@ -511,6 +525,8 @@ impl Replacements {
         };
         if palette.len() == 1 && nested {
             states.remove(d);
+        } else if uniform {
+            states.insert(d.into(), Value::LongArray(LongArray::new(vec![0; 256])));
         } else {
             states.insert(
                 d.into(),
@@ -780,6 +796,73 @@ impl Affected {
                     false
                 });
             }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fastnbt::nbt;
+
+    #[test]
+    fn uniform_edits_cover_every_coordinate_and_keep_compatible_inventories() -> Result<()> {
+        let far = nbt!({"x":-1,"y":-1,"z":15,"Items":[{"id":"minecraft:diamond"}]});
+        let near = nbt!({"x":-16,"y":-16,"z":0});
+        let Value::Compound(mut body) = nbt!({
+            "sections":[{"Y":-1i8,"block_states":{"palette":[{"Name":"minecraft:red_shulker_box"}]}}],
+            "block_entities":[near.clone(),far.clone()],
+            "block_ticks":[near.clone(),far.clone()]
+        }) else {
+            unreachable!()
+        };
+        let mut sites = Affected::default();
+        let mut moves = Records::default();
+        let recolor = Replacements::parse("red_shulker_box=blue_shulker_box")?;
+        assert!(recolor.replace(
+            &mut body,
+            3465,
+            (-1, 0),
+            false,
+            &mut moves,
+            Some(&mut sites)
+        )?);
+        assert_eq!(body["block_entities"], nbt!([near, far]));
+        assert!(matches!(&body["block_ticks"],Value::List(items) if items.is_empty()));
+        assert!(sites.hit((-1, 0), -1, -1, 15));
+        assert!(!sites.hit((-1, 0), -1, 0, 15));
+        let replace = Replacements::parse("blue_shulker_box=stone")?;
+        assert!(replace.replace(&mut body, 3465, (-1, 0), false, &mut moves, None)?);
+        assert!(matches!(&body["block_entities"],Value::List(items) if items.is_empty()));
+        Ok(())
+    }
+
+    #[test]
+    fn uniform_tile_templates_have_distinct_absolute_positions() -> Result<()> {
+        let Value::Compound(mut body) = nbt!({
+            "sections":[{"Y":-1i8,"block_states":{"palette":[{"Name":"minecraft:air"}]}}]
+        }) else {
+            unreachable!()
+        };
+        let rule = Replacements::parse("air=barrel;{id:barrel}")?;
+        assert!(rule.replace(
+            &mut body,
+            3465,
+            (-1, 2),
+            false,
+            &mut Records::default(),
+            None
+        )?);
+        let Value::List(items) = &body["block_entities"] else {
+            panic!("missing templates")
+        };
+        assert_eq!(items.len(), 4096);
+        for (i, item) in items.iter().enumerate() {
+            let i = i as i32;
+            assert_eq!(get(item, "x"), Some(&Value::Int(-16 + (i & 15))));
+            assert_eq!(get(item, "y"), Some(&Value::Int(-16 + (i >> 8))));
+            assert_eq!(get(item, "z"), Some(&Value::Int(32 + ((i >> 4) & 15))));
         }
         Ok(())
     }

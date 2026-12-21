@@ -85,13 +85,61 @@ def generate(root, exe, version):
     return verify(out, version)
 
 
+def benchmark(exe, previous):
+    """Time the uniform-state optimization on 1,024 generated chunks."""
+    from statistics import median
+    from time import perf_counter
+    from benchmark_sites import append
+
+    with TemporaryDirectory(prefix="mca-air-time-") as tmp:
+        root = Path(tmp)
+        src = root / "base"
+        region = bytearray(8192)
+        chunk = sample(3465)
+        chunk["sections"][2]["Y"] = n.Byte(19)
+        for i in range(1024):
+            chunk.update(xPos=n.Int(i % 32), zPos=n.Int(i // 32))
+            append(region, i, chunk)
+        (src / REGION).parent.mkdir(parents=True)
+        (src / REGION).write_bytes(region)
+        samples = {exe: [], previous: []}
+        for pair in range(7):
+            for binary in (list(samples) if pair % 2 else reversed(samples)):
+                dst = root / f"copy-{pair}-{int(binary == previous)}"
+                start = perf_counter()
+                run(binary, "-m", "change", "-w", src, "-o", dst, "--process-threads", "1",
+                    "--write-threads", "4", "--fields", 'ReplaceBlocks="air=glass"')
+                ms = (perf_counter() - start) * 1000
+                assert (src / REGION).read_bytes() == region
+                count = 0
+                for slot, stamp, raw in records(dst / REGION):
+                    assert int.from_bytes(stamp, "big") == 1700000000
+                    doc = parse(raw)
+                    assert (doc["xPos"], doc["zPos"]) == (slot % 32, slot // 32)
+                    assert sorted(int(s["Y"]) for s in doc["sections"]) == list(range(-4, 20))
+                    for section in doc["sections"]:
+                        target = "minecraft:stone" if section["Y"] == 2 else "minecraft:glass"
+                        assert section["block_states"].unpack() == {"palette": [{"Name": target}]}
+                    count += 1
+                assert count == 1024
+                if pair:
+                    samples[binary].append(ms)
+                print(pair, binary.name, round(ms, 2), "ms, verified", count)
+        print("Medians (ms)", [round(median(times), 2) for times in samples.values()])
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Run with assertions enabled")
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("exe", type=Path)
     args.add_argument("jar", type=Path)
+    args.add_argument("--baseline", type=Path, help="Also compare two Rust builds with air fill support")
     opts = args.parse_args()
+    if opts.baseline is not None:
+        if opts.baseline.resolve() == opts.exe.resolve():
+            args.error("Supply two different executables")
+        benchmark(opts.exe.resolve(), opts.baseline.resolve())
     with TemporaryDirectory(prefix="mca-air-") as tmp:
         root = Path(tmp)
         for version in VERSIONS:
