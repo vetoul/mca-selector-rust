@@ -2,10 +2,6 @@
 //! executable. Only explicit clicks can start a network request.
 use super::*;
 
-#[cfg(all(windows, test))]
-#[path = "help_layout.rs"]
-mod layout;
-
 const REPO: &str = "https://github.com/vetoul/mca-selector-rust";
 
 #[cfg(windows)]

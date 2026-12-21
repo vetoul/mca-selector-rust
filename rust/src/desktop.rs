@@ -20,6 +20,9 @@ use std::{
     sync::Arc,
 };
 
+#[cfg(all(windows, test))]
+#[path = "compact_layout.rs"]
+mod compact_layout;
 #[path = "coordinates.rs"]
 mod coordinates;
 #[path = "field_editor.rs"]
@@ -1203,6 +1206,17 @@ impl Studio {
         } else if self.inspector.is_some() {
             match k.key.as_str() {
                 "escape" => self.act(Action::Tag(Tool::Close), win, cx),
+                "c" if k.modifiers.control && !k.modifiers.alt => {
+                    self.act(Action::Tag(Tool::Copy), win, cx)
+                }
+                "x" if k.modifiers.control && !k.modifiers.alt => {
+                    self.act(Action::Tag(Tool::Cut), win, cx)
+                }
+                "v" if k.modifiers.control && !k.modifiers.alt => {
+                    self.act(Action::Tag(Tool::Paste), win, cx)
+                }
+                "insert" => self.act(Action::Tag(Tool::Paste), win, cx),
+                "delete" => self.act(Action::Tag(Tool::Remove), win, cx),
                 "pageup" => self.act(Action::Tag(Tool::Page(-1)), win, cx),
                 "pagedown" => self.act(Action::Tag(Tool::Page(1)), win, cx),
                 "z" if k.modifiers.control && k.modifiers.shift => {

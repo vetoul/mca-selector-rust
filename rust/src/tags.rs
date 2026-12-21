@@ -10,6 +10,10 @@ use anyhow::{Context, Result, bail, ensure};
 use fastnbt::Value;
 use std::{borrow::Cow, sync::Arc};
 
+#[path = "tag_clipboard.rs"]
+mod clipboard;
+pub use clipboard::CopiedTag;
+
 #[derive(Clone)]
 pub struct Document {
     pub x: i32,
@@ -23,6 +27,25 @@ struct Layer {
     original: Arc<[u8]>,
     value: Arc<Value>,
     edited: Option<Arc<[u8]>>,
+}
+
+impl Layer {
+    fn bytes(&self) -> &[u8] {
+        self.edited.as_deref().unwrap_or(&self.original)
+    }
+
+    fn commit(
+        &mut self,
+        value: Value,
+        edit: &ListEdit<'_>,
+        incoming: Option<(&[u8], &ListEdit<'_>)>,
+    ) -> Result<()> {
+        validate(&value, 0)?;
+        let encoded = crate::nbt_wire::encode_inputs(&value, self.bytes(), edit, incoming)?;
+        self.value = Arc::new(value);
+        self.edited = Some(encoded.into());
+        Ok(())
+    }
 }
 
 pub enum Mutation<'a> {
@@ -221,7 +244,14 @@ fn update<'p>(root: &mut Value, path: &'p [String], change: Mutation<'_>) -> Res
             Mutation::Shift(_) => bail!("compound tags are unordered"),
         },
         Value::List(items) => match change {
-            Mutation::Insert(_, text) => items.push(parse(text)?),
+            Mutation::Insert(_, text) => {
+                items.push(parse(text)?);
+                return Ok(ListEdit::Entries {
+                    parent: path,
+                    from: items.len() - 1,
+                    edit: IndexEdit::Insert,
+                });
+            }
             Mutation::Set(text) => {
                 let i = at(key, items.len())?;
                 items[i] = parse(text)?;
@@ -448,20 +478,19 @@ impl Document {
         layer: &str,
         change: impl FnOnce(&mut Value) -> Result<ListEdit<'p>>,
     ) -> Result<()> {
-        let layer = self
-            .layers
-            .iter_mut()
-            .find(|l| l.name == layer)
-            .context("layer absent")?;
+        let layer = self.layer_mut(layer)?;
         let mut value = layer.value.as_ref().clone();
         let edit = change(&mut value)?;
-        validate(&value, 0)?;
-        let input = layer.edited.as_deref().unwrap_or(&layer.original);
-        let encoded = crate::nbt_wire::encode_edit(&value, input, &edit)?;
-        layer.value = Arc::new(value);
-        layer.edited = Some(encoded.into());
-        Ok(())
+        layer.commit(value, &edit, None)
     }
+
+    fn layer_mut(&mut self, name: &str) -> Result<&mut Layer> {
+        self.layers
+            .iter_mut()
+            .find(|l| l.name == name)
+            .context("layer absent")
+    }
+
     pub fn edit_bytes(&self) -> usize {
         self.layers
             .iter()

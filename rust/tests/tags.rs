@@ -295,3 +295,124 @@ fn empty_lists_nested_directly_in_a_list_follow_forward_drag() -> Result<()> {
         |doc| doc.move_row("region", &path("a"), 0, Some(2)),
     )
 }
+
+#[test]
+fn paste_uses_an_independent_snapshot_and_never_overwrites() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let src = create(&temp.path().join("src"), 9)?;
+    let sel = selection();
+    let mut doc = Document::open(&src, &sel)?;
+    let clip = doc.copy_tag("region", &path("nested"))?;
+    assert!(!doc.dirty());
+    doc.change("region", &path("nested/list/0"), Mutation::Set("72"))?;
+    let first = doc.paste_tag("poi", &[], None, &clip)?;
+    assert_eq!(keys(&*doc.get("poi", &[])?, first, 1), ["nested1"]);
+    doc.change("poi", &path("nested1/list/1"), Mutation::Set("91"))?;
+    doc.paste_tag("poi", &[], None, &clip)?;
+    doc.change("poi", &path("nested1"), Mutation::Remove)?;
+    doc.paste_tag("poi", &[], None, &clip)?;
+    let scalar = doc.copy_tag("poi", &path("nested/list/1"))?;
+    doc.paste_tag("entities", &[], None, &scalar)?;
+    let out = temp.path().join("paste");
+    apply(&src, &sel, Edit::Tags(&doc), &out)?;
+    let saved = Document::open(&World::open(&out)?, &sel)?;
+    for name in ["nested", "nested1", "nested2"] {
+        assert_eq!(
+            saved.get("poi", &path(name))?,
+            saved.get("entities", &path("nested"))?
+        );
+    }
+    assert_eq!(*saved.get("entities", &path("Unknown"))?, nbt!(2));
+    assert_eq!(*saved.get("region", &path("nested/list/0"))?, nbt!(72));
+    assert_eq!(
+        *Document::open(&src, &sel)?.get("region", &path("nested/list/0"))?,
+        nbt!(1)
+    );
+    Ok(())
+}
+
+#[test]
+fn typed_clipboard_supports_arrays_and_rejects_invalid_targets() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let src = create(&temp.path().join("src"), 9)?;
+    let mut doc = Document::open(&src, &selection())?;
+    let int = doc.copy_tag("region", &path("nested/ints/1"))?;
+    let byte = doc.copy_tag("region", &path("nested/bytes/0"))?;
+    let long = doc.copy_tag("region", &path("InhabitedTime"))?;
+    assert!(doc.copy_tag("region", &[]).is_err());
+    assert!(
+        doc.paste_tag("poi", &path("nested/list"), None, &byte)
+            .is_err()
+    );
+    assert!(
+        doc.paste_tag("region", &path("nested/array"), Some(0), &int)
+            .is_err()
+    );
+    assert!(
+        doc.paste_tag("region", &path("nested/ints"), Some(usize::MAX), &int)
+            .is_err()
+    );
+    assert!(!doc.dirty());
+    assert_eq!(
+        doc.paste_tag("poi", &path("nested/list"), Some(1), &int)?,
+        2
+    );
+    doc.paste_tag("region", &path("nested/ints"), None, &int)?;
+    doc.paste_tag("region", &path("nested/bytes"), Some(0), &byte)?;
+    doc.paste_tag("region", &path("nested/array"), Some(1), &long)?;
+    assert_eq!(*doc.get("poi", &path("nested/list"))?, nbt!([1, 2, 2, 3]));
+    assert_eq!(*doc.get("region", &path("nested/ints"))?, nbt!([I;1,2,2]));
+    assert_eq!(
+        *doc.get("region", &path("nested/bytes"))?,
+        nbt!([B;-128,-128,127])
+    );
+    assert_eq!(
+        *doc.get("region", &path("nested/array"))?,
+        nbt!([L;0,5,200,-7])
+    );
+    Ok(())
+}
+
+#[test]
+fn paste_tracks_typed_empty_lists_in_copied_and_shifted_subtrees() -> Result<()> {
+    fn root(types: &[u8]) -> Vec<u8> {
+        let mut wire = b"\x0a\0\x01R\x09\0\x01a\x0a".to_vec();
+        wire.extend((types.len() as u32).to_be_bytes());
+        for &ty in types {
+            wire.extend([9, 0, 1, b'0', ty, 0, 0, 0, 0, 0]);
+        }
+        wire.push(0);
+        wire
+    }
+    check_raw_edit(&root(&[1, 3, 10]), &root(&[1, 10, 3, 10]), |doc| {
+        let clip = doc.copy_tag("region", &path("a/2"))?;
+        doc.paste_tag("region", &path("a"), Some(0), &clip)?;
+        Ok(())
+    })?;
+    check_raw_edit(&root(&[1, 3, 10]), &root(&[10, 3, 10]), |doc| {
+        let clip = doc.copy_tag("region", &path("a/2/0"))?;
+        doc.change("region", &path("a/0/0"), Mutation::Remove)?;
+        doc.paste_tag("region", &path("a/0"), None, &clip)?;
+        Ok(())
+    })
+}
+
+#[test]
+fn first_entry_must_match_the_empty_list_declaration() -> Result<()> {
+    check_raw_edit(
+        b"\x0a\0\x01R\x09\0\x01a\x03\0\0\0\x01\0\0\0\x08\0",
+        b"\x0a\0\x01R\x09\0\x01a\x03\0\0\0\x01\0\0\0\x08\0",
+        |doc| {
+            let number = doc.copy_tag("region", &path("a/0"))?;
+            let list = doc.copy_tag("region", &path("a"))?;
+            doc.change("region", &path("a/0"), Mutation::Remove)?;
+            assert!(
+                doc.change("region", &path("a"), Mutation::Insert("", "1b"))
+                    .is_err()
+            );
+            assert!(doc.paste_tag("region", &path("a"), None, &list).is_err());
+            doc.paste_tag("region", &path("a"), None, &number)?;
+            Ok(())
+        },
+    )
+}

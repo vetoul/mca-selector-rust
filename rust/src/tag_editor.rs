@@ -38,6 +38,9 @@ pub(super) enum Tool {
     Raw,
     Jump,
     Insert,
+    Copy,
+    Cut,
+    Paste,
     Set,
     Rename,
     Remove,
@@ -149,6 +152,7 @@ pub(super) struct Editor {
     packing: Option<Packing>,
     doc: Document,
     history: History,
+    clipboard: Option<tags::CopiedTag>,
     layer: &'static str,
     path: Vec<String>,
     page: usize,
@@ -166,6 +170,7 @@ impl Editor {
             selected: None,
             confirm: false,
             history: History::default(),
+            clipboard: None,
         }
     }
     fn snapshot(&self) -> Snapshot {
@@ -218,6 +223,23 @@ impl Editor {
         path.push(self.selected.clone().context("Choose a row first")?);
         Ok(path)
     }
+    // A selected list or compound receives the new child. For a scalar,
+    // use its containing compound or insert after its row in an array/list.
+    fn paste_target(&self) -> Result<(Vec<String>, Option<usize>)> {
+        let mut path = self.path.clone();
+        let mut after = None;
+        if let Some(key) = &self.selected {
+            let root = self.doc.get(self.layer, &path)?;
+            let value = tags::child(&root, key)?;
+            if matches!(value.as_ref(), Value::Compound(_) | Value::List(_)) {
+                path.push(key.clone());
+            } else if !matches!(root.as_ref(), Value::Compound(_)) {
+                after = Some(key.parse()?);
+            }
+        }
+        Ok((path, after))
+    }
+
     fn apply(&mut self, tool: Tool, input: &mut Inputs) -> Result<()> {
         let Inputs {
             name,
@@ -305,6 +327,27 @@ impl Editor {
                 };
                 self.selected = Some(key);
                 return Ok(());
+            }
+            Tool::Copy | Tool::Cut => {
+                ensure!(self.packing.is_none(), "Switch to raw words to copy tags");
+                let tag = self.doc.copy_tag(self.layer, &self.select_path()?)?;
+                if matches!(tool, Tool::Cut) {
+                    self.apply(Tool::Remove, input)?;
+                }
+                // A failed cut must leave the previous clipboard intact.
+                self.clipboard = Some(tag);
+                return Ok(());
+            }
+            Tool::Paste => {
+                ensure!(self.packing.is_none(), "Switch to raw words to paste tags");
+                let tag = self.clipboard.as_ref().context("Copy a tag first")?;
+                let (target, after) = self.paste_target()?;
+                let before = self.snapshot();
+                let row = self.doc.paste_tag(self.layer, &target, after, tag)?;
+                self.history.record(before);
+                self.path = target;
+                self.page = row / PAGE;
+                return self.apply(Tool::Row(row), input);
             }
             Tool::Undo | Tool::Redo => {
                 let previous = self
@@ -435,7 +478,9 @@ impl Studio {
                     self.status = format!("{e:#}");
                 }
                 Ok(()) => {
-                    self.status = if state.doc.dirty() {
+                    self.status = if matches!(tool, Tool::Copy) {
+                        "Tag copied"
+                    } else if state.doc.dirty() {
                         "Changes staged   ·   Save a copy to keep them"
                     } else {
                         "Read from disk"
@@ -680,6 +725,19 @@ impl Studio {
                 .child(button(cx, "Undo", Action::Tag(Tool::Undo), false))
                 .child(button(cx, "Redo", Action::Tag(Tool::Redo), false)),
         );
+        if state.packing.is_none() && (state.selected.is_some() || state.clipboard.is_some()) {
+            controls = controls.child(
+                row()
+                    .flex_wrap()
+                    .when(state.selected.is_some(), |d| {
+                        d.child(button(cx, "Copy", Action::Tag(Tool::Copy), false))
+                            .child(button(cx, "Cut", Action::Tag(Tool::Cut), false))
+                    })
+                    .when(state.clipboard.is_some(), |d| {
+                        d.child(button(cx, "Paste", Action::Tag(Tool::Paste), false))
+                    }),
+            );
+        }
         if matches!(root.as_ref(), Value::LongArray(_)) {
             controls = controls
                 .child(label("BITS PER FIELD  ·  1 TO 64"))
@@ -913,6 +971,67 @@ mod tests {
         }
     }
 
+    #[gpui::test]
+    fn keyboard_tag_clipboard_and_text_editing_are_independent(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("test");
+        fixture::generate(&path, 1, false).unwrap();
+        let world = World::open(&path).unwrap();
+        let mut selection = Selection::default();
+        selection.set(0, 0, true);
+        let doc = Document::open(&world, &selection).unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut studio = Studio::empty(None, window, cx);
+            studio.world = Some(Arc::new(world));
+            studio.inspector = Some(Editor::new(doc));
+            studio
+        });
+        let pos = point(px(61.), px(204.));
+        cx.simulate_click(pos, Default::default());
+        cx.simulate_keystrokes("ctrl-c");
+        view.read_with(cx, |v, _| {
+            let state = v.inspector.as_ref().unwrap();
+            assert_eq!(state.selected.as_deref(), Some("InhabitedTime"));
+            assert!(state.clipboard.is_some(), "{}", v.status);
+            assert!(!state.dirty());
+        });
+        // A text cut uses the ordinary GPUI test clipboard, never the tag.
+        view.update_in(cx, |v, win, cx| {
+            v.act(super::Action::Edit(super::Field::Name), win, cx);
+        });
+        cx.simulate_keystrokes("ctrl-a ctrl-x");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.tags.name, "");
+            assert!(!v.inspector.as_ref().unwrap().dirty());
+        });
+        cx.simulate_keystrokes("ctrl-v");
+        view.read_with(cx, |v, _| assert_eq!(v.tags.name, "InhabitedTime"));
+        cx.simulate_keystrokes("escape ctrl-v");
+        let check = |v: &Studio, present: bool| {
+            let state = v.inspector.as_ref().unwrap();
+            let tag = state.doc.get("region", &["InhabitedTime1".into()]);
+            assert_eq!(tag.is_ok(), present, "{}", v.status);
+            if present {
+                assert_eq!(
+                    tag.unwrap(),
+                    state.doc.get("region", &["InhabitedTime".into()]).unwrap()
+                );
+            }
+        };
+        view.read_with(cx, |v, _| check(v, true));
+        for (shortcut, present) in [
+            ("ctrl-x", false),
+            ("ctrl-z", true),
+            ("ctrl-y", false),
+            ("insert", true),
+            ("delete", false),
+            ("ctrl-z", true),
+        ] {
+            cx.simulate_keystrokes(shortcut);
+            view.read_with(cx, |v, _| check(v, present));
+        }
+    }
+
     #[test]
     fn packed_history_restores_layout_and_the_saved_copy() -> anyhow::Result<()> {
         use mca_selector::operations::{Edit, apply};
@@ -934,6 +1053,11 @@ mod tests {
         editor.apply(Tool::Split(false), &mut input)?;
         input.index = "37".into();
         editor.apply(Tool::Jump, &mut input)?;
+        for tool in [Tool::Copy, Tool::Cut, Tool::Paste, Tool::Remove] {
+            assert!(editor.apply(tool, &mut input).is_err());
+            assert!(editor.clipboard.is_none());
+            assert!(!editor.dirty());
+        }
         let old = input.value.clone();
         let new = if old == "1" { "2" } else { "1" };
         input.value = new.into();

@@ -1,9 +1,17 @@
 //! Track the wire location of typed empty lists through one editor change.
-//! Only a subtree move changes key names. Reordering touches one list index
-//! and leaves the rest of the path, including nested indices, untouched.
+//! Key moves, list index changes and clipboard inserts must keep the
+//! declared element type with its original subtree.
 use super::Step;
+use anyhow::{Context, Result, bail};
+use fastnbt::Value;
+
+pub(crate) enum Destination {
+    Key(Vec<u8>),
+    Index(usize),
+}
 
 pub(crate) enum IndexEdit {
+    Insert,
     Remove,
     Swap(usize),
     Move(usize),
@@ -16,6 +24,10 @@ pub(crate) enum ListEdit<'p> {
         parent: &'p [String],
         from: usize,
         edit: IndexEdit,
+    },
+    Graft {
+        source: &'p [String],
+        target: Vec<Destination>,
     },
     Keys {
         parent: &'p [String],
@@ -47,6 +59,33 @@ impl<'p> ListEdit<'p> {
         }
     }
 
+    /// Keep only lists under source and place them under the new path.
+    /// A compound key "0" must remain distinct from a list index 0.
+    pub(crate) fn graft(source: &'p [String], root: &Value, path: &[String]) -> Result<Self> {
+        let mut node = root;
+        let mut target = Vec::with_capacity(path.len());
+        for key in path {
+            node = match node {
+                Value::Compound(map) => {
+                    target.push(Destination::Key(cesu8::to_java_cesu8(key).into_owned()));
+                    map.get(key).context("missing pasted tag")?
+                }
+                Value::List(list) => {
+                    let index: usize = key.parse()?;
+                    target.push(Destination::Index(index));
+                    list.get(index).context("missing pasted list entry")?
+                }
+                _ => bail!("invalid path to pasted container"),
+            };
+        }
+        Ok(Self::Graft { source, target })
+    }
+
+    pub(super) fn inserts_at(&self, path: &[Step<'_>]) -> bool {
+        matches!(self, Self::Entries{parent,edit:IndexEdit::Insert,..}
+            if parent.len()==path.len() && matches(path,parent))
+    }
+
     pub(super) fn empties(&self, path: &[Step<'_>]) -> bool {
         if let Self::Records(records, _) = self {
             return records.list_root(path);
@@ -60,6 +99,18 @@ impl<'p> ListEdit<'p> {
     pub(super) fn remap<'a>(&'a self, path: &mut Vec<Step<'a>>) -> bool {
         match self {
             Self::Unchanged => {}
+            Self::Graft { source, target } => {
+                if !matches(path, source) {
+                    return false;
+                }
+                path.splice(
+                    ..source.len(),
+                    target.iter().map(|part| match part {
+                        Destination::Key(key) => Step::Key(key),
+                        Destination::Index(i) => Step::Index(*i),
+                    }),
+                );
+            }
             Self::Records(records, incoming) => return records.remap(path, *incoming),
             Self::Keys { parent, from, to } if matches(path, parent) => {
                 if path[parent.len()..]
@@ -80,6 +131,7 @@ impl<'p> ListEdit<'p> {
                 };
                 let from = *from;
                 *index = match *edit {
+                    IndexEdit::Insert if *index >= from => *index + 1,
                     IndexEdit::Remove if *index == from => return false,
                     IndexEdit::Remove if *index > from => *index - 1,
                     IndexEdit::Move(to) | IndexEdit::Swap(to) if *index == from => to,

@@ -148,7 +148,7 @@ pub(crate) fn encode_edit(value: &Value, original: &[u8], edit: &ListEdit<'_>) -
     encode_inputs(value, original, edit, None)
 }
 
-fn encode_inputs<'a>(
+pub(crate) fn encode_inputs<'a>(
     value: &Value,
     original: &'a [u8],
     edit: &'a ListEdit<'a>,
@@ -186,11 +186,17 @@ fn encode_inputs<'a>(
         let mut patches = Vec::new();
         let (mut output, _) = Walk::new(&out)?;
         output.visit(Tag::Compound, 1, &mut |path, item, len, remaining| {
-            if len == 0
-                && item == Tag::End
+            if len == 0 && item == Tag::End {
+                if let Some(&old) = lists.get(path) {
+                    patches.push((out.len() - remaining, old));
+                }
+            } else if edit.inserts_at(path)
                 && let Some(&old) = lists.get(path)
             {
-                patches.push((out.len() - remaining, old));
+                ensure!(
+                    u8::from(item) == old,
+                    "entry does not match the empty list's declared type"
+                );
             }
             Ok(())
         })?;
