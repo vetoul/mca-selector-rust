@@ -48,6 +48,8 @@ The current test also moves seven entities by two chunks east and three north. I
 
 Preview 17 passed all 978 block positions, including 402 shulker boxes. After upgrade, 850 live block entities matched their controls and survived the second save. The other 128 positions were bed halves, which 26.3 stores as block states. The same test detected a changed facing in preview 16.
 
+For the mounted-block cases at DataVersions 2230, 2730 and 3465, the verifier gives Minecraft’s point-of-interest scanner the edited sections. All 48 recolored bed heads must keep their original ticket counts, covering 24 claimed and 24 available beds. Before the fix, the first occupied bed became available after the scan.
+
 The current verifier also gives Minecraft’s player data fixer a generated 1.12.2 record with a Nether location and a bed without a saved dimension. It checks the original and upgraded saves with `@world` in both the Nether and Overworld. Use a CLI built from the same checkout as the test scripts.
 
 Run `python scripts/validate_signs.py PATH_TO_CLI --jar PATH_TO_MCA_SELECTOR_2.9.jar` to verify 16 standing rotations, four wall directions, 12 invalid wall states, 32 extended IDs and explicit text replacement in each of two generated worlds. It checks the Java modified UTF-8 bytes of a map emoji, Chinese text and typed empty lists. On DataVersion 1343, Java 2.9 retained 0 of 16 converted sign records. Preview 17 retained all 16 and wrote valid wall directions. Java receives its own disposable copy.

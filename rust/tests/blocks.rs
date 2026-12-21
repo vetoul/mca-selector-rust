@@ -335,6 +335,73 @@ fn replacement_updates_only_matching_coordinates_across_layers() -> Result<()> {
 }
 
 #[test]
+fn village_claims_follow_the_point_of_interest_not_the_block_color() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let src = temp.path().join("world");
+    let mut data = vec![0_i64; 256];
+    data[0] = 0x54321;
+    let palette = nbt!([
+        {"Name":"minecraft:air"},
+        {"Name":"minecraft:red_bed","Properties":{"part":"foot"}},
+        {"Name":"minecraft:red_bed","Properties":{"part":"head"}},
+        {"Name":"minecraft:cauldron"},
+        {"Name":"minecraft:barrel","Properties":{"facing":"east"}},
+        {"Name":"minecraft:lectern"}
+    ]);
+    store(
+        &src,
+        "region",
+        nbt!({"DataVersion":3465,"xPos":-1,"zPos":0,
+        "sections":[{"Y":-1i8,"block_states":{"palette":palette,"data":LongArray::new(data)}}]}),
+    )?;
+    let site = |x, kind: &str| nbt!({"pos":[I;x,-16,0],"type":format!("minecraft:{kind}"),"free_tickets":0});
+    let sites = [
+        site(-15, "home"),
+        site(-14, "leatherworker"),
+        site(-13, "fisherman"),
+        site(-12, "librarian"),
+    ];
+    let points = |count, valid: i8| {
+        let records = Value::List(sites[..count].to_vec());
+        nbt!({"DataVersion":3465,"Sections":{"-1":{"Valid":valid,"Records":records}}})
+    };
+    store(&src, "poi", points(4, 1))?;
+    let dst = temp.path().join("recolored");
+    let edits =
+        "red_bed=blue_bed,cauldron=water_cauldron,barrel={Name:barrel,Properties:{facing:west}}";
+    edit(&src, &dst, &format!(r#"ReplaceBlocks="{edits}""#))?;
+    assert_eq!(read(&dst, "poi")?, points(4, 1));
+    let mixed = temp.path().join("mixed");
+    edit(
+        &src,
+        &mixed,
+        &format!(r#"ReplaceBlocks="{edits},lectern=air""#),
+    )?;
+    assert_eq!(read(&mixed, "poi")?, points(3, 0));
+    for (i, target) in [
+        "air",
+        "mod:blue_bed",
+        "{Name:blue_bed,Properties:{part:foot}}",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let removed = temp.path().join(format!("removed-{i}"));
+        edit(
+            &src,
+            &removed,
+            &format!(r#"ReplaceBlocks="red_bed={target}""#),
+        )?;
+        let result = read(&removed, "poi")?;
+        let section = get(get(&result, "Sections").unwrap(), "-1").unwrap();
+        assert_eq!(get(section, "Valid"), Some(&nbt!(0i8)));
+        assert_eq!(list(section, "Records"), &sites[1..]);
+    }
+    assert_eq!(read(&src, "poi")?, points(4, 1));
+    Ok(())
+}
+
+#[test]
 fn remap_crossing_indices_without_chaining_rules() -> Result<()> {
     for (version, padded, size, bits) in [
         (2230, false, 19, 5),

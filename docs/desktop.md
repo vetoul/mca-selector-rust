@@ -180,6 +180,8 @@ See [import behavior](cli.md#import-and-swap) for vertical slices, structures, e
 
 Under **Save edited copy**, choose **Selection only** to edit the selected coordinates. Pressing Enter in the command box always uses this scope. Choose **Whole dimension** to apply the same changes across the open dimension, even with nothing selected. This includes applicable entity and POI records at positions without terrain. The save dialog shows the scope and dimension. Pick a new output folder. Both options keep your selection and copy other dimensions unchanged.
 
+**Check village edits made in preview 17 or earlier.** Recoloring a bed or changing a workstation could release a villager’s [claim](cli.md#field-changes-and-compaction). If you still have the original, repeat the edit on a fresh copy with a build that includes the fix.
+
 **Check copies made with ReplaceBlocks in preview 16 or earlier.** Recoloring shulker boxes could empty them. Changing a sign’s wood or mount could erase text. Check banner patterns, bed halves and player heads after similar changes. Preview 17 protects these [conversions](cli.md#field-changes-and-compaction). Restore missing data from a backup.
 
 For worlds saved before 1.13, check the [numeric block rules](cli.md#field-changes-and-compaction) first. Preview 14 and earlier could apply a `smooth_stone` rule to ordinary stone or treat a mob skull as a player head. Review older edited copies against your backup.

@@ -165,6 +165,7 @@ class VanillaCheck {
         var expected = root.resolve("after.tsv");
         var chunk = read(root.resolve("edited/region"), true);
         var live = inspect(expected, chunk, version);
+        if (root.getFileName().toString().startsWith("mounted-") && version >= 2230) verifyBedClaims(root, chunk);
         check(live.equals(control), "Upgraded block entity differs from control in " + root);
         var roundTrip = Files.createDirectory(root.resolve("resaved"));
         try (var file = region(roundTrip); var output = file.getChunkDataOutputStream(origin)) {
@@ -179,12 +180,47 @@ class VanillaCheck {
         System.out.println("Verified " + root + " with " + live.size() + " live block entities");
     }
 
-    private static void verifyHomes(CompoundTag chunk, BlockPos bed) {
+    // A mixed edit invalidates the section. Let the game rescan actual edited
+    // block states and check that it reuses each existing villager claim.
+    private void verifyBedClaims(Path root, SerializableChunkData chunk) throws IOException {
+        CompoundTag points;
+        try (var file = region(root.resolve("edited/poi")); var input = file.getChunkDataInputStream(origin)) {
+            var raw = NbtIo.read(input);
+            points = DataFixTypes.POI_CHUNK.updateToCurrentVersion(
+                    DataFixers.getDataFixer(), raw, raw.getInt("DataVersion").orElseThrow());
+        }
+        int count = 0;
+        for (var terrain : chunk.sectionData()) {
+            int y = terrain.y();
+            if (y < 0 || y >= 16) continue;
+            var sites = readSites(points, y);
+            sites.refresh(add -> {
+                for (var pos : BlockPos.betweenClosed(0, y * 16, 0, 15, y * 16 + 15, 15)) {
+                    var state = terrain.chunkSection().getBlockState(pos.getX(), pos.getY() & 15, pos.getZ());
+                    PoiTypes.forState(state).ifPresent(type -> add.accept(pos.immutable(), type));
+                }
+            });
+            var homes = sites.pack().records();
+            check(sites.isValid() && homes.size() == 1, root + " section " + y);
+            var home = homes.getFirst();
+            check(home.poiType().is(PoiTypes.HOME), home.pos());
+            check(home.pos().equals(new BlockPos(7, y * 16, 0)), home.pos());
+            check(home.freeTickets() == 1 - (y & 1), root + " bed claim at " + home.pos());
+            count++;
+        }
+        check(count == 16, root);
+    }
+
+    private static PoiSection readSites(CompoundTag chunk, int y) {
         var access = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
         var ops = access.createSerializationContext(NbtOps.INSTANCE);
-        var tag = chunk.getCompoundOrEmpty("Sections").getCompoundOrEmpty("5");
-        var section = PoiSection.Packed.CODEC.parse(ops, tag).getOrThrow().unpack(() -> {});
-        check(section.isValid(), tag);
+        var tag = chunk.getCompoundOrEmpty("Sections").getCompoundOrEmpty(Integer.toString(y));
+        return PoiSection.Packed.CODEC.parse(ops, tag).getOrThrow().unpack(() -> {});
+    }
+
+    private static void verifyHomes(CompoundTag chunk, BlockPos bed) {
+        var section = readSites(chunk, 5);
+        check(section.isValid(), bed);
         // Unpacking indexes by position. Repacking must retain both distinct homes.
         var expected = new HashMap<>(Map.of(bed, 0, bed.west(), 1));
         for (var record : section.pack().records()) {

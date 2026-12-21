@@ -404,10 +404,13 @@ impl Replacements {
             .map(|entry| {
                 let block = name(entry).context("missing block ID")?;
                 let props = properties(entry);
+                // The read-only scan builds the removal mask for the POI
+                // layer. Terrain and scheduled ticks still need the full edit.
                 Ok(self.named.get(block).filter(|rule| {
-                    rule.tile.is_some()
+                    (rule.tile.is_some()
                         || rule.change != BlockChange::Same
-                        || (rule.props.is_some() && props != rule.props.as_ref())
+                        || (rule.props.is_some() && props != rule.props.as_ref()))
+                        && (write || !rule.keeps_poi(block, props))
                 }))
             })
             .collect::<Result<Vec<_>>>()?;

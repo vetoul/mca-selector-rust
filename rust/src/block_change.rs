@@ -1,6 +1,6 @@
 //! Block-state transitions for named palettes. Only known vanilla pairs
 //! share a block entity. A suffix alone cannot establish compatibility.
-use super::{Tags, properties};
+use super::{Tags, Target, get, properties};
 use anyhow::{Context, Result, ensure};
 use fastnbt::Value;
 
@@ -113,6 +113,66 @@ impl BlockChange {
     }
 }
 
+// Minecraft indexes every state of each of these blocks under one POI type.
+// A bed is different: only its head is a home. Unknown blocks still take the
+// normal removal and section rescan path, including modded lookalikes.
+fn poi_group(id: &str) -> Option<&str> {
+    let name = id.strip_prefix("minecraft:")?;
+    match name {
+        "cauldron" | "water_cauldron" | "powder_snow_cauldron" | "lava_cauldron" => {
+            Some("cauldron")
+        }
+        "lightning_rod"
+        | "exposed_lightning_rod"
+        | "weathered_lightning_rod"
+        | "oxidized_lightning_rod"
+        | "waxed_lightning_rod"
+        | "waxed_exposed_lightning_rod"
+        | "waxed_weathered_lightning_rod"
+        | "waxed_oxidized_lightning_rod" => Some("lightning_rod"),
+        "barrel"
+        | "blast_furnace"
+        | "brewing_stand"
+        | "cartography_table"
+        | "composter"
+        | "fletching_table"
+        | "grindstone"
+        | "lectern"
+        | "loom"
+        | "smithing_table"
+        | "smoker"
+        | "stonecutter"
+        | "bell"
+        | "beehive"
+        | "bee_nest"
+        | "lodestone"
+        | "nether_portal"
+        | "test_instance_block" => Some(name),
+        _ => None,
+    }
+}
+
+impl Target {
+    pub(super) fn keeps_poi(&self, source: &str, props: Option<&Value>) -> bool {
+        if let Some(group) = poi_group(source) {
+            return poi_group(&self.name) == Some(group);
+        }
+        if !matches!(self.change, BlockChange::Same | BlockChange::Compatible)
+            || !matches!(family(source), Some((Family::Bed, _)))
+        {
+            return false;
+        }
+        let Some(part) = props.and_then(|p| get(p, "part")).and_then(Value::as_str) else {
+            return false;
+        };
+        matches!(part, "head" | "foot")
+            && self
+                .props
+                .as_ref()
+                .is_none_or(|new| get(new, "part").and_then(Value::as_str) == Some(part))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,6 +213,30 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn only_known_point_of_interest_states_can_share_records() {
+        let same = |from: &str, to: &str| {
+            let source = format!("minecraft:{from}");
+            let name = format!("minecraft:{to}");
+            let change = BlockChange::between(&source, &name);
+            Target {
+                name,
+                change,
+                props: None,
+                tile: None,
+            }
+            .keeps_poi(&source, None)
+        };
+        assert!(same("water_cauldron", "powder_snow_cauldron"));
+        assert!(same("waxed_oxidized_lightning_rod", "lightning_rod"));
+        assert!(same("bell", "bell"));
+        assert!(!same("beehive", "bee_nest"));
+        assert!(!same("barrel", "lectern"));
+        assert!(!same("red_bed", "blue_bed")); // missing bed part
+        assert!(!same("unknown_cauldron", "cauldron"));
+        assert!(!same("custom", "custom"));
     }
 
     #[test]

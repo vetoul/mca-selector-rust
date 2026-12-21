@@ -78,6 +78,19 @@ def mounted(version):
     return source, rules, before, after
 
 
+def bed_sites(version, blocks):
+    sections = nbt.Compound()
+    for pos, (_, props) in blocks.items():
+        if props.get("part") == "head":
+            tickets = int(props["occupied"] == "false")
+            home = nbt.Compound({"type": nbt.String("minecraft:home"),
+                                 "pos": nbt.IntArray(pos), "free_tickets": nbt.Int(tickets)})
+            section = nbt.Compound({"Valid": nbt.Byte(1), "Records": nbt.List([home])})
+            sections[str(pos[1] // 16)] = section
+    assert len(sections) == 16
+    return nbt.File({"DataVersion": nbt.Int(version), "Sections": sections})
+
+
 def generate(root, exe, factory, version):
     sample = f"{factory.__name__}-{version}"
     case = root / sample
@@ -85,9 +98,14 @@ def generate(root, exe, factory, version):
     folder = case / "input"
     (folder / REGION).parent.mkdir(parents=True)
     (folder / REGION).write_bytes(source)
+    sites = None
+    if factory is mounted and version >= 2230:
+        sites = put(folder, "poi", bed_sites(version, before), (0, 0))
     fields = ",".join(f"{old}={new}" for old, new in rules.items())
     run(exe, "-m", "change", "-w", folder, "-o", case / "edited", "--fields", f'ReplaceBlocks="{fields}"')
     assert (folder / REGION).read_bytes() == source
+    if sites:
+        assert sites[0].read_bytes() == sites[1]
     # RegionFile can repair malformed headers on open. Give it its own copy.
     (case / "control").mkdir()
     (case / "control" / REGION.name).write_bytes(source)
