@@ -1,0 +1,137 @@
+"""Check the public prismarine-provider-anvil test regions, on temporary copies.
+See https://github.com/PrismarineJS/prismarine-provider-anvil/tree/0d45bd505788405293f52dc12306a78109faf260/test/fixtures
+"""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import nbtlib as nbt
+from PIL import Image
+
+from validate_anvil import parse, records
+from validate_scripts import canonical, run
+
+# Git blobs identify the inputs. The second digest is SHA-256 of the decoded
+# 512×512 RGBA output from MCA Selector 2.9, independent of PNG compression.
+SAMPLES = {
+    "1.8.9": ("acc1aa17edefc41320860905bdb1063e8d750ca5",
+               "f5903eab19c6468ca5f6328c5b5270401e62acc83030591b320c028ab0c0b486"),
+    "1.9": ("6b0946128b55d4cef7c26fc547b75ab8a8f4cbb6",
+             "25d8cdfa2e0e60cd3dca509e565586846742af3b61e13e3adc704198ede01550"),
+    "1.11.2": ("1e2c10ac0cf8260e167d8e8230aa796ee7c9b5dd",
+                "0e54b08f4e986207566ad989dff38042bb95896121aa894a4f8fe67980497eca"),
+    "1.12.2": ("f99c377723aea01e7da5d338a5862614ed32a95d",
+                "7a8dbfaaeececa1ae121c42cae6df276835a4b1546a2428e9ea548f100525947"),
+    "1.13.2": ("8661c4b465e567d83fdd12538bc3748c7c2f525e",
+                "6b67c5e90d25d1f0c7202db7a6c7be975154c042729f55cfea1bc1eb39e56022"),
+    "1.14.4": ("4eabdb60cc5918732825d88bbd6ca4a0fbf24af0",
+                "5bfa317a0a3556f98e94ab46076d8143ea60bd338972db0a8b9463cfdcc2724c"),
+    "1.16": ("04e68f0730a32ddca56d6c6b9f7ac75217534335",
+              "2cac7b4b0320acb6654917f6f385ddd38cb4810cb4fa64ae99a8e439d93044ab"),
+    "1.17.1": ("a012153b1477f61b7ced67579afbeb3781d88416",
+                "7c88ef6a20ee164da90c933fdcbf50fe8ba04960f7072b3e11923c8df0370773"),
+    "1.18.2": ("582dd52aeaeca7fc105d30a1f0a471286be23066",
+                "3a17998257ac2854775c63bacb6d654e1a47abcf013d7c78d1b43847261dd3d6"),
+    "1.19.4": ("3645f1fa4f3a7af55acd7b9a5851a89af90d2260",
+                "2e16f4e3485a0f8241fec0aa991e8044efa92c6057f50a20c5f82741fda95837"),
+    "1.20.6": ("3683ea56ec5b29a7ba67a9f61a2b31da46fc60c1",
+                "860b49800db4827dd7e8b9d1ebf42e9ef4b66a231dfbb8bd258f07bc66910c47"),
+    "1.21.1": ("bb1d59d4ba6e04ba92c2b9a0907541f7cba1e6bb",
+                "415bc9391f74d1017a659071981fe1e1c1cbd4a695da090938bf0db5554f1734"),
+}
+
+
+def render(cmd, folder, name, scope, world):
+    output = folder / f"{name}.png"
+    run(*cmd, "-m", "image", "-w", world, "-s", scope, "-o", output, "--process-threads", "1")
+    with Image.open(output) as image:
+        assert image.size == (512, 512)
+        return image.convert("RGBA").tobytes()
+
+
+def check(folder, sample, rust, java):
+    original = sample.read_bytes()
+    blob = hashlib.sha1(f"blob {len(original)}\0".encode() + original).hexdigest()
+    expected_blob, digest = SAMPLES[sample.parent.name]
+    assert blob == expected_blob, f"Unexpected file {sample}"
+    world = folder / "test"
+    region = Path("region") / sample.name
+    (world / "region").mkdir(parents=True)
+    (world / region).write_bytes(original)
+    _, rx, rz = sample.stem.split(".")
+    left, top = int(rx) * 32, int(rz) * 32
+    raw = {i: (stamp, record) for i, stamp, record in records(world / region)}
+    boundary = left + sorted(i % 32 for i in raw)[len(raw) // 2]
+    excluded = top + 14
+    wanted = set()
+    for i, (_, record) in raw.items():
+        root = parse(record)
+        pos = root.get("Level", root)
+        x, z = left + i % 32, top + i // 32
+        assert (pos["xPos"], pos["zPos"]) == (x, z)
+        if x <= boundary and z != excluded:
+            wanted.add(f"{rx};{rz};{x};{z}")
+    assert 0 < len(wanted) < len(raw)
+    expr = f"xPos <= {boundary} AND zPos != {excluded}"
+    scope = folder / "all.csv"
+    scope.write_text(f"{rx};{rz}\n", encoding="ascii")
+    for name, cmd in (("rust", rust), ("java", java)):
+        if not cmd:
+            continue
+        cache = folder / name
+        cache.mkdir()
+        os.environ.update(APPDATA=str(cache), LOCALAPPDATA=str(cache))
+        out = folder / f"{name}.csv"
+        run(*cmd, "-m", "select", "-w", world, "-q", expr, "-o", out, "--process-threads", "1")
+        rows = out.read_text().splitlines()
+        assert sorted(rows) == sorted(wanted), (name, expr, len(rows), len(wanted))
+        image = render(cmd, folder, name, scope, world)
+        assert hashlib.sha256(image).hexdigest() == digest, (sample, name, "different pixels")
+    changed = folder / "changed"
+    run(*rust, "-m", "change", "-s", folder / "rust.csv", "-w", world,
+        "-o", changed, "--fields", "InhabitedTime=424242")
+    result = {i: (stamp, record) for i, stamp, record in records(changed / region)}
+    assert raw.keys() == result.keys()
+    for i, (stamp, record) in raw.items():
+        time, updated = result[i]
+        assert stamp == time
+        x, z = left + i % 32, top + i // 32
+        if f"{rx};{rz};{x};{z}" not in wanted:
+            assert record == updated
+            continue
+        expected = parse(record)
+        expected.get("Level", expected)["InhabitedTime"] = nbt.Long(424242)
+        assert canonical(parse(updated)) == canonical(expected), (sample.name, i)
+    assert (world / region).read_bytes() == original and sample.read_bytes() == original
+    print(sample.parent.name, len(wanted), "changed of", len(raw), "chunks verified", flush=True)
+    return len(wanted), len(raw)
+
+
+def main():
+    if not __debug__:
+        raise RuntimeError("Run with assertions enabled")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("exe", type=Path)
+    parser.add_argument("fixtures", type=Path)
+    parser.add_argument("--jar", type=Path)
+    parser.add_argument("--javafx")
+    args = parser.parse_args()
+    rust = [args.exe.resolve()]
+    mods = ["--module-path", args.javafx, "--add-modules", "javafx.controls,javafx.swing"] if args.javafx else []
+    java = ["java", *mods, "-jar", args.jar.resolve()] if args.jar else None
+    edited = checked = 0
+    for version in SAMPLES:
+        sample, = (args.fixtures / version).glob("*.mca")
+        with TemporaryDirectory() as tmp, patch.dict(os.environ):
+            count, total = check(Path(tmp), sample, rust, java)
+            edited += count
+            checked += total
+    print(f"Verified {edited:,} edits and {checked - edited:,} untouched records "
+          f"across {len(SAMPLES)} regions")
+
+
+if __name__ == "__main__":
+    main()
