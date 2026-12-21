@@ -1,5 +1,57 @@
 # Windows performance checks
 
+## Windows preview 14
+
+The packaged Rust CLI and [MCA Selector 2.9](https://github.com/Querz/mcaselector/releases/tag/2.9) ran on the same Windows 11 Pro machine with a Core i9-14900K, 64 GiB RAM, an RTX 4090 and JDK 24. Each pair used the same generated data, one processing worker and four writers for file operations. Each row shows medians for five timed pairs after one warmup pair. The tools alternated launch order.
+
+| Workload | Rust ms | Java ms | Java / Rust | Rust peak MiB | Java peak MiB |
+|---|---:|---:|---:|---:|---:|
+| Select from 4,194,304 chunks | 17,152.76 | 59,368.42 | 3.46× | 15.77 | 739.61 |
+| Select from 147,456 chunks | 365.70 | 1,665.59 | 4.55× | 13.02 | 705.38 |
+| Render a 2,048 × 2,048 surface PNG | 569.05 | 2,834.41 | 4.98× | 26.30 | 677.87 |
+| Export 14,750 chunks | 105.58 | 766.29 | 7.26× | 13.43 | 226.60 |
+| Set two fields in 16,384 shuffled chunks | 198.77 | 965.09 | 4.86× | 14.00 | 572.33 |
+
+All 30 pairs agreed on the checked output. The selections returned 419,428 and 14,758 CSV rows. The 4,194,304 RGBA pixels and all 16 exported files matched. The field edits preserved timestamps and matched the expected typed NBT in every chunk.
+
+The timer runs from launch through process exit. Peak working set was sampled every 5 ms. Image pairs used fresh application caches. The OS file cache can affect large scans. Compare within each pair. These CLI measurements do not predict every save or GUI latency. See [zooming during a scan](benchmarks.md#zooming-during-a-scan) for the separate desktop test and [reproduction commands](benchmarks.md#reproduce-the-cli-benchmarks) for fixture generation.
+
+<details>
+<summary>All five timed pairs and executable hashes</summary>
+
+| Workload | Pair | Rust ms / MiB | Java ms / MiB |
+|---|---:|---:|---:|
+| Select from 4,194,304 chunks | 1 | 16,472.87 / 15.78 | 59,368.42 / 739.08 |
+| Select from 4,194,304 chunks | 2 | 17,152.76 / 15.77 | 59,155.32 / 945.32 |
+| Select from 4,194,304 chunks | 3 | 16,581.48 / 15.02 | 59,383.72 / 949.10 |
+| Select from 4,194,304 chunks | 4 | 17,175.45 / 15.78 | 59,132.39 / 738.90 |
+| Select from 4,194,304 chunks | 5 | 17,220.44 / 15.02 | 59,740.75 / 739.61 |
+| Select from 147,456 chunks | 1 | 352.32 / 13.05 | 1,665.59 / 706.01 |
+| Select from 147,456 chunks | 2 | 365.70 / 13.01 | 1,677.80 / 707.83 |
+| Select from 147,456 chunks | 3 | 350.21 / 13.02 | 1,626.22 / 703.81 |
+| Select from 147,456 chunks | 4 | 377.81 / 13.02 | 1,872.20 / 705.38 |
+| Select from 147,456 chunks | 5 | 374.59 / 13.03 | 1,607.79 / 698.89 |
+| Render a 2,048 × 2,048 surface PNG | 1 | 568.86 / 26.33 | 2,834.41 / 671.75 |
+| Render a 2,048 × 2,048 surface PNG | 2 | 569.33 / 26.30 | 2,793.04 / 669.62 |
+| Render a 2,048 × 2,048 surface PNG | 3 | 568.48 / 26.17 | 2,917.80 / 687.71 |
+| Render a 2,048 × 2,048 surface PNG | 4 | 592.47 / 26.28 | 2,822.62 / 677.87 |
+| Render a 2,048 × 2,048 surface PNG | 5 | 569.05 / 26.58 | 2,845.59 / 682.39 |
+| Export 14,750 chunks | 1 | 105.58 / 13.43 | 773.23 / 226.60 |
+| Export 14,750 chunks | 2 | 110.79 / 13.39 | 836.25 / 239.16 |
+| Export 14,750 chunks | 3 | 99.74 / 11.62 | 756.19 / 221.09 |
+| Export 14,750 chunks | 4 | 94.72 / 14.53 | 766.29 / 220.06 |
+| Export 14,750 chunks | 5 | 114.23 / 13.44 | 754.30 / 228.55 |
+| Set two fields in 16,384 shuffled chunks | 1 | 187.82 / 13.98 | 965.09 / 572.61 |
+| Set two fields in 16,384 shuffled chunks | 2 | 207.70 / 14.00 | 936.45 / 572.33 |
+| Set two fields in 16,384 shuffled chunks | 3 | 193.46 / 14.96 | 997.80 / 570.92 |
+| Set two fields in 16,384 shuffled chunks | 4 | 198.77 / 13.99 | 903.76 / 573.03 |
+| Set two fields in 16,384 shuffled chunks | 5 | 208.31 / 14.00 | 989.66 / 571.86 |
+
+- Windows CLI SHA-256 `f89386c605178f15b3151c65fb4bbd9d223bfd470498abab9708de460d3e3470`
+- Reference JAR SHA-256 `8e35eaa6a5119ce711b53530c22aaac531332e8fdffda2357d16eb6f52327267`
+
+</details>
+
 ## Structure selection after preview 13
 
 This test measures the part of **Include connected structures** that joins structure starts to references and expands the current selection. It starts after NBT decoding. It does not measure opening the world or rendering a frame. The comparison uses two Rust implementations in one release test binary. Both read the same generated input in separate processes. An independent expected mask checks every result.

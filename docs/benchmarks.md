@@ -2,19 +2,20 @@
 
 [Back to MCA Selector](../README.md) · [Test guide](testing.md) · [Earlier measurements](benchmark-history.md)
 
-## Windows preview 14
+## Windows preview 15
 
 The packaged Rust CLI and [MCA Selector 2.9](https://github.com/Querz/mcaselector/releases/tag/2.9) ran on the same Windows 11 Pro machine with a Core i9-14900K, 64 GiB RAM, an RTX 4090 and JDK 24. Each pair used the same generated data, one processing worker and four writers for file operations. Each row shows medians for five timed pairs after one warmup pair. The tools alternated launch order.
 
 | Workload | Rust ms | Java ms | Java / Rust | Rust peak MiB | Java peak MiB |
 |---|---:|---:|---:|---:|---:|
-| Select from 4,194,304 chunks | 17,152.76 | 59,368.42 | 3.46× | 15.77 | 739.61 |
-| Select from 147,456 chunks | 365.70 | 1,665.59 | 4.55× | 13.02 | 705.38 |
-| Render a 2,048 × 2,048 surface PNG | 569.05 | 2,834.41 | 4.98× | 26.30 | 677.87 |
-| Export 14,750 chunks | 105.58 | 766.29 | 7.26× | 13.43 | 226.60 |
-| Set two fields in 16,384 shuffled chunks | 198.77 | 965.09 | 4.86× | 14.00 | 572.33 |
+| Select from 4,194,304 chunks | 19,498.48 | 63,427.06 | 3.25× | 15.20 | 944.08 |
+| Select from 147,456 chunks | 373.32 | 1,651.49 | 4.42× | 13.08 | 702.59 |
+| Find stone in 4,096 legacy chunks | 230.22 | 1,064.92 | 4.63× | 13.50 | 436.95 |
+| Render a 2,048 × 2,048 surface PNG | 564.82 | 2,821.95 | 5.00× | 26.30 | 676.95 |
+| Export 14,750 chunks | 98.34 | 793.50 | 8.07× | 12.38 | 236.57 |
+| Set two fields in 16,384 shuffled chunks | 193.39 | 953.15 | 4.93× | 14.01 | 570.26 |
 
-All 30 pairs agreed on the checked output. The selections returned 419,428 and 14,758 CSV rows. The 4,194,304 RGBA pixels and all 16 exported files matched. The field edits preserved timestamps and matched the expected typed NBT in every chunk.
+All 36 pairs agreed on the checked output. The activity filters returned 419,428 and 14,758 CSV rows. A separate stone filter selected four complete regions containing 4,096 copies of a pinned FastAnvil 1.12 chunk. The 4,194,304 RGBA pixels and all 16 exported files matched. The field edits preserved timestamps and matched the expected typed NBT in every chunk.
 
 The timer runs from launch through process exit. Peak working set was sampled every 5 ms. Image pairs used fresh application caches. The OS file cache can affect large scans. Compare within each pair. These CLI measurements do not predict every save or GUI latency. See [zooming during a scan](#zooming-during-a-scan) for the separate desktop test and [reproduction commands](#reproduce-the-cli-benchmarks) for fixture generation.
 
@@ -23,36 +24,45 @@ The timer runs from launch through process exit. Peak working set was sampled ev
 
 | Workload | Pair | Rust ms / MiB | Java ms / MiB |
 |---|---:|---:|---:|
-| Select from 4,194,304 chunks | 1 | 16,472.87 / 15.78 | 59,368.42 / 739.08 |
-| Select from 4,194,304 chunks | 2 | 17,152.76 / 15.77 | 59,155.32 / 945.32 |
-| Select from 4,194,304 chunks | 3 | 16,581.48 / 15.02 | 59,383.72 / 949.10 |
-| Select from 4,194,304 chunks | 4 | 17,175.45 / 15.78 | 59,132.39 / 738.90 |
-| Select from 4,194,304 chunks | 5 | 17,220.44 / 15.02 | 59,740.75 / 739.61 |
-| Select from 147,456 chunks | 1 | 352.32 / 13.05 | 1,665.59 / 706.01 |
-| Select from 147,456 chunks | 2 | 365.70 / 13.01 | 1,677.80 / 707.83 |
-| Select from 147,456 chunks | 3 | 350.21 / 13.02 | 1,626.22 / 703.81 |
-| Select from 147,456 chunks | 4 | 377.81 / 13.02 | 1,872.20 / 705.38 |
-| Select from 147,456 chunks | 5 | 374.59 / 13.03 | 1,607.79 / 698.89 |
-| Render a 2,048 × 2,048 surface PNG | 1 | 568.86 / 26.33 | 2,834.41 / 671.75 |
-| Render a 2,048 × 2,048 surface PNG | 2 | 569.33 / 26.30 | 2,793.04 / 669.62 |
-| Render a 2,048 × 2,048 surface PNG | 3 | 568.48 / 26.17 | 2,917.80 / 687.71 |
-| Render a 2,048 × 2,048 surface PNG | 4 | 592.47 / 26.28 | 2,822.62 / 677.87 |
-| Render a 2,048 × 2,048 surface PNG | 5 | 569.05 / 26.58 | 2,845.59 / 682.39 |
-| Export 14,750 chunks | 1 | 105.58 / 13.43 | 773.23 / 226.60 |
-| Export 14,750 chunks | 2 | 110.79 / 13.39 | 836.25 / 239.16 |
-| Export 14,750 chunks | 3 | 99.74 / 11.62 | 756.19 / 221.09 |
-| Export 14,750 chunks | 4 | 94.72 / 14.53 | 766.29 / 220.06 |
-| Export 14,750 chunks | 5 | 114.23 / 13.44 | 754.30 / 228.55 |
-| Set two fields in 16,384 shuffled chunks | 1 | 187.82 / 13.98 | 965.09 / 572.61 |
-| Set two fields in 16,384 shuffled chunks | 2 | 207.70 / 14.00 | 936.45 / 572.33 |
-| Set two fields in 16,384 shuffled chunks | 3 | 193.46 / 14.96 | 997.80 / 570.92 |
-| Set two fields in 16,384 shuffled chunks | 4 | 198.77 / 13.99 | 903.76 / 573.03 |
-| Set two fields in 16,384 shuffled chunks | 5 | 208.31 / 14.00 | 989.66 / 571.86 |
+| Select from 4,194,304 chunks | 1 | 19,144.60 / 15.12 | 63,427.06 / 952.21 |
+| Select from 4,194,304 chunks | 2 | 18,275.39 / 15.81 | 60,293.19 / 952.85 |
+| Select from 4,194,304 chunks | 3 | 19,955.45 / 15.11 | 61,850.69 / 944.08 |
+| Select from 4,194,304 chunks | 4 | 19,498.48 / 16.22 | 65,218.13 / 941.57 |
+| Select from 4,194,304 chunks | 5 | 19,904.80 / 15.20 | 65,667.19 / 943.64 |
+| Select from 147,456 chunks | 1 | 345.33 / 13.08 | 1,656.67 / 696.10 |
+| Select from 147,456 chunks | 2 | 373.32 / 13.07 | 1,658.82 / 702.24 |
+| Select from 147,456 chunks | 3 | 376.22 / 13.10 | 1,630.22 / 703.21 |
+| Select from 147,456 chunks | 4 | 357.44 / 13.07 | 1,651.49 / 702.59 |
+| Select from 147,456 chunks | 5 | 374.67 / 13.09 | 1,597.15 / 703.12 |
+| Find stone in 4,096 legacy chunks | 1 | 210.43 / 13.49 | 1,053.99 / 443.33 |
+| Find stone in 4,096 legacy chunks | 2 | 211.21 / 13.50 | 1,064.92 / 449.66 |
+| Find stone in 4,096 legacy chunks | 3 | 230.22 / 13.51 | 990.06 / 433.30 |
+| Find stone in 4,096 legacy chunks | 4 | 266.01 / 13.52 | 1,065.63 / 436.95 |
+| Find stone in 4,096 legacy chunks | 5 | 260.01 / 13.50 | 1,164.79 / 435.21 |
+| Render a 2,048 × 2,048 surface PNG | 1 | 563.70 / 26.30 | 2,774.80 / 676.68 |
+| Render a 2,048 × 2,048 surface PNG | 2 | 564.81 / 26.30 | 2,821.95 / 676.95 |
+| Render a 2,048 × 2,048 surface PNG | 3 | 572.06 / 26.29 | 2,949.41 / 689.34 |
+| Render a 2,048 × 2,048 surface PNG | 4 | 572.11 / 26.30 | 2,881.07 / 707.52 |
+| Render a 2,048 × 2,048 surface PNG | 5 | 564.82 / 26.54 | 2,815.27 / 674.42 |
+| Export 14,750 chunks | 1 | 99.47 / 12.45 | 747.47 / 230.06 |
+| Export 14,750 chunks | 2 | 98.34 / 12.38 | 813.70 / 236.84 |
+| Export 14,750 chunks | 3 | 103.19 / 12.38 | 776.84 / 227.00 |
+| Export 14,750 chunks | 4 | 94.80 / 9.66 | 806.76 / 236.57 |
+| Export 14,750 chunks | 5 | 96.04 / 3.15 | 793.50 / 239.66 |
+| Set two fields in 16,384 shuffled chunks | 1 | 188.51 / 14.01 | 956.32 / 570.26 |
+| Set two fields in 16,384 shuffled chunks | 2 | 193.39 / 14.07 | 952.67 / 564.50 |
+| Set two fields in 16,384 shuffled chunks | 3 | 207.71 / 14.01 | 986.41 / 567.64 |
+| Set two fields in 16,384 shuffled chunks | 4 | 195.65 / 14.01 | 953.15 / 571.75 |
+| Set two fields in 16,384 shuffled chunks | 5 | 192.65 / 14.01 | 950.40 / 573.76 |
 
-- Windows CLI SHA-256 `f89386c605178f15b3151c65fb4bbd9d223bfd470498abab9708de460d3e3470`
+- Windows CLI SHA-256 `35fa2b1fce73c1871e4d87d4df9b050f4b4a08bd87696d9fb1e49b23c4919a13`
 - Reference JAR SHA-256 `8e35eaa6a5119ce711b53530c22aaac531332e8fdffda2357d16eb6f52327267`
 
 </details>
+
+### Pre-1.13 block counts
+
+On the 4,096-chunk fixture, preview 15 counted 52,113,408 stone blocks in a median 131.92 ms, compared with 144.33 ms in [preview 14](benchmark-history.md#windows-preview-14). The lookup table now uses a 16-bit mask per ID and skips plant lookups for unrelated filters. For a lilac search, the median increased from 182.59 to 190.45 ms. Both builds found the same four complete regions in that search. For each test we used one processing thread, ran one warmup pair and timed seven pairs, alternating launch order. These two measurements include launch and output.
 
 ## Earlier comparisons
 
@@ -268,12 +278,14 @@ cargo test --release --locked --test preview -- --ignored --nocapture
 
 A hidden GPUI window fits the generated world, turns on Activity and requests 48 coarse tiles. After a 20 ms timer it resets zoom to 100%. Timing starts with the zoom command and ends when a draw has all four center tiles at full resolution with no pending work. It includes map rendering and scheduling. It excludes monitor presentation and Java.
 
-| Generated world | Earlier median | Current median | Earlier p95 | Current p95 |
+On preview 15, a run with two warmups and seven timed jumps per world reached all four detail tiles in a median 20.27 ms on 4,194,304 single-state chunks and 22.25 ms on 2,166,784 terrain chunks. A separate comparison of two earlier scheduler builds follows.
+
+| Generated world | Earlier median | Revised median | Earlier p95 | Revised p95 |
 |---|---:|---:|---:|---:|
 | 4,194,304 single-state chunks | 22.36 ms | 19.71 ms | 36.69 ms | 36.33 ms |
 | 2,166,784 terrain chunks | 38.34 ms | 20.98 ms | 53.29 ms | 37.77 ms |
 
-Both builds ran the same GPUI test on Windows with 12 Rayon threads. The earlier scheduler finished every assigned region. The revised scheduler checks the camera between regions and skips obsolete requests. Eight pairs of launches alternated order, each with an empty SQLite cache. Each launch ran two warmups and seven timed jumps. The table pools 56 samples per build and fixture. The p95 is the 54th fastest sample. Results for the simpler fixture overlap substantially.
+The two scheduler builds ran the same GPUI test on Windows with 12 Rayon threads. The earlier scheduler finished every assigned region. The revised scheduler checks the camera between regions and skips obsolete requests. Eight pairs of launches alternated order, each with an empty SQLite cache. Each launch ran two warmups and seven timed jumps. The table pools 56 samples per build and fixture. The p95 is the 54th fastest sample. Results for the simpler fixture overlap substantially.
 
 To run the current implementation, use a fresh PowerShell session and an unused output directory. Allow 9 GiB for the terrain fixture. To repeat on the larger fixture, omit `--terrain`, change `--side` to 64 and allow 17 GiB.
 
