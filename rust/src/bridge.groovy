@@ -1,5 +1,7 @@
 // Adapter for the Groovy runtime and public chunk API in a user-supplied
 // MCA Selector jar. All application I/O, selection and staging stay in Rust.
+import net.querz.mcaselector.config.ConfigProvider
+import net.querz.mcaselector.io.WorldDirectories
 import net.querz.mcaselector.io.mca.*
 import net.querz.mcaselector.util.point.Point2i
 import net.querz.nbt.CompoundTag
@@ -13,9 +15,18 @@ System.setOut(System.err)
 System.setIn(InputStream.nullInputStream())
 
 def mode = args[0]
-byte[] source = new byte[input.readInt()]
-input.readFully(source)
-def script = new GroovyShell(getClass().getClassLoader()).parse(new String(source, 'UTF-8'))
+def readText = {
+    byte[] bytes = new byte[input.readInt()]
+    input.readFully(bytes)
+    new String(bytes, 'UTF-8')
+}
+def directory = {
+    String path = readText()
+    path.isEmpty() ? null : new File(path)
+}
+// Match the CLI's world context before initializers or before() can run.
+ConfigProvider.WORLD.setWorldDirs(new WorldDirectories(directory(), directory(), directory()))
+def script = new GroovyShell(getClass().getClassLoader()).parse(readText())
 script.run()
 if (!script.metaClass.respondsTo(script, mode, ChunkData)) {
     throw new IllegalArgumentException("Missing ${mode}(ChunkData) function")

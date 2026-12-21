@@ -283,10 +283,15 @@ impl Overlay {
         }
     }
 
-    pub fn with_trusted_groovy(mut self, jar: &Path, source: &str) -> Result<Self> {
+    pub fn with_trusted_groovy(
+        mut self,
+        jar: &Path,
+        source: &str,
+        layers: &crate::world::Layers,
+    ) -> Result<Self> {
         ensure!(self.metric == Metric::Script, "Expected a Script overlay");
         self.data = Some(Arc::new(Data::Trusted(Box::new(
-            crate::groovy::Groovy::start(jar, source, "get")?,
+            crate::groovy::Groovy::start(jar, source, "get", layers)?,
         ))));
         Ok(self)
     }

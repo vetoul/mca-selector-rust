@@ -365,15 +365,17 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
             )?
             .with_smoothing(args.overlay_style != Some(OverlayStyle::Chunks))
         };
+        // Validate native inputs before indexing. Trusted code starts only
+        // once we know which dimension and sidecar folders it will read.
         Some(match (args.overlay_data.as_deref(), trusted) {
             (Some(data), Some(jar)) if args.overlay_script.is_some() => {
-                overlay.with_trusted_groovy(jar, data)?
+                (overlay, Some((jar, data)))
             }
-            (Some(data), _) => overlay.with_data(data)?,
+            (Some(data), _) => (overlay.with_data(data)?, None),
             (None, _) if overlay.metric.default_data().is_some() => {
                 anyhow::bail!("{} requires --overlay-data", overlay.metric.name())
             }
-            (None, _) => overlay,
+            (None, _) => (overlay, None),
         })
     } else {
         None
@@ -400,6 +402,13 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
         println!("{} regions | {} chunks", world.regions.len(), world.count);
         return Ok(());
     }
+    let overlay = match overlay {
+        Some((overlay, Some((jar, source)))) => {
+            Some(overlay.with_trusted_groovy(jar, source, &world.layers)?)
+        }
+        Some((overlay, None)) => Some(overlay),
+        None => None,
+    };
     use mca_selector::tiles::{Display, VerticalView};
     let y = args.render_height.unwrap_or(319);
     let view = if args.render_caves {
@@ -586,7 +595,7 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
             let fields = args.fields.as_deref().context("--fields required")?;
             let changes = match trusted {
                 Some(jar) if args.change_script.is_some() => {
-                    Changes::trusted_groovy(jar, fields, restricted)?
+                    Changes::trusted_groovy(jar, fields, restricted, &world.layers)?
                 }
                 _ => Changes::parse(fields, args.force)?,
             };

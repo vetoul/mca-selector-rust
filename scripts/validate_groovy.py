@@ -20,10 +20,15 @@ from validate_versions import fixture
 
 IMPORTS = """import net.querz.mcaselector.io.mca.*
 import net.querz.nbt.*
+import net.querz.mcaselector.config.ConfigProvider
 import groovy.transform.Field
 import java.util.concurrent.atomic.AtomicInteger
 @Field AtomicInteger calls = new AtomicInteger(-1)
+@Field def dirs = ConfigProvider.WORLD.getWorldDirs()
 void before() {
+    assert dirs != null
+    assert [dirs.region, dirs.entities, dirs.poi].every { it.isDirectory() }
+    assert ConfigProvider.WORLD.worldUUID == UUID.nameUUIDFromBytes(dirs.region.absolutePath.bytes)
     assert calls.compareAndSet(-1, 0)
     println 'run started'
 }
@@ -56,7 +61,9 @@ void after() { assert calls.get() == 2 }
 """
 
 OVERLAY = """import net.querz.mcaselector.io.mca.ChunkData
+import net.querz.mcaselector.config.ConfigProvider
 int get(ChunkData data) {
+    assert ConfigProvider.WORLD.worldDirs.region.parentFile.name == 'input'
     def root = data.region().getData()
     return (int)(root.getLong('InhabitedTime') + data.poi().getData().getInt('visits')
         + data.entities().getData().getList('Entities').size())
@@ -168,6 +175,47 @@ def main():
                                  "--overlay-script", overlay], capture_output=True, timeout=60)
         assert result.returncode == 0 and result.stdout.strip() == b"609", result
 
+        # The JVM should see the resolved inputs before field initialization.
+        # Include spaces, an apostrophe and a dollar sign in folder names.
+        split = root / "split"
+        split.mkdir()
+        folders = ["land $split", "villager's homes", "mobs (1)"]
+        overrides = []
+        for layer, folder in zip(("region", "poi", "entities"), folders, strict=True):
+            target = root / folder
+            shutil.copytree(world / layer, target)
+            overrides.extend(["--" + layer, target])
+        custom = write("layer overrides", FILTER.replace("assert dirs != null", """
+    assert dirs.region.name == 'land $split'
+    assert dirs.poi.name == "villager's homes"
+    assert dirs.entities.name == 'mobs (1)'
+"""))
+        for label, program in (("Rust", trusted), ("Java", ["java", "-jar", jar])):
+            result = root / (label + " overrides.csv")
+            run(*program, "-m", "select", "-w", split, *overrides, "-o", result, "--script", custom, *opts)
+            assert sorted(result.read_text().splitlines()) == ["0;0;2;7", "0;0;3;7"], label
+        for layer, folder in zip(("region", "poi", "entities"), folders, strict=True):
+            assert (root / folder / REGION.name).read_bytes() == snapshot[world / layer / REGION.name]
+
+        dimensions = root / "dimensions test"
+        shutil.copytree(world, dimensions / "DIM-1")
+        nether = write("nether input", OVERLAY.replace("'input'", "'DIM-1'"))
+        result = subprocess.run([*trusted, "-m", "sum", "-w", dimensions,
+                                 "--dimension", "the_nether", "--overlay-type", "Script",
+                                 "--overlay-script", nether], capture_output=True, timeout=60)
+        assert result.returncode == 0 and result.stdout.strip() == b"609", result
+        destination, imported = root / "destination", root / "imported"
+        (destination / "region").mkdir(parents=True)
+        source_filter = write("nether filter", FILTER.replace("assert dirs != null",
+                              "assert dirs.region.parentFile.name == 'DIM-1'"))
+        run(*trusted, "-m", "import", "-w", destination, "--source-world", dimensions,
+            "--source-dimension", "the_nether", "--filter-script", source_filter, "-o", imported)
+        assert [slot for slot, _, _ in records(imported / REGION)] == [226, 227]
+        assert not list(destination.rglob("*.mca"))
+        for path, data in snapshot.items():
+            assert (dimensions / "DIM-1" / path.relative_to(world)).read_bytes() == data
+        print("Verified world directories, UUIDs, split layers, a Nether overlay and source filter", flush=True)
+
         # The script can read metadata and update the timestamp or codec
         # without altering the typed fields. Keep the first slot untouched.
         metadata = write("header changes", IMPORTS + """
@@ -200,11 +248,15 @@ void apply(ChunkData data) {
             assert list(records(world / other)) == list(records(changed / other))
 
         # Exercise realistic terrain records and PNG export.
-        terrain = root / "hills"
+        terrain = root / "hills 世界"
         run(exe, "-m", "fixture", "--side", "1", "--terrain", "-o", terrain)
         original = (terrain / REGION).read_bytes()
         version = write("integer overlay", """import net.querz.mcaselector.io.mca.ChunkData
+import net.querz.mcaselector.config.ConfigProvider
 int get(ChunkData data) {
+    def dirs = ConfigProvider.WORLD.worldDirs
+    assert dirs.region.parentFile.name == 'hills 世界'
+    assert dirs.entities == null && dirs.poi == null
     assert data.region() != null && data.entities() == null && data.poi() == null
     return data.region().getData().getInt('DataVersion')
 }

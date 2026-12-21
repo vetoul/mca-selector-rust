@@ -95,7 +95,7 @@ With Pillow 10 or newer installed, use `python scripts/validate_overlays.py PATH
 
 Use `python scripts/validate_script_tags.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar` for five more filters and a change script on 512 selected chunks. The [upstream custom-filter tutorial](https://github.com/Querz/mcaselector/wiki/Custom-Filter-Tutorial) describes the palette lookup. The script verifies both versions against the expected selection and all 1,024 typed chunk trees.
 
-Run `python scripts/validate_groovy.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar` with a trusted jar to exercise the optional runtime. The verifier creates its own temporary scripts and worlds. It checks shared state, imports, three NBT layers, an overlay sum, a region gate and late failures.
+Run `python scripts/validate_groovy.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar` with a trusted jar to exercise the optional runtime. The verifier creates its own temporary scripts and worlds. It compares world directories, UUIDs, split input folders, imports and edits to three NBT layers with Java 2.9. It also checks Unicode paths, dimension switches, absent sidecar directories, an overlay sum, a region gate and late failures.
 
 Run `python scripts/validate_scripts.py "target/package/MCA Selector/mca-selector-cli.exe" PATH_TO_MCA_SELECTOR_2.9.jar` for six inline filters, file-based filtering, typed NBT edits, unselected payload checks and a scripted image comparison on generated data. A four-region fixture also verifies 512 selected chunks, 1,024 changed chunks and three untouched files for the region callback. Only temporary copies receive edits.
 

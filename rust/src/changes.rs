@@ -73,10 +73,15 @@ fn remove_structures(tags: &mut Tags, names: &[String]) -> bool {
 }
 
 impl Changes {
-    pub fn trusted_groovy(jar: &std::path::Path, source: &str, selected: bool) -> Result<Self> {
+    pub fn trusted_groovy(
+        jar: &std::path::Path,
+        source: &str,
+        selected: bool,
+        layers: &crate::world::Layers,
+    ) -> Result<Self> {
         Ok(Self {
             standalone: Some(Standalone::Trusted {
-                program: Box::new(crate::groovy::Groovy::start(jar, source, "apply")?),
+                program: Box::new(crate::groovy::Groovy::start(jar, source, "apply", layers)?),
                 selected,
             }),
             ..Default::default()

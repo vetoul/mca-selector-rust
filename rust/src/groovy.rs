@@ -1,6 +1,6 @@
 //! Optional, explicitly trusted Groovy runtime for existing standalone scripts.
-//! One child owns the script binding for an operation. Only framed NBT and
-//! coordinates cross the pipe. The child is never given an output path.
+//! One child owns the script binding for an operation. It receives the
+//! input directories, coordinates and framed NBT, never an output path.
 use crate::{
     overlay::Scope,
     region::{LIMIT, Reader},
@@ -72,7 +72,7 @@ fn check_coordinates(layer: &str, old: &Value, new: &Value) -> Result<()> {
 }
 
 impl Worker {
-    fn start(jar: &Path, source: &str, mode: &str) -> Result<Self> {
+    fn start(jar: &Path, source: &str, mode: &str, layers: &Layers) -> Result<Self> {
         let path = std::path::absolute(jar)?;
         ensure!(
             path.is_file()
@@ -89,6 +89,7 @@ impl Worker {
             !source.trim().is_empty() && source.len() <= 65536,
             "Expected a script up to 64 KiB"
         );
+        ensure!(layers.region.is_dir(), "Missing Groovy terrain directory");
         let mut cmd = Command::new(java()?);
         #[cfg(windows)]
         {
@@ -114,10 +115,33 @@ impl Worker {
             rx: BufReader::new(process.stdout.take().expect("piped stdout")),
             process,
         };
-        worker.tx.write_all(&(source.len() as u32).to_be_bytes())?;
-        worker.tx.write_all(source.as_bytes())?;
+        // Indexing resolves layer overrides and dimension paths. Send those
+        // exact inputs as data, never as Groovy source or JVM arguments.
+        worker.directory(&layers.region)?;
+        for dir in [&layers.poi, &layers.entities] {
+            if dir.try_exists()? && dir.is_dir() {
+                worker.directory(dir)?;
+            } else {
+                worker.text("")?;
+            }
+        }
+        worker.text(source)?;
         worker.ack().context("Groovy startup or before() failed")?;
         Ok(worker)
+    }
+
+    fn directory(&mut self, dir: &Path) -> Result<()> {
+        self.text(
+            dir.to_str()
+                .context("Groovy requires Unicode world paths")?,
+        )
+    }
+
+    fn text(&mut self, value: &str) -> Result<()> {
+        let length = i32::try_from(value.len()).context("Groovy input too large")?;
+        self.tx.write_all(&length.to_be_bytes())?;
+        self.tx.write_all(value.as_bytes())?;
+        Ok(())
     }
 
     fn word(&mut self) -> Result<u32> {
@@ -225,8 +249,9 @@ impl PartialEq for Groovy {
 }
 
 impl Groovy {
-    pub(crate) fn start(jar: &Path, source: &str, mode: &str) -> Result<Self> {
-        Ok(Self(Mutex::new(Some(Worker::start(jar, source, mode)?))))
+    pub(crate) fn start(jar: &Path, source: &str, mode: &str, layers: &Layers) -> Result<Self> {
+        let worker = Worker::start(jar, source, mode, layers)?;
+        Ok(Self(Mutex::new(Some(worker))))
     }
 
     fn use_worker<T>(&self, f: impl FnOnce(&mut Worker) -> Result<T>) -> Result<T> {
@@ -331,7 +356,7 @@ pub fn filter(
     world: &World,
     limit: Option<&Selection>,
 ) -> Result<Selection> {
-    let program = Groovy::start(jar, source, "filter")?;
+    let program = Groovy::start(jar, source, "filter", &world.layers)?;
     let mut result = Selection::default();
     for &pos in world.regions.keys() {
         let mask = limit.map(|s| s.mask(pos));
@@ -397,7 +422,8 @@ mod tests {
         let tmp = tempfile::tempdir()?;
         let path = tmp.path().join("unrelated.txt");
         std::fs::write(&path, b"not a jar")?;
-        let error = Worker::start(&path, "true", "filter").unwrap_err();
+        let layers = Layers::standard(tmp.path());
+        let error = Worker::start(&path, "true", "filter", &layers).unwrap_err();
         assert!(
             error
                 .to_string()
