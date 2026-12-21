@@ -298,7 +298,8 @@ fn metadata_scans_reset_missing_fields_and_preserve_preselected_slots() -> Resul
     let world = World::open(temp.path())?;
     for (expr, expected) in [
         ("Status = full", &[66, 1023][..]),
-        ("InhabitedTime = 0 AND xPos = -30", &[2]),
+        ("InhabitedTime = 0 AND xPos = -30", &[]),
+        ("InhabitedTime = 0 AND Circle contains -30;0;0", &[2]),
         ("xPos = 19 OR Status = noise_biomes", &[0, 1023]),
         ("Circle contains -30;0;0 OR Status = full", &[2, 66, 1023]),
         ("Circle contains -30;2;0 AND InhabitedTime > 0", &[66]),

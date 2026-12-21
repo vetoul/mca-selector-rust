@@ -49,18 +49,79 @@ impl<'de> Deserialize<'de> for StatusTag {
     }
 }
 
+// The version used to pick a chunk layout may be a different numeric
+// width. The DataVersion and coordinate predicates require actual TAG_Int
+// values, even when fastnbt falls back to the general Serde decoder.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Integer {
+    #[default]
+    Missing,
+    Int(i32),
+    OtherNumber(i32),
+    Other,
+}
+
+impl Integer {
+    fn exact(self) -> Option<i32> {
+        match self {
+            Self::Int(n) => Some(n),
+            _ => None,
+        }
+    }
+
+    fn numeric(self) -> Option<i32> {
+        match self {
+            Self::Int(n) | Self::OtherNumber(n) => Some(n),
+            _ => None,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Integer {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct ReadInt;
+        impl<'de> Visitor<'de> for ReadInt {
+            type Value = Integer;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an NBT integer tag")
+            }
+            fn visit_i32<E>(self, n: i32) -> Result<Integer, E> {
+                Ok(Integer::Int(n))
+            }
+            fn visit_i64<E>(self, n: i64) -> Result<Integer, E> {
+                Ok(Integer::OtherNumber(n as i32))
+            }
+            fn visit_f64<E>(self, n: f64) -> Result<Integer, E> {
+                Ok(Integer::OtherNumber(n as i32))
+            }
+            fn visit_str<E>(self, _: &str) -> Result<Integer, E> {
+                Ok(Integer::Other)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Integer, A::Error> {
+                IgnoredAny.visit_map(map)?;
+                Ok(Integer::Other)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Integer, A::Error> {
+                IgnoredAny.visit_seq(seq)?;
+                Ok(Integer::Other)
+            }
+        }
+        d.deserialize_any(ReadInt)
+    }
+}
+
 #[derive(Default, Deserialize, Debug, PartialEq)]
 #[serde(default)]
 #[allow(non_snake_case)]
 pub(crate) struct Fields {
-    pub DataVersion: Option<i32>,
+    DataVersion: Integer,
     pub InhabitedTime: i64,
     pub LastUpdate: i64,
     pub LightPopulated: i8,
     pub isLightOn: i8,
-    pub xPos: Option<i32>,
-    pub yPos: Option<i32>,
-    pub zPos: Option<i32>,
+    xPos: Integer,
+    yPos: Integer,
+    zPos: Integer,
     Status: Option<StatusTag>,
     #[serde(rename = "status")]
     modern_status: Option<StatusTag>,
@@ -68,9 +129,42 @@ pub(crate) struct Fields {
 }
 
 impl Fields {
+    fn version_tag(&self) -> Integer {
+        // 15w32a stored DataVersion inside Level. A present root tag
+        // takes precedence, even if the tag is not an integer.
+        match (&self.Level, self.DataVersion) {
+            (Some(level), Integer::Missing) => level.DataVersion,
+            (_, version) => version,
+        }
+    }
+
+    pub(crate) fn data_version(&self) -> Option<i32> {
+        self.version_tag().exact()
+    }
+
+    pub(crate) fn layout_version(&self) -> i32 {
+        self.version_tag().numeric().unwrap_or(100)
+    }
+
+    pub(crate) fn coordinate(&self, name: &str) -> Option<i32> {
+        let body = match self.layout_version() {
+            ..100 => return None,
+            100..2844 if name == "ypos" => return None,
+            100..2844 => self.Level.as_deref()?,
+            _ => self,
+        };
+        match name {
+            "xpos" => body.xPos,
+            "ypos" => body.yPos,
+            "zpos" => body.zPos,
+            _ => unreachable!(),
+        }
+        .exact()
+    }
+
     fn generation_tag(&self) -> Option<&StatusTag> {
         let body = self.Level.as_deref().unwrap_or(self);
-        let version = self.DataVersion.or(body.DataVersion).unwrap_or_default();
+        let version = self.version_tag().numeric().unwrap_or_default();
         if !crate::chunk_status::supported(version.into(), self.Level.is_some()) {
             return None;
         }
@@ -124,7 +218,12 @@ impl Fields {
             }
             match name {
                 b"DataVersion" => {
-                    field!(0, DataVersion, Int, Some(i32::from_be_bytes(input.take()?)))
+                    field!(
+                        0,
+                        DataVersion,
+                        Int,
+                        Integer::Int(i32::from_be_bytes(input.take()?))
+                    )
                 }
                 // Modded saves sometimes store a 32-bit tick count. Widen
                 // directly so unrelated arrays can still be skipped in place.
@@ -152,9 +251,24 @@ impl Fields {
                     field!(3, LightPopulated, Byte, i8::from_be_bytes(input.take()?))
                 }
                 b"isLightOn" => field!(4, isLightOn, Byte, i8::from_be_bytes(input.take()?)),
-                b"xPos" => field!(5, xPos, Int, Some(i32::from_be_bytes(input.take()?))),
-                b"yPos" => field!(6, yPos, Int, Some(i32::from_be_bytes(input.take()?))),
-                b"zPos" => field!(7, zPos, Int, Some(i32::from_be_bytes(input.take()?))),
+                b"xPos" => field!(
+                    5,
+                    xPos,
+                    Int,
+                    Integer::Int(i32::from_be_bytes(input.take()?))
+                ),
+                b"yPos" => field!(
+                    6,
+                    yPos,
+                    Int,
+                    Integer::Int(i32::from_be_bytes(input.take()?))
+                ),
+                b"zPos" => field!(
+                    7,
+                    zPos,
+                    Int,
+                    Integer::Int(i32::from_be_bytes(input.take()?))
+                ),
                 b"Status" | b"status" => {
                     let field = if name == b"Status" {
                         &mut fields.Status

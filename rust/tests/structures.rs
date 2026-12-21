@@ -14,7 +14,7 @@ fn reference_footprints_and_start_points_are_distinct_across_versions() -> Resul
     let dir = tmp.path().join("region");
     std::fs::create_dir(&dir)?;
     let region = Region(-1, 0);
-    let original = nbt!({"DataVersion":3465,"structures":{
+    let original = nbt!({"DataVersion":3465,"xPos":-1,"zPos":0,"structures":{
         "starts":{"minecraft:village_desert":{"id":"minecraft:village","Children":[{"BB":[I;1,2,3,4,5,6]}]},
               "minecraft:mineshaft":{"id":"INVALID"},"example:rose":{"id":"example:rose"}},
         "References":{"minecraft:village_desert":[L;4294967295i64],"minecraft:mineshaft":fastnbt::LongArray::new(vec![])}}});
@@ -146,10 +146,10 @@ fn structure_exclusion_is_a_reviewable_selection_before_trimming() -> Result<()>
     let path = dir.join("r.0.0.mca");
     let mut writer = Writer::create(&path)?;
     for i in 0..5 {
-        let mut tag = nbt!({"xPos":i as i32, "zPos":0});
+        let mut tag = nbt!({"DataVersion":3465,"xPos":i as i32, "zPos":0});
         if i == 0 || i == 3 {
             let x = i as i32 * 16;
-            tag = nbt!({"xPos":i as i32, "zPos":0, "structures":{"starts":{
+            tag = nbt!({"DataVersion":3465,"xPos":i as i32, "zPos":0, "structures":{"starts":{
                 "ruin":{"id":"ruin","BB":fastnbt::IntArray::new(vec![x,1,0,x+31,2,15])}
             }}});
         }

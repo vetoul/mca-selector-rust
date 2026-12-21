@@ -133,6 +133,10 @@ struct Data {
 // Offsets are relative to the smallest occupied value. The representation
 // is lossless, even for the full signed i64 range and negative positions.
 enum Column {
+    Absent,
+    // Only mixed regions pay for a presence mask. Pack the values against
+    // that mask so a missing field never widens a column or compares true.
+    Partial(Box<(Mask, Column)>),
     Constant(i64),
     Bytes(i64, Box<[u8]>),
     Shorts(i64, Box<[u16]>),
@@ -171,8 +175,21 @@ impl Column {
         }
     }
 
+    fn pack_present(occupied: Mask, missing: Mask, row: Box<Row>) -> Self {
+        if missing.is_empty() {
+            return Self::pack(occupied, row);
+        }
+        let present = occupied.intersect(missing.inverted());
+        if present.is_empty() {
+            return Self::Absent;
+        }
+        Self::Partial(Box::new((present, Self::pack(present, row))))
+    }
+
     fn heap_bytes(&self) -> usize {
         match self {
+            Self::Absent => 0,
+            Self::Partial(data) => size_of_val(data.as_ref()) + data.1.heap_bytes(),
             Self::Constant(_) => 0,
             Self::Bytes(_, row) => size_of_val(row.as_ref()),
             Self::Shorts(_, row) => size_of_val(row.as_ref()),
@@ -278,6 +295,11 @@ impl Column {
             result
         }
         match self {
+            Self::Absent => Mask::default(),
+            Self::Partial(data) => {
+                let (present, column) = data.as_ref();
+                column.matching(*present, active.intersect(*present), matches)
+            }
             Self::Constant(v) => {
                 if matches(*v) {
                     active
@@ -331,12 +353,15 @@ pub(super) struct Capture<'a> {
 }
 
 // Region-local scratch space. Read all values from the same decoded record.
-pub(super) struct Rows<'a>(Vec<(&'a str, Box<Row>)>);
+pub(super) struct Rows<'a>(Vec<(&'a str, Box<Row>, Mask)>);
 
 impl Rows<'_> {
     pub(super) fn record(&mut self, slot: usize, record: &super::Record<'_>) {
-        for (name, row) in &mut self.0 {
-            row[slot] = record.number(name);
+        for (name, row, missing) in &mut self.0 {
+            match record.number(name) {
+                Some(n) => row[slot] = n,
+                None => missing.set(slot, true),
+            }
         }
     }
 }
@@ -346,7 +371,7 @@ impl Capture<'_> {
         Rows(
             self.fields
                 .iter()
-                .map(|&name| (name, Box::new([0; 1024])))
+                .map(|&name| (name, Box::new([0; 1024]), Mask::default()))
                 .collect(),
         )
     }
@@ -355,7 +380,7 @@ impl Capture<'_> {
         let packed = rows
             .0
             .into_iter()
-            .map(|(name, row)| (name, Column::pack(mask, row)))
+            .map(|(name, row, missing)| (name, Column::pack_present(mask, missing, row)))
             .collect::<Vec<_>>();
         let selected = Column::evaluate(mask, mask, self.expr, &|field| {
             &packed.iter().find(|(name, _)| *name == field).unwrap().1
@@ -696,7 +721,11 @@ mod tests {
         };
         let mut row = Box::new([0; 1024]);
         row[0] = 9;
-        let hits = capture.add(Region(0, 0), Mask::FULL, Rows(vec![("lastupdate", row)]));
+        let hits = capture.add(
+            Region(0, 0),
+            Mask::FULL,
+            Rows(vec![("lastupdate", row, Mask::default())]),
+        );
         assert_eq!(hits.len(), 1023);
         assert!(!hits.contains(0));
         assert!(capture.data.into_inner().unwrap().is_none());

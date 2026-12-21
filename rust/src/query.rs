@@ -447,9 +447,15 @@ impl<'a> Record<'a> {
                 .and_then(|r| get(r, "Entities")),
         )
     }
-    fn number(&self, name: &str) -> i64 {
+    fn status_code(&self) -> i64 {
+        self.fields
+            .status()
+            .and_then(index::status_code)
+            .unwrap_or(0)
+    }
+    fn number(&self, name: &str) -> Option<i64> {
         let f = self.fields.Level.as_deref().unwrap_or(&self.fields);
-        match name {
+        Some(match name {
             "timestamp" => self.stamp.into(),
             // Both mixed and entirely absent layers compare unequal to
             // every signed byte, including the four external codec IDs.
@@ -457,18 +463,16 @@ impl<'a> Record<'a> {
             "compression" => self.method as i8 as i64,
             "inhabitedtime" => f.InhabitedTime,
             "lastupdate" => f.LastUpdate,
-            "dataversion" => self.fields.DataVersion.unwrap_or_default().into(),
+            "dataversion" => self.fields.data_version()?.into(),
             "lightpopulated" => {
-                let version = self.fields.DataVersion.or(f.DataVersion).unwrap_or(100);
+                let version = self.fields.layout_version();
                 match LightFlag::for_version(version.into()) {
                     LightFlag::Populated => f.LightPopulated.into(),
                     LightFlag::Absent => 0,
                     LightFlag::On => f.isLightOn.into(),
                 }
             }
-            "xpos" => f.xPos.unwrap_or(self.x).into(),
-            "zpos" => f.zPos.unwrap_or(self.z).into(),
-            "ypos" => f.yPos.unwrap_or_default().into(),
+            "xpos" | "ypos" | "zpos" => self.fields.coordinate(name)?.into(),
             "#entities" if let Some(c) = &self.lists => c.entities,
             "#tileentities" if let Some(c) = &self.lists => c.blocks,
             "#protoentities" if let Some(c) = &self.lists => c.proto,
@@ -479,14 +483,10 @@ impl<'a> Record<'a> {
             )
             .len() as i64,
             "#protoentities" => list(self.body().and_then(|r| get(r, "entities"))).len() as i64,
-            "status" => self
-                .fields
-                .status()
-                .and_then(index::status_code)
-                .unwrap_or(0),
+            "status" => self.status_code(),
             "border" => {
                 if !self.fields.status().is_some_and(|s| short(s) == "full") {
-                    return 9;
+                    return Some(9);
                 }
                 let mut empty = 0;
                 for z in self.z - 1..=self.z + 1 {
@@ -500,7 +500,7 @@ impl<'a> Record<'a> {
                 empty
             }
             _ => unreachable!(),
-        }
+        })
     }
     fn names(&self, field: &str) -> HashSet<&str> {
         let mut out = HashSet::new();
@@ -594,9 +594,9 @@ impl Test {
             {
                 op.compare(r.method as i8 as i64, *v)
             }
-            Test::Number(field, op, v) => op.compare(r.number(field), *v),
+            Test::Number(field, op, v) => r.number(field).is_some_and(|n| op.compare(n, *v)),
             Test::Circle(..) | Test::Selection(..) | Test::Player(..) => self.position(r.x, r.z),
-            Test::Stages(stages) => stages.matches(r.number("status")),
+            Test::Stages(stages) => stages.matches(r.status_code()),
             Test::ExactStatus(equal, value) => {
                 *equal == (r.fields.status() == Some(value.as_str()))
             }

@@ -836,3 +836,89 @@ fn status_filters_keep_custom_names_and_exact_spelling_distinct() -> Result<()> 
     }
     Ok(())
 }
+
+#[test]
+fn missing_numbers_do_not_compare_even_for_inequality_or_restricted_cache_hits() -> Result<()> {
+    use fastnbt::nbt;
+    use mca_selector::region::{Writer, encode};
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().join("region");
+    fs::create_dir(&dir)?;
+    let r = Region(-1, 2);
+    let mut file = Writer::create(&dir.join(r.name()))?;
+    for (slot, tag) in [
+        (
+            0,
+            nbt!({"DataVersion":2844,"xPos":i32::MIN,"zPos":63,"yPos":-4}),
+        ),
+        (1, nbt!({"DataVersion":2844})),
+        (33, nbt!({"DataVersion":2843,"Level":{"xPos":-31,"yPos":0}})),
+        (64, nbt!({"Level":{"xPos":0,"DataVersion":100}})),
+        (65, nbt!({"DataVersion":2844,"xPos":0i16,"yPos":"0"})),
+        (66, nbt!({"Level":{"xPos":0}})),
+        (
+            128,
+            nbt!({"DataVersion":2844,"xPos":i32::MAX,"yPos":0,"Level":{"xPos":7}}),
+        ),
+        (1023, nbt!({"DataVersion":0})),
+    ] {
+        file.push(slot, 7, &encode(&fastnbt::to_bytes(&tag)?)?)?;
+    }
+    file.finish()?;
+    // No positional tags anywhere in the second region.
+    let other = Region(0, 2);
+    let mut file = Writer::create(&dir.join(other.name()))?;
+    file.push(
+        0,
+        7,
+        &encode(&fastnbt::to_bytes(&nbt!({ "DataVersion": 2844 }))?)?,
+    )?;
+    file.finish()?;
+    let world = Arc::new(World::open(tmp.path())?);
+    let cache = FilterIndex::default();
+    let mut clipped = Selection {
+        inverted: true,
+        ..Default::default()
+    };
+    for slot in [0, 1, 64, 65] {
+        let (x, z) = r.chunk(slot);
+        clipped.set(x, z, true);
+    }
+    for (expr, slots) in [
+        ("xPos != 0", &[0, 33, 128][..]),
+        ("xPos < 0", &[0, 33]),
+        ("xPos = 0", &[64, 66]),
+        ("xPos >= 0", &[64, 66, 128]),
+        ("xPos > 0", &[128]),
+        ("xPos <= 0", &[0, 33, 64, 66]),
+        ("yPos = 0", &[128]),
+        ("yPos != 0", &[0]),
+        ("zPos != 0", &[0]),
+        ("DataVersion = 0", &[1023]),
+        ("DataVersion != 2844", &[33, 64, 1023]),
+        ("!(xPos != 0) AND DataVersion != 2844", &[64, 1023]),
+        ("xPos = 0 OR yPos = 0", &[64, 66, 128]),
+    ] {
+        let q = Query::parse(expr)?;
+        let fresh = q.run(&world, None)?;
+        assert_eq!(fresh.mask(r).indices().collect::<Vec<_>>(), slots, "{expr}");
+        assert!(fresh.mask(other).is_empty(), "{expr}");
+        let forced = Query::parse(&format!("Timestamp = 7 AND ({expr})"))?;
+        assert_eq!(forced.run(&world, None)?, fresh, "{expr}");
+        assert_eq!(
+            cache.select(&q, &world, None, &Progress::default())?,
+            fresh,
+            "{expr}"
+        );
+        for limit in [None, Some(&clipped)] {
+            let progress = Progress::default();
+            assert_eq!(
+                cache.select(&q, &world, limit, &progress)?,
+                q.run(&world, limit)?,
+                "{expr}"
+            );
+            assert!(progress.used_index(), "{expr}");
+        }
+    }
+    Ok(())
+}

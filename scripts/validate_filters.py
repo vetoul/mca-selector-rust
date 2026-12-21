@@ -57,12 +57,12 @@ def chunk(x, z, sidecar):
 SIGNED_TIMES = (-2147483648, -2147483647, -1, 0, 1, 2147483647)
 
 
-def make_world(path):
+def make_world(path, record_for=chunk):
     for layer in ("region", "entities"):
         data = bytearray(8192)
         for i in range(1024):
             stream = io.BytesIO()
-            chunk(i % 32, i // 32, layer == "entities").write(stream)
+            record_for(i % 32, i // 32, layer == "entities").write(stream)
             raw = stream.getvalue()
             record = b"\1" + gzip.compress(raw, mtime=0) if i % 7 == 0 else b"\2" + zlib.compress(raw)
             assert len(record) <= 4092
@@ -124,6 +124,51 @@ def cases(player, csv):
     ]
 
 
+def mixed_metadata(x, z, sidecar):
+    if sidecar or x >= 12:
+        return chunk(x, z, sidecar)
+    coords = nbt.Compound({"xPos": nbt.Int(x), "zPos": nbt.Int(z), "yPos": nbt.Int(0)})
+    modern = nbt.Int(2844)
+    if x == 0:
+        return nbt.File({"DataVersion": modern, **coords})
+    if x == 1:
+        return nbt.File({"DataVersion": modern})
+    if x == 2:
+        return nbt.File({"DataVersion": nbt.Int(2843), "Level": coords})
+    if x == 3:
+        return nbt.File({"Level": coords})
+    if x == 4:
+        coords["DataVersion"] = nbt.Int(100)
+        return nbt.File({"Level": coords})
+    if x == 5:
+        return nbt.File({"DataVersion": modern, **coords, "xPos": nbt.Short(x), "yPos": nbt.Byte(0)})
+    if x == 6:
+        return nbt.File({"DataVersion": modern, **coords, "xPos": nbt.Int(0), "zPos": nbt.Int(0)})
+    if x == 7:
+        return nbt.File({"DataVersion": modern, **coords, "xPos": nbt.String("7")})
+    if x == 8:
+        return nbt.File({"DataVersion": modern, **coords, "Level": nbt.Compound({"xPos": nbt.Int(31)})})
+    if x == 9:
+        return nbt.File({"DataVersion": modern, "Level": coords})
+    if x == 10:
+        return nbt.File({"DataVersion": nbt.Short(2844), **coords})
+    return nbt.File({"DataVersion": nbt.Int(0), "Level": coords})
+
+
+def metadata_cases():
+    return [
+        ("xPos < 12", lambda x, z: x in (0, 2, 3, 4, 6, 8, 10)),
+        ("xPos = 0", lambda x, z: x in (0, 6)),
+        ("xPos != 12", lambda x, z: x not in (1, 5, 7, 9, 11, 12)),
+        ("zPos < 8", lambda x, z: x == 6 or (z < 8 and x not in (1, 9, 11))),
+        ("yPos = 0", lambda x, z: x in (0, 6, 7, 8, 10) or x >= 12),
+        ("yPos != -4", lambda x, z: x in (0, 6, 7, 8, 10) or x >= 12),
+        ("DataVersion = 0", lambda x, z: x == 11),
+        ("DataVersion = 100", lambda x, z: x == 4),
+        ("DataVersion != 2844", lambda x, z: x in (2, 4, 11) or x >= 12),
+    ]
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Run with assertions enabled")
@@ -139,10 +184,13 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp)
         world = path / "Generated World"
-        checks = cases(*make_world(world))
+        checks = [(world, *case) for case in cases(*make_world(world))]
+        mixed = path / "Mixed metadata"
+        make_world(mixed, mixed_metadata)
+        checks.extend((mixed, *case) for case in metadata_cases())
         failures = []
         exceptions = 0
-        for index, (expr, wanted) in enumerate(checks):
+        for index, (world, expr, wanted) in enumerate(checks):
             expected = sorted(f"0;0;{x};{z}" for x in range(32) for z in range(32) if wanted(x, z))
             for label, cmd in tools.items():
                 output = path / f"{label}{index}.csv"
