@@ -473,6 +473,34 @@ fn spans(mask: Mask, mut visit: impl FnMut(u32, u32, u32)) {
         }
     }
 }
+/// Merge touching region markers into rectangular runs at overview zoom.
+/// Region keys are ordered by X then Z. Only extend across a column edge
+/// when its visible vertical extent matches, so holes stay transparent.
+fn overview_runs(regions: impl Iterator<Item = Region>, mut paint: impl FnMut([i32; 4])) {
+    let mut regions = regions.peekable();
+    let mut run: Option<[i32; 4]> = None;
+    while let Some(Region(x, top)) = regions.next() {
+        let mut bottom = top;
+        while regions.next_if_eq(&Region(x, bottom + 1)).is_some() {
+            bottom += 1;
+        }
+        if let Some([_, start, right, end]) = &mut run
+            && *right + 1 == x
+            && *start == top
+            && *end == bottom
+        {
+            *right = x;
+            continue;
+        }
+        if let Some(done) = run.replace([x, top, x, bottom]) {
+            paint(done);
+        }
+    }
+    if let Some(done) = run {
+        paint(done);
+    }
+}
+
 impl Scene {
     pub fn paint(self, b: Bounds<Pixels>, win: &mut Window) {
         let sampling = if self.smooth {
@@ -588,47 +616,54 @@ impl Scene {
         }
         if let Some((chunks, (dx, dz))) = self.paste {
             let [lo, top, hi, bottom] = cam.source_bounds((dx, dz));
-            for (&r, mask) in chunks
+            let visible = chunks
                 .regions
                 .range(Region(lo, i32::MIN)..=Region(hi, i32::MAX))
-            {
-                if r.1 < top || r.1 > bottom {
-                    continue;
-                }
-                let (x, y) = pos(r.0 * 32 + dx, r.1 * 32 + dz);
-                if s < TERRAIN_SCALE as f32 {
-                    let side = edge.max(3.);
+                .filter(|(r, _)| (top..=bottom).contains(&r.1));
+            if s < TERRAIN_SCALE as f32 {
+                // The old individual squares overlapped below three pixels
+                // per region. Apply the minimum size to the outside edges.
+                let pad = (3. - edge).max(0.) / 2.;
+                overview_runs(visible.map(|(&r, _)| r), |[a, b, c, d]| {
+                    let (x, y) = pos(a * 32 + dx, b * 32 + dz);
+                    let w = (c - a + 1) as f32 * edge;
+                    let h = (d - b + 1) as f32 * edge;
                     quad(
                         win,
-                        x + (edge - side) / 2.,
-                        y + (edge - side) / 2.,
-                        side,
-                        side,
+                        x - pad,
+                        y - pad,
+                        w + 2. * pad,
+                        h + 2. * pad,
                         colors.paste,
                     );
-                } else if *mask == Mask::FULL {
-                    quad(win, x, y, edge, edge, colors.paste);
-                    outline(win, x, y, edge, edge, border_color(colors.paste));
-                } else if s < 4. {
-                    masks.paint(
-                        win,
-                        rect(
-                            x.round(),
-                            y.round(),
-                            (x + edge).round() - x.round(),
-                            (y + edge).round() - y.round(),
-                        ),
-                        *mask,
-                        Layer::Highlight(colors.paste),
-                        s,
-                    );
-                } else {
-                    for i in mask.indices() {
-                        let (a, b) = r.chunk(i);
-                        let (l, t) = pos(a + dx, b + dz);
-                        quad(win, l, t, s, s, colors.paste);
-                        if s >= 6. {
-                            outline(win, l, t, s, s, border_color(colors.paste));
+                });
+            } else {
+                for (&r, mask) in visible {
+                    let (x, y) = pos(r.0 * 32 + dx, r.1 * 32 + dz);
+                    if *mask == Mask::FULL {
+                        quad(win, x, y, edge, edge, colors.paste);
+                        outline(win, x, y, edge, edge, border_color(colors.paste));
+                    } else if s < 4. {
+                        masks.paint(
+                            win,
+                            rect(
+                                x.round(),
+                                y.round(),
+                                (x + edge).round() - x.round(),
+                                (y + edge).round() - y.round(),
+                            ),
+                            *mask,
+                            Layer::Highlight(colors.paste),
+                            s,
+                        );
+                    } else {
+                        for i in mask.indices() {
+                            let (a, b) = r.chunk(i);
+                            let (l, t) = pos(a + dx, b + dz);
+                            quad(win, l, t, s, s, colors.paste);
+                            if s >= 6. {
+                                outline(win, l, t, s, s, border_color(colors.paste));
+                            }
                         }
                     }
                 }
@@ -965,6 +1000,27 @@ mod tests {
         assert!(far.touched.regions.contains_key(&Region(0, 0)));
         assert!(far.touched.regions.contains_key(&Region(-4, -2)));
         assert!(!far.touched.regions.contains_key(&Region(-4, 2)));
+    }
+
+    #[test]
+    fn overview_coalesces_rectangles_without_filling_holes() {
+        use std::collections::BTreeSet;
+        let square = (-128..128).flat_map(|x| (-128..128).map(move |z| Region(x, z)));
+        let mut rectangles = Vec::new();
+        overview_runs(square.clone(), |rect| rectangles.push(rect));
+        assert_eq!(rectangles, [[-128, -128, 127, 127]]);
+        let sparse: BTreeSet<_> = square
+            .filter(|&Region(x, z)| (x * x + z * z) % 31 > 3 && x != 9 && z != -60)
+            .collect();
+        let mut drawn = BTreeSet::new();
+        overview_runs(sparse.iter().copied(), |[left, top, right, bottom]| {
+            for x in left..=right {
+                for z in top..=bottom {
+                    assert!(drawn.insert(Region(x, z)), "regions drawn twice");
+                }
+            }
+        });
+        assert_eq!(drawn, sparse);
     }
 
     #[test]

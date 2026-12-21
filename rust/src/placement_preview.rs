@@ -176,3 +176,69 @@ fn placement_ignores_superseded_counts() -> anyhow::Result<()> {
         Ok(())
     })
 }
+
+#[cfg(all(windows, test))]
+#[test]
+#[ignore = "benchmarks GPUI draw time for a large placement, requires a Windows GPU"]
+fn drag_large_placement() -> anyhow::Result<()> {
+    use mca_selector::selection::Mask;
+    use std::time::Instant;
+    compact_layout::compact_async("MCA_SELECTOR_DRAG_FRAMES", async |cx, handle, output| {
+        let temp = tempfile::tempdir()?;
+        let folder = temp.path().join("Test");
+        mca_selector::fixture::generate(&folder, 1, false)?;
+        let world = Arc::new(World::open(&folder)?);
+        let mut src = World::open(&folder)?;
+        // 64 occupied chunks per region, with each column ending at Z=127.
+        let mut mask = Mask::default();
+        mask.0[0] = u64::MAX;
+        for x in -128..128 {
+            for z in -128..128 {
+                src.regions.insert(Region(x, z), mask);
+            }
+        }
+        src.count = 4_194_304;
+        let all = Selection {
+            inverted: true,
+            ..Default::default()
+        };
+        let clip = jobs::Clipboard::copy(Arc::new(src), &all)?;
+        assert_eq!(clip.count, 4_194_304);
+        cx.update_window(handle, |root, window, cx| -> anyhow::Result<()> {
+            let studio = root.downcast::<Studio>().unwrap();
+            studio.update(cx, |s, _| {
+                s.accept_index(world);
+                s.tools.clipboard = Some(clip);
+                s.place_at((0, 0));
+                s.camera.x = 0.;
+                s.camera.z = 0.;
+            });
+            for (name, scale) in [("overlap", 0.0625), ("adjacent", 0.125), ("detail", 0.5)] {
+                let mut samples = Vec::new();
+                for i in -7..=7 {
+                    studio.update(cx, |s, _| {
+                        s.camera.scale = scale;
+                        s.tools.offset = Some((i * 16, i * 8));
+                    });
+                    let start = Instant::now();
+                    window.draw(cx).clear(cx);
+                    if i >= -5 {
+                        samples.push(start.elapsed());
+                    }
+                }
+                samples.sort_unstable();
+                println!(
+                    "4,194,304 chunks / 65,536 regions {name} median {:?}, slowest {:?}",
+                    samples[6], samples[12]
+                );
+                if let Some(dir) = &output {
+                    window
+                        .render_to_image()?
+                        .save(dir.join(format!("{name}.png")))?;
+                }
+            }
+            Ok(())
+        })??;
+        Ok(())
+    })
+}

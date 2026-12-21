@@ -32,6 +32,10 @@ Generate a fresh folder with `-m fixture --terrain --side 4 -o Terrain`. Run `py
 
 Separately, `cargo test --release --locked --test placement -- --ignored --nocapture` measures only in-memory placement. For 4,194,304 chunks at the same offset, skipping occupied destinations took 1.62 ms with region masks and 126.10 ms with the earlier per-chunk planner. Both produced the same 2,126,746 targets.
 
+The hidden GPUI placement test moves **4,194,304 copied chunks** in 65,536 contiguous regions at three zoom levels. Combining neighboring markers cut median draw time from 15.77 to 0.41 ms at 0.0625 pixels per chunk and from 6.36 to 0.36 ms at 0.125. Detail zoom at 0.5 took 0.67 and 0.60 ms. Each median covers 13 draws after two warmups. These times exclude background counting and disk writes. At the widest zoom, the same 1,052,676 pixels remained highlighted with less overdraw. The other two frames matched pixel for pixel.
+
+Run `cargo test --release --locked --bin mca-selector drag_large_placement -- --ignored --nocapture` on Windows. Set `MCA_SELECTOR_DRAG_FRAMES` to a new directory to capture each zoom level.
+
 ## Zooming and recoloring after preview 18
 
 On the same Windows PC, the first jump to full detail on a 2,166,784-chunk terrain map took a median **52 ms**, down from **89 ms** in preview 18. Changing the activity range over 24 visible regions went from 52 ms to 25 ms. The app can now stop obsolete reads within a region, start the new resolution while old jobs finish and reuse up to 1 MiB of raw overlay values.
