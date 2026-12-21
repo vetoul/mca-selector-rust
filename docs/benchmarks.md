@@ -198,6 +198,24 @@ A separate Windows run compared the packaged CLI from [`fcc5f8c`](https://github
 
 Each selection yielded the same 419,428 CSV rows. All six edit pairs passed the timestamp and typed NBT checks. Use the [reproduction commands](#reproduce-the-cli-benchmarks) with `--side 64` for selection and `-ChangeFixture Counters -Side 4` for edits. The tested CLI had SHA-256 `0c222129fdef561ed394ff0b40a8584749a42debb5d1bdeca8abe4d7611cf968`.
 
+### Timestamp edits and external chunks
+
+Changing only timestamps preserves region layout, including gaps and padding. On 16,384 shuffled chunks [the layout-preserving build](https://github.com/vetoul/mca-selector-rust/commit/cbc7752) took 101.25 ms, compared with 100.42 ms for [the previous Rust build](https://github.com/vetoul/mca-selector-rust/commit/6a003fa) and 951.66 ms for Java 2.9. All three agreed on the timestamp and typed NBT in every slot. Comparing each new Rust output directly with the input also confirmed that only timestamp bytes changed.
+
+Checking the ownership of external chunks now opens each region once per directory scan. The following stress test uses one generated region with 1,024 external ZLIB records and two unrelated files. Most worlds have far fewer external chunks. Each run wrote a separate copy. Every output file and both unrelated files matched their expected bytes. The original remained unchanged.
+
+| Operation | [Before](https://github.com/vetoul/mca-selector-rust/commit/171edb7) | [After](https://github.com/vetoul/mca-selector-rust/commit/6628702) |
+|---|---:|---:|
+| Delete all 1,024 chunks from the copy | 174.49 ms | 86.18 ms |
+| Change all timestamps in the copy | 681.97 ms | 558.12 ms |
+
+Both tests used the preview 15 PC, one worker, four writers and one warmup per program. The first reports medians over all six launch orders. The second uses eight timed pairs with alternating order. Run the commands with the corresponding CLI builds.
+
+```powershell
+./scripts/benchmark.ps1 -ChangeFixture Timestamp -Side 4 -Rust $layout -BaselineRust $previous -Jar $jar
+python scripts/benchmark_external.py $before $after --runs 8
+```
+
 ## Six-region map exports
 
 These Windows runs compare the CLI (SHA-256 `dfc70330d7d3303e36d2cae31d06d1b1e4ca53d7e486f7bc4a7802ffa4baeb67`) with Java 2.9 on a temporary copy of the [MCWorldLib sample](testing.md#imports-and-split-worlds). Both tools exported the entire rectangle, including empty slots. Each pair matched all 1,572,864 RGBA pixels. The times and peak working sets are medians of five timed pairs after one warmup, alternating launch order with one processing worker and fresh caches.
