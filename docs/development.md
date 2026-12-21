@@ -33,3 +33,11 @@ See [credits](credits.md) for the source and licenses of the generated tables.
 Keep routine test builds local. Group related changes into a tested milestone and keep a single public Windows preview. Put setup and the current download in the README, detailed changes in the guides and a short summary of user-visible changes in the release notes.
 
 The ZIP uses an explicit file list in `scripts/package.ps1`. Update it when adding a guide or license. Extract the ZIP into a new directory to check both executables, the notices and the bundled guides before publishing.
+
+Before publishing, keep both tested executables together in a separate directory. Build the ZIP again after updating the guides. With Python 3.11 or later, check that the final download contains those exact binaries, the current guides, working local links, the matching release URLs and the expected notices.
+
+```powershell
+python scripts/check_package.py target/package/MCA-Selector-Windows-x64.zip --tested "path/to/tested binaries"
+```
+
+This check reads the archive without executing it. Run the verification on the packaging checkout so file contents and line endings match.
