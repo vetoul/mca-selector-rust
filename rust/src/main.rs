@@ -55,6 +55,8 @@ enum Mode {
 enum OverlayStyle {
     /// Smooth the hue gradient between chunks like MCA Selector 2.9.
     Smooth,
+    /// Extend smooth non-script overlays across region boundaries.
+    Continuous,
     /// Display each chunk independently, at 68 percent opacity.
     Chunks,
 }
@@ -353,7 +355,7 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
         let overlay = if args.mode == Some(Mode::Sum) {
             Overlay::preset(metric)
         } else {
-            Overlay::parse(
+            let overlay = Overlay::parse(
                 metric,
                 args.overlay_min_value
                     .as_deref()
@@ -362,8 +364,11 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
                     .as_deref()
                     .context("missing maximum")?,
                 Some((args.overlay_min_hue, args.overlay_max_hue)),
-            )?
-            .with_smoothing(args.overlay_style != Some(OverlayStyle::Chunks))
+            )?;
+            match args.overlay_style.unwrap_or(OverlayStyle::Smooth) {
+                OverlayStyle::Continuous => overlay.continuous(),
+                style => overlay.with_smoothing(style == OverlayStyle::Smooth),
+            }
         };
         // Validate native inputs before indexing. Trusted code starts only
         // once we know which dimension and sidecar folders it will read.

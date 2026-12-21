@@ -130,7 +130,14 @@ impl Settings {
         }
     }
     pub fn current(&self) -> Option<Overlay> {
-        self.active.then(|| self.overlay.clone())
+        self.active.then(|| {
+            let overlay = self.overlay.clone();
+            if overlay.smooth {
+                overlay.continuous()
+            } else {
+                overlay
+            }
+        })
     }
 }
 fn location(text: &str) -> anyhow::Result<(f64, f64)> {
@@ -754,6 +761,7 @@ mod tests {
         assert_eq!(map.presets, presets);
         map.choose(0)?;
         assert!(map.active && map.overlay.smooth);
+        assert_eq!(map.current(), Some(map.overlay.clone().continuous()));
         assert_eq!(map.overlay.low, 100);
         Ok(())
     }

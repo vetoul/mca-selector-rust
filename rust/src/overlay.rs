@@ -1,7 +1,10 @@
 //! Numeric per-chunk overlays. Decode just the requested metadata and store raw
 //! values for the status bar, independent of the chosen display range.
+#[path = "overlay_edges.rs"]
+mod edges;
 #[path = "smooth.rs"]
 mod smooth;
+pub(crate) use edges::Tile;
 
 use crate::{
     entity_lists::EntityLists,
@@ -232,6 +235,7 @@ pub struct Overlay {
     pub low: i64,
     pub high: i64,
     pub smooth: bool,
+    continuous: bool,
     hues: Option<(f32, f32)>,
     data: Option<Arc<Data>>,
 }
@@ -243,6 +247,7 @@ impl Overlay {
             low,
             high,
             smooth: false,
+            continuous: false,
             hues: None,
             data: metric
                 .default_data()
@@ -263,6 +268,7 @@ impl Overlay {
             low,
             high,
             smooth: false,
+            continuous: false,
             hues,
             data: None,
         })
@@ -272,6 +278,15 @@ impl Overlay {
     }
     pub fn with_smoothing(mut self, smooth: bool) -> Self {
         self.smooth = smooth;
+        self.continuous = false;
+        self
+    }
+
+    /// Interpolate over neighbouring terrain when rendering whole tiles.
+    /// Scripts retain their original execution scope at region boundaries.
+    pub fn continuous(mut self) -> Self {
+        self.smooth = true;
+        self.continuous = self.metric != Metric::Script;
         self
     }
 
@@ -395,13 +410,14 @@ impl Overlay {
         ])
     }
     pub fn paint(&self, pixels: &mut [u8], values: &[i64; 1024]) -> Result<()> {
-        self.paint_at(pixels, values, 1)
+        self.paint_at(pixels, values, 1, None)
     }
     pub(crate) fn paint_at(
         &self,
         pixels: &mut [u8],
         values: &[i64; 1024],
         stride: usize,
+        tile: Option<Tile<'_>>,
     ) -> Result<()> {
         ensure!(
             stride.is_power_of_two() && stride <= 16,
@@ -414,7 +430,13 @@ impl Overlay {
         );
         let colors = values.map(|v| self.color(v));
         if self.smooth {
-            smooth::paint(pixels, &colors, stride, &Mask::FULL);
+            let mut grid = edges::Grid::new(&colors);
+            if stride < 16
+                && let Some(tile) = tile
+            {
+                grid.extend(self, tile, &Mask::FULL)?;
+            }
+            smooth::paint(pixels, &grid, stride, &Mask::FULL);
             return Ok(());
         }
         #[cfg(feature = "desktop")]
@@ -430,13 +452,22 @@ impl Overlay {
 
     /// PNG output already lives in main memory. Avoid initializing a second
     /// device in a CLI process or making a GPU round trip for sparse exports.
-    pub(crate) fn paint_selection(&self, pixels: &mut [u8], values: &[i64; 1024], mask: &Mask) {
+    pub(crate) fn paint_selection(
+        &self,
+        pixels: &mut [u8],
+        values: &[i64; 1024],
+        mask: &Mask,
+        tile: Tile<'_>,
+    ) -> Result<()> {
         let colors = values.map(|v| self.color(v));
         if self.smooth {
-            smooth::paint(pixels, &colors, 1, mask);
+            let mut grid = edges::Grid::new(&colors);
+            grid.extend(self, tile, mask)?;
+            smooth::paint(pixels, &grid, 1, mask);
         } else {
             blend_selected(pixels, &colors, mask, 1);
         }
+        Ok(())
     }
 }
 

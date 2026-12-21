@@ -1,6 +1,7 @@
-//! Smooth heatmaps in a region's own 32×32 grid, aligned at pixel centers.
+//! Smooth heatmaps on a padded 32×32 grid, aligned at pixel centers.
 //! The original desktop export uses a 16× bilinear scale and half opacity.
 //! Keep the rounding order explicit so edges and negative locations agree.
+use super::edges::Grid;
 use crate::selection::Mask;
 
 pub(super) fn hue(value: f32) -> [u8; 3] {
@@ -19,7 +20,7 @@ pub(super) fn hue(value: f32) -> [u8; 3] {
 }
 
 /// A partial export needs the immediately adjacent sample outside its
-/// rectangle. Neighbouring regions have independent interpolation grids.
+/// rectangle. Cross-region samples are collected separately.
 pub(super) fn neighbours(mask: &Mask) -> Mask {
     if *mask == Mask::FULL {
         return Mask::FULL;
@@ -44,14 +45,17 @@ struct Axis {
     edge: bool,
 }
 impl Axis {
-    fn sample(pixel: usize, stride: usize) -> Self {
+    fn sample(pixel: usize, stride: usize, extend: [bool; 2]) -> Self {
         let pos = (2 * pixel + 1) * stride;
-        let left = pos.saturating_sub(16).min(31 * 32);
+        let left = (pos + 16).clamp(
+            if extend[0] { 0 } else { 32 },
+            if extend[1] { 33 * 32 } else { 32 * 32 },
+        );
         Self {
             a: left / 32,
-            b: (left / 32 + 1).min(31),
+            b: (left / 32 + 1).min(33),
             weight: (left % 32) as u16,
-            edge: !(16..1008).contains(&pos),
+            edge: (pos < 16 && !extend[0]) || (pos >= 1008 && !extend[1]),
         }
     }
     #[inline]
@@ -62,26 +66,23 @@ impl Axis {
     }
 }
 
-pub(super) fn paint(pixels: &mut [u8], colors: &[u32; 1024], stride: usize, mask: &Mask) {
+pub(super) fn paint(pixels: &mut [u8], grid: &Grid, stride: usize, mask: &Mask) {
     let width = 512 / stride;
     let side = 16 / stride;
     let rgba = pixels.as_chunks_mut::<4>().0;
-    let axes: [Axis; 512] = std::array::from_fn(|i| Axis::sample(i, stride));
-    let colors = colors.map(u32::to_le_bytes);
+    let horizontal: [Axis; 512] = std::array::from_fn(|i| Axis::sample(i, stride, grid.horizontal));
+    let colors = &grid.colors;
     for y in 0..width {
         let selected = (mask.0[(y / side) / 2] >> (32 * ((y / side) % 2))) as u32;
         if selected == 0 {
             continue;
         }
-        let v = axes[y];
-        let mut column = [[0u16; 3]; 32];
+        let v = Axis::sample(y, stride, grid.vertical);
+        let mut column = [[0u16; 3]; 34];
         for (x, tint) in column.iter_mut().enumerate() {
             for (c, channel) in tint.iter_mut().enumerate() {
-                *channel = v.interpolate(
-                    colors[v.a * 32 + x][c].into(),
-                    colors[v.b * 32 + x][c].into(),
-                    v.edge,
-                );
+                *channel =
+                    v.interpolate(colors[v.a][x][c].into(), colors[v.b][x][c].into(), v.edge);
             }
         }
         let line = &mut rgba[y * width..(y + 1) * width];
@@ -89,17 +90,13 @@ pub(super) fn paint(pixels: &mut [u8], colors: &[u32; 1024], stride: usize, mask
             if selected & (1 << (x / side)) == 0 {
                 continue;
             }
-            let h = axes[x];
+            let h = horizontal[x];
             for c in 0..3 {
                 // Horizontal edge samples also require a truncated vertical
                 // interpolation. Interior samples use rounded values even
                 // when the first or last column contributes one endpoint.
                 let tint = if h.edge {
-                    v.interpolate(
-                        colors[v.a * 32 + h.a][c].into(),
-                        colors[v.b * 32 + h.a][c].into(),
-                        true,
-                    )
+                    v.interpolate(colors[v.a][h.a][c].into(), colors[v.b][h.a][c].into(), true)
                 } else {
                     h.interpolate(column[h.a][c], column[h.b][c], v.edge)
                 };
@@ -134,6 +131,7 @@ mod tests {
         let colors = std::array::from_fn(|i| {
             u32::from_le_bytes([(i % 32 * 8) as u8, (i / 32 * 8) as u8, 255, 255])
         });
+        let colors = Grid::new(&colors);
         let mut mask = Mask::default();
         for i in [0, 31, 32, 122, 125, 126, 1023] {
             mask.set(i, true);

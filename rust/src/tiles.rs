@@ -273,6 +273,7 @@ impl Tiles {
     ) -> Result<Rendered> {
         let mut pixels = self.tile_at(r, stride, unreadable.as_deref_mut())?;
         let values = if let Some(overlay) = overlay {
+            let preview = unreadable.is_some();
             let allowed = unreadable
                 .filter(|errors| !errors.slots.is_empty())
                 .map(|errors| errors.slots.inverted());
@@ -281,7 +282,13 @@ impl Tiles {
                 ..Default::default()
             };
             let values = overlay.read_scoped(&self.layers, r, scope)?;
-            overlay.paint_at(&mut pixels, &values, stride)?;
+            let tile = crate::overlay::Tile {
+                layers: &self.layers,
+                region: r,
+                scope,
+                preview,
+            };
+            overlay.paint_at(&mut pixels, &values, stride, Some(tile))?;
             Some(values)
         } else {
             None
@@ -307,7 +314,13 @@ impl Tiles {
                 ..Default::default()
             };
             let values = overlay.read_scoped(&self.layers, r, scope)?;
-            overlay.paint_selection(&mut pixels, &values, mask);
+            let tile = crate::overlay::Tile {
+                layers: &self.layers,
+                region: r,
+                scope,
+                preview: false,
+            };
+            overlay.paint_selection(&mut pixels, &values, mask, tile)?;
         }
         Ok(pixels)
     }

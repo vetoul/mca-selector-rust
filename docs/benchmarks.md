@@ -70,6 +70,14 @@ In a separate three-way check, each program ran first, second and last once. All
 
 On four smaller worlds, each candidate ran first six times in twelve timed pairs after one warmup pair. With the hint, the median for 147,456 chunks changed from 305.90 to 306.28 ms. The 16,384-chunk terrain filter changed from 79.75 to 79.73 ms. On the FastAnvil stone search the median rose from 121.17 to 123.46 ms. On MCWorldLib with `LastUpdate > 0` the median fell from 84.39 to 75.64 ms. Every output matched.
 
+## Smooth overlays after preview 17
+
+The default CLI still uses the interpolation rules in Java 2.9. On the 2,048 × 2,048 surface image with an activity overlay from 0 to 12,000 ticks, the median Rust time was 624 ms with a peak working set of 20 MiB. Java took 3,002 ms and 690 MiB. All six pairs, including warmup, matched every pixel. To repeat this test, add `-ActivityOverlay` to the surface command in [the reproduction steps](#reproduce-the-cli-benchmarks).
+
+The [boundary issue](https://github.com/Querz/mcaselector/issues/607) appears when adjacent regions have different values. The desktop now blends across those borders with **Smooth overlay** enabled. In a separate comparison of the headless Rust build, median CLI time increased from 602 ms with `--overlay-style smooth` to 629 ms with `--overlay-style continuous`. We used the same image, one worker and fresh application caches for each of eight alternating pairs after a warmup pair. All 178,307 changed pixels were within eight blocks of an internal region boundary. Alpha values were unchanged.
+
+Run `cargo test --locked --release --test overlay_edges` to compare a four-region corner with the same arrangement inside a single region at five preview scales. The test also checks full and partial PNG exports, malformed neighbours and script scope.
+
 ## Opening a world after preview 17
 
 The map index reads the 4 KiB sector locations and checks occupancy using a 2 KiB bitmap. This avoids allocating a timestamp table and a sorted slot list for each ordinary region. Large offsets, possible overlaps and incomplete final sectors go through the full header validator.
