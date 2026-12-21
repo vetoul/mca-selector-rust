@@ -320,6 +320,18 @@ $common = @{Jar=$jar; Rust=$exe; BaselineRust=$previous; Threads=1; Runs=6}
 
 Add `--diamond-benchmark DIR0` to the [MCWorldLib validation command](testing.md#imports-and-split-worlds) with the first output directory. Pass the last three output directories to `python scripts/palette_fixture.py 1.19.4.mca --lichen DIR1 --caves DIR2 --both DIR3` to verify every CSV in those runs.
 
+### Searching numeric biome arrays
+
+For a single biome, the filter can search a validated numeric array directly. On 1,845 arrays from the [MCWorldLib sample](testing.md#imports-and-split-worlds), searching for `lukewarm_ocean` took **0.096 ms** in memory, down from **1.895 ms** to build and search sets. The benchmark compares every result for membership, equality, a second biome and an absent biome. It alternates order for 30 timed pairs per case after one warmup pair. These times exclude reading and decoding chunks.
+
+Across 18 launches per program with one worker, the full command took a median **104.02 ms** in Rust, **103.33 ms** [before the change](https://github.com/vetoul/mca-selector-rust/commit/3aba70c) and **1,035.93 ms** in Java 2.9. There was no consistent end-to-end improvement over the prior Rust build. All 57 CSVs including warmups matched the 603 coordinates independently decoded with NumPy and nbtlib.
+
+```powershell
+$env:MCA_SELECTOR_ENTITY_FIXTURE = $world
+cargo test --release --locked --no-default-features --lib measure_numeric_biome_searches -- --ignored --nocapture
+./scripts/benchmark.ps1 -World $world -Rust $exe -BaselineRust $previous -Jar $jar -Threads 1 -Runs 18 -Query 'Biome contains "lukewarm_ocean"'
+```
+
 ### Checking every packed block index
 
 A `#Blocks` count now checks every stored index even when all or none of a section’s block types match the filter. For common layouts the counter checks several indices per word. Uniform sections without packed data still return immediately.

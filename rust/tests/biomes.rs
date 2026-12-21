@@ -353,3 +353,63 @@ fn pre_flattening_biome_names_are_local_to_numeric_storage() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn direct_biome_search_agrees_with_set_evaluation_and_rejects_malformed_arrays() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut data = vec![];
+    for id in [-1, 0, 1, 3, 127, 167, 255] {
+        data.extend(numeric(id));
+        let mut bytes = vec![1; 256];
+        bytes[255] = id as i8;
+        data.push(nbt!({"Level":{"Biomes":ByteArray::new(bytes)}}));
+    }
+    for id in [i32::MIN, -1, 0, 1, 3, 167, 255, 256, i32::MAX] {
+        let mut ids = vec![1; 64 * 256];
+        *ids.last_mut().unwrap() = id;
+        data.push(nbt!({"Level":{"Biomes":IntArray::new(ids)}}));
+    }
+    let world = write(&tmp.path().join("mixed"), &data)?;
+    for name in [
+        "-2147483648",
+        "-1",
+        "invalid",
+        "1",
+        "extreme_hills",
+        "167",
+        "255",
+        "256",
+        "2147483647",
+        "other:plains",
+    ] {
+        for op in ["contains", "!contains", "intersects", "=", "!="] {
+            let expr = format!("Biome {op} {name}");
+            let single = Query::parse(&expr)?.run(&world, None)?;
+            // A second biome predicate forces construction of the distinct set.
+            let both = Query::parse(&format!("({expr}) AND ({expr})"))?.run(&world, None)?;
+            assert_eq!(single, both, "{expr}");
+        }
+    }
+    for (i, value) in [
+        Value::ByteArray(ByteArray::new(vec![1; 255])),
+        Value::ByteArray(ByteArray::new(vec![1; 257])),
+        Value::IntArray(IntArray::new(vec![])),
+        Value::IntArray(IntArray::new(vec![1; 65])),
+        Value::IntArray(IntArray::new(vec![1; 64 * 257])),
+        Value::List(vec![Value::Int(1)]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let source = nbt!({"Level":{"Biomes":value}});
+        let bad = write(&tmp.path().join(format!("bad-{i}")), &[source])?;
+        for expr in ["Biome contains plains", "Biome != other:missing"] {
+            let err = Query::parse(expr)?.run(&bad, None).unwrap_err();
+            assert!(
+                format!("{err:#}").contains("invalid numeric biome array"),
+                "{err:#}"
+            );
+        }
+    }
+    Ok(())
+}

@@ -221,6 +221,67 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires the MCWorldLib copy at MCA_SELECTOR_ENTITY_FIXTURE"]
+    fn measure_numeric_biome_searches() -> anyhow::Result<()> {
+        use crate::{region::Reader, world::World};
+        use std::{hint::black_box, time::Instant};
+
+        let path = std::env::var_os("MCA_SELECTOR_ENTITY_FIXTURE").unwrap();
+        let world = World::open(path.as_ref())?;
+        assert_eq!(world.count, 1967);
+        let mut grids = Vec::new();
+        let (mut buf, mut nbt) = (Vec::new(), Vec::new());
+        for (&pos, mask) in &world.regions {
+            let mut file = Reader::open(&world.layers.region, pos)?;
+            for slot in mask.indices() {
+                file.decode(slot, &mut buf, &mut nbt)?;
+                if let Some(grid) = Palettes::read(&nbt, Projection::Biomes).unwrap().grid {
+                    grids.push(grid);
+                }
+            }
+        }
+        assert_eq!(grids.len(), 1845);
+        for (id, exact, expected) in [
+            (45, false, 603),
+            (45, true, 237),
+            (3, false, 221),
+            (127, false, 0),
+        ] {
+            let mut times = [vec![], vec![]];
+            for round in 0..=30 {
+                let mut results = [Vec::new(), Vec::new()];
+                for k in [round % 2, 1 - round % 2] {
+                    let start = Instant::now();
+                    results[k] = black_box(&grids)
+                        .iter()
+                        .map(|data| {
+                            let grid = legacy::BiomeGrid::read(data).unwrap();
+                            if k == 0 {
+                                let ids = grid.distinct();
+                                ids.contains(&id) && (!exact || ids.len() == 1)
+                            } else {
+                                grid.matches(id, exact)
+                            }
+                        })
+                        .collect();
+                    let elapsed = start.elapsed();
+                    if round > 0 {
+                        times[k].push(elapsed);
+                    }
+                }
+                assert_eq!(results[0], results[1]);
+                assert_eq!(results[0].iter().filter(|&&hit| hit).count(), expected);
+            }
+            for values in &mut times {
+                values.sort_unstable();
+            }
+            let [set, direct] = times.map(|t| (t[14] + t[15]) / 2);
+            println!("id={id} exact={exact} set={set:?} direct={direct:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn early_match_checks_later_sections_and_skips_modded_ids() -> anyhow::Result<()> {
         let query = Query::parse("Palette contains stone")?;
         let search = Projection::for_query(&query);

@@ -7,7 +7,7 @@ Use stable Rust with the MSVC x64 toolchain, Visual Studio C++ build tools and a
 ```powershell
 cargo build --locked --release
 cargo test --locked --release
-cargo test --locked --release --lib -- --ignored --nocapture
+cargo test --locked --release --lib gpu:: -- --ignored --nocapture
 cargo test --locked --release --test sampling -- --ignored --nocapture
 cargo clippy --release --locked --all-targets -- -D warnings
 ./scripts/package.ps1

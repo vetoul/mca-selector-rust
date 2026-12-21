@@ -714,9 +714,20 @@ impl Expr {
 
 impl Query {
     fn test_record(&self, mut rec: Record<'_>) -> Result<bool> {
-        if self.needs.biomes {
-            rec.legacy_biomes = crate::legacy::biomes(rec.grid())
+        if self.needs.biomes
+            && let Some(value) = rec.grid()
+        {
+            let grid = crate::legacy::BiomeGrid::read(value)
                 .with_context(|| format!("Biomes in chunk {},{}", rec.x, rec.z))?;
+            if let Expr::Test(_, Test::Names(field, op, names)) = &self.expr
+                && field == "biome"
+                && let [name] = names.as_slice()
+            {
+                let exact = matches!(op, Op::Eq | Op::Ne);
+                let hit = crate::legacy::biome_id(name).is_some_and(|id| grid.matches(id, exact));
+                return Ok(hit != matches!(op, Op::Ne | Op::None));
+            }
+            rec.legacy_biomes = Some(grid.distinct());
         }
         self.expr
             .evaluate(&rec, Phase::Full)?

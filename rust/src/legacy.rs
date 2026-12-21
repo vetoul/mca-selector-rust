@@ -450,24 +450,59 @@ pub fn palette(root: &Value) -> Result<Option<Palette>> {
     Ok(seen)
 }
 
-pub fn biomes(grid: Option<&Value>) -> Result<Option<HashSet<i32>>> {
-    Ok(match grid {
-        None => None,
-        Some(Value::ByteArray(ids)) if ids.len() == 256 => Some(
-            ids.chunk_by(|a, b| a == b)
+/// Numeric columns store unsigned IDs in a byte. Later grids use signed
+/// 32-bit IDs and custom vertical ranges, with 64 cells per section.
+pub(crate) enum BiomeGrid<'a> {
+    Columns(&'a [i8]),
+    Cells(&'a [i32]),
+}
+
+impl<'a> BiomeGrid<'a> {
+    pub fn read(value: &'a Value) -> Result<Self> {
+        match value {
+            Value::ByteArray(ids) if ids.len() == 256 => Ok(Self::Columns(ids)),
+            Value::IntArray(ids)
+                if (64..=64 * 256).contains(&ids.len()) && ids.len().is_multiple_of(64) =>
+            {
+                Ok(Self::Cells(ids))
+            }
+            _ => bail!("invalid numeric biome array"),
+        }
+    }
+
+    /// Equality with one requested name requires every cell to match.
+    /// For membership, stop at the first hit without constructing a set.
+    pub fn matches(&self, id: i32, exact: bool) -> bool {
+        match self {
+            Self::Columns(ids) => {
+                let Ok(id) = u8::try_from(if id == -1 { 255 } else { id }) else {
+                    return false;
+                };
+                if exact {
+                    ids.iter().all(|&v| v == id as i8)
+                } else {
+                    memchr::memchr(id, bytemuck::cast_slice(ids)).is_some()
+                }
+            }
+            Self::Cells(ids) => {
+                if exact {
+                    ids.iter().all(|&v| v == id)
+                } else {
+                    ids.contains(&id)
+                }
+            }
+        }
+    }
+
+    pub fn distinct(self) -> HashSet<i32> {
+        match self {
+            Self::Columns(ids) => ids
+                .chunk_by(|a, b| a == b)
                 .map(|run| i32::from(run[0] as u8))
                 .collect(),
-        ),
-        // A custom 1.17 dimension can store more than 16 sections. A
-        // membership query depends on the cells, not the dimension's base Y.
-        Some(Value::IntArray(ids))
-            if (64..=64 * 256).contains(&ids.len()) && ids.len().is_multiple_of(64) =>
-        {
-            // Large vertical runs commonly repeat the same biome ID.
-            Some(ids.chunk_by(|a, b| a == b).map(|run| run[0]).collect())
+            Self::Cells(ids) => ids.chunk_by(|a, b| a == b).map(|run| run[0]).collect(),
         }
-        _ => bail!("invalid numeric biome array"),
-    })
+    }
 }
 
 fn heights(body: &Tags, average: bool) -> Result<Option<[i32; 256]>> {
