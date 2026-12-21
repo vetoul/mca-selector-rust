@@ -236,17 +236,30 @@ impl Reader {
         Ok(self.file.get_ref().metadata()?.len() == (sectors + 2) * SECTOR as u64)
     }
 
-    /// Copy untouched regions in disk order, including unused sectors, and
-    /// validate the record prefixes while the bytes pass through the buffer.
     pub(crate) fn copy_intact(
+        self,
+        dst: &Path,
+        progress: &crate::write_progress::WriteProgress,
+    ) -> Result<File> {
+        self.copy_preserving_layout(dst, progress, None)
+    }
+
+    /// Copy in disk order, validating record prefixes and external files.
+    /// A timestamp edit touches only four bytes per selected, occupied slot.
+    pub(crate) fn copy_preserving_layout(
         mut self,
         dst: &Path,
         progress: &crate::write_progress::WriteProgress,
+        timestamps: Option<(&Mask, u32)>,
     ) -> Result<File> {
         let meta = self.file.get_ref().metadata()?;
         let mut slots = self.order.iter().copied().map(usize::from).peekable();
         self.file.rewind()?;
-        let mut target = File::create_new(dst.join(self.pos.name()))?;
+        let mut target = File::options()
+            .create_new(true)
+            .read(timestamps.is_some())
+            .write(true)
+            .open(dst.join(self.pos.name()))?;
         // A multiple of SECTOR keeps each five-byte prefix inside a single read.
         let mut bytes = vec![0u8; 64 * SECTOR];
         let mut offset = 0;
@@ -261,6 +274,12 @@ impl Reader {
                         be(&bytes[index * 4..]) == loc,
                         "Region header changed during copy"
                     );
+                }
+                if let Some((selected, stamp)) = timestamps {
+                    for i in self.mask.intersect(*selected).indices() {
+                        let start = SECTOR + i * 4;
+                        bytes[start..start + 4].copy_from_slice(&stamp.to_be_bytes());
+                    }
                 }
             }
             let end = offset + count as u64;
@@ -291,6 +310,22 @@ impl Reader {
                 && after.modified()? == meta.modified()?,
             "Region changed during copy"
         );
+        if let Some((selected, stamp)) = timestamps {
+            target.rewind()?;
+            let staged = Self::header(&mut target)?;
+            ensure!(
+                staged.mask == self.mask
+                    && self.mask.indices().all(|i| {
+                        let value = if selected.contains(i) {
+                            stamp
+                        } else {
+                            self.slots[i].timestamp
+                        };
+                        staged.slots[i].timestamp == value
+                    }),
+                "Timestamp output failed verification"
+            );
+        }
         Ok(target)
     }
     /// Edit paths also need the original record in `buf` for a no-op edit.

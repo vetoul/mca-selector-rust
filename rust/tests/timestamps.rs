@@ -102,3 +102,53 @@ fn out_of_range_seconds_cannot_wrap_into_another_date() {
         );
     }
 }
+
+#[test]
+fn timestamp_only_change_preserves_layout_and_external_payloads() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("src");
+    let dir = root.join("region");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join("r.0.0.mca");
+    let external = dir.join("c.0.0.mcc");
+    let tag = fastnbt::to_bytes(&fastnbt::nbt!({"LastUpdate":12i64}))?;
+    let payload = encode_as(&tag, 2)?;
+    fs::write(&external, &payload[5..])?;
+    let mut file = Writer::create(&path)?;
+    file.push(0, 13, &[0, 0, 0, 1, 130])?;
+    file.push(1, 14, &payload)?;
+    file.finish()?;
+    let mut bytes = fs::read(&path)?;
+    // A gap before slot 1 spans a copy buffer boundary. Slot 2 has a stale
+    // header timestamp but no payload. Neither should change during the edit.
+    bytes.splice(3 * 4096..3 * 4096, vec![0x5b; 61 * 4096]);
+    bytes[4..8].copy_from_slice(&((64u32 << 8) | 1).to_be_bytes());
+    bytes[4104..4108].copy_from_slice(&43i32.to_be_bytes());
+    fs::write(&path, &bytes)?;
+    let mut selected = Selection::default();
+    for x in [0, 2] {
+        selected.set(x, 0, true);
+    }
+    let change = Changes::parse("Timestamp=-7", false)?;
+    let target = tmp.path().join("out");
+    let world = World::open(&root)?;
+    apply(&world, &selected, Edit::Change(&change), &target)?;
+    assert_eq!(fs::read(&path)?, bytes);
+    let mut expected = bytes.clone();
+    expected[4096..4100].copy_from_slice(&(-7i32).to_be_bytes());
+    assert!(
+        fs::read(target.join("region/r.0.0.mca"))? == expected,
+        "unexpected bytes outside the selected header"
+    );
+    assert_eq!(fs::read(target.join("region/c.0.0.mcc"))?, payload[5..]);
+    assert_eq!(fs::read(&external)?, payload[5..]);
+
+    let invalid = tmp.path().join("invalid");
+    bytes[64 * 4096 + 4] = 8;
+    fs::write(&path, &bytes)?;
+    let world = World::open(&root)?;
+    assert!(apply(&world, &selected, Edit::Change(&change), &invalid).is_err());
+    assert!(!invalid.exists());
+    assert!(fs::read(&path)? == bytes);
+    Ok(())
+}

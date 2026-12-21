@@ -181,6 +181,15 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
     if untouched {
         return base.map(|file| file.copy_intact(dst, progress)).transpose();
     }
+    if let Edit::Change(changes) = edit
+        && let Some(stamp) = changes.timestamp
+        && !changes.needs_nbt(layer)
+    {
+        let file = base.context("missing layer for timestamp edit")?;
+        return file
+            .copy_preserving_layout(dst, progress, Some((&selected, stamp)))
+            .map(Some);
+    }
     let mut incoming: HashMap<Region, Option<Reader>> = HashMap::new();
     let mut slots = Box::new([None; 1024]);
     let mut keep = mask(&base);
