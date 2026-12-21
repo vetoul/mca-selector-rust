@@ -320,20 +320,30 @@ impl Palette {
         if self.by_id.len() < ids {
             self.by_id.resize(ids, 0);
         }
-        // Consecutive metadata nibbles describe a pair of neighboring
-        // blocks. Repeated pairs contribute nothing new to a palette.
-        // Tall plants depend on another row, and Add extends the ID.
-        if !tiles.in_section(data.blocks)
-            && let Some(pairs) = data.local_pairs(true)
-        {
+        // A group of eight neighboring IDs shares four metadata bytes.
+        // Repeated groups only contribute once to a set of states. A
+        // block entity or tall plant can depend on its exact position.
+        if data.add.is_none() && !tiles.in_section(data.blocks) {
+            let ids = data.blocks.as_chunks::<8>().0;
+            let metadata = data.data.as_chunks::<4>().0;
             let mut previous = None;
-            for (pair, meta) in pairs {
-                if previous == Some((pair, meta)) {
+            for (index, (&group, &meta)) in ids.iter().zip(metadata).enumerate() {
+                if previous == Some((group, meta)) {
                     continue;
                 }
-                previous = Some((pair, meta));
-                self.by_id[usize::from(pair[0])] |= 1 << (meta & 15);
-                self.by_id[usize::from(pair[1])] |= 1 << (meta >> 4);
+                if group.contains(&(PLANT_ID as i8)) {
+                    for i in index * 8..(index + 1) * 8 {
+                        let state = edges.resolve(data, y, i, data.state(i));
+                        self.by_id[usize::from(state >> 4)] |= 1 << (state & 15);
+                    }
+                    continue;
+                }
+                previous = Some((group, meta));
+                for (&[a, b], value) in group.as_chunks::<2>().0.iter().zip(meta) {
+                    let value = value as u8;
+                    self.by_id[a as u8 as usize] |= 1 << (value & 15);
+                    self.by_id[b as u8 as usize] |= 1 << (value >> 4);
+                }
             }
             return;
         }
@@ -491,6 +501,37 @@ pub(crate) fn store_heights(body: &mut Tags, values: [i32; 256]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_groups_keep_different_metadata_and_plant_neighbors() -> Result<()> {
+        let mut blocks = [1i8; 4096];
+        let mut meta = [0i8; 2048];
+        // Identical groups of plant tops share the same ID and metadata.
+        // Only the first two have valid bases in the preceding section.
+        let mut lower = [0i8; 4096];
+        let mut below = [0i8; 2048];
+        for (offset, species) in [(0, 1), (8, 5)] {
+            lower[3840 + offset] = PLANT_ID as i8;
+            put_nibble(&mut below, 3840 + offset, species);
+        }
+        let mut edges = PlantEdges::default();
+        edges.remember(Some(2), &Section::from_arrays(&lower, Some(&below), None)?)?;
+        for i in [0, 8, 16] {
+            blocks[i] = PLANT_ID as i8;
+            put_nibble(&mut meta, i, 8);
+        }
+        // All other groups are stone. Each nibble position can be the
+        // only difference between two groups, including the very last.
+        for i in 0..8 {
+            put_nibble(&mut meta, 4096 - (8 - i) * 8 + i, i as u16 + 1);
+        }
+        let section = Section::from_arrays(&blocks, Some(&meta), None)?;
+        let mut result = Palette::default();
+        result.extend(&section, Some(3), &edges, &Tiles::default());
+        let expected: Vec<u16> = (16..=24).chain([PLANT + 1, PLANT + 5, PLANT + 8]).collect();
+        assert_eq!(result.iter().collect::<Vec<_>>(), expected);
+        Ok(())
+    }
 
     #[test]
     fn numeric_palette_keeps_even_and_odd_metadata_and_extended_ids() -> Result<()> {

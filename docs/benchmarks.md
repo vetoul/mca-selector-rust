@@ -64,6 +64,22 @@ The timer runs from launch through process exit. Peak working set was sampled ev
 
 On the 4,096-chunk fixture, preview 15 counted 52,113,408 stone blocks in a median 131.92 ms, compared with 144.33 ms in [preview 14](benchmark-history.md#windows-preview-14). The lookup table now uses a 16-bit mask per ID and skips plant lookups for unrelated filters. For a lilac search, the median increased from 182.59 to 190.45 ms. Both builds found the same four complete regions in that search. For each test we used one processing thread, ran one warmup pair and timed seven pairs, alternating launch order. These two measurements include launch and output.
 
+### Searches after preview 15
+
+On the same Windows machine, the development CLI skips numeric sections that lack the requested ID for simple membership tests. It still checks section layouts and validates block entities before returning a match. Full palette comparisons skip repeated groups of eight blocks when the states are independent of their neighbors.
+
+| FastAnvil 1.12 workload | Preview 15 | Development |
+|---|---:|---:|
+| Find lilac | 191.07 ms | 123.06 ms |
+| Find stone | 191.56 ms | 119.84 ms |
+| Find diamond blocks (absent) | 193.80 ms | 110.77 ms |
+| Find both stone and lilac | 193.55 ms | 182.23 ms |
+| Count stone (control) | 127.72 ms | 121.53 ms |
+
+Each row gives the median of 15 timed pairs after one warmup pair, with alternating launch order and one processing worker. Every run returned the expected CSV or count. The separate counting path was unchanged. Its times provide a sense of run-to-run variation. The development CLI had SHA-256 `9cdecc16d37f7ecd52ea52a3df0f530926c997af51ebe35135ce1be14cce7cb6`.
+
+Using the fixture [below](#reproduce-the-cli-benchmarks) and Python 3.11 or newer, run `python scripts/benchmark_legacy.py PATH_TO_PREVIEW_15 PATH_TO_DEVELOPMENT_CLI target/bench-legacy --runs 15`.
+
 ## Earlier comparisons
 
 <details>

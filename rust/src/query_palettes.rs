@@ -44,6 +44,37 @@ struct Storage {
     palette: Option<Vec<Value>>,
 }
 
+/// Membership tests can stop at the first hit. Equality, multiple names,
+/// compound expressions and tile-dependent names still need the full set.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Projection<'a> {
+    Biomes,
+    Full,
+    Single { id: i8, name: &'a str },
+}
+
+impl<'a> Projection<'a> {
+    pub fn for_query(query: &'a super::Query) -> Self {
+        use super::{Expr, Op, Test};
+        if !query.needs.palette {
+            return Self::Biomes;
+        }
+        if let Expr::Test(_, Test::Names(_, Op::All | Op::Any | Op::None, names)) = &query.expr
+            && let [name] = names.as_slice()
+            && !legacy::tiles::needs_record(name)
+            && let [first, rest @ ..] = legacy::variants(name)
+            && rest.iter().all(|state| state >> 4 == first >> 4)
+        {
+            Self::Single {
+                id: (first >> 4) as i8,
+                name,
+            }
+        } else {
+            Self::Full
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Palettes {
     pub version: i64,
@@ -56,9 +87,9 @@ pub(super) struct Palettes {
 impl Palettes {
     // An unsupported or malformed projection falls back to the full
     // decoder so invalid arrays still report the original chunk error.
-    pub fn read(bytes: &[u8], blocks: bool) -> Option<Self> {
+    pub fn read(bytes: &[u8], projection: Projection<'_>) -> Option<Self> {
         let mut out = Self::default();
-        if !blocks {
+        if projection == Projection::Biomes {
             for section in out.sections::<BiomeSection>(bytes)? {
                 out.add_biomes(section.biomes);
             }
@@ -96,7 +127,19 @@ impl Palettes {
             let mut palette = legacy::Palette::default();
             let tiles = locations.project(bytes).ok()?;
             for (y, data) in numeric {
+                // Validate every section and the tile index above, even
+                // if the requested block occurs in the first section.
+                if let Projection::Single { id, .. } = projection
+                    && !data.blocks.contains(&id)
+                {
+                    continue;
+                }
                 palette.extend(&data, y, &edges, &tiles);
+                if let Projection::Single { name, .. } = projection
+                    && palette.contains_name(name)
+                {
+                    break;
+                }
             }
             out.numeric = Some(palette);
         }
@@ -128,5 +171,81 @@ impl Palettes {
         if let Some(palette) = storage.and_then(|s| s.palette) {
             self.biomes.extend(palette);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Query;
+    use super::*;
+    use fastnbt::nbt;
+
+    #[test]
+    fn only_standalone_membership_queries_can_use_a_partial_palette() -> anyhow::Result<()> {
+        for text in [
+            "Palette contains stone",
+            "Palette !contains granite",
+            "Palette intersects stone",
+        ] {
+            let query = Query::parse(text)?;
+            assert!(matches!(
+                Projection::for_query(&query),
+                Projection::Single { id: 1, .. }
+            ));
+        }
+        for text in [
+            "Palette = stone",
+            "Palette != stone",
+            "Palette contains \"stone,grass_block\"",
+            "Palette contains redstone_torch",
+            "Palette contains flower_pot",
+            "Palette contains skull",
+            "Palette contains stone AND Biome contains forest",
+            "Palette contains granite OR Palette contains stone",
+        ] {
+            assert_eq!(
+                Projection::for_query(&Query::parse(text)?),
+                Projection::Full,
+                "{text}"
+            );
+        }
+        assert_eq!(
+            Projection::for_query(&Query::parse("Biome contains forest")?),
+            Projection::Biomes
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn early_match_checks_later_sections_and_skips_modded_ids() -> anyhow::Result<()> {
+        let query = Query::parse("Palette contains stone")?;
+        let search = Projection::for_query(&query);
+        let section = |y: i8, id: i8, size: usize, high: i8| {
+            nbt!({"Y":y,"Blocks":ByteArray::new(vec![id;size]),
+                "Data":ByteArray::new(vec![0;2048]),"Add":ByteArray::new(vec![high;2048])})
+        };
+        let read = |sections: Vec<Value>| {
+            let bytes =
+                fastnbt::to_bytes(&nbt!({"Level":{"Sections":Value::List(sections)}})).unwrap();
+            Palettes::read(&bytes, search)
+        };
+        let stone = section(0, 1, 4096, 0);
+        let extra = section(2, 1, 4096, 0x11);
+        assert!(read(vec![stone.clone(), section(1, 2, 4095, 0)]).is_none());
+        assert!(
+            !read(vec![extra.clone()])
+                .unwrap()
+                .numeric
+                .unwrap()
+                .contains_name("stone")
+        );
+        assert!(
+            read(vec![extra, stone])
+                .unwrap()
+                .numeric
+                .unwrap()
+                .contains_name("stone")
+        );
+        Ok(())
     }
 }

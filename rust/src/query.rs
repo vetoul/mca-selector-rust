@@ -716,6 +716,7 @@ impl Query {
         };
         check()?;
         let payload = self.needs.payload();
+        let projection = palettes::Projection::for_query(self);
         let include_vacant = all_slots && (self.needs.positions || self.expr.vacant(0, 0));
         let hits = world
             .regions
@@ -838,7 +839,7 @@ impl Query {
                             rec.lists = Some(EntityLists::terrain(bytes, n.entity_names)?)
                         }
                         Payload::Palettes => {
-                            if let Some(mut p) = palettes::Palettes::read(bytes, n.palette) {
+                            if let Some(mut p) = palettes::Palettes::read(bytes, projection) {
                                 rec.legacy_blocks = p.numeric.take();
                                 rec.palettes = Some(Box::new(p));
                             }
