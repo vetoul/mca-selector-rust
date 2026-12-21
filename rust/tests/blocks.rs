@@ -1106,3 +1106,73 @@ fn legacy_pots_resolve_tile_contents_before_stale_metadata_at_negative_coordinat
     assert_eq!(read(&src, "region")?, old);
     Ok(())
 }
+
+#[test]
+fn legacy_skulls_filter_by_type_and_keep_owner_on_remount() -> Result<()> {
+    use fastnbt::ByteArray;
+    use mca_selector::{
+        overlay::{Metric, Overlay},
+        query::Query,
+    };
+
+    let temp = tempfile::tempdir()?;
+    let src = temp.path().join("heads");
+    let dst = temp.path().join("result");
+    let mut ids = vec![0i8; 4096];
+    let mut bits = vec![0i8; 2048];
+    ids[..4].fill(144u8 as i8);
+    bits[..2].copy_from_slice(&[0x51, 0x31]);
+    let player = nbt!({"id":"minecraft:skull","x":-16,"y":16,"z":0,"SkullType":3i8,
+        "Rot":7i8, "Owner":{"Name":"Test","Properties":{"textures":[{"Value":"original"}]}}});
+    let wall = nbt!({"id":"minecraft:skull","x":-15,"y":16,"z":0,"SkullType":3i8,"Rot":1i8});
+    let mob = nbt!({"id":"minecraft:skull","x":-14,"y":16,"z":0,"SkullType":4i8,"Rot":5i8});
+    let old = nbt!({"DataVersion":1343,"Level":{"xPos":-1,"zPos":0,
+        "Sections":[{"Y":1i8,"Blocks":ByteArray::new(ids),"Data":ByteArray::new(bits)}],
+        "TileEntities":[player.clone(),wall.clone(),mob.clone()],
+        "TileTicks":[{"x":-16,"y":16,"z":0},{"x":-14,"y":16,"z":0}]
+    }});
+    store(&src, "region", old.clone())?;
+    let world = World::open(&src)?;
+    for (name, count) in [
+        ("skull", 4),
+        ("player_head", 1),
+        ("player_wall_head", 1),
+        ("creeper_head", 1),
+        ("skeleton_skull", 0),
+        ("player_head,skull", 4),
+    ] {
+        let counts = Overlay::preset(Metric::Blocks)
+            .with_data(name)?
+            .read(&src, Region(-1, 0))?;
+        assert_eq!(counts[31], count, "{name}");
+    }
+    for suffix in ["", " AND #TileEntities = 3"] {
+        let q = Query::parse(&format!("Palette = \"air,skull\"{suffix}"))?;
+        assert_eq!(world.count_selected(&q.run(&world, None)?), 1);
+        let q = Query::parse(&format!("Palette contains dragon_wall_head{suffix}"))?;
+        assert_eq!(world.count_selected(&q.run(&world, None)?), 0);
+    }
+    edit(
+        &src,
+        &dst,
+        r#"ReplaceBlocks="player_head=player_wall_head,player_wall_head=dragon_wall_head""#,
+    )?;
+    let after = read(&dst, "region")?;
+    let level = get(&after, "Level").unwrap();
+    let Some(Value::ByteArray(bits)) = get(&list(level, "Sections")[0], "Data") else {
+        panic!()
+    };
+    assert_eq!(&bits[..2], &[0x52, 0x31]);
+    assert_eq!(list(level, "TileTicks"), [nbt!({"x":-14,"y":16,"z":0})]);
+    assert_eq!(
+        list(level, "TileEntities"),
+        [
+            player,
+            mob,
+            nbt!({"id":"minecraft:skull",
+        "x":-15,"y":16,"z":0,"SkullType":5i8,"Rot":1i8})
+        ]
+    );
+    assert_eq!(read(&src, "region")?, old);
+    Ok(())
+}

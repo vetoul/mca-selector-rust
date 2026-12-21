@@ -45,7 +45,7 @@ struct Storage {
 struct Numeric {
     selected: [u16; 256],
     tall_plants: bool,
-    pots: bool,
+    tiles: bool,
 }
 
 impl Numeric {
@@ -56,11 +56,11 @@ impl Numeric {
             selected[usize::from(state >> 4)] |= 1 << (state & 15);
             tall_plants |= legacy::plant_base(state);
         }
-        let pots = ids.iter().any(|n| legacy::pots::Plant::named(n).is_some());
+        let tiles = ids.iter().any(|n| legacy::tiles::needs_record(n));
         Self {
             selected,
             tall_plants,
-            pots,
+            tiles,
         }
     }
 }
@@ -85,15 +85,15 @@ impl<'a> Counter<'a> {
         let sections = root.level.map_or(root.sections, |level| level.sections);
         let sections = sections.unwrap_or_default();
         // A normal block count never needs a neighbor lookup. Even when
-        // the chunk contains a tall plant or a pot, its own ID cannot
+        // the chunk contains a tall plant, pot or skull, its own ID cannot
         // match an unrelated filter.
         let mut edges = legacy::PlantEdges::default();
-        let mut locations = legacy::pots::Locations::default();
+        let mut locations = legacy::tiles::Locations::default();
         if sections.iter().any(|s| s.blocks.is_some()) {
             let rules = self
                 .numeric
                 .get_or_insert_with(|| Box::new(Numeric::new(self.ids)));
-            if rules.tall_plants || rules.pots {
+            if rules.tall_plants || rules.tiles {
                 for section in &sections {
                     let Some(ids) = &section.blocks else { continue };
                     let data = legacy::Section::from_arrays(
@@ -104,13 +104,13 @@ impl<'a> Counter<'a> {
                     if rules.tall_plants && legacy::PlantEdges::may_cross(ids) {
                         edges.remember(section.y, &data)?;
                     }
-                    if rules.pots {
+                    if rules.tiles {
                         locations.remember(section.y, data)?;
                     }
                 }
             }
         }
-        let pots = locations.project(bytes)?;
+        let tiles = locations.project(bytes)?;
         let mut count = 0;
         for section in sections {
             if let Some(ids) = section.blocks {
@@ -127,7 +127,7 @@ impl<'a> Counter<'a> {
                 )?;
                 let rules = self.numeric.as_ref().expect("compiled numeric section");
                 let selected = &rules.selected;
-                if !pots.in_section(&ids)
+                if !tiles.in_section(&ids)
                     && let Some(pairs) = data.local_pairs(rules.tall_plants)
                 {
                     for ([lo, hi], meta) in pairs {
@@ -139,11 +139,11 @@ impl<'a> Counter<'a> {
                 count += (0..4096)
                     .filter(|&i| {
                         let state = edges.resolve(&data, section.y, i, data.state(i));
-                        if let Some(pot) = pots.at(state, section.y, i) {
+                        if let Some(record) = tiles.at(state, section.y, i) {
                             return self
                                 .ids
                                 .iter()
-                                .any(|wanted| legacy::pots::canonical(wanted) == pot.name);
+                                .any(|wanted| legacy::tiles::matches(record.name(), wanted));
                         }
                         selected
                             .get(usize::from(state >> 4))

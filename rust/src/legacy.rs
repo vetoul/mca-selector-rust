@@ -7,9 +7,9 @@ use std::{
     sync::LazyLock,
 };
 
-#[path = "legacy_pots.rs"]
-pub(crate) mod pots;
-use pots::Pots;
+#[path = "legacy_tiles.rs"]
+pub(crate) mod tiles;
+use tiles::Tiles;
 
 type Tags = HashMap<String, Value>;
 struct Registry {
@@ -271,19 +271,19 @@ impl PlantEdges {
 #[derive(Default)]
 pub struct Palette {
     by_id: Vec<u16>,
-    pot_names: HashSet<&'static str>,
+    tile_names: HashSet<&'static str>,
 }
 
 impl Palette {
     pub fn contains_name(&self, name: &str) -> bool {
-        self.pot_names.contains(pots::canonical(name))
+        self.tile_names.iter().any(|&n| tiles::matches(n, name))
             || variants(name).iter().any(|&state| self.contains(state))
     }
 
     pub fn only_names(&self, wanted: &[String]) -> bool {
-        self.pot_names
+        self.tile_names
             .iter()
-            .all(|name| wanted.iter().any(|w| pots::canonical(w) == *name))
+            .all(|name| wanted.iter().any(|w| tiles::matches(name, w)))
             && self
                 .iter()
                 .all(|v| wanted.iter().any(|w| variants(w).contains(&v)))
@@ -309,7 +309,13 @@ impl Palette {
         })
     }
 
-    pub fn extend(&mut self, data: &Section<'_>, y: Option<i32>, edges: &PlantEdges, pots: &Pots) {
+    pub fn extend(
+        &mut self,
+        data: &Section<'_>,
+        y: Option<i32>,
+        edges: &PlantEdges,
+        tiles: &Tiles,
+    ) {
         let ids = if data.add.is_some() { 4096 } else { 256 };
         if self.by_id.len() < ids {
             self.by_id.resize(ids, 0);
@@ -317,7 +323,7 @@ impl Palette {
         // Consecutive metadata nibbles describe a pair of neighboring
         // blocks. Repeated pairs contribute nothing new to a palette.
         // Tall plants depend on another row, and Add extends the ID.
-        if !pots.in_section(data.blocks)
+        if !tiles.in_section(data.blocks)
             && let Some(pairs) = data.local_pairs(true)
         {
             let mut previous = None;
@@ -334,8 +340,8 @@ impl Palette {
         let mut last = None;
         for i in 0..4096 {
             let state = edges.resolve(data, y, i, data.state(i));
-            if let Some(pot) = pots.at(state, y, i) {
-                self.pot_names.insert(pot.name);
+            if let Some(record) = tiles.at(state, y, i) {
+                self.tile_names.insert(record.name());
                 continue;
             }
             if last != Some(state) {
@@ -354,7 +360,7 @@ pub fn palette(body: &Value) -> Result<Option<Palette>> {
         return Ok(None);
     };
     let edges = PlantEdges::read(sections)?;
-    let pots = Pots::read(body)?;
+    let tiles = Tiles::read(body)?;
     let mut seen = None;
     let mut has_palette = false;
     for section in sections {
@@ -362,8 +368,12 @@ pub fn palette(body: &Value) -> Result<Option<Palette>> {
             bail!("invalid section")
         };
         if let Some(data) = Section::read(tags)? {
-            seen.get_or_insert_with(Palette::default)
-                .extend(&data, section_y(tags), &edges, &pots);
+            seen.get_or_insert_with(Palette::default).extend(
+                &data,
+                section_y(tags),
+                &edges,
+                &tiles,
+            );
         } else {
             has_palette |= tags.contains_key("Palette") || tags.contains_key("block_states");
         }
@@ -501,7 +511,7 @@ mod tests {
         for extra in [None, Some(add.as_slice()), None] {
             let section = Section::from_arrays(&blocks, Some(&data), extra)?;
             assert_eq!(section.local_pairs(true).is_some(), extra.is_none());
-            result.extend(&section, Some(0), &edges, &Pots::default());
+            result.extend(&section, Some(0), &edges, &Tiles::default());
             for i in 0..4096 {
                 let id = if i / 16 == 175 { 0 } else { i / 16 };
                 let high = if extra.is_some() { i % 16 } else { 0 };

@@ -108,7 +108,9 @@ def additions(checkout, mapping):
                 obsolete.add((name, state))
         if state // 16 in DISTINCT and name != "log" and name != distinct_name(registry, state):
             obsolete.add((name, state))
-    assert len(obsolete) == 84
+        if name in {"player_head", "player_wall_head"} and state // 16 == 144:
+            obsolete.add((name, state))
+    assert len(obsolete) == 116
     assert obsolete <= baseline
     baseline -= obsolete
     aliases = {"bed": "red_bed", "dirt_path": "grass_path", "short_grass": "grass",

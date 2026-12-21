@@ -1,11 +1,7 @@
 //! Numeric block 140 uses metadata in early saves. A later FlowerPot
 //! block entity takes precedence, even if the old nibble is still present.
-use super::{Section, Tags};
-use anyhow::{Context, Result, ensure};
+use super::{Stored, Tags, Tile, integer};
 use fastnbt::Value;
-use serde::Deserialize;
-use std::collections::HashMap;
-
 pub(crate) const ID: u8 = 140;
 
 pub(crate) struct Plant {
@@ -69,7 +65,7 @@ impl Plant {
         PLANTS.iter().find(|p| p.name == name)
     }
 
-    fn read(tile: &Tile) -> Option<&'static Self> {
+    pub(super) fn read(tile: &Tile) -> Option<&'static Self> {
         let data = tile.data.as_ref().map_or(Some(0), integer)?;
         let item = tile.item.as_ref()?;
         PLANTS.iter().find(|plant| {
@@ -103,169 +99,24 @@ impl Plant {
     }
 }
 
-pub(crate) struct Stored {
-    pub name: &'static str,
-    numeric: bool,
-}
-
-/// Only allocate this sparse index when the terrain contains a pot. Unknown
-/// items stay distinct from empty pots and never match a vanilla name.
-#[derive(Default)]
-pub(crate) struct Pots(HashMap<(i32, usize), Stored>);
-
-/// Keep borrowed section arrays only where a vanilla pot could occur.
-/// Use the full twelve-bit ID to exclude modded blocks with low byte 140.
-#[derive(Default)]
-pub(crate) struct Locations<'a>(Vec<(i32, Section<'a>)>);
-
-impl<'a> Locations<'a> {
-    pub fn remember(&mut self, y: Option<i32>, data: Section<'a>) -> Result<()> {
-        if !data.blocks.contains(&(ID as i8)) {
-            return Ok(());
-        }
-        if data.add.is_some() && !(0..4096).any(|i| data.state(i) >> 4 == u16::from(ID)) {
-            return Ok(());
-        }
-        let y = y.context("missing flower pot section Y")?;
-        ensure!(
-            !self.0.iter().any(|(key, _)| *key == y),
-            "duplicate flower pot section Y"
-        );
-        self.0.push((y, data));
-        Ok(())
-    }
-
-    pub fn project(&self, bytes: &[u8]) -> Result<Pots> {
-        if self.0.is_empty() {
-            return Ok(Pots::default());
-        }
-        // Skip light, entities, inventories and tick lists. This second
-        // read is only needed for numeric chunks that contain a pot.
-        let mut root: Chunk = fastnbt::from_bytes(bytes)?;
-        let body = root.level.take().map_or(root, |level| *level);
-        self.resolve(body.x, body.z, body.tiles.unwrap_or_default())
-    }
-
-    fn resolve(&self, cx: Option<i32>, cz: Option<i32>, tiles: Vec<Tile>) -> Result<Pots> {
-        let mut pots = Pots::default();
-        for tile in tiles {
-            let vanilla = matches!(
-                tile.id.as_deref(),
-                Some("FlowerPot" | "minecraft:flower_pot" | "flower_pot")
-            );
-            let (Some(x), Some(y), Some(z)) = (tile.x, tile.y, tile.z) else {
-                ensure!(!vanilla, "missing flower pot coordinate");
-                continue;
-            };
-            if cx != Some(x >> 4) || cz != Some(z >> 4) {
-                ensure!(!vanilla, "flower pot outside chunk");
-                continue;
-            }
-            let index = ((y & 15) * 256 + (z & 15) * 16 + (x & 15)) as usize;
-            if !self
-                .0
-                .iter()
-                .any(|(sy, data)| *sy == y >> 4 && data.state(index) >> 4 == u16::from(ID))
-            {
-                continue;
-            }
-            let plant = if vanilla { Plant::read(&tile) } else { None };
-            let entry = Stored {
-                // Neither a custom tile nor an unknown plant is an empty pot.
-                // The empty string cannot be a filter or replacement ID.
-                name: plant.map_or("", |p| p.name),
-                numeric: tile.item.as_ref().and_then(integer).is_some(),
-            };
-            ensure!(
-                pots.0.insert((y >> 4, index), entry).is_none(),
-                "duplicate flower pot coordinates"
-            );
-        }
-        Ok(pots)
-    }
-}
-
-#[derive(Deserialize)]
-struct Chunk {
-    #[serde(rename = "Level")]
-    level: Option<Box<Self>>,
-    #[serde(rename = "xPos")]
-    x: Option<i32>,
-    #[serde(rename = "zPos")]
-    z: Option<i32>,
-    #[serde(rename = "TileEntities")]
-    tiles: Option<Vec<Tile>>,
-}
-
-#[derive(Deserialize)]
-struct Tile {
-    id: Option<String>,
-    x: Option<i32>,
-    y: Option<i32>,
-    z: Option<i32>,
-    #[serde(rename = "Item")]
-    item: Option<Value>,
-    #[serde(rename = "Data")]
-    data: Option<Value>,
-}
-
-fn integer(v: &Value) -> Option<i64> {
-    match v {
-        Value::Byte(_) | Value::Short(_) | Value::Int(_) | Value::Long(_) => v.as_i64(),
-        _ => None,
-    }
-}
-
-impl Pots {
-    pub fn read(body: &Tags) -> Result<Self> {
-        let (Some(Value::List(sections)), Some(tiles)) =
-            (body.get("Sections"), body.get("TileEntities"))
-        else {
-            return Ok(Self::default());
-        };
-        let mut locations = Locations::default();
-        for section in sections {
-            if let Value::Compound(tags) = section
-                && let Some(data) = Section::read(tags)?
-            {
-                locations.remember(super::section_y(tags), data)?;
-            }
-        }
-        if locations.0.is_empty() {
-            return Ok(Self::default());
-        }
-        let coord = |key| i32::try_from(integer(body.get(key)?)?).ok();
-        locations.resolve(coord("xPos"), coord("zPos"), fastnbt::from_value(tiles)?)
-    }
-
-    pub fn at(&self, state: u16, y: Option<i32>, i: usize) -> Option<&Stored> {
-        if state >> 4 != u16::from(ID) || self.0.is_empty() {
-            return None;
-        }
-        self.0.get(&(y?, i))
-    }
-
-    pub fn in_section(&self, blocks: &[i8]) -> bool {
-        !self.0.is_empty() && blocks.contains(&(ID as i8))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::Result;
 
     #[test]
     fn pot_items_round_trip_and_match_legacy_metadata() -> Result<()> {
         for (i, plant) in PLANTS.iter().enumerate() {
             if i < 16 {
                 assert_eq!(
-                    super::super::variants(plant.name),
+                    crate::legacy::variants(plant.name),
                     &[(u16::from(ID) << 4) + i as u16]
                 );
             }
             for version in [0, 169, 704, 1343] {
                 let old = Stored {
-                    name: "flower_pot",
+                    variant: None,
+                    rotation: 0,
                     numeric: true,
                 };
                 let (tags, _) = plant.tile(version, Some(&old));

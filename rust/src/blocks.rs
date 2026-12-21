@@ -1,12 +1,12 @@
 //! Block-state changes act on the original indices. A replacement never becomes
 //! the source of a later rule, even when several states collapse to one.
-use crate::legacy::pots::{self, Plant, Pots};
+use crate::legacy::tiles::{self, Tiles, Variant};
 use crate::nbt_wire::Records;
 use crate::{query::get, sections, tags};
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::{LongArray, Value};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, OnceLock},
 };
 
@@ -80,11 +80,11 @@ struct Target {
 struct NumericRule {
     target: Arc<Target>,
     state: Option<u16>,
-    plant: Option<&'static Plant>,
+    variant: Option<Variant>,
 }
 struct NumericRules {
     states: Vec<Option<NumericRule>>,
-    pots: HashMap<&'static str, NumericRule>,
+    by_name: HashMap<&'static str, NumericRule>,
 }
 pub(crate) struct Replacements {
     named: HashMap<String, Arc<Target>>,
@@ -156,7 +156,8 @@ impl Replacements {
 #[derive(Default)]
 struct Pending {
     edges: crate::legacy::PlantEdges,
-    pots: Pots,
+    tiles: Tiles,
+    keep_tiles: HashSet<(i32, usize)>,
     affected: Affected,
     new_tiles: Vec<Value>,
     size: usize,
@@ -187,15 +188,17 @@ impl Replacements {
         self.numeric
             .get_or_init(|| {
                 let mut states = vec![None; 4096];
-                let mut pots = HashMap::new();
+                let mut by_name = HashMap::new();
                 for (name, target) in &self.named {
                     let rule = NumericRule {
                         target: target.clone(),
                         state: crate::legacy::variants(&target.name).first().copied(),
-                        plant: Plant::named(&target.name),
+                        variant: Variant::target(&target.name),
                     };
-                    if let Some(plant) = Plant::named(name)
-                        && pots.insert(plant.name, rule.clone()).is_some()
+                    if let Some(kind) = Variant::named(name)
+                        && (by_name.insert(kind.name(), rule.clone()).is_some()
+                            || (matches!(kind, Variant::Head(_))
+                                && self.named.contains_key("minecraft:skull")))
                     {
                         return None;
                     }
@@ -205,7 +208,7 @@ impl Replacements {
                         }
                     }
                 }
-                Some(NumericRules { states, pots })
+                Some(NumericRules { states, by_name })
             })
             .as_ref()
             .context("overlapping numeric replacement rules")
@@ -234,10 +237,18 @@ impl Replacements {
         for i in 0..4096 {
             let state = section.state(i);
             let matched = work.edges.resolve(&section, Some(y), i, state);
-            let named_pot = work.pots.at(state, Some(y), i);
-            let rule = match named_pot {
-                Some(pot) => rules.pots.get(pot.name),
-                None => rules.states.get(matched as usize).and_then(Option::as_ref),
+            let stored = work.tiles.at(state, Some(y), i);
+            let by_state = || rules.states.get(matched as usize).and_then(Option::as_ref);
+            let rule = match stored {
+                Some(record) => rules.by_name.get(record.name()).or_else(|| {
+                    // The historical "skull" rule covers all known skull types.
+                    if matches!(record.variant, Some(Variant::Head(_))) {
+                        by_state()
+                    } else {
+                        None
+                    }
+                }),
+                None => by_state(),
             };
             let Some(rule) = rule else { continue };
             let target = &rule.target;
@@ -245,19 +256,27 @@ impl Replacements {
                 target.props.is_none(),
                 "numeric blocks cannot store modern properties"
             );
-            // A block entity can change without changing the block ID or
-            // its nibble. Keep a matching pot byte-for-byte on a no-op.
-            if let Some(plant) = rule.plant
-                && target.tile.is_none()
-                && named_pot.map_or(rule.state == Some(state), |old| old.name == plant.name)
-            {
-                continue;
+            if target.tile.is_none() {
+                // A record can change while the physical state remains
+                // identical. Conversely, an identity edit must not drop
+                // custom tag data, stale metadata or ticks.
+                if target.name == "minecraft:skull" && tiles::is_skull(state) {
+                    continue;
+                }
+                if let Some(kind) = rule.variant
+                    && stored.map_or(rule.state == Some(state), |old| old.name() == kind.name())
+                {
+                    continue;
+                }
             }
-            let plant = rule
-                .plant
-                .filter(|_| version > 0 || named_pot.is_some() || target.tile.is_some());
-            let next = if plant.is_some() {
-                u16::from(pots::ID) << 4
+            let variant = rule.variant.filter(|kind| {
+                matches!(kind, Variant::Head(_))
+                    || version > 0
+                    || stored.is_some()
+                    || target.tile.is_some()
+            });
+            let next = if let Some(kind) = variant {
+                kind.state(state)
             } else {
                 rule.state
                     .with_context(|| format!("no numeric ID for {}", target.name))?
@@ -269,7 +288,7 @@ impl Replacements {
             } else {
                 next
             };
-            if next == state && target.tile.is_none() && plant.is_none() && named_pot.is_none() {
+            if next == state && target.tile.is_none() && variant.is_none() && stored.is_none() {
                 continue;
             }
             mask[i / 64] |= 1 << (i % 64);
@@ -280,8 +299,12 @@ impl Replacements {
                 crate::legacy::put_nibble(bits, i, next);
                 if let Some(tile) = &target.tile {
                     work.insert(tile, chunk, y, i)?;
-                } else if let Some(plant) = plant {
-                    work.insert(&plant.tile(version, named_pot), chunk, y, i)?;
+                } else if let Some(kind) = variant {
+                    if kind.keep_entity(stored) {
+                        work.keep_tiles.insert((y, i));
+                    } else {
+                        work.insert(&kind.tile(version, stored), chunk, y, i)?;
+                    }
                 }
             }
         }
@@ -428,7 +451,7 @@ impl Replacements {
             }
         }
         let mut work = Pending {
-            pots: Pots::read(t)?,
+            tiles: Tiles::read(t)?,
             ..Pending::default()
         };
         if let Some(list) = t.get_mut(if t.contains_key("sections") {
@@ -462,7 +485,7 @@ impl Replacements {
         if work.affected.0.is_empty() {
             return Ok(false);
         }
-        work.affected.clean(t, chunk, moves)?;
+        work.affected.clean(t, chunk, moves, &work.keep_tiles)?;
         if !work.new_tiles.is_empty() {
             let key = if legacy {
                 "TileEntities"
@@ -679,7 +702,13 @@ impl Affected {
         }
         Ok(changed)
     }
-    fn clean(&self, tags: &mut Tags, chunk: Point, moves: &mut Records) -> Result<()> {
+    fn clean(
+        &self,
+        tags: &mut Tags,
+        chunk: Point,
+        moves: &mut Records,
+        keep: &HashSet<(i32, usize)>,
+    ) -> Result<()> {
         for key in [
             "block_entities",
             "TileEntities",
@@ -694,8 +723,14 @@ impl Affected {
                 };
                 moves.filter(key, records, |rec| {
                     let coord = |k| i32::try_from(get(rec, k)?.as_i64()?).ok();
-                    !matches!((coord("x"),coord("y"),coord("z")),
-                        (Some(x),Some(y),Some(z)) if self.hit(chunk,x,y,z))
+                    let (Some(x), Some(y), Some(z)) = (coord("x"), coord("y"), coord("z")) else {
+                        return true;
+                    };
+                    if !self.hit(chunk, x, y, z) {
+                        return true;
+                    }
+                    let i = ((y & 15) * 256 + (z & 15) * 16 + (x & 15)) as usize;
+                    key == "TileEntities" && keep.contains(&(y >> 4, i))
                 });
             }
         }

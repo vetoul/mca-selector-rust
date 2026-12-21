@@ -82,6 +82,10 @@ def legacy_states(blocks):
         add(name, 43, [meta])
         add(seamless.get(meta, name), 43, [meta | 8])
 
+    # Only the generic skull name matches by numeric ID alone. A player
+    # head needs a SkullType record and a matching mounting direction.
+    del blocks["player_head"], blocks["player_wall_head"]
+
     # Before pot contents moved to block entities, the nibble identified
     # the plant. Several names in the reference CSV use the wrong slot.
     pots = ("poppy", "dandelion", "oak_sapling", "spruce_sapling", "birch_sapling",
