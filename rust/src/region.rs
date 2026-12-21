@@ -52,6 +52,9 @@ fn be(bytes: &[u8]) -> u32 {
     u32::from_be_bytes(bytes[..4].try_into().unwrap())
 }
 
+#[path = "region_index.rs"]
+mod index;
+
 impl Reader {
     pub fn open(dir: &Path, pos: Region) -> Result<Self> {
         Self::open_for_scan(dir, pos, false)
@@ -63,14 +66,6 @@ impl Reader {
         let path = dir.join(pos.name());
         Self::open_file(&path, pos, sequential)
             .with_context(|| format!("reading {}", path.display()))
-    }
-    /// No payload buffer or decoder is needed when opening a world.
-    pub(crate) fn occupancy(dir: &Path, pos: Region) -> Result<Mask> {
-        let path = dir.join(pos.name());
-        Ok(Self::read_header(&path, false)
-            .with_context(|| format!("reading {}", path.display()))?
-            .1
-            .mask)
     }
     fn read_header(path: &Path, sequential: bool) -> Result<(File, Header)> {
         let mut options = File::options();
@@ -111,6 +106,10 @@ impl Reader {
         let size = file.metadata()?.len();
         let mut header = [0; SECTOR * 2];
         file.read_exact(&mut header)?;
+        Self::parse_header(file, size, &header)
+    }
+
+    fn parse_header(file: &mut File, size: u64, header: &[u8; 2 * SECTOR]) -> Result<Header> {
         let mut slots = Box::new([Entry::default(); 1024]);
         let mut order = Vec::with_capacity(1024);
         let mut mask = Mask::default();
@@ -615,6 +614,7 @@ fn encode_into(
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn accept_missing_final_padding_but_never_supply_payload_bytes() -> Result<()> {
         use crate::write_progress::WriteProgress;

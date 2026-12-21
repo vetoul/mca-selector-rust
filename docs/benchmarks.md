@@ -70,6 +70,20 @@ In a separate three-way check, each program ran first, second and last once. All
 
 On four smaller worlds, each candidate ran first six times in twelve timed pairs after one warmup pair. With the hint, the median for 147,456 chunks changed from 305.90 to 306.28 ms. The 16,384-chunk terrain filter changed from 79.75 to 79.73 ms. On the FastAnvil stone search the median rose from 121.17 to 123.46 ms. On MCWorldLib with `LastUpdate > 0` the median fell from 84.39 to 75.64 ms. Every output matched.
 
+## Opening a world after preview 17
+
+The map index reads the 4 KiB sector locations and checks occupancy using a 2 KiB bitmap. This avoids allocating a timestamp table and a sorted slot list for each ordinary region. Large offsets, possible overlaps and incomplete final sectors go through the full header validator.
+
+The table compares header reads inside one process. Both paths checked identical occupancy masks. The medians cover 16 timed pairs after a warmup pair, alternating launch order on the Windows machine above. For a generated fixture, set `MCA_BENCHMARK_ROOT` to the save directory and `RAYON_NUM_THREADS` to the worker count. Run `cargo test --release --locked --no-default-features --lib region::index::tests::time_occupancy -- --ignored --nocapture`.
+
+| Input | Full header, 1 worker | Index, 1 worker | Full header, 12 workers | Index, 12 workers |
+|---|---:|---:|---:|---:|
+| 4,096 ordered regions | 136.60 ms | 121.59 ms | 19.60 ms | 18.63 ms |
+| 2,116 terrain regions | 63.94 ms | 59.46 ms | 9.94 ms | 9.50 ms |
+| 144 shuffled regions | 5.76 ms | 3.72 ms | 0.92 ms | 0.77 ms |
+
+A separate launch-to-exit test used `-m scan` against [3b7d558](https://github.com/vetoul/mca-selector-rust/commit/3b7d558a37268eedb823806c12910ba4873398bf), with 20 timed pairs per input after one warmup. The 4,096-region median changed from 176.18 to 164.64 ms with one worker and 50.75 to 49.01 ms with twelve. The six-region MCWorldLib sample changed from 29.01 to 30.79 ms with one worker. Results varied across trials. An earlier run of the bitmap implementation measured a 1.7% slowdown on 4,096 regions with one worker and a 3.2% improvement on MCWorldLib. These small launch differences are inconclusive.
+
 ## Position filters after preview 17
 
 The current source evaluates circles, player filters and saved selections on 32 × 32 regions. Conditions that still need chunk data proceed to the usual scan. The baseline was [0d69343](https://github.com/vetoul/mca-selector-rust/commit/0d69343171091e2278f0fad368ecee2d635c8888), which already included the player fixes. Both Rust builds used `--release --locked --no-default-features`.
