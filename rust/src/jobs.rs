@@ -36,7 +36,7 @@ impl ScriptTarget {
         (!source.trim().is_empty()).then_some(source)
     }
 
-    pub fn save(self, source: &str) -> Result<Update> {
+    pub fn save(self, source: &str, progress: &operations::WriteProgress) -> Result<Update> {
         let name = match self {
             Self::Filter => "filter.rhai",
             Self::Change => "change.rhai",
@@ -50,7 +50,7 @@ impl ScriptTarget {
         else {
             return Ok(Update::Cancelled);
         };
-        mca_selector::script::save_file(&path, source)?;
+        mca_selector::script::save_file_tracked(&path, source, progress)?;
         let history = crate::recent::scripts::record(self, &path);
         Ok(Update::SavedScript(self, source.to_owned(), path, history))
     }
@@ -70,26 +70,27 @@ pub fn load_script(target: ScriptTarget, path: Option<PathBuf>, before: String) 
     Ok(Update::Script(target, content, path, before, history))
 }
 
-fn open_script(target: ScriptTarget, path: &Path) -> Result<String> {
+pub struct ScriptDraft {
+    pub field: String,
+    pub syntax: Result<()>,
+}
+
+fn open_script(target: ScriptTarget, path: &Path) -> Result<ScriptDraft> {
+    // Reject malformed files, but let the author resume a syntactically
+    // incomplete draft. Run and Apply always parse the live editor again.
     let source = mca_selector::script::read_file(path)?;
-    // Parse now to report syntax errors. Evaluation is always a separate action.
-    let content = match target {
-        ScriptTarget::Filter => {
-            let query = format!("Script: {source}");
-            mca_selector::query::Query::parse(&query)?;
-            query
-        }
-        ScriptTarget::Change => {
-            let fields = format!("Script: {source}");
-            Changes::parse(&fields, false)?;
-            fields
-        }
-        ScriptTarget::Overlay => {
-            Overlay::preset(mca_selector::overlay::Metric::Script).with_data(&source)?;
-            source
-        }
+    let field = match target {
+        ScriptTarget::Filter | ScriptTarget::Change => format!("Script: {source}"),
+        ScriptTarget::Overlay => source,
     };
-    Ok(content)
+    let syntax = match target {
+        ScriptTarget::Filter => mca_selector::query::Query::parse(&field).map(drop),
+        ScriptTarget::Change => Changes::parse(&field, false).map(drop),
+        ScriptTarget::Overlay => Overlay::preset(mca_selector::overlay::Metric::Script)
+            .with_data(&field)
+            .map(drop),
+    };
+    Ok(ScriptDraft { field, syntax })
 }
 
 pub enum Update {
@@ -97,7 +98,7 @@ pub enum Update {
         mca_selector::overlay::Overlay,
         mca_selector::overlay::Statistics,
     ),
-    Script(ScriptTarget, String, PathBuf, String, Result<()>),
+    Script(ScriptTarget, ScriptDraft, PathBuf, String, Result<()>),
     SavedScript(ScriptTarget, String, PathBuf, Result<()>),
     ScriptList(ScriptTarget, Vec<PathBuf>),
     Opened(
@@ -745,7 +746,8 @@ mod tests {
             let file = folder.path().join(format!("試験 {i}.rhai"));
             save_file(&file, body)?;
             let content = open_script(target, &file)?;
-            let source = target.body(&content).unwrap();
+            content.syntax?;
+            let source = target.body(&content.field).unwrap();
             assert_eq!(source, body);
             assert!(save_file(&file, "different").is_err());
             assert_eq!(read_file(&file)?, body);
@@ -763,6 +765,13 @@ mod tests {
         }
         save_file(&draft, "let a = ")?;
         assert_eq!(read_file(&draft)?, "let a = ");
+        for target in [Filter, Change, Overlay] {
+            let loaded = open_script(target, &draft)?;
+            assert!(loaded.syntax.is_err());
+            assert_eq!(target.body(&loaded.field), Some("let a = "));
+        }
+        std::fs::write(&draft, [0xff, 0xfe])?;
+        assert!(open_script(Filter, &draft).is_err());
         assert_eq!(std::fs::read_dir(folder.path())?.count(), 7);
         Ok(())
     }

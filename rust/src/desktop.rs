@@ -175,6 +175,7 @@ enum Action {
     ClearHistory,
     Job(Command),
     LoadSelection(Combine),
+    NewScript(ScriptTarget),
     Script(ScriptTarget),
     SaveScript(ScriptTarget),
     RecentScripts(ScriptTarget),
@@ -694,7 +695,8 @@ impl Studio {
                             self.status = saved_message(&path);
                             self.finish_script(target, body, history);
                         }
-                        Ok(Update::Script(target, content, path, before, history)) => {
+                        Ok(Update::Script(target, draft, path, before, history)) => {
+                            let content = draft.field;
                             if self.script_field(target) != before {
                                 self.status =
                                     tr("Script changed while loading. Kept your edits.").into();
@@ -723,7 +725,13 @@ impl Studio {
                                     self.map.data = content;
                                 }
                             }
-                            self.status = ui_language::script_message(target, &name);
+                            self.status = match draft.syntax {
+                                Ok(()) => ui_language::script_message(target, &name),
+                                Err(error) => {
+                                    self.error = true;
+                                    format!("{name}   ·   {error:#}")
+                                }
+                            };
                             self.finish_script(target, body, history);
                         }
                         Ok(Update::Limits(saved)) => {
@@ -940,13 +948,13 @@ impl Studio {
                     });
                 }
             }
-            Action::SaveScript(target) => {
-                let field = self.script_field(target);
-                if let Some(source) = target.body(field).map(str::to_owned) {
-                    self.start("Save script as…", move || target.save(&source));
-                }
+            Action::SaveScript(target) => self.save_script(target),
+            Action::NewScript(target) => {
+                self.request_script(target, script_files::Request::New, win, cx)
             }
-            Action::Script(target) => self.request_script(target, None, win, cx),
+            Action::Script(target) => {
+                self.request_script(target, script_files::Request::Load(None), win, cx)
+            }
             Action::RecentScripts(target) => {
                 if self
                     .scripts
@@ -967,7 +975,7 @@ impl Studio {
                     && target == *kind
                     && let Some(path) = paths.get(index).cloned()
                 {
-                    self.request_script(target, Some(path), win, cx);
+                    self.request_script(target, script_files::Request::Load(Some(path)), win, cx);
                 }
             }
             Action::ClearScripts(target) => {

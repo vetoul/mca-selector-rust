@@ -94,6 +94,20 @@ impl Studio {
         });
     }
 
+    pub(super) fn new_script_field(&mut self, target: ScriptTarget) {
+        let (field, start) = match target {
+            ScriptTarget::Filter => (Field::Query, "Script: "),
+            ScriptTarget::Change => (Field::Changes, "Script: "),
+            ScriptTarget::Overlay => (Field::OverlayData, ""),
+        };
+        // Keep the replaced expression as the Escape target until focus changes.
+        self.edit(field);
+        *self.text(field) = start.to_owned();
+        if let Some(editor) = &mut self.editing {
+            editor.buffer.caret.go(start.len(), false);
+        }
+    }
+
     fn field_value(&self, kind: Field) -> (&'static str, &String) {
         match kind {
             Field::RuleValue => (
@@ -258,9 +272,28 @@ impl Studio {
             self.editing = Some(edit);
             return;
         }
-        let value = self.text(edit.field);
         let ctrl = k.modifiers.control && !k.modifiers.alt;
         let shift = k.modifiers.shift;
+        if ctrl && shift && k.key == "s" {
+            let target = match edit.field {
+                Field::Query => Some(ScriptTarget::Filter),
+                Field::Changes => Some(ScriptTarget::Change),
+                Field::OverlayData
+                    if self.map.overlay.metric == mca_selector::overlay::Metric::Script =>
+                {
+                    Some(ScriptTarget::Overlay)
+                }
+                _ => None,
+            };
+            self.editing = Some(edit);
+            if let Some(target) = target {
+                cx.stop_propagation();
+                self.save_script(target);
+                cx.notify();
+            }
+            return;
+        }
+        let value = self.text(edit.field);
         if !matches!(k.key.as_str(), "up" | "down") {
             edit.column = None;
         }

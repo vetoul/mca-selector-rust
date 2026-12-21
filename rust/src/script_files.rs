@@ -2,6 +2,11 @@
 use super::*;
 use mca_selector::overlay::Metric;
 
+pub(super) enum Request {
+    New,
+    Load(Option<PathBuf>),
+}
+
 #[derive(Default)]
 pub(super) struct ScriptFiles {
     pub(super) recent: Option<(ScriptTarget, Vec<PathBuf>)>,
@@ -61,10 +66,36 @@ impl Studio {
         }
     }
 
+    pub(super) fn save_script(&mut self, target: ScriptTarget) {
+        if !self.busy
+            && let Some(source) = target.body(self.script_field(target)).map(str::to_owned)
+        {
+            let progress = self.prepare_output(true).progress;
+            self.start("Save script as…", move || target.save(&source, &progress));
+        }
+    }
+
+    fn begin_script(&mut self, target: ScriptTarget, request: Request, before: String) {
+        if target == ScriptTarget::Overlay && self.map.overlay.metric != Metric::Script {
+            return;
+        }
+        match request {
+            Request::New => {
+                self.scripts.recent = None;
+                self.new_script_field(target);
+                self.status = tr("Ready").into();
+                self.error = false;
+            }
+            Request::Load(path) => self.start("Loading script…", move || {
+                jobs::load_script(target, path, before)
+            }),
+        }
+    }
+
     pub(super) fn request_script(
         &mut self,
         target: ScriptTarget,
-        path: Option<PathBuf>,
+        request: Request,
         win: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -73,9 +104,7 @@ impl Studio {
         }
         let before = self.script_field(target).to_owned();
         if !self.scripts.unsaved(target, &before) {
-            self.start("Loading script…", move || {
-                jobs::load_script(target, path, before)
-            });
+            self.begin_script(target, request, before);
             return;
         }
         let answer = win.prompt(
@@ -92,9 +121,7 @@ impl Studio {
             if answer.await == Ok(1) {
                 let _ = this.update(cx, |s, cx| {
                     if !s.busy && s.script_field(target) == before {
-                        s.start("Loading script…", move || {
-                            jobs::load_script(target, path, before)
-                        });
+                        s.begin_script(target, request, before);
                         cx.notify();
                     }
                 });
@@ -143,12 +170,20 @@ impl Studio {
             .flex_col()
             .gap_2()
             .child(button(cx, load, Action::Script(target), false))
-            .child(button(
-                cx,
-                "Open recent",
-                Action::RecentScripts(target),
-                list.is_some(),
-            ));
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(button(cx, "New", Action::NewScript(target), false).flex_grow(1.))
+                    .child(
+                        button(
+                            cx,
+                            "Open recent",
+                            Action::RecentScripts(target),
+                            list.is_some(),
+                        )
+                        .flex_grow(1.),
+                    ),
+            );
         if let Some((_, paths)) = list {
             if paths.is_empty() {
                 panel = panel.child(
@@ -288,6 +323,59 @@ mod tests {
     }
 
     #[gpui::test]
+    fn new_script_starts_after_the_prefix_and_escape_restores_the_field(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(temp.path().join("region")).unwrap();
+        let (view, cx) = cx.add_window_view(|win, cx| {
+            let mut s = Studio::empty(None, win, cx);
+            s.world = Some(Arc::new(World::open(temp.path()).unwrap()));
+            s.filter.options = true;
+            s.map.section = map_controls::Section::Overlay;
+            s.map.install(
+                mca_selector::overlay::Overlay::preset(Metric::Script),
+                Metric::Script.default_data().unwrap().into(),
+            );
+            s
+        });
+        for target in [
+            ScriptTarget::Filter,
+            ScriptTarget::Change,
+            ScriptTarget::Overlay,
+        ] {
+            view.update_in(cx, |s, win, cx| {
+                s.tools_open = target == ScriptTarget::Change;
+                s.map.open = target == ScriptTarget::Overlay;
+                s.act(Action::NewScript(target), win, cx);
+            });
+            cx.run_until_parked();
+            assert!(!cx.has_pending_prompt());
+            cx.simulate_input("x");
+            view.read_with(cx, |s, _| {
+                assert_eq!(target.body(s.script_field(target)), Some("x"))
+            });
+            view.update_in(cx, |s, win, cx| s.act(Action::NewScript(target), win, cx));
+            cx.simulate_prompt_answer("Discard edits");
+            cx.run_until_parked();
+            view.read_with(cx, |s, _| {
+                assert!(target.body(s.script_field(target)).is_none())
+            });
+            cx.simulate_keystrokes("escape");
+            view.read_with(cx, |s, _| {
+                assert_eq!(target.body(s.script_field(target)), Some("x"))
+            });
+            view.update_in(cx, |s, win, cx| {
+                s.finish_script(target, "x".into(), Ok(()));
+                s.act(Action::NewScript(target), win, cx);
+            });
+            assert!(!cx.has_pending_prompt());
+            cx.simulate_keystrokes("escape");
+            view.read_with(cx, |s, _| {
+                assert!(!s.scripts.unsaved(target, s.script_field(target)))
+            });
+        }
+    }
+
+    #[gpui::test]
     fn cancelled_and_late_opens_leave_the_draft_untouched(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|win, cx| Studio::empty(None, win, cx));
         let dir = tempfile::tempdir().unwrap();
@@ -322,7 +410,10 @@ mod tests {
                 let response = |old: &str| {
                     Message::Job(Ok(Update::Script(
                         target,
-                        "Script: true".into(),
+                        jobs::ScriptDraft {
+                            field: "Script: true".into(),
+                            syntax: Ok(()),
+                        },
                         file.clone(),
                         old.into(),
                         Ok(()),
@@ -336,6 +427,22 @@ mod tests {
                 assert_eq!(s.filter.query, "Script: true");
                 assert!(!s.scripts.unsaved(target, &s.filter.query));
                 assert!(s.scripts.recent.is_none());
+                assert!(!s.busy && s.selected.regions.is_empty());
+                let unfinished = "Script: let a = ";
+                s.inbox.push_back(Message::Job(Ok(Update::Script(
+                    target,
+                    jobs::ScriptDraft {
+                        field: unfinished.into(),
+                        syntax: Err(anyhow::anyhow!("incomplete expression")),
+                    },
+                    file.clone(),
+                    "Script: true".into(),
+                    Ok(()),
+                ))));
+                s.poll(cx);
+                assert!(s.error && s.status.contains("incomplete expression"));
+                assert_eq!(s.filter.query, unfinished);
+                assert!(!s.scripts.unsaved(target, &s.filter.query));
                 assert!(!s.busy && s.selected.regions.is_empty());
             })
         });

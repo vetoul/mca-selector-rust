@@ -38,8 +38,16 @@ pub fn read_file(path: &Path) -> Result<String> {
 
 /// Save a draft as a new UTF-8 file without compiling or running it.
 pub fn save_file(path: &Path, text: &str) -> Result<()> {
+    save_file_tracked(path, text, &crate::write_progress::WriteProgress::default())
+}
+
+pub fn save_file_tracked(
+    path: &Path,
+    text: &str,
+    progress: &crate::write_progress::WriteProgress,
+) -> Result<()> {
     validate_text(text)?;
-    crate::write_progress::WriteProgress::default().save_file(path, |out| {
+    progress.save_file(path, |out| {
         out.write_all(text.as_bytes())?;
         out.sync_all()?;
         Ok(())

@@ -38,6 +38,7 @@ const LABELS: &[(&str, &str)] = &[
     ("POI", "dialog.settings.world.paths.poi"),
     ("Script", "dialog.edit_overlays.tab_script"),
     ("Reading chunk data…", "dialog.edit_nbt.placeholder.loading"),
+    ("New", "menu.file.new"),
     ("Open recent", "menu.file.open_recent"),
     ("Save screenshot", "menu.view.save_screenshot"),
     ("Reload", "menu.view.reload"),
