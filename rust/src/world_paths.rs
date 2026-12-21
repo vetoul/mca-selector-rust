@@ -2,6 +2,7 @@
 //! resets the map view, selection and undo stack.
 use super::*;
 use crate::input_paths::InputPaths;
+use mca_selector::query::Progress;
 use std::path::Path;
 
 #[derive(Clone, Copy)]
@@ -35,11 +36,16 @@ impl Layer {
     }
 }
 
-fn open(world: &World, layer: Layer, dir: Option<PathBuf>) -> anyhow::Result<World> {
+fn open(
+    world: &World,
+    layer: Layer,
+    dir: Option<PathBuf>,
+    progress: &Progress,
+) -> anyhow::Result<World> {
     let mut inputs = InputPaths::current(world);
     *layer.field(&mut inputs) = dir;
     let id = &world.dimensions[world.dimension].0;
-    World::open_layers(&world.base, Some(id), inputs.paths())
+    World::open_layers_tracked(&world.base, Some(id), inputs.paths(), progress)
 }
 
 fn updated(
@@ -117,7 +123,7 @@ impl Studio {
             return;
         };
         let title = format!("{} · {}", tr("Paths"), tr(layer.name()));
-        self.start("Opening world…", move || {
+        self.start_scan(ScanKind::OPEN, move |progress| {
             let path = if reset {
                 None
             } else {
@@ -136,7 +142,8 @@ impl Studio {
                 };
                 Some(path)
             };
-            let next = Arc::new(open(&world, layer, path)?);
+            let next = Arc::new(open(&world, layer, path, progress)?);
+            anyhow::ensure!(progress.commit(), "World load cancelled");
             let history = crate::recent::record(&next);
             Ok(updated(&world, next, history))
         });
@@ -213,8 +220,17 @@ mod tests {
         fs::create_dir(&poi).unwrap();
         fs::create_dir(&terrain).unwrap();
         let original = Arc::new(World::open(&base).unwrap());
-        let with_poi = Arc::new(open(&original, Layer::Poi, Some(poi)).unwrap());
-        let new_map = Arc::new(open(&with_poi, Layer::Terrain, Some(terrain)).unwrap());
+        let with_poi =
+            Arc::new(open(&original, Layer::Poi, Some(poi), &Progress::default()).unwrap());
+        let new_map = Arc::new(
+            open(
+                &with_poi,
+                Layer::Terrain,
+                Some(terrain),
+                &Progress::default(),
+            )
+            .unwrap(),
+        );
         cx.add_window_view(|window, cx| {
             let mut app = Studio::empty(None, window, cx);
             app.world = Some(original.clone());
@@ -247,19 +263,43 @@ mod tests {
         let poi = tmp.path().join("points");
         fs::create_dir(&poi)?;
         let original = World::open_dimension(&base, Some("the_nether"))?;
-        let edited = open(&original, Layer::Poi, Some(poi.clone()))?;
+        let edited = open(
+            &original,
+            Layer::Poi,
+            Some(poi.clone()),
+            &Progress::default(),
+        )?;
         assert_eq!(edited.layers.region, original.layers.region);
-        let split = open(&edited, Layer::Terrain, Some(alternate.join("region")))?;
+        let split = open(
+            &edited,
+            Layer::Terrain,
+            Some(alternate.join("region")),
+            &Progress::default(),
+        )?;
         assert_eq!(split.root, original.root);
         assert_eq!(split.count, 4096);
         assert_eq!(split.layers.poi, poi.canonicalize()?);
-        let reset = open(&split, Layer::Terrain, None)?;
+        let reset = open(&split, Layer::Terrain, None, &Progress::default())?;
         assert_eq!(reset.count, 1024);
         assert_eq!(reset.layers, edited.layers);
-        assert_eq!(open(&reset, Layer::Poi, None)?.layers, original.layers);
+        assert_eq!(
+            open(&reset, Layer::Poi, None, &Progress::default())?.layers,
+            original.layers
+        );
         fs::remove_dir(poi)?;
-        assert!(open(&edited, Layer::Entities, Some(tmp.path().join("alternate"))).is_err());
-        assert_eq!(open(&edited, Layer::Poi, None)?.layers, original.layers);
+        assert!(
+            open(
+                &edited,
+                Layer::Entities,
+                Some(tmp.path().join("alternate")),
+                &Progress::default()
+            )
+            .is_err()
+        );
+        assert_eq!(
+            open(&edited, Layer::Poi, None, &Progress::default())?.layers,
+            original.layers
+        );
         Ok(())
     }
 }

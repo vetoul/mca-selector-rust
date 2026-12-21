@@ -42,7 +42,7 @@ impl CoordinateQuery {
         use crate::{region::Reader, selection::Selection, world::WorldFiles};
         use rayon::prelude::*;
         use std::collections::BTreeSet;
-        let files = WorldFiles::resolve(path, dimension, paths)?;
+        let files = WorldFiles::resolve(path, dimension, paths, &|| Ok(()))?;
         let revision = &files.revision;
         let candidates = revision
             .regions("region")

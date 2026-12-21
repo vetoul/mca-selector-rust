@@ -633,7 +633,7 @@ async fn dimension_views(
             let region = world.layers.region.clone();
             let opened = cx
                 .background_executor()
-                .spawn(async move { crate::jobs::open(region) })
+                .spawn(async move { crate::jobs::open(region, &Default::default()) })
                 .await?;
             cx.update_window(handle, |root, _, cx| -> Result<()> {
                 root.downcast::<Studio>().unwrap().update(cx, |s, cx| {

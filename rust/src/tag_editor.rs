@@ -585,7 +585,7 @@ impl Studio {
             }
             Tool::Save => {
                 let doc = state.doc.clone();
-                let output = self.prepare_output(true);
+                let output = self.prepare_output();
                 self.start("Preparing copy…", move || {
                     jobs::save_document(world, doc, &output)
                 });

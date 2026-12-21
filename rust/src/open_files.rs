@@ -89,12 +89,13 @@ impl Studio {
         }
         self.filter.radius = startup.radius.to_string();
         self.filter.options = startup.radius != 0;
-        self.start("Opening world…", move || {
+        self.start_scan(ScanKind::OPEN, move |progress| {
             jobs::open_layers(
                 &startup.path,
                 startup.dimension.as_deref(),
                 &startup.inputs,
                 startup.selection,
+                progress,
             )
         });
     }
@@ -130,8 +131,8 @@ impl Studio {
             let files = files.clone();
             self.guard_open(window, cx, move |s, _, _| {
                 s.opening_from = Some(Arc::downgrade(&s.selected));
-                s.start("Opening world…", move || {
-                    jobs::open(world_path(files.paths())?.to_owned())
+                s.start_scan(ScanKind::OPEN, move |progress| {
+                    jobs::open(world_path(files.paths())?.to_owned(), progress)
                 });
             });
         }

@@ -78,14 +78,19 @@ pub struct Revision {
 }
 
 impl Revision {
-    pub(super) fn read(base: &Path, layers: &Layers) -> Result<Self> {
+    pub(super) fn read(
+        base: &Path,
+        layers: &Layers,
+        check: &impl Fn() -> Result<()>,
+    ) -> Result<Self> {
         let mut result = Self {
             level: Stamp::level(base)?,
             ..Self::default()
         };
         for (files, name) in result.layers.iter_mut().zip(LAYERS) {
-            *files = Files::read(layers.dir(name), &|| Ok(()))
-                .with_context(|| format!("Indexing {name}"))?;
+            check()?;
+            *files =
+                Files::read(layers.dir(name), check).with_context(|| format!("Indexing {name}"))?;
         }
         Ok(result)
     }

@@ -6,6 +6,7 @@ use mca_selector::{
     fixture,
     operations::{self, Changes, Edit},
     overlay::Overlay,
+    query::Progress,
     selection::{Combine, Region, Selection},
     tiles::{self, Tiles},
     world::World,
@@ -138,8 +139,8 @@ pub enum Message {
     Markers(u64, Region, Result<mca_selector::structures::Markers>),
 }
 
-fn open_dimension(path: &Path, dimension: Option<&str>) -> Result<Update> {
-    open_layers(path, dimension, &InputPaths::default(), None)
+fn open_dimension(path: &Path, dimension: Option<&str>, progress: &Progress) -> Result<Update> {
+    open_layers(path, dimension, &InputPaths::default(), None, progress)
 }
 
 pub fn open_layers(
@@ -147,8 +148,15 @@ pub fn open_layers(
     dimension: Option<&str>,
     inputs: &InputPaths,
     selection: Option<PathBuf>,
+    progress: &Progress,
 ) -> Result<Update> {
-    let world = Arc::new(World::open_layers(path, dimension, inputs.paths())?);
+    let world = Arc::new(World::open_layers_tracked(
+        path,
+        dimension,
+        inputs.paths(),
+        progress,
+    )?);
+    anyhow::ensure!(progress.commit(), "World load cancelled");
     let recent = crate::recent::record(&world);
     Ok(opened(world, recent, selection))
 }
@@ -162,18 +170,19 @@ pub(crate) fn opened(
     Update::Opened(world, recent, selection, view)
 }
 
-pub fn open(path: PathBuf) -> Result<Update> {
-    open_dimension(&path, None)
+pub fn open(path: PathBuf, progress: &Progress) -> Result<Update> {
+    open_dimension(&path, None, progress)
 }
 
 /// Re-index off the UI thread. Do not fall back to another dimension if
 /// the requested one has disappeared or moved since the last successful open.
-fn reload(previous: &World) -> Result<Update> {
+fn reload(previous: &World, progress: &Progress) -> Result<Update> {
     let id = &previous.dimensions[previous.dimension].0;
-    let world = World::open_layers(
+    let world = World::open_layers_tracked(
         &previous.base,
         Some(id),
         InputPaths::current(previous).paths(),
+        progress,
     )?;
     anyhow::ensure!(
         world.layers == previous.layers,
@@ -227,7 +236,7 @@ pub fn demo() -> Result<Update> {
         fixture::generate(&temp, 4, true)?;
         std::fs::rename(temp, &path)?;
     }
-    open(path)
+    open(path, &Progress::default())
 }
 
 #[derive(Clone, Copy)]
@@ -280,7 +289,7 @@ impl ChangeScope {
 }
 
 impl Command {
-    pub fn progress_label(self) -> &'static str {
+    pub const fn progress_label(self) -> &'static str {
         match self {
             Self::Reload => "Reloading world…",
             Self::Dimension => "Switching dimension…",
@@ -438,6 +447,50 @@ pub fn read_selection(
     Ok(Update::Selection(selection, merged))
 }
 
+pub fn index(
+    action: Command,
+    world: Option<Arc<World>>,
+    saves_folder: Option<&Path>,
+    progress: &Progress,
+) -> Result<Update> {
+    if matches!(action, Command::Open) {
+        return world_dialog(saves_folder)
+            .set_title(tr("Open a Java world or region directory"))
+            .pick_folder()
+            .map_or(Ok(Update::Cancelled), |path| open(path, progress));
+    }
+    let w = world.context("Open a world first")?;
+    if matches!(action, Command::Reload) {
+        return reload(&w, progress);
+    }
+    if matches!(action, Command::Dimension) {
+        let next = (w.dimension + 1) % w.dimensions.len();
+        return open_dimension(&w.base, Some(&w.dimensions[next].0), progress);
+    }
+    if matches!(action, Command::Source) {
+        let Some(path) = world_dialog(saves_folder)
+            .set_title(tr("Choose a source world or dimension"))
+            .pick_folder()
+        else {
+            return Ok(Update::Cancelled);
+        };
+        let world = Arc::new(World::open_layers_tracked(
+            &path,
+            None,
+            Default::default(),
+            progress,
+        )?);
+        return Ok(Update::Copied(Clipboard::copy(
+            world,
+            &Selection {
+                inverted: true,
+                ..Default::default()
+            },
+        )?));
+    }
+    unreachable!("only read commands index a world")
+}
+
 pub fn run(
     action: Command,
     world: Option<Arc<World>>,
@@ -447,42 +500,12 @@ pub fn run(
     overlay: Option<Overlay>,
     job: &OutputJob,
 ) -> Result<Update> {
+    if matches!(action, Command::Demo) {
+        return demo();
+    }
     let progress = job.progress.as_ref();
     let dialog = rfd::FileDialog::new();
-    match action {
-        Command::Open => {
-            return world_dialog(tools.saves_folder.as_deref())
-                .set_title(tr("Open a Java world or region directory"))
-                .pick_folder()
-                .map_or(Ok(Update::Cancelled), open);
-        }
-        Command::Demo => return demo(),
-        _ => {}
-    }
     let w = world.context("Open a world first")?;
-    if matches!(action, Command::Reload) {
-        return reload(&w);
-    }
-    if matches!(action, Command::Dimension) {
-        let next = (w.dimension + 1) % w.dimensions.len();
-        return open_dimension(&w.base, Some(&w.dimensions[next].0));
-    }
-    if matches!(action, Command::Source) {
-        let Some(path) = world_dialog(tools.saves_folder.as_deref())
-            .set_title(tr("Choose a source world or dimension"))
-            .pick_folder()
-        else {
-            return Ok(Update::Cancelled);
-        };
-        let world = Arc::new(World::open(&path)?);
-        return Ok(Update::Copied(Clipboard::copy(
-            world,
-            &Selection {
-                inverted: true,
-                ..Default::default()
-            },
-        )?));
-    }
     let selection = match action {
         Command::Change(scope) => scope.target(selection),
         _ => selection,
@@ -914,22 +937,22 @@ mod tests {
         let region = nether.join("region/r.0.0.mca");
         let held = nether.join("held.mca");
         std::fs::rename(&region, &held)?;
-        let Update::Reloaded(empty, None) = reload(&old)? else {
+        let Update::Reloaded(empty, None) = reload(&old, &Progress::default())? else {
             panic!()
         };
         assert_eq!(empty.count, 0);
         assert_eq!(empty.root, old.root);
         assert_eq!(old.count, 1024);
         std::fs::rename(&held, &region)?;
-        let Update::Reloaded(restored, None) = reload(&empty)? else {
+        let Update::Reloaded(restored, None) = reload(&empty, &Progress::default())? else {
             panic!()
         };
         assert_eq!(restored.regions, old.regions);
         std::fs::write(&region, b"broken")?;
-        assert!(reload(&restored).is_err());
+        assert!(reload(&restored, &Progress::default()).is_err());
         assert_eq!(restored.count, 1024);
         std::fs::rename(&nether, base.join("retired"))?;
-        assert!(reload(&restored).is_err());
+        assert!(reload(&restored, &Progress::default()).is_err());
         Ok(())
     }
 

@@ -495,7 +495,9 @@ impl Studio {
         self.swap_selection(&mut SelectionEdit::Replace(selection));
     }
     fn swap_selection(&mut self, edit: &mut SelectionEdit) {
-        if let Some(scan) = &self.scan {
+        if let Some(scan) = &self.scan
+            && !matches!(scan.kind, ScanKind::Index(_))
+        {
             scan.progress.cancel();
         }
         edit.swap(&mut self.selected, &mut self.count, self.world.as_deref());
@@ -891,15 +893,21 @@ impl Studio {
     }
 
     fn run_job(&mut self, cmd: Command, selection: Arc<Selection>) {
-        let label = cmd.progress_label();
-        let world = self.world.clone();
-        let display = self.display;
-        let tools = self.tools.clone();
-        let overlay = self.map.current();
         if self.busy {
             return;
         }
-        let output = self.prepare_output(cmd.writes());
+        let label = cmd.progress_label();
+        let world = self.world.clone();
+        if !cmd.writes() {
+            let folder = self.tools.saves_folder.clone();
+            return self.start_scan(ScanKind::Index(label), move |progress| {
+                jobs::index(cmd, world, folder.as_deref(), progress)
+            });
+        }
+        let display = self.display;
+        let tools = self.tools.clone();
+        let overlay = self.map.current();
+        let output = self.prepare_output();
         self.start(label, move || {
             jobs::run(cmd, world, selection, display, tools, overlay, &output)
         });
@@ -930,8 +938,14 @@ impl Studio {
             Action::History | Action::Languages | Action::Help => {}
             Action::OpenRecent(index) => {
                 if let Some(entry) = self.recent.get(index).cloned() {
-                    self.start("Opening world…", move || {
-                        jobs::open_layers(&entry.path, Some(&entry.dimension), &entry.inputs, None)
+                    self.start_scan(ScanKind::OPEN, move |progress| {
+                        jobs::open_layers(
+                            &entry.path,
+                            Some(&entry.dimension),
+                            &entry.inputs,
+                            None,
+                            progress,
+                        )
                     });
                 }
             }
@@ -1051,9 +1065,10 @@ impl Studio {
             Action::PasteJava => {
                 if self.world.is_some() {
                     let folder = self.tools.saves_folder.clone();
-                    self.start("Reading the Java selection…", move || {
-                        crate::clipboard::paste_java(folder.as_deref())
-                    });
+                    self.start_scan(
+                        ScanKind::Index("Reading the Java selection…"),
+                        move |progress| crate::clipboard::paste_java(folder.as_deref(), progress),
+                    );
                 } else {
                     self.status = "Open a destination world before pasting".into();
                     self.error = true;
@@ -1070,9 +1085,10 @@ impl Studio {
                         .read_from_clipboard()
                         .and_then(|item| crate::clipboard::ticket(item.metadata()?))
                 {
-                    self.start("Loading copied chunks…", move || {
-                        crate::clipboard::restore(token)
-                    });
+                    self.start_scan(
+                        ScanKind::Index("Loading copied chunks…"),
+                        move |progress| crate::clipboard::restore(token, progress),
+                    );
                 } else {
                     self.begin_placement();
                 }
@@ -1312,9 +1328,9 @@ impl Studio {
             let action = match k.key.as_str() {
                 "f1" if !k.modifiers.control && !k.modifiers.alt => Some(Action::Help),
                 "f5" if self.world.is_some() => Some(Action::Job(Command::Reload)),
+                "escape" if self.scan.is_some() => Some(Action::CancelJob),
                 "escape" if self.sidebar == Sidebar::Recent => Some(Action::History),
                 "escape" if self.sidebar == Sidebar::Languages => Some(Action::Languages),
-                "escape" if self.scan.is_some() => Some(Action::CancelJob),
                 "escape"
                     if self.tools_open && self.tools.offset.is_none() && self.changes.is_some() =>
                 {
@@ -1731,9 +1747,11 @@ impl Render for Studio {
                 self.error && !self.busy,
                 cx,
             ))
-            .when(self.scan.is_some() || self.can_cancel_save(), |bar| {
-                bar.child(button(cx, "Cancel  ·  Esc", Action::CancelJob, false))
-            })
+            .when(
+                self.scan.as_ref().is_some_and(|s| s.progress.cancellable())
+                    || self.can_cancel_save(),
+                |bar| bar.child(button(cx, "Cancel  ·  Esc", Action::CancelJob, false)),
+            )
             .when(loaded && !self.error, |d| {
                 d.child(div().child(info))
                     .child(div().ml_4().text_color(rgb(ACCENT)).child(tr(

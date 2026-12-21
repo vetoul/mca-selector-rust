@@ -1,11 +1,13 @@
 //! Keep the active operation attached to its progress handle. The map
 //! status can change while a worker runs, e.g. after moving the camera.
 use super::{Studio, Update, formatted, tr};
+use crate::jobs::Command;
 use mca_selector::query::Progress;
 use std::sync::Arc;
 
 #[derive(Clone, Copy)]
 pub(super) enum ScanKind {
+    Index(&'static str),
     Load,
     Filter,
     Grow,
@@ -14,8 +16,11 @@ pub(super) enum ScanKind {
 }
 
 impl ScanKind {
+    pub(super) const OPEN: Self = Self::Index(Command::Open.progress_label());
+
     fn title(self) -> &'static str {
         match self {
+            Self::Index(label) => label,
             Self::Load => "Loading selection…",
             Self::Filter => "Filtering chunks…",
             Self::Grow => "Growing selection…",
@@ -47,6 +52,7 @@ impl ScanKind {
 
     pub(super) fn cancelled(self) -> &'static str {
         match self {
+            Self::Index(_) => "World load cancelled",
             Self::Load => "CSV load cancelled",
             Self::Filter => "Filter cancelled",
             Self::Grow => "Selection growth cancelled",
@@ -76,7 +82,13 @@ impl Scan {
         if self.progress.cancelled() {
             return tr("Cancelling…").into();
         }
-        self.kind.status(self.progress.completed(), total)
+        let done = self.progress.completed();
+        let total = if matches!(self.kind, ScanKind::Index(_)) {
+            self.progress.total_regions()
+        } else {
+            total
+        };
+        self.kind.status(done, total)
     }
 }
 
@@ -108,7 +120,19 @@ mod tests {
         use ScanKind::*;
         for i in 1..crate::language::LANGUAGES.len() {
             ui_language::set(i);
-            for kind in [Load, Filter, Grow, Structures, Sum] {
+            for kind in [
+                ScanKind::OPEN,
+                Index(Command::Dimension.progress_label()),
+                Index(Command::Source.progress_label()),
+                Index(Command::Reload.progress_label()),
+                Index("Reading the Java selection…"),
+                Index("Loading copied chunks…"),
+                Load,
+                Filter,
+                Grow,
+                Structures,
+                Sum,
+            ] {
                 assert_ne!(kind.status(0, 9), kind.title());
                 assert_ne!(tr(kind.cancelled()), kind.cancelled());
                 if matches!(kind, Load) {
@@ -170,6 +194,66 @@ mod tests {
                 assert!(Arc::ptr_eq(&s.selected, &before));
                 assert!(s.undo.is_empty());
                 assert!(s.statistics.is_none());
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn escape_keeps_the_previous_index_selection_and_undo(cx: &mut gpui::TestAppContext) {
+        use crate::jobs::Message;
+        use mca_selector::{selection::Selection, world::World};
+
+        let dir = tempfile::tempdir().unwrap();
+        let region = dir.path().join("region");
+        std::fs::create_dir(&region).unwrap();
+        let before = Arc::new(World::open(dir.path()).unwrap());
+        for x in 0..3 {
+            std::fs::write(region.join(format!("r.{x}.0.mca")), [0; 8192]).unwrap();
+        }
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut s = Studio::empty(None, window, cx);
+            s.world = Some(before.clone());
+            let mut selection = Selection::default();
+            selection.set(-2, 3, true);
+            s.change(selection);
+            s
+        });
+        let selection = view.read_with(cx, |s, _| s.selected.clone());
+        for command in [
+            Command::Reload,
+            Command::Open,
+            Command::Dimension,
+            Command::Source,
+        ] {
+            let progress = Arc::new(Progress::default());
+            let incoming =
+                World::open_layers_tracked(dir.path(), None, Default::default(), &progress)
+                    .unwrap();
+            view.update(cx, |s, _| {
+                let scan = Scan {
+                    kind: ScanKind::Index(command.progress_label()),
+                    progress: progress.clone(),
+                };
+                assert!(scan.status(before.regions.len()).ends_with("3 / 3 regions"));
+                s.busy = true;
+                if matches!(command, Command::Open) {
+                    s.sidebar = super::super::Sidebar::Recent;
+                }
+                s.opening_from = Some(Arc::downgrade(&s.selected));
+                s.scan = Some(scan);
+            });
+            cx.simulate_keystrokes("escape");
+            assert!(progress.cancelled());
+            assert!(!progress.commit());
+            view.update(cx, |s, cx| {
+                s.inbox
+                    .push_back(Message::Job(Ok(Update::Reloaded(Arc::new(incoming), None))));
+                s.poll(cx);
+                assert_eq!(s.status, "World load cancelled");
+                assert!(!s.busy && s.scan.is_none() && s.opening_from.is_none());
+                assert!(Arc::ptr_eq(s.world.as_ref().unwrap(), &before));
+                assert!(Arc::ptr_eq(&s.selected, &selection));
+                assert_eq!(s.undo.len(), 1);
             });
         }
     }

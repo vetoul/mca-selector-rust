@@ -4,6 +4,7 @@ use crate::input_paths::InputPaths;
 use crate::jobs::{Clipboard, Update};
 use anyhow::{Context, Result, ensure};
 use mca_selector::{
+    query::Progress,
     selection::{Mask, Region, Selection},
     tiles,
     world::World,
@@ -38,7 +39,7 @@ pub fn publish_java(world: Arc<World>, selection: &Selection) -> Result<Update> 
 }
 
 #[cfg(windows)]
-pub fn paste_java(saves_folder: Option<&Path>) -> Result<Update> {
+pub fn paste_java(saves_folder: Option<&Path>, progress: &Progress) -> Result<Update> {
     let selection = crate::java_clipboard::load()?;
     let Some(path) = crate::jobs::world_dialog(saves_folder)
         .set_title(crate::desktop::tr(
@@ -48,7 +49,8 @@ pub fn paste_java(saves_folder: Option<&Path>) -> Result<Update> {
     else {
         return Ok(Update::Cancelled);
     };
-    let clip = Clipboard::copy(Arc::new(World::open(&path)?), &selection)?;
+    let world = World::open_layers_tracked(&path, None, Default::default(), progress)?;
+    let clip = Clipboard::copy(Arc::new(world), &selection)?;
     Ok(Update::Placement(clip))
 }
 
@@ -133,11 +135,11 @@ pub fn ticket(metadata: &str) -> Option<String> {
     (token.len() == 32 && token.bytes().all(|v| v.is_ascii_hexdigit())).then(|| token.to_owned())
 }
 
-pub fn restore(token: String) -> Result<Update> {
-    Ok(Update::Placement(load(&database()?, &token)?))
+pub fn restore(token: String, progress: &Progress) -> Result<Update> {
+    Ok(Update::Placement(load(&database()?, &token, progress)?))
 }
 
-fn load(db: &Connection, token: &str) -> Result<Clipboard> {
+fn load(db: &Connection, token: &str, progress: &Progress) -> Result<Clipboard> {
     let query = if has_inputs(db)? {
         "SELECT world,dimension,masks,inputs FROM clipboard WHERE id=1 AND ticket=?1"
     } else {
@@ -153,6 +155,7 @@ fn load(db: &Connection, token: &str) -> Result<Clipboard> {
     let (rows, remainder) = masks.as_chunks::<MASK_BYTES>();
     ensure!(remainder.is_empty(), "incomplete clipboard data");
     for row in rows {
+        ensure!(!progress.cancelled(), "World load cancelled");
         let r = Region::new(
             i32::from_le_bytes(row[0..4].try_into()?),
             i32::from_le_bytes(row[4..8].try_into()?),
@@ -166,10 +169,11 @@ fn load(db: &Connection, token: &str) -> Result<Clipboard> {
             "invalid clipboard mask"
         );
     }
-    let world = Arc::new(World::open_layers(
+    let world = Arc::new(World::open_layers_tracked(
         Path::new(&path),
         Some(&dimension),
         InputPaths::parse(&inputs)?.paths(),
+        progress,
     )?);
     let clip = Clipboard::copy(world, &chunks)?;
     ensure!(
@@ -208,11 +212,11 @@ mod tests {
         assert!(metadata.starts_with(SPLIT_PREFIX));
         assert!(!metadata.contains("private") && !text.contains("private"));
         let token = ticket(&metadata).unwrap();
-        let restored = load(&db, &token)?;
+        let restored = load(&db, &token, &Progress::default())?;
         assert_eq!(restored.world.layers, world.layers);
         assert_eq!(restored.chunks, clip.chunks);
         std::fs::remove_dir(mobs)?;
-        assert!(load(&db, &token).is_err());
+        assert!(load(&db, &token, &Progress::default()).is_err());
         Ok(())
     }
 
@@ -234,15 +238,20 @@ mod tests {
         assert!(ticket("mca-selector/chunks/v1/../../example").is_none());
         let token = ticket(&meta).unwrap();
         let other = Connection::open(&db)?;
-        let decoded = load(&other, &token)?;
+        let cancelled = Progress::default();
+        cancelled.cancel();
+        assert!(load(&other, &token, &cancelled).is_err());
+        let progress = Progress::default();
+        let decoded = load(&other, &token, &progress)?;
+        assert_eq!((progress.completed(), progress.total_regions()), (4, 4));
         assert_eq!(decoded.chunks, clip.chunks);
         assert_eq!(decoded.world.base, clip.world.base);
         assert_eq!(decoded.count, 1025);
         let (_, next) = save(&other, &clip)?;
         assert_ne!(meta, next);
-        assert!(load(&other, &token).is_err());
+        assert!(load(&other, &token, &Progress::default()).is_err());
         std::fs::remove_file(path.join("region/r.0.-1.mca"))?;
-        assert!(load(&other, &ticket(&next).unwrap()).is_err());
+        assert!(load(&other, &ticket(&next).unwrap(), &Progress::default()).is_err());
         Ok(())
     }
 }

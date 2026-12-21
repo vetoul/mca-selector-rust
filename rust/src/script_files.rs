@@ -115,7 +115,7 @@ impl Studio {
                                 .destination(target)
                                 .is_some_and(|now| Arc::ptr_eq(now, &previous))
                         {
-                            let progress = s.prepare_output(true).progress;
+                            let progress = s.prepare_output().progress;
                             s.start("Saving", move || {
                                 mca_selector::script::replace_file(
                                     &previous.path,
@@ -141,7 +141,7 @@ impl Studio {
         }
         #[cfg(not(windows))]
         let _ = (save_as, win, cx);
-        let progress = self.prepare_output(true).progress;
+        let progress = self.prepare_output().progress;
         self.start("Save script as…", move || target.save(&source, &progress));
     }
 

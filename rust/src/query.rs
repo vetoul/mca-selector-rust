@@ -15,19 +15,32 @@ use std::sync::Arc;
 use std::{
     collections::HashSet,
     path::Path,
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
 };
 
 /// One scan per progress handle. Cancellation discards the entire partial result.
 #[derive(Default)]
 pub struct Progress {
-    stopped: AtomicBool,
+    state: AtomicU8,
+    regions: AtomicUsize,
     finished: AtomicUsize,
     indexed: AtomicBool,
 }
 impl Progress {
+    const ACTIVE: u8 = 0;
+    const CANCELLED: u8 = 1;
+    const COMMITTED: u8 = 2;
+
+    pub(crate) fn begin_regions(&self, count: usize) {
+        self.regions.store(count, Ordering::Relaxed);
+    }
+    /// During a world open the incoming region count becomes known only
+    /// after inventorying the files. The previous world's count is unrelated.
+    pub fn total_regions(&self) -> usize {
+        self.regions.load(Ordering::Relaxed)
+    }
     pub(crate) fn finish_region(&self) {
-        self.finished.fetch_add(1, Ordering::Relaxed);
+        self.finished.fetch_add(1, Ordering::Release);
     }
     pub(crate) fn report_bytes(&self, bytes: u64, total: u64) {
         let percent = bytes.saturating_mul(100).checked_div(total).unwrap_or(100);
@@ -35,17 +48,30 @@ impl Progress {
             .store(percent.min(100) as usize, Ordering::Relaxed);
     }
     pub fn cancel(&self) {
-        self.stopped.store(true, Ordering::Relaxed);
+        let _ = self.transition(Self::CANCELLED);
     }
     pub fn cancelled(&self) -> bool {
-        self.stopped.load(Ordering::Relaxed)
+        self.state.load(Ordering::Relaxed) == Self::CANCELLED
+    }
+    pub fn cancellable(&self) -> bool {
+        self.state.load(Ordering::Relaxed) == Self::ACTIVE
+    }
+    /// Claim the result before updating recent worlds. A cancellation that
+    /// won the race must also prevent changes to the history database.
+    pub fn commit(&self) -> bool {
+        self.transition(Self::COMMITTED)
+    }
+    fn transition(&self, next: u8) -> bool {
+        self.state
+            .compare_exchange(Self::ACTIVE, next, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
     }
     pub fn used_index(&self) -> bool {
         self.indexed.load(Ordering::Relaxed)
     }
     /// Number of finished regions, or the percentage read for CSV loads.
     pub fn completed(&self) -> usize {
-        self.finished.load(Ordering::Relaxed)
+        self.finished.load(Ordering::Acquire)
     }
 }
 

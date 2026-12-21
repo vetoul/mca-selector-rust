@@ -8,6 +8,8 @@ This guide follows the source tree. If you downloaded a preview, use the guide t
 
 Open **MCA Selector.exe**, then choose **Open world** or **Try sample world**. The sample is generated locally. Choose a folder containing a Java save, a dimension directory or a standalone region directory. Use **Switch dimension** when multiple dimensions are present.
 
+While a world opens, the status bar counts terrain regions as the editor reads their headers. Press **Esc** or click **Cancel** to keep your current map, selection and undo history. This also works when reloading with **F5**, switching dimensions, changing layer folders or reading a source world for import or paste.
+
 The desktop remembers the monitor, normal window size, position and maximized state when you close it. If that monitor is disconnected, the window opens on the primary display. This setting is independent of saved map views. Windows manages snap groups.
 
 You can drag a save folder, `level.dat`, a dimension folder or its `region` directory from Explorer onto the editor. Dropping one or more `r.x.z.mca` files from the same `region` directory opens the containing map. With a world open, drop a single CSV to apply the current [selection mode](#select-and-filter-chunks).

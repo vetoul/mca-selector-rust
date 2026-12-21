@@ -1,4 +1,5 @@
 use crate::{
+    query::Progress,
     region::Reader,
     selection::{Mask, Region, Selection},
 };
@@ -144,9 +145,11 @@ fn collect_dimensions(
     ns: &str,
     prefix: &str,
     out: &mut Vec<(String, PathBuf)>,
+    check: &impl Fn() -> Result<()>,
 ) -> Result<()> {
     ensure!(prefix.len() < 512, "dimension path too long");
     for item in fs::read_dir(dir)? {
+        check()?;
         let item = item?;
         if !item.file_type()?.is_dir() || item.path().is_symlink() {
             continue;
@@ -155,7 +158,7 @@ fn collect_dimensions(
         if item.path().join("region").is_dir() {
             out.push((format!("{ns}:{name}"), item.path()));
         } else {
-            collect_dimensions(&item.path(), ns, &format!("{name}/"), out)?;
+            collect_dimensions(&item.path(), ns, &format!("{name}/"), out, check)?;
         }
     }
     Ok(())
@@ -214,21 +217,56 @@ impl World {
     }
 
     pub fn open_layers(path: &Path, requested: Option<&str>, paths: Overrides) -> Result<Self> {
-        let WorldFiles {
+        let files = WorldFiles::resolve(path, requested, paths, &|| Ok(()))?;
+        files.index(|| Ok(()), || {})
+    }
+
+    /// Read a complete dimension index or discard it. Check between directory
+    /// entries and region reads so stopping does not require draining the queue.
+    pub fn open_layers_tracked(
+        path: &Path,
+        requested: Option<&str>,
+        paths: Overrides,
+        progress: &Progress,
+    ) -> Result<Self> {
+        let check = || {
+            ensure!(!progress.cancelled(), "World load cancelled");
+            Ok(())
+        };
+        let files = WorldFiles::resolve(path, requested, paths, &check)?;
+        progress.begin_regions(files.revision.terrain().len());
+        files.index(check, || progress.finish_region())
+    }
+}
+
+impl WorldFiles {
+    fn index(
+        self,
+        check: impl Fn() -> Result<()> + Sync,
+        finish: impl Fn() + Sync,
+    ) -> Result<World> {
+        let Self {
             base,
             dimension,
             dimensions,
             root,
             layers,
             revision,
-        } = WorldFiles::resolve(path, requested, paths)?;
+        } = self;
+        check()?;
         let positions = revision.terrain().collect::<Vec<_>>();
         let regions = positions
             .par_iter()
-            .map(|&r| Ok((r, Reader::occupancy(&layers.region, r)?)))
+            .map(|&r| {
+                check()?;
+                let mask = Reader::occupancy(&layers.region, r)?;
+                finish();
+                Ok((r, mask))
+            })
             .collect::<Result<BTreeMap<_, _>>>()?;
         let count = regions.values().map(|m| m.len() as u64).sum();
-        Ok(Self {
+        check()?;
+        Ok(World {
             base,
             dimension,
             dimensions,
@@ -239,10 +277,14 @@ impl World {
             count,
         })
     }
-}
 
-impl WorldFiles {
-    pub(crate) fn resolve(path: &Path, requested: Option<&str>, paths: Overrides) -> Result<Self> {
+    pub(crate) fn resolve(
+        path: &Path,
+        requested: Option<&str>,
+        paths: Overrides,
+        check: &impl Fn() -> Result<()>,
+    ) -> Result<Self> {
+        check()?;
         let path = path.canonicalize()?;
         ensure!(path.is_dir(), "world must be a directory");
         let base = if paths.region.is_none()
@@ -268,6 +310,7 @@ impl WorldFiles {
         let custom = base.join("dimensions");
         if custom.is_dir() {
             for ns in fs::read_dir(&custom)? {
+                check()?;
                 let ns = ns?;
                 if ns.file_type()?.is_dir() {
                     collect_dimensions(
@@ -275,6 +318,7 @@ impl WorldFiles {
                         &ns.file_name().to_string_lossy(),
                         "",
                         &mut dimensions,
+                        check,
                     )?;
                 }
             }
@@ -301,7 +345,7 @@ impl WorldFiles {
         }
         let dir = &layers.region;
         ensure!(dir.is_dir(), "No region folder in {}", root.display());
-        let revision = Revision::read(&base, &layers)?;
+        let revision = Revision::read(&base, &layers, check)?;
         Ok(Self {
             base,
             dimension,
@@ -420,5 +464,65 @@ impl World {
             max.1 = max.1.max(r.1);
         }
         Some((min, max))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn world_inventory_and_index_stop_without_returning_partial_data() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let region = temp.path().join("region");
+        fs::create_dir(&region)?;
+        for x in 0..12 {
+            fs::write(region.join(format!("r.{x}.0.mca")), [0; 8192])?;
+        }
+        let checks = Cell::new(0);
+        let result = WorldFiles::resolve(temp.path(), None, Overrides::default(), &|| {
+            checks.set(checks.get() + 1);
+            ensure!(checks.get() < 7, "stopped during inventory");
+            Ok(())
+        });
+        assert_eq!(checks.get(), 7);
+        assert_eq!(
+            result.err().unwrap().root_cause().to_string(),
+            "stopped during inventory"
+        );
+
+        // One worker makes cancellation between two reads deterministic.
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build()?;
+        for stop in [1, 5, 12] {
+            let progress = Progress::default();
+            let files = WorldFiles::resolve(temp.path(), None, Overrides::default(), &|| Ok(()))?;
+            let result = pool.install(|| {
+                files.index(
+                    || {
+                        ensure!(!progress.cancelled(), "stopped during index");
+                        Ok(())
+                    },
+                    || {
+                        progress.finish_region();
+                        if progress.completed() == stop {
+                            progress.cancel();
+                        }
+                    },
+                )
+            });
+            assert_eq!(result.err().unwrap().to_string(), "stopped during index");
+            assert_eq!(progress.completed(), stop);
+            assert!(!progress.commit());
+        }
+        let progress = Progress::default();
+        let loaded =
+            World::open_layers_tracked(temp.path(), None, Overrides::default(), &progress)?;
+        assert_eq!(loaded.regions, World::open(temp.path())?.regions);
+        assert_eq!((progress.completed(), progress.total_regions()), (12, 12));
+        assert!(progress.commit());
+        progress.cancel();
+        assert!(!progress.cancelled() && !progress.cancellable());
+        Ok(())
     }
 }
