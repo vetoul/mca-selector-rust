@@ -4,7 +4,7 @@
 //! and to entities in later regions can be resolved in a single write pass.
 use super::{Mapping, Tags, Transfer, entities};
 use crate::{
-    nbt_wire::uuid,
+    nbt_wire::{skip_terrain_actors, uuid},
     operations::{WriteProgress, maybe_open},
     sections::{self, Sections},
     selection::{Mask, Region, Selection},
@@ -38,14 +38,6 @@ struct Chunk {
     level: Option<Actors>,
     #[serde(default, rename = "Entities", alias = "entities")]
     entities: Vec<Value>,
-}
-
-// A terrain slot can link to a mob saved in a separate entity file.
-// Match the wire tag type and name only as a fast filter. The write pass
-// checks the block entity ID and path before changing any UUIDs.
-fn may_link_actors(bytes: &[u8]) -> bool {
-    memchr::memmem::find(bytes, b"\x0a\x00\x08listener").is_some()
-        || memchr::memmem::find(bytes, b"\x09\x00\x0ccurrent_mobs").is_some()
 }
 
 impl Transfer<'_> {
@@ -96,15 +88,15 @@ impl Transfer<'_> {
                     for i in reader.scan_order(eligible) {
                         progress.check()?;
                         let (_, bytes) = reader.decode_view(i, &mut raw, &mut data)?;
+                        if layer == "region" && skip_terrain_actors(bytes, identity_only)? {
+                            continue;
+                        }
                         let chunk: Chunk = fastnbt::from_bytes(bytes)?;
                         let entities = chunk.level.map_or(chunk.entities, |v| v.entities);
-                        if identity_only
-                            && (!entities.is_empty()
-                                || (layer == "region" && may_link_actors(bytes)))
-                        {
+                        if identity_only {
                             if layer == "region" {
                                 embedded.set(i, true);
-                            } else {
+                            } else if !entities.is_empty() {
                                 standalone.set(i, true);
                             }
                         }
