@@ -52,6 +52,7 @@ mod panel_scroll;
 use panel_scroll::Panel as ScrollPanel;
 #[path = "preferences.rs"]
 mod preferences;
+pub(crate) use preferences::DimensionView;
 #[path = "processing.rs"]
 mod processing;
 use crate::threads::Limits;
@@ -295,6 +296,7 @@ struct Studio {
     stroke: Option<Stroke>,
     grid: Grid,
     map: Settings,
+    views: preferences::Views,
     processing: processing::Panel,
     display: Display,
     height: i32,
@@ -418,6 +420,7 @@ impl Studio {
             scroll_drag: None,
             jump_anchor: None,
             map: Default::default(),
+            views: preferences::Views::default(),
             processing: processing::Panel::new(Limits::default()),
             display: Display::default(),
             height: map_controls::DEFAULT_HEIGHT,
@@ -561,7 +564,7 @@ impl Studio {
                             }
                             self.status = "Ready".into();
                         }
-                        Ok(Update::Opened(world, history, csv)) => {
+                        Ok(Update::Opened(world, history, csv, view)) => {
                             if opening_from
                                 .is_some_and(|s| s.as_ptr() != Arc::as_ptr(&self.selected))
                                 && self.unsaved_selection()
@@ -583,6 +586,7 @@ impl Studio {
                             }
                             self.status = "World ready".into();
                             self.accept_history(history);
+                            self.enter_dimension(view);
                             self.accept_index(world);
                             self.apply(Arc::default());
                             self.undo.clear();
@@ -699,6 +703,7 @@ impl Studio {
                             self.tools.saves_folder = dir;
                             self.status = "Ready".into();
                         }
+                        Ok(Update::DimensionView(saved)) => self.view_saved(saved),
                         Ok(Update::Done(msg)) => self.status = msg,
                         Ok(Update::Cancelled) => self.status = "Ready".into(),
                         Err(e) => {

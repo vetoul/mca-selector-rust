@@ -28,6 +28,15 @@ fn compact_window(
     env: &str,
     exercise: fn(&mut AsyncApp, AnyWindowHandle, Option<PathBuf>) -> Result<()>,
 ) -> Result<()> {
+    compact_async(env, async move |cx, handle, output| {
+        exercise(cx, handle, output)
+    })
+}
+
+fn compact_async(
+    env: &str,
+    exercise: impl AsyncFnOnce(&mut AsyncApp, AnyWindowHandle, Option<PathBuf>) -> Result<()> + 'static,
+) -> Result<()> {
     let output = std::env::var_os(env).map(PathBuf::from);
     if let Some(dir) = &output {
         std::fs::create_dir(dir)?;
@@ -62,7 +71,7 @@ fn compact_window(
                     }
                     ensure!(timeout.elapsed().as_secs() < 5, "Window resize timed out");
                 }
-                exercise(cx, handle, output)
+                exercise(cx, handle, output).await
             }
             .await;
             let _ = tx.send(result);
@@ -427,6 +436,137 @@ fn reset_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathBu
             println!("{} reset view {visible:?}", lang.code);
             Ok(())
         })??;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Windows and a GPU for native GPUI frame readback"]
+fn compact_dimension_view_in_every_language() -> Result<()> {
+    // The worker uses the real settings path. Give the test a private copy
+    // of LOCALAPPDATA before starting GPUI or any of its background threads.
+    if std::env::var_os("MCA_SELECTOR_VIEW_TEST_CHILD").is_none() {
+        let local = tempfile::tempdir()?;
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "desktop::compact_layout::compact_dimension_view_in_every_language",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("LOCALAPPDATA", local.path())
+            .env("MCA_SELECTOR_VIEW_TEST_CHILD", "1")
+            .status()?;
+        ensure!(status.success() && local.path().join("MCA Selector/settings.sqlite").is_file());
+        return Ok(());
+    }
+    compact_async("MCA_SELECTOR_VIEW_FRAMES", dimension_views)
+}
+
+async fn dimension_views(
+    cx: &mut AsyncApp,
+    handle: AnyWindowHandle,
+    output: Option<PathBuf>,
+) -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let folder = temp.path().join("Isles");
+    mca_selector::fixture::generate(&folder, 1, false)?;
+    let world = Arc::new(World::open(&folder)?);
+    for (index, lang) in crate::language::LANGUAGES.iter().enumerate() {
+        for save in [true, false] {
+            cx.update_window(handle, |root, window, cx| {
+                root.downcast::<Studio>().unwrap().update(cx, |s, cx| {
+                    ui_language::set(index);
+                    if save {
+                        s.height = 42;
+                        s.display.view = VerticalView::Caves(42);
+                        s.enter_dimension(Ok(None));
+                        s.accept_index(world.clone());
+                        s.act(
+                            Action::Map(Control::Section(map_controls::Section::World)),
+                            window,
+                            cx,
+                        );
+                        s.height = -32 + index as i32;
+                        s.display.view = VerticalView::Layer(s.height);
+                    }
+                    s.act(Action::Map(Control::DimensionView(save)), window, cx);
+                    assert!(s.busy);
+                });
+            })?;
+            let timeout = Instant::now();
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(10))
+                    .await;
+                if cx.update_window(handle, |root, window, cx| {
+                    window.draw(cx).clear(cx);
+                    !root.downcast::<Studio>().unwrap().read(cx).busy
+                })? {
+                    break;
+                }
+                ensure!(
+                    timeout.elapsed().as_secs() < 5,
+                    "Dimension view worker timed out"
+                );
+            }
+            cx.update_window(handle, |root, window, cx| -> Result<()> {
+                let studio = root.downcast::<Studio>().unwrap();
+                window.draw(cx).clear(cx);
+                let s = studio.read(cx);
+                ensure!(!s.error && s.views.saved == save, "{}", s.status);
+                ensure!(s.map.open && s.map.section == map_controls::Section::World);
+                if index > 0 {
+                    for name in [
+                        "Save view",
+                        "Forget view",
+                        "Dimension view",
+                        s.status.as_str(),
+                    ] {
+                        ensure!(tr(name) != name, "{} missing {name}", lang.code);
+                    }
+                }
+                if save {
+                    let frame = window.render_to_image()?;
+                    ensure!(frame.width() >= 880 && frame.height() >= 680);
+                    if let Some(dir) = &output {
+                        frame.save(dir.join(format!("{}.png", lang.code)))?;
+                    }
+                }
+                Ok(())
+            })??;
+            // Read it back through the same job as opening a region folder
+            // from Explorer. Make the live height different from either result.
+            let region = world.layers.region.clone();
+            let opened = cx
+                .background_executor()
+                .spawn(async move { crate::jobs::open(region) })
+                .await?;
+            cx.update_window(handle, |root, _, cx| -> Result<()> {
+                root.downcast::<Studio>().unwrap().update(cx, |s, cx| {
+                    s.height = 77;
+                    s.display.view = VerticalView::Below(77);
+                    s.inbox.push_back(Message::Job(Ok(opened)));
+                    s.poll(cx);
+                    ensure!(!s.error && s.views.saved == save, "{}", s.status);
+                    let expected = if save {
+                        VerticalView::Layer(-32 + index as i32)
+                    } else {
+                        VerticalView::Caves(42)
+                    };
+                    ensure!(
+                        s.display.view == expected,
+                        "{} restored the wrong view",
+                        lang.code
+                    );
+                    Ok(())
+                })
+            })??;
+        }
+        println!(
+            "{} saved, reopened and forgot the dimension view",
+            lang.code
+        );
     }
     Ok(())
 }

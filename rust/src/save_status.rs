@@ -416,13 +416,17 @@ mod tests {
             app.change(fresh);
             deliver(
                 &mut app,
-                Update::Opened(world.clone(), Ok(vec![]), None),
+                Update::Opened(world.clone(), Ok(vec![]), None, Ok(None)),
                 cx,
             );
             assert!(app.selected.contains(77, 77));
             assert!(app.unsaved_selection());
             app.opening_from = Some(Arc::downgrade(&app.selected));
-            deliver(&mut app, Update::Opened(world, Ok(vec![]), None), cx);
+            deliver(
+                &mut app,
+                Update::Opened(world, Ok(vec![]), None, Ok(None)),
+                cx,
+            );
             assert!(!app.unsaved_selection());
             assert!(app.saved_selection.is_none() && app.undo.is_empty());
             app

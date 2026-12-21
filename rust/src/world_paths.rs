@@ -50,7 +50,7 @@ fn updated(
     if next.layers.region == world.layers.region {
         Update::Reloaded(next, Some(history))
     } else {
-        Update::Opened(next, history, None)
+        crate::jobs::opened(next, history, None)
     }
 }
 

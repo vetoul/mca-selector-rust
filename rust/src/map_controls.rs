@@ -49,9 +49,11 @@ pub(super) enum Control {
     AllMarkers,
     MarkerStyle(markers::MarkerStyle),
     Save,
+    DimensionView(bool),
     SaveThreads,
     Path(world_paths::Layer, bool),
 }
+#[derive(Clone)]
 pub(super) struct Settings {
     pub open: bool,
     pub section: Section,
@@ -320,6 +322,10 @@ impl Studio {
             }
             Control::Path(layer, reset) => {
                 self.change_path(layer, reset);
+                return;
+            }
+            Control::DimensionView(save) => {
+                self.dimension_view(save);
                 return;
             }
             Control::SaveThreads => {
@@ -626,7 +632,15 @@ impl Studio {
                     ))
                     .child(divider())
                     .child(self.style_panel(cx)),
-            Section::World => content.child(self.saves_panel(cx))
+            Section::World => content.child(label("Dimension view"))
+                    .child(hint("Restore this view when the dimension opens."))
+                    .child(row().flex_wrap()
+                        .child(button(cx, "Save view", Action::Map(Control::DimensionView(true)), false))
+                        .when(self.views.saved, |r| r.child(
+                            button(cx, "Forget view", Action::Map(Control::DimensionView(false)), false)
+                        )))
+                    .child(divider())
+                    .child(self.saves_panel(cx))
                     .child(divider())
                     .child(self.paths_panel(cx))
                     .child(divider())

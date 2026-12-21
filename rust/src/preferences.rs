@@ -15,6 +15,10 @@ use std::{
     time::Duration,
 };
 
+#[path = "dimension_view.rs"]
+mod dimension_view;
+pub(crate) use dimension_view::{DimensionView, Views};
+
 #[derive(Serialize, Deserialize)]
 pub(super) struct Defaults {
     // Older installations shared this switch between both grids.

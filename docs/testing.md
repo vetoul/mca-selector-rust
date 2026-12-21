@@ -14,6 +14,8 @@ To check the F1 panel on a Windows GPU, run `cargo test --release --locked --bin
 
 Run `cargo test --release --locked --bin mca-selector compact_reset_view_in_every_language -- --ignored --nocapture` to check the View panel at 880 × 680 in all 19 languages. It switches from a layer or an overlay to the surface, checks the world, camera and selection, then resets again to verify that the terrain tiles stay cached. Set `MCA_SELECTOR_RESET_FRAMES` to a new folder path to save the frames.
 
+Run `cargo test --release --locked --bin mca-selector compact_dimension_view_in_every_language -- --ignored --nocapture` to check **Save view** and **Forget view** at 880 × 680 in all 19 languages. A child process uses a temporary settings folder and reopens the generated terrain folder after each action to check the restored height and view mode. Set `MCA_SELECTOR_VIEW_FRAMES` to a new folder path to save the frames.
+
 Run `cargo test --release --locked --bin mca-selector compact_structures_in_every_language -- --ignored --nocapture` to verify the selection panel, structure scan, undo and redo in all 19 locales. Set `MCA_SELECTOR_STRUCTURE_FRAMES` to an unused output folder to inspect the rendered controls.
 
 The default suite tests version comparisons offline. To request the public Windows release list from GitHub, run `cargo test --release --locked --bin mca-selector live_release_check -- --ignored --nocapture`. This checks the request and response parser without opening a browser or downloading a package.

@@ -66,7 +66,9 @@ pub enum Update {
         Arc<World>,
         Result<Vec<crate::recent::Recent>>,
         Option<PathBuf>,
+        Result<Option<Box<crate::desktop::DimensionView>>>,
     ),
+    DimensionView(bool),
     History(Vec<crate::recent::Recent>),
     Reloaded(Arc<World>, Option<Result<Vec<crate::recent::Recent>>>),
     Selection(Arc<Selection>, Selection),
@@ -108,7 +110,16 @@ pub fn open_layers(
 ) -> Result<Update> {
     let world = Arc::new(World::open_layers(path, dimension, inputs.paths())?);
     let recent = crate::recent::record(&world);
-    Ok(Update::Opened(world, recent, selection))
+    Ok(opened(world, recent, selection))
+}
+
+pub(crate) fn opened(
+    world: Arc<World>,
+    recent: Result<Vec<crate::recent::Recent>>,
+    selection: Option<PathBuf>,
+) -> Update {
+    let view = crate::desktop::DimensionView::load(&world.layers.region);
+    Update::Opened(world, recent, selection, view)
 }
 
 pub fn open(path: PathBuf) -> Result<Update> {
