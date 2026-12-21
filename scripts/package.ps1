@@ -1,8 +1,10 @@
 #Requires -Version 7
+param([ValidateNotNullOrEmpty()][string]$OutputDirectory = 'target/package')
+
 $ErrorActionPreference = 'Stop'
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
-    $out = New-Item -ItemType Directory -Force -Path 'target/package/MCA Selector'
+    $out = New-Item -ItemType Directory -Force -Path (Join-Path $OutputDirectory 'MCA Selector')
     cargo build --release --locked --features windowed
     if ($LASTEXITCODE) { throw 'Desktop build failed' }
     Copy-Item -LiteralPath 'target/release/mca-selector.exe' -Destination (Join-Path $out 'MCA Selector.exe')
