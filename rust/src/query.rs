@@ -895,7 +895,44 @@ impl Query {
                 ensure!(file.mask == mask, "Region changed. Reload the world first.");
                 let (mut buf, mut nbt) = (Vec::new(), Vec::new());
                 let mut entity_nbt = Vec::new();
-                let mut values = capture.map(|_| Box::new([0i64; 1024]));
+                let mut values = capture.map(index::Capture::rows);
+                // This scan never materializes entity lists, sections or structures.
+                // Reuse one record per region and keep the larger general-purpose
+                // decoder out of the inner loop. Earlier phases can still skip
+                // payloads, so leave timestamp and codec queries on the path below.
+                if n.fields
+                    && !n.timestamps
+                    && !n.method
+                    && !n.starts
+                    && !n.references
+                    && payload == Payload::None
+                {
+                    let mut rec = Record::empty(world, 0, 0);
+                    for i in file.scan_order(pending) {
+                        check()?;
+                        let (x, z) = pos.chunk(i);
+                        (rec.x, rec.z) = (x, z);
+                        let bytes = file
+                            .decode_view(i, &mut buf, &mut nbt)
+                            .with_context(|| format!("chunk {x},{z}"))?
+                            .1;
+                        rec.fields = Fields::read(bytes)?;
+                        if let Some(rows) = &mut values {
+                            rows.record(i, &rec);
+                        } else {
+                            selected.set(
+                                i,
+                                self.expr
+                                    .evaluate(&rec, Phase::Metadata)?
+                                    .context("incomplete metadata filter")?,
+                            );
+                        }
+                    }
+                    if let (Some(index), Some(rows)) = (capture, values) {
+                        selected = index.add(pos, mask, rows);
+                    }
+                    return Ok((pos, selected));
+                }
                 for i in file.scan_order(pending) {
                     check()?;
                     let (x, z) = pos.chunk(i);
@@ -933,9 +970,9 @@ impl Query {
                         rec.fields = Fields::read(bytes)?;
                     }
                     if !n.counts
-                        && let (Some(index), Some(row)) = (capture, &mut values)
+                        && let Some(rows) = &mut values
                     {
-                        row[i] = rec.number(index.field);
+                        rows.record(i, &rec);
                         continue;
                     }
                     if n.fields
@@ -1016,8 +1053,8 @@ impl Query {
                             }
                         }
                     }
-                    if let (Some(index), Some(row)) = (capture, &mut values) {
-                        row[i] = rec.number(index.field);
+                    if let Some(rows) = &mut values {
+                        rows.record(i, &rec);
                     } else {
                         selected.set(i, self.test_record(rec)?);
                     }

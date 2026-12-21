@@ -323,27 +323,61 @@ fn indexed_fields<'a>(expr: &'a Expr, fields: &mut Vec<&'a str>) -> Option<()> {
 }
 
 pub(super) struct Capture<'a> {
-    pub field: &'a str,
+    fields: &'a [&'a str],
     expr: &'a Expr,
     index: &'a FilterIndex,
     owner: &'a Weak<World>,
-    data: Mutex<Option<Data>>,
+    data: Mutex<Option<Vec<Data>>>,
 }
+
+// Region-local scratch space. Read all values from the same decoded record.
+pub(super) struct Rows<'a>(Vec<(&'a str, Box<Row>)>);
+
+impl Rows<'_> {
+    pub(super) fn record(&mut self, slot: usize, record: &super::Record<'_>) {
+        for (name, row) in &mut self.0 {
+            row[slot] = record.number(name);
+        }
+    }
+}
+
 impl Capture<'_> {
-    pub fn add(&self, region: Region, mask: Mask, row: Box<Row>) -> Mask {
-        let packed = Column::pack(mask, row);
-        let selected = Column::evaluate(mask, mask, self.expr, &|_| &packed);
+    pub(super) fn rows(&self) -> Rows<'_> {
+        Rows(
+            self.fields
+                .iter()
+                .map(|&name| (name, Box::new([0; 1024])))
+                .collect(),
+        )
+    }
+
+    pub(super) fn add(&self, region: Region, mask: Mask, rows: Rows<'_>) -> Mask {
+        let packed = rows
+            .0
+            .into_iter()
+            .map(|(name, row)| (name, Column::pack(mask, row)))
+            .collect::<Vec<_>>();
+        let selected = Column::evaluate(mask, mask, self.expr, &|field| {
+            &packed.iter().find(|(name, _)| *name == field).unwrap().1
+        });
         let mut guard = self.data.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(data) = guard.as_mut() {
-            data.bytes += packed.heap_bytes();
-            if data.bytes > LIMIT {
-                // Keep the actual query running even if the index cannot fit.
-                *guard = None;
-            } else {
-                if packed.heap_bytes() != 0 {
-                    self.index.reserve(self.owner, data.bytes);
+        if let Some(columns) = guard.as_mut() {
+            let mut bytes = 0;
+            let mut grew = false;
+            for (data, (_, column)) in columns.iter_mut().zip(packed) {
+                let heap = column.heap_bytes();
+                grew |= heap > 0;
+                data.bytes += heap;
+                bytes += data.bytes;
+                if bytes > LIMIT {
+                    // Keep returning query results but never publish a partial column.
+                    *guard = None;
+                    return selected;
                 }
-                data.rows.push((region, packed));
+                data.rows.push((region, column));
+            }
+            if grew {
+                self.index.reserve(self.owner, bytes);
             }
         }
         selected
@@ -438,35 +472,47 @@ impl FilterIndex {
             });
         }
 
-        // Capturing multiple fields would require decoding chunks that a
-        // direct scan can short-circuit. Combine only complete, warm columns.
-        let [field] = fields.as_slice() else {
-            return query.run_with_progress(world, limit, progress);
-        };
+        // Populate several columns only when every value is already read
+        // in the same phase. A timestamp or codec can short-circuit decoding,
+        // and a metadata test can avoid reading a damaged entity sidecar.
+        let needs = &query.needs;
+        let mixed_phases = fields.len() > 1
+            && (needs.timestamps || needs.method || (needs.fields && needs.counts));
         let bytes = world
             .regions
             .len()
             .saturating_mul(size_of::<(Region, Column)>());
-        if limit.is_some() || bytes > LIMIT {
+        let total = bytes.saturating_mul(fields.len());
+        if limit.is_some() || mixed_phases || total > LIMIT {
             return query.run_with_progress(world, limit, progress);
         }
-        self.reserve(&owner, bytes);
+        self.reserve(&owner, total);
         let capture = Capture {
-            field,
+            fields: &fields,
             expr: &query.expr,
             index: self,
             owner: &owner,
-            data: Mutex::new(Some(Data {
-                rows: Vec::with_capacity(world.regions.len()),
-                bytes,
-            })),
+            data: Mutex::new(Some(
+                fields
+                    .iter()
+                    .map(|_| Data {
+                        rows: Vec::with_capacity(world.regions.len()),
+                        bytes,
+                    })
+                    .collect(),
+            )),
         };
         let result = query.run_inner(world, None, false, Some(progress), Some(&capture))?;
         world.check_revision_while(check)?;
         check()?;
-        if let Some(mut data) = capture.data.into_inner().unwrap_or_else(|e| e.into_inner()) {
-            data.rows.sort_unstable_by_key(|(region, _)| *region);
-            self.columns().publish(&owner, field, data);
+        if let Some(mut columns) = capture.data.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            for data in &mut columns {
+                data.rows.sort_unstable_by_key(|(region, _)| *region);
+            }
+            let mut saved = self.columns();
+            for (field, data) in fields.into_iter().zip(columns) {
+                saved.publish(&owner, field, data);
+            }
         }
         Ok(result)
     }
@@ -638,19 +684,19 @@ mod tests {
         let capture = Capture {
             index: &FilterIndex::default(),
             owner: &Weak::new(),
-            field: "lastupdate",
+            fields: &["lastupdate"],
             expr: &Expr::Test(
                 Phase::Metadata,
                 Test::Number("lastupdate".into(), Op::Lt, 5),
             ),
-            data: Mutex::new(Some(Data {
+            data: Mutex::new(Some(vec![Data {
                 rows: Vec::new(),
                 bytes: LIMIT - 10,
-            })),
+            }])),
         };
         let mut row = Box::new([0; 1024]);
         row[0] = 9;
-        let hits = capture.add(Region(0, 0), Mask::FULL, row);
+        let hits = capture.add(Region(0, 0), Mask::FULL, Rows(vec![("lastupdate", row)]));
         assert_eq!(hits.len(), 1023);
         assert!(!hits.contains(0));
         assert!(capture.data.into_inner().unwrap().is_none());

@@ -87,10 +87,14 @@ fn mixed_fields_reuse_complete_columns_only_on_the_same_open_world() -> Result<(
     };
     let mixed = "Status = full AND InhabitedTime > 499";
     check(&world, mixed, None, false)?;
+    check(&world, "Status != empty", None, true)?;
+    check(&world, "InhabitedTime > 499", Some(&scope), true)?;
+    check(&world, mixed, Some(&inverse), true)?;
+    cache.clear();
     assert_eq!(cache.bytes(), 0);
     check(&world, "Status = empty", None, false)?;
     let bytes = cache.bytes();
-    check(&world, mixed, None, false)?;
+    check(&world, "Status = full AND Timestamp < 1", None, false)?;
     check(&world, "InhabitedTime < 900", Some(&scope), false)?;
     check(&world, mixed, Some(&inverse), false)?;
     assert_eq!(cache.bytes(), bytes);
@@ -118,14 +122,14 @@ fn mixed_fields_reuse_complete_columns_only_on_the_same_open_world() -> Result<(
         for expr in [
             "Status = mod:custom OR xPos = 2",
             "xPos < 0 OR Palette contains water",
-            "xPos = 1 AND LastUpdate > 2",
+            "xPos = 1 AND #ProtoEntities > 2",
         ] {
             check(&world, expr, limit, false)?;
         }
     }
     assert_eq!(cache.bytes(), bytes);
     let other = Arc::new(World::open(&path)?);
-    check(&other, mixed, None, false)?;
+    check(&other, mixed, Some(&scope), false)?;
     assert_eq!(cache.bytes(), 0);
     Ok(())
 }
@@ -274,6 +278,59 @@ fn sparse_index_keeps_original_slots_when_filtering_inside_a_selection() -> Resu
 }
 
 #[test]
+fn cold_mixed_filters_skip_unneeded_corrupt_records() -> Result<()> {
+    use fastnbt::nbt;
+    use mca_selector::region::{Writer, encode};
+    let tmp = tempfile::tempdir()?;
+    let region = tmp.path().join("region");
+    let entities = tmp.path().join("entities");
+    fs::create_dir(&region)?;
+    fs::create_dir(&entities)?;
+    let r = Region(-1, 0);
+    let mut terrain = Writer::create(&region.join(r.name()))?;
+    let mut separate = Writer::create(&entities.join(r.name()))?;
+    let invalid = encode(b"invalid NBT")?;
+    terrain.push(0, 10, &invalid)?;
+    terrain.push(
+        64,
+        11,
+        &encode(&fastnbt::to_bytes(&nbt!({"InhabitedTime":9i64}))?)?,
+    )?;
+    separate.push(64, 11, &invalid)?;
+    terrain.finish()?;
+    separate.finish()?;
+    let world = Arc::new(World::open(tmp.path())?);
+    let cache = FilterIndex::default();
+    for (text, matched) in [
+        ("Timestamp > 10 AND InhabitedTime = 9", 1),
+        ("Timestamp = 10 OR InhabitedTime = 9 OR #Entities > 0", 2),
+        ("Timestamp = 11 AND InhabitedTime < 9 AND #Entities > 0", 0),
+    ] {
+        let query = Query::parse(text)?;
+        let progress = Progress::default();
+        let selected = cache.select(&query, &world, None, &progress)?;
+        assert_eq!(world.count_selected(&selected), matched, "{text}");
+        assert_eq!(query.run(&world, None)?, selected);
+        assert!(!progress.used_index());
+        assert_eq!(cache.bytes(), 0);
+    }
+    // Neither failed full scan may leave any reusable rows.
+    for text in [
+        "InhabitedTime = 9 AND Status = full",
+        "Timestamp = 11 AND #Entities > 0",
+    ] {
+        let query = Query::parse(text)?;
+        assert!(
+            cache
+                .select(&query, &world, None, &Progress::default())
+                .is_err()
+        );
+        assert_eq!(cache.bytes(), 0);
+    }
+    Ok(())
+}
+
+#[test]
 fn entity_thresholds_use_the_correct_layer_and_invalidate_on_file_changes() -> Result<()> {
     use fastnbt::nbt;
     use mca_selector::region::{Writer, encode};
@@ -339,6 +396,17 @@ fn entity_thresholds_use_the_correct_layer_and_invalidate_on_file_changes() -> R
     let mixed = q("#Entities > 0 AND #ProtoEntities > 0")?;
     assert_eq!(world.count_selected(&mixed), 1);
     assert_eq!(mixed, q("#Entities > 0 AND Entities contains cat")?);
+    cache.clear();
+    for (filter, indexed) in [
+        ("#Entities > 0 AND #ProtoEntities > 0", false),
+        ("#Entities = 0 OR #ProtoEntities = 2", true),
+        ("#ProtoEntities > 1", true),
+    ] {
+        let progress = Progress::default();
+        let result = cache.select(&Query::parse(filter)?, &world, None, &progress)?;
+        assert_eq!(result, q(filter)?);
+        assert_eq!(progress.used_index(), indexed);
+    }
     fs::remove_file(entities.join(r.name()))?;
     let stale = cache
         .select(
@@ -405,17 +473,16 @@ fn time_ticks(range: bool) -> Result<()> {
         }
         (text, lower..threshold)
     });
-    time_scale_filters(cases, 1, verify_ticks)
+    time_scale_filters(cases, verify_ticks)
 }
 
 #[test]
 #[ignore = "requires a generated --side 64 fixture at MCA_SELECTOR_SCALE_FIXTURE"]
 fn time_combined_edits() -> Result<()> {
-    // Warm both complete columns, then alternate launch order as the user
+    // Build both columns in one scan, then alternate launch order as the user
     // switches between conditions. Verify all slots against the fixture.
     let cases = [
-        ("InhabitedTime < 1200", 0..1200),
-        ("Status = full", 0..12000),
+        ("InhabitedTime < 1200 AND Status = full", 0..1200),
         ("InhabitedTime >= 1000", 1000..12000),
         ("Status = full AND InhabitedTime < 4000", 0..4000),
         ("Status != empty", 0..12000),
@@ -433,7 +500,7 @@ fn time_combined_edits() -> Result<()> {
             0..5900,
         ),
     ];
-    time_scale_filters(cases, 2, verify_ticks)
+    time_scale_filters(cases, verify_ticks)
 }
 
 fn verify_ticks(world: &World, selected: &Selection, expected: std::ops::Range<i64>) {
@@ -469,7 +536,7 @@ fn time_status_edits() -> Result<()> {
         ("Status != 'minecraft:full'", false),
         ("Status intersects \"empty,full\"", true),
     ];
-    time_scale_filters(cases, 1, |world, selected, all| {
+    time_scale_filters(cases, |world, selected, all| {
         for (&region, occupied) in &world.regions {
             assert_eq!(
                 selected.mask(region),
@@ -481,7 +548,6 @@ fn time_status_edits() -> Result<()> {
 
 fn time_scale_filters<S: AsRef<str>, T>(
     cases: impl IntoIterator<Item = (S, T)>,
-    warmups: usize,
     verify: impl Fn(&World, &Selection, T),
 ) -> Result<()> {
     let path = std::env::var_os("MCA_SELECTOR_SCALE_FIXTURE").unwrap();
@@ -504,8 +570,8 @@ fn time_scale_filters<S: AsRef<str>, T>(
                 cache.select(&q, &world, None, &progress)?
             };
             times[which] = start.elapsed().as_secs_f64() * 1000.;
-            assert_eq!(progress.used_index(), which == 1 && round >= warmups);
-            if round >= warmups {
+            assert_eq!(progress.used_index(), which == 1 && round > 0);
+            if round > 0 {
                 elapsed[which].push(times[which]);
             }
         }

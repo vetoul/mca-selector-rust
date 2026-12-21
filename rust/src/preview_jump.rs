@@ -418,7 +418,7 @@ async fn filter_searches(
     let empty = map(cx, 0, "before")?;
     let mut highlight = None;
     let mut warm = Vec::new();
-    let warmups = if combined { 2 } else { 1 };
+    const WARMUPS: usize = 1;
     // Alternate a nonempty mask and an empty mask, ending with a highlight.
     for run in 0..11 {
         let select = run % 2 == 0;
@@ -428,9 +428,8 @@ async fn filter_searches(
             studio.update(cx, |s, cx| {
                 if combined {
                     s.filter.query = match run {
-                        0 => "InhabitedTime < 6000",
                         1 => "Status = empty",
-                        2 | 8 => "InhabitedTime < 6000 AND Status = full",
+                        0 | 2 | 8 => "InhabitedTime < 6000 AND Status = full",
                         4 | 10 => "Status = empty OR InhabitedTime < 6000",
                         6 => "InhabitedTime < 6000",
                         _ => "Status != full AND InhabitedTime > 0",
@@ -480,7 +479,7 @@ async fn filter_searches(
         };
         let ms = start.elapsed().as_secs_f64() * 1000.;
         ensure!(
-            bytes > 0 && progress.used_index() == (run >= warmups),
+            bytes > 0 && progress.used_index() == (run >= WARMUPS),
             "Unexpected index use on run {run}, allocated {bytes} bytes"
         );
         let hash = map(cx, expected, &format!("result-{run}"))?;
@@ -493,7 +492,7 @@ async fn filter_searches(
             "Wrong map after search {run}"
         );
         println!("run {run} selected={expected} bytes={bytes} latency_ms={ms:.2} hash={hash}");
-        if run >= warmups {
+        if run >= WARMUPS {
             warm.push(ms);
         }
     }
