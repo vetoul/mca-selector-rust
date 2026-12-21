@@ -273,6 +273,9 @@ impl Overlay {
             data: None,
         })
     }
+    pub(crate) fn uses_custom_data(&self) -> bool {
+        self.data.is_some()
+    }
     pub fn hues(&self) -> Option<(f32, f32)> {
         self.hues
     }

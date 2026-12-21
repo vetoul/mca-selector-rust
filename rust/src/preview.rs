@@ -76,36 +76,77 @@ impl Plan {
     }
 }
 
-/// Revisit the camera between regions. Holding this lock across decoding
-/// or SQLite access would block input while a worker is reading a region.
-#[derive(Default, Clone)]
-pub(super) struct Demand(Arc<std::sync::Mutex<Option<View>>>);
+/// Recheck the bounds between regions while panning. A new world, render
+/// mode or resolution invalidates every outstanding chunk immediately.
+#[derive(Default)]
+pub(super) struct Demand {
+    view: Option<Arc<View>>,
+    generation: u64,
+    active: usize,
+    rows: Arc<mca_selector::tiles::PreviewRows>,
+}
 
-#[derive(Clone, Copy)]
 struct View {
-    epoch: u64,
     stride: usize,
-    bounds: [i32; 4],
+    bounds: std::sync::Mutex<[i32; 4]>,
+    session: mca_selector::tiles::PreviewSession,
+}
+
+impl View {
+    fn wants(&self, Region(x, z): Region) -> bool {
+        let [left, top, right, bottom] = *self.bounds.lock().unwrap();
+        !self.session.progress.cancelled()
+            && (left..=right).contains(&x)
+            && (top..=bottom).contains(&z)
+    }
 }
 
 impl Demand {
-    pub(super) fn cancel(&self) {
-        self.set(None);
+    pub(super) fn cancel(&mut self) {
+        if let Some(old) = self.view.take() {
+            old.session.progress.cancel();
+            self.generation += 1;
+            self.active = 0;
+        }
     }
 
-    fn set(&self, view: Option<View>) {
-        *self.0.lock().unwrap() = view;
+    fn request(&mut self, stride: usize, bounds: [i32; 4]) -> Arc<View> {
+        if self.view.as_ref().is_some_and(|v| v.stride != stride) {
+            self.cancel();
+        }
+        let current = self.view.get_or_insert_with(|| {
+            Arc::new(View {
+                stride,
+                bounds: std::sync::Mutex::new(bounds),
+                session: mca_selector::tiles::PreviewSession {
+                    rows: self.rows.clone(),
+                    ..Default::default()
+                },
+            })
+        });
+        *current.bounds.lock().unwrap() = bounds;
+        current.clone()
     }
 
-    fn wants(&self, epoch: u64, stride: usize, Region(x, z): Region) -> bool {
-        let Some(view) = *self.0.lock().unwrap() else {
+    // Let new work start while cancelled batches drain. Keep a hard limit
+    // across repeated zoom changes even if the disk stops responding.
+    fn capacity(&self, workers: usize, outstanding: usize) -> usize {
+        workers
+            .saturating_sub(self.active)
+            .min((2 * workers).min(12).saturating_sub(outstanding))
+    }
+
+    pub(super) fn clear_rows(&mut self) {
+        self.cancel();
+        self.rows = Default::default();
+    }
+
+    pub(super) fn finish(&mut self, generation: u64) -> bool {
+        if generation != self.generation {
             return false;
-        };
-        let [left, top, right, bottom] = view.bounds;
-        view.epoch == epoch
-            && view.stride == stride
-            && (left..=right).contains(&x)
-            && (top..=bottom).contains(&z)
+        }
+        self.active -= 1;
+        true
     }
 }
 
@@ -184,11 +225,14 @@ impl Studio {
         let mut tiles = Vec::with_capacity(visible.len());
         let can_queue = matches!(self.cache_clear, CacheClear::Idle);
         let bounds = self.camera.region_bounds();
-        self.demand.set(plan.filter(|_| can_queue).map(|p| View {
-            epoch: self.epoch,
-            stride: p.stride,
-            bounds,
-        }));
+        let view = if let Some(p) = plan.filter(|_| can_queue) {
+            Some(self.demand.request(p.stride, bounds))
+        } else {
+            self.demand.cancel();
+            None
+        };
+        let generation = self.demand.generation;
+        let available = self.demand.capacity(workers, self.batches);
         let mut queue = Vec::new();
         let mut extra = plan.map_or(0, |p| budget.pixels() - visible.len() * p.pixels());
         // Keep offscreen textures only while there is room for the entire
@@ -213,11 +257,10 @@ impl Studio {
                     }
                 }
                 if can_queue
-                    && self.batches < workers
-                    && queue.len() < (workers - self.batches) * p.batch
+                    && queue.len() < available * p.batch
                     && self.images.get(&r).is_none_or(|img| img.stride != p.stride)
                     && !self.failed.contains(&r)
-                    && self.pending.insert((self.epoch, r))
+                    && self.pending.insert((generation, r))
                 {
                     queue.push(r);
                 }
@@ -230,7 +273,7 @@ impl Studio {
                 image,
             });
         }
-        if let Some(p) = plan {
+        if let Some((p, view)) = plan.zip(view) {
             // A single batch can finish on the CPU before device startup.
             // Large views keep rendering while wgpu initializes in parallel.
             if p.stride == 1
@@ -242,23 +285,28 @@ impl Studio {
                 mca_selector::gpu::warm_overlay_pipeline();
             }
             for group in queue.chunks(p.batch) {
-                let (tx, world, epoch, overlay, display, regions) = (
+                let (tx, world, overlay, display, regions) = (
                     self.tx.clone(),
                     w.clone(),
-                    self.epoch,
                     self.map.current(),
                     self.display,
                     group.to_vec(),
                 );
-                let demand = self.demand.clone();
+                let view = view.clone();
                 self.batches += 1;
+                self.demand.active += 1;
                 rayon::spawn(move || {
-                    let rendered =
-                        jobs::render_batch(&world, &regions, overlay, display, p.stride, |r| {
-                            demand.wants(epoch, p.stride, r)
-                        });
+                    let rendered = jobs::render_batch(
+                        &world,
+                        &regions,
+                        overlay,
+                        display,
+                        p.stride,
+                        &view.session,
+                        |r| view.wants(r),
+                    );
                     let _ = tx.try_send(Message::Tiles {
-                        epoch,
+                        generation,
                         requested: regions,
                         rendered,
                     });
@@ -274,31 +322,105 @@ mod tests {
     use super::{Budget, MAX_TERRAIN, Plan};
     #[test]
     fn batches_follow_the_latest_bounds_resolution_and_world() {
-        use super::{Demand, Region, View};
-        let demand = Demand::default();
-        let worker = demand.clone();
-        let view = View {
-            epoch: 7,
-            stride: 16,
-            bounds: [-1, -2, 2, 0],
-        };
-        demand.set(Some(view));
+        use super::{Demand, Region};
+        let mut demand = Demand::default();
+        let worker = demand.request(16, [-1, -2, 2, 0]);
         let first = Region(-1, -2);
         let last = Region(2, 0);
-        assert!(worker.wants(7, 16, first) && worker.wants(7, 16, last));
-        assert!(!worker.wants(7, 16, Region(3, 0)));
-        demand.set(Some(View {
-            bounds: [0, 0, 4, 4],
-            ..view
-        }));
-        assert!(!worker.wants(7, 16, first) && worker.wants(7, 16, last));
-        demand.set(Some(View { stride: 1, ..view }));
-        assert!(!worker.wants(7, 16, last) && worker.wants(7, 1, last));
-        demand.set(Some(View { epoch: 8, ..view }));
-        assert!(!worker.wants(7, 16, last));
+        assert!(worker.wants(first) && worker.wants(last));
+        assert!(!worker.wants(Region(3, 0)));
+        let bounds = [0, 0, 4, 4];
+        demand.request(16, bounds);
+        assert!(!worker.wants(first) && worker.wants(last));
+        let detail = demand.request(1, bounds);
+        assert!(worker.session.progress.cancelled() && !worker.wants(last));
+        assert!(detail.wants(last));
+        assert!(std::sync::Arc::ptr_eq(
+            &worker.session.rows,
+            &detail.session.rows
+        ));
+        demand.clear_rows();
+        let next = demand.request(1, bounds);
+        assert!(detail.session.progress.cancelled() && !detail.wants(last));
+        assert!(next.wants(last));
+        assert!(!std::sync::Arc::ptr_eq(
+            &detail.session.rows,
+            &next.session.rows
+        ));
         demand.cancel();
-        assert!(!worker.wants(8, 16, last));
+        assert!(!next.wants(last));
+        // Zooming back must not revive a previous request.
+        assert!(demand.request(16, bounds).wants(last));
+        assert!(worker.session.progress.cancelled());
     }
+    #[test]
+    fn late_batches_cannot_release_current_work_or_exceed_the_limit() {
+        let mut demand = super::Demand::default();
+        let bounds = [-1, -1, 1, 1];
+        demand.request(16, bounds);
+        let old = demand.generation;
+        demand.active = 3;
+        assert_eq!(demand.capacity(3, 3), 0);
+        demand.request(1, bounds);
+        assert_eq!(demand.capacity(4, 3), 4);
+        let current = demand.generation;
+        demand.active = 4;
+        assert!(!demand.finish(old));
+        assert_eq!(demand.active, 4);
+        assert!(demand.finish(current));
+        assert_eq!(demand.capacity(4, 5), 1);
+        demand.cancel();
+        assert!(!demand.finish(current));
+        assert_eq!(demand.active, 0);
+        for workers in 1..=12 {
+            for in_flight in 0..=12 {
+                assert!(demand.capacity(workers, in_flight) <= workers);
+                assert!(demand.capacity(workers, in_flight) + in_flight <= 12);
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_late_error_from_the_same_region_does_not_poison_the_new_view(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::*;
+        let (view, cx) = cx.add_window_view(|window, cx| Studio::empty(None, window, cx));
+        view.update(cx, |s, cx| {
+            let r = Region(0, 0);
+            let bounds = [-1, -1, 0, 0];
+            s.demand.request(16, bounds);
+            let old = s.demand.generation;
+            s.pending.insert((old, r));
+            s.demand.active = 1;
+            s.demand.request(1, bounds);
+            let current = s.demand.generation;
+            s.pending.insert((current, r));
+            s.demand.active = 1;
+            s.batches = 2;
+            s.inbox.push_back(Message::Tiles {
+                generation: old,
+                requested: vec![r],
+                rendered: vec![(r, Err(anyhow::anyhow!("old render")))],
+            });
+            s.poll(cx);
+            assert!(!s.error && s.failed.is_empty());
+            assert_eq!(s.batches, 1);
+            assert_eq!(s.pending, HashSet::from([(current, r)]));
+            s.inbox.push_back(Message::Tiles {
+                generation: current,
+                requested: vec![r],
+                rendered: vec![(r, Err(anyhow::anyhow!("current render")))],
+            });
+            s.poll(cx);
+            assert!(s.error && s.status.contains("current render"));
+            assert_eq!(s.failed, HashSet::from([r]));
+            assert!(s.pending.is_empty());
+            assert_eq!(s.batches, 0);
+            assert_eq!(s.demand.active, 0);
+        });
+    }
+
     #[test]
     fn keep_visible_and_nearby_tiles_until_the_limit() {
         use super::{Region, trim_offscreen};

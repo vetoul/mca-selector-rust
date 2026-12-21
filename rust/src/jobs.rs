@@ -91,7 +91,7 @@ pub enum Message {
     Fields(Result<mca_selector::changes::fields::Current>),
     Job(Result<Update>),
     Tiles {
-        epoch: u64,
+        generation: u64,
         requested: Vec<Region>,
         rendered: Vec<(Region, Result<Image>)>,
     },
@@ -630,27 +630,36 @@ pub fn render_batch(
     overlay: Option<Overlay>,
     display: tiles::Display,
     stride: usize,
+    session: &tiles::PreviewSession,
     wanted: impl Fn(Region) -> bool,
 ) -> Vec<(Region, Result<Image>)> {
     let mut cache = None;
     regions
         .iter()
         .filter(|&&r| wanted(r))
-        .map(|&r| {
+        .filter_map(|&r| {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let tiles = match &cache {
                     Some(tiles) => tiles,
                     None => cache.insert(Tiles::open_world(world, &tiles::cache_path()?, display)?),
                 };
-                render(tiles, r, overlay.clone(), stride)
+                render(tiles, r, overlay.clone(), stride, session)
             }))
             .unwrap_or_else(|_| Err(anyhow::anyhow!("Renderer failed")));
-            (r, result)
+            // A superseded request frees its reservation but must never mark
+            // the region unreadable or suppress its next render.
+            (!session.progress.cancelled()).then_some((r, result))
         })
         .collect()
 }
 
-fn render(cache: &Tiles, r: Region, overlay: Option<Overlay>, stride: usize) -> Result<Image> {
+fn render(
+    cache: &Tiles,
+    r: Region,
+    overlay: Option<Overlay>,
+    stride: usize,
+    session: &tiles::PreviewSession,
+) -> Result<Image> {
     let size = (tiles::WIDTH / stride) as u32;
     let (
         tiles::Rendered {
@@ -658,7 +667,7 @@ fn render(cache: &Tiles, r: Region, overlay: Option<Overlay>, stride: usize) -> 
             values,
         },
         unreadable,
-    ) = cache.preview_at(r, overlay, stride)?;
+    ) = cache.preview_tracked(r, overlay, stride, session)?;
     for pixel in rgba.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2)
     }

@@ -89,7 +89,7 @@ impl Studio {
         if let CacheClear::Clearing(target) = clear {
             self.filter.index.clear();
             self.epoch += 1;
-            self.demand.cancel();
+            self.demand.clear_rows();
             self.images.retain(|r, _| !target.contains(*r));
             self.failed.retain(|r| !target.contains(*r));
         }

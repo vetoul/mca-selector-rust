@@ -725,7 +725,7 @@ impl Studio {
                     }
                 }
                 Message::Tiles {
-                    epoch,
+                    generation,
                     requested,
                     rendered,
                 } => {
@@ -733,9 +733,9 @@ impl Studio {
                     // Skipped tiles release their reservations too. Until this
                     // acknowledgment, cache clearing waits for active writers.
                     for r in requested {
-                        self.pending.remove(&(epoch, r));
+                        self.pending.remove(&(generation, r));
                     }
-                    if self.epoch != epoch {
+                    if !self.demand.finish(generation) {
                         continue;
                     }
                     for (r, result) in rendered {
@@ -786,6 +786,7 @@ impl Studio {
             t.indexed(&world, self.processing.writers);
         }
         self.filter.index.clear();
+        self.demand.clear_rows();
         self.welcome_image = None;
         self.world = Some(world);
     }

@@ -289,6 +289,51 @@ fn overlay_reads_metadata_and_custom_ranges() -> Result<()> {
 }
 
 #[test]
+fn activity_preview_tracks_external_files_across_zoom_and_range_changes() -> Result<()> {
+    use mca_selector::overlay::{Metric, Overlay};
+    use mca_selector::tiles::PreviewSession;
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let dir = root.join("region");
+    fs::create_dir(&dir)?;
+    let region = Region(0, 0);
+    let mut writer = Writer::create(&dir.join(region.name()))?;
+    writer.push(0, 88, &[0, 0, 0, 1, 130])?;
+    writer.finish()?;
+    let path = dir.join("c.0.0.mcc");
+    let tiles = Tiles::open(root, &root.join("cache"), Display::default())?;
+    let session = PreviewSession::default();
+    let check = |stride, max, ticks| -> Result<()> {
+        let overlay = Overlay::parse(Metric::InhabitedTime, "0", max, None)?;
+        let (tile, errors) =
+            tiles.preview_tracked(region, Some(overlay.clone()), stride, &session)?;
+        assert!(errors.is_none());
+        let strict = tiles.render_at(region, Some(overlay), stride)?;
+        assert_eq!(tile.pixels, strict.pixels);
+        assert_eq!(tile.values, strict.values);
+        assert_eq!(tile.values.unwrap()[0], ticks);
+        Ok(())
+    };
+    fs::write(&path, &fixture::chunk(0, 0, false)?[5..])?;
+    check(16, "12000", 0)?;
+    check(1, "600", 0)?;
+    fs::write(&path, &fixture::chunk(1, 0, true)?[5..])?;
+    check(1, "600", 193)?;
+    check(16, "12000", 193)?;
+    fs::remove_file(&path)?;
+    let (broken, errors) = tiles.preview_tracked(
+        region,
+        Some(Overlay::preset(Metric::InhabitedTime)),
+        1,
+        &session,
+    )?;
+    assert!(errors.unwrap().slots.contains(0));
+    assert_eq!(broken.values.unwrap()[0], 0);
+    fs::write(&path, &fixture::chunk(2, 0, false)?[5..])?;
+    check(1, "600", 386)
+}
+
+#[test]
 fn external_payload_change_invalidates_tile_without_touching_region() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();

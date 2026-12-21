@@ -3,7 +3,10 @@ pub use crate::map_export::{export_image, export_tracked, export_with_overlay};
 mod cache_clear;
 #[path = "tile_damage.rs"]
 mod damage;
+#[path = "preview_rows.rs"]
+mod preview_rows;
 use crate::overlay::Overlay;
+use crate::query::Progress;
 use crate::region::Reader;
 use crate::selection::{Region, Selection};
 use crate::world::World;
@@ -12,6 +15,7 @@ use anyhow::{Result, ensure};
 pub use conic_worldmap::VerticalView;
 use conic_worldmap::{RenderOptions, RenderRequest, WorldError, render_streamed_with_errors};
 pub use damage::Unreadable;
+pub use preview_rows::{PreviewRows, PreviewSession};
 use rayon::prelude::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +104,12 @@ pub(crate) fn matches_stamp(
 pub struct Rendered {
     pub pixels: Vec<u8>,
     pub values: Option<Box<[i64; 1024]>>,
+}
+
+struct Preview<'a> {
+    unreadable: Unreadable,
+    session: &'a PreviewSession,
+    stamp: Option<String>,
 }
 
 impl Tiles {
@@ -255,8 +265,27 @@ impl Tiles {
         overlay: Option<Overlay>,
         stride: usize,
     ) -> Result<(Rendered, Option<Box<Unreadable>>)> {
-        let mut unreadable = Unreadable::default();
-        let mut rendered = self.compose(r, overlay, stride, Some(&mut unreadable))?;
+        self.preview_tracked(r, overlay, stride, &PreviewSession::default())
+    }
+    /// Poll a shared view token while reading both terrain and overlay chunks.
+    /// Discard the result if another view has replaced this one.
+    pub fn preview_tracked(
+        &self,
+        r: Region,
+        overlay: Option<Overlay>,
+        stride: usize,
+        session: &PreviewSession,
+    ) -> Result<(Rendered, Option<Box<Unreadable>>)> {
+        let progress = &session.progress;
+        ensure!(!progress.cancelled(), "Preview cancelled");
+        let mut preview = Preview {
+            unreadable: Unreadable::default(),
+            session,
+            stamp: None,
+        };
+        let mut rendered = self.compose(r, overlay, stride, Some(&mut preview))?;
+        ensure!(!progress.cancelled(), "Preview cancelled");
+        let unreadable = preview.unreadable;
         let damage = (!unreadable.slots.is_empty()).then(|| {
             unreadable.mark(&mut rendered.pixels, stride);
             Box::new(unreadable)
@@ -269,24 +298,38 @@ impl Tiles {
         r: Region,
         overlay: Option<Overlay>,
         stride: usize,
-        mut unreadable: Option<&mut Unreadable>,
+        mut preview: Option<&mut Preview<'_>>,
     ) -> Result<Rendered> {
-        let mut pixels = self.tile_at(r, stride, unreadable.as_deref_mut())?;
+        let progress = preview.as_ref().map(|p| &p.session.progress);
+        let mut pixels = self.tile_at(r, stride, preview.as_deref_mut(), || {
+            progress.is_some_and(Progress::cancelled)
+        })?;
         let values = if let Some(overlay) = overlay {
-            let preview = unreadable.is_some();
-            let allowed = unreadable
-                .filter(|errors| !errors.slots.is_empty())
-                .map(|errors| errors.slots.inverted());
+            let allowed = preview
+                .as_ref()
+                .filter(|p| !p.unreadable.slots.is_empty())
+                .map(|p| p.unreadable.slots.inverted());
             let scope = crate::overlay::Scope {
                 chunks: allowed.as_ref(),
+                progress,
                 ..Default::default()
             };
-            let values = overlay.read_scoped(&self.layers, r, scope)?;
+            let read = || overlay.read_scoped(&self.layers, r, scope);
+            let values = if let Some(p) = preview.as_mut()
+                && let Some(stamp) = p.stamp.take()
+                && !overlay.uses_custom_data()
+            {
+                p.session
+                    .rows
+                    .read(r, overlay.metric, &self.prefix, stamp, read)?
+            } else {
+                read()?
+            };
             let tile = crate::overlay::Tile {
                 layers: &self.layers,
                 region: r,
                 scope,
-                preview,
+                preview: preview.is_some(),
             };
             overlay.paint_at(&mut pixels, &values, stride, Some(tile))?;
             Some(values)
@@ -326,13 +369,14 @@ impl Tiles {
     }
 
     pub fn tile(&self, r: Region) -> Result<Vec<u8>> {
-        self.tile_at(r, 1, None)
+        self.tile_at(r, 1, None, || false)
     }
     fn tile_at(
         &self,
         r: Region,
         stride: usize,
-        mut unreadable: Option<&mut Unreadable>,
+        mut preview: Option<&mut Preview<'_>>,
+        cancelled: impl Fn() -> bool,
     ) -> Result<Vec<u8>> {
         ensure!(
             stride.is_power_of_two() && stride <= 16,
@@ -368,6 +412,9 @@ impl Tiles {
             && let Ok(pixels) = lz4_flex::block::decompress(&data, bytes)
             && pixels.len() == bytes
         {
+            if let Some(p) = preview {
+                p.stamp = Some(saved);
+            }
             return Ok(pixels);
         }
         let mut stamp = stamp;
@@ -377,15 +424,19 @@ impl Tiles {
             self.display,
             &mut stamp,
             &[stride],
-            unreadable.as_deref_mut(),
+            preview.as_deref_mut(),
+            cancelled,
         )?
         .remove(0);
         ensure!(
             matches_stamp(&stamp, &fingerprint(&path)?, &path, r)?,
             "region changed while rendering"
         );
-        if unreadable.is_some_and(|errors| !errors.slots.is_empty()) {
-            return Ok(pixels);
+        if let Some(p) = preview {
+            if !p.unreadable.slots.is_empty() {
+                return Ok(pixels);
+            }
+            p.stamp = Some(stamp.clone());
         }
         let packed = lz4_flex::block::compress(&pixels);
         if coarse {
@@ -422,7 +473,7 @@ pub(crate) fn render_levels(
     stamp: &mut String,
     levels: &[usize],
 ) -> Result<Vec<Vec<u8>>> {
-    render_levels_inner(region, r, display, stamp, levels, None)
+    render_levels_inner(region, r, display, stamp, levels, None, || false)
 }
 
 fn render_levels_inner(
@@ -431,7 +482,8 @@ fn render_levels_inner(
     display: Display,
     stamp: &mut String,
     levels: &[usize],
-    mut unreadable: Option<&mut Unreadable>,
+    mut preview: Option<&mut Preview<'_>>,
+    cancelled: impl Fn() -> bool,
 ) -> Result<Vec<Vec<u8>>> {
     #[derive(serde::Deserialize)]
     struct Version {
@@ -456,6 +508,7 @@ fn render_levels_inner(
     let mut available = reader.mask;
     let mut slots = reader.mask.indices();
     let (first, version) = loop {
+        ensure!(!cancelled(), "Preview cancelled");
         let Some(i) = slots.next() else {
             return Ok(levels
                 .iter()
@@ -467,10 +520,10 @@ fn render_levels_inner(
         match result {
             Ok(version) => break (i, version),
             Err(error) => {
-                let Some(errors) = unreadable.as_deref_mut() else {
+                let Some(p) = preview.as_deref_mut() else {
                     return Err(error);
                 };
-                errors.record(r, i, error);
+                p.unreadable.record(r, i, error);
                 available.set(i, false);
             }
         }
@@ -488,7 +541,10 @@ fn render_levels_inner(
         &options,
         display.view,
         levels,
-        reader.scan_order(available).map(|i| r.chunk(i)),
+        reader
+            .scan_order(available)
+            .take_while(|_| !cancelled())
+            .map(|i| r.chunk(i)),
         |x, z, out| {
             let (_, i) = Region::at(x, z);
             if i == first {
@@ -500,12 +556,69 @@ fn render_levels_inner(
             Ok(true)
         },
         |x, z, error| {
-            let Some(errors) = unreadable.as_deref_mut() else {
+            let Some(p) = preview.as_deref_mut() else {
                 return Err(error);
             };
-            errors.record(r, Region::at(x, z).1, error);
+            p.unreadable.record(r, Region::at(x, z).1, error);
             Ok(())
         },
     )?;
+    // The streaming renderer can finish normally with a truncated iterator.
+    // Reject that partial image before the SQLite write in tile_at.
+    ensure!(!cancelled(), "Preview cancelled");
     Ok(result.into_iter().map(|level| level.pixels).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn interrupted_stream_is_neither_cached_nor_reported_as_corrupt() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("world");
+        crate::fixture::generate(&root, 1, false)?;
+        let tiles = Tiles::open(&root, &tmp.path().join("test.sqlite"), Display::default())?;
+        let region = Region(0, 0);
+        for (stride, table) in [(16, "previews"), (1, "tiles")] {
+            let count = || {
+                tiles
+                    .db
+                    .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                        row.get::<_, i64>(0)
+                    })
+            };
+            let polls = Cell::new(0);
+            let mut preview = Preview {
+                session: &PreviewSession::default(),
+                unreadable: Unreadable::default(),
+                stamp: None,
+            };
+            // Stop after the first readable chunk and part of the streaming pass.
+            let result = tiles.tile_at(region, stride, Some(&mut preview), || {
+                polls.set(polls.get() + 1);
+                polls.get() >= 100
+            });
+            assert_eq!(result.unwrap_err().to_string(), "Preview cancelled");
+            assert!(polls.get() < 200);
+            assert!(preview.unreadable.slots.is_empty());
+            assert!(preview.stamp.is_none());
+            assert_eq!(count()?, 0);
+
+            let (tile, damage) = tiles.preview_at(region, None, stride)?;
+            assert!(damage.is_none());
+            assert_eq!(count()?, 1);
+            assert_eq!(tiles.render_at(region, None, stride)?.pixels, tile.pixels);
+            let cancelled = PreviewSession::default();
+            cancelled.progress.cancel();
+            assert!(
+                tiles
+                    .preview_tracked(region, None, stride, &cancelled)
+                    .is_err()
+            );
+            assert_eq!(count()?, 1);
+        }
+        Ok(())
+    }
 }
