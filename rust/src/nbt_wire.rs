@@ -259,15 +259,80 @@ pub(crate) fn encode_inputs<'a>(
         }
     }
     ensure!(
-        fastnbt::from_bytes::<Value>(&out)? == *value,
+        same_tags(&fastnbt::from_bytes::<Value>(&out)?, value),
         "edited NBT did not round-trip"
     );
     Ok(out)
 }
 
+// IEEE equality rejects identical NaNs and equates positive and negative zero.
+// On disk both the NaN payload and the sign of zero are significant.
+fn same_tags(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Float(a), Value::Float(b)) => a.to_bits() == b.to_bits(),
+        (Value::Double(a), Value::Double(b)) => a.to_bits() == b.to_bits(),
+        (Value::List(a), Value::List(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same_tags(x, y))
+        }
+        (Value::Compound(a), Value::Compound(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(key, x)| b.get(key).is_some_and(|y| same_tags(x, y)))
+        }
+        _ => left == right,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn round_trip_preserves_float_bits_when_editing_a_sibling() -> Result<()> {
+        let float = f32::from_bits(0x7fc0_0004);
+        let double = f64::from_bits(0xfff8_0000_0000_0042);
+        assert!(!same_tags(
+            &Value::Float(float),
+            &Value::Float(f32::from_bits(float.to_bits() + 1))
+        ));
+        assert!(!same_tags(&Value::Double(0.0), &Value::Double(-0.0)));
+        let mut value = fastnbt::nbt!({
+            "nested":[{"floats":[float, -0.0f32, f32::INFINITY], "double":double}],
+            "other":123,
+        });
+        let original = fastnbt::to_bytes(&value)?;
+        let Value::Compound(root) = &mut value else {
+            unreachable!()
+        };
+        root.insert("other".into(), Value::Int(456));
+        let bytes = encode(&value, &original)?;
+        let decoded: Value = fastnbt::from_bytes(&bytes)?;
+        let Value::Compound(root) = decoded else {
+            unreachable!()
+        };
+        assert_eq!(root["other"], Value::Int(456));
+        let Value::List(items) = &root["nested"] else {
+            unreachable!()
+        };
+        let Value::Compound(nested) = &items[0] else {
+            unreachable!()
+        };
+        let Value::Double(actual) = nested["double"] else {
+            unreachable!()
+        };
+        assert_eq!(actual.to_bits(), double.to_bits());
+        let Value::List(floats) = &nested["floats"] else {
+            unreachable!()
+        };
+        assert_eq!(floats.len(), 3);
+        for (got, expected) in floats.iter().zip([float, -0.0, f32::INFINITY]) {
+            let Value::Float(got) = got else {
+                unreachable!()
+            };
+            assert_eq!(got.to_bits(), expected.to_bits());
+        }
+        Ok(())
+    }
 
     #[test]
     fn keeps_named_root_and_typed_empty_lists_by_path() -> Result<()> {
