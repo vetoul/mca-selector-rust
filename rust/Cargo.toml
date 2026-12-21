@@ -8,7 +8,7 @@ publish = false
 [features]
 default = ["desktop"]
 windowed = ["desktop"]
-desktop = ["dep:unicode-segmentation", "dep:async-channel", "dep:clipboard-win", "dep:dunce", "dep:serde_json", "dep:image", "dep:gpui", "dep:gpui_platform", "dep:rfd", "dep:wgpu", "dep:pollster"]
+desktop = ["dep:windows", "dep:semver", "dep:futures-lite", "dep:unicode-segmentation", "dep:async-channel", "dep:clipboard-win", "dep:dunce", "dep:serde_json", "dep:image", "dep:gpui", "dep:gpui_platform", "dep:rfd", "dep:wgpu", "dep:pollster"]
 
 [dependencies]
 async-channel = { version = "2.5", optional = true }
@@ -44,6 +44,9 @@ pollster = { version = "0.4", optional = true }
 bytemuck = "1"
 
 [target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", optional = true, features = ["Foundation", "Storage_Streams", "Web_Http_Filters", "Web_Http_Headers"] }
+semver = { version = "1", optional = true }
+futures-lite = { version = "2", optional = true }
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 clipboard-win = { version = "5.5", features = ["std"], optional = true }
 dunce = { version = "1", optional = true }

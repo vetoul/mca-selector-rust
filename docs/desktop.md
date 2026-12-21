@@ -50,6 +50,10 @@ Use **Save CSV** (Ctrl+S) to keep a selection. The app warns before closing, swi
 
 ## Keyboard and mouse shortcuts
 
+Press **F1** on the welcome screen or map, or click **? F1** in the status bar. The panel shows the installed version, credits and common shortcuts. It reflects the **Java shortcuts** setting. **User guide** and **Credits** reveal the bundled files in Explorer. If the files are missing, the corresponding guide opens on GitHub in your default browser. Press **Esc** to close the panel.
+
+On Windows, **Check for updates** requests the public list of releases from GitHub. This only happens when you click it. The request contains no world names, paths or account credentials. Preview builds can see new previews as well as stable versions. Stable builds check for stable versions only. Click a newer version number to review the release in your browser. The app never downloads or installs an update on its own.
+
 | Control | Effect |
 |---|---|
 | Left drag, right drag | Add or subtract chunks. At low zoom, select whole regions. |
@@ -59,6 +63,7 @@ Use **Save CSV** (Ctrl+S) to keep a selection. The app warns before closing, swi
 | Ctrl+P | Save a PNG of the current map view, including visible selections, coordinates, markers and grids. |
 | Ctrl+G, Ctrl+0 | Jump to coordinates, reset zoom to 100% |
 | E | Open or close view settings |
+| F1 | Open or close the About panel and shortcut list |
 | F5 | Reindex the open dimension and refresh the map. Retains the camera, selection masks and undo history. Counts adjust to the new terrain. |
 | K | Cycle block coordinates through Dynamic, Edge, Grid and Off. Dynamic puts labels on the edges when zoomed out. |
 | M | Show structure starts. **View → Map** lists visible types and counts. Toggle individual types or restore all of them. |

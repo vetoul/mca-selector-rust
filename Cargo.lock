@@ -3163,6 +3163,7 @@ dependencies = [
  "fastnbt",
  "fastsnbt",
  "flate2",
+ "futures-lite",
  "gpui",
  "gpui_platform",
  "image",
@@ -3177,6 +3178,7 @@ dependencies = [
  "rfd",
  "rhai",
  "rusqlite",
+ "semver",
  "serde",
  "serde_json",
  "tempfile",
@@ -3184,6 +3186,7 @@ dependencies = [
  "unicode-segmentation",
  "uuid",
  "wgpu 29.0.4",
+ "windows 0.62.2",
  "windows-sys 0.61.2",
 ]
 

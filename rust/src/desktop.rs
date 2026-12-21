@@ -28,6 +28,8 @@ mod field_editor;
 mod field_preview;
 #[path = "filter_panel.rs"]
 mod filter_panel;
+#[path = "help.rs"]
+mod help;
 #[path = "history_panel.rs"]
 mod history_panel;
 #[path = "inputs.rs"]
@@ -84,6 +86,9 @@ mod ui_language;
 #[path = "ui_numbers.rs"]
 mod ui_numbers;
 use ui_numbers::formatted;
+#[cfg(windows)]
+#[path = "update_check.rs"]
+mod update_check;
 #[path = "welcome.rs"]
 mod welcome;
 #[path = "world_paths.rs"]
@@ -153,6 +158,7 @@ pub fn launch(
 
 #[derive(Clone, Copy)]
 enum Action {
+    Help,
     History,
     OpenRecent(usize),
     ClearHistory,
@@ -233,18 +239,41 @@ enum PointerMode {
     Pan,
 }
 
+#[derive(Clone, Copy, PartialEq, Default)]
+enum Sidebar {
+    #[default]
+    Main,
+    Languages,
+    Recent,
+    Help,
+}
+
+impl Sidebar {
+    fn after(self, action: Action) -> Self {
+        match action {
+            Action::Languages if self != Self::Languages => Self::Languages,
+            Action::History if self != Self::Recent => Self::Recent,
+            Action::Help if self != Self::Help => Self::Help,
+            Action::OpenRecent(_) | Action::ClearHistory if self == Self::Recent => self,
+            Action::SetLanguage(_) if self == Self::Languages => self,
+            _ => Self::Main,
+        }
+    }
+}
+
 struct Studio {
     focus: FocusHandle,
-    scroll: [ScrollHandle; 3],
+    scroll: [ScrollHandle; 4],
     scroll_drag: Option<panel_scroll::Drag>,
     jump_anchor: Option<ScrollAnchor>,
     tools: jobs::Tools,
     inspector: Option<Editor>,
     tags: tag_editor::Inputs,
     tools_open: bool,
-    history_open: bool,
+    sidebar: Sidebar,
+    #[cfg(windows)]
+    updates: help::Updates,
     recent: Vec<crate::recent::Recent>,
-    languages_open: bool,
     grab: Option<(i32, i32)>,
     world: Option<Arc<World>>,
     welcome_image: Option<Arc<RenderImage>>,
@@ -363,8 +392,9 @@ impl Studio {
             timing: trace.map(preview_timing::Timing::new),
             visible: Default::default(),
             coverage_cache: Default::default(),
-            history_open: false,
-            languages_open: false,
+            sidebar: Sidebar::Main,
+            #[cfg(windows)]
+            updates: Default::default(),
             grab: None,
             tx,
             inbox: VecDeque::new(),
@@ -523,7 +553,9 @@ impl Studio {
                         }
                         Ok(Update::History(items)) => {
                             self.recent = items;
-                            self.history_open = false;
+                            if self.sidebar == Sidebar::Recent {
+                                self.sidebar = Sidebar::Main;
+                            }
                             self.status = "Ready".into();
                         }
                         Ok(Update::Opened(world, history, csv)) => {
@@ -543,7 +575,9 @@ impl Studio {
                             self.filter.within = false;
                             self.filter.mode = Combine::Replace;
                             self.camera.fit(&world);
-                            self.history_open = false;
+                            if self.sidebar == Sidebar::Recent {
+                                self.sidebar = Sidebar::Main;
+                            }
                             self.status = "World ready".into();
                             self.accept_history(history);
                             self.accept_index(world);
@@ -834,15 +868,7 @@ impl Studio {
         self.editing = None;
         self.jump_anchor = None;
         self.focus.focus(win, cx);
-        if !matches!(action, Action::Languages | Action::SetLanguage(_)) {
-            self.languages_open = false;
-        }
-        if !matches!(
-            action,
-            Action::History | Action::OpenRecent(_) | Action::ClearHistory
-        ) {
-            self.history_open = false;
-        }
+        self.sidebar = self.sidebar.after(action);
         if let Some(t) = &mut self.timing {
             match action {
                 Action::Map(Control::ResetZoom) => t.transition("reset_zoom"),
@@ -852,7 +878,7 @@ impl Studio {
             }
         }
         match action {
-            Action::History => self.history_open = !self.history_open,
+            Action::History | Action::Languages | Action::Help => {}
             Action::OpenRecent(index) => {
                 if let Some(entry) = self.recent.get(index).cloned() {
                     self.start("Opening world…", move || {
@@ -863,10 +889,9 @@ impl Studio {
             Action::ClearHistory => self.start("Clearing history…", || {
                 Ok(Update::History(crate::recent::clear()?))
             }),
-            Action::Languages => self.languages_open = !self.languages_open,
             Action::SetLanguage(i) => {
                 if !self.busy {
-                    self.languages_open = false;
+                    self.sidebar = Sidebar::Main;
                     ui_language::set(i);
                     let lang = &crate::language::LANGUAGES[i];
                     self.start("Saving language…", move || {
@@ -1169,7 +1194,9 @@ impl Studio {
     }
     fn key(&mut self, e: &KeyDownEvent, win: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
-        if k.key == "escape" && self.writing.is_some() {
+        if k.key == "escape" && self.sidebar == Sidebar::Help && self.inspector.is_none() {
+            self.act(Action::Help, win, cx);
+        } else if k.key == "escape" && self.writing.is_some() {
             self.act(Action::CancelJob, win, cx);
         } else if self.editing.is_some() {
             self.type_key(k, win, cx);
@@ -1188,9 +1215,10 @@ impl Studio {
             }
         } else {
             let action = match k.key.as_str() {
+                "f1" if !k.modifiers.control && !k.modifiers.alt => Some(Action::Help),
                 "f5" if self.world.is_some() => Some(Action::Job(Command::Reload)),
-                "escape" if self.history_open => Some(Action::History),
-                "escape" if self.languages_open => Some(Action::Languages),
+                "escape" if self.sidebar == Sidebar::Recent => Some(Action::History),
+                "escape" if self.sidebar == Sidebar::Languages => Some(Action::Languages),
                 "escape" if self.scan.is_some() => Some(Action::CancelJob),
                 "escape"
                     if self.tools_open && self.tools.offset.is_none() && self.changes.is_some() =>
@@ -1516,7 +1544,7 @@ impl Render for Studio {
                         "▾"
                     },
                     Action::History,
-                    self.history_open,
+                    self.sidebar == Sidebar::Recent,
                 ))
             })
             .when(loaded, |d| {
@@ -1536,7 +1564,7 @@ impl Render for Studio {
                     &crate::language::LANGUAGES[ui_language::current()].code[..2]
                 },
                 Action::Languages,
-                self.languages_open,
+                self.sidebar == Sidebar::Languages,
             ))
             .child(div().flex_1())
             .when(loaded, |top| {
@@ -1571,9 +1599,11 @@ impl Render for Studio {
                 .child(button(cx, "+", Action::Zoom(1.4), false))
                 .child(button(cx, "Fit", Action::Fit, false))
             });
-        let side = if self.languages_open {
+        let side = if self.sidebar == Sidebar::Help {
+            self.help_panel(cx).into_any_element()
+        } else if self.sidebar == Sidebar::Languages {
             self.languages(cx).into_any_element()
-        } else if !self.recent.is_empty() && (self.history_open || !loaded) {
+        } else if !self.recent.is_empty() && (self.sidebar == Sidebar::Recent || !loaded) {
             self.history_panel(cx).into_any_element()
         } else if !loaded {
             div().into_any_element()
@@ -1626,7 +1656,8 @@ impl Render for Studio {
                             "Chunk mode"
                         },
                     )))
-            });
+            })
+            .child(self.help_button(cx));
         div()
             .size_full()
             .flex()

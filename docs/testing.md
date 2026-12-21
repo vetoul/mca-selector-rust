@@ -8,6 +8,10 @@ Independent checks include Java 2.9 CSV comparisons, cross-codec reads, renderer
 
 ## Desktop workflows
 
+To check the F1 panel on a Windows GPU, run `cargo test --release --locked --bin mca-selector compact_help_in_every_language -- --ignored --nocapture`. The test opens a hidden 880 × 680 window in all 19 languages and checks selection and map bounds with a generated world in seven languages. Set `MCA_SELECTOR_HELP_FRAMES` to an unused folder path to save the frames for inspection. No desktop pixels are captured.
+
+The default suite tests version comparisons offline. To request the public Windows release list from GitHub, run `cargo test --release --locked --bin mca-selector live_release_check -- --ignored --nocapture`. This checks the request and response parser without opening a browser or downloading a package.
+
 To verify both filter outputs, generate a fixture with `-m fixture --side 4 --terrain -o Isles`. Open it and use the default `InhabitedTime < 1200` filter with radius zero and **Search inside selection** off. Choose **Export matches** and **Save copy without matches** with separate new paths. Run `python scripts/validate_filter_outputs.py Isles EXPORTED_PATH TRIMMED_PATH`. The script verifies the 1,634 matches, the 14,750 retained chunks, the original compressed bytes and timestamps, and the copied level metadata.
 
 To check the field editor, generate a new fixture with `-m fixture --side 1 --terrain -o GuiFields`. Run the default filter with radius zero on the entire fixture, then open **Tools → Edit fields**. Set InhabitedTime to 1200 and add LastUpdate with value 56789. Choose **Use fields**, then **Save edited copy** to a new folder. Run `python scripts/validate_field_output.py GuiFields EDITED_PATH` with nbtlib and NumPy. It checks both long values on 85 selected chunks, the other tags, all 939 untouched payloads, timestamps and level.dat.

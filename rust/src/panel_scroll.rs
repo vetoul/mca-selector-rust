@@ -7,6 +7,7 @@ pub(super) enum Panel {
     Selection,
     Tools,
     View,
+    Help,
 }
 
 impl Panel {
@@ -15,6 +16,7 @@ impl Panel {
             Self::Selection => "sidebar",
             Self::Tools => "tools",
             Self::View => "view-settings",
+            Self::Help => "help-panel",
         }
     }
 }
