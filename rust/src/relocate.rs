@@ -2,7 +2,7 @@
 //! Coordinates in block palettes, command strings and unknown mod tags remain opaque.
 use crate::{
     sections::Sections,
-    selection::{Region, Selection},
+    selection::{Mask, Region, Selection},
     world::World,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -56,6 +56,15 @@ impl Mapping {
     }
 }
 
+// Import destinations and origins are always concrete, non-inverted masks.
+fn merge(selection: &mut Selection, r: Region, mask: Mask) {
+    debug_assert!(!selection.inverted);
+    if !mask.is_empty() {
+        let entry = selection.regions.entry(r).or_default();
+        *entry = entry.union(mask);
+    }
+}
+
 fn dimensions(src: &World, dst: &World) -> Option<(String, String)> {
     Some((
         src.dimensions.get(src.dimension)?.0.clone(),
@@ -89,9 +98,9 @@ impl<'a> Transfer<'a> {
         progress: &crate::operations::WriteProgress,
     ) -> Result<Self> {
         let mut targets = Selection::default();
-        for (&r, &present) in &source.regions {
+        progress.check()?;
+        for (r, mask) in source.selection_masks(sel) {
             progress.check()?;
-            let mask = present.intersect(sel.mask(r));
             if mask.is_empty() {
                 continue;
             }
@@ -103,19 +112,24 @@ impl<'a> Transfer<'a> {
                 targets.set_mask(r, add);
                 continue;
             }
-            for i in mask.indices() {
-                let (x, z) = r.chunk(i);
-                let a = x.checked_add(delta.0).context("X overflow")?;
-                let b = z.checked_add(delta.1).context("Z overflow")?;
-                ensure!(
-                    a.unsigned_abs() <= 1_875_000 && b.unsigned_abs() <= 1_875_000,
-                    "target outside Minecraft block range"
-                );
-                let (to, j) = Region::at(a, b);
-                if overwrite || !dst.regions.get(&to).is_some_and(|m| m.contains(j)) {
-                    targets.set(a, b, true);
+            // Validate the actual selection, not empty space in an edge region.
+            if let Some((lo, hi)) = mask.bounds() {
+                for slot in [lo, hi] {
+                    let (x, z) = r.chunk(slot);
+                    let a = x.checked_add(delta.0).context("X overflow")?;
+                    let b = z.checked_add(delta.1).context("Z overflow")?;
+                    ensure!(
+                        a.unsigned_abs() <= 1_875_000 && b.unsigned_abs() <= 1_875_000,
+                        "target outside Minecraft block range"
+                    );
                 }
             }
+            mask.translated(r, delta, |to, mut part| {
+                if !overwrite && let Some(existing) = dst.regions.get(&to) {
+                    part = part.intersect(existing.inverted());
+                }
+                merge(&mut targets, to, part);
+            });
         }
         Ok(Self {
             source,
@@ -138,9 +152,17 @@ impl<'a> Transfer<'a> {
         let mut from = Selection::default();
         for (&r, m) in &self.targets.regions {
             progress.check()?;
-            for slot in m.indices() {
-                let (x, z) = self.origin(r.chunk(slot));
-                from.set(x, z, true);
+            match self.mapping {
+                Mapping::Translate((dx, dz)) => {
+                    // Only offsets with an in-range destination can reach here.
+                    m.translated(r, (-dx, -dz), |to, part| merge(&mut from, to, part));
+                }
+                Mapping::Swap(..) => {
+                    for slot in m.indices() {
+                        let (x, z) = self.origin(r.chunk(slot));
+                        from.set(x, z, true);
+                    }
+                }
             }
         }
         Ok(from)

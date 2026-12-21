@@ -1,10 +1,11 @@
-"""Compare zero-offset imports of a generated ZLIB terrain world.
+"""Compare original or shifted imports of a generated ZLIB terrain world.
 
 The reference editor requires at least one region in the destination.
 Every trial gets a fresh directory with the same empty region. Setup and
 verification are outside the timer. Requires nbtlib and NumPy.
 """
 import argparse
+from functools import lru_cache
 from hashlib import sha256
 from itertools import permutations
 import os
@@ -57,7 +58,44 @@ def peak_mib(process):
     return usage.peak / 2**20
 
 
-def run(label, command, source, expected, verified):
+def location(name, slot, dx, dz):
+    _, rx, rz, _ = name.split(".")
+    x = int(rx) * 32 + slot % 32 + dx
+    z = int(rz) * 32 + slot // 32 + dz
+    return f"r.{x // 32}.{z // 32}.mca", (z % 32) * 32 + x % 32, x, z
+
+
+def shifted_slots(files, offset):
+    result = {}
+    for path in files:
+        for slot, _, _ in records(path):
+            name, i, _, _ = location(path.name, slot, *offset)
+            result.setdefault(name, set()).add(i)
+    return result
+
+
+def verify_shifted(source, output, name, slots, offset):
+    # At most four source files overlap one translated destination.
+    @lru_cache(maxsize=4)
+    def chunks(filename):
+        return {i: (ts, raw) for i, ts, raw in records(source / "region" / filename)}
+
+    dx, dz = offset
+    seen = set()
+    for i, ts, raw in records(output / "region" / name):
+        old_name, old_i, x, z = location(name, i, -dx, -dz)
+        old_ts, old_raw = chunks(old_name)[old_i]
+        assert ts == old_ts, (name, i, "timestamp")
+        expected = parse(old_raw)
+        assert (expected["xPos"], expected["zPos"]) == (x, z)
+        for tag, value in (("xPos", x + dx), ("zPos", z + dz)):
+            expected[tag] = type(expected[tag])(value)
+        assert canonical(parse(raw)) == canonical(expected), (name, i, "NBT")
+        seen.add(i)
+    assert seen == slots, (name, seen ^ slots)
+
+
+def run(label, command, source, expected, verified, offset):
     with tempfile.TemporaryDirectory(prefix="mca-import-") as temp:
         base = Path(temp) / "destination"
         (base / "region").mkdir(parents=True)
@@ -67,6 +105,8 @@ def run(label, command, source, expected, verified):
         output = base if label == "java" else Path(temp) / "copy"
         args = [*command, "-m", "import", "-w", base, "--source-world", source,
                 "--process-threads", "4", "--write-threads", "2"]
+        if offset:
+            args += ["--x-offset", str(offset[0]), "--z-offset", str(offset[1])]
         if label != "java":
             args += ["-o", output]
         start = perf_counter()
@@ -88,7 +128,13 @@ def run(label, command, source, expected, verified):
         for name, fingerprint in actual.items():
             # Both Java and Rust may emit different compressed streams.
             # Check each distinct representation once against the input.
-            if fingerprint == expected[name] or (name, fingerprint) in verified:
+            if (name, fingerprint) in verified:
+                continue
+            if offset:
+                verify_shifted(source, output, name, expected[name], offset)
+                verified.add((name, fingerprint))
+                continue
+            if fingerprint == expected[name]:
                 continue
             old = records(source / "region" / name)
             new = records(output / "region" / name)
@@ -136,6 +182,8 @@ def main():
                         help="compare two Rust builds and skip Java")
     parser.add_argument("--sparse", action="store_true",
                         help="import the even slots from shuffled copies of full regions")
+    parser.add_argument("--offset", type=int, nargs=2, metavar=("X", "Z"),
+                        help="shift chunks and verify the destination slots, timestamps and NBT")
     parser.add_argument("--runs", type=int, default=6)
     args = parser.parse_args()
     if args.runs < 1 or (args.baseline_only and args.baseline is None):
@@ -152,9 +200,13 @@ def main():
 
 def compare(args, source, per_region):
     files = sorted((source / "region").glob("r.*.*.mca"))
-    expected = {p.name: digest(p) for p in files}
+    original = {p.name: digest(p) for p in files}
+    expected = shifted_slots(files, args.offset) if args.offset else original
     assert files and all(sum(1 for _ in records(p)) == per_region for p in files)
     print(f"Generated terrain fixture, {len(files) * per_region} chunks")
+    if args.offset:
+        print(f"Offset {args.offset}, expecting {sum(map(len, expected.values()))} chunks "
+              f"in {len(expected)} regions")
     commands = {"rust": [args.rust.resolve()]}
     if not args.baseline_only:
         java = java_runtime()
@@ -168,14 +220,14 @@ def compare(args, source, per_region):
     orders = list(permutations(commands))
     for pair in range(args.runs + 1):
         for name in orders[(pair - 1) % len(orders)]:
-            ms, peak = run(name, commands[name], source, expected, verified)
+            ms, peak = run(name, commands[name], source, expected, verified, args.offset)
             working_set = f", {peak:.2f} MiB" if peak is not None else ""
             print(f"{pair} {name} {ms:.2f} ms{working_set}, verified", flush=True)
             if pair:
                 values[name].append(ms)
                 if peak is not None:
                     memory[name].append(peak)
-    assert expected == {p.name: digest(p) for p in (source / "region").glob("r.*.*.mca")}
+    assert original == {p.name: digest(p) for p in (source / "region").glob("r.*.*.mca")}
     print("Median ms", {name: round(median(samples), 2) for name, samples in values.items()})
     if all(memory.values()):
         print("Peak MiB (median)", {name: round(median(samples), 2) for name, samples in memory.items()})

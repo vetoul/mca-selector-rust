@@ -82,6 +82,48 @@ impl Mask {
             bottom * 32 + 31 - columns.leading_zeros() as usize,
         ))
     }
+    /// Visit up to four destination regions for a chunk offset. Split the
+    /// horizontal shift at each 32-bit row so bits never bleed into the next Z.
+    pub fn translated(
+        self,
+        region: Region,
+        (dx, dz): (i32, i32),
+        mut visit: impl FnMut(Region, Self),
+    ) {
+        let base = Region(region.0 + (dx >> 5), region.1 + (dz >> 5));
+        let (sx, sz) = ((dx & 31) as usize, (dz & 31) as usize);
+        if sx == 0 && sz == 0 {
+            if !self.is_empty() {
+                visit(base, self);
+            }
+            return;
+        }
+
+        let mut parts = [Self::default(); 4];
+        for (i, pair) in self.0.into_iter().enumerate() {
+            if pair == 0 {
+                continue;
+            }
+            for half in 0..2 {
+                let row = (pair >> (half * 32)) as u32;
+                let moved = u64::from(row) << sx;
+                let z = i * 2 + half + sz;
+                let left = (z >> 5) * 2;
+                let word = (z & 31) / 2;
+                let shift = (z & 1) * 32;
+                parts[left].0[word] |= (moved & 0xffff_ffff) << shift;
+                parts[left + 1].0[word] |= (moved >> 32) << shift;
+            }
+        }
+        for (index, part) in parts.into_iter().enumerate() {
+            if !part.is_empty() {
+                visit(
+                    Region(base.0 + (index & 1) as i32, base.1 + (index >> 1) as i32),
+                    part,
+                );
+            }
+        }
+    }
     pub fn indices(self) -> impl Iterator<Item = usize> {
         self.0.into_iter().enumerate().flat_map(|(word, mut n)| {
             std::iter::from_fn(move || {

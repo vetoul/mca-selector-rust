@@ -287,19 +287,33 @@ impl World {
                 .iter()
                 .any(|layer| parent.starts_with(self.layers.dir(layer)))
     }
+    /// Walk the smaller map where possible. Keep empty intersections visible
+    /// to callers so long-running operations can check for cancellation.
+    pub(crate) fn selection_masks<'a>(
+        &'a self,
+        selection: &'a Selection,
+    ) -> impl Iterator<Item = (Region, Mask)> + 'a {
+        let (scan, lookup) = if !selection.inverted && selection.regions.len() < self.regions.len()
+        {
+            (&selection.regions, &self.regions)
+        } else {
+            (&self.regions, &selection.regions)
+        };
+        let inverted = selection.inverted;
+        scan.iter().map(move |(&r, &mask)| {
+            let other = lookup.get(&r).copied().unwrap_or_default();
+            (
+                r,
+                mask.intersect(if inverted { other.inverted() } else { other }),
+            )
+        })
+    }
+
     pub fn selected(&self, selection: &Selection) -> Selection {
         let mut out = Selection::default();
-        // For a few selected chunks, membership lookups avoid walking
-        // every indexed region when opening Tools or the NBT inspector.
-        if !selection.inverted && selection.regions.len() < self.regions.len() {
-            for (&r, &mask) in &selection.regions {
-                if let Some(present) = self.regions.get(&r) {
-                    out.set_mask(r, mask.intersect(*present));
-                }
-            }
-        } else {
-            for (&r, &mask) in &self.regions {
-                out.set_mask(r, mask.intersect(selection.mask(r)));
+        for (r, mask) in self.selection_masks(selection) {
+            if !mask.is_empty() {
+                out.regions.insert(r, mask);
             }
         }
         out
