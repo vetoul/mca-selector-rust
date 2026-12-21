@@ -638,7 +638,7 @@ fn compact_errors_in_every_language() -> Result<()> {
     compact_window("MCA_SELECTOR_ERROR_FRAMES", |cx, handle, output| {
         let temp = tempfile::tempdir()?;
         let dir = temp.path().join("Isles");
-        mca_selector::fixture::generate(&dir, 1, false)?;
+        mca_selector::fixture::generate(&dir, 1, true)?;
         let world = Arc::new(World::open(&dir)?);
         let mut selection = Selection::default();
         selection.set(0, 0, true);
@@ -646,13 +646,33 @@ fn compact_errors_in_every_language() -> Result<()> {
         for (i, lang) in crate::language::LANGUAGES.iter().enumerate() {
             cx.update_window(handle, |root, window, cx| -> Result<()> {
                 let studio = root.downcast::<Studio>().unwrap();
-                for screen in ["map", "nbt"] {
-                    studio.update(cx, |s, _| {
+                for screen in ["map", "nbt", "packed"] {
+                    studio.update(cx, |s, cx| {
                         ui_language::set(i);
                         s.map.style.level = 1;
                         s.accept_index(world.clone());
                         s.camera.fit(&world);
-                        s.inspector = (screen == "nbt").then(|| Editor::new(doc.clone()));
+                        s.inspector = (screen != "map").then(|| Editor::new(doc.clone()));
+                        if screen == "packed" {
+                            for part in ["sections", "0", "block_states", "data"] {
+                                s.tags.index = part.into();
+                                s.tag_action(Tool::Jump);
+                                s.tag_action(Tool::Child);
+                                assert!(!s.error, "{}", s.status);
+                            }
+                            s.tags.bits = "5".into();
+                            s.tag_action(Tool::Split(true));
+                            s.tags.index = "12".into();
+                            s.tag_action(Tool::Jump);
+                            s.key(&key("ctrl-c"), window, cx);
+                            assert!(s.error && s.status.contains(tr("Raw")), "{}", s.status);
+                            s.tags.value = "32".into();
+                            s.edit(Field::Value);
+                            s.key(&key("enter"), window, cx);
+                            assert!(s.error && s.status.contains("31"), "{}", s.status);
+                            assert!(!s.inspector.as_ref().unwrap().dirty());
+                            return;
+                        }
                         s.status = if screen == "map" {
                             "Select exactly two existing chunks to swap".into()
                         } else {

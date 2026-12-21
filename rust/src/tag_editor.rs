@@ -17,6 +17,27 @@ fn scalar(v: &Value) -> Result<String> {
         fastsnbt::to_string(v)?
     })
 }
+fn packing(width: &str, overlap: bool) -> Result<Packing> {
+    let bits = width
+        .trim()
+        .parse()
+        .map_err(|_| anyhow::anyhow!("Enter a width between 1 and 64"))?;
+    Packing::new(bits, overlap)
+}
+
+fn packed_value(layout: Packing, width: &str, text: &str) -> Result<u64> {
+    ensure!(
+        packing(width, layout.overlap())? == layout,
+        "Apply the new bit width first"
+    );
+    layout.parse(text).map_err(|_| {
+        anyhow::anyhow!(
+            tr("Enter a whole number from 0 to {max}")
+                .replace("{max}", &layout.max_value().to_string())
+        )
+    })
+}
+
 fn entries(n: usize) -> String {
     if ui_language::current() != 0 {
         format!("{}  {}", tr("Entries"), formatted(n as u64))
@@ -218,6 +239,19 @@ impl Editor {
                 .is_ok_and(|v| matches!(v.as_ref(), Value::Compound(_)))
     }
 
+    fn require_raw(&self) -> Result<()> {
+        ensure!(
+            self.packing.is_none(),
+            "{}",
+            tr("Switch to {raw} to edit or copy tags").replace("{raw}", tr("Raw"))
+        );
+        Ok(())
+    }
+
+    pub(super) fn overlap(&self) -> bool {
+        self.packing.is_some_and(Packing::overlap)
+    }
+
     pub(super) fn can_set(&self) -> bool {
         self.selected.is_some()
             && (self.packing.is_some()
@@ -291,12 +325,7 @@ impl Editor {
                     ),
                     "Open a long array first"
                 );
-                let layout = Packing::new(
-                    bits.trim()
-                        .parse()
-                        .map_err(|_| anyhow::anyhow!("Enter a width between 1 and 64"))?,
-                    overlap,
-                )?;
+                let layout = packing(bits, overlap)?;
                 self.reset();
                 self.packing = Some(layout);
             }
@@ -360,7 +389,7 @@ impl Editor {
                 return Ok(());
             }
             Tool::Copy | Tool::Cut => {
-                ensure!(self.packing.is_none(), "Switch to raw words to copy tags");
+                self.require_raw()?;
                 let tag = self.doc.copy_tag(self.layer, &self.select_path()?)?;
                 if matches!(tool, Tool::Cut) {
                     self.apply(Tool::Remove, input)?;
@@ -370,7 +399,7 @@ impl Editor {
                 return Ok(());
             }
             Tool::Paste => {
-                ensure!(self.packing.is_none(), "Switch to raw words to paste tags");
+                self.require_raw()?;
                 let tag = self.clipboard.as_ref().context("Copy a tag first")?;
                 let (target, after) = self.paste_target()?;
                 let before = self.snapshot();
@@ -397,30 +426,17 @@ impl Editor {
                 self.selected = None;
             }
             _ => {
+                if !matches!(tool, Tool::Set) {
+                    self.require_raw()?;
+                }
                 let previous = self.snapshot();
                 if let Tool::Move(from, to) = tool {
-                    ensure!(
-                        self.packing.is_none(),
-                        "Switch to raw words to move entries"
-                    );
                     self.doc.move_row(self.layer, &self.path, from, to)?;
                 } else if let Some(layout) = self.packing {
-                    ensure!(
-                        matches!(tool, Tool::Set),
-                        "Switch to raw words for structural edits"
-                    );
-                    ensure!(
-                        bits.trim().parse::<usize>().ok() == Some(layout.bits()),
-                        "Apply the new width with Padded or Overlap first"
-                    );
                     let index = self.selected.as_ref().context("Select a field")?.parse()?;
-                    self.doc.set_bits(
-                        self.layer,
-                        &self.path,
-                        layout,
-                        index,
-                        layout.parse(text)?,
-                    )?;
+                    let value = packed_value(layout, bits, text)?;
+                    self.doc
+                        .set_bits(self.layer, &self.path, layout, index, value)?;
                 } else {
                     let mut path = self.path.clone();
                     if !matches!(tool, Tool::Insert) {
@@ -791,7 +807,7 @@ impl Studio {
                             cx,
                             "Overlap",
                             Action::Tag(Tool::Split(true)),
-                            state.packing.is_some_and(Packing::overlap),
+                            state.overlap(),
                         )),
                 );
         }
@@ -819,6 +835,8 @@ impl Studio {
                     }),
             );
         if let Some(layout) = state.packing {
+            let invalid = state.selected.is_some()
+                && packed_value(layout, &self.tags.bits, &self.tags.value).is_err();
             let info = if ui_language::current() == 0 {
                 format!(
                     "Enter a number from 0 to {}. Only these {} bits will change.",
@@ -836,9 +854,14 @@ impl Studio {
             controls = controls
                 .child(label("UNSIGNED VALUE"))
                 .child(self.entry(cx, Field::Value))
-                .child(div().text_color(rgb(MUTED)).text_size(px(12.)).child(info))
+                .child(
+                    div()
+                        .text_color(rgb(if invalid { 0xffaaaa } else { MUTED }))
+                        .text_size(px(12.))
+                        .child(info),
+                )
                 .when(state.selected.is_some(), |d| {
-                    d.child(button(cx, "Set field", Action::Tag(Tool::Set), true))
+                    d.child(button(cx, "Set field", Action::Tag(Tool::Set), !invalid))
                 });
         } else {
             let help = if ui_language::current() == 0 {
@@ -1072,6 +1095,109 @@ mod tests {
             cx.simulate_keystrokes(shortcut);
             view.read_with(cx, |v, _| check(v, present));
         }
+    }
+
+    #[gpui::test]
+    fn enter_on_width_preserves_overlapping_fields(cx: &mut TestAppContext) {
+        use super::Field;
+        use fastnbt::Value;
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("sample");
+        fixture::generate(&source, 1, true).unwrap();
+        let world = World::open(&source).unwrap();
+        let mut selection = Selection::default();
+        selection.set(0, 0, true);
+        let mut editor = Editor::new(Document::open(&world, &selection).unwrap());
+        editor.path = ["sections", "0", "block_states", "data"]
+            .map(String::from)
+            .to_vec();
+        let words = |state: &Editor| {
+            let data = state.doc.get("region", &state.path).unwrap();
+            let Value::LongArray(a) = data.as_ref() else {
+                panic!("missing long array")
+            };
+            a.to_vec()
+        };
+        let original = words(&editor);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut studio = Studio::empty(None, window, cx);
+            studio.world = Some(Arc::new(world));
+            studio.inspector = Some(editor);
+            studio.tag_action(Tool::Split(true));
+            studio.edit(Field::BitWidth);
+            studio
+        });
+        cx.simulate_input("5");
+        cx.simulate_keystrokes("enter");
+        // Five-bit field 12 spans bits 60..63 of word 0 and bit 0 of word 1.
+        let mut expected = original.clone();
+        expected[0] ^= 0xf000_0000_0000_0000u64 as i64;
+        expected[1] ^= 1;
+        let old = ((original[0] as u64) >> 60) | ((original[1] as u64 & 1) << 4);
+        view.update(cx, |s, cx| {
+            let state = s.inspector.as_ref().unwrap();
+            assert_eq!(state.packing, Some(super::Packing::new(5, true).unwrap()));
+            assert!(!state.dirty());
+            s.tag_action(Tool::Row(12));
+            assert_eq!(s.tags.value, old.to_string());
+            s.edit(Field::Value);
+            cx.notify();
+        });
+        cx.simulate_input("32");
+        cx.simulate_keystrokes("enter");
+        view.update(cx, |s, cx| {
+            let state = s.inspector.as_ref().unwrap();
+            assert!(s.error && s.status.contains("31"), "{}", s.status);
+            assert_eq!(words(state), original);
+            assert!(!state.dirty());
+            s.edit(Field::Value);
+            cx.notify();
+        });
+        cx.simulate_input(&(old ^ 31).to_string());
+        cx.simulate_keystrokes("enter");
+        view.read_with(cx, |s, _| {
+            assert!(!s.error, "{}", s.status);
+            assert_eq!(words(s.inspector.as_ref().unwrap()), expected);
+        });
+        cx.simulate_keystrokes("ctrl-z");
+        view.read_with(cx, |s, _| {
+            assert_eq!(words(s.inspector.as_ref().unwrap()), original)
+        });
+    }
+
+    #[test]
+    fn packed_input_limits_are_localized_and_exact() -> anyhow::Result<()> {
+        use super::{Packing, packed_value, tr, ui_language};
+        for (i, lang) in crate::language::LANGUAGES.iter().enumerate() {
+            ui_language::set(i);
+            for (bits, overlap) in [(1, false), (5, true), (64, true)] {
+                let layout = Packing::new(bits, overlap)?;
+                let width = bits.to_string();
+                let max = layout.max_value().to_string();
+                assert_eq!(packed_value(layout, &width, &max)?, layout.max_value());
+                for invalid in ["", "-1", "0xFF", "18446744073709551616"] {
+                    let message = packed_value(layout, &width, invalid)
+                        .unwrap_err()
+                        .to_string();
+                    assert!(
+                        message.contains(&max) && !message.contains('{'),
+                        "{} {message}",
+                        lang.code
+                    );
+                    assert_eq!(message.starts_with("Enter a whole number"), i == 0);
+                }
+                for bad in ["0", "65", "?"] {
+                    assert_eq!(
+                        packed_value(layout, bad, "0").unwrap_err().to_string(),
+                        "Enter a width between 1 and 64"
+                    );
+                }
+                let pending = packed_value(layout, "2", "0").unwrap_err().to_string();
+                assert_eq!(tr(&pending) == "Apply the new bit width first", i == 0);
+            }
+        }
+        ui_language::set(0);
+        Ok(())
     }
 
     #[test]

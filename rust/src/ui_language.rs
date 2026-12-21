@@ -515,6 +515,9 @@ mod tests {
                 &["Ctrl+"][..],
             ),
             ("VALUE IN SNBT", &["SNBT"][..]),
+            ("Enter a whole number from 0 to {max}", &["0", "{max}"][..]),
+            ("Input exceeds {max} characters", &["{max}"][..]),
+            ("Switch to {raw} to edit or copy tags", &["{raw}"][..]),
         ] {
             for (i, lang) in LANGUAGES.iter().enumerate().skip(1) {
                 let translated = Text::load(i).labels[source];

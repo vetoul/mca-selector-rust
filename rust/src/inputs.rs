@@ -187,7 +187,8 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         if let Err(max) = result {
-            self.status = format!("Input exceeds {max} characters");
+            self.status =
+                tr("Input exceeds {max} characters").replace("{max}", &formatted(max as u64));
             self.error = true;
         } else {
             win.notify_text_input_changed(&self.focus);
@@ -220,7 +221,10 @@ impl Studio {
                     self.act(Action::Tag(Tool::Rename), win, cx)
                 }
             }
-            Field::BitWidth => self.act(Action::Tag(Tool::Split(false)), win, cx),
+            Field::BitWidth => {
+                let overlap = self.inspector.as_ref().is_some_and(Editor::overlap);
+                self.act(Action::Tag(Tool::Split(overlap)), win, cx);
+            }
             Field::TagIndex => self.act(Action::Tag(Tool::Jump), win, cx),
             Field::Value => {
                 if self.inspector.as_ref().is_some_and(Editor::can_set) {
