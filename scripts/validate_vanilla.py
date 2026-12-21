@@ -315,6 +315,7 @@ def generate_grids(root, exe, release):
     if version >= 5116:
         generate_retrogen(root / "retrogen", exe, version)
         generate_grid_imports(root / "retrogen", exe, version)
+        generate_pending_air(root / "retrogen", exe, version)
 
 
 def generate_grid_imports(root, exe, version):
@@ -341,15 +342,31 @@ def generate_grid_imports(root, exe, version):
     paste(expanded, coarse, reduced)
     paste(fine, coarse, rejected, invalid=True)
 
+    source_bytes = (coarse / REGION).read_bytes()
+    completed = root / "completed"
+    run(exe, "-m", "change", "-w", coarse, "-o", completed, "--fields", "Status=minecraft:full")
+    run(exe, "-m", "change", "-w", completed, "-o", root / "rewound",
+        "--fields", "Status=minecraft:noise_biomes")
+    run(exe, "-m", "change", "-w", coarse, "-o", root / "unchanged",
+        "--fields", "PreventRetrogen=true")
+    assert (coarse / REGION).read_bytes() == (root / "unchanged" / REGION).read_bytes() == source_bytes
+
+    source_bytes = (fine / REGION).read_bytes()
+    output = root / "lossy-status"
+    result = subprocess.run([exe, "-m", "change", "-w", fine, "-o", output,
+                             "--fields", "Status=minecraft:noise_biomes"], capture_output=True, timeout=90)
+    assert result.returncode and b"biome detail would be lost" in result.stderr, result
+    assert not output.exists() and (fine / REGION).read_bytes() == source_bytes
+
 
 def check_grid_imports(root):
-    for name, status, field, side in [("expanded", "full", "biomes", 16),
-                                      ("reduced", "noise_biomes", "noise_biomes", 4)]:
+    for name, side in [("expanded", 16), ("reduced", 4), ("completed", 16), ("rewound", 4)]:
+        status, field = ("full", "biomes") if side == 16 else ("noise_biomes", "noise_biomes")
         for suffix in ("", "-resaved"):
             record, = records(root / (name + suffix) / REGION)
             chunk = parse(record[2])
             assert chunk["status"] == "minecraft:" + status
-            if side == 4:
+            if name == "reduced":
                 assert chunk["retrogen"]["statuses_to_rerun"] == ["minecraft:biomes"]
             else:
                 assert "retrogen" not in chunk
@@ -363,7 +380,37 @@ def check_grid_imports(root):
                 expected = grids.BIOMES[(x // block + 3 * (z // block) + y // block) % 5]
                 index = int(grid["data"][i // 21]) >> (3 * (i % 21)) & 7
                 assert grid["palette"][index] == "minecraft:" + expected, (name, suffix, x, y, z)
-    print("Verified all 4,096 expanded and 64 reduced biome cells before and after Minecraft resaved them")
+    print("Verified 4,096 expanded and 64 reduced cells for imports and status edits before and after saving")
+
+
+def generate_pending_air(root, exe, version):
+    rows = nbt.List([nbt.Compound(Y=nbt.Byte(y), noise_biomes=grids.section(4, ["desert"])["biomes"])
+                     for y in (-4, -2)])
+    rows.append(nbt.Compound(Y=nbt.Byte(-1), SkyLight=nbt.ByteArray([0] * 2048)))
+    job = nbt.Compound(target_status=nbt.String("minecraft:full"),
+                       statuses_to_rerun=nbt.List([nbt.String("minecraft:biomes")]))
+    tag = nbt.File(dict(DataVersion=nbt.Int(version), xPos=nbt.Int(0), zPos=nbt.Int(0), yPos=nbt.Int(-4),
+                        status=nbt.String("minecraft:noise_biomes"), retrogen=job, sections=rows))
+    src, out = root / "sparse", root / "filled"
+    file, before = put(src, "region", tag, (0, 0))
+    run(exe, "-m", "change", "-w", src, "-o", out, "--fields", 'ReplaceBlocks="air=glass"')
+    assert file.read_bytes() == before
+    record, = records(out / REGION)
+    marker, = (s for s in parse(record[2])["sections"] if s["Y"] == -1)
+    assert canonical(marker) == canonical(nbt.Compound(Y=nbt.Byte(-1)))
+
+
+def check_pending_air(root):
+    for name in ("filled", "filled-resaved"):
+        record, = records(root / name / REGION)
+        tag = parse(record[2])
+        assert tag["status"] == "minecraft:noise_biomes"
+        assert tag["retrogen"]["statuses_to_rerun"] == ["minecraft:biomes"]
+        rows = {s["Y"]: s for s in tag["sections"]}
+        for y in (-4, -3, -2):
+            expected = "minecraft:plains" if y == -3 else "minecraft:desert"
+            assert rows[y]["noise_biomes"]["palette"] == [expected], (name, y)
+    print("Minecraft preserved both desert grids and the plains grid in the filled gap")
 
 
 def generate_retrogen(root, exe, version):
@@ -494,6 +541,7 @@ def verify(args):
             check_pending_grid(root, args.exe.resolve())
             check_retrogen(root / "retrogen")
             check_grid_imports(root / "retrogen")
+            check_pending_air(root / "retrogen")
         assert all(text not in result.stdout for text in ("/WARN]", "/ERROR]", "Serialization errors"))
 
 

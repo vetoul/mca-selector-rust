@@ -275,13 +275,29 @@ class VanillaCheck {
     private void verifyRetrogen() throws IOException {
         if (SharedConstants.getCurrentVersion().dataVersion().version() < 5116) return;
         var root = Path.of("retrogen");
-        for (String name : List.of("input", "edited", "expanded", "reduced")) {
+        for (String name : List.of("input", "edited", "expanded", "reduced", "completed", "rewound", "sparse", "filled")) {
             var chunk = read(root.resolve(name).resolve("region"), false);
             var resaved = Files.createDirectories(root.resolve(name + "-resaved").resolve("region"));
             try (var file = region(resaved); var output = file.getChunkDataOutputStream(origin)) {
                 NbtIo.write(chunk.write(), output);
             }
-            check(read(resaved, false).chunkStatus() == chunk.chunkStatus(), name);
+            var reloaded = read(resaved, false);
+            check(reloaded.chunkStatus() == chunk.chunkStatus(), name);
+            if (name.equals("filled")) {
+                for (var saved : List.of(chunk, reloaded)) {
+                    int blocks = 0;
+                    for (var section : saved.sectionData()) {
+                        int y = section.y();
+                        if (y < -4 || y > -2) continue;
+                        for (int i = 0; i < 4096; i++) {
+                            var state = section.chunkSection().getBlockState(i & 15, i >> 8, (i >> 4) & 15);
+                            check(state.getBlock() == Blocks.GLASS, state);
+                            blocks++;
+                        }
+                    }
+                    check(blocks == 12288, blocks);
+                }
+            }
         }
     }
 

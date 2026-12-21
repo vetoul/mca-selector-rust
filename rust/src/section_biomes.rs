@@ -1,5 +1,5 @@
-//! Partial section imports keep the destination's generation state. In
-//! 26.4 the same DataVersion can therefore need two different biome grids.
+//! Section imports and status changes can cross the 26.4 biome conversion
+//! stage without changing the chunk's DataVersion.
 use super::Tags;
 use crate::{blocks::pack, chunk_status, packing::Packing};
 use anyhow::{Context, Result, bail, ensure};
@@ -59,7 +59,7 @@ fn translate(storage: &Tags, expanding: bool) -> Result<(Value, Option<Value>)> 
             let id = index(i)?;
             ensure!(
                 *cell == u16::MAX || *cell == id,
-                "biome detail would be lost. Finish the destination chunk's biome upgrade in Minecraft before importing"
+                "biome detail would be lost in a 4 × 4 × 4 grid"
             );
             *cell = id;
         }
@@ -131,7 +131,14 @@ pub(super) fn align(source: &mut Tags, dest: &Tags, version: i64) -> Result<()> 
     if expanding == pending(dest) {
         return Ok(());
     }
-    if let Some(Value::List(rows)) = source.get_mut("sections") {
+    convert_grids(source, expanding)
+}
+
+pub(crate) fn convert_grids(source: &mut Tags, expanding: bool) -> Result<()> {
+    if let Some(sections) = source.get_mut("sections") {
+        let Value::List(rows) = sections else {
+            bail!("invalid section list")
+        };
         for row in rows {
             let Value::Compound(section) = row else {
                 bail!("invalid section")

@@ -115,6 +115,8 @@ impl Changes {
                 "islighton" => out.fields.push(("isLightOn", Value::Byte(flag(v)? as i8))),
                 "dataversion" => out.fields.push(("DataVersion", Value::Int(v.parse()?))),
                 "status" if !v.is_empty() => {
+                    // Apply one grid conversion for the final requested status.
+                    out.fields.retain(|(name, _)| *name != "Status");
                     out.fields.push(("Status", Value::String(v.to_owned())))
                 }
                 "timestamp" => out.timestamp = Some(timestamp(v)? as u32),
@@ -285,7 +287,16 @@ impl Changes {
                 } else {
                     &mut *map
                 };
-                if tags.contains_key(name) || self.force {
+                let current = tags.get(name);
+                if (current.is_some() || self.force) && current != Some(value) {
+                    if name == "status" {
+                        crate::chunk_status::transition(
+                            tags,
+                            version,
+                            value.as_str(),
+                            self.retrogen,
+                        )?;
+                    }
                     tags.insert(name.to_string(), value.clone());
                     changed = true;
                 }

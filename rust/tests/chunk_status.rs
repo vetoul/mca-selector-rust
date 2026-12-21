@@ -135,3 +135,50 @@ fn pending_biomes_override_placeholder_only_until_upscaled() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn finishing_an_upgrade_keeps_saved_biomes_and_requires_explicit_retrogen_removal() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let source = root.join("input");
+    let path = source.join("region/r.0.0.mca");
+    let world = fixture(&source, 5141, "minecraft:noise_biomes")?;
+    let original = fs::read(&path)?;
+
+    let duplicate = Changes::parse("Status=full,Status=minecraft:noise_biomes", false)?;
+    let output = root.join("duplicate");
+    apply(&world, &one(), Edit::Change(&duplicate), &output)?;
+    assert_eq!(fs::read(output.join("region/r.0.0.mca"))?, original);
+    let blocked = change(&world, root, "Status=full").unwrap_err();
+    assert!(format!("{blocked:#}").contains("pending generation"));
+    assert!(!root.join("Status=full").exists());
+
+    let fields = "Status=full,PreventRetrogen=true";
+    let updated = change(&world, root, fields)?;
+    assert!(get(&updated, "retrogen").is_none());
+    let Some(Value::List(rows)) = get(&updated, "sections") else {
+        panic!()
+    };
+    assert_eq!(
+        get(&rows[0], "biomes"),
+        Some(&nbt!({"palette":["minecraft:desert"]}))
+    );
+    assert_eq!(
+        get(&rows[0], "noise_biomes").and_then(|g| get(g, "extra")),
+        Some(&nbt!(2))
+    );
+    let finished = World::open(&root.join(fields))?;
+    assert!(hit(&finished, "Status=full AND Biome contains desert")?);
+    assert!(!hit(&finished, "Biome contains plains")?);
+
+    change(&world, root, "PreventRetrogen=true")?;
+    let waiting = World::open(&root.join("PreventRetrogen=true"))?;
+    let replay = root.join("replay");
+    fs::create_dir(&replay)?;
+    change(&waiting, &replay, "PreventRetrogen=true")?;
+    let record = Path::new("PreventRetrogen=true/region/r.0.0.mca");
+    assert_eq!(fs::read(root.join(record))?, fs::read(replay.join(record))?);
+    assert_eq!(change(&waiting, &replay, "Status=full")?, updated);
+    assert_eq!(fs::read(path)?, original);
+    Ok(())
+}

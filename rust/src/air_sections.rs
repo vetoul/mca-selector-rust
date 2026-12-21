@@ -43,7 +43,7 @@ impl Layout {
         })
     }
 
-    fn insert(self, tags: &mut Tags, version: i64) {
+    fn insert(self, tags: &mut Tags, version: i64, pending: bool) {
         match self {
             Self::Numeric => {
                 for (key, size) in [("Blocks", 4096), ("Data", 2048)] {
@@ -60,8 +60,13 @@ impl Layout {
                     nbt!({"palette":[{"Name":"minecraft:air"}]})
                 };
                 tags.insert("block_states".into(), states);
-                tags.entry("biomes".into())
-                    .or_insert_with(|| nbt!({"palette":["minecraft:plains"]}));
+                // Retain either stored grid. Only supply a default when this
+                // section has no biome data for the active generation stage.
+                if !tags.contains_key("biomes") {
+                    let key = if pending { "noise_biomes" } else { "biomes" };
+                    tags.entry(key.into())
+                        .or_insert_with(|| nbt!({"palette":["minecraft:plains"]}));
+                }
             }
         }
     }
@@ -82,6 +87,8 @@ impl Replacements {
             "Sections"
         };
         let has_origin = body.contains_key("yPos");
+        let pending =
+            crate::chunk_status::pending(version, body.get("status").and_then(Value::as_str));
         let Some(Value::List(sections)) = body.get_mut(key) else {
             return Ok(());
         };
@@ -109,7 +116,10 @@ impl Replacements {
             }
             // Height markers and light-only boundary sections can lie one
             // section beyond the build limit. Never extend terrain into them.
-            if kind.is_some() || tags.contains_key("biomes") {
+            if kind.is_some()
+                || tags.contains_key("biomes")
+                || (pending && tags.contains_key("noise_biomes"))
+            {
                 bottom = bottom.min(y);
                 top = top.max(y);
             }
@@ -152,11 +162,11 @@ impl Replacements {
                     let Value::Compound(tags) = &mut sections[i] else {
                         unreachable!()
                     };
-                    layout.insert(tags, version);
+                    layout.insert(tags, version, pending);
                 }
                 None => {
                     let mut tags = Tags::from([("Y".into(), Value::Byte(y as i8))]);
-                    layout.insert(&mut tags, version);
+                    layout.insert(&mut tags, version, pending);
                     sections.push(Value::Compound(tags));
                 }
             }
@@ -226,6 +236,47 @@ mod tests {
         assert!(apply_air(original.clone(), "cave_air=stone")?.is_none());
         let other = apply_air(original, "air=air,stone=dirt")?.unwrap();
         assert_eq!(rows(&other).len(), 4);
+        Ok(())
+    }
+
+    #[test]
+    fn pending_noise_grids_bound_air_replacement_until_conversion() -> Result<()> {
+        let desert = nbt!({"palette":["minecraft:desert"], "mod":17});
+        for (version, status, active) in [
+            (5141, "minecraft:noise_biomes", true),
+            (5116, "noise_biomes", true),
+            (5141, "minecraft:full", false),
+            (5115, "noise_biomes", false),
+        ] {
+            let original = nbt!({"DataVersion":version, "status":status, "yPos":0, "sections":[
+                {"Y":0i8, "noise_biomes": desert.clone()},
+                {"Y":2i8, "noise_biomes": desert.clone()},
+                {"Y":3i8, "SkyLight":[B;7]}
+            ]});
+            let changed = apply_air(original, "air=glass")?;
+            if !active {
+                assert!(changed.is_none());
+                continue;
+            }
+            let changed = changed.unwrap();
+            let result = rows(&changed);
+            assert_eq!(result.len(), 4);
+            for y in 0..=2 {
+                let expected = if y == 1 {
+                    nbt!({"palette":["minecraft:plains"]})
+                } else {
+                    desert.clone()
+                };
+                assert_eq!(get(result[&y], "noise_biomes"), Some(&expected));
+                assert_eq!(
+                    get(result[&y], "block_states"),
+                    Some(&nbt!({"palette":[{"":"minecraft:glass"}]}))
+                );
+            }
+            // Changing blocks invalidates lighting, but the boundary
+            // marker must not become a new terrain section.
+            assert_eq!(result[&3], &nbt!({"Y":3i8}));
+        }
         Ok(())
     }
 

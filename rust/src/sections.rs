@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 #[path = "section_biomes.rs"]
 mod section_biomes;
+pub(crate) use section_biomes::convert_grids;
 
 type Tags = HashMap<String, Value>;
 const LISTS: &[&str] = &[
