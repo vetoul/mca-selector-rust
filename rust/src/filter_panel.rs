@@ -251,7 +251,7 @@ impl Studio {
                     )),
             );
         }
-        panel
+        self.reveal_query(panel)
     }
 }
 

@@ -162,6 +162,20 @@ impl Studio {
         }
     }
 
+    pub(super) fn reveal_query(&self, group: Div) -> Div {
+        let Some(edit) = self.editing.as_ref().filter(|e| e.field == Field::Query) else {
+            return group;
+        };
+        let geometry = edit.geometry.clone();
+        let caret = edit.buffer.caret;
+        let panel = self.panel_scroll(ScrollPanel::Selection).clone();
+        group.on_children_prepainted(move |rows, win, _| {
+            if let [heading, field, actions, ..] = rows.as_slice() {
+                geometry.reveal(&panel, caret, *field, Some((*heading, *actions)), win);
+            }
+        })
+    }
+
     pub(super) fn entry(&self, cx: &mut Context<Self>, kind: Field) -> impl IntoElement + use<> {
         let (id, value) = self.field_value(kind);
         let active = self.editing.as_ref().filter(|v| v.field == kind);
@@ -195,7 +209,7 @@ impl Studio {
                     self.focus.clone(),
                     cx.entity(),
                     match kind {
-                        Field::Query => Some(ScrollPanel::Selection),
+                        // The filter reveals its heading and Run button together.
                         Field::Changes | Field::ChangeValue => Some(ScrollPanel::Tools),
                         Field::OverlayData => Some(ScrollPanel::View),
                         _ => None,
@@ -489,7 +503,12 @@ mod tests {
                                 Ok(()),
                             );
                             s.panel_scroll(scroll).set_offset(Default::default());
-                            s.act(Action::Edit(field), win, cx);
+                            let action = if field == Field::Query && index % 2 == 0 {
+                                Action::FocusPanel(field)
+                            } else {
+                                Action::Edit(field)
+                            };
+                            s.act(action, win, cx);
                         });
                         win.draw(cx).clear(cx);
                         for (name, key, pos) in [
@@ -515,10 +534,37 @@ mod tests {
                                 caret.top() >= panel.top() && caret.bottom() <= panel.bottom(),
                                 "hidden {script} {name} caret {caret:?} in {panel:?}"
                             );
+                            if field == Field::Query {
+                                // A 32px control row and its 8px gap should
+                                // fit above and below the expanded editor.
+                                if name == "top" {
+                                    ensure!(
+                                        caret.top() >= panel.top() + px(40.),
+                                        "query heading clipped in {}",
+                                        lang.code
+                                    );
+                                } else {
+                                    ensure!(
+                                        caret.bottom() + px(40.) <= panel.bottom(),
+                                        "Run filter clipped in {}",
+                                        lang.code
+                                    );
+                                }
+                            }
                             let image = win.render_to_image()?;
                             if let Some(dir) = &output {
                                 image
                                     .save(dir.join(format!("{}-{script}-{name}.png", lang.code)))?;
+                            }
+                            if field == Field::Query && name == "top" {
+                                let handle = studio.read(cx).panel_scroll(scroll).clone();
+                                ensure!(handle.offset().y < px(0.));
+                                handle.set_offset(Default::default());
+                                win.draw(cx).clear(cx);
+                                win.draw(cx).clear(cx);
+                                ensure!(handle.offset().y == px(0.), "manual scroll undone");
+                                // Moving to the last line must bring the action
+                                // back into view on the next iteration.
                             }
                         }
                         win.dispatch_keystroke(Keystroke::parse("shift-enter")?, cx);

@@ -38,6 +38,56 @@ impl Line {
 }
 
 impl Geometry {
+    // Reposition only on focus, a caret change or a layout change. Between
+    // edits the user can scroll away, even while the caret is blinking.
+    pub fn reveal(
+        &self,
+        panel: &ScrollHandle,
+        caret: Caret,
+        field: Bounds<Pixels>,
+        controls: Option<(Bounds<Pixels>, Bounds<Pixels>)>,
+        win: &mut Window,
+    ) {
+        let view = panel.bounds();
+        if view.size.height <= px(0.) {
+            return;
+        }
+        let (target, margin) = if let Some((heading, actions)) = controls {
+            // Choose the most complete group that fits, accounting for
+            // translated headings that wrap onto a second line.
+            let run = field.union(&actions);
+            let group = heading.union(&run);
+            let target = [group, run]
+                .into_iter()
+                .find(|b| b.size.height + px(8.) <= view.size.height)
+                .unwrap_or(field);
+            (target, px(4.))
+        } else {
+            (field, px(10.))
+        };
+        let state = (caret, target.size.height, view.size.height);
+        if self.last_view.replace(Some(state)) == Some(state) {
+            return;
+        }
+        let shift = if target.top() - margin < view.top() {
+            view.top() - target.top() + margin
+        } else if target.bottom() + margin > view.bottom() {
+            if controls.is_some() {
+                view.top() - target.top() + margin
+            } else {
+                view.bottom() - target.bottom() - margin
+            }
+        } else {
+            return;
+        };
+        let at = panel.offset();
+        let y = (at.y + shift).clamp(-panel.max_offset().y, px(0.));
+        if y != at.y {
+            panel.set_offset(point(at.x, y));
+            win.on_next_frame(|win, _| win.refresh());
+        }
+    }
+
     pub fn bounds(&self, range: Range<usize>) -> Option<Bounds<Pixels>> {
         let lines = self.lines.borrow();
         let line = lines
@@ -118,32 +168,12 @@ pub(super) fn active_field(
             (row, start, text, cursor)
         })
         .collect();
-    let previous = geometry.last_view.clone();
+    let reveal = geometry.clone();
     div().w_full().min_w_0().overflow_hidden().child(
         canvas(
             move |bounds, win, _| {
                 if let Some(panel) = panel {
-                    let view = panel.bounds();
-                    let state = (caret, total, view.size.height);
-                    if previous.replace(Some(state)) == Some(state) || view.size.height <= px(0.) {
-                        return;
-                    }
-                    // Reveal the expanded field when typing or moving the caret.
-                    // Leave a manual scroll alone between edits.
-                    let margin = px(10.);
-                    let shift = if bounds.bottom() + margin > view.bottom() {
-                        view.bottom() - bounds.bottom() - margin
-                    } else if bounds.top() - margin < view.top() {
-                        view.top() - bounds.top() + margin
-                    } else {
-                        return;
-                    };
-                    let at = panel.offset();
-                    let y = (at.y + shift).clamp(-panel.max_offset().y, px(0.));
-                    if y != at.y {
-                        panel.set_offset(point(at.x, y));
-                        win.on_next_frame(|win, _| win.refresh());
-                    }
+                    reveal.reveal(&panel, caret, bounds, None, win);
                 }
             },
             move |bounds, _, window, cx| {

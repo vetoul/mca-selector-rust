@@ -27,7 +27,12 @@ impl Studio {
         }
         self.edit(field);
         let panel = match field {
-            Field::Query => ScrollPanel::Selection,
+            // The filter group measures its own heading and action row
+            // after layout. An input-only anchor would hide the heading.
+            Field::Query => {
+                cx.notify();
+                return;
+            }
             Field::Changes => ScrollPanel::Tools,
             Field::Low => ScrollPanel::View,
             _ => return,
