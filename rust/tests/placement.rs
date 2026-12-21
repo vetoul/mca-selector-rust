@@ -1,5 +1,5 @@
 use mca_selector::{
-    relocate::Transfer,
+    relocate::{ImportCounts, Transfer},
     selection::{Mask, Region, Selection},
     world::World,
 };
@@ -116,6 +116,41 @@ fn translated_selections_match_individual_slots() {
             }
         }
     }
+}
+
+#[test]
+fn preview_matches_clipped_imports_across_region_edges() {
+    let src = square(3, Mask::FULL);
+    let dst = square(2, Mask([0xffff_0000_ffff_0000; 16]));
+    let mut selected = all();
+    selected.set_mask(Region(-2, 0), Mask([33; 16]));
+    let mut clip = Selection::default();
+    clip.set_mask(Region(1, 0), Mask([0x8888_7777_4444_2222; 16]));
+    clip.set_mask(Region(2, 1), Mask::FULL);
+    for inverted in [false, true] {
+        clip.inverted = inverted;
+        for limit in [None, Some(&clip)] {
+            for delta in [(0, 0), (3, -18), (-51, 32), (400, -987)] {
+                let counts = ImportCounts::preview(&dst, &src, &selected, delta, limit).unwrap();
+                for overwrite in [false, true] {
+                    let mut expected = reference(&dst, &src, &selected, delta, overwrite);
+                    if let Some(scope) = limit {
+                        expected.clip(scope);
+                    }
+                    let expected_count: u64 = expected
+                        .regions
+                        .values()
+                        .map(|mask| u64::from(mask.len()))
+                        .sum();
+                    assert_eq!(counts.affected(overwrite), expected_count);
+                    if overwrite {
+                        assert_eq!(counts.occupied, dst.count_selected(&expected));
+                    }
+                }
+            }
+        }
+    }
+    assert!(ImportCounts::preview(&dst, &src, &selected, (i32::MAX, 0), None).is_err());
 }
 
 #[test]

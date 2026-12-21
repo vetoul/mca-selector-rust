@@ -121,9 +121,16 @@ impl Camera {
         self.scale = 16.;
     }
     pub fn region_bounds(self) -> [i32; 4] {
+        self.source_bounds((0, 0))
+    }
+
+    fn source_bounds(self, (dx, dz): (i32, i32)) -> [i32; 4] {
         let (x0, z0) = self.at((0., 0.));
         let (x1, z1) = self.at((self.width, self.height));
-        [x0, z0, x1, z1].map(|n| (n / 32.).floor() as i32)
+        // Keep the subtraction wide. An invalid placement must still render
+        // an ordered viewport while the user drags it back into range.
+        let (dx, dz) = (f64::from(dx), f64::from(dz));
+        [x0 - dx, z0 - dz, x1 - dx, z1 - dz].map(|n| (n / 32.).floor() as i32)
     }
     pub fn zoom(&mut self, p: (f64, f64), factor: f64) {
         let (x, z) = self.at(p);
@@ -580,15 +587,12 @@ impl Scene {
             quad(win, x - r, y - r, r * 2., r * 2., (tint << 8) | 255);
         }
         if let Some((chunks, (dx, dz))) = self.paste {
-            let (x0, z0) = cam.at((0., 0.));
-            let (x1, z1) = cam.at((cam.width, cam.height));
-            let lo = (x0.floor() as i32 - dx) >> 5;
-            let hi = (x1.floor() as i32 - dx) >> 5;
+            let [lo, top, hi, bottom] = cam.source_bounds((dx, dz));
             for (&r, mask) in chunks
                 .regions
                 .range(Region(lo, i32::MIN)..=Region(hi, i32::MAX))
             {
-                if r.1 < ((z0.floor() as i32 - dz) >> 5) || r.1 > ((z1.floor() as i32 - dz) >> 5) {
+                if r.1 < top || r.1 > bottom {
                     continue;
                 }
                 let (x, y) = pos(r.0 * 32 + dx, r.1 * 32 + dz);
@@ -961,6 +965,30 @@ mod tests {
         assert!(far.touched.regions.contains_key(&Region(0, 0)));
         assert!(far.touched.regions.contains_key(&Region(-4, -2)));
         assert!(!far.touched.regions.contains_key(&Region(-4, 2)));
+    }
+
+    #[test]
+    fn off_map_paste_still_has_ordered_region_bounds() {
+        let camera = Camera::default();
+        for (dx, dz) in [
+            (i32::MIN, i32::MAX),
+            (i32::MAX, i32::MIN),
+            (-1, 32),
+            (33, -57),
+        ] {
+            let [x, z, a, b] = camera.source_bounds((dx, dz));
+            for (p, expected) in [((0., 0.), (x, z)), ((camera.width, camera.height), (a, b))] {
+                let (cx, cz) = camera.chunk_at(p);
+                assert_eq!(
+                    expected,
+                    (
+                        ((i64::from(cx) - i64::from(dx)) >> 5) as i32,
+                        ((i64::from(cz) - i64::from(dz)) >> 5) as i32
+                    )
+                );
+            }
+            assert!(x <= a && z <= b);
+        }
     }
 
     #[test]

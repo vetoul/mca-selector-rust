@@ -1,0 +1,178 @@
+//! Placement reads in-memory region masks only. Keep one large count in
+//! flight and ignore its result if the map, source, clip or offset changes.
+use super::*;
+use mca_selector::relocate::ImportCounts;
+
+#[derive(Clone)]
+struct Inputs {
+    world: Arc<World>,
+    clip: jobs::Clipboard,
+    limit: Option<Arc<Selection>>,
+    offset: (i32, i32),
+}
+
+impl Inputs {
+    fn read(s: &Studio) -> Option<Self> {
+        Some(Self {
+            offset: s.tools.offset?,
+            world: s.world.clone()?,
+            clip: s.tools.clipboard.clone()?,
+            limit: s.tools.limit.then(|| s.selected.clone()),
+        })
+    }
+
+    fn matches(&self, other: &Self) -> bool {
+        self.offset == other.offset
+            && Arc::ptr_eq(&self.world, &other.world)
+            && Arc::ptr_eq(&self.clip.world, &other.clip.world)
+            && Arc::ptr_eq(&self.clip.chunks, &other.clip.chunks)
+            && match (&self.limit, &other.limit) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            }
+    }
+
+    fn count(&self) -> anyhow::Result<ImportCounts> {
+        ImportCounts::preview(
+            &self.world,
+            &self.clip.world,
+            &self.clip.chunks,
+            self.offset,
+            self.limit.as_deref(),
+        )
+    }
+}
+
+pub(super) struct Preview {
+    inputs: Inputs,
+    pub(super) result: Option<anyhow::Result<ImportCounts>>,
+}
+
+impl Studio {
+    pub(super) fn refresh_placement(&mut self) {
+        if self.placement.as_ref().is_some_and(|p| p.result.is_none()) {
+            return;
+        }
+        let Some(inputs) = Inputs::read(self) else {
+            self.placement = None;
+            return;
+        };
+        if self
+            .placement
+            .as_ref()
+            .is_some_and(|p| p.inputs.matches(&inputs))
+        {
+            return;
+        }
+        let result = if inputs.clip.chunks.regions.len() <= 64 {
+            Some(inputs.count())
+        } else {
+            let task = inputs.clone();
+            let tx = self.tx.clone();
+            rayon::spawn(move || {
+                let _ = tx.try_send(Message::Placement(task.count()));
+            });
+            None
+        };
+        self.placement = Some(Preview { inputs, result });
+    }
+
+    pub(super) fn placement_counts(&self) -> Option<&anyhow::Result<ImportCounts>> {
+        let preview = self.placement.as_ref()?;
+        if !preview.inputs.matches(&Inputs::read(self)?) {
+            return None;
+        }
+        preview.result.as_ref()
+    }
+
+    pub(super) fn can_import(&self) -> bool {
+        matches!(self.placement_counts(), Some(Ok(n)) if n.affected(self.tools.overwrite) > 0)
+    }
+}
+
+#[cfg(all(windows, test))]
+#[test]
+#[ignore = "requires a native GPUI window and the background executor"]
+fn placement_ignores_superseded_counts() -> anyhow::Result<()> {
+    use anyhow::ensure;
+    use mca_selector::selection::Mask;
+    use std::time::{Duration, Instant};
+
+    compact_layout::compact_async(None, async |cx, handle, _| {
+        let temp = tempfile::tempdir()?;
+        let folder = temp.path().join("Destination");
+        mca_selector::fixture::generate(&folder, 1, false)?;
+        let dst = Arc::new(World::open(&folder)?);
+        // The source has a large in-memory index only. Counting must not read its files.
+        let mut src = World::open(&folder)?;
+        for x in 0..64 {
+            for z in 0..64 {
+                src.regions.insert(Region(x, z), Mask::FULL);
+            }
+        }
+        src.count = 4_194_304;
+        let all = Selection {
+            inverted: true,
+            ..Default::default()
+        };
+        let clip = jobs::Clipboard::copy(Arc::new(src), &all)?;
+        let mut selected = Selection::default();
+        selected.set(0, 0, true);
+        selected.set(1, 1, true);
+        cx.update_window(handle, |root, window, cx| {
+            let studio = root.downcast::<Studio>().unwrap();
+            studio.update(cx, |s, cx| {
+                s.accept_index(dst);
+                s.apply(Arc::new(selected));
+                s.tools.clipboard = Some(clip);
+                s.place_at((0, 0));
+                s.refresh_placement();
+                assert!(s.placement.as_ref().unwrap().result.is_none());
+                for _ in 0..12 {
+                    s.act(Action::Move(1, 0), window, cx);
+                    s.refresh_placement();
+                }
+                s.act(Action::Move(-11, 0), window, cx);
+                s.act(Action::LimitPaste, window, cx);
+                assert!(!s.can_import());
+            });
+        })?;
+        let start = Instant::now();
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
+            let ready =
+                cx.update_window(handle, |root, window, cx| -> anyhow::Result<bool> {
+                    window.draw(cx).clear(cx);
+                    let studio = root.downcast::<Studio>().unwrap();
+                    let s = studio.read(cx);
+                    let Some(result) = s.placement_counts() else {
+                        return Ok(false);
+                    };
+                    let counts = result.as_ref().unwrap();
+                    ensure!(counts.empty == 0 && counts.occupied == 1);
+                    ensure!(!s.can_import() && !s.busy);
+                    studio.update(cx, |s, cx| {
+                        s.act(Action::Overwrite, window, cx);
+                        assert!(s.can_import());
+                        s.act(Action::Move(1, 0), window, cx);
+                        assert!(!s.can_import());
+                        s.refresh_placement();
+                        s.act(Action::CancelPaste, window, cx);
+                        assert!(!s.can_import());
+                    });
+                    Ok(true)
+                })??;
+            if ready {
+                break;
+            }
+            ensure!(
+                start.elapsed() < Duration::from_secs(10),
+                "Placement count timed out"
+            );
+        }
+        Ok(())
+    })
+}

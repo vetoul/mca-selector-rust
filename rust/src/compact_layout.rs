@@ -33,11 +33,11 @@ fn compact_window(
     })
 }
 
-pub(super) fn compact_async(
-    env: &str,
+pub(super) fn compact_async<'a>(
+    env: impl Into<Option<&'a str>>,
     exercise: impl AsyncFnOnce(&mut AsyncApp, AnyWindowHandle, Option<PathBuf>) -> Result<()> + 'static,
 ) -> Result<()> {
-    let output = std::env::var_os(env).map(PathBuf::from);
+    let output = env.into().and_then(std::env::var_os).map(PathBuf::from);
     if let Some(dir) = &output {
         std::fs::create_dir(dir)?;
     }
@@ -366,6 +366,15 @@ fn import_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathB
                     "map moved in {}",
                     lang.code
                 );
+                ensure!(
+                    s.can_import() == (step == 3),
+                    "unexpected save state {}",
+                    lang.code
+                );
+                if step < 4 {
+                    let counts = s.placement_counts().unwrap().as_ref().unwrap();
+                    ensure!(counts.empty == 0 && counts.occupied == 1);
+                }
                 // The pinned controls reduce the scroll area. The warning
                 // occupies space for a Y-only shift or any chunk offset.
                 let edge = scroll.bounds().bottom();

@@ -176,12 +176,12 @@ For **Sum selection**, select chunks, enable **Activity**, then open **View → 
 
 ## Copy and import chunks
 
-Use **Tools → Import folder** to load chunks at their original coordinates. To center a copied selection on the map, press **Ctrl+V**. The placement panel shows the source world and chunk count.
+Use **Tools → Import folder** to load chunks at their original coordinates. To center a copied selection on the map, press **Ctrl+V**. The placement panel shows the source world and chunk count. The gold outline covers the whole source selection. **Chunks to import** counts only eligible destinations after applying overwrite protection and the destination selection. The count covers horizontal positions. The editor checks section contents when it saves.
 
 1. Drag the gold preview or use the arrow keys. X and Z offsets are in chunks. Each Y step moves 16 blocks.
 2. Leave **Source sections** at `:` for all sections or enter an inclusive range. **Limit to selection** clips the destination. Turn on **Overwrite** only to replace existing chunks.
 3. Review the notice above **Save import**. Moving a command block leaves the command text unchanged. Check absolute coordinates before running the copied world. **Reset offset** restores the original position on all three axes.
-4. Choose **Save import** or press **Ctrl+V** again to save a new world. **Cancel** or **Esc** returns to the other tools.
+4. Once the count is above zero, choose **Save import** or press **Ctrl+V** again to save a new world. If the count is zero, try moving the preview to empty terrain or check **Limit to selection**. **Cancel** or **Esc** returns to the other tools.
 
 On Windows, Ctrl+C copies a selection as CSV with a local reference for pasting between native windows. Large selections use a short summary in place of the CSV. The latest copied source path, dimension and region masks are stored in `%LOCALAPPDATA%\MCA Selector\clipboard.sqlite`. Source paths are never read from clipboard text. The source world must stay available and closed. Outside placement mode, **Tools** also lets you swap two selected chunks, apply field changes and compact a world.
 

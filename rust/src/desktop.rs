@@ -53,6 +53,8 @@ mod overlay_presets;
 mod overlay_scale;
 #[path = "panel_scroll.rs"]
 mod panel_scroll;
+#[path = "placement_preview.rs"]
+mod placement_preview;
 use panel_scroll::Panel as ScrollPanel;
 #[path = "preferences.rs"]
 mod preferences;
@@ -281,7 +283,7 @@ struct Studio {
     #[cfg(windows)]
     updates: help::Updates,
     recent: Vec<crate::recent::Recent>,
-    grab: Option<(i32, i32)>,
+    grab: Option<(i64, i64)>,
     world: Option<Arc<World>>,
     welcome_image: Option<Arc<RenderImage>>,
     mask_cache: Rc<std::cell::RefCell<viewport::MaskCache>>,
@@ -311,6 +313,7 @@ struct Studio {
     builder: Option<rule_builder::Builder>,
     changes: Option<field_editor::Draft>,
     field_preview: field_preview::Preview,
+    placement: Option<placement_preview::Preview>,
     statistics: Option<(
         mca_selector::overlay::Overlay,
         mca_selector::overlay::Statistics,
@@ -366,7 +369,7 @@ impl Studio {
         cx: &mut Context<Self>,
     ) -> Self {
         // Only the UI schedules work. The number of outstanding messages is
-        // bounded by tile batches, two marker jobs, a field preview and one foreground command.
+        // bounded by tile batches, two marker jobs, a field preview, a placement count and one foreground command.
         let (tx, rx) = async_channel::unbounded();
         cx.spawn(async move |this, cx| {
             while let Ok(message) = rx.recv().await {
@@ -435,6 +438,7 @@ impl Studio {
             builder: None,
             changes: None,
             field_preview: Default::default(),
+            placement: None,
             statistics: None,
             scan: None,
             editing: None,
@@ -515,8 +519,8 @@ impl Studio {
     fn begin_placement(&mut self) {
         if let Some(clip) = self.tools.clipboard.as_ref() {
             self.place_at((
-                self.camera.x.floor() as i32 - clip.center.0,
-                self.camera.z.floor() as i32 - clip.center.1,
+                (self.camera.x.floor() as i32).saturating_sub(clip.center.0),
+                (self.camera.z.floor() as i32).saturating_sub(clip.center.1),
             ));
             self.status = "Drag to position   ·   Ctrl+V to save   ·   Esc to cancel".into();
         } else {
@@ -715,6 +719,11 @@ impl Studio {
                             self.error = true;
                             self.status = format!("{e:#}");
                         }
+                    }
+                }
+                Message::Placement(result) => {
+                    if let Some(p) = &mut self.placement {
+                        p.result = Some(result);
                     }
                 }
                 Message::Fields(result) => self.field_preview.complete(result),
@@ -934,6 +943,7 @@ impl Studio {
                     jobs::load_selection(mode, selection, progress)
                 });
             }
+            Action::Job(Command::Paste) if !self.can_import() => {}
             Action::Job(cmd) => self.run_job(cmd, self.selected.clone()),
             Action::Map(control) => self.control(control),
             Action::Tools => {
@@ -1114,7 +1124,10 @@ impl Studio {
             let cell = self.hit(p);
             if let Some((dx, dz)) = self.tools.offset {
                 if e.button == MouseButton::Left {
-                    self.grab = Some((cell.0 - dx, cell.1 - dz));
+                    self.grab = Some((
+                        i64::from(cell.0) - i64::from(dx),
+                        i64::from(cell.1) - i64::from(dz),
+                    ));
                 }
                 return;
             }
@@ -1160,7 +1173,10 @@ impl Studio {
         } else if let Some((x, z)) = self.grab
             && self.tools.offset.is_some()
         {
-            self.tools.offset = Some((cell.0 - x, cell.1 - z));
+            let delta = |cell: i32, anchor: i64| {
+                (i64::from(cell) - anchor).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+            };
+            self.tools.offset = Some((delta(cell.0, x), delta(cell.1, z)));
         } else if let (Some(stroke), Some(world)) = (&mut self.stroke, &self.world) {
             stroke.extend(cell, world);
         } else if let Some(d) = &mut self.drag {
@@ -1362,6 +1378,7 @@ impl Render for Studio {
             return self.tag_panel(editor, cx);
         }
         self.load_field_preview();
+        self.refresh_placement();
         let mut scene = self.scene();
         let legend = self.marker_layer(&mut scene);
         let overview = scene.coverage.is_some() || scene.header_color.is_some();

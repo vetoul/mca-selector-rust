@@ -88,6 +88,7 @@ pub enum Update {
     Cancelled,
 }
 pub enum Message {
+    Placement(Result<mca_selector::relocate::ImportCounts>),
     Fields(Result<mca_selector::changes::fields::Current>),
     Job(Result<Update>),
     Tiles {

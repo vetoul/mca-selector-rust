@@ -19,6 +19,19 @@ The [workstation test](#workstation-edits-after-preview-17) filled 512 cauldrons
 
 The [hidden desktop test](#zooming-during-a-scan) requested detail during an activity scan. After two warmups, the four center tiles reached full resolution in a median 19.36 ms on 4,194,304 single-state chunks and 20.95 ms on 2,166,784 terrain chunks. The slowest of seven timed jumps on each world took 50.93 and 54.20 ms respectively. These are application timings before monitor presentation. The single-state median was slower than the previous release’s separate run.
 
+## Shifted imports after preview 18
+
+Moving 16,384 terrain chunks by 13 chunks east and 17 north took **113 ms** with the Windows build from `f95ebde`. The previous Rust build took 162 ms and Java 2.9 took 1,246 ms. Simple chunks now keep their original NBT bytes apart from the two coordinates. Chunks with entities, ticks or populated structures use the full relocation code.
+
+| Source | Rust ms / MiB | Rust `b97f3d2` ms / MiB | Java 2.9 ms / MiB |
+|---|---:|---:|---:|
+| 16,384 chunks | 112.98 / 19.35 | 161.92 / 23.96 | 1,246.12 / 666.96 |
+| 8,192 chunks in shuffled physical order | 116.30 / 19.84 | 143.86 / 23.63 | 1,008.45 / 601.50 |
+
+Generate a fresh folder with `-m fixture --terrain --side 4 -o Terrain`. Run `python scripts/benchmark_import.py NEW_CLI JAVA_2.9_JAR Terrain --baseline OLD_CLI --offset 13 -17` and repeat with `--sparse`. Medians include process startup and saving with four processing threads and two writers. Each program ran once to warm up and six times in rotating order. Each run got a fresh empty destination. Java edited that fixture in place and Rust wrote a separate copy. Verification checked destination slots, timestamps, translated coordinates, all remaining NBT and source hashes outside the timer. The new build ranged from 107 to 228 ms on the full fixture.
+
+Separately, `cargo test --release --locked --test placement -- --ignored --nocapture` measures only in-memory placement. For 4,194,304 chunks at the same offset, skipping occupied destinations took 1.62 ms with region masks and 126.10 ms with the earlier per-chunk planner. Both produced the same 2,126,746 targets.
+
 ## Zooming and recoloring after preview 18
 
 On the same Windows PC, the first jump to full detail on a 2,166,784-chunk terrain map took a median **52 ms**, down from **89 ms** in preview 18. Changing the activity range over 24 visible regions went from 52 ms to 25 ms. The app can now stop obsolete reads within a region, start the new resolution while old jobs finish and reuse up to 1 MiB of raw overlay values.

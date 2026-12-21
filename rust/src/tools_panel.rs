@@ -158,6 +158,12 @@ impl Studio {
     }
 
     fn placement_panel(&self, (x, z): (i32, i32), cx: &mut Context<Self>) -> Div {
+        let count = match self.placement_counts() {
+            Some(Ok(n)) => formatted(n.affected(self.tools.overwrite)),
+            Some(Err(_)) => tr("Outside world limits").to_owned(),
+            None => "…".to_owned(),
+        };
+        let ready = self.can_import();
         let shifted = (x, z) != (0, 0) || self.tools.vertical != 0;
         let body = div().p_4().child(
             div()
@@ -237,6 +243,19 @@ impl Studio {
                     .bg(rgb(BASE))
                     .border_t_1()
                     .border_color(rgb(EDGE))
+                    .child(
+                        row()
+                            .flex_wrap()
+                            .child(label("Chunks to import"))
+                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(if ready { ACCENT } else { 0xffce77 }))
+                                    .child(count),
+                            ),
+                    )
                     .when(shifted, |d| {
                         d.child(hint(COMMAND_WARNING).text_color(rgb(0xffce77)))
                     })
@@ -248,7 +267,10 @@ impl Studio {
                     .child(
                         row()
                             .flex_wrap()
-                            .child(button(cx, "Save import", Action::Job(Command::Paste), true))
+                            .child(
+                                button(cx, "Save import", Action::Job(Command::Paste), ready)
+                                    .opacity(if ready { 1.0 } else { 0.45 }),
+                            )
                             .child(button(cx, "Cancel", Action::CancelPaste, false)),
                     ),
             )

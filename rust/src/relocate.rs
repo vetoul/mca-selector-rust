@@ -71,6 +71,83 @@ fn dimensions(src: &World, dst: &World) -> Option<(String, String)> {
         dst.dimensions.get(dst.dimension)?.0.clone(),
     ))
 }
+/// Counts for a horizontal placement. The two sets are disjoint, so changing
+/// overwrite protection does not require another traversal.
+#[derive(Debug, Default, Clone, Copy, Eq, PartialEq)]
+pub struct ImportCounts {
+    pub empty: u64,
+    pub occupied: u64,
+}
+
+impl ImportCounts {
+    pub fn affected(self, overwrite: bool) -> u64 {
+        self.empty + if overwrite { self.occupied } else { 0 }
+    }
+
+    pub fn preview(
+        dst: &World,
+        source: &World,
+        selected: &Selection,
+        delta: Coord,
+        limit: Option<&Selection>,
+    ) -> Result<Self> {
+        let mut counts = Self::default();
+        visit_targets(
+            source,
+            selected,
+            delta,
+            &crate::operations::WriteProgress::default(),
+            |r, mut part| {
+                if let Some(scope) = limit {
+                    part = part.intersect(scope.mask(r));
+                }
+                let occupied = dst
+                    .regions
+                    .get(&r)
+                    .map_or(0, |present| part.intersect(*present).len());
+                counts.occupied += u64::from(occupied);
+                counts.empty += u64::from(part.len() - occupied);
+            },
+        )?;
+        Ok(counts)
+    }
+}
+
+// Translation is one-to-one. Fragments converging on a region never overlap.
+fn visit_targets(
+    source: &World,
+    selected: &Selection,
+    delta: Coord,
+    progress: &crate::operations::WriteProgress,
+    mut visit: impl FnMut(Region, Mask),
+) -> Result<()> {
+    progress.check()?;
+    for (r, mask) in source.selection_masks(selected) {
+        progress.check()?;
+        if mask.is_empty() {
+            continue;
+        }
+        if delta == (0, 0) {
+            visit(r, mask);
+            continue;
+        }
+        // Validate the actual selection, not empty space in an edge region.
+        if let Some((lo, hi)) = mask.bounds() {
+            for slot in [lo, hi] {
+                let (x, z) = r.chunk(slot);
+                let a = x.checked_add(delta.0).context("X overflow")?;
+                let b = z.checked_add(delta.1).context("Z overflow")?;
+                ensure!(
+                    a.unsigned_abs() <= 1_875_000 && b.unsigned_abs() <= 1_875_000,
+                    "target outside Minecraft block range"
+                );
+            }
+        }
+        mask.translated(r, delta, &mut visit);
+    }
+    Ok(())
+}
+
 impl<'a> Transfer<'a> {
     pub fn import(
         dst: &World,
@@ -98,39 +175,12 @@ impl<'a> Transfer<'a> {
         progress: &crate::operations::WriteProgress,
     ) -> Result<Self> {
         let mut targets = Selection::default();
-        progress.check()?;
-        for (r, mask) in source.selection_masks(sel) {
-            progress.check()?;
-            if mask.is_empty() {
-                continue;
+        visit_targets(source, sel, delta, progress, |to, mut part| {
+            if !overwrite && let Some(existing) = dst.regions.get(&to) {
+                part = part.intersect(existing.inverted());
             }
-            if delta == (0, 0) {
-                let mut add = mask;
-                if !overwrite && let Some(existing) = dst.regions.get(&r) {
-                    add = add.intersect(existing.inverted());
-                }
-                targets.set_mask(r, add);
-                continue;
-            }
-            // Validate the actual selection, not empty space in an edge region.
-            if let Some((lo, hi)) = mask.bounds() {
-                for slot in [lo, hi] {
-                    let (x, z) = r.chunk(slot);
-                    let a = x.checked_add(delta.0).context("X overflow")?;
-                    let b = z.checked_add(delta.1).context("Z overflow")?;
-                    ensure!(
-                        a.unsigned_abs() <= 1_875_000 && b.unsigned_abs() <= 1_875_000,
-                        "target outside Minecraft block range"
-                    );
-                }
-            }
-            mask.translated(r, delta, |to, mut part| {
-                if !overwrite && let Some(existing) = dst.regions.get(&to) {
-                    part = part.intersect(existing.inverted());
-                }
-                merge(&mut targets, to, part);
-            });
-        }
+            merge(&mut targets, to, part);
+        })?;
         Ok(Self {
             source,
             targets,

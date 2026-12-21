@@ -8,7 +8,7 @@ Independent checks include Java 2.9 CSV comparisons, cross-codec reads, renderer
 
 ## Desktop workflows
 
-Run `cargo test --release --locked --bin mca-selector compact_imports_in_every_language -- --ignored --nocapture` on Windows. The test opens placement at the top of the panel in all 19 languages, scrolls to the bottom and checks a vertical shift, reset, horizontal movement, overwrite and cancellation without changing the map bounds. Set `MCA_SELECTOR_IMPORT_FRAMES` to a new folder to keep the 38 frames. `cargo test --release --locked --test sections --test relocation` verifies positions, command text, previous output and untouched source records on generated copies.
+Run `cargo test --release --locked --bin mca-selector compact_imports_in_every_language -- --ignored --nocapture` on Windows. The test opens placement at the top of the panel in all 19 languages, scrolls to the bottom and checks a vertical shift, reset, horizontal movement, overwrite and cancellation without changing the map bounds. The test checks that occupied locations block saving until overwrite is enabled. Set `MCA_SELECTOR_IMPORT_FRAMES` to a new folder to keep the 38 frames. `cargo test --release --locked --test sections --test relocation` verifies positions, command text, previous output and untouched source records on generated copies.
 
 Run `cargo test --release --locked --bin mca-selector compact_status_in_every_language -- --ignored --nocapture` to check the stage picker and exact spelling controls at 880 × 680 in all 19 languages. Set `MCA_SELECTOR_STATUS_FRAMES` to a new folder to keep the 38 frames. The test checks that choosing a stage leaves the original query intact until **Use filter**.
 
@@ -116,6 +116,10 @@ java --module-path $mods --add-modules javafx.controls,javafx.swing -cp "mcasele
 This samples every seventh region slot. All ten totals agree for 2,352 island chunks. On the pinned 1.19.4 fixture, nine agree and Java skips 4,096 deepslate blocks in a single-entry palette without packed data. The oracle reports that exception only for the pinned SHA-256 and the exact known totals. The independent Python verifier checks all 847,495 matching blocks in those 96 chunks. With [upstream change #641](https://github.com/Querz/mcaselector/pull/641) all ten match. These correctness comparisons are separate from performance testing.
 
 ## Imports and split worlds
+
+Run `cargo test --release --locked --test placement` for a comparison with a per-chunk implementation across all 1,024 within-region offsets, inverted masks, clipped destinations and both overwrite modes. On Windows, `cargo test --release --locked --bin mca-selector placement_ignores_superseded_counts -- --ignored` changes the offset and destination selection while a count of 4,194,304 source chunks is in flight. Only the latest result can enable saving.
+
+The [shifted import benchmark](benchmarks.md#shifted-imports-after-preview-18) checks slot locations, timestamps and NBT independently. `cargo test --release --locked --lib terrain_position` checks byte preservation for simple horizontal moves, fallback for complex records and rejection of truncated input before either coordinate is changed.
 
 Run `python scripts/validate_list_types.py PATH_TO_CLI` with nbtlib to check empty list types after vertical imports. It tests reordered sections, matching structure pieces under different spellings, entities, POI, missing source layers and imports into an empty chunk. A separate case combines section deletion with block replacement and checks the surviving block entities, ticks and POI records. All inputs are generated in temporary folders and compared byte for byte after each operation.
 
