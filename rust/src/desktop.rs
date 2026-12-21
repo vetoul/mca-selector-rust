@@ -25,6 +25,8 @@ use std::{
 mod compact_layout;
 #[path = "coordinates.rs"]
 mod coordinates;
+#[path = "dimension_picker.rs"]
+mod dimension_picker;
 #[path = "error_details.rs"]
 mod error_details;
 #[path = "field_editor.rs"]
@@ -170,6 +172,9 @@ pub fn launch(
 #[derive(Clone, Copy)]
 enum Action {
     Help,
+    Dimensions,
+    OpenDimension,
+    CloseDimensions,
     History,
     OpenRecent(usize),
     ClearHistory,
@@ -243,7 +248,7 @@ impl Action {
         matches!(
             self,
             Self::OpenRecent(_)
-                | Self::Job(Command::Open | Command::Demo | Command::Dimension)
+                | Self::Job(Command::Open | Command::Demo)
                 | Self::Map(Control::Path(world_paths::Layer::Terrain, _))
         )
     }
@@ -304,6 +309,7 @@ struct Studio {
     selected: Arc<Selection>,
     saved_selection: Option<Arc<Selection>>,
     opening_from: Option<std::sync::Weak<Selection>>,
+    dimension_picker: Option<dimension_picker::Picker>,
     count: u64,
     undo: VecDeque<SelectionEdit>,
     redo: Vec<SelectionEdit>,
@@ -428,6 +434,7 @@ impl Studio {
             selected: Arc::default(),
             saved_selection: None,
             opening_from: None,
+            dimension_picker: None,
             count: 0,
             undo: Default::default(),
             redo: Default::default(),
@@ -589,6 +596,12 @@ impl Studio {
                                 self.sidebar = Sidebar::Main;
                             }
                             self.status = "Ready".into();
+                        }
+                        Ok(Update::Dimensions(list)) => {
+                            self.sidebar = Sidebar::Main;
+                            self.status = "Select dimension".into();
+                            self.dimension_picker =
+                                Some(dimension_picker::Picker::new(list, opening_from));
                         }
                         Ok(Update::Opened(world, history, csv, view)) => {
                             if opening_from
@@ -919,6 +932,9 @@ impl Studio {
         self.dispatch(action, win, cx);
     }
     fn dispatch(&mut self, action: Action, win: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(action, Action::OpenDimension) && self.dimension_picker.take().is_some() {
+            self.status = "Ready".into();
+        }
         if action.replaces_world() {
             self.opening_from = Some(Arc::downgrade(&self.selected));
         }
@@ -935,7 +951,9 @@ impl Studio {
             }
         }
         match action {
-            Action::History | Action::Languages | Action::Help => {}
+            Action::History | Action::Languages | Action::Help | Action::CloseDimensions => {}
+            Action::Dimensions => self.switch_dimension(),
+            Action::OpenDimension => self.open_focused_dimension(win, cx),
             Action::OpenRecent(index) => {
                 if let Some(entry) = self.recent.get(index).cloned() {
                     self.start_scan(ScanKind::OPEN, move |progress| {
@@ -1314,6 +1332,8 @@ impl Studio {
             if !e.is_held {
                 Self::quit(win, cx);
             }
+        } else if self.dimension_picker.is_some() && !k.modifiers.control && !k.modifiers.alt {
+            self.dimension_key(k, win, cx);
         } else if k.key == "escape" && self.sidebar == Sidebar::Help && self.inspector.is_none() {
             self.act(Action::Help, win, cx);
         } else if k.key == "escape" && self.writing.is_some() {
@@ -1703,7 +1723,9 @@ impl Render for Studio {
                 .child(button(cx, "+", Action::Zoom(1.4), false))
                 .child(button(cx, "Fit", Action::Fit, false))
             });
-        let side = if self.sidebar == Sidebar::Help {
+        let side = if let Some(picker) = &self.dimension_picker {
+            picker.panel(cx).into_any_element()
+        } else if self.sidebar == Sidebar::Help {
             self.help_panel(cx).into_any_element()
         } else if self.sidebar == Sidebar::Languages {
             self.languages(cx).into_any_element()

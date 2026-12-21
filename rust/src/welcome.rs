@@ -104,7 +104,7 @@ impl Studio {
         )
         .w(px(WIDTH as f32))
         .h(px(HEIGHT as f32));
-        div()
+        let body = div()
             .flex_1()
             .h_full()
             .min_w_0()
@@ -117,34 +117,37 @@ impl Studio {
             .px_5()
             .gap_3()
             .text_center()
-            .child(illustration)
-            .child(
-                div()
-                    .mt_2()
-                    .text_size(px(30.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(tr("Explore a Minecraft world")),
-            )
-            .child(div().text_color(rgb(MUTED)).child(tr(
-                "Choose a Java Edition save or try the generated island map.",
-            )))
-            .child(
-                row()
-                    .mt_2()
-                    .child(button(
-                        cx,
-                        "Choose folder",
-                        Action::Job(Command::Open),
-                        true,
-                    ))
-                    .child(button(
-                        cx,
-                        "Try sample world",
-                        Action::Job(Command::Demo),
-                        false,
-                    )),
-            )
-            .child(self.saves_panel(cx))
+            .child(illustration);
+        if let Some(picker) = &self.dimension_picker {
+            return body.child(picker.summary(cx));
+        }
+        body.child(
+            div()
+                .mt_2()
+                .text_size(px(30.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(tr("Explore a Minecraft world")),
+        )
+        .child(div().text_color(rgb(MUTED)).child(tr(
+            "Choose a Java Edition save or try the generated island map.",
+        )))
+        .child(
+            row()
+                .mt_2()
+                .child(button(
+                    cx,
+                    "Choose folder",
+                    Action::Job(Command::Open),
+                    true,
+                ))
+                .child(button(
+                    cx,
+                    "Try sample world",
+                    Action::Job(Command::Demo),
+                    false,
+                )),
+        )
+        .child(self.saves_panel(cx))
     }
 }
 

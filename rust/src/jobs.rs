@@ -9,7 +9,7 @@ use mca_selector::{
     query::Progress,
     selection::{Combine, Region, Selection},
     tiles::{self, Tiles},
-    world::World,
+    world::{DimensionList, World},
 };
 use std::{
     path::{Path, PathBuf},
@@ -102,6 +102,7 @@ pub enum Update {
     Script(ScriptTarget, ScriptDraft, PathBuf, String, Result<()>),
     SavedScript(ScriptTarget, String, PathBuf, Result<()>),
     ScriptList(ScriptTarget, Vec<PathBuf>),
+    Dimensions(DimensionList),
     Opened(
         Arc<World>,
         Result<Vec<crate::recent::Recent>>,
@@ -139,10 +140,6 @@ pub enum Message {
     Markers(u64, Region, Result<mca_selector::structures::Markers>),
 }
 
-fn open_dimension(path: &Path, dimension: Option<&str>, progress: &Progress) -> Result<Update> {
-    open_layers(path, dimension, &InputPaths::default(), None, progress)
-}
-
 pub fn open_layers(
     path: &Path,
     dimension: Option<&str>,
@@ -150,13 +147,13 @@ pub fn open_layers(
     selection: Option<PathBuf>,
     progress: &Progress,
 ) -> Result<Update> {
-    let world = Arc::new(World::open_layers_tracked(
-        path,
-        dimension,
-        inputs.paths(),
-        progress,
-    )?);
+    let world = World::open_layers_tracked(path, dimension, inputs.paths(), progress)?;
+    finish_open(world, selection, progress)
+}
+
+fn finish_open(world: World, selection: Option<PathBuf>, progress: &Progress) -> Result<Update> {
     anyhow::ensure!(progress.commit(), "World load cancelled");
+    let world = Arc::new(world);
     let recent = crate::recent::record(&world);
     Ok(opened(world, recent, selection))
 }
@@ -171,7 +168,14 @@ pub(crate) fn opened(
 }
 
 pub fn open(path: PathBuf, progress: &Progress) -> Result<Update> {
-    open_dimension(&path, None, progress)
+    let list = DimensionList::discover(&path, progress)?;
+    // A drop of individual .mca files explicitly targets their region folder.
+    let explicit_region = path.file_name().is_some_and(|n| n == "region")
+        && path.canonicalize()? == list.base().join("region");
+    if list.entries().len() > 1 && !explicit_region {
+        return Ok(Update::Dimensions(list));
+    }
+    finish_open(list.open(None, progress)?, None, progress)
 }
 
 /// Re-index off the UI thread. Do not fall back to another dimension if
@@ -244,7 +248,6 @@ pub enum Command {
     Open,
     Demo,
     Reload,
-    Dimension,
     Save,
     Export,
     ExportMatches,
@@ -292,7 +295,6 @@ impl Command {
     pub const fn progress_label(self) -> &'static str {
         match self {
             Self::Reload => "Reloading world…",
-            Self::Dimension => "Switching dimension…",
             Self::Demo => "Preparing generated terrain…",
             Self::Open => "Opening world…",
             Self::Save => "Saving selection…",
@@ -311,10 +313,7 @@ impl Command {
     }
 
     pub fn writes(self) -> bool {
-        !matches!(
-            self,
-            Self::Open | Self::Reload | Self::Dimension | Self::Source
-        )
+        !matches!(self, Self::Open | Self::Reload | Self::Source)
     }
 }
 
@@ -462,10 +461,6 @@ pub fn index(
     let w = world.context("Open a world first")?;
     if matches!(action, Command::Reload) {
         return reload(&w, progress);
-    }
-    if matches!(action, Command::Dimension) {
-        let next = (w.dimension + 1) % w.dimensions.len();
-        return open_dimension(&w.base, Some(&w.dimensions[next].0), progress);
     }
     if matches!(action, Command::Source) {
         let Some(path) = world_dialog(saves_folder)

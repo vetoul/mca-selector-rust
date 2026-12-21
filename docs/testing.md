@@ -8,6 +8,8 @@ Independent checks include Java 2.9 CSV comparisons, cross-codec reads, renderer
 
 ## Desktop workflows
 
+On Windows, run `cargo test --release --locked --bin mca-selector compact_dimensions_in_every_language -- --ignored --nocapture` to check the dimension list. The hidden GPUI window scrolls to the first and last of 44 dimensions in every language. It opens a custom dimension and then the Nether beside a broken Overworld, verifying both choices in an isolated recent-worlds database. Set `MCA_SELECTOR_DIMENSION_FRAMES` to a new folder to keep the 38 frames.
+
 Run `cargo test --release --locked --bin mca-selector compact_imports_in_every_language -- --ignored --nocapture` on Windows. The test opens placement at the top of the panel in all 19 languages, scrolls to the bottom and checks a vertical shift, reset, horizontal movement, overwrite and cancellation without changing the map bounds. The test checks that occupied locations block saving until overwrite is enabled. Set `MCA_SELECTOR_IMPORT_FRAMES` to a new folder to keep the 38 frames. `cargo test --release --locked --test sections --test relocation` verifies positions, command text, previous output and untouched source records on generated copies.
 
 Run `cargo test --release --locked --bin mca-selector compact_status_in_every_language -- --ignored --nocapture` to check the stage picker and exact spelling controls at 880 × 680 in all 19 languages. Set `MCA_SELECTOR_STATUS_FRAMES` to a new folder to keep the 38 frames. The test checks that choosing a stage leaves the original query intact until **Use filter**.

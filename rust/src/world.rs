@@ -229,13 +229,51 @@ impl World {
         paths: Overrides,
         progress: &Progress,
     ) -> Result<Self> {
-        let check = || {
-            ensure!(!progress.cancelled(), "World load cancelled");
-            Ok(())
-        };
-        let files = WorldFiles::resolve(path, requested, paths, &check)?;
+        let list = DimensionList::read(path, paths.region.is_some(), &|| check_open(progress))?;
+        list.open_layers(requested, paths, progress)
+    }
+}
+
+fn check_open(progress: &Progress) -> Result<()> {
+    ensure!(!progress.cancelled(), "World load cancelled");
+    Ok(())
+}
+
+/// Dimension IDs and folders, before inventorying any region or sidecar files.
+/// This allows choosing a dimension even if a different one is unreadable.
+pub struct DimensionList {
+    base: PathBuf,
+    entries: Vec<(String, PathBuf)>,
+}
+
+impl DimensionList {
+    pub fn discover(path: &Path, progress: &Progress) -> Result<Self> {
+        Self::read(path, false, &|| check_open(progress))
+    }
+
+    pub fn open(self, requested: Option<&str>, progress: &Progress) -> Result<World> {
+        self.open_layers(requested, Overrides::default(), progress)
+    }
+
+    fn open_layers(
+        self,
+        requested: Option<&str>,
+        paths: Overrides,
+        progress: &Progress,
+    ) -> Result<World> {
+        let check = || check_open(progress);
+        check()?;
+        let files = self.resolve(requested, paths, &check)?;
         progress.begin_regions(files.revision.terrain().len());
         files.index(check, || progress.finish_region())
+    }
+
+    pub fn base(&self) -> &Path {
+        &self.base
+    }
+
+    pub fn entries(&self) -> &[(String, PathBuf)] {
+        &self.entries
     }
 }
 
@@ -284,10 +322,17 @@ impl WorldFiles {
         paths: Overrides,
         check: &impl Fn() -> Result<()>,
     ) -> Result<Self> {
+        let dimensions = DimensionList::read(path, paths.region.is_some(), check)?;
+        dimensions.resolve(requested, paths, check)
+    }
+}
+
+impl DimensionList {
+    fn read(path: &Path, explicit: bool, check: &impl Fn() -> Result<()>) -> Result<Self> {
         check()?;
         let path = path.canonicalize()?;
         ensure!(path.is_dir(), "world must be a directory");
-        let base = if paths.region.is_none()
+        let base = if !explicit
             && path.file_name().is_some_and(|n| n == "region")
             && !path.join("region").is_dir()
         {
@@ -303,7 +348,7 @@ impl WorldFiles {
             ("minecraft:the_end", "DIM1"),
         ] {
             let dim = base.join(dir);
-            if dim.join("region").is_dir() || (paths.region.is_some() && dir.is_empty()) {
+            if dim.join("region").is_dir() || (explicit && dir.is_empty()) {
                 dimensions.push((id.to_string(), dim));
             }
         }
@@ -330,6 +375,22 @@ impl WorldFiles {
             "No Java region data found in {}",
             base.display()
         );
+        Ok(Self {
+            base,
+            entries: dimensions,
+        })
+    }
+
+    fn resolve(
+        self,
+        requested: Option<&str>,
+        paths: Overrides,
+        check: &impl Fn() -> Result<()>,
+    ) -> Result<WorldFiles> {
+        let Self {
+            base,
+            entries: dimensions,
+        } = self;
         let dimension = if let Some(id) = requested {
             dimensions
                 .iter()
@@ -346,7 +407,7 @@ impl WorldFiles {
         let dir = &layers.region;
         ensure!(dir.is_dir(), "No region folder in {}", root.display());
         let revision = Revision::read(&base, &layers, check)?;
-        Ok(Self {
+        Ok(WorldFiles {
             base,
             dimension,
             dimensions,

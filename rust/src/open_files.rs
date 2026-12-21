@@ -122,6 +122,7 @@ impl Studio {
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
         {
             if self.world.is_some() {
+                self.dimension_picker = None;
                 self.load_csv(path.clone(), self.filter.mode);
             } else {
                 self.error = true;
@@ -130,6 +131,8 @@ impl Studio {
         } else {
             let files = files.clone();
             self.guard_open(window, cx, move |s, _, _| {
+                s.dimension_picker = None;
+                s.editing = None;
                 s.opening_from = Some(Arc::downgrade(&s.selected));
                 s.start_scan(ScanKind::OPEN, move |progress| {
                     jobs::open(world_path(files.paths())?.to_owned(), progress)

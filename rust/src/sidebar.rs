@@ -44,12 +44,7 @@ impl Studio {
                     if w.dimensions.len() == 1 {
                         d.child(dimension(w))
                     } else {
-                        d.child(button(
-                            cx,
-                            "Switch dimension",
-                            Action::Job(Command::Dimension),
-                            false,
-                        ))
+                        d.child(button(cx, "Switch dimension", Action::Dimensions, false))
                     }
                 },
             ))

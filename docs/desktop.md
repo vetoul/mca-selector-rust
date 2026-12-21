@@ -6,7 +6,9 @@ This guide follows the source tree. If you downloaded a preview, use the guide t
 
 ## Open a world
 
-Open **MCA Selector.exe**, then choose **Open world** or **Try sample world**. The sample is generated locally. Choose a folder containing a Java save, a dimension directory or a standalone region directory. Use **Switch dimension** when multiple dimensions are present.
+Open **MCA Selector.exe**, then choose **Open world** or **Try sample world**. The sample is generated locally. Choose a folder containing a Java save, a dimension directory or a standalone region directory.
+
+If the folder contains several dimensions, click one to open it. The list shows each dimension ID and its terrain folder. You can also use **↑**, **↓**, **Home** or **End**, then **Enter** to open or **Esc** to cancel. Only the chosen dimension’s region headers are read. Use **Switch dimension** to return to the list. A check mark identifies the current dimension.
 
 While a world opens, the status bar counts terrain regions as the editor reads their headers. Press **Esc** or click **Cancel** to keep your current map, selection and undo history. This also works when reloading with **F5**, switching dimensions, changing layer folders or reading a source world for import or paste.
 
@@ -26,7 +28,7 @@ Open the whole save and choose **Switch dimension** to include the other dimensi
 
 **Saves folder** on the welcome screen or under **View → World** sets the starting folder for opening worlds, importing chunks and locating the source of a Java clipboard selection. Choose **Reset** for automatic detection. If your folder is unavailable, the dialog tries `%APPDATA%\.minecraft\saves` and then the Windows default. This preference only changes where input dialogs start. It never opens a save or sets an output folder.
 
-**Open recent** (Ctrl+Shift+O or the arrow beside **Open world**) remembers the last ten opened world paths and dimensions in `%LOCALAPPDATA%\MCA Selector\recent.sqlite`. Choose **Clear** in that panel to forget the list. Entries stay local and are accessed only when you open one. The app never automatically reopens the last world.
+**Open recent** (Ctrl+Shift+O or the arrow beside **Open world**) remembers the last ten opened world paths and dimensions in `%LOCALAPPDATA%\MCA Selector\recent.sqlite`. Each entry opens its saved dimension directly. Choose **Clear** in that panel to forget the list. Entries stay local and are accessed only when you open one. The app never automatically reopens the last world.
 
 Choose **Language** in the toolbar to switch between 19 locales. Narrow windows show the current two-letter code in its place. This preference is saved separately from the map view. Use `"MCA Selector.exe" --locale de_DE` to override it for one launch. Translations cover the main map, selection, transfers, structure markers and NBT editor controls. File dialogs use the language selected when you started the operation for their titles and suggested world names. Windows supplies the system buttons. Save confirmations keep the exact output path, including Unicode names. Progress messages distinguish a copy without the selected chunks from a copy without filter matches. Clipboard messages distinguish a system copy from a selection available only in the current window. Some advanced settings and diagnostics still use English. Query syntax and NBT identifiers do not change with the interface language.
 

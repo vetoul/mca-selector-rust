@@ -17,6 +17,7 @@ pub(super) enum ScanKind {
 
 impl ScanKind {
     pub(super) const OPEN: Self = Self::Index(Command::Open.progress_label());
+    pub(super) const SWITCH: Self = Self::Index("Switching dimension…");
 
     fn title(self) -> &'static str {
         match self {
@@ -122,7 +123,7 @@ mod tests {
             ui_language::set(i);
             for kind in [
                 ScanKind::OPEN,
-                Index(Command::Dimension.progress_label()),
+                ScanKind::SWITCH,
                 Index(Command::Source.progress_label()),
                 Index(Command::Reload.progress_label()),
                 Index("Reading the Java selection…"),
@@ -219,11 +220,11 @@ mod tests {
             s
         });
         let selection = view.read_with(cx, |s, _| s.selected.clone());
-        for command in [
-            Command::Reload,
-            Command::Open,
-            Command::Dimension,
-            Command::Source,
+        for kind in [
+            ScanKind::Index(Command::Reload.progress_label()),
+            ScanKind::OPEN,
+            ScanKind::SWITCH,
+            ScanKind::Index(Command::Source.progress_label()),
         ] {
             let progress = Arc::new(Progress::default());
             let incoming =
@@ -231,12 +232,12 @@ mod tests {
                     .unwrap();
             view.update(cx, |s, _| {
                 let scan = Scan {
-                    kind: ScanKind::Index(command.progress_label()),
+                    kind,
                     progress: progress.clone(),
                 };
                 assert!(scan.status(before.regions.len()).ends_with("3 / 3 regions"));
                 s.busy = true;
-                if matches!(command, Command::Open) {
+                if kind.title() == Command::Open.progress_label() {
                     s.sidebar = super::super::Sidebar::Recent;
                 }
                 s.opening_from = Some(Arc::downgrade(&s.selected));
