@@ -10,6 +10,8 @@ To edit a loaded script, click its field. **Shift+Enter** adds a line. Use **Sav
 
 **Open recent** lists up to ten local file paths for the current kind of script. Filters, changes and overlays have separate lists. Choose an entry to load its current contents for review. Loading does not run the script. If you have unsaved script text, you can cancel before replacing it. **Clear script history** removes only that list, leaving the files and other histories intact.
 
+Closing the app checks all three editors for unsaved scripts. Switching to another overlay or a saved dimension view keeps the overlay draft in memory. Return to **Script** and choose **Apply overlay** to use it. Saving view settings never saves the script.
+
 ```powershell
 ./mca-selector-cli.exe -m select -w WorldCopy --filter-script visits.rhai -o visits.csv
 ./mca-selector-cli.exe -m change -w WorldCopy -s visits.csv --change-script update.rhai -o NewWorld

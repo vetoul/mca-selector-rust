@@ -1134,6 +1134,12 @@ impl Studio {
                 ..Default::default()
             }),
             Action::JavaKeys => self.map.java_keys = !self.map.java_keys,
+            Action::Heat(true)
+                if !self.map.active
+                    && self.map.overlay.metric == mca_selector::overlay::Metric::Script =>
+            {
+                self.control(Control::Apply);
+            }
             Action::Heat(on) if self.map.active != on => {
                 self.map.active = on;
                 self.reset_tiles();

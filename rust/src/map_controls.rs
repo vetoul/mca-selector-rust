@@ -68,6 +68,8 @@ pub(super) struct Settings {
     pub preset_page: usize,
     pub hues: Option<[String; 2]>,
     pub data: String,
+    // The Script editor belongs to the session, even while another metric is visible.
+    pub parked_script: Option<String>,
     pub low: String,
     pub high: String,
     pub jump: String,
@@ -88,6 +90,7 @@ impl Default for Settings {
             preset_page: 0,
             hues: None,
             data: String::new(),
+            parked_script: None,
             low: "0".into(),
             high: "12000".into(),
             jump: "0, 0".into(),
@@ -95,6 +98,22 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    pub(super) fn script_source(&self) -> &str {
+        if self.overlay.metric == Metric::Script {
+            &self.data
+        } else {
+            self.parked_script.as_deref().unwrap_or_default()
+        }
+    }
+
+    pub(super) fn take_script(&mut self) -> Option<String> {
+        if self.overlay.metric == Metric::Script {
+            Some(std::mem::take(&mut self.data))
+        } else {
+            self.parked_script.take()
+        }
+    }
+
     // Reset presentation only. Keep the user's resource limit, shortcuts,
     // navigation input, overlay expressions and preset list intact.
     fn reset_view(&mut self) {
@@ -223,7 +242,9 @@ impl Studio {
             }
             Control::Smooth => {
                 self.map.overlay.smooth = !self.map.overlay.smooth;
-                self.map.active = true;
+                if self.map.overlay.metric != Metric::Script {
+                    self.map.active = true;
+                }
                 self.status = "Overlay updated".into();
             }
             Control::Cycle => {

@@ -78,12 +78,13 @@ impl Studio {
     }
 
     fn request_close(studio: WeakEntity<Self>, window: &mut Window, cx: &mut App) -> bool {
-        let Ok((writing, draft, unsaved, selection)) = studio.read_with(cx, |s, _| {
+        let Ok((writing, draft, unsaved, selection, scripts)) = studio.read_with(cx, |s, _| {
             (
                 s.writing.clone(),
                 s.inspector.as_ref().and_then(Editor::dirty_revision),
                 s.unsaved_selection(),
                 Arc::downgrade(&s.selected),
+                s.unsaved_scripts(),
             )
         }) else {
             return true;
@@ -113,7 +114,7 @@ impl Studio {
             return false;
         }
         let dirty = draft.is_some();
-        if !dirty && !unsaved {
+        if !dirty && !unsaved && scripts.is_empty() {
             preferences::placement::remember(window, cx);
             return true;
         }
@@ -123,15 +124,22 @@ impl Studio {
                 Some(tr("There is an unsaved selection.")),
             ),
             (true, false) => ("Discard unsaved NBT changes?", None),
-            _ => (
+            (false, true) => (
                 "Unsaved selection",
                 Some(tr("Use Save CSV to keep the selection before continuing.")),
             ),
+            (false, false) => ("Unsaved script", None),
         };
+        let script_warning = (!scripts.is_empty()).then(|| tr("There is an unsaved script."));
+        let detail = [detail, script_warning]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("\n");
         let answer = window.prompt(
             PromptLevel::Warning,
             tr(title),
-            detail,
+            (!detail.is_empty()).then_some(detail.as_str()),
             &[
                 PromptButton::cancel(tr("Keep open")),
                 PromptButton::ok(tr("Discard and close")),
@@ -146,6 +154,7 @@ impl Studio {
                             .read_with(cx, |s, _| {
                                 s.writing.is_none()
                                     && selection.as_ptr() == Arc::as_ptr(&s.selected)
+                                    && s.unsaved_scripts() == scripts
                                     && s.inspector
                                         .as_ref()
                                         .and_then(Editor::dirty_revision)
@@ -269,6 +278,80 @@ mod tests {
             assert_eq!(s.count, 4);
             assert_eq!(s.undo.len(), 2);
         });
+    }
+
+    #[gpui::test]
+    fn hidden_overlay_edits_survive_presets_and_world_switches(cx: &mut TestAppContext) {
+        use mca_selector::overlay::{Metric, Overlay};
+        let (view, cx) = cx.add_window_view(|win, cx| Studio::empty(None, win, cx));
+        view.update(cx, |s, _| {
+            s.map
+                .install(Overlay::preset(Metric::Blocks), "stone".into());
+            s.map.remember().unwrap();
+            s.map
+                .install(Overlay::preset(Metric::Script), "unfinished(".into());
+            s.enter_dimension(Ok(None));
+            assert!(!s.map.active);
+            s.map.choose(0).unwrap();
+            assert_eq!(s.map.data, "stone");
+            assert_eq!(
+                s.unsaved_scripts(),
+                vec![(ScriptTarget::Overlay, "unfinished(".into())]
+            );
+        });
+        assert!(!cx.update(|win, cx| Studio::request_close(view.downgrade(), win, cx)));
+        assert_eq!(cx.pending_prompt().unwrap().0, "Unsaved script");
+        cx.simulate_prompt_answer("Keep open");
+        cx.run_until_parked();
+        view.update(cx, |s, _| {
+            for _ in 0..Metric::ALL.len() {
+                s.control(Control::Cycle);
+                if s.map.overlay.metric == Metric::Script {
+                    break;
+                }
+            }
+            assert_eq!(s.map.data, "unfinished(");
+            assert!(!s.map.active && !s.error);
+        });
+        view.update_in(cx, |s, win, cx| s.act(Action::Heat(true), win, cx));
+        view.read_with(cx, |s, _| assert!(!s.map.active && s.error));
+    }
+
+    #[gpui::test]
+    fn closing_checks_all_script_drafts_and_ignores_an_old_discard(cx: &mut TestAppContext) {
+        use mca_selector::overlay::{Metric, Overlay};
+        let (view, cx) = cx.add_window_view(|win, cx| Studio::empty(None, win, cx));
+        let close = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|win, cx| Studio::request_close(view.downgrade(), win, cx))
+        };
+        cx.update(|_, cx| {
+            view.update(cx, |s, _| {
+                s.filter.query = "Script: x > 0".into();
+                s.tools.fields = "Script: // work in progress".into();
+                s.map.overlay = Overlay::preset(Metric::Script);
+                s.map.data = "x + z".into();
+                assert_eq!(s.unsaved_scripts().len(), 3);
+            })
+        });
+        assert!(!close(cx));
+        assert_eq!(cx.pending_prompt().unwrap().0, "Unsaved script");
+        cx.simulate_prompt_answer("Keep open");
+        cx.run_until_parked();
+        assert!(!close(cx));
+        cx.update(|_, cx| view.update(cx, |s, _| s.map.data = "x + 1".into()));
+        cx.simulate_prompt_answer("Discard and close");
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1);
+        assert_eq!(view.read_with(cx, |s, _| s.map.data.clone()), "x + 1");
+        cx.update(|_, cx| {
+            view.update(cx, |s, _| {
+                for (target, _) in s.unsaved_scripts() {
+                    let text = target.body(s.script_field(target)).unwrap().to_owned();
+                    s.finish_script(target, text, Ok(()));
+                }
+            })
+        });
+        assert!(close(cx));
     }
 
     #[gpui::test]

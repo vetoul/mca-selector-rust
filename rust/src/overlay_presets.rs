@@ -80,9 +80,17 @@ impl Settings {
         self.low = overlay.low.to_string();
         self.high = overlay.high.to_string();
         self.hues = hue_fields(overlay.hues());
+        let script = self.take_script();
         self.overlay = overlay;
-        self.data = data;
-        self.active = true;
+        if self.overlay.metric == Metric::Script {
+            // Cycling back may reveal a partial edit. Only compile it on Apply.
+            self.active = script.is_none();
+            self.data = script.unwrap_or(data);
+        } else {
+            self.parked_script = script;
+            self.data = data;
+            self.active = true;
+        }
     }
 
     pub fn remember(&mut self) -> Result<()> {

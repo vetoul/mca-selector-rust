@@ -380,6 +380,7 @@ mod tests {
             java_keys: true,
             overlay: Overlay::preset(Metric::Blocks).with_smoothing(true),
             data: "stone,dirt".into(),
+            parked_script: Some("x + z".into()),
             low: "15".into(),
             high: "400".into(),
             jump: "16 32".into(),
@@ -410,6 +411,7 @@ mod tests {
         assert_eq!(crate::language::LANGUAGES[lang].code, "ja_JP");
         let (a, b, height, grid) = Defaults::read(&path)?.unwrap().restore()?;
         assert_eq!(a.overlay, map.parsed()?);
+        assert!(a.parked_script.is_none());
         assert_eq!(a.style, map.style);
         assert_eq!(a.hues, map.hues);
         assert_eq!(a.presets, map.presets);

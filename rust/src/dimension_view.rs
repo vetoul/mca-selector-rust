@@ -78,10 +78,15 @@ impl DimensionView {
         self.map.jump = std::mem::take(&mut session.jump);
         self.map.presets = std::mem::take(&mut session.presets);
         self.map.preset_page = session.preset_page;
-        // A session-only script can remain in memory while looking at a
-        // saved view. Returning to it must not execute it on a new world.
+        // Prefer the live editor over the snapshot from when we entered the dimension.
+        let script = session.take_script();
         if self.map.overlay.metric == Metric::Script {
+            if let Some(source) = script {
+                self.map.data = source;
+            }
             self.map.active = false;
+        } else {
+            self.map.parked_script = script;
         }
         app.map = self.map;
         app.display = self.display;
@@ -98,6 +103,9 @@ impl Studio {
             && let Some(entry) = self.views.entry.take()
         {
             entry.install(self);
+        }
+        if self.map.overlay.metric == Metric::Script {
+            self.map.active = false;
         }
         self.views = Views {
             entry: Some(Box::new(DimensionView {
@@ -283,6 +291,11 @@ mod tests {
             DimensionView::write(&db, &a.layers.region, layer(-41).unwrap()).unwrap();
             deliver(&mut app, open(&a), cx);
             assert_eq!(app.display.view, VerticalView::Layer(-41));
+            assert_eq!(app.map.script_source(), "1");
+            app.map.install(Overlay::preset(Metric::Script), "0".into());
+            assert_eq!(app.map.data, "1");
+            assert!(!app.map.active);
+            app.map.data = "x + 99".into();
             app.map.presets.clear();
             app.map.java_keys = false;
             app.map.style.budget = Budget::MiB256;
@@ -290,7 +303,7 @@ mod tests {
             DimensionView::forget(&db, &b.layers.region).unwrap();
             deliver(&mut app, open(&b), cx);
             assert_eq!(app.map.overlay.metric, Metric::Script);
-            assert_eq!(app.map.data, "1");
+            assert_eq!(app.map.data, "x + 99");
             assert!(!app.map.active);
             assert!(app.map.presets.is_empty() && !app.map.java_keys);
             assert_eq!(app.map.jump, "b 50 20");

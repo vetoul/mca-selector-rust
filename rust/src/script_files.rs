@@ -31,8 +31,20 @@ impl Studio {
         match target {
             ScriptTarget::Filter => &self.filter.query,
             ScriptTarget::Change => &self.tools.fields,
-            ScriptTarget::Overlay => &self.map.data,
+            ScriptTarget::Overlay => self.map.script_source(),
         }
+    }
+
+    pub(super) fn unsaved_scripts(&self) -> Vec<(ScriptTarget, String)> {
+        [
+            ScriptTarget::Filter,
+            ScriptTarget::Change,
+            ScriptTarget::Overlay,
+        ]
+        .into_iter()
+        .filter(|&target| self.scripts.unsaved(target, self.script_field(target)))
+        .map(|target| (target, self.script_field(target).to_owned()))
+        .collect()
     }
 
     pub(super) fn finish_script(
