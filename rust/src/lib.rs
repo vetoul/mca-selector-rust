@@ -17,6 +17,7 @@ mod output;
 pub mod overlay;
 mod overlay_data;
 pub mod packing;
+mod palette_name;
 mod players;
 pub mod query;
 pub mod region;

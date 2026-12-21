@@ -256,6 +256,20 @@ fn selective_palette_queries_match_full_nbt_across_formats() -> Result<()> {
     let world = write(tmp.path(), &[old, classic, modern, strings])?;
     for (filter, expected) in [
         ("Palette contains stone", 4),
+        (r#"Palette contains "stone,custom:rock""#, 3),
+        (r#"Palette !contains "stone,custom:rock""#, 1),
+        (r#"Palette intersects "ore,dirt,custom:rock,air""#, 3),
+        (r#"Palette intersects "ore,dirt,clay,custom:rock,air""#, 3),
+        (
+            r#"Palette !contains "stone,custom:rock" OR Biome contains 3"#,
+            3,
+        ),
+        (r#"Biome !contains "plains,windswept_hills""#, 3),
+        (r#"Biome contains "3,plains""#, 1),
+        (
+            r#"Biome intersects "plains,3,desert,ocean,custom:field""#,
+            3,
+        ),
         ("Biome contains -1", 1),
         ("Biome contains 3", 2),
         ("Biome contains plains", 2),

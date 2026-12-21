@@ -294,6 +294,32 @@ Run each query with the same `$world`, `$jar` and `$exe` as above. Use single qu
 ./scripts/benchmark.ps1 -World $world -Jar $jar -Rust $exe -Threads 1 -Query 'Palette contains "diamond_ore"'
 ```
 
+### Reading palette names directly
+
+The development CLI borrows identifiers from the decoded chunk whenever possible, skipping block properties for searches and counts. These runs compared it with [the previous Rust build](https://github.com/vetoul/mca-selector-rust/commit/a7c95ac) and Java 2.9 on the Windows machine above. Each cell shows median elapsed milliseconds and median sampled peak working set in MiB. The programs used one processing worker, one warmup and six timed runs covering all six launch orders.
+
+| Query | Matches | Previous Rust ms / MiB | Rust ms / MiB | Java ms / MiB |
+|---|---:|---:|---:|---:|
+| Diamond ore | 964 | 156.62 / 16.06 | 116.18 / 14.28 | 1,036.09 / 396.60 |
+| Glow lichen | 2,912 | 415.90 / 17.29 | 290.31 / 14.61 | 1,623.68 / 655.14 |
+| Lush caves | 1,664 | 263.68 / 13.54 | 243.75 / 13.30 | 1,620.14 / 655.31 |
+| Glow lichen and lush caves | 752 | 414.58 / 17.42 | 299.23 / 14.60 | 1,625.09 / 654.68 |
+
+The diamond ore search used the 1,967-chunk sample above. The other three used 16 copies of the [FastAnvil 1.19.4 region](testing.md#terrain-and-overlays), with chunk positions updated. This gives 10,816 records including incomplete terrain. All 84 CSVs matched the coordinates calculated from the palettes using nbtlib. The Rust CLI SHA-256 was `b9ac340344acb377419e4b079025b655fcecfe1c7c5beeb428bc13ea2758d451`.
+
+Use Python with nbtlib and NumPy. The generated world is for read benchmarks only. Other embedded coordinates still refer to the original sample.
+
+```powershell
+python scripts/palette_fixture.py 1.19.4.mca --output target/palettes
+$common = @{Jar=$jar; Rust=$exe; BaselineRust=$previous; Threads=1; Runs=6}
+./scripts/benchmark.ps1 @common -World $world -Query 'Palette contains "diamond_ore"'
+./scripts/benchmark.ps1 @common -World target/palettes -Query 'Palette contains "glow_lichen"'
+./scripts/benchmark.ps1 @common -World target/palettes -Query 'Biome contains "lush_caves"'
+./scripts/benchmark.ps1 @common -World target/palettes -Query 'Palette contains "glow_lichen" AND Biome contains "lush_caves"'
+```
+
+Add `--diamond-benchmark DIR0` to the [MCWorldLib validation command](testing.md#imports-and-split-worlds) with the first output directory. Pass the last three output directories to `python scripts/palette_fixture.py 1.19.4.mca --lichen DIR1 --caves DIR2 --both DIR3` to verify every CSV in those runs.
+
 ## Import safety and speed
 
 A separate zero-offset import used 16,384 generated terrain chunks, four processing workers, two writers and a fresh destination containing one empty region file outside the import area. Java 2.9 skips destinations with no region files. Six timed runs per build followed a warmup. Each trial checked region names, slots, timestamps and decoded NBT, reusing verified file hashes when outputs matched exactly.

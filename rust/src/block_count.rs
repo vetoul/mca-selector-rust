@@ -1,31 +1,32 @@
 //! Count blocks without constructing the unrelated entity, lighting,
 //! biome, tick and structure trees in every chunk.
-use crate::{blocks, legacy};
+use crate::{blocks, legacy, palette_name::Name};
 use anyhow::{Result, ensure};
-use fastnbt::{ByteArray, LongArray, Value};
+use fastnbt::{ByteArray, LongArray};
 use serde::Deserialize;
 use std::collections::HashSet;
 
 #[derive(Deserialize)]
-struct Chunk {
-    #[serde(rename = "Level")]
-    level: Option<Level>,
-    #[serde(alias = "Sections")]
-    sections: Option<Vec<Section>>,
+struct Chunk<'a> {
+    #[serde(borrow, rename = "Level")]
+    level: Option<Level<'a>>,
+    #[serde(borrow, alias = "Sections")]
+    sections: Option<Vec<Section<'a>>>,
 }
 #[derive(Deserialize)]
-struct Level {
-    #[serde(alias = "Sections")]
-    sections: Option<Vec<Section>>,
+struct Level<'a> {
+    #[serde(borrow, alias = "Sections")]
+    sections: Option<Vec<Section<'a>>>,
 }
 
 #[derive(Deserialize)]
-struct Section {
+struct Section<'a> {
     #[serde(rename = "Y")]
     y: Option<i32>,
-    block_states: Option<Storage>,
-    #[serde(rename = "Palette")]
-    palette: Option<Vec<Value>>,
+    #[serde(borrow)]
+    block_states: Option<Storage<'a>>,
+    #[serde(borrow, rename = "Palette")]
+    palette: Option<Vec<Name<'a>>>,
     #[serde(rename = "BlockStates")]
     words: Option<LongArray>,
     #[serde(rename = "Blocks")]
@@ -37,8 +38,9 @@ struct Section {
 }
 
 #[derive(Deserialize)]
-struct Storage {
-    palette: Vec<Value>,
+struct Storage<'a> {
+    #[serde(borrow)]
+    palette: Vec<Name<'a>>,
     data: Option<LongArray>,
 }
 
@@ -164,7 +166,7 @@ impl<'a> Counter<'a> {
                 states
                     .palette
                     .iter()
-                    .map(|state| blocks::name(state).is_some_and(|n| self.ids.contains(n))),
+                    .map(|state| self.ids.contains(state.as_str())),
             );
             count += states.count(&self.hits)?;
         }

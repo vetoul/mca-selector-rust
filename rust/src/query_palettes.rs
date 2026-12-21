@@ -1,6 +1,6 @@
 //! Read only the sections needed by a palette or biome filter. Numeric
 //! worlds need ID and metadata arrays, but never light or entity trees.
-use crate::legacy;
+use crate::{legacy, palette_name::Name};
 use fastnbt::{ByteArray, Value};
 use serde::{Deserialize, de::IgnoredAny};
 
@@ -17,12 +17,13 @@ struct Chunk<S> {
 }
 
 #[derive(Deserialize)]
-struct BiomeSection {
-    biomes: Option<Storage>,
+struct BiomeSection<'a> {
+    #[serde(borrow)]
+    biomes: Option<Storage<'a>>,
 }
 
 #[derive(Deserialize)]
-struct Section {
+struct Section<'a> {
     #[serde(rename = "Y")]
     y: Option<i32>,
     #[serde(rename = "Blocks")]
@@ -33,15 +34,18 @@ struct Section {
     add: Option<ByteArray>,
     #[serde(rename = "BlockStates")]
     words: Option<IgnoredAny>,
-    #[serde(rename = "Palette")]
-    classic: Option<Vec<Value>>,
-    block_states: Option<Storage>,
-    biomes: Option<Storage>,
+    #[serde(borrow, rename = "Palette")]
+    classic: Option<Vec<Name<'a>>>,
+    #[serde(borrow)]
+    block_states: Option<Storage<'a>>,
+    #[serde(borrow)]
+    biomes: Option<Storage<'a>>,
 }
 
 #[derive(Deserialize)]
-struct Storage {
-    palette: Option<Vec<Value>>,
+struct Storage<'a> {
+    #[serde(borrow)]
+    palette: Option<Vec<Name<'a>>>,
 }
 
 /// Membership tests can stop at the first hit. Equality, multiple names,
@@ -76,18 +80,18 @@ impl<'a> Projection<'a> {
 }
 
 #[derive(Default)]
-pub(super) struct Palettes {
+pub(super) struct Palettes<'a> {
     pub version: i64,
     pub grid: Option<Value>,
-    pub blocks: Vec<Value>,
-    pub biomes: Vec<Value>,
+    pub blocks: Vec<Name<'a>>,
+    pub biomes: Vec<Name<'a>>,
     pub numeric: Option<legacy::Palette>,
 }
 
-impl Palettes {
+impl<'a> Palettes<'a> {
     // An unsupported or malformed projection falls back to the full
     // decoder so invalid arrays still report the original chunk error.
-    pub fn read(bytes: &[u8], projection: Projection<'_>) -> Option<Self> {
+    pub fn read(bytes: &'a [u8], projection: Projection<'_>) -> Option<Self> {
         let mut out = Self::default();
         if projection == Projection::Biomes {
             for section in out.sections::<BiomeSection>(bytes)? {
@@ -156,7 +160,7 @@ impl Palettes {
         Some(out)
     }
 
-    fn sections<S: serde::de::DeserializeOwned>(&mut self, bytes: &[u8]) -> Option<Vec<S>> {
+    fn sections<S: Deserialize<'a>>(&mut self, bytes: &'a [u8]) -> Option<Vec<S>> {
         let chunk: Chunk<S> = fastnbt::from_bytes(bytes).ok()?;
         self.version = chunk.version.unwrap_or_default().into();
         let body = match chunk.level {
@@ -167,7 +171,7 @@ impl Palettes {
         Some(body.sections.unwrap_or_default())
     }
 
-    fn add_biomes(&mut self, storage: Option<Storage>) {
+    fn add_biomes(&mut self, storage: Option<Storage<'a>>) {
         if let Some(palette) = storage.and_then(|s| s.palette) {
             self.biomes.extend(palette);
         }
@@ -227,25 +231,13 @@ mod tests {
         let read = |sections: Vec<Value>| {
             let bytes =
                 fastnbt::to_bytes(&nbt!({"Level":{"Sections":Value::List(sections)}})).unwrap();
-            Palettes::read(&bytes, search)
+            Palettes::read(&bytes, search).map(|p| p.numeric.unwrap())
         };
         let stone = section(0, 1, 4096, 0);
         let extra = section(2, 1, 4096, 0x11);
         assert!(read(vec![stone.clone(), section(1, 2, 4095, 0)]).is_none());
-        assert!(
-            !read(vec![extra.clone()])
-                .unwrap()
-                .numeric
-                .unwrap()
-                .contains_name("stone")
-        );
-        assert!(
-            read(vec![extra, stone])
-                .unwrap()
-                .numeric
-                .unwrap()
-                .contains_name("stone")
-        );
+        assert!(!read(vec![extra.clone()]).unwrap().contains_name("stone"));
+        assert!(read(vec![extra, stone]).unwrap().contains_name("stone"));
         Ok(())
     }
 }

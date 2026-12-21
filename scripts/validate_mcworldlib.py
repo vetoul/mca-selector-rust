@@ -130,10 +130,11 @@ def decode(section):
     return palette[indices(section)]
 
 
-def compare_replacements(exe, src, root):
+def compare_replacements(exe, src, root, diamond_benchmark=None):
     before = slots(src, "region")
     selected = set()
     totals = {"stone": 0, "diamond_ore": 0}
+    diamond_rows = set()
     wider = 0
     for point, (_, raw) in before.items():
         for section in parse(raw)["Level"].get("Sections", []):
@@ -145,10 +146,24 @@ def compare_replacements(exe, src, root):
                 name = str(block["Name"]).removeprefix("minecraft:")
                 if name in totals:
                     totals[name] += int(count)
+                if name == "diamond_ore":
+                    x, z = point
+                    diamond_rows.add(f"{x // 32};{z // 32};{x};{z}")
             minimum = max(4, (len(palette) - 1).bit_length())
             if len(section["BlockStates"]) > 4095 // (64 // minimum) + 1:
                 wider += 1
                 selected.add(point)
+    assert len(diamond_rows) == 964
+    csv = root / "diamond.csv"
+    run(exe, "-m", "select", "-w", src, "-q", 'Palette contains "diamond_ore"', "-o", csv)
+    outputs = [csv]
+    if diamond_benchmark:
+        outputs.extend(diamond_benchmark / f"{tool}-{i}.csv" for i in range(7)
+                       for tool in ("Rust", "Baseline", "Java"))
+    for output in outputs:
+        rows = output.read_text(encoding="utf-8").splitlines()
+        assert len(rows) == len(diamond_rows) and set(rows) == diamond_rows, output
+    print(f"Verified {len(outputs)} diamond ore selections of 964 chunks")
     assert totals == {"stone": 17_622_689, "diamond_ore": 3669}
     for name, total in totals.items():
         output = subprocess.check_output([exe, "-m", "sum", "-w", src, "--overlay-type", "#Blocks",
@@ -249,6 +264,7 @@ def main():
     parser.add_argument("exe", type=Path)
     parser.add_argument("sample", type=Path)
     parser.add_argument("--jar", type=Path)
+    parser.add_argument("--diamond-benchmark", type=Path, help="benchmark.ps1 directory for the six timed triples")
     parser.add_argument("--javafx", help="JavaFX module path for the optional PNG comparisons")
     args = parser.parse_args()
     if args.javafx and not args.jar:
@@ -267,7 +283,7 @@ def main():
             before = slots(src, layer)
             assert len(before) == count and slots(repaired, layer) == before, layer
         print("Height repair preserved 1,967 terrain and 201 entity records")
-        compare_replacements(args.exe.resolve(), src, root)
+        compare_replacements(args.exe.resolve(), src, root, args.diamond_benchmark)
         if args.javafx:
             compare_maps(args.exe.resolve(), args.jar.resolve(), args.javafx, src, root)
         sample(src)

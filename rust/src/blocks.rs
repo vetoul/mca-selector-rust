@@ -573,8 +573,10 @@ impl Target {
     }
 }
 
-pub(crate) struct States<'a> {
-    pub palette: &'a [Value],
+// Counts borrow just the identifiers. Editors keep the complete state tags.
+// Both views share the same packed layout and index validation.
+pub(crate) struct States<'a, T = Value> {
+    pub palette: &'a [T],
     words: &'a [u64],
 }
 impl<'a> States<'a> {
@@ -601,7 +603,9 @@ impl<'a> States<'a> {
         };
         Self::from_arrays(palette, words).map(Some)
     }
-    pub(crate) fn from_arrays(palette: &'a [Value], words: Option<&'a [i64]>) -> Result<Self> {
+}
+impl<'a, T> States<'a, T> {
+    pub(crate) fn from_arrays(palette: &'a [T], words: Option<&'a [i64]>) -> Result<Self> {
         ensure!(
             words.is_some() || palette.len() == 1,
             "missing packed block indices"

@@ -345,7 +345,7 @@ struct Record<'a> {
     mixed: bool,
     fields: Fields,
     lists: Option<EntityLists>,
-    palettes: Option<Box<palettes::Palettes>>,
+    palettes: Option<&'a palettes::Palettes<'a>>,
     root: Option<Arc<Value>>,
     entities: Option<Arc<Value>>,
     poi: Option<Arc<Value>>,
@@ -465,11 +465,7 @@ impl<'a> Record<'a> {
             } else {
                 &p.blocks
             };
-            return entries
-                .iter()
-                .filter_map(crate::blocks::name)
-                .map(short)
-                .collect();
+            return entries.iter().map(|name| short(name.as_str())).collect();
         }
         let Some(body) = self.body() else { return out };
         match field {
@@ -580,6 +576,25 @@ impl Test {
                                 .all(|&id| wanted.iter().any(|s| resolve(s) == Some(id)))
                         },
                     );
+                }
+                // A short membership list can test the borrowed names
+                // directly, without allocating and hashing a set per chunk.
+                if matches!(op, Op::All | Op::Any | Op::None)
+                    && wanted.len() <= 4
+                    && let Some(p) = r.palettes
+                    && matches!(field.as_str(), "palette" | "biome")
+                {
+                    let has = |name: &String| {
+                        if field == "biome" {
+                            crate::legacy::palette_biome(name, p.version)
+                                .is_some_and(|id| p.biomes.iter().any(|e| short(e.as_str()) == id))
+                        } else {
+                            p.blocks.iter().any(|e| short(e.as_str()) == name)
+                        }
+                    };
+                    return op.names(wanted, has, || {
+                        unreachable!("membership does not need equality")
+                    });
                 }
                 let found = r.names(field);
                 if field == "biome" {
@@ -698,6 +713,16 @@ impl Expr {
 }
 
 impl Query {
+    fn test_record(&self, mut rec: Record<'_>) -> Result<bool> {
+        if self.needs.biomes {
+            rec.legacy_biomes = crate::legacy::biomes(rec.grid())
+                .with_context(|| format!("Biomes in chunk {},{}", rec.x, rec.z))?;
+        }
+        self.expr
+            .evaluate(&rec, Phase::Full)?
+            .context("incomplete filter evaluation")
+    }
+
     pub fn parse(s: &str) -> Result<Self> {
         if let Some(text) = s.trim_start().strip_prefix("Script:") {
             let expr = Expr::Test(
@@ -876,13 +901,21 @@ impl Query {
                         }
                         Payload::Palettes => {
                             if let Some(mut p) = palettes::Palettes::read(bytes, projection) {
-                                rec.legacy_blocks = p.numeric.take();
-                                rec.palettes = Some(Box::new(p));
+                                // This projection never needs an entity or POI
+                                // read. Finish before reusing the chunk buffer.
+                                debug_assert!(!n.entities && !n.poi && capture.is_none());
+                                let projected = Record {
+                                    legacy_blocks: p.numeric.take(),
+                                    palettes: Some(&p),
+                                    ..rec
+                                };
+                                selected.set(i, self.test_record(projected)?);
+                                continue;
                             }
                         }
                         Payload::Full => {}
                     }
-                    if rec.lists.is_none() && rec.palettes.is_none() {
+                    if rec.lists.is_none() {
                         rec.root = Some(Arc::new(fastnbt::from_bytes(bytes)?));
                     }
                     if n.palette
@@ -890,10 +923,6 @@ impl Query {
                     {
                         rec.legacy_blocks = crate::legacy::palette(root)
                             .with_context(|| format!("Palette in chunk {x},{z}"))?;
-                    }
-                    if n.biomes {
-                        rec.legacy_biomes = crate::legacy::biomes(rec.grid())
-                            .with_context(|| format!("Biomes in chunk {x},{z}"))?;
                     }
                     if n.entities || n.poi {
                         for (name, needed, file, dst) in [
@@ -917,12 +946,7 @@ impl Query {
                     if let (Some(index), Some(row)) = (capture, &mut values) {
                         row[i] = rec.number(index.field);
                     }
-                    selected.set(
-                        i,
-                        self.expr
-                            .evaluate(&rec, Phase::Full)?
-                            .context("incomplete filter evaluation")?,
-                    );
+                    selected.set(i, self.test_record(rec)?);
                 }
                 if let (Some(index), Some(row)) = (capture, values) {
                     index.add(pos, mask, row);
