@@ -481,13 +481,13 @@ impl Document {
         index: usize,
         value: u64,
     ) -> Result<()> {
-        self.modify(layer, |root| {
-            let Value::LongArray(words) = container_mut(root, path)? else {
-                bail!("Bit fields require a long array")
-            };
-            packing.set(words, index, value)?;
-            Ok(ListEdit::Unchanged)
-        })
+        let end = index.checked_add(1).context("Field index out of bounds")?;
+        self.fill_array(
+            layer,
+            path,
+            std::slice::from_ref(&(index..end)),
+            ArrayFill::Packed(packing, value),
+        )
     }
 
     fn modify<'p>(

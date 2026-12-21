@@ -20,6 +20,9 @@ pub(crate) use query_fields::Fields;
 #[path = "terrain_actors.rs"]
 mod terrain_actors;
 pub(crate) use terrain_actors::skip_terrain_actors;
+#[path = "array_payload.rs"]
+mod array_payload;
+pub(crate) use array_payload::array_payload;
 #[path = "counters.rs"]
 mod counters;
 pub(crate) use counters::{CounterEdit, edit_counters};
@@ -109,7 +112,11 @@ impl<'a> Walk<'a> {
     /// Reading scalar fields needs the same bounds checks, but no list
     /// callbacks or path allocation for the sections we pass over.
     fn skip_value(&mut self, kind: Tag) -> Result<()> {
-        self.visit_inner::<false>(kind, 1, 0, &mut |_, _, _, _| Ok(()))
+        self.skip_values(kind, 1)
+    }
+
+    fn skip_values(&mut self, kind: Tag, count: usize) -> Result<()> {
+        self.visit_inner::<false>(kind, count, 0, &mut |_, _, _, _| Ok(()))
     }
 
     fn visit_inner<const TRACK: bool>(

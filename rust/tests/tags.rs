@@ -608,3 +608,102 @@ fn benchmark_packed_array_edits() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "compare one field edit with a full rebuild of a five MiB generated record"]
+fn benchmark_large_array_patch() -> Result<()> {
+    use fastnbt::{ByteArray, LongArray};
+    use mca_selector::tags::ArrayFill;
+    use std::time::Instant;
+    let temp = tempfile::tempdir()?;
+    let src = temp.path().join("source");
+    fs::create_dir_all(src.join("region"))?;
+    let mut writer = Writer::create(&src.join("region/r.0.0.mca"))?;
+    let record = nbt!({
+        "extra": ByteArray::new(vec![19; 4 << 20]),
+        "sections":[{"data":LongArray::new(vec![0; 1 << 17])}]
+    });
+    writer.push(0, 900, &encode_as(&fastnbt::to_bytes(&record)?, 2)?)?;
+    writer.finish()?;
+    let world = World::open(&src)?;
+    let base = Document::open(&world, &selection())?;
+    let array = path("sections/0/data");
+    let word = path("sections/0/data/65536");
+    let rows = 65536..65537;
+    let mut times = [vec![], vec![]];
+    for run in 0..=16 {
+        let mut pair = [base.clone(), base.clone()];
+        for i in [run % 2, 1 - run % 2] {
+            let start = Instant::now();
+            if i == 0 {
+                pair[i].change("region", &word, Mutation::Set("-42L"))?;
+            } else {
+                pair[i].fill_array(
+                    "region",
+                    &array,
+                    std::slice::from_ref(&rows),
+                    ArrayFill::Raw("-42L"),
+                )?;
+            }
+            let elapsed = start.elapsed();
+            if run > 0 {
+                times[i].push(elapsed);
+            }
+        }
+        assert_eq!(pair[0].get("region", &[])?, pair[1].get("region", &[])?);
+        assert_eq!(base.get("region", &[])?.as_ref(), &record);
+        if run == 16 {
+            for (i, doc) in pair.iter().enumerate() {
+                let output = temp.path().join(format!("copy-{i}"));
+                apply(&world, &selection(), Edit::Tags(doc), &output)?;
+                let saved = Document::open(&World::open(&output)?, &selection())?;
+                assert_eq!(saved.get("region", &[])?, doc.get("region", &[])?);
+                assert_eq!(saved.get("region", &word)?.as_ref(), &nbt!(-42i64));
+            }
+        }
+    }
+    for (label, mut samples) in ["rebuild", "fill"].into_iter().zip(times) {
+        samples.sort_unstable();
+        println!(
+            "{label} median {:?} (range {:?} to {:?})",
+            (samples[7] + samples[8]) / 2,
+            samples[0],
+            samples[15]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn array_edits_change_only_the_requested_payload_bytes() -> Result<()> {
+    use mca_selector::tags::ArrayFill;
+    // Named root, typed empty list, a NaN with a noncanonical payload, and two
+    // list entries containing the same key. The second entry has two long words.
+    let mut bytes = b"\x0a\0\x01R\x09\0\x01z\x03\0\0\0\0\x05\0\x01f\x7f\xc0\0\x04".to_vec();
+    bytes.extend(b"\x09\0\x01a\x0a\0\0\0\x02");
+    bytes.extend(b"\x0c\0\x01w\0\0\0\x01\x00\x00\x00\x00\x00\x00\x00\x00\0");
+    bytes.extend(b"\x0c\0\x01w\0\0\0\x02");
+    let at = bytes.len();
+    bytes.extend([0; 16]);
+    bytes.extend(b"\0\x07\0\x01b\0\0\0\x03\xff\x11\x22\0");
+    let mut expected = bytes.clone();
+    expected[at] = 0xf0;
+    expected[at + 15] = 1;
+    let end = expected.len();
+    expected[end - 2] = 0x80;
+    check_raw_edit(&bytes, &expected, |doc| {
+        let five = Packing::new(5, true)?;
+        doc.fill_array(
+            "region",
+            &path("a/1/w"),
+            std::slice::from_ref(&(12..13)),
+            ArrayFill::Packed(five, 31),
+        )?;
+        doc.fill_array(
+            "region",
+            &path("b"),
+            std::slice::from_ref(&(2..3)),
+            ArrayFill::Raw("-128b"),
+        )
+    })
+}

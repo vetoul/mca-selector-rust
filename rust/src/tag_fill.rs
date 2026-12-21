@@ -1,9 +1,13 @@
-//! Apply one value to any number of disjoint array rows. Only the final
-//! layer is encoded, so a partial edit never enters the document history.
-use super::{Document, ListEdit, Packing, container_mut, parse};
+//! Fixed-width edits can replace the array payload without rewriting any
+//! sibling tags. Decode the patched record before committing it to history.
+use super::{Document, Packing, container_mut, parse};
+use crate::nbt_wire::array_payload;
 use anyhow::{Result, bail, ensure};
-use fastnbt::Value;
-use std::ops::Range;
+use fastnbt::{Tag, Value};
+use std::{
+    ops::{DerefMut, Range},
+    sync::Arc,
+};
 
 pub enum ArrayFill<'a> {
     Raw(&'a str),
@@ -29,40 +33,85 @@ impl Document {
             );
             end = range.end;
         }
-        self.modify(layer, |root| {
-            let array = container_mut(root, path)?;
-            match fill {
-                ArrayFill::Packed(layout, value) => {
-                    let Value::LongArray(words) = array else {
-                        bail!("Bit fields require a long array");
-                    };
-                    ensure!(end <= layout.count(words), "Index out of range");
-                    for range in ranges {
-                        layout.fill(words, range.clone(), value)?;
-                    }
+        let current = self.get(layer, path)?;
+        let edited = match fill {
+            ArrayFill::Packed(layout, value) => {
+                let Value::LongArray(words) = current.as_ref() else {
+                    bail!("Bit fields require a long array");
+                };
+                ensure!(end <= layout.count(words), "Index out of range");
+                ensure!(
+                    value <= layout.max_value(),
+                    "Value must be in the range 0 to {}",
+                    layout.max_value()
+                );
+                let mut words = words.clone();
+                for range in ranges {
+                    layout.fill(&mut words, range.clone(), value)?;
                 }
-                ArrayFill::Raw(text) => match (array, parse(text)?) {
-                    (Value::ByteArray(a), Value::Byte(n)) => fill_ranges(a, ranges, n)?,
-                    (Value::IntArray(a), Value::Int(n)) => fill_ranges(a, ranges, n)?,
-                    (Value::LongArray(a), Value::Long(n)) => fill_ranges(a, ranges, n)?,
-                    (Value::ByteArray(_), _) => bail!("expected a byte such as 1b"),
-                    (Value::IntArray(_), _) => bail!("expected an integer"),
-                    (Value::LongArray(_), _) => bail!("expected a long such as 1L"),
-                    _ => bail!("Expected a numeric array"),
-                },
+                Value::LongArray(words)
             }
-            Ok(ListEdit::Unchanged)
-        })
+            ArrayFill::Raw(text) => match (current.as_ref(), parse(text)?) {
+                (Value::ByteArray(a), Value::Byte(n)) => Value::ByteArray(filled(a, ranges, n)?),
+                (Value::IntArray(a), Value::Int(n)) => Value::IntArray(filled(a, ranges, n)?),
+                (Value::LongArray(a), Value::Long(n)) => Value::LongArray(filled(a, ranges, n)?),
+                (Value::ByteArray(_), _) => bail!("expected a byte such as 1b"),
+                (Value::IntArray(_), _) => bail!("expected an integer"),
+                (Value::LongArray(_), _) => bail!("expected a long such as 1L"),
+                _ => bail!("Expected a numeric array"),
+            },
+        };
+        let layer = self.layer_mut(layer)?;
+        let input = layer.bytes();
+        let bytes = match &edited {
+            Value::ByteArray(a) => patch(input, path, Tag::ByteArray, a, i8::to_be_bytes)?,
+            Value::IntArray(a) => patch(input, path, Tag::IntArray, a, i32::to_be_bytes)?,
+            Value::LongArray(a) => patch(input, path, Tag::LongArray, a, i64::to_be_bytes)?,
+            _ => unreachable!(),
+        };
+        let mut value = fastnbt::from_bytes::<Value>(&bytes)?;
+        ensure!(
+            container_mut(&mut value, path)? == &edited,
+            "edited array did not round-trip"
+        );
+        layer.edited = Some(bytes);
+        layer.value = Arc::new(value);
+        Ok(())
     }
 }
 
-fn fill_ranges<T: Copy>(items: &mut [T], ranges: &[Range<usize>], value: T) -> Result<()> {
+fn filled<T: Copy, A: Clone + DerefMut<Target = [T]>>(
+    items: &A,
+    ranges: &[Range<usize>],
+    value: T,
+) -> Result<A> {
     ensure!(
         ranges.last().is_some_and(|r| r.end <= items.len()),
         "Index out of range"
     );
+    let mut edited = items.clone();
     for range in ranges {
-        items[range.clone()].fill(value);
+        edited[range.clone()].fill(value);
     }
-    Ok(())
+    Ok(edited)
+}
+
+fn patch<T: Copy, const N: usize>(
+    input: &[u8],
+    path: &[String],
+    tag: Tag,
+    values: &[T],
+    be: impl Fn(T) -> [u8; N],
+) -> Result<Arc<[u8]>> {
+    let span = array_payload(input, path, tag, values.len())?;
+    ensure!(
+        span.len() == std::mem::size_of_val(values) && N == std::mem::size_of::<T>(),
+        "array width mismatch"
+    );
+    let mut bytes = Arc::<[u8]>::from(input);
+    let payload = &mut Arc::get_mut(&mut bytes).unwrap()[span];
+    for (dst, &value) in payload.as_chunks_mut::<N>().0.iter_mut().zip(values) {
+        *dst = be(value);
+    }
+    Ok(bytes)
 }

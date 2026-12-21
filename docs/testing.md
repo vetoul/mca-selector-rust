@@ -8,7 +8,9 @@ Independent checks include Java 2.9 CSV comparisons, cross-codec reads, renderer
 
 ## Desktop workflows
 
-For packed arrays, run `cargo test --release --locked --no-default-features --test tags benchmark_packed_array_edits -- --ignored --nocapture`. Two ranges of 512 five-bit fields in a generated 256-word array took 5.05 µs as a batch and 3.83 ms as individual document edits on Windows. The medians cover 12 alternating pairs after a warmup. Only in-memory Rust edits are timed. The test compares the resulting records and reopens both saved copies to check every value. The regular tests cover every width from 1 to 64 in both layouts, padding bits, invalid input, mouse selection across pages, Ctrl+A and Undo.
+For array edits, use `cargo test --release --locked --no-default-features --test tags benchmark_large_array_patch -- --ignored --nocapture`. Updating one long in a generated 5 MiB record took 2.82 ms using the array editor and 6.98 ms with a full rebuild on Windows. These are medians of 16 alternating pairs after a warmup. The editor rewrites the array payload and decodes the record to verify the change. A separate byte comparison checks an unrelated NaN, a named root, a typed empty list and two array fields with the same name in different list entries.
+
+Run the same command with `benchmark_packed_array_edits` for two ranges of 512 five-bit fields in a generated 256-word array. The median was 2.70 µs as a batch and 2.03 ms as individual document edits over 12 alternating pairs. Both benchmarks time only in-memory Rust edits and reopen both saved copies for verification. The regular tests cover widths 1 to 64 in both layouts, padding bits, invalid input, mouse selection across pages, Ctrl+A and Undo.
 
 Run `cargo test --release --locked --bin mca-selector compact_overlay_scale_in_every_language -- --ignored --nocapture` to check both color scales and the hovered chunk in 19 languages at 880 × 680. Set `MCA_SELECTOR_SCALE_FRAMES` to a new folder to save the 38 frames. The generated chunk at 14, 12 has 6,506 inhabited ticks on a scale of 0 to 12,000. The default suite clicks the scale and checks two-value ranges and signed 64-bit limits.
 
