@@ -2,6 +2,21 @@
 
 [Back to MCA Selector](../README.md) · [Test guide](testing.md) · [Earlier measurements](benchmark-history.md)
 
+## Windows preview 18
+
+Preview 18 selected chunks in 16 circles across a **4,194,304-chunk world in 207 ms**. Preview 17 took 407 ms and Java 2.9 took 1,202 ms. All three returned the same 27,216 CSV rows. On the [MCWorldLib sample](testing.md#imports-and-split-worlds), filtering for diamond ore and at least one entity returned the same 100 rows.
+
+| Selection | Preview 18 ms / MiB | Preview 17 ms / MiB | Java 2.9 ms / MiB |
+|---|---:|---:|---:|
+| 16 circles | 207.43 / 13.05 | 406.99 / 15.41 | 1,202.38 / 568.12 |
+| Diamond ore and entities | 128.76 / 14.41 | 210.14 / 16.69 | 1,037.24 / 395.55 |
+
+The Windows x64 CLIs ran on the same Core i9-14900K system described below. Each comparison used fresh outputs, one processing worker, four writers and all six launch orders after a warmup. The table gives median elapsed time from launch through exit and median peak working set sampled every 5 ms. All 42 CSVs matched their reference rows after sorting. These figures measure the two specific filters. The circle filter can skip reading terrain. Use the [16-circle command](#position-filters-after-preview-17) and the [mixed filter command](#mixed-entity-and-terrain-filters-after-preview-17) with `Palette contains "diamond_ore" AND #Entities > 0`.
+
+The [workstation test](#workstation-edits-after-preview-17) filled 512 cauldrons and kept 4,096 workplace records in 166.44 ms. The earlier Rust build with claim preservation took 237.70 ms. The 128-chunk comparison with Java took 95.21 ms in preview 18, 97.09 ms in the earlier Rust build and 3,751.46 ms in Java 2.9. All three produced the expected blocks and site records. One short process finished before the first memory reading, so these trials omit memory figures.
+
+The [hidden desktop test](#zooming-during-a-scan) requested detail during an activity scan. After two warmups, the four center tiles reached full resolution in a median 19.36 ms on 4,194,304 single-state chunks and 20.95 ms on 2,166,784 terrain chunks. The slowest of seven timed jumps on each world took 50.93 and 54.20 ms respectively. These are application timings before monitor presentation. The single-state median was slower than the previous release’s separate run.
+
 ## Windows preview 17
 
 The packaged Rust CLI and [MCA Selector 2.9](https://github.com/Querz/mcaselector/releases/tag/2.9) ran on the same Windows 11 Pro machine with a Core i9-14900K, 64 GiB RAM, an RTX 4090 and JDK 24. Each pair used the same generated data, one processing worker and four writers for file operations. Each row shows medians for five timed pairs after one warmup pair. The tools alternated launch order.

@@ -2,7 +2,7 @@
 
 A native Windows map editor for **Minecraft Java Edition**. Find chunks on a terrain map, filter them by block, biome or activity, and export a selection or save an edited copy of your world.
 
-**[Download for Windows x64](https://github.com/vetoul/mca-selector-rust/releases/download/v0.1.0-preview.17/MCA-Selector-Windows-x64.zip)** · [Release notes](https://github.com/vetoul/mca-selector-rust/releases/tag/v0.1.0-preview.17) · [User guide](docs/desktop.md)
+**[Download for Windows x64](https://github.com/vetoul/mca-selector-rust/releases/download/v0.1.0-preview.18/MCA-Selector-Windows-x64.zip)** · [Release notes](https://github.com/vetoul/mca-selector-rust/releases/tag/v0.1.0-preview.18) · [User guide](docs/desktop.md)
 
 ## Try it
 
