@@ -1,4 +1,4 @@
-"""Check old IDs against three release registries extracted by misode/mcmeta.
+"""Check biome IDs against misode/mcmeta and optional minecraft-data registries.
 
 Supply a directory with the three named JSON files from worldgen/biome/data.json
 at the corresponding *-registries tags. No external world is read or edited.
@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -16,7 +17,8 @@ import tempfile
 import nbtlib as nbt
 
 from validate_anvil import REGION, parse, records
-from validate_scripts import canonical, run
+from validate_legacy_states import checked
+from validate_scripts import canonical, rows, run
 from validate_versions import fixture
 
 VERSIONS = (
@@ -26,25 +28,114 @@ VERSIONS = (
 )
 
 
+# PrismarineJS/minecraft-data at 0472b895985a7be903a86dfd8ce814c1edb8d8d2.
+# Registry directory, DataVersion, numeric array length and Git blob ID.
+NUMERIC = (
+    ("1.12", 1343, 256, "4b57bee07b6745648d05277fa8114207baf67e22"),
+    ("1.13.2", 1631, 256, "2dd6891c6869d70bb92232d6a7ee5649b8ffb7ea"),
+    ("1.14", 1952, 256, "a8e94b87888512ed8bd4f56955e9d03a59c3c8b3"),
+    ("1.15", 2225, 1024, "a8e94b87888512ed8bd4f56955e9d03a59c3c8b3"),
+    ("1.16", 2566, 1024, "0aedcdff9ad15f7afddc5c38fba9589fa094dd7d"),
+    ("1.16.2", 2578, 1024, "0aedcdff9ad15f7afddc5c38fba9589fa094dd7d"),
+    ("1.17", 2724, 1024, "ffb185df4be6e38d95f151ddbdc16806155c352e"),
+)
+
+
+def add_chunk(data, slot, chunk):
+    encoded = io.BytesIO()
+    chunk.write(encoded)
+    sector = fixture(encoded.getvalue(), slot % 32, slot // 32)
+    assert len(sector) == 12288 and slot < 1024
+    struct.pack_into(">I", data, slot * 4, ((slot + 2) << 8) | 1)
+    struct.pack_into(">I", data, 4096 + slot * 4, 1700000000 + slot)
+    data.extend(sector[8192:])
+
+
+def grid(version, length, number):
+    if version == 1343:
+        return nbt.ByteArray([number if number < 128 else number - 256] * length)
+    return nbt.IntArray([number] * length)
+
+
+def numeric_region(cases):
+    data = bytearray(8192)
+    for slot, (version, length, number) in enumerate(cases):
+        level = nbt.Compound(xPos=nbt.Int(slot % 32), zPos=nbt.Int(slot // 32),
+                             Biomes=grid(version, length, number), marker=nbt.Long(slot + 2**40))
+        add_chunk(data, slot, nbt.File({"Level": level, "DataVersion": nbt.Int(version)}))
+    return data
+
+
+def client_names(jar, javap):
+    """Read only the registry constants from the official 1.12.2 client."""
+    assert hashlib.sha1(jar.read_bytes()).hexdigest() == "0f275bc1547d01fa5f56ba34bdc87d981ee12daf"
+    listing = subprocess.check_output(
+        [javap, "-classpath", jar, "-c", "-p", "anh"], timeout=30, text=True, errors="replace")
+    # Each biome registration pushes its ID, resource key and new instance.
+    # Exclude display names and later references to parent biomes.
+    pairs = re.findall(r"(?:iconst_|[bs]ipush\s+)(\d+)\s*\n\s*\d+: ldc_w\s+#\d+\s+"
+                       r"// String ([a-z_]+)\s*\n\s*\d+: new ", listing)
+    assert len(pairs) == len({key for _, key in pairs}) == len({n for n, _ in pairs}) == 62
+    return {key: int(n) for n, key in pairs}
+
+
+def check_numeric(exe, source, base, original):
+    names, cases = {}, []
+    for tag, version, length, digest in NUMERIC:
+        biomes = json.loads(checked(source / (tag + "-biomes.json"), digest))
+        for entry in biomes:
+            name, number = entry["name"], entry["id"]
+            assert names.setdefault(name, number) == number
+            cases.append((version, length, number))
+    assert len(cases) == 524 and len(names) == 81
+    if original:
+        assert set(original.values()) == {n for version, _, n in cases if version == 1343}
+        for name, number in original.items():
+            assert names.setdefault(name, number) == number
+        assert len(names) == 126
+    # Negative controls include a custom ID with the low byte of plains.
+    cases.extend((version, length, 255 if version == 1343 else 257)
+                 for _, version, length, _ in NUMERIC)
+    world = base / "numeric"
+    source_file = world / REGION
+    source_file.parent.mkdir(parents=True)
+    original = numeric_region(cases)
+    source_file.write_bytes(original)
+    # Start with an ID outside every registry to force an actual rewrite.
+    # Exercise each alias on every array type, even across release boundaries.
+    edits = base / "edits"
+    edit_file = edits / REGION
+    edit_file.parent.mkdir(parents=True)
+    sample = [(version, length, 255) for _, version, length, _ in NUMERIC]
+    initial = numeric_region(sample)
+    edit_file.write_bytes(initial)
+    for name, number in sorted(names.items()):
+        csv = base / (name + ".csv")
+        run(exe, "-m", "select", "-w", world, "-q", f"Biome = minecraft:{name}", "-o", csv)
+        expected = {i for i, (_, _, value) in enumerate(cases) if value == number}
+        assert rows(csv) == expected, (name, number, rows(csv) ^ expected)
+        out = base / name
+        run(exe, "-m", "change", "-w", edits, "--fields", f"Biome={name}", "-o", out)
+        for before, after in zip(records(edit_file), records(out / REGION), strict=True):
+            version, length, _ = sample[before[0]]
+            wanted = parse(before[2])
+            wanted["Level"]["Biomes"] = grid(version, length, number)
+            assert before[:2] == after[:2] and canonical(parse(after[2])) == canonical(wanted), (name, version)
+    assert source_file.read_bytes() == original and edit_file.read_bytes() == initial
+    print(f"Verified 524 numeric biome entries, {len(names)} names and {len(names) * len(sample)} writes")
+
+
 def create(world, source):
     registries = {}
     data = bytearray(8192)
     for x, (version, tag, digest) in enumerate(VERSIONS):
-        raw = (source / (tag + "-registries.json")).read_bytes().replace(b"\r\n", b"\n")
-        assert hashlib.sha1(f"blob {len(raw)}\0".encode() + raw).hexdigest() == digest, tag
-        registries[x] = set(json.loads(raw))
+        registries[x] = set(json.loads(checked(source / (tag + "-registries.json"), digest)))
         section = nbt.Compound(Y=nbt.Byte(-4), biomes=nbt.Compound(
             palette=nbt.List[nbt.String]([nbt.String("minecraft:plains")])
         ), other=nbt.ByteArray([1, 2, 3]))
         f = nbt.File(dict(DataVersion=nbt.Int(version), sections=nbt.List([section]),
                           xPos=nbt.Int(x), zPos=nbt.Int(0), Status=nbt.String("minecraft:full")))
-        encoded = io.BytesIO()
-        f.write(encoded)
-        chunk = fixture(encoded.getvalue(), x, 0)
-        assert len(chunk) == 12288
-        struct.pack_into(">I", data, x * 4, ((x + 2) << 8) | 1)
-        struct.pack_into(">I", data, 4096 + x * 4, 1700000000 + x)
-        data.extend(chunk[8192:])
+        add_chunk(data, x, f)
     (world / REGION).parent.mkdir(parents=True)
     (world / REGION).write_bytes(data)
     return registries
@@ -57,7 +148,16 @@ def main():
     parser.add_argument("exe", type=Path)
     parser.add_argument("registries", type=Path)
     parser.add_argument("--jar", type=Path)
+    parser.add_argument("--numeric", type=Path, help="directory with VERSION-biomes.json files")
+    parser.add_argument("--client-1122", type=Path, help="check original names using a local 1.12.2 client JAR")
+    parser.add_argument("--javap", default="javap", help="path to the JDK class file inspector")
     args = parser.parse_args()
+    if args.client_1122 and not args.numeric:
+        parser.error("--client-1122 requires --numeric")
+    if args.numeric:
+        original_names = client_names(args.client_1122, args.javap) if args.client_1122 else {}
+        with tempfile.TemporaryDirectory() as tmp:
+            check_numeric(args.exe, args.numeric, Path(tmp), original_names)
     rows = (Path(__file__).resolve().parents[1] / "rust/data/legacy.txt").read_text().splitlines()
     ids = {int(row.split()[2]) for row in rows if row.startswith("M ")}
     with tempfile.TemporaryDirectory() as tmp:
