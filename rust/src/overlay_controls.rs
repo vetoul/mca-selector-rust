@@ -90,9 +90,9 @@ impl Studio {
         for (i, p) in list.iter().enumerate().skip(page * PAGE).take(PAGE) {
             let current = self.map.active && p.matches(&self.map);
             let caption = if p.data.is_empty() {
-                p.metric.name().to_string()
+                ui_language::metric_label(p.metric).to_string()
             } else {
-                format!("{}  ·  {}", p.metric.name(), p.data)
+                format!("{}  ·  {}", ui_language::metric_label(p.metric), p.data)
             };
             let range = format!("{} – {}", p.low, p.high);
             panel = panel.child(

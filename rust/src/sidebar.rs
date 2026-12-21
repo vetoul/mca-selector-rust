@@ -204,11 +204,7 @@ impl Studio {
                     .child(button(cx, "Terrain", Action::Heat(false), !self.map.active))
                     .child(button(
                         cx,
-                        if self.map.overlay.metric == mca_selector::overlay::Metric::InhabitedTime {
-                            "Activity"
-                        } else {
-                            self.map.overlay.metric.name()
-                        },
+                        ui_language::metric_key(self.map.overlay.metric),
                         Action::Heat(true),
                         self.map.active,
                     )),

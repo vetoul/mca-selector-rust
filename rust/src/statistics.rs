@@ -64,7 +64,7 @@ fn summary(overlay: &Overlay, stats: Statistics, cx: &mut Context<Studio>) -> Di
                 .text_size(px(12.))
                 .child(format!(
                     "{}   ·   {} {}",
-                    overlay.metric.name(),
+                    ui_language::metric_label(overlay.metric),
                     formatted(stats.count),
                     tr(if stats.count == 1 { "chunk" } else { "chunks" })
                 )),

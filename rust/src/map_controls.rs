@@ -230,7 +230,11 @@ impl Studio {
                 let overlay = Overlay::preset(self.map.overlay.metric.next())
                     .with_smoothing(self.map.overlay.smooth);
                 let data = overlay.metric.default_data().unwrap_or_default().into();
-                self.status = format!("{}   ·   {}", tr("Overlay"), overlay.metric.name());
+                self.status = format!(
+                    "{}   ·   {}",
+                    tr("Overlay"),
+                    ui_language::metric_label(overlay.metric)
+                );
                 self.map.install(overlay, data);
             }
             Control::Page(page) => {
@@ -275,7 +279,12 @@ impl Studio {
                 }
                 self.status = if self.map.active {
                     let o = &self.map.overlay;
-                    format!("{}   ·   {} – {}", o.metric.name(), o.low, o.high)
+                    format!(
+                        "{}   ·   {} – {}",
+                        ui_language::metric_label(o.metric),
+                        o.low,
+                        o.high
+                    )
                 } else {
                     tr("Terrain").into()
                 };
@@ -542,7 +551,7 @@ impl Studio {
                                 div()
                                     .text_size(px(15.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(self.map.overlay.metric.name()),
+                                    .child(ui_language::metric_label(self.map.overlay.metric)),
                             )
                             .child(div().flex_1())
                             .child(button(cx, "Next", Action::Map(Control::Cycle), false)),

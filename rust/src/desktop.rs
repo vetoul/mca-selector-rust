@@ -1438,7 +1438,12 @@ impl Render for Studio {
                     );
                 }
                 let prefix = overlay_sample
-                    .map(|value| format!("{}  {value}      ", self.map.overlay.metric.name()))
+                    .map(|value| {
+                        format!(
+                            "{}  {value}      ",
+                            ui_language::metric_label(self.map.overlay.metric)
+                        )
+                    })
                     .unwrap_or_default();
                 let names = if overview {
                     String::new()

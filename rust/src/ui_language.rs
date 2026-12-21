@@ -62,7 +62,7 @@ const LABELS: &[(&str, &str)] = &[
     ("WORLD", "dialog.settings.tab_world"),
     ("SELECTION", "menu.selection"),
     ("Switch dimension", "menu.file.open_dimension"),
-    ("SCRIPT", "dialog.filter_chunks.tab_script"),
+    ("SCRIPT", "dialog.edit_overlays.tab_script"),
     ("Subtract", "dialog.import_selection.subtract"),
     ("CHUNK FILTER", "dialog.filter_chunks.title"),
     ("RADIUS IN CHUNKS", "dialog.filter_chunks.selection_radius"),
@@ -201,6 +201,28 @@ pub(crate) fn tr(value: &str) -> &str {
         .with_borrow(|t| t.labels.get(value).copied())
         .unwrap_or(value)
 }
+
+/// The command line and saved presets keep Java's metric identifiers.
+pub(super) fn metric_key(metric: mca_selector::overlay::Metric) -> &'static str {
+    use mca_selector::overlay::Metric;
+    match metric {
+        Metric::InhabitedTime => "Activity",
+        Metric::LastUpdate => "Last update",
+        Metric::Timestamp => "Timestamp",
+        Metric::DataVersion => "Data version",
+        Metric::Entities => "Entities",
+        Metric::BlockEntities => "Block entities",
+        Metric::AverageHeight => "Average height",
+        Metric::Blocks => "Block count",
+        Metric::Path => "NBT path",
+        Metric::Script => "Script",
+    }
+}
+
+pub(super) fn metric_label(metric: mca_selector::overlay::Metric) -> &'static str {
+    tr(metric_key(metric))
+}
+
 pub(super) fn region_error(message: &str, r: Region, error: &anyhow::Error) -> String {
     format!("{}   ·   {}, {}   /   {error:#}", tr(message), r.0, r.1)
 }
@@ -563,6 +585,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn overlay_labels_are_distinct_and_preserve_command_names() {
+        use mca_selector::overlay::Metric;
+        for (index, lang) in LANGUAGES.iter().enumerate() {
+            super::set(index);
+            let mut labels = HashSet::new();
+            for metric in Metric::ALL {
+                let title = super::metric_label(metric);
+                assert!(labels.insert(title), "{} {title}", lang.code);
+                assert_eq!(Metric::parse(metric.name()).unwrap(), metric);
+            }
+            if index != 0 {
+                assert_eq!(super::metric_label(Metric::Script), super::tr("SCRIPT"));
+            }
+        }
+        super::set(0);
     }
 
     #[test]
