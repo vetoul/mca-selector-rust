@@ -90,6 +90,23 @@ impl Revision {
         Ok(result)
     }
 
+    pub(crate) fn sidecar_regions(&self) -> impl Iterator<Item = Region> + '_ {
+        self.layers[1..]
+            .iter()
+            .flat_map(|files| files.regions.iter().map(|(r, _)| *r))
+    }
+
+    pub(crate) fn has_region(&self, layer: &str, region: Region) -> bool {
+        let index = LAYERS
+            .iter()
+            .position(|&name| name == layer)
+            .expect("unknown Anvil layer");
+        self.layers[index]
+            .regions
+            .binary_search_by_key(&region, |(r, _)| *r)
+            .is_ok()
+    }
+
     pub(super) fn terrain(&self) -> impl ExactSizeIterator<Item = Region> + '_ {
         self.layers[0].regions.iter().map(|(r, _)| *r)
     }

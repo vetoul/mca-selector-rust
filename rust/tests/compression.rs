@@ -101,3 +101,104 @@ fn unsupported_edits_are_rejected_without_publishing() -> Result<()> {
     assert!(Changes::parse("Compression=7", false).is_err());
     Ok(())
 }
+
+#[test]
+fn compare_all_present_layers_and_keep_direct_edits_scoped() -> Result<()> {
+    use mca_selector::query::{FilterIndex, Progress};
+    use std::sync::Arc;
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("world");
+    for (layer, region, entries) in [
+        ("region", 0, &[(0, 2), (1, 2), (2, 1), (3, 1), (4, 2)][..]),
+        ("entities", 0, &[(0, 2), (1, 1), (3, 1), (5, 1), (7, 2)]),
+        ("poi", 0, &[(1, 1), (3, 2), (6, 1), (7, 1)]),
+        ("entities", -1, &[(31, 1)]),
+    ] {
+        let dir = root.join(layer);
+        fs::create_dir_all(&dir)?;
+        let mut writer = Writer::create(&dir.join(Region(region, 0).name()))?;
+        for &(slot, codec) in entries.iter().rev() {
+            let x = region * 32 + slot as i32;
+            let tag = match layer {
+                "region" => fastnbt::nbt!({"xPos":x,"zPos":0,"InhabitedTime":41i64}),
+                "entities" => fastnbt::nbt!({"Entities":[{"id":"minecraft:pig"}]}),
+                _ => fastnbt::nbt!({"Sections":{}}),
+            };
+            writer.push(slot, 900, &encode_as(&fastnbt::to_bytes(&tag)?, codec)?)?;
+        }
+        writer.finish()?;
+    }
+    let w = Arc::new(World::open(&root)?);
+    let selected = |xs: &[i32]| {
+        let mut mask = Selection::default();
+        for &x in xs {
+            mask.set(x, 0, true);
+        }
+        mask
+    };
+    let cached = FilterIndex::default();
+    for (i, (where_, xs)) in [
+        ("= ZLIB", &[0, 4][..]),
+        ("= GZIP", &[2]),
+        ("!= ZLIB", &[1, 2, 3]),
+        ("!= GZIP", &[0, 1, 3, 4]),
+        ("< ZLIB", &[2, 3]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let q = Query::parse(&format!("Compression {where_}"))?;
+        let progress = Progress::default();
+        assert_eq!(q.run(&w, None)?, selected(xs));
+        assert_eq!(cached.select(&q, &w, None, &progress)?, selected(xs));
+        assert_eq!(progress.used_index(), (1..4).contains(&i));
+    }
+    let gzip = Query::parse("Compression = GZIP")?;
+    let csv = gzip.select(&w, None)?;
+    assert_eq!(csv, selected(&[-1, 2, 5, 6]));
+    assert_eq!(
+        gzip.select(&w, Some(&selected(&[-1, 1, 5])))?,
+        selected(&[-1, 5])
+    );
+    let others = Query::parse("Compression != GZIP")?.select(&w, None)?;
+    for x in -32..32 {
+        assert_ne!(csv.contains(x, 0), others.contains(x, 0));
+    }
+    for query in ["#Entities > 0", "Entities contains pig"] {
+        let q = Query::parse(query)?;
+        assert_eq!(q.select(&w, None)?, selected(&[-1, 0, 1, 3, 5, 7]));
+        assert_eq!(q.run(&w, None)?, selected(&[0, 1, 3]));
+    }
+    let q = Query::parse("Compression=GZIP AND Entities contains pig")?;
+    assert_eq!(q.select(&w, None)?, selected(&[-1, 5]));
+    assert_eq!(q.run(&w, None)?, Selection::default());
+    let output = tmp.path().join("copy");
+    apply(&w, &gzip.run(&w, None)?, Edit::Delete, &output)?;
+    assert_eq!(World::open(&output)?.count, 4);
+    for file in ["entities/r.0.0.mca", "entities/r.-1.0.mca", "poi/r.0.0.mca"] {
+        assert_eq!(fs::read(root.join(file))?, fs::read(output.join(file))?);
+    }
+    Ok(())
+}
+
+#[test]
+fn only_open_payloads_that_can_still_affect_the_result() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().join("region");
+    fs::create_dir(&dir)?;
+    let mut writer = Writer::create(&dir.join("r.0.0.mca"))?;
+    let valid = fastnbt::to_bytes(&fastnbt::nbt!({"InhabitedTime":10i64}))?;
+    writer.push(1, 0, &[0, 0, 0, 2, 1, 0])?; // intact prefix, unreadable gzip
+    writer.push(0, 0, &encode_as(&valid, 2)?)?;
+    writer.finish()?;
+    let w = World::open(tmp.path())?;
+    let run = |q| Query::parse(q)?.run(&w, None);
+    let mut expected = Selection::default();
+    expected.set(0, 0, true);
+    assert_eq!(run("InhabitedTime > 0 AND Compression = ZLIB")?, expected);
+    assert_eq!(run("Compression != GZIP AND InhabitedTime > 0")?, expected);
+    expected.set(1, 0, true);
+    assert_eq!(run("InhabitedTime > 0 OR Compression = GZIP")?, expected);
+    assert!(run("InhabitedTime > 0 AND Compression = GZIP").is_err());
+    Ok(())
+}

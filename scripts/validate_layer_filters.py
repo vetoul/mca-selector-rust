@@ -1,0 +1,116 @@
+"""Compare sparse three-layer CSVs to independent coordinates and Java 2.9."""
+import argparse
+import gzip
+import io
+from pathlib import Path
+import struct
+from tempfile import TemporaryDirectory
+import zlib
+
+import nbtlib as nbt
+
+from validate_filters import chunk
+from validate_scripts import run
+
+
+# Terrain, entities and POI. The second region has only the latter two.
+SLOTS = (
+    (1, None, None), (2, None, None), (1, 2, None), (2, None, 1),
+    (2, 2, 2), (1, 1, 1), (None, 1, None), (None, None, 1),
+    (None, 1, 2), (None, None, None), (1, 1, 2), (2, 1, 1),
+)
+
+
+def create(world):
+    originals = {}
+    for region in range(2):
+        for ix, layer in enumerate(("region", "entities", "poi")):
+            if region and not ix:
+                continue
+            data = bytearray(8192)
+            for i, combo in enumerate(SLOTS):
+                codec = combo[ix]
+                if not codec:
+                    continue
+                stream = io.BytesIO()
+                if ix == 2:
+                    value = nbt.File({"DataVersion": nbt.Int(3465), "Sections": nbt.Compound()})
+                else:
+                    value = chunk(i, 0, ix == 1)
+                    if ix == 1:
+                        value["Position"] = nbt.IntArray([region * 32 + i, 0])
+                value.write(stream)
+                raw = stream.getvalue()
+                packed = gzip.compress(raw, mtime=0) if codec == 1 else zlib.compress(raw)
+                record = bytes([codec]) + packed
+                assert len(record) <= 4092
+                struct.pack_into(">I", data, i * 4, ((len(data) // 4096) << 8) | 1)
+                data += (struct.pack(">I", len(record)) + record).ljust(4096, b"\0")
+            file = world / layer / f"r.{region}.0.mca"
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(data)
+            originals[file] = data
+    return originals
+
+
+def coordinates(file):
+    result = set()
+    for line in file.read_text(encoding="utf-8").splitlines():
+        rx, rz, *location = map(int, line.split(";"))
+        if location:
+            x, z = location
+            assert (rx, rz) == (x // 32, z // 32)
+            result.add((x, z))
+        else:
+            result.update((rx * 32 + x, rz * 32 + z) for x in range(32) for z in range(32))
+    return result
+
+
+def cases():
+    def row(*xs):
+        return {(x, 0) for x in xs}
+
+    all_slots = {(x, z) for x in range(64) for z in range(32)}
+    gzip_slots = row(0, 5, 6, 7, 35, 37, 38, 39, 43)
+    zlib_slots = row(1, 4, 34, 36)
+    pigs = row(*(offset + i for offset in (0, 32) for i in (2, 4, 5, 8, 10, 11)))
+    return {
+        "Compression = GZIP": gzip_slots,
+        "Compression = ZLIB": zlib_slots,
+        "Compression != GZIP": all_slots - gzip_slots,
+        "Compression = ZLIB OR InhabitedTime >= 1000": zlib_slots | row(10, 11),
+        "InhabitedTime < 1200 AND Compression = GZIP": gzip_slots,
+        "InhabitedTime < 1200": all_slots,
+        "#Entities > 0": pigs,
+        "Entities contains pig": pigs,
+        "Compression = GZIP AND Entities contains pig": gzip_slots & pigs,
+    }
+
+
+def main():
+    if not __debug__:
+        raise RuntimeError("Run with assertions enabled")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("exe", type=Path)
+    parser.add_argument("jar", type=Path, nargs="?")
+    args = parser.parse_args()
+    tools = {"Rust": [args.exe.resolve()]}
+    if args.jar:
+        tools["Java"] = ["java", "-jar", args.jar.resolve()]
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        world = root / "sparse"
+        originals = create(world)
+        for i, (query, expected) in enumerate(cases().items()):
+            for name, cmd in tools.items():
+                output = root / f"{name}{i}.csv"
+                run(*cmd, "-m", "select", "-w", world, "-q", query, "-o", output)
+                actual = coordinates(output)
+                assert expected == actual, (name, query, len(actual), sorted(expected ^ actual)[:10])
+            print(query, len(expected), "coordinates matched", flush=True)
+        for path, data in originals.items():
+            assert path.read_bytes() == data, path
+
+
+if __name__ == "__main__":
+    main()

@@ -173,6 +173,20 @@ impl Reader {
         Ok(slot.stored_bytes())
     }
 
+    /// Inspect the codec without copying the sector padding or inflating NBT.
+    /// Leave a buffered record in place in case another predicate needs it.
+    pub(crate) fn compression(&mut self, i: usize) -> Result<u8> {
+        self.position_record(i)?;
+        if self.file.fill_buf()?.len() >= 5 {
+            return self.record_header(i, self.file.buffer());
+        }
+        // A short underlying read can split the prefix across fills.
+        let mut header = [0; 5];
+        self.file.read_exact(&mut header)?;
+        self.cursor += 5;
+        self.record_header(i, &header)
+    }
+
     /// Reads the record with all available padding, preserving payload bytes on copies.
     pub fn raw(&mut self, i: usize, buf: &mut Vec<u8>) -> Result<u8> {
         buf.resize(self.position_record(i)?, 0);

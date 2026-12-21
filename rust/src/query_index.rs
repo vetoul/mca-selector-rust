@@ -200,11 +200,18 @@ impl FilterIndex {
         limit: Option<&Selection>,
         progress: &Progress,
     ) -> Result<Selection> {
-        let Expr::Test(Phase::Metadata | Phase::Counts, Test::Number(field, op, threshold)) =
-            &query.expr
+        let Expr::Test(
+            Phase::Compression | Phase::Metadata | Phase::Counts,
+            Test::Number(field, op, threshold),
+        ) = &query.expr
         else {
             return query.run_with_progress(world, limit, progress);
         };
+        // Ordered comparisons are a terrain-only extension. The equality
+        // column represents agreement across all three Anvil layers.
+        if field == "compression" && !matches!(op, Op::Eq | Op::Ne) {
+            return query.run_with_progress(world, limit, progress);
+        }
         let check = || {
             ensure!(!progress.cancelled(), "Filter cancelled");
             Ok(())

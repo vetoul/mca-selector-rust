@@ -32,10 +32,14 @@ impl EntityLists {
         Self::read(bytes, names, true)
     }
 
+    pub fn sidecar(bytes: &[u8], names: bool) -> Result<Self> {
+        Self::read(bytes, names, false)
+    }
+
     /// A separate record wins even if it has zero entities. It never
     /// replaces the terrain chunk's proto-entity or block-entity lists.
     pub fn use_sidecar(&mut self, bytes: &[u8], names: bool) -> Result<()> {
-        let side = Self::read(bytes, names, false)?;
+        let side = Self::sidecar(bytes, names)?;
         self.entities = side.entities;
         self.names = side.names;
         Ok(())

@@ -67,6 +67,9 @@ struct Fields {
 #[path = "query_palettes.rs"]
 mod palettes;
 
+#[path = "query_layers.rs"]
+mod layers;
+
 #[path = "query_index.rs"]
 mod index;
 pub use index::FilterIndex;
@@ -120,6 +123,7 @@ enum Expr {
 enum Phase {
     Position,
     Header,
+    Compression,
     Metadata,
     Structures,
     Counts,
@@ -130,6 +134,7 @@ struct Needs {
     positions: bool,
     timestamps: bool,
     method: bool,
+    layer_methods: bool,
     fields: bool,
     references: bool,
     starts: bool,
@@ -305,6 +310,7 @@ pub(crate) fn compression(v: &str) -> Result<i64> {
     }
     let upper = v.to_ascii_uppercase();
     let n = match upper.trim_end_matches("_EXT") {
+        "NONE" => 0,
         "GZIP" => 1,
         "ZLIB" => 2,
         "UNCOMPRESSED" => 3,
@@ -333,6 +339,7 @@ struct Record<'a> {
     z: i32,
     stamp: u32,
     method: u8,
+    mixed: bool,
     fields: Fields,
     lists: Option<EntityLists>,
     palettes: Option<Box<palettes::Palettes>>,
@@ -345,7 +352,28 @@ struct Record<'a> {
     legacy_biomes: Option<HashSet<i32>>,
     world: &'a World,
 }
-impl Record<'_> {
+impl<'a> Record<'a> {
+    fn empty(world: &'a World, x: i32, z: i32) -> Self {
+        Self {
+            x,
+            z,
+            stamp: 0,
+            method: 0,
+            mixed: false,
+            world,
+            fields: Fields::default(),
+            lists: None,
+            palettes: None,
+            root: None,
+            entities: None,
+            poi: None,
+            references: HashSet::new(),
+            starts: Vec::new(),
+            legacy_blocks: None,
+            legacy_biomes: None,
+        }
+    }
+
     fn body(&self) -> Option<&Value> {
         self.root.as_deref().map(|r| get(r, "Level").unwrap_or(r))
     }
@@ -368,6 +396,9 @@ impl Record<'_> {
         let f = self.fields.Level.as_deref().unwrap_or(&self.fields);
         match name {
             "timestamp" => self.stamp.into(),
+            // Both mixed and entirely absent layers compare unequal to
+            // every signed byte, including the four external codec IDs.
+            "compression" if self.mixed || self.method == 0 => 128,
             "compression" => self.method as i8 as i64,
             "inhabitedtime" => f.InhabitedTime,
             "lastupdate" => f.LastUpdate,
@@ -471,6 +502,7 @@ impl Test {
         match self {
             Self::Selection(..) | Self::Circle(..) => Phase::Position,
             Self::Number(s, ..) if s == "timestamp" => Phase::Header,
+            Self::Number(s, ..) if s == "compression" => Phase::Compression,
             Self::Custom(..) => Phase::Full,
             Self::Number(s, ..) if s.starts_with('#') => Phase::Counts,
             Self::Names(s, ..) if matches!(s.as_str(), "structures" | "structurestarts") => {
@@ -495,6 +527,11 @@ impl Test {
     fn matches(&self, r: &Record) -> bool {
         match self {
             Test::Custom(..) => unreachable!("script evaluation is fallible"),
+            Test::Number(field, op, v)
+                if field == "compression" && !matches!(op, Op::Eq | Op::Ne) =>
+            {
+                op.compare(r.method as i8 as i64, *v)
+            }
             Test::Number(field, op, v) => op.compare(r.number(field), *v),
             Test::Circle(..) | Test::Selection(..) => self.position(r.x, r.z),
             Test::Names(field, op, wanted) => {
@@ -581,18 +618,31 @@ impl Test {
 impl Expr {
     /// Java's selection CSV can include unused slots. Missing NBT fields
     /// such as xPos have no numeric value, even for a != comparison.
-    fn vacant(&self, x: i32, z: i32) -> bool {
+    fn vacant(&self, x: i32, z: i32, extra: Option<&Record>) -> bool {
         match self {
-            Self::Not(a) => !a.vacant(x, z),
-            Self::And(a, b) => a.vacant(x, z) && b.vacant(x, z),
-            Self::Or(a, b) => a.vacant(x, z) || b.vacant(x, z),
+            Self::Not(a) => !a.vacant(x, z, extra),
+            Self::And(a, b) => a.vacant(x, z, extra) && b.vacant(x, z, extra),
+            Self::Or(a, b) => a.vacant(x, z, extra) || b.vacant(x, z, extra),
             Self::Test(_, test) => match test {
                 Test::Custom(..) => false,
-                Test::Names(_, op, _) => matches!(op, Op::Ne | Op::None),
+                Test::Names(field, op, _) => {
+                    if field == "entities"
+                        && let Some(r) = extra
+                    {
+                        test.matches(r)
+                    } else {
+                        matches!(op, Op::Ne | Op::None)
+                    }
+                }
                 Test::Number(field, op, value) => match field.as_str() {
+                    "compression" => match op {
+                        Op::Eq | Op::Ne => extra.map_or(*op == Op::Ne, |r| test.matches(r)),
+                        _ => false,
+                    },
+                    "#entities" => extra.map_or_else(|| op.compare(0, *value), |r| test.matches(r)),
                     "border" => op.compare(9, *value),
-                    "inhabitedtime" | "lastupdate" | "lightpopulated" | "#entities"
-                    | "#tileentities" | "#protoentities" => op.compare(0, *value),
+                    "inhabitedtime" | "lastupdate" | "lightpopulated" | "#tileentities"
+                    | "#protoentities" => op.compare(0, *value),
                     _ => false,
                 },
                 Test::Circle(..) | Test::Selection(..) => test.position(x, z),
@@ -635,8 +685,9 @@ impl Expr {
             Self::Not(a) => a.needs(n),
             Self::Test(Phase::Position, _) => n.positions = true,
             Self::Test(Phase::Header, _) => n.timestamps = true,
-            Self::Test(Phase::Metadata, Test::Number(s, ..)) if s == "compression" => {
-                n.method = true
+            Self::Test(Phase::Compression, test) => {
+                n.method = true;
+                n.layer_methods |= matches!(test, Test::Number(_, Op::Eq | Op::Ne, _));
             }
             Self::Test(Phase::Metadata, _) => n.fields = true,
             Self::Test(Phase::Structures, t) => {
@@ -717,11 +768,22 @@ impl Query {
         check()?;
         let payload = self.needs.payload();
         let projection = palettes::Projection::for_query(self);
-        let include_vacant = all_slots && (self.needs.positions || self.expr.vacant(0, 0));
+        let extra = if all_slots
+            && (self.needs.positions
+                || self.needs.layer_methods
+                || self.needs.entities
+                || self.expr.vacant(0, 0, None))
+        {
+            layers::extra_regions(world)
+        } else {
+            Default::default()
+        };
         let hits = world
             .regions
             .par_iter()
-            .map(|(&pos, &mask)| -> Result<_> {
+            .map(|(&pos, &mask)| (pos, mask))
+            .chain(extra.par_iter().map(|&pos| (pos, Mask::default())))
+            .map(|(pos, mask)| -> Result<_> {
                 check()?;
                 let within = limit.map_or(Mask::FULL, |l| l.mask(pos));
                 let mut selected = Mask::default();
@@ -733,42 +795,27 @@ impl Query {
                 {
                     return Ok((pos, selected));
                 }
-                if include_vacant && mask != Mask::FULL {
-                    let vacant = within.intersect(mask.inverted());
-                    if self.needs.positions {
-                        for i in vacant.indices() {
-                            let (x, z) = pos.chunk(i);
-                            selected.set(i, self.expr.vacant(x, z));
-                        }
-                    } else {
-                        selected = vacant;
-                    }
+                let mut sidecar = layers::Sidecar::new(world, pos, "entities");
+                let mut poi_file = layers::Sidecar::new(world, pos, "poi");
+                if all_slots && mask != Mask::FULL {
+                    selected = self.vacant_slots(
+                        within.intersect(mask.inverted()),
+                        &mut sidecar,
+                        &mut poi_file,
+                        check,
+                    )?;
                 }
                 let mut pending = mask.intersect(within);
                 let n = &self.needs;
-                let record = |x, z| Record {
-                    x,
-                    z,
-                    stamp: 0,
-                    method: 0,
-                    world,
-                    fields: Fields::default(),
-                    lists: None,
-                    palettes: None,
-                    root: None,
-                    entities: None,
-                    poi: None,
-                    references: HashSet::new(),
-                    starts: Vec::new(),
-                    legacy_blocks: None,
-                    legacy_biomes: None,
-                };
                 if n.positions {
                     // Resolve location-only decisions before even opening the region.
                     for i in pending.indices() {
                         check()?;
                         let (x, z) = pos.chunk(i);
-                        if let Some(hit) = self.expr.evaluate(&record(x, z), Phase::Position)? {
+                        if let Some(hit) = self
+                            .expr
+                            .evaluate(&Record::empty(world, x, z), Phase::Position)?
+                        {
                             selected.set(i, hit);
                             pending.set(i, false);
                         }
@@ -779,14 +826,12 @@ impl Query {
                 }
                 let mut file = Reader::open(&world.layers.region, pos)?;
                 ensure!(file.mask == mask, "Region changed. Reload the world first.");
-                let mut sidecar = None;
-                let mut poi_file = None;
                 let (mut buf, mut nbt) = (Vec::new(), Vec::new());
                 let mut values = capture.map(|_| Box::new([0i64; 1024]));
                 for i in file.scan_order(pending) {
                     check()?;
                     let (x, z) = pos.chunk(i);
-                    let mut rec = record(x, z);
+                    let mut rec = Record::empty(world, x, z);
                     rec.stamp = file.slots[i].timestamp;
                     if n.timestamps
                         && let Some(hit) = self.expr.evaluate(&rec, Phase::Header)?
@@ -794,16 +839,27 @@ impl Query {
                         selected.set(i, hit);
                         continue;
                     }
-                    let (method, bytes) =
-                        if n.fields || payload != Payload::None || n.references || n.starts {
-                            file.decode_view(i, &mut buf, &mut nbt)
-                                .with_context(|| format!("chunk {x},{z}"))?
-                        } else if n.method {
-                            (file.raw(i, &mut buf)?, &[][..])
-                        } else {
-                            (0, &[][..])
-                        };
-                    rec.method = method;
+                    if n.method {
+                        rec.method = file.compression(i)?;
+                        if n.layer_methods {
+                            sidecar.add_method(i, &mut rec)?;
+                            poi_file.add_method(i, &mut rec)?;
+                        }
+                        if capture.is_none()
+                            && let Some(hit) = self.expr.evaluate(&rec, Phase::Compression)?
+                        {
+                            selected.set(i, hit);
+                            continue;
+                        }
+                    }
+                    let bytes = if n.fields || payload != Payload::None || n.references || n.starts
+                    {
+                        file.decode_view(i, &mut buf, &mut nbt)
+                            .with_context(|| format!("chunk {x},{z}"))?
+                            .1
+                    } else {
+                        &[][..]
+                    };
                     if n.fields {
                         rec.fields = fastnbt::from_bytes(bytes)?;
                     }
@@ -815,7 +871,7 @@ impl Query {
                         selected.set(i, index.op.compare(v, index.threshold));
                         continue;
                     }
-                    if (n.fields || n.method)
+                    if n.fields
                         && let Some(hit) = self.expr.evaluate(&rec, Phase::Metadata)?
                     {
                         selected.set(i, hit);
@@ -867,12 +923,7 @@ impl Query {
                             if !needed {
                                 continue;
                             }
-                            if file.is_none() {
-                                *file = Some(script::sidecar(&world.layers, pos, name, true)?);
-                            }
-                            if let Some(Some(reader)) = file
-                                && reader.mask.contains(i)
-                            {
+                            if let Some(reader) = file.get(i)? {
                                 let (_, bytes) = reader.decode_view(i, &mut buf, &mut nbt)?;
                                 if let Some(c) = &mut rec.lists {
                                     debug_assert_eq!(name, "entities");
