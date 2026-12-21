@@ -39,6 +39,11 @@ static TABLE: LazyLock<Registry> = LazyLock::new(|| {
     Registry { versions, flags }
 });
 
+/// Known in at least one version of the generated vanilla block table.
+pub(crate) fn known_block(id: &str) -> bool {
+    TABLE.flags.contains_key(id)
+}
+
 fn sections(tags: &Tags) -> Result<Vec<(i32, States<'_>)>> {
     let mut out = Vec::new();
     if let Some(list) = tags.get("sections").or_else(|| tags.get("Sections")) {

@@ -1670,3 +1670,72 @@ fn numeric_shulker_recolors_leave_invalid_and_extended_ids_untouched() -> Result
     assert_eq!(read(&src, "region")?, original);
     Ok(())
 }
+
+#[test]
+fn hanging_sign_mounts_translate_or_reject_the_direction_before_publication() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let data = || {
+        let mut data = vec![0_i64; 256];
+        data[0] = 0x21;
+        LongArray::new(data)
+    };
+    let chunk = |rotation: &str| {
+        nbt!({"DataVersion":3465,"xPos":-1,"zPos":0,"yPos":-4,
+        "sections":[{"Y":0i8,"block_states":{"palette":[{"Name":"minecraft:air"},
+            {"Name":"minecraft:oak_hanging_sign","Properties":{"rotation":rotation,"attached":"true","waterlogged":"true"}},
+            {"Name":"minecraft:birch_wall_hanging_sign","Properties":{"facing":"east","waterlogged":"false"}}
+        ],"data":data()}}],
+        "block_entities":[
+            {"id":"minecraft:hanging_sign","x":-16,"y":0,"z":0,"is_waxed":1i8,"front_text":{"messages":["A","B","C","D"]}},
+            {"id":"minecraft:hanging_sign","x":-15,"y":0,"z":0,"back_text":{"messages":["1","2","3","4"]}}
+        ]})
+    };
+    let swap = r#"ReplaceBlocks="oak_hanging_sign=birch_wall_hanging_sign,birch_wall_hanging_sign=oak_hanging_sign""#;
+    let src = temp.path().join("source");
+    let dst = temp.path().join("turned");
+    let original = chunk("14");
+    store(&src, "region", original.clone())?;
+    edit(&src, &dst, swap)?;
+    let output = read(&dst, "region")?;
+    assert_eq!(
+        get(&output, "block_entities"),
+        get(&original, "block_entities")
+    );
+    let states = get(&list(&output, "sections")[0], "block_states").unwrap();
+    assert_eq!(
+        list(states, "palette")[0],
+        nbt!({"Name":"minecraft:birch_wall_hanging_sign",
+        "Properties":{"facing":"south","waterlogged":"true"}})
+    );
+    assert_eq!(
+        list(states, "palette")[1],
+        nbt!({"Name":"minecraft:oak_hanging_sign",
+        "Properties":{"rotation":"12","attached":"false","waterlogged":"false"}})
+    );
+    let bad = temp.path().join("malformed");
+    let failed = temp.path().join("failed");
+    let malformed = chunk("16");
+    store(&bad, "region", malformed.clone())?;
+    assert!(edit(&bad, &failed, swap).is_err());
+    assert!(!failed.exists());
+    let corrected = temp.path().join("corrected");
+    edit(
+        &bad,
+        &corrected,
+        r#"ReplaceBlocks="oak_hanging_sign={Name:'minecraft:birch_wall_hanging_sign',Properties:{facing:'west',waterlogged:'false'}}""#,
+    )?;
+    let result = read(&corrected, "region")?;
+    assert_eq!(
+        get(&result, "block_entities"),
+        get(&malformed, "block_entities")
+    );
+    let states = get(&list(&result, "sections")[0], "block_states").unwrap();
+    assert_eq!(
+        list(states, "palette")[0],
+        nbt!({"Name":"minecraft:birch_wall_hanging_sign",
+        "Properties":{"facing":"west","waterlogged":"false"}})
+    );
+    assert_eq!(read(&bad, "region")?, malformed);
+    assert_eq!(read(&src, "region")?, original);
+    Ok(())
+}

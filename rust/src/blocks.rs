@@ -74,32 +74,9 @@ pub(crate) fn split(input: &str, sep: char) -> Result<Vec<&str>> {
     Ok(parts)
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum BlockChange {
-    Same,
-    Recolor,
-    Replace,
-}
-
-impl BlockChange {
-    fn between(from: &str, to: &str) -> Self {
-        // All dyed shulker boxes already have exact names in the numeric
-        // registry. Keep unknown dyes and mod namespaces out of this family.
-        let shulker = |id: &str| {
-            id == "minecraft:shulker_box"
-                || (id.starts_with("minecraft:")
-                    && id.ends_with("_shulker_box")
-                    && !crate::legacy::variants(id).is_empty())
-        };
-        if from == to {
-            Self::Same
-        } else if shulker(from) && shulker(to) {
-            Self::Recolor
-        } else {
-            Self::Replace
-        }
-    }
-}
+#[path = "block_change.rs"]
+mod block_change;
+use block_change::BlockChange;
 
 struct Target {
     name: String,
@@ -438,7 +415,12 @@ impl Replacements {
             return Ok(());
         }
         let strings = states.palette[0].as_str().is_some();
-        let fmt = if strings && !rules.iter().flatten().any(|r| r.props.is_some()) {
+        let fmt = if strings
+            && !rules
+                .iter()
+                .flatten()
+                .any(|r| r.props.is_some() || matches!(r.change, BlockChange::Mount { .. }))
+        {
             Format::Strings
         } else if strings || get(&states.palette[0], "Name").is_none() {
             Format::Modern
@@ -467,26 +449,31 @@ impl Replacements {
             if !write {
                 continue;
             }
-            *dst = *remap[old].get_or_insert_with(|| {
-                let value = match rules[old] {
-                    Some(rule) if rule.change != BlockChange::Same || rule.props.is_some() => {
-                        rule.value(fmt, &states.palette[old])
-                    }
-                    _ if strings && fmt == Format::Modern => {
-                        Value::Compound(Tags::from([(String::new(), states.palette[old].clone())]))
-                    }
-                    _ => states.palette[old].clone(),
-                };
-                let ids = by_name
-                    .entry(name(&value).unwrap_or_default().to_owned())
-                    .or_default();
-                if let Some(&existing) = ids.iter().find(|&&j| palette[j] == value) {
-                    return existing as u16;
+            if let Some(mapped) = remap[old] {
+                *dst = mapped;
+                continue;
+            }
+
+            let value = match rules[old] {
+                Some(rule) if rule.change != BlockChange::Same || rule.props.is_some() => {
+                    rule.value(fmt, &states.palette[old])?
                 }
+                _ if strings && fmt == Format::Modern => {
+                    Value::Compound(Tags::from([(String::new(), states.palette[old].clone())]))
+                }
+                _ => states.palette[old].clone(),
+            };
+            let ids = by_name
+                .entry(name(&value).unwrap_or_default().to_owned())
+                .or_default();
+            *dst = if let Some(&existing) = ids.iter().find(|&&j| palette[j] == value) {
+                existing as u16
+            } else {
                 ids.push(palette.len());
                 palette.push(value);
                 (palette.len() - 1) as u16
-            });
+            };
+            remap[old] = Some(*dst);
         }
         if mask.iter().all(|v| *v == 0) {
             return Ok(());
@@ -629,14 +616,14 @@ enum Format {
 }
 
 impl Target {
-    fn value(&self, fmt: Format, original: &Value) -> Value {
+    fn value(&self, fmt: Format, original: &Value) -> Result<Value> {
         let n = Value::String(self.name.clone());
         if fmt == Format::Strings {
-            return n;
+            return Ok(n);
         }
-        let values = match (&self.props, self.change) {
-            (None, BlockChange::Recolor) => properties(original),
-            (props, _) => props.as_ref(),
+        let values = match &self.props {
+            Some(explicit) => Some(explicit.clone()),
+            None => self.change.inherited(original)?,
         };
         let (id, props) = match fmt {
             Format::Classic => ("Name", "Properties"),
@@ -645,9 +632,9 @@ impl Target {
         };
         let mut t = Tags::from([(id.into(), n)]);
         if let Some(v) = values {
-            t.insert(props.into(), v.clone());
+            t.insert(props.into(), v);
         }
-        Value::Compound(t)
+        Ok(Value::Compound(t))
     }
 }
 
