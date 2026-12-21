@@ -5,7 +5,6 @@ use super::*;
 
 use viewport::{Coverage, MAX_TERRAIN, TERRAIN_SCALE};
 pub(super) const MAX_DETAIL: usize = 64;
-const DETAIL_WORKERS: usize = 3;
 const PIXELS: usize = mca_selector::tiles::WIDTH.pow(2);
 
 /// Raw pixels retained by the map. Excludes staging buffers, the GPU
@@ -64,8 +63,12 @@ impl Plan {
         // Leave at least half of a large Rayon pool free for filters and edits.
         if self.stride >= 8 && !overlay {
             (workers / 2).clamp(1, 12)
+        } else if self.stride == 1 && workers >= 8 {
+            // A view centered on a region corner needs all four neighbors.
+            // Submit them together when half the pool can still run other jobs.
+            4
         } else {
-            workers.clamp(1, DETAIL_WORKERS)
+            workers.clamp(1, 3)
         }
     }
     fn pixels(self) -> usize {
@@ -336,6 +339,21 @@ mod tests {
     }
 
     #[test]
+    fn parallel_detail_reserves_workers_for_other_jobs() {
+        let detail = Plan::new(4, 16., Budget::MiB32).unwrap();
+        let coarse = Plan::new(4096, 0.25, Budget::MiB32).unwrap();
+        for n in 1..=32 {
+            for overlay in [false, true] {
+                assert_eq!(
+                    detail.workers(n, overlay),
+                    if n >= 8 { 4 } else { n.min(3) }
+                );
+            }
+            assert_eq!(coarse.workers(n, true), n.min(3));
+        }
+    }
+
+    #[test]
     fn bound_texture_residency() {
         for budget in Budget::ALL {
             for n in 1..=MAX_TERRAIN {
@@ -345,7 +363,7 @@ mod tests {
                     assert!(p.stride <= 16 && p.stride.is_power_of_two());
                     assert!(p.batch <= 16);
                     assert_eq!(p.workers(1, false), 1);
-                    assert!(p.workers(32, true) <= 3);
+                    assert!(p.workers(32, true) <= if p.stride == 1 { 4 } else { 3 });
                     assert!(p.workers(32, false) <= 12);
                     assert!(p.pixels() * p.batch <= super::PIXELS);
                 }
