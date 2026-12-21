@@ -458,6 +458,17 @@ cargo test --release --locked --no-default-features --test filter_index time_thr
 
 On the six-region [MCWorldLib sample](testing.md#imports-and-split-worlds), adjusting `#Entities` with six workers took a median 0.234 ms with the index and 17.355 ms with a new scan. The index occupied 2,207 bytes. After a warmup, ten threshold changes alternated execution order. The test compares every selected coordinate and checks the number of matches against independently counted entity lists. To repeat it, point `MCA_SELECTOR_ENTITY_FIXTURE` at a copy of the sample, set `RAYON_NUM_THREADS` to 6 and run `cargo test --release --locked --test filter_index time_entity_thresholds -- --ignored --nocapture`.
 
+### Two bounds on the same field
+
+On the same 4,194,304-chunk fixture with 12 workers, changing both limits of an InhabitedTime range took a median **6.58 ms** with the index and **1,811.12 ms** with a fresh Rust scan. The first indexed search took 2,014 ms to read and pack the values. The index used 8,552,448 bytes. The test alternates which path runs first for ten measured pairs after a warmup pair. It checks every coordinate against the generator’s tick formula, shown below. These timings exclude rendering and CSV output. File revision checks are included in the indexed times. To repeat, use the command above with `time_range_edits` in place of `time_threshold_edits`.
+
+A separate **fresh process** comparison used `InhabitedTime >= 400 AND InhabitedTime < 1200` on 147,456 generated chunks (`--side 12`). Both CLIs ran with one processing worker, one warmup pair and six timed pairs in alternating order on the Windows machine described above. From launch through CSV output and exit, Rust took a median **376.53 ms** and Java 2.9 took **1,631.24 ms**. Median peak working sets were 13.02 MiB and 703.31 MiB respectively. All 14 CSVs matched the same 9,836 coordinates. For an independent check, take X and Z from −192 through 191 and keep rows where `(193 × X + 317 × Z) mod 12000` is between 400 inclusive and 1200 exclusive, using the nonnegative remainder.
+
+```powershell
+./target/release/mca-selector.exe -m fixture --side 12 -o target/range-world
+./scripts/benchmark.ps1 -World target/range-world -Rust target/release/mca-selector.exe -Jar $jar -Threads 1 -Runs 6 -Query 'InhabitedTime >= 400 AND InhabitedTime < 1200'
+```
+
 ## Clearing the map cache
 
 Eight pairs of Rust release builds alternated launch order. For a sparse overview spanning 8,510,641 region columns, the UI previously spent a median 85.22 ms looking up two regions. Capturing the four bounds took less than a microsecond. This measures only the UI preparation step, excluding pending renders, SQLite and redrawing. The new test batches 16,384 snapshots per timing sample for clock resolution.

@@ -153,6 +153,30 @@ fn compare_all_present_layers_and_keep_direct_edits_scoped() -> Result<()> {
         assert_eq!(cached.select(&q, &w, None, &progress)?, selected(xs));
         assert_eq!(progress.used_index(), (1..4).contains(&i));
     }
+    for (filter, xs, reused) in [
+        (
+            "Compression = GZIP OR Compression = ZLIB",
+            &[0, 2, 4][..],
+            true,
+        ),
+        ("!(Compression = GZIP OR Compression = ZLIB)", &[1, 3], true),
+        ("Compression < ZLIB AND Compression != GZIP", &[3], false),
+        (
+            "Compression = ZLIB OR Compression < ZLIB",
+            &[0, 2, 3, 4],
+            false,
+        ),
+    ] {
+        let q = Query::parse(filter)?;
+        let progress = Progress::default();
+        assert_eq!(q.run(&w, None)?, selected(xs), "{filter}");
+        assert_eq!(
+            cached.select(&q, &w, None, &progress)?,
+            selected(xs),
+            "{filter}"
+        );
+        assert_eq!(progress.used_index(), reused, "{filter}");
+    }
     let gzip = Query::parse("Compression = GZIP")?;
     let csv = gzip.select(&w, None)?;
     assert_eq!(csv, selected(&[-1, 2, 5, 6]));

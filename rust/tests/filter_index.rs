@@ -62,6 +62,105 @@ fn hot_numeric_filters_match_fresh_scans_and_restricted_results() -> Result<()> 
 }
 
 #[test]
+fn ranges_nested_logic_and_timestamps_preserve_holes_and_scope() -> Result<()> {
+    use fastnbt::nbt;
+    use mca_selector::region::{Writer, encode};
+
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().join("region");
+    fs::create_dir(&dir)?;
+    let pos = Region(-1, -2);
+    let mut file = Writer::create(&dir.join(pos.name()))?;
+    let slots = [0, 5, 63, 64, 135, 255, 1023];
+    let times = [i32::MIN, -2, -1, 0, 1, 2, i32::MAX];
+    let ticks = [i64::MIN, -10, -1, 0, 1199, 1200, i64::MAX];
+    let mut limit = Selection::default();
+    for i in (0..slots.len()).rev() {
+        let value = nbt!({"InhabitedTime":ticks[i]});
+        file.push(
+            slots[i],
+            times[i] as u32,
+            &encode(&fastnbt::to_bytes(&value)?)?,
+        )?;
+        if i % 2 == 0 {
+            let (x, z) = pos.chunk(slots[i]);
+            limit.set(x, z, true);
+        }
+    }
+    file.finish()?;
+    Writer::create(&dir.join("r.0.0.mca"))?.finish()?;
+    let world = Arc::new(World::open(tmp.path())?);
+    let cache = FilterIndex::default();
+    enum Index {
+        Build,
+        Reuse,
+        Bypass,
+    }
+    for (text, expected, behavior) in [
+        (
+            r#"InhabitedTime >= 0 AND InhabitedTime < "1 minute""#,
+            &[3, 4][..],
+            Index::Build,
+        ),
+        (
+            "!(InhabitedTime < -1 OR InhabitedTime >= 1200)",
+            &[2, 3, 4],
+            Index::Reuse,
+        ),
+        (
+            "InhabitedTime = -9223372036854775808 OR InhabitedTime = 9223372036854775807",
+            &[0, 6],
+            Index::Reuse,
+        ),
+        (
+            "InhabitedTime >= 0 AND (InhabitedTime < 0 OR !(InhabitedTime = 1199))",
+            &[3, 5, 6],
+            Index::Reuse,
+        ),
+        ("InhabitedTime > 0 AND Timestamp < 2", &[4], Index::Bypass),
+        ("InhabitedTime != -1", &[0, 1, 3, 4, 5, 6], Index::Reuse),
+        (
+            "Timestamp >= -2 AND Timestamp <= 1",
+            &[1, 2, 3, 4],
+            Index::Build,
+        ),
+        (
+            "!(Timestamp = -2147483648 OR Timestamp = 2147483647)",
+            &[1, 2, 3, 4, 5],
+            Index::Reuse,
+        ),
+        ("Timestamp < 0", &[0, 1, 2], Index::Reuse),
+    ] {
+        let query = Query::parse(text)?;
+        let mut wanted = Selection::default();
+        for &i in expected {
+            let (x, z) = pos.chunk(slots[i]);
+            wanted.set(x, z, true);
+        }
+        let mut inverse = limit.clone();
+        inverse.inverted = true;
+        for inside in [None, Some(&limit), Some(&inverse)] {
+            let p = Progress::default();
+            let actual = cache.select(&query, &world, inside, &p)?;
+            let mut clipped = wanted.clone();
+            if let Some(only) = inside {
+                clipped.clip(only);
+            }
+            assert_eq!(actual, clipped, "{text}");
+            assert_eq!(actual, query.run(&world, inside)?, "{text}");
+            let reused = match behavior {
+                Index::Reuse => true,
+                Index::Build => inside.is_some(),
+                Index::Bypass => false,
+            };
+            assert_eq!(p.used_index(), reused, "{text}");
+            assert_eq!(p.completed(), world.regions.len());
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn sparse_index_keeps_original_slots_when_filtering_inside_a_selection() -> Result<()> {
     use mca_selector::region::Writer;
     let temp = tempfile::tempdir()?;
@@ -209,6 +308,16 @@ fn edits_reloads_and_cancellation_never_return_stale_selection() -> Result<()> {
 #[test]
 #[ignore = "requires a generated --side 64 fixture at MCA_SELECTOR_SCALE_FIXTURE"]
 fn time_threshold_edits() -> Result<()> {
+    time_ticks(false)
+}
+
+#[test]
+#[ignore = "requires a generated --side 64 fixture at MCA_SELECTOR_SCALE_FIXTURE"]
+fn time_range_edits() -> Result<()> {
+    time_ticks(true)
+}
+
+fn time_ticks(range: bool) -> Result<()> {
     let path = std::env::var_os("MCA_SELECTOR_SCALE_FIXTURE").unwrap();
     let world = Arc::new(World::open(path.as_ref())?);
     assert_eq!(world.count, 4194304);
@@ -221,7 +330,12 @@ fn time_threshold_edits() -> Result<()> {
     .into_iter()
     .enumerate()
     {
-        let q = Query::parse(&format!("InhabitedTime < {threshold}"))?;
+        let lower = if range { threshold / 3 } else { 0 };
+        let mut text = format!("InhabitedTime < {threshold}");
+        if range {
+            text = format!("InhabitedTime >= {lower} AND {text}");
+        }
+        let q = Query::parse(&text)?;
         let mut results = [Selection::default(), Selection::default()];
         let mut times = [0.; 2];
         for which in [round % 2, 1 - round % 2] {
@@ -241,7 +355,7 @@ fn time_threshold_edits() -> Result<()> {
         assert_eq!(results[0], results[1]);
         assert!((1..=32 * 1024 * 1024).contains(&cache.bytes()));
         eprintln!(
-            "{threshold} ticks, fresh {:.2} ms, index {:.2} ms, {} bytes",
+            "{text}, fresh {:.2} ms, index {:.2} ms, {} bytes",
             times[0],
             times[1],
             cache.bytes()
@@ -252,7 +366,7 @@ fn time_threshold_edits() -> Result<()> {
             for slot in m.indices() {
                 let (x, z) = r.chunk(slot);
                 let ticks = (193i64 * i64::from(x) + 317i64 * i64::from(z)).rem_euclid(12000);
-                assert_eq!(row.contains(slot), ticks < threshold);
+                assert_eq!(row.contains(slot), (lower..threshold).contains(&ticks));
             }
         }
     }

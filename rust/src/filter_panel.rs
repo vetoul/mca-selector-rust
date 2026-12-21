@@ -327,6 +327,38 @@ mod tests {
     }
 
     #[test]
+    fn only_interactive_selections_reuse_the_range_index() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("source");
+        fixture::generate(&path, 2, false)?;
+        let world = Arc::new(World::open(&path)?);
+        let mut filter = Filter::default();
+        let mut selection = Selection::default();
+        let first = Progress::default();
+        filter.execute(&world, &selection, &first, Purpose::Select)?;
+        assert!(!first.used_index() && filter.index.bytes() > 0);
+
+        filter.query = "InhabitedTime >= 0 AND InhabitedTime < 200".into();
+        filter.within = true;
+        filter.radius = "1".into();
+        for x in -2..=3 {
+            selection.set(x, 0, true);
+        }
+        // Two hits (ticks 0 and 193), their immediate neighbours and
+        // no expanded coordinates outside the user's original scope.
+        let mut expected = Selection::default();
+        for x in -1..=2 {
+            expected.set(x, 0, true);
+        }
+        for purpose in [Purpose::Select, Purpose::Export, Purpose::Trim] {
+            let p = Progress::default();
+            assert_eq!(filter.execute(&world, &selection, &p, purpose)?, expected);
+            assert_eq!(p.used_index(), purpose == Purpose::Select);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn direct_outputs_use_the_matches_and_preserve_the_map() -> Result<()> {
         use mca_selector::operations::{self, Edit};
         let tmp = tempfile::tempdir()?;

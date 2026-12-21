@@ -76,6 +76,28 @@ impl Column {
         }
     }
 
+    /// Combine the comparisons as masks. Only undecided slots need the
+    /// second operand, and NOT can never include a hole or leave the limit.
+    fn evaluate(&self, occupied: Mask, active: Mask, expr: &Expr) -> Mask {
+        if active.is_empty() {
+            return active;
+        }
+        match expr {
+            Expr::Test(_, Test::Number(_, op, value)) => self.select(occupied, active, *op, *value),
+            Expr::And(a, b) => {
+                let left = self.evaluate(occupied, active, a);
+                self.evaluate(occupied, left, b)
+            }
+            Expr::Or(a, b) => {
+                let left = self.evaluate(occupied, active, a);
+                let right = self.evaluate(occupied, active.intersect(left.inverted()), b);
+                Mask(std::array::from_fn(|i| left.0[i] | right.0[i]))
+            }
+            Expr::Not(inner) => active.intersect(self.evaluate(occupied, active, inner).inverted()),
+            _ => unreachable!("only validated numeric predicates use a column"),
+        }
+    }
+
     fn select(&self, occupied: Mask, active: Mask, op: Op, threshold: i64) -> Mask {
         debug_assert_eq!(active.intersect(occupied), active);
         if active.is_empty() {
@@ -157,15 +179,33 @@ impl Column {
     }
 }
 
+/// Verify the entire expression before reading a column. In particular,
+/// a mixed-layer codec mismatch has no numeric ordering. Ordered codec
+/// comparisons use the terrain header directly and must bypass the index.
+fn indexed_field(expr: &Expr) -> Option<&str> {
+    match expr {
+        Expr::Test(Phase::Header | Phase::Metadata | Phase::Counts, Test::Number(field, ..)) => {
+            Some(field)
+        }
+        Expr::Test(Phase::Compression, Test::Number(field, Op::Eq | Op::Ne, _)) => Some(field),
+        Expr::And(a, b) | Expr::Or(a, b) => {
+            let field = indexed_field(a)?;
+            (field == indexed_field(b)?).then_some(field)
+        }
+        Expr::Not(inner) => indexed_field(inner),
+        _ => None,
+    }
+}
+
 pub(super) struct Capture<'a> {
     pub field: &'a str,
-    pub op: Op,
-    pub threshold: i64,
+    expr: &'a Expr,
     data: Mutex<Option<Data>>,
 }
 impl Capture<'_> {
-    pub fn add(&self, region: Region, mask: Mask, row: Box<Row>) {
+    pub fn add(&self, region: Region, mask: Mask, row: Box<Row>) -> Mask {
         let packed = Column::pack(mask, row);
+        let selected = packed.evaluate(mask, mask, self.expr);
         let mut guard = self.data.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(data) = guard.as_mut() {
             data.bytes += packed.heap_bytes();
@@ -176,6 +216,7 @@ impl Capture<'_> {
                 data.rows.push((region, packed));
             }
         }
+        selected
     }
 }
 
@@ -200,18 +241,9 @@ impl FilterIndex {
         limit: Option<&Selection>,
         progress: &Progress,
     ) -> Result<Selection> {
-        let Expr::Test(
-            Phase::Compression | Phase::Metadata | Phase::Counts,
-            Test::Number(field, op, threshold),
-        ) = &query.expr
-        else {
+        let Some(field) = indexed_field(&query.expr) else {
             return query.run_with_progress(world, limit, progress);
         };
-        // Ordered comparisons are a terrain-only extension. The equality
-        // column represents agreement across all three Anvil layers.
-        if field == "compression" && !matches!(op, Op::Eq | Op::Ne) {
-            return query.run_with_progress(world, limit, progress);
-        }
         let check = || {
             ensure!(!progress.cancelled(), "Filter cancelled");
             Ok(())
@@ -221,7 +253,7 @@ impl FilterIndex {
         let snapshot = self.saved.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(saved) = snapshot
             && owner.ptr_eq(&saved.world)
-            && saved.field == *field
+            && saved.field == field
         {
             progress
                 .indexed
@@ -237,7 +269,7 @@ impl FilterIndex {
                     if let Some(only) = limit {
                         mask = mask.intersect(only.mask(*region));
                     }
-                    let selected = column.select(occupied, mask, *op, *threshold);
+                    let selected = column.evaluate(occupied, mask, &query.expr);
                     progress.finish_region();
                     Ok((*region, selected))
                 })
@@ -268,8 +300,7 @@ impl FilterIndex {
         self.clear();
         let capture = Capture {
             field,
-            op: *op,
-            threshold: *threshold,
+            expr: &query.expr,
             data: Mutex::new(Some(Data {
                 rows: Vec::with_capacity(world.regions.len()),
                 bytes,
@@ -281,7 +312,7 @@ impl FilterIndex {
         if let Some(data) = capture.data.into_inner().unwrap_or_else(|e| e.into_inner()) {
             *self.saved.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(Snapshot {
                 world: owner,
-                field: field.clone(),
+                field: field.to_owned(),
                 data,
             }));
         }
@@ -392,8 +423,10 @@ mod tests {
     fn budget_overflow_discards_all_rows() {
         let capture = Capture {
             field: "lastupdate",
-            op: Op::Lt,
-            threshold: 5,
+            expr: &Expr::Test(
+                Phase::Metadata,
+                Test::Number("lastupdate".into(), Op::Lt, 5),
+            ),
             data: Mutex::new(Some(Data {
                 rows: Vec::new(),
                 bytes: LIMIT - 10,
@@ -401,7 +434,9 @@ mod tests {
         };
         let mut row = Box::new([0; 1024]);
         row[0] = 9;
-        capture.add(Region(0, 0), Mask::FULL, row);
+        let hits = capture.add(Region(0, 0), Mask::FULL, row);
+        assert_eq!(hits.len(), 1023);
+        assert!(!hits.contains(0));
         assert!(capture.data.into_inner().unwrap().is_none());
     }
 }

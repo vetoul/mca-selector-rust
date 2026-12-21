@@ -839,6 +839,7 @@ impl Query {
                     let mut rec = Record::empty(world, x, z);
                     rec.stamp = file.slots[i].epoch_seconds();
                     if n.timestamps
+                        && capture.is_none()
                         && let Some(hit) = self.expr.evaluate(&rec, Phase::Header)?
                     {
                         selected.set(i, hit);
@@ -871,9 +872,7 @@ impl Query {
                     if !n.counts
                         && let (Some(index), Some(row)) = (capture, &mut values)
                     {
-                        let v = rec.number(index.field);
-                        row[i] = v;
-                        selected.set(i, index.op.compare(v, index.threshold));
+                        row[i] = rec.number(index.field);
                         continue;
                     }
                     if n.fields
@@ -945,11 +944,12 @@ impl Query {
                     }
                     if let (Some(index), Some(row)) = (capture, &mut values) {
                         row[i] = rec.number(index.field);
+                    } else {
+                        selected.set(i, self.test_record(rec)?);
                     }
-                    selected.set(i, self.test_record(rec)?);
                 }
                 if let (Some(index), Some(row)) = (capture, values) {
-                    index.add(pos, mask, row);
+                    selected = index.add(pos, mask, row);
                 }
                 Ok((pos, selected))
             })
