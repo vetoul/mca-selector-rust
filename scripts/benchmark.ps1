@@ -5,7 +5,7 @@ param(
     [Parameter(Mandatory,ParameterSetName="Change")][ValidateSet("Timestamp","Script","Counters")][string]$ChangeFixture,
     [Parameter(ParameterSetName="Change")][ValidateRange(1,12)][int]$Side=4,
     [string]$Rust = "$PSScriptRoot/../target/release/mca-selector.exe",
-    [Parameter(ParameterSetName="World")][string]$BaselineRust,
+    [string]$BaselineRust,
     [Parameter(ParameterSetName="World")][string]$Query = 'InhabitedTime < 1200',
     [Parameter(ParameterSetName="World")][string]$ImageSelection,
     [Parameter(ParameterSetName="World")][switch]$ActivityOverlay,
@@ -25,7 +25,7 @@ $work=New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) (
 $jarPath=(Resolve-Path -LiteralPath $Jar).Path
 $rustPath=(Resolve-Path -LiteralPath $Rust).Path
 if ($BaselineRust) {
-    if ($ImageSelection -or $ExportSelection) {throw 'BaselineRust compares selection queries only'}
+    if ($ImageSelection -or $ExportSelection) {throw 'BaselineRust supports selection queries and generated field edits'}
     $baselinePath=(Resolve-Path -LiteralPath $BaselineRust).Path
     if (!$PSBoundParameters.ContainsKey('Runs')) { $Runs=6 }
     # Each program runs first, second and last twice per six measurements.
@@ -125,7 +125,7 @@ function Measure-SelectorRun([string]$program,[string]$output) {
         } else {
             $mode+=@('--script',$scriptPath)
         }
-        if ($program -eq 'Rust') { $mode+=@('--output',$output) }
+        if ($program -ne 'Java') { $mode+=@('--output',$output) }
     } elseif ($ExportSelection) {
         $mode=@('--mode','export','--selection',$selectionPath,'--write-threads',"$WriteThreads")
         $outputFlag='--output-world'
@@ -181,8 +181,11 @@ $rows=foreach ($i in 0..$Runs) {
         if ($i) { $result }
     }
     if ($ChangeFixture) {
-        python "$PSScriptRoot/verify_change_benchmark.py" $ChangeFixture $worldPath "$work/Java-$i.world" "$work/Rust-$i.world" "$work/Rust-$i.world-input" $i | ForEach-Object { Write-Host $_ }
-        if ($LASTEXITCODE) {throw "Change mismatch in pair $i"}
+        $builds=if ($BaselineRust) { @('Rust','Baseline') } else { @('Rust') }
+        foreach ($build in $builds) {
+            python "$PSScriptRoot/verify_change_benchmark.py" $ChangeFixture $worldPath "$work/Java-$i.world" "$work/$build-$i.world" "$work/$build-$i.world-input" "$i ($build)" | ForEach-Object { Write-Host $_ }
+            if ($LASTEXITCODE) {throw "Change mismatch for $build on run $i"}
+        }
         continue
     }
     if ($ExportSelection) {
