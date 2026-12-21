@@ -175,9 +175,12 @@ impl<'a> Section<'a> {
     }
     /// The low nibble belongs to the even index and the high nibble
     /// to its odd neighbor. Use this path only for eight-bit IDs
-    /// without plants that depend on another row.
-    pub fn local_pairs(&self) -> Option<impl Iterator<Item = ([u8; 2], u8)> + '_> {
-        if self.add.is_some() || self.blocks.contains(&(PLANT_ID as i8)) {
+    /// when a query can ignore tall plants or none occur in this section.
+    pub fn local_pairs(
+        &self,
+        resolve_plants: bool,
+    ) -> Option<impl Iterator<Item = ([u8; 2], u8)> + '_> {
+        if self.add.is_some() || (resolve_plants && self.blocks.contains(&(PLANT_ID as i8))) {
             return None;
         }
         let (pairs, _) = self.blocks.as_chunks::<2>();
@@ -315,7 +318,7 @@ impl Palette {
         // blocks. Repeated pairs contribute nothing new to a palette.
         // Tall plants depend on another row, and Add extends the ID.
         if !pots.in_section(data.blocks)
-            && let Some(pairs) = data.local_pairs()
+            && let Some(pairs) = data.local_pairs(true)
         {
             let mut previous = None;
             for (pair, meta) in pairs {
@@ -497,7 +500,7 @@ mod tests {
         // Adding a high ID nibble must not erase any earlier state.
         for extra in [None, Some(add.as_slice()), None] {
             let section = Section::from_arrays(&blocks, Some(&data), extra)?;
-            assert_eq!(section.local_pairs().is_some(), extra.is_none());
+            assert_eq!(section.local_pairs(true).is_some(), extra.is_none());
             result.extend(&section, Some(0), &edges, &Pots::default());
             for i in 0..4096 {
                 let id = if i / 16 == 175 { 0 } else { i / 16 };

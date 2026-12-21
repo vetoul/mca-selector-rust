@@ -42,10 +42,32 @@ struct Storage {
     data: Option<LongArray>,
 }
 
+struct Numeric {
+    selected: [u16; 256],
+    tall_plants: bool,
+    pots: bool,
+}
+
+impl Numeric {
+    fn new(ids: &HashSet<String>) -> Self {
+        let mut selected = [0; 256];
+        let mut tall_plants = false;
+        for &state in ids.iter().flat_map(|s| legacy::variants(s)) {
+            selected[usize::from(state >> 4)] |= 1 << (state & 15);
+            tall_plants |= legacy::plant_base(state);
+        }
+        let pots = ids.iter().any(|n| legacy::pots::Plant::named(n).is_some());
+        Self {
+            selected,
+            tall_plants,
+            pots,
+        }
+    }
+}
+
 pub(super) struct Counter<'a> {
     ids: &'a HashSet<String>,
-    numeric: Option<Box<[bool; 4096]>>,
-    count_pots: bool,
+    numeric: Option<Box<Numeric>>,
     hits: Vec<bool>,
 }
 
@@ -54,7 +76,6 @@ impl<'a> Counter<'a> {
         Self {
             ids,
             numeric: None,
-            count_pots: ids.iter().any(|n| legacy::pots::Plant::named(n).is_some()),
             hits: Vec::new(),
         }
     }
@@ -63,22 +84,29 @@ impl<'a> Counter<'a> {
         let root: Chunk = fastnbt::from_bytes(bytes)?;
         let sections = root.level.map_or(root.sections, |level| level.sections);
         let sections = sections.unwrap_or_default();
+        // A normal block count never needs a neighbor lookup. Even when
+        // the chunk contains a tall plant or a pot, its own ID cannot
+        // match an unrelated filter.
         let mut edges = legacy::PlantEdges::default();
         let mut locations = legacy::pots::Locations::default();
-        for section in &sections {
-            if let Some(ids) = &section.blocks
-                && (self.count_pots || legacy::PlantEdges::may_cross(ids))
-            {
-                let data = legacy::Section::from_arrays(
-                    ids,
-                    section.data.as_deref(),
-                    section.add.as_deref(),
-                )?;
-                if legacy::PlantEdges::may_cross(ids) {
-                    edges.remember(section.y, &data)?;
-                }
-                if self.count_pots {
-                    locations.remember(section.y, data)?;
+        if sections.iter().any(|s| s.blocks.is_some()) {
+            let rules = self
+                .numeric
+                .get_or_insert_with(|| Box::new(Numeric::new(self.ids)));
+            if rules.tall_plants || rules.pots {
+                for section in &sections {
+                    let Some(ids) = &section.blocks else { continue };
+                    let data = legacy::Section::from_arrays(
+                        ids,
+                        section.data.as_deref(),
+                        section.add.as_deref(),
+                    )?;
+                    if rules.tall_plants && legacy::PlantEdges::may_cross(ids) {
+                        edges.remember(section.y, &data)?;
+                    }
+                    if rules.pots {
+                        locations.remember(section.y, data)?;
+                    }
                 }
             }
         }
@@ -97,19 +125,14 @@ impl<'a> Counter<'a> {
                     section.data.as_deref(),
                     section.add.as_deref(),
                 )?;
-                let selected = self.numeric.get_or_insert_with(|| {
-                    let mut flags = Box::new([false; 4096]);
-                    for key in self.ids.iter().flat_map(|s| legacy::variants(s)) {
-                        flags[*key as usize] = true;
-                    }
-                    flags
-                });
+                let rules = self.numeric.as_ref().expect("compiled numeric section");
+                let selected = &rules.selected;
                 if !pots.in_section(&ids)
-                    && let Some(pairs) = data.local_pairs()
+                    && let Some(pairs) = data.local_pairs(rules.tall_plants)
                 {
                     for ([lo, hi], meta) in pairs {
-                        count += i64::from(selected[usize::from(lo) * 16 + usize::from(meta & 15)]);
-                        count += i64::from(selected[usize::from(hi) * 16 + usize::from(meta >> 4)]);
+                        count += i64::from((selected[usize::from(lo)] >> (meta & 15)) & 1);
+                        count += i64::from((selected[usize::from(hi)] >> (meta >> 4)) & 1);
                     }
                     continue;
                 }
@@ -122,7 +145,9 @@ impl<'a> Counter<'a> {
                                 .iter()
                                 .any(|wanted| legacy::pots::canonical(wanted) == pot.name);
                         }
-                        selected.get(state as usize) == Some(&true)
+                        selected
+                            .get(usize::from(state >> 4))
+                            .is_some_and(|bits| bits & (1 << (state & 15)) != 0)
                     })
                     .count() as i64;
                 continue;
@@ -171,6 +196,35 @@ mod tests {
         assert_eq!(counter.count(&chunk(words.clone())?)?, 384);
         words[255] |= 3 << 60;
         assert!(counter.count(&chunk(words)?).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn resolve_only_the_neighbors_needed_by_mixed_numeric_filters() -> Result<()> {
+        let mut ids = vec![1i8; 4096];
+        let mut metadata = vec![0i8; 2048];
+        ids[..4].copy_from_slice(&[175u8 as i8, 140u8 as i8, 1, 1]);
+        ids[256] = 175u8 as i8;
+        metadata[0] = 0x11; // lilac and stale poppy
+        metadata[1] = 0x10; // stone and granite
+        metadata[128] = 8; // lilac top
+        let chunk = nbt!({"Level":{"xPos":0,"zPos":0,
+            "Sections":[{"Y":1i8,"Blocks":ByteArray::new(ids),"Data":ByteArray::new(metadata)}],
+            "TileEntities":[{"id":"FlowerPot","x":1,"y":16,"z":0,"Item":6,"Data":1}]
+        }});
+        let data = fastnbt::to_bytes(&chunk)?;
+        for (names, expected) in [
+            ("stone", 4092),
+            ("granite", 1),
+            ("potted_poppy", 0),
+            ("lilac", 2),
+            ("potted_spruce_sapling,stone", 4093),
+            ("lilac,stone,granite", 4095),
+            ("stone,granite,potted_spruce_sapling,lilac", 4096),
+        ] {
+            let names = names.split(',').map(|s| format!("minecraft:{s}")).collect();
+            assert_eq!(Counter::new(&names).count(&data)?, expected, "{names:?}");
+        }
         Ok(())
     }
 

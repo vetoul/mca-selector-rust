@@ -342,6 +342,16 @@ Get-ChildItem target/bench-isles/region -Filter "*.mca" | ForEach-Object {
 ./scripts/benchmark.ps1 -Jar $jar -World target/bench-isles -ImageSelection target/surface.csv -JavaFxModulePath $mods
 ```
 
+For the pre-1.13 search, download the pinned [FastAnvil 1.12 sample](https://github.com/owengage/fastnbt/blob/60c7ee0de70c7ce6bfffc553fe372f834c3b32e9/fastanvil/resources/1.12.chunk). The fixture builder verifies its Git blob ID and copies the terrain to 4,096 chunk positions. This repeated sample measures numeric block decoding. Use it only for read benchmarks.
+
+```powershell
+python scripts/legacy_fixture.py path/to/1.12.chunk target/bench-legacy
+./scripts/benchmark.ps1 -Rust $exe -Jar $jar -World target/bench-legacy -Query "Palette contains stone"
+& $exe --process-threads 1 -w target/bench-legacy -m sum --overlay-type "#Blocks" --overlay-data stone
+```
+
+The expected sum is 52,113,408. Each of the four regions fits on a single line of the selection CSV.
+
 The counters comparison generates a separate world, shuffles its sectors and sets both `InhabitedTime` and `LastUpdate`. It checks every chunk against the expected tags and timestamp. For the Rust output it also checks the decompressed bytes, including tag order.
 
 Use `--side 32` and `--side 64` for the larger selections. Pass `-TimeoutSeconds 180` for the largest world. Allow at least 17 GiB of free space for that fixture. To compare import implementations, generate a shuffled copy with `scripts/shuffle_fixture.py`, then supply `--baseline PATH_TO_EARLIER_RUST_EXE --baseline-only --runs 14` to the import check.
