@@ -1,5 +1,63 @@
 # Windows performance checks
 
+## Windows preview 15
+
+The packaged Rust CLI and [MCA Selector 2.9](https://github.com/Querz/mcaselector/releases/tag/2.9) ran on the same Windows 11 Pro machine with a Core i9-14900K, 64 GiB RAM, an RTX 4090 and JDK 24. Each pair used the same generated data, one processing worker and four writers for file operations. Each row shows medians for five timed pairs after one warmup pair. The tools alternated launch order.
+
+| Workload | Rust ms | Java ms | Java / Rust | Rust peak MiB | Java peak MiB |
+|---|---:|---:|---:|---:|---:|
+| Select from 4,194,304 chunks | 19,498.48 | 63,427.06 | 3.25× | 15.20 | 944.08 |
+| Select from 147,456 chunks | 373.32 | 1,651.49 | 4.42× | 13.08 | 702.59 |
+| Find stone in 4,096 legacy chunks | 230.22 | 1,064.92 | 4.63× | 13.50 | 436.95 |
+| Render a 2,048 × 2,048 surface PNG | 564.82 | 2,821.95 | 5.00× | 26.30 | 676.95 |
+| Export 14,750 chunks | 98.34 | 793.50 | 8.07× | 12.38 | 236.57 |
+| Set two fields in 16,384 shuffled chunks | 193.39 | 953.15 | 4.93× | 14.01 | 570.26 |
+
+All 36 pairs agreed on the checked output. The activity filters returned 419,428 and 14,758 CSV rows. A separate stone filter selected four complete regions containing 4,096 copies of a pinned FastAnvil 1.12 chunk. The 4,194,304 RGBA pixels and all 16 exported files matched. The field edits preserved timestamps and matched the expected typed NBT in every chunk.
+
+The timer runs from launch through process exit. Peak working set was sampled every 5 ms. Image pairs used fresh application caches. The OS file cache can affect large scans. Compare within each pair. These CLI measurements do not predict every save or GUI latency. See [zooming during a scan](benchmarks.md#zooming-during-a-scan) for the separate desktop test and [reproduction commands](benchmarks.md#reproduce-the-cli-benchmarks) for fixture generation.
+
+<details>
+<summary>All five timed pairs and executable hashes</summary>
+
+| Workload | Pair | Rust ms / MiB | Java ms / MiB |
+|---|---:|---:|---:|
+| Select from 4,194,304 chunks | 1 | 19,144.60 / 15.12 | 63,427.06 / 952.21 |
+| Select from 4,194,304 chunks | 2 | 18,275.39 / 15.81 | 60,293.19 / 952.85 |
+| Select from 4,194,304 chunks | 3 | 19,955.45 / 15.11 | 61,850.69 / 944.08 |
+| Select from 4,194,304 chunks | 4 | 19,498.48 / 16.22 | 65,218.13 / 941.57 |
+| Select from 4,194,304 chunks | 5 | 19,904.80 / 15.20 | 65,667.19 / 943.64 |
+| Select from 147,456 chunks | 1 | 345.33 / 13.08 | 1,656.67 / 696.10 |
+| Select from 147,456 chunks | 2 | 373.32 / 13.07 | 1,658.82 / 702.24 |
+| Select from 147,456 chunks | 3 | 376.22 / 13.10 | 1,630.22 / 703.21 |
+| Select from 147,456 chunks | 4 | 357.44 / 13.07 | 1,651.49 / 702.59 |
+| Select from 147,456 chunks | 5 | 374.67 / 13.09 | 1,597.15 / 703.12 |
+| Find stone in 4,096 legacy chunks | 1 | 210.43 / 13.49 | 1,053.99 / 443.33 |
+| Find stone in 4,096 legacy chunks | 2 | 211.21 / 13.50 | 1,064.92 / 449.66 |
+| Find stone in 4,096 legacy chunks | 3 | 230.22 / 13.51 | 990.06 / 433.30 |
+| Find stone in 4,096 legacy chunks | 4 | 266.01 / 13.52 | 1,065.63 / 436.95 |
+| Find stone in 4,096 legacy chunks | 5 | 260.01 / 13.50 | 1,164.79 / 435.21 |
+| Render a 2,048 × 2,048 surface PNG | 1 | 563.70 / 26.30 | 2,774.80 / 676.68 |
+| Render a 2,048 × 2,048 surface PNG | 2 | 564.81 / 26.30 | 2,821.95 / 676.95 |
+| Render a 2,048 × 2,048 surface PNG | 3 | 572.06 / 26.29 | 2,949.41 / 689.34 |
+| Render a 2,048 × 2,048 surface PNG | 4 | 572.11 / 26.30 | 2,881.07 / 707.52 |
+| Render a 2,048 × 2,048 surface PNG | 5 | 564.82 / 26.54 | 2,815.27 / 674.42 |
+| Export 14,750 chunks | 1 | 99.47 / 12.45 | 747.47 / 230.06 |
+| Export 14,750 chunks | 2 | 98.34 / 12.38 | 813.70 / 236.84 |
+| Export 14,750 chunks | 3 | 103.19 / 12.38 | 776.84 / 227.00 |
+| Export 14,750 chunks | 4 | 94.80 / 9.66 | 806.76 / 236.57 |
+| Export 14,750 chunks | 5 | 96.04 / 3.15 | 793.50 / 239.66 |
+| Set two fields in 16,384 shuffled chunks | 1 | 188.51 / 14.01 | 956.32 / 570.26 |
+| Set two fields in 16,384 shuffled chunks | 2 | 193.39 / 14.07 | 952.67 / 564.50 |
+| Set two fields in 16,384 shuffled chunks | 3 | 207.71 / 14.01 | 986.41 / 567.64 |
+| Set two fields in 16,384 shuffled chunks | 4 | 195.65 / 14.01 | 953.15 / 571.75 |
+| Set two fields in 16,384 shuffled chunks | 5 | 192.65 / 14.01 | 950.40 / 573.76 |
+
+- Windows CLI SHA-256 `35fa2b1fce73c1871e4d87d4df9b050f4b4a08bd87696d9fb1e49b23c4919a13`
+- Reference JAR SHA-256 `8e35eaa6a5119ce711b53530c22aaac531332e8fdffda2357d16eb6f52327267`
+
+</details>
+
 ## Windows preview 14
 
 The packaged Rust CLI and [MCA Selector 2.9](https://github.com/Querz/mcaselector/releases/tag/2.9) ran on the same Windows 11 Pro machine with a Core i9-14900K, 64 GiB RAM, an RTX 4090 and JDK 24. Each pair used the same generated data, one processing worker and four writers for file operations. Each row shows medians for five timed pairs after one warmup pair. The tools alternated launch order.

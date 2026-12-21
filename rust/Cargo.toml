@@ -1,6 +1,6 @@
 [package]
 name = "mca-selector"
-version = "0.1.0-preview.15"
+version = "0.1.0-preview.16"
 edition = "2024"
 license = "MIT"
 publish = false
