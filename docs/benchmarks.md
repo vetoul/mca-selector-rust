@@ -2,93 +2,73 @@
 
 [Back to MCA Selector](../README.md) · [Test guide](testing.md) · [Earlier measurements](benchmark-history.md)
 
-## Windows preview 16
+## Windows preview 17
 
 The packaged Rust CLI and [MCA Selector 2.9](https://github.com/Querz/mcaselector/releases/tag/2.9) ran on the same Windows 11 Pro machine with a Core i9-14900K, 64 GiB RAM, an RTX 4090 and JDK 24. Each pair used the same generated data, one processing worker and four writers for file operations. Each row shows medians for five timed pairs after one warmup pair. The tools alternated launch order.
 
 | Workload | Rust ms | Java ms | Java / Rust | Rust peak MiB | Java peak MiB |
 |---|---:|---:|---:|---:|---:|
-| Select from 4,194,304 chunks | 19,419.71 | 63,271.71 | 3.26× | 15.44 | 942.48 |
-| Select from 147,456 chunks | 339.69 | 1,572.14 | 4.63× | 13.07 | 702.30 |
-| Find stone in 4,096 legacy chunks | 147.28 | 1,009.66 | 6.86× | 13.59 | 436.14 |
-| Render a 2,048 × 2,048 surface PNG | 586.26 | 2,785.16 | 4.75× | 26.30 | 675.40 |
-| Export 14,750 chunks | 104.11 | 761.80 | 7.32× | 9.47 | 228.56 |
-| Set two fields in 16,384 shuffled chunks | 202.16 | 931.27 | 4.61× | 14.01 | 570.44 |
+| Select from 4,194,304 chunks | 17,437.82 | 64,630.35 | 3.71× | 14.99 | 941.18 |
+| Select from 147,456 chunks | 339.85 | 1,598.43 | 4.70× | 13.02 | 702.46 |
+| Find stone in 4,096 legacy chunks | 142.73 | 1,025.20 | 7.18× | 13.57 | 435.93 |
+| Render a 2,048 × 2,048 surface PNG | 589.68 | 2,788.79 | 4.73× | 26.25 | 675.71 |
+| Export 14,750 chunks | 101.81 | 756.08 | 7.43× | 12.46 | 231.89 |
+| Set two fields in 16,384 shuffled chunks | 196.27 | 954.15 | 4.86× | 13.97 | 573.06 |
 
 All 36 pairs agreed on the checked output. The activity filters returned 419,428 and 14,758 CSV rows. A separate stone filter selected four complete regions containing 4,096 copies of a pinned FastAnvil 1.12 chunk. The 4,194,304 RGBA pixels and all 16 exported files matched. The field edits preserved timestamps and matched the expected typed NBT in every chunk.
 
 The timer runs from launch through process exit. Peak working set was sampled every 5 ms. Image pairs used fresh application caches. The OS file cache can affect large scans. Compare within each pair. These CLI measurements do not predict every save or GUI latency. See [reproduction commands](#reproduce-the-cli-benchmarks) for fixture generation.
 
-In a separate [desktop zoom test](#zooming-during-a-scan) during an activity scan, all four center tiles reached full resolution in a median 20.15 ms on 4,194,304 single-state chunks and 21.11 ms on 2,166,784 terrain chunks. Each world had two warmups and seven timed jumps.
+In a separate [desktop zoom test](#zooming-during-a-scan) during an activity scan, all four center tiles reached full resolution in a median 12.64 ms on 4,194,304 single-state chunks and 22.23 ms on 2,166,784 terrain chunks. Each world had two warmups and seven timed jumps. See [the earlier build](benchmark-history.md#windows-preview-16) and [the first-search comparison](#first-search-after-preview-16) for context.
 
 <details>
 <summary>All five timed pairs and executable hashes</summary>
 
 | Workload | Pair | Rust ms / MiB | Java ms / MiB |
 |---|---:|---:|---:|
-| Select from 4,194,304 chunks | 1 | 18,304.13 / 15.59 | 62,441.22 / 739.09 |
-| Select from 4,194,304 chunks | 2 | 19,419.71 / 15.44 | 62,272.44 / 738.21 |
-| Select from 4,194,304 chunks | 3 | 19,909.78 / 15.77 | 63,271.71 / 943.41 |
-| Select from 4,194,304 chunks | 4 | 18,558.48 / 15.01 | 66,021.37 / 954.66 |
-| Select from 4,194,304 chunks | 5 | 20,006.66 / 15.42 | 66,106.63 / 942.48 |
-| Select from 147,456 chunks | 1 | 352.72 / 13.07 | 1,538.34 / 696.16 |
-| Select from 147,456 chunks | 2 | 355.58 / 13.07 | 1,572.14 / 702.30 |
-| Select from 147,456 chunks | 3 | 339.69 / 13.06 | 1,544.16 / 694.31 |
-| Select from 147,456 chunks | 4 | 335.95 / 13.07 | 1,959.84 / 703.21 |
-| Select from 147,456 chunks | 5 | 329.37 / 14.62 | 1,591.57 / 703.50 |
-| Find stone in 4,096 legacy chunks | 1 | 219.35 / 13.59 | 1,152.91 / 436.14 |
-| Find stone in 4,096 legacy chunks | 2 | 144.02 / 13.52 | 1,008.27 / 439.15 |
-| Find stone in 4,096 legacy chunks | 3 | 147.28 / 13.64 | 1,009.66 / 434.46 |
-| Find stone in 4,096 legacy chunks | 4 | 136.35 / 13.66 | 1,024.87 / 444.36 |
-| Find stone in 4,096 legacy chunks | 5 | 153.28 / 13.58 | 978.50 / 435.45 |
-| Render a 2,048 × 2,048 surface PNG | 1 | 586.26 / 26.30 | 2,851.84 / 674.84 |
-| Render a 2,048 × 2,048 surface PNG | 2 | 834.19 / 26.30 | 2,774.01 / 683.46 |
-| Render a 2,048 × 2,048 surface PNG | 3 | 589.21 / 26.29 | 2,811.56 / 686.56 |
-| Render a 2,048 × 2,048 surface PNG | 4 | 564.21 / 26.32 | 2,785.16 / 675.40 |
-| Render a 2,048 × 2,048 surface PNG | 5 | 554.60 / 26.16 | 2,778.36 / 674.43 |
-| Export 14,750 chunks | 1 | 229.97 / 13.43 | 962.74 / 228.56 |
-| Export 14,750 chunks | 2 | 104.11 / 9.47 | 753.83 / 229.25 |
-| Export 14,750 chunks | 3 | 104.50 / 8.52 | 761.80 / 222.29 |
-| Export 14,750 chunks | 4 | 96.15 / 4.14 | 769.31 / 236.04 |
-| Export 14,750 chunks | 5 | 100.72 / 13.43 | 727.71 / 225.95 |
-| Set two fields in 16,384 shuffled chunks | 1 | 175.48 / 14.08 | 979.62 / 567.35 |
-| Set two fields in 16,384 shuffled chunks | 2 | 202.16 / 14.02 | 921.07 / 570.44 |
-| Set two fields in 16,384 shuffled chunks | 3 | 209.20 / 14.01 | 1,415.42 / 570.81 |
-| Set two fields in 16,384 shuffled chunks | 4 | 219.34 / 14.01 | 931.27 / 568.69 |
-| Set two fields in 16,384 shuffled chunks | 5 | 188.92 / 14.01 | 904.92 / 573.33 |
+| Select from 4,194,304 chunks | 1 | 17,437.82 / 14.99 | 64,630.35 / 941.18 |
+| Select from 4,194,304 chunks | 2 | 13,360.21 / 15.77 | 63,179.90 / 739.89 |
+| Select from 4,194,304 chunks | 3 | 18,228.93 / 14.99 | 63,417.81 / 950.13 |
+| Select from 4,194,304 chunks | 4 | 13,183.13 / 15.20 | 65,479.57 / 943.72 |
+| Select from 4,194,304 chunks | 5 | 19,105.96 / 14.98 | 65,403.26 / 745.98 |
+| Select from 147,456 chunks | 1 | 367.97 / 13.01 | 1,616.22 / 695.32 |
+| Select from 147,456 chunks | 2 | 325.07 / 14.59 | 1,580.83 / 709.05 |
+| Select from 147,456 chunks | 3 | 352.46 / 13.04 | 1,598.43 / 697.34 |
+| Select from 147,456 chunks | 4 | 326.05 / 13.02 | 1,603.27 / 702.46 |
+| Select from 147,456 chunks | 5 | 339.85 / 13.00 | 1,592.40 / 706.31 |
+| Find stone in 4,096 legacy chunks | 1 | 142.73 / 13.52 | 980.05 / 433.73 |
+| Find stone in 4,096 legacy chunks | 2 | 165.31 / 13.59 | 1,039.25 / 435.93 |
+| Find stone in 4,096 legacy chunks | 3 | 139.16 / 13.55 | 1,023.55 / 436.81 |
+| Find stone in 4,096 legacy chunks | 4 | 152.54 / 13.57 | 1,028.01 / 444.05 |
+| Find stone in 4,096 legacy chunks | 5 | 138.21 / 13.57 | 1,025.20 / 434.79 |
+| Render a 2,048 × 2,048 surface PNG | 1 | 604.96 / 26.23 | 2,788.79 / 675.71 |
+| Render a 2,048 × 2,048 surface PNG | 2 | 569.16 / 26.27 | 2,754.76 / 677.95 |
+| Render a 2,048 × 2,048 surface PNG | 3 | 578.45 / 26.17 | 2,804.68 / 673.70 |
+| Render a 2,048 × 2,048 surface PNG | 4 | 601.82 / 26.25 | 2,772.71 / 679.99 |
+| Render a 2,048 × 2,048 surface PNG | 5 | 589.68 / 26.26 | 2,831.04 / 674.09 |
+| Export 14,750 chunks | 1 | 101.81 / 13.39 | 756.08 / 234.73 |
+| Export 14,750 chunks | 2 | 98.87 / 12.13 | 764.71 / 239.66 |
+| Export 14,750 chunks | 3 | 111.85 / 12.46 | 761.52 / 231.89 |
+| Export 14,750 chunks | 4 | 104.21 / 12.37 | 749.46 / 224.21 |
+| Export 14,750 chunks | 5 | 92.59 / 13.40 | 743.37 / 228.19 |
+| Set two fields in 16,384 shuffled chunks | 1 | 205.43 / 13.97 | 1,019.57 / 574.49 |
+| Set two fields in 16,384 shuffled chunks | 2 | 197.18 / 13.97 | 964.41 / 571.96 |
+| Set two fields in 16,384 shuffled chunks | 3 | 182.56 / 13.96 | 930.33 / 573.48 |
+| Set two fields in 16,384 shuffled chunks | 4 | 187.63 / 14.55 | 904.21 / 569.84 |
+| Set two fields in 16,384 shuffled chunks | 5 | 196.27 / 13.95 | 954.15 / 573.06 |
 
-- Windows CLI SHA-256 `6014c6b6c10fc37996e2d018892c268a2c39012df433e6263340c988354caf39`
+- Windows CLI SHA-256 `d4537039e252d23aa2dcb829bc9bd911d7f321b3217a8eb06dd4893f6c8e3f53`
 - Reference JAR SHA-256 `8e35eaa6a5119ce711b53530c22aaac531332e8fdffda2357d16eb6f52327267`
 
 </details>
 
-### Same-block replacement
+### Whole-region reads on Windows
 
-On the 16,384-chunk terrain fixture, copying a world with `ReplaceBlocks=stone=stone` took a median 72.70 ms in preview 16 and 160.30 ms in [preview 15](benchmark-history.md#windows-preview-15). This rule leaves the blocks unchanged, so the new build can copy records without decoding them. This measures an identity rule only.
+The first preview 17 candidate was slower on the 4,194,304-chunk activity filter. Across six timed pairs with each build first three times, the candidate took a median 23.18 s and preview 16 took 21.87 s. The 16 GiB input exceeds the free memory measured during this comparison. We then enabled the [Windows sequential-read hint](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew) for whole-region scans that visit the records in file order. The change leaves indexing and partial selections alone.
 
-Each CLI ran `-m change -w target/bench-isles --fields ReplaceBlocks=stone=stone --process-threads 1 --write-threads 4 -o NEW_FOLDER` once to warm up and ten times in alternating order. Timing covers launch through exit. All 17 files in each of the 22 copies and in the source matched the original SHA-256 hashes.
+In a separate three-way check, each program ran first, second and last once. All nine CSVs matched byte for byte. The median was 19.44 s for preview 16, 19.48 s for the first candidate and 13.30 s with the hint. The three runs with the hint ranged from 12.95 to 13.37 s. The original slowdown varied with the run, and the file cache was not cleared. These measurements include launch and output.
 
-### Pre-1.13 block counts
-
-On the 4,096-chunk fixture, preview 15 counted 52,113,408 stone blocks in a median 131.92 ms, compared with 144.33 ms in [preview 14](benchmark-history.md#windows-preview-14). The lookup table now uses a 16-bit mask per ID and skips plant lookups for unrelated filters. For a lilac search, the median increased from 182.59 to 190.45 ms. Both builds found the same four complete regions in that search. For each test we used one processing thread, ran one warmup pair and timed seven pairs, alternating launch order. These two measurements include launch and output.
-
-### Searches after preview 15
-
-On the same Windows machine, the development CLI skips numeric sections that lack the requested ID for simple membership tests. It still checks section layouts and validates block entities before returning a match. Full palette comparisons skip repeated groups of eight blocks when the states are independent of their neighbors.
-
-| FastAnvil 1.12 workload | Preview 15 | Development |
-|---|---:|---:|
-| Find lilac | 191.07 ms | 123.06 ms |
-| Find stone | 191.56 ms | 119.84 ms |
-| Find diamond blocks (absent) | 193.80 ms | 110.77 ms |
-| Find both stone and lilac | 193.55 ms | 182.23 ms |
-| Count stone (control) | 127.72 ms | 121.53 ms |
-
-Each row gives the median of 15 timed pairs after one warmup pair, with alternating launch order and one processing worker. Every run returned the expected CSV or count. The separate counting path was unchanged. Its times provide a sense of run-to-run variation. The development CLI had SHA-256 `9cdecc16d37f7ecd52ea52a3df0f530926c997af51ebe35135ce1be14cce7cb6`.
-
-Using the fixture [below](#reproduce-the-cli-benchmarks) and Python 3.11 or newer, run `python scripts/benchmark_legacy.py PATH_TO_PREVIEW_15 PATH_TO_DEVELOPMENT_CLI target/bench-legacy --runs 15`.
-
-A second run compared [the build before banner support](https://github.com/vetoul/mca-selector-rust/commit/b85f684) with the new two-ID scan for block entities. On the same 4,096 chunks, median times fell from 127.72 to 120.36 ms for lilac, 122.62 to 116.74 ms for stone, 111.56 to 103.67 ms for absent diamond blocks and 184.02 to 177.01 ms for both stone and lilac. Counting stone took 126.90 and 123.33 ms respectively. All 85 pairs (one warmup and 16 timed pairs per workload) returned the expected selection or count of 52,113,408. This fixture tests the cost of checking for special blocks in ordinary terrain.
+On four smaller worlds, each candidate ran first six times in twelve timed pairs after one warmup pair. With the hint, the median for 147,456 chunks changed from 305.90 to 306.28 ms. The 16,384-chunk terrain filter changed from 79.75 to 79.73 ms. On the FastAnvil stone search the median rose from 121.17 to 123.46 ms. On MCWorldLib with `LastUpdate > 0` the median fell from 84.39 to 75.64 ms. Every output matched.
 
 ## Earlier comparisons
 
