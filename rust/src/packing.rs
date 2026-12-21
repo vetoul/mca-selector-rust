@@ -137,6 +137,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn spare_bits_at_the_end_never_shift_an_earlier_field() -> Result<()> {
+        let layout = Packing::new(5, true)?;
+        // Three words store 38 fields plus two spare bits. Rows 19 and
+        // 37 start at absolute bits 95 and 185, even with that remainder.
+        let mut words = [0, 0, i64::MIN];
+        assert_eq!(layout.count(&words), 38);
+        layout.set(&mut words, 19, 31)?;
+        layout.set(&mut words, 37, 31)?;
+        assert_eq!(words, [0, 31 << 31, i64::MIN | (31 << 57)]);
+        assert_eq!(layout.get(&words, 19)?, 31);
+        assert_eq!(layout.get(&words, 37)?, 31);
+        Ok(())
+    }
+
+    #[test]
     fn ranges_preserve_padding_and_match_single_field_writes() -> Result<()> {
         let source: Vec<_> = (0..259)
             .map(|n: i64| n.wrapping_mul(-0x6172_fea1_a321_45c9))
