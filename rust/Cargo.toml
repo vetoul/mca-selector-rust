@@ -35,9 +35,9 @@ tempfile = "3"
 unicode-segmentation = { version = "1.14", optional = true }
 uuid = { version = "1", features = ["v4"] }
 twox-hash = { version = "2", default-features = false, features = ["xxhash32"] }
-gpui = { git = "https://github.com/vetoul/gpui", rev = "cca16fcf721fec432add2d77d60e1b9a6c3f1ce2", optional = true }
+gpui = { git = "https://github.com/vetoul/gpui", rev = "7593799ef8148040cb7a5371408726e1b74f030b", optional = true }
 # GPUI exposes offscreen scene readback for Save screenshot through this feature.
-gpui_platform = { git = "https://github.com/vetoul/gpui", rev = "cca16fcf721fec432add2d77d60e1b9a6c3f1ce2", optional = true, features = ["test-support"] }
+gpui_platform = { git = "https://github.com/vetoul/gpui", rev = "7593799ef8148040cb7a5371408726e1b74f030b", optional = true, features = ["test-support"] }
 rfd = { version = "0.15", optional = true }
 wgpu = { version = "29", default-features = false, features = ["std", "dx12", "wgsl"], optional = true }
 pollster = { version = "0.4", optional = true }

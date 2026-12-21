@@ -18,7 +18,7 @@ For older flower pots, we checked the metadata against the [Minecraft Wiki’s p
 
 ## GPUI
 
-The desktop uses [GPUI 0.3.0](https://github.com/zed-industries/gpui/tree/531fd5df2f7fb9c6f8406f885c5254dfa5755ba9) by Zed Industries under the Apache License 2.0. Our [GPUI fork](https://github.com/vetoul/gpui/commit/cca16fcf721fec432add2d77d60e1b9a6c3f1ce2) adds per-image sampling so terrain can show sharp block edges while controls keep their standard filtering. The Windows build uses the Direct3D 11 renderer. The ZIP includes GPUI’s license and copyright notice.
+The desktop uses [GPUI 0.3.0](https://github.com/zed-industries/gpui/tree/531fd5df2f7fb9c6f8406f885c5254dfa5755ba9) by Zed Industries under the Apache License 2.0. Our [GPUI fork](https://github.com/vetoul/gpui/commit/7593799ef8148040cb7a5371408726e1b74f030b) adds per-image sampling so terrain can show sharp block edges while controls keep their standard filtering. The Windows build uses the Direct3D 11 renderer. The ZIP includes GPUI’s license and copyright notice.
 
 ## Clipboard and licenses
 

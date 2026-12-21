@@ -7,12 +7,26 @@ use std::time::{Duration, Instant};
 #[test]
 #[ignore = "Requires a large generated terrain fixture and a Windows GPU"]
 fn zoom_during_activity() -> Result<()> {
+    measure(false)
+}
+
+#[test]
+#[ignore = "Requires a generated --side 12 --terrain world and a Windows GPU"]
+fn pan_back_and_forth() -> Result<()> {
+    measure(true)
+}
+
+fn measure(pan: bool) -> Result<()> {
     let path = std::env::var("MCA_SELECTOR_BENCH_WORLD")?;
     let world = Arc::new(World::open(std::path::Path::new(&path))?);
-    ensure!(
-        matches!(world.regions.len(), 2116 | 4096),
-        "Use a generated world with 46 or 64 regions per side"
-    );
+    if pan {
+        ensure!(world.regions.len() == 144, "Use a 12 × 12 region fixture");
+    } else {
+        ensure!(
+            matches!(world.regions.len(), 2116 | 4096),
+            "Use a generated world with 46 or 64 regions per side"
+        );
+    }
     let (tx, rx) = std::sync::mpsc::channel();
     gpui_platform::application().run(move |cx| {
         let task = cx.open_window(
@@ -60,6 +74,9 @@ fn zoom_during_activity() -> Result<()> {
                         let _ = notify.try_send(());
                     })
                 })?;
+                if pan {
+                    return pan_views(cx, handle, world, &changes).await;
+                }
                 let mut times = Vec::new();
                 for run in 0..9 {
                     let queued = cx.update_window(handle, |root, window, cx| {
@@ -124,4 +141,83 @@ fn zoom_during_activity() -> Result<()> {
         .detach();
     });
     rx.recv()?
+}
+
+async fn pan_views(
+    cx: &mut AsyncApp,
+    handle: AnyWindowHandle,
+    world: Arc<World>,
+    changes: &async_channel::Receiver<()>,
+) -> Result<()> {
+    cx.update_window(handle, |root, _, cx| {
+        root.downcast::<Studio>().unwrap().update(cx, |s, _| {
+            s.accept_index(world);
+            s.status = "Ready".into();
+            s.camera.scale = 6.;
+        });
+    })?;
+    let mut steps = Vec::new();
+    let mut hashes = Vec::new();
+    for run in 0..8 {
+        let mut total = Duration::ZERO;
+        let mut missing = 0;
+        let mut peak = 0;
+        for (step, x) in (-3..=3).chain((-3..3).rev()).enumerate() {
+            let start = Instant::now();
+            cx.update_window(handle, |root, _, cx| {
+                root.downcast::<Studio>().unwrap().update(cx, |s, cx| {
+                    s.camera.x = f64::from(32 * x);
+                    cx.notify();
+                });
+            })?;
+            let mut first = true;
+            loop {
+                let (ready, pending, failed, pixels) =
+                    cx.update_window(handle, |root, win, cx| {
+                        win.draw(cx).clear(cx);
+                        let studio = root.downcast::<Studio>().unwrap();
+                        let s = studio.read(cx);
+                        let pixels = s
+                            .images
+                            .values()
+                            .map(|i| (512 / i.stride).pow(2))
+                            .sum::<usize>();
+                        (s.ready_tiles, s.pending.len(), s.failed.len(), pixels)
+                    })?;
+                peak = peak.max(pixels);
+                ensure!(failed == 0 && ready <= 24, "Unexpected tile count");
+                if first {
+                    missing += 24 - ready;
+                    first = false;
+                }
+                if ready == 24 && pending == 0 {
+                    break;
+                }
+                ensure!(changes.recv().await.is_ok(), "Map did not settle");
+            }
+            total += start.elapsed();
+            // Compare every displayed pixel after timing each step.
+            let frame = cx.update_window(handle, |_, win, _| win.render_to_image())??;
+            let hash = twox_hash::XxHash32::oneshot(0, frame.as_raw());
+            if run == 0 {
+                hashes.push(hash);
+            } else {
+                ensure!(hashes[step] == hash, "Frame changed at step {step}");
+            }
+        }
+        let ms = total.as_secs_f64() * 1000.;
+        println!("pass {run} missing={missing} peak_pixels={peak} ms={ms:.3}");
+        if run != 0 {
+            steps.push(ms);
+        }
+    }
+    ensure!(
+        hashes.iter().eq(hashes.iter().rev()),
+        "Return trip produced different pixels"
+    );
+    ensure!(hashes[0] != hashes[1], "Use a fixture with --terrain");
+    steps.sort_by(f64::total_cmp);
+    println!("Frames {hashes:?}");
+    println!("Median {:.3} ms", steps[steps.len() / 2]);
+    Ok(())
 }

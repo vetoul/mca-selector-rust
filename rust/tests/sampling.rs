@@ -7,14 +7,44 @@ use gpui::{
 };
 use std::sync::Arc;
 
-struct Stripes(Arc<RenderImage>);
+struct Stripes {
+    edge: Arc<RenderImage>,
+    tiles: [Arc<RenderImage>; 2],
+}
+
+fn pattern(x: u32, y: u32) -> u8 {
+    ((x * 23 + y * 53) % 251) as u8
+}
 
 impl Render for Stripes {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let image = self.0.clone();
+        let image = self.edge.clone();
+        let tiles = self.tiles.clone();
         canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
+                // Equal source pixels at different atlas offsets. Every
+                // third sample lies exactly on a source texel boundary.
+                for (index, tile) in tiles.into_iter().enumerate() {
+                    let scale = window.scale_factor();
+                    let area = Bounds::new(
+                        bounds.origin + point(px(128.), px(index as f32 * 96. / scale)),
+                        size(px(192. / scale), px(96. / scale)),
+                    );
+                    window
+                        .paint_image_with_options(
+                            area,
+                            area,
+                            Default::default(),
+                            tile,
+                            0,
+                            ImagePaintOptions {
+                                sampling: ImageSampling::Nearest,
+                                grayscale: false,
+                            },
+                        )
+                        .unwrap();
+                }
                 let row = |y: f32| {
                     Bounds::new(
                         bounds.origin + point(px(0.), px(y)),
@@ -61,8 +91,8 @@ impl Render for Stripes {
                     .unwrap();
             },
         )
-        .w(px(128.))
-        .h(px(128.))
+        .w(px(320.))
+        .h(px(192.))
     }
 }
 
@@ -76,6 +106,20 @@ fn check(window: &mut Window, cx: &mut App) -> Result<()> {
         "Unexpected readback size {:?} at scale {scale}",
         image.dimensions()
     );
+    let mut changed = 0;
+    for y in 0..96 {
+        for x in 0..192 {
+            let expected = pattern((2 * x + 1) * 512 / 384, (2 * y + 1) * 256 / 192);
+            for top in [0, 96] {
+                changed += usize::from(image.get_pixel(at(128) + x, top + y)[0] != expected);
+            }
+        }
+    }
+    ensure!(
+        changed == 0,
+        "{changed} of 36,864 samples differed from integer nearest sampling"
+    );
+    println!("All 36,864 samples matched at two atlas offsets");
     let row = |y| {
         (at(32)..at(96))
             .map(|x| image.get_pixel(x, at(y))[0])
@@ -125,7 +169,16 @@ fn gpu_sampling_at_a_block_boundary() -> Result<()> {
                         let v = if x == 0 { 0 } else { 255 };
                         image::Rgba([v, v, v, 255])
                     });
-                    Stripes(Arc::new(RenderImage::new([image::Frame::new(bitmap)])))
+                    Stripes {
+                        edge: Arc::new(RenderImage::new([image::Frame::new(bitmap)])),
+                        tiles: std::array::from_fn(|_| {
+                            let tile = image::RgbaImage::from_fn(512, 256, |x, y| {
+                                let v = pattern(x, y);
+                                image::Rgba([v, v, v, 255])
+                            });
+                            Arc::new(RenderImage::new([image::Frame::new(tile)]))
+                        }),
+                    }
                 })
             },
         );
