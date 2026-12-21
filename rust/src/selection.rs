@@ -103,6 +103,7 @@ pub enum Combine {
     Replace,
     Add,
     Subtract,
+    Intersect,
 }
 
 /// Only deviations from the global selection are stored, even for inverted CSVs.
@@ -116,8 +117,10 @@ impl Selection {
     pub fn combine(&self, mut incoming: Self, mode: Combine) -> Self {
         match mode {
             Combine::Replace => incoming,
-            Combine::Subtract => {
-                incoming.inverted = !incoming.inverted;
+            Combine::Subtract | Combine::Intersect => {
+                if mode == Combine::Subtract {
+                    incoming.inverted = !incoming.inverted;
+                }
                 incoming.clip(self);
                 incoming
             }
@@ -237,18 +240,15 @@ impl Selection {
         }
     }
     pub fn clip(&mut self, limit: &Selection) {
-        if self.inverted {
-            let mut common = limit.clone();
-            if common.inverted {
-                for (&r, m) in &self.regions {
-                    let target = common.regions.entry(r).or_default();
-                    for (dst, src) in target.0.iter_mut().zip(m.0) {
-                        *dst |= src;
-                    }
-                }
-            } else {
-                common.clip(self);
+        if self.inverted && limit.inverted {
+            // Keep the existing map and extend its exclusions in place.
+            for (&r, m) in &limit.regions {
+                let target = self.regions.entry(r).or_default();
+                *target = target.union(*m);
             }
+        } else if self.inverted {
+            let mut common = limit.clone();
+            common.clip(self);
             *self = common;
         } else {
             self.regions.retain(|&r, m| {

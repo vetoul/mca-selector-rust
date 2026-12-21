@@ -21,7 +21,12 @@ fn all_inversions_retain_exact_membership_inside_and_outside_the_loaded_world() 
             left.set_mask(Region(-18, 17), Mask::FULL);
             right.set_mask(Region(-18, 17), Mask::default());
             right.set_mask(Region(33, 45), Mask::FULL);
-            for mode in [Combine::Replace, Combine::Add, Combine::Subtract] {
+            for mode in [
+                Combine::Replace,
+                Combine::Add,
+                Combine::Subtract,
+                Combine::Intersect,
+            ] {
                 let out = left.combine(right.clone(), mode);
                 let mut csv = vec![];
                 out.write(&mut csv).unwrap();
@@ -39,6 +44,7 @@ fn all_inversions_retain_exact_membership_inside_and_outside_the_loaded_world() 
                             Combine::Replace => n,
                             Combine::Add => m || n,
                             Combine::Subtract => m && !n,
+                            Combine::Intersect => m && n,
                         };
                         assert_eq!(out.contains(x, z), wanted, "{x} {z} {a} {b} {mode:?}");
                     }

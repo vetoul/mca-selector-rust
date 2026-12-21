@@ -16,6 +16,8 @@ Run `cargo test --release --locked --bin mca-selector compact_reset_view_in_ever
 
 Run `cargo test --release --locked --bin mca-selector compact_dimension_view_in_every_language -- --ignored --nocapture` to check **Save view** and **Forget view** at 880 × 680 in all 19 languages. A child process uses a temporary settings folder and reopens the generated terrain folder after each action to check the restored height and view mode. Set `MCA_SELECTOR_VIEW_FRAMES` to a new folder path to save the frames.
 
+Run `cargo test --release --locked --bin mca-selector compact_intersection_in_every_language -- --ignored --nocapture` to intersect a selection with a second CSV and check undo and redo in 19 locales. Set `MCA_SELECTOR_INTERSECT_FRAMES` to an unused output folder for the 880 × 680 sidebar frames. The `combine` integration test covers all four modes, all combinations of inverted inputs and the CSV round trip, including positions outside the loaded world.
+
 Run `cargo test --release --locked --bin mca-selector compact_structures_in_every_language -- --ignored --nocapture` to verify the selection panel, structure scan, undo and redo in all 19 locales. Set `MCA_SELECTOR_STRUCTURE_FRAMES` to an unused output folder to inspect the rendered controls.
 
 The default suite tests version comparisons offline. To request the public Windows release list from GitHub, run `cargo test --release --locked --bin mca-selector live_release_check -- --ignored --nocapture`. This checks the request and response parser without opening a browser or downloading a package.

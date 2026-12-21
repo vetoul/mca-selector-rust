@@ -8,7 +8,7 @@ This guide follows the source tree. If you downloaded a preview, use the guide t
 
 Open **MCA Selector.exe**, then choose **Open world** or **Try sample world**. The sample is generated locally. Choose a folder containing a Java save, a dimension directory or a standalone region directory. Use **Switch dimension** when multiple dimensions are present.
 
-You can drag a save folder, `level.dat`, a dimension folder or its `region` directory from Explorer onto the editor. Dropping one or more `r.x.z.mca` files from the same `region` directory opens the containing map. With a world open, drop a single CSV to apply **Replace**, **Add** or **Subtract** using the current sidebar setting.
+You can drag a save folder, `level.dat`, a dimension folder or its `region` directory from Explorer onto the editor. Dropping one or more `r.x.z.mca` files from the same `region` directory opens the containing map. With a world open, drop a single CSV to apply the current [selection mode](#select-and-filter-chunks).
 
 To open a world with a saved selection, run this in PowerShell from the extracted folder.
 
@@ -52,7 +52,7 @@ When the world opens, the editor records the size and modification time of `leve
 
 When copying large files such as other dimensions or mod data, the status bar shows MiB for each file of at least 16 MiB. Esc can interrupt a copy while the file is still being transferred.
 
-Use **Save CSV** (Ctrl+S) to keep a selection. The app warns before closing, switching worlds or dimensions, or changing the terrain folder if the selection is unsaved. Choose **Keep open** or **Cancel** to go back and save it. Loading a CSV in **Replace** mode or undoing back to the saved selection clears the warning. A merge or subtraction that changes the selection needs a new save. **F5** keeps your selection and undo history.
+Use **Save CSV** (Ctrl+S) to keep a selection. The app warns before closing, switching worlds or dimensions, or changing the terrain folder if the selection is unsaved. Choose **Keep open** or **Cancel** to go back and save it. Loading a CSV in **Replace** mode or undoing back to the saved selection clears the warning. Combining selections can change the result. Save again to keep those changes. **F5** keeps your selection and undo history.
 
 ## Keyboard and mouse shortcuts
 
@@ -108,7 +108,11 @@ The world name and selection count stay visible as you scroll the filter control
 
 **Ctrl+Shift+U** flips all 1,024 positions in each region of a non-inverted selection. This includes empty positions and regions outside the open world. A fully selected region drops out. The status bar counts only generated chunks in this world. Save a CSV to keep the complete set of positions.
 
-Choose **Replace**, **Add** or **Subtract** before running a filter or loading a CSV. The operation preserves inverted selections and applies in a single undo step. While a CSV loads, the status bar shows the percentage read. Press **Esc** to cancel and keep your current selection and undo history. **Options** lets you restrict the search to selected chunks or expand matches by a radius. **Grow current selection** expands the existing generated chunks without running the filter.
+Choose a mode before running a filter or loading a CSV. **Replace** starts over with the new results. **Add** includes them in your selection. **Subtract** removes them. **Intersect** keeps only positions in both sets and is available in source builds after preview 17. All four modes preserve inverted selections. Undo reverses a change in one step.
+
+To compare maps, save a selection from the same dimension in a second world. Open a copy of your first world, select an area, choose **Intersect** and load the second world’s CSV. The editor compares chunk coordinates. It does not check the seed or dimension. Review the overlap and use **Save CSV** or **Export chunks**. The separate **Export matches** and **Save copy without matches** actions use the filter results directly.
+
+While a CSV loads, the status bar shows the percentage read. Press **Esc** to cancel and keep your current selection and undo history. **Options** lets you restrict the search to selected chunks or expand matches by a radius. **Grow current selection** expands the existing generated chunks without running the filter.
 
 To keep structures together, select a chunk and open **Options**. **Include linked structures** follows saved references to their matching starts. **Include structure pieces** also selects generated chunks that intersect the saved bounding boxes of individual pieces. This can find parts of a mineshaft beyond its recorded links. Overlapping structures can expand the selection further. Review the result before saving a copy. **Ctrl+Z** undoes the expansion in one step.
 

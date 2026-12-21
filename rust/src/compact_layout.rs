@@ -570,3 +570,64 @@ async fn dimension_views(
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires Windows and a GPU for native GPUI frame readback"]
+fn compact_intersection_in_every_language() -> Result<()> {
+    compact_window("MCA_SELECTOR_INTERSECT_FRAMES", |cx, handle, output| {
+        let temp = tempfile::tempdir()?;
+        let folder = temp.path().join("Isles");
+        mca_selector::fixture::generate(&folder, 1, false)?;
+        let world = Arc::new(World::open(&folder)?);
+        let csv = temp.path().join("overlap.csv");
+        std::fs::write(&csv, "0;0;1;0\n0;0;2;0\n")?;
+        let mut seed = Selection::default();
+        seed.set(0, 0, true);
+        seed.set(1, 0, true);
+        let seed = Arc::new(seed);
+        for (index, lang) in crate::language::LANGUAGES.iter().enumerate() {
+            cx.update_window(handle, |root, window, cx| -> Result<()> {
+                let studio = root.downcast::<Studio>().unwrap();
+                studio.update(cx, |s, cx| -> Result<()> {
+                    ui_language::set(index);
+                    s.accept_index(world.clone());
+                    s.apply(seed.clone());
+                    s.act(Action::Combine(Combine::Intersect), window, cx);
+                    ensure!(s.filter.mode == Combine::Intersect);
+                    if index != 0 {
+                        ensure!(tr("Intersect") != "Intersect");
+                    }
+                    let result = jobs::read_selection(
+                        &csv,
+                        s.filter.mode,
+                        s.selected.clone(),
+                        &Default::default(),
+                    );
+                    s.inbox.push_back(Message::Job(result));
+                    s.poll(cx);
+                    ensure!(
+                        !s.error && s.count == 1 && s.selected.contains(1, 0),
+                        "{}",
+                        s.status
+                    );
+                    s.act(Action::Undo, window, cx);
+                    ensure!(s.count == 2 && s.selected == seed);
+                    s.act(Action::Redo, window, cx);
+                    ensure!(s.count == 1 && s.selected.contains(1, 0));
+                    Ok(())
+                })?;
+                window.draw(cx).clear(cx);
+                studio.update(cx, |s, cx| s.act(Action::Fit, window, cx));
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+                let frame = window.render_to_image()?;
+                ensure!(frame.width() >= 880 && frame.height() >= 680);
+                if let Some(dir) = &output {
+                    frame.save(dir.join(format!("{}.png", lang.code)))?;
+                }
+                Ok(())
+            })??;
+        }
+        Ok(())
+    })
+}

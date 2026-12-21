@@ -164,27 +164,35 @@ impl Studio {
                     .child(button(cx, "Redo", Action::Redo, false)),
             )
             .child(label("APPLY FILTER OR CSV"))
-            .child(
-                row().gap(px(5.)).flex_wrap().children(
+            .children(
+                [
+                    [("Replace", Combine::Replace), ("Add", Combine::Add)],
                     [
-                        ("Replace", Combine::Replace),
-                        ("Add", Combine::Add),
                         ("Subtract", Combine::Subtract),
-                    ]
-                    .map(|(name, mode)| {
+                        ("Intersect", Combine::Intersect),
+                    ],
+                ]
+                .map(|pair| {
+                    row().gap(px(5.)).children(pair.map(|(name, mode)| {
                         button(cx, name, Action::Combine(mode), self.filter.mode == mode)
-                    }),
-                ),
+                            .flex_1()
+                            .h(px(28.))
+                    }))
+                }),
             )
             .child(
                 row()
-                    .child(button(
-                        cx,
-                        "Load CSV",
-                        Action::LoadSelection(self.filter.mode),
-                        false,
-                    ))
-                    .child(button(cx, "Save CSV", Action::Job(Command::Save), false)),
+                    .gap(px(5.))
+                    .child(
+                        button(
+                            cx,
+                            "Load CSV",
+                            Action::LoadSelection(self.filter.mode),
+                            false,
+                        )
+                        .flex_1(),
+                    )
+                    .child(button(cx, "Save CSV", Action::Job(Command::Save), false).flex_1()),
             )
             .child(divider())
             .child(self.filter_controls(cx))

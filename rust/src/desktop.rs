@@ -1301,7 +1301,7 @@ fn button(
     name: &'static str,
     action: Action,
     active: bool,
-) -> impl IntoElement + use<> {
+) -> impl IntoElement + Styled + use<> {
     div()
         .id(name)
         .flex_none()

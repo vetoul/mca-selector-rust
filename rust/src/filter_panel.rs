@@ -311,6 +311,10 @@ mod tests {
             f.execute(&w, &removed, &Progress::default(), Purpose::Select)?,
             limit
         );
+        f.mode = Combine::Intersect;
+        let common = f.execute(&w, &limit, &Progress::default(), Purpose::Select)?;
+        assert!(common.contains(0, 0) && !common.contains(-1, 0));
+        assert_eq!(w.count_selected(&common), 1);
         f.radius = "129".into();
         assert!(
             f.execute(&w, &limit, &Progress::default(), Purpose::Select)
@@ -378,6 +382,11 @@ mod tests {
         let export = filter.execute(&w, &map, &progress, Purpose::Export)?;
         assert_eq!(w.count_selected(&export), 1);
         assert!(export.contains(0, 0));
+        filter.mode = Combine::Intersect;
+        assert_eq!(
+            filter.execute(&w, &map, &Progress::default(), Purpose::Export)?,
+            export
+        );
         let out = tmp.path().join("export");
         operations::apply(&w, &export, Edit::Export, &out)?;
         assert_eq!(World::open(&out)?.count, 1);
