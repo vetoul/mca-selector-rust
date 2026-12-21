@@ -10,6 +10,8 @@ This project is licensed under the [MIT license](../LICENSE). It is independent 
 
 Rebuild the generated tables with `python scripts/legacy.py PATH_TO_JAVA_CHECKOUT` and `python scripts/heightmaps.py PATH_TO_JAVA_CHECKOUT` from tag 2.9. [PrismarineJS’s legacy block registry](https://github.com/PrismarineJS/minecraft-data/blob/0472b895985a7be903a86dfd8ce814c1edb8d8d2/data/pc/common/legacy.json) provides an independent reference for the additional numeric states, including double slabs and flower pots.
 
+For numeric biome arrays we checked the 1.12.2 names against the [Minecraft Wiki’s table of biome renames](https://minecraft.wiki/w/The_Flattening#Biome_IDs), the [pre-1.13 biome IDs](https://minecraft.wiki/w/Biome/IDs_before_1.13) and [PrismarineJS’s numeric registry](https://github.com/PrismarineJS/minecraft-data/blob/0472b895985a7be903a86dfd8ce814c1edb8d8d2/data/pc/1.12/biomes.json).
+
 We used the following format references for pre-1.13 block entities. The editor uses its own Rust implementation.
 
 - For older flower pots, we checked the metadata against the [Minecraft Wiki’s pre-flattening values](https://minecraft.wiki/w/Java_Edition_pre-flattening_data_values) and the item IDs and damage values against [ViaVersion’s FlowerPotHandler](https://github.com/ViaVersion/ViaVersion/blob/29e220a50601045ce8d43828e24913b4c00a47d1/common/src/main/java/com/viaversion/viaversion/protocols/v1_12_2to1_13/provider/blockentities/FlowerPotHandler.java).

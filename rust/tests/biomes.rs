@@ -289,3 +289,67 @@ fn selective_palette_queries_match_full_nbt_across_formats() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn pre_flattening_biome_names_are_local_to_numeric_storage() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut input = numeric(1).to_vec();
+    input.extend([
+        palette(2837, "minecraft:mountains"),
+        palette(3465, "minecraft:windswept_hills"),
+        palette(3465, "custom:extreme_hills"),
+    ]);
+    let world = write(&tmp.path().join("source"), &input)?;
+    let mut legacy = Selection::default();
+    legacy.set(0, 0, true);
+    legacy.set(1, 0, true);
+    for (name, id) in [
+        ("extreme_hills", 3),
+        ("hell", 8),
+        ("sky", 9),
+        ("ice_flats", 12),
+        ("redwood_taiga", 32),
+        ("void", 127),
+        ("mutated_swampland", 134),
+        ("mutated_mesa_clear_rock", 167),
+    ] {
+        let target = tmp.path().join(name);
+        let fields = Changes::parse(&format!("Biome=minecraft:{name}"), false)?;
+        apply(&world, &legacy, Edit::Change(&fields), &target)?;
+        let edited = World::open(&target)?;
+        for (index, expected) in numeric(id).into_iter().enumerate() {
+            assert_eq!(read(&edited, index)?, expected);
+        }
+        for (index, original) in input.iter().enumerate().skip(2) {
+            assert_eq!(&read(&edited, index)?, original);
+        }
+        for expression in [
+            format!("Biome contains {name}"),
+            format!("Biome = minecraft:{name}"),
+            format!("Biome intersects {name} AND Palette !contains stone"),
+            format!("Biome = \"{name},{id}\""),
+        ] {
+            assert_eq!(
+                Query::parse(&expression)?.run(&edited, None)?,
+                legacy,
+                "{expression}"
+            );
+        }
+    }
+    // A data pack may use the old spelling as a literal modern name.
+    let mut named = Selection::default();
+    named.set(3, 0, true);
+    let fields = Changes::parse("Biome=extreme_hills", false)?;
+    let target = tmp.path().join("named");
+    apply(&world, &named, Edit::Change(&fields), &target)?;
+    let edited = World::open(&target)?;
+    assert_eq!(read(&edited, 3)?, palette(3465, "minecraft:extreme_hills"));
+    assert_eq!(
+        Query::parse("Biome = extreme_hills")?.run(&edited, None)?,
+        named
+    );
+    for (i, v) in input.iter().enumerate() {
+        assert_eq!(&read(&world, i)?, v);
+    }
+    Ok(())
+}

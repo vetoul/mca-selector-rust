@@ -47,6 +47,7 @@ static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
             _ => unreachable!("Invalid generated registry"),
         }
     }
+    out.biomes.extend(PRE_FLATTENING_NAMES.iter().copied());
     for &(name, ids) in RENAMED_BIOMES {
         out.biomes.entry(name).or_insert(ids[0]);
     }
@@ -59,6 +60,57 @@ pub fn variants(id: &str) -> &'static [u16] {
         .get(id.strip_prefix("minecraft:").unwrap_or(id))
         .map_or(&[], Vec::as_slice)
 }
+
+// Additional 1.12.2 spellings for numeric arrays only. Keep them out of
+// the reverse map: a numeric ID written to a palette needs a newer name.
+const PRE_FLATTENING_NAMES: &[(&str, i32)] = &[
+    ("extreme_hills", 3),
+    ("swampland", 6),
+    ("hell", 8),
+    ("sky", 9),
+    ("ice_flats", 12),
+    ("ice_mountains", 13),
+    ("mushroom_island", 14),
+    ("mushroom_island_shore", 15),
+    ("beaches", 16),
+    ("forest_hills", 18),
+    ("smaller_extreme_hills", 20),
+    ("stone_beach", 25),
+    ("cold_beach", 26),
+    ("roofed_forest", 29),
+    ("taiga_cold", 30),
+    ("taiga_cold_hills", 31),
+    ("redwood_taiga", 32),
+    ("redwood_taiga_hills", 33),
+    ("extreme_hills_with_trees", 34),
+    ("savanna_rock", 36),
+    ("mesa", 37),
+    ("mesa_rock", 38),
+    ("mesa_clear_rock", 39),
+    ("void", 127),
+    ("mutated_plains", 129),
+    ("mutated_desert", 130),
+    ("mutated_extreme_hills", 131),
+    ("mutated_forest", 132),
+    ("mutated_taiga", 133),
+    ("mutated_swampland", 134),
+    ("mutated_ice_flats", 140),
+    ("mutated_jungle", 149),
+    ("mutated_jungle_edge", 151),
+    ("mutated_birch_forest", 155),
+    ("mutated_birch_forest_hills", 156),
+    ("mutated_roofed_forest", 157),
+    ("mutated_taiga_cold", 158),
+    ("mutated_redwood_taiga", 160),
+    ("mutated_redwood_taiga_hills", 161),
+    ("mutated_extreme_hills_with_trees", 162),
+    ("mutated_savanna", 163),
+    ("mutated_savanna_rock", 164),
+    ("mutated_mesa", 165),
+    ("mutated_mesa_rock", 166),
+    ("mutated_mesa_clear_rock", 167),
+];
+
 // DataVersion 2838 (21w40a) merged height variants and renamed biomes.
 // Translate only numeric inputs. Literal palette names can belong to a data
 // pack and must remain exact. New names map back to just their base ID.
@@ -507,6 +559,21 @@ pub(crate) fn store_heights(body: &mut Tags, values: [i32; 256]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_names_do_not_replace_palette_keys() {
+        let mut distinct = HashSet::new();
+        for &(name, id) in PRE_FLATTENING_NAMES {
+            assert!(distinct.insert(id));
+            assert_eq!(biome_id(name), Some(id));
+            assert_eq!(biome_id(&format!("minecraft:{name}")), Some(id));
+            assert_eq!(biome_id(&format!("mod:{name}")), None);
+            for version in [2837, 2838, 4189] {
+                assert_ne!(biome_name(id, version).unwrap(), name);
+                assert_eq!(palette_biome(name, version), Some(name));
+            }
+        }
+    }
 
     #[test]
     fn repeated_groups_keep_different_metadata_and_plant_neighbors() -> Result<()> {
