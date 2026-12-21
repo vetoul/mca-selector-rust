@@ -14,7 +14,7 @@ use conic_worldmap::{RenderOptions, RenderRequest, WorldError, render_streamed_w
 pub use damage::Unreadable;
 use rayon::prelude::*;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Display {
     pub view: VerticalView,
     pub shading: bool,

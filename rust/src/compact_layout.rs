@@ -343,3 +343,90 @@ fn field_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathBu
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires Windows and a GPU for native GPUI frame readback"]
+fn compact_reset_view_in_every_language() -> Result<()> {
+    compact_window("MCA_SELECTOR_RESET_FRAMES", reset_views)
+}
+
+fn reset_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathBuf>) -> Result<()> {
+    use map_controls::{DEFAULT_HEIGHT, Section};
+    let temp = tempfile::tempdir()?;
+    let folder = temp.path().join("Isles");
+    mca_selector::fixture::generate(&folder, 1, false)?;
+    let world = Arc::new(World::open(&folder)?);
+    let mut selected = Selection::default();
+    selected.set(2, 3, true);
+    let selected = Arc::new(selected);
+    for (index, lang) in crate::language::LANGUAGES.iter().enumerate() {
+        cx.update_window(handle, |root, window, cx| -> Result<()> {
+            let studio = root.downcast::<Studio>().unwrap();
+            studio.update(cx, |s, cx| {
+                ui_language::set(index);
+                s.accept_index(world.clone());
+                s.apply(selected.clone());
+                if s.recent.is_empty() {
+                    s.recent.push(crate::recent::Recent {
+                        path: folder.clone(),
+                        dimension: world.dimensions[world.dimension].0.clone(),
+                        inputs: crate::input_paths::InputPaths::current(&world),
+                    });
+                }
+                s.camera.x = 17.;
+                s.camera.z = 12.;
+                s.camera.scale = 1.;
+                let page = [Section::Map, Section::Style, Section::Overlay][index % 3];
+                s.act(Action::Map(Control::Section(page)), window, cx);
+                s.map.active = index % 2 == 0;
+                s.map.structures = true;
+                s.map.hidden.insert("village".into());
+                s.map.coordinates = coordinates::Coordinates::Edge;
+                s.map.style.smooth = true;
+                s.grid = Grid::both(false);
+                s.height = -12;
+                if !s.map.active {
+                    s.display.view = VerticalView::Layer(-12);
+                }
+                let epoch = s.epoch;
+                s.act(Action::Map(Control::ResetView), window, cx);
+                assert_eq!(s.epoch, epoch + 1);
+                assert_eq!(s.grid, Grid::both(true));
+                assert_eq!(s.display, Display::default());
+                assert_eq!(s.height, DEFAULT_HEIGHT);
+                assert_eq!(s.map.style, map_style::Style::default());
+                assert!(!s.map.active && !s.map.structures && s.map.hidden.is_empty());
+                assert!(s.map.coordinates == coordinates::Coordinates::Off);
+                assert_eq!((s.camera.x, s.camera.z, s.camera.scale), (17., 12., 1.));
+                assert!(s.map.open && s.map.section == page);
+                assert!(Arc::ptr_eq(s.world.as_ref().unwrap(), &world));
+                assert_eq!(*s.selected, *selected);
+                assert_eq!(s.count, 1);
+                s.act(Action::Map(Control::ResetView), window, cx);
+                assert_eq!(s.epoch, epoch + 1, "repeated reset discarded current tiles");
+            });
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+            let s = studio.read(cx);
+            ensure!(!s.busy && !s.error);
+            // Both footer actions should fit side by side at the minimum width.
+            let visible = s.panel_scroll(ScrollPanel::View).bounds().size.height;
+            ensure!(
+                visible > px(390.),
+                "View footer wrapped for {} ({visible:?})",
+                lang.code
+            );
+            if index > 0 {
+                ensure!(tr("Reset view") != "Reset view" && tr(&s.status) != "View reset");
+            }
+            let frame = window.render_to_image()?;
+            ensure!(frame.width() >= 880 && frame.height() >= 680);
+            if let Some(dir) = &output {
+                frame.save(dir.join(format!("{}.png", lang.code)))?;
+            }
+            println!("{} reset view {visible:?}", lang.code);
+            Ok(())
+        })??;
+    }
+    Ok(())
+}

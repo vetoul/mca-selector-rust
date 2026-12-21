@@ -420,7 +420,7 @@ impl Studio {
             map: Default::default(),
             processing: processing::Panel::new(Limits::default()),
             display: Display::default(),
-            height: 56,
+            height: map_controls::DEFAULT_HEIGHT,
             pointer: PointerMode::Select,
             drag: None,
             last: None,

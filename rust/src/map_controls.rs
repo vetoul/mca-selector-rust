@@ -1,6 +1,8 @@
 use super::{coordinates::Coordinates, preferences::Defaults, *};
 use mca_selector::overlay::{Metric, Overlay};
 
+pub(super) const DEFAULT_HEIGHT: i32 = 56;
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Section {
     #[default]
@@ -18,6 +20,7 @@ pub(super) enum Control {
     Focus,
     Move(i32, i32, bool),
     ResetZoom,
+    ResetView,
     Cycle,
     Apply,
     Smooth,
@@ -90,6 +93,20 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    // Reset presentation only. Keep the user's resource limit, shortcuts,
+    // navigation input, overlay expressions and preset list intact.
+    fn reset_view(&mut self) {
+        self.style = map_style::Style {
+            budget: self.style.budget,
+            ..Default::default()
+        };
+        self.coordinates = Coordinates::Off;
+        self.structures = false;
+        self.hidden.clear();
+        self.active = false;
+        self.overlay.smooth = false;
+    }
+
     pub fn parsed(&self) -> anyhow::Result<Overlay> {
         let hues = match &self.hues {
             None => None,
@@ -161,6 +178,18 @@ impl Studio {
             Control::ResetZoom => {
                 self.camera.reset_zoom(self.hover.take());
                 return;
+            }
+            Control::ResetView => {
+                let display = Display::default();
+                let refresh = self.display != display || self.map.active;
+                self.height = DEFAULT_HEIGHT;
+                self.display = display;
+                self.grid = Grid::both(true);
+                self.map.reset_view();
+                self.status = "View reset".into();
+                if !refresh {
+                    return;
+                }
             }
             Control::Go => {
                 match location(&self.map.jump) {
@@ -640,12 +669,24 @@ impl Studio {
             .child(div().px_4().flex_none().child(self.section_tabs(cx)))
             .child(self.scroll_panel(ScrollPanel::View, body.px_4(), cx))
             .when(self.map.section != Section::World, |panel| {
-                panel.child(div().px_4().flex_none().child(button(
-                    cx,
-                    "Save view defaults",
-                    Action::Map(Control::Save),
-                    false,
-                )))
+                panel.child(
+                    row()
+                        .px_4()
+                        .flex_none()
+                        .flex_wrap()
+                        .child(button(
+                            cx,
+                            "Save view defaults",
+                            Action::Map(Control::Save),
+                            false,
+                        ))
+                        .child(button(
+                            cx,
+                            "Reset view",
+                            Action::Map(Control::ResetView),
+                            false,
+                        )),
+                )
             })
     }
 }
@@ -665,6 +706,41 @@ mod tests {
             };
             assert_eq!(map.parsed()?, map.overlay);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn resetting_appearance_keeps_custom_ranges_and_unfinished_input() -> anyhow::Result<()> {
+        use super::{Section, preview::Budget};
+        let mut map = Settings {
+            section: Section::Overlay,
+            open: true,
+            java_keys: true,
+            jump: "c -2 14".into(),
+            low: "100".into(),
+            high: "5000".into(),
+            ..Default::default()
+        };
+        map.style.budget = Budget::MiB32;
+        map.style.level = 64;
+        map.style.color = "#12345".into();
+        map.overlay.smooth = true;
+        map.remember()?;
+        let presets = map.presets.clone();
+        map.low = "-".into();
+        map.reset_view();
+        assert!(map.open && map.section == Section::Overlay && map.java_keys);
+        assert_eq!(map.jump, "c -2 14");
+        assert_eq!(map.style.budget, Budget::MiB32);
+        assert_eq!(map.style.level, Settings::default().style.level);
+        map.style.validate()?;
+        assert!(!map.active && !map.overlay.smooth);
+        assert_eq!(map.low, "-");
+        assert_eq!(map.high, "5000");
+        assert_eq!(map.presets, presets);
+        map.choose(0)?;
+        assert!(map.active && map.overlay.smooth);
+        assert_eq!(map.overlay.low, 100);
         Ok(())
     }
     #[test]
