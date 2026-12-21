@@ -416,3 +416,63 @@ fn first_entry_must_match_the_empty_list_declaration() -> Result<()> {
         },
     )
 }
+
+#[test]
+fn paged_keys_match_a_full_sort_including_unicode_and_extreme_bounds() {
+    use fastnbt::Value;
+    let mut names: Vec<_> = (0..233).map(|i| format!("名前-{i}")).collect();
+    names.extend(["", "é", "z", "a.b", "a/b", "🔴", "a", "aa", "10", "2"].map(String::from));
+    let value = Value::Compound(
+        names
+            .iter()
+            .cloned()
+            .map(|key| (key, Value::Byte(0)))
+            .collect(),
+    );
+    names.sort_unstable();
+    for start in (0..=names.len()).chain([usize::MAX]) {
+        for limit in [0, 1, 2, 10, 61, usize::MAX] {
+            let expected: Vec<_> = names.iter().skip(start).take(limit).cloned().collect();
+            assert_eq!(keys(&value, start, limit), expected);
+        }
+    }
+}
+
+#[test]
+#[ignore = "timing comparison on a large synthetic compound"]
+fn benchmark_key_pages() {
+    use fastnbt::Value;
+    use std::time::Instant;
+    let value = Value::Compound(
+        (0..65_536)
+            .map(|i| (format!("field_{i:05}"), Value::Int(i)))
+            .collect(),
+    );
+    let Value::Compound(items) = &value else {
+        unreachable!()
+    };
+    let mut times = [vec![], vec![]];
+    for run in 0..=32 {
+        let start = (run * 7919) % items.len();
+        let mut results = [vec![], vec![]];
+        for k in [run % 2, 1 - run % 2] {
+            let now = Instant::now();
+            results[k] = if k == 0 {
+                let mut all = items.keys().collect::<Vec<_>>();
+                all.sort_unstable();
+                all.into_iter().skip(start).take(10).cloned().collect()
+            } else {
+                keys(&value, start, 10)
+            };
+            let elapsed = now.elapsed();
+            if run > 0 {
+                times[k].push(elapsed);
+            }
+        }
+        assert_eq!(results[0], results[1]);
+    }
+    for (name, mut t) in ["full", "page"].into_iter().zip(times) {
+        t.sort_unstable();
+        println!("{name} median {:?}", (t[15] + t[16]) / 2);
+    }
+}

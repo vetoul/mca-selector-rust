@@ -85,9 +85,23 @@ pub fn length(v: &Value) -> Option<usize> {
 }
 pub fn keys(v: &Value, start: usize, limit: usize) -> Vec<String> {
     if let Value::Compound(entries) = v {
+        if start >= entries.len() || limit == 0 {
+            return Vec::new();
+        }
+        // Narrow the unordered keys to the requested ranks before sorting.
+        // Movement and paste order must agree with the visible page.
         let mut names = entries.keys().collect::<Vec<_>>();
-        names.sort_unstable();
-        names.into_iter().skip(start).take(limit).cloned().collect()
+        if start > 0 {
+            names.select_nth_unstable(start);
+        }
+        let page = &mut names[start..];
+        let page = if page.len() > limit {
+            page.select_nth_unstable(limit).0
+        } else {
+            page
+        };
+        page.sort_unstable();
+        page.iter().map(|key| (*key).clone()).collect()
     } else {
         (start..length(v).unwrap_or(0))
             .take(limit)

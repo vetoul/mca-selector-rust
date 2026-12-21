@@ -170,10 +170,19 @@ fn tag_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathBuf>
                 ui_language::set(index);
                 s.accept_index(world.clone());
                 s.inspector = Some(Editor::new(original.clone()));
-                s.act(Action::Tag(Tool::Row(1)), window, cx);
+                for nav in ["end", "up", "up", "up", "right", "left"] {
+                    s.key(&key(nav), window, cx);
+                }
+                assert_eq!(s.tags.name, "sections");
+                s.key(&key("home"), window, cx);
+                s.key(&key("down"), window, cx);
                 s.key(&key("ctrl-c"), window, cx);
                 s.key(&key("ctrl-v"), window, cx);
                 s.key(&key("ctrl-v"), window, cx);
+                s.tags.index = "time".into();
+                for nav in ["ctrl-f", "enter", "f3", "f3"] {
+                    s.key(&key(nav), window, cx);
+                }
             });
             window.draw(cx).clear(cx);
             window.draw(cx).clear(cx);
@@ -193,7 +202,7 @@ fn tag_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathBuf>
                 s.key(&key("ctrl-z"), window, cx);
             });
             ensure!(!studio.read(cx).inspector.as_ref().unwrap().dirty());
-            println!("{} pasted and undid two entries", lang.code);
+            println!("{} pasted, searched and undid two entries", lang.code);
             Ok(())
         })??;
     }

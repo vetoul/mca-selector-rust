@@ -5,6 +5,9 @@ use fastnbt::Value;
 use mca_selector::packing::Packing;
 use mca_selector::tags::{self, Document, Mutation};
 
+#[path = "tag_navigation.rs"]
+mod navigation;
+
 const PAGE: usize = 10;
 fn scalar(v: &Value) -> Result<String> {
     // Uppercase L remains distinct from 1 in the monospace value column.
@@ -37,6 +40,7 @@ pub(super) enum Tool {
     Split(bool),
     Raw,
     Jump,
+    FindNext,
     Insert,
     Copy,
     Cut,
@@ -161,6 +165,7 @@ pub(super) struct Editor {
     path: Vec<String>,
     page: usize,
     selected: Option<String>,
+    page_keys: std::cell::OnceCell<Vec<String>>,
     confirm: bool,
 }
 impl Editor {
@@ -172,6 +177,7 @@ impl Editor {
             path: vec![],
             page: 0,
             selected: None,
+            page_keys: Default::default(),
             confirm: false,
             history: History::default(),
             clipboard: None,
@@ -256,16 +262,17 @@ impl Editor {
             index: jump,
         } = input;
         self.confirm = false;
+        // Only unchanged pages can reuse their visible row names.
+        if !matches!(tool, Tool::Copy) && !matches!(tool, Tool::Row(i) if self.page == i / PAGE) {
+            self.page_keys.take();
+        }
         match tool {
             Tool::Layer(layer) => {
                 self.layer = layer;
                 self.path.clear();
                 self.reset();
             }
-            Tool::Parent => {
-                self.path.pop();
-                self.reset();
-            }
+            Tool::Parent => return self.parent(input),
             Tool::Child => {
                 let path = self.select_path()?;
                 let value = self.doc.get(self.layer, &path)?;
@@ -295,36 +302,52 @@ impl Editor {
             }
             Tool::Raw => self.reset(),
             Tool::Page(step) => {
-                let count = self.count(self.doc.get(self.layer, &self.path)?.as_ref());
+                let root = self.doc.get(self.layer, &self.path)?;
+                let count = self.count(&root);
+                if !matches!(root.as_ref(), Value::Compound(_)) {
+                    jump.clear();
+                }
                 self.page = self
                     .page
                     .saturating_add_signed(step)
                     .min(count.saturating_sub(1) / PAGE);
                 self.selected = None;
             }
-            Tool::Jump => {
+            Tool::Jump | Tool::FindNext => {
+                let root = self.doc.get(self.layer, &self.path)?;
+                if matches!(root.as_ref(), Value::Compound(_)) {
+                    let after = if matches!(tool, Tool::FindNext) {
+                        self.selected.as_deref()
+                    } else {
+                        None
+                    };
+                    let index = navigation::find(&root, jump, after)?;
+                    return self.apply(Tool::Row(index), input);
+                }
                 let index = jump
                     .trim()
                     .parse::<usize>()
                     .map_err(|_| anyhow::anyhow!("Enter a zero-based index"))?;
-                ensure!(
-                    index < self.count(self.doc.get(self.layer, &self.path)?.as_ref()),
-                    "Index out of range"
-                );
-                self.page = index / PAGE;
+                ensure!(index < self.count(&root), "Index out of range");
                 return self.apply(Tool::Row(index), input);
             }
             Tool::Row(index) => {
                 let root = self.doc.get(self.layer, &self.path)?;
+                ensure!(index < self.count(&root), "Row no longer available");
+                self.page = index / PAGE;
                 if let (Some(layout), Value::LongArray(words)) = (self.packing, root.as_ref()) {
                     *text = layout.get(words, index)?.to_string();
                     *jump = index.to_string();
                     self.selected = Some(jump.clone());
                     return Ok(());
                 }
-                *jump = index.to_string();
-                let key = tags::keys(root.as_ref(), index, 1)
-                    .pop()
+                if !matches!(root.as_ref(), Value::Compound(_)) {
+                    *jump = index.to_string();
+                }
+                let key = self
+                    .rows(&root)
+                    .get(index % PAGE)
+                    .cloned()
                     .context("Row no longer available")?;
                 let value = tags::child(&root, &key)?;
                 *name = key.clone();
@@ -353,8 +376,10 @@ impl Editor {
                 let before = self.snapshot();
                 let row = self.doc.paste_tag(self.layer, &target, after, tag)?;
                 self.history.record(before);
+                if self.path != target {
+                    jump.clear();
+                }
                 self.path = target;
-                self.page = row / PAGE;
                 return self.apply(Tool::Row(row), input);
             }
             Tool::Undo | Tool::Redo => {
@@ -418,7 +443,9 @@ impl Editor {
                 self.page = self.page.min(count.saturating_sub(1) / PAGE);
             }
         }
-        jump.clear();
+        if !matches!(tool, Tool::Page(_)) {
+            jump.clear();
+        }
         name.clear();
         text.clear();
         Ok(())
@@ -595,12 +622,7 @@ impl Studio {
         let mut container = false;
         let compound = matches!(root.as_ref(), Value::Compound(_));
         let start = page * PAGE;
-        let keys = if state.packing.is_some() {
-            (start..count).take(PAGE).map(|v| v.to_string()).collect()
-        } else {
-            tags::keys(&root, start, PAGE)
-        };
-        for (i, key) in keys.into_iter().enumerate() {
+        for (i, key) in state.rows(&root).iter().cloned().enumerate() {
             let index = start + i;
             let selected = Some(&key) == state.selected.as_ref();
             let (kind, summary) =
@@ -773,8 +795,17 @@ impl Studio {
                         )),
                 );
         }
-        if !compound && count > PAGE {
-            controls = controls.child(label("GO TO INDEX")).child(
+        let title = if compound { "Find tag" } else { "GO TO INDEX" };
+        controls = controls
+            .child(
+                row().child(label(title)).child(div().flex_1()).child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(MUTED))
+                        .child("Ctrl+F"),
+                ),
+            )
+            .child(
                 row()
                     .child(
                         div()
@@ -782,9 +813,11 @@ impl Studio {
                             .min_w_0()
                             .child(self.entry(cx, Field::TagIndex)),
                     )
-                    .child(button(cx, "Go", Action::Tag(Tool::Jump), false)),
+                    .child(button(cx, "Go", Action::Tag(Tool::Jump), false))
+                    .when(compound && !self.tags.index.is_empty(), |d| {
+                        d.child(button(cx, "F3", Action::Tag(Tool::FindNext), false))
+                    }),
             );
-        }
         if let Some(layout) = state.packing {
             let info = if ui_language::current() == 0 {
                 format!(

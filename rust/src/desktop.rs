@@ -1212,29 +1212,9 @@ impl Studio {
             self.act(Action::CancelJob, win, cx);
         } else if self.editing.is_some() {
             self.type_key(k, win, cx);
-        } else if self.inspector.is_some() {
-            match k.key.as_str() {
-                "escape" => self.act(Action::Tag(Tool::Close), win, cx),
-                "c" if k.modifiers.control && !k.modifiers.alt => {
-                    self.act(Action::Tag(Tool::Copy), win, cx)
-                }
-                "x" if k.modifiers.control && !k.modifiers.alt => {
-                    self.act(Action::Tag(Tool::Cut), win, cx)
-                }
-                "v" if k.modifiers.control && !k.modifiers.alt => {
-                    self.act(Action::Tag(Tool::Paste), win, cx)
-                }
-                "insert" => self.act(Action::Tag(Tool::Paste), win, cx),
-                "delete" => self.act(Action::Tag(Tool::Remove), win, cx),
-                "pageup" => self.act(Action::Tag(Tool::Page(-1)), win, cx),
-                "pagedown" => self.act(Action::Tag(Tool::Page(1)), win, cx),
-                "z" if k.modifiers.control && k.modifiers.shift => {
-                    self.act(Action::Tag(Tool::Redo), win, cx)
-                }
-                "y" if k.modifiers.control => self.act(Action::Tag(Tool::Redo), win, cx),
-                "z" if k.modifiers.control => self.act(Action::Tag(Tool::Undo), win, cx),
-                "s" if k.modifiers.control => self.act(Action::Tag(Tool::Save), win, cx),
-                _ => {}
+        } else if let Some(editor) = &self.inspector {
+            if let Some(action) = editor.key_action(k) {
+                self.act(action, win, cx);
             }
         } else {
             let action = match k.key.as_str() {
