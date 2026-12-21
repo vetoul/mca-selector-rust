@@ -4,6 +4,7 @@
 //! and to entities in later regions can be resolved in a single write pass.
 use super::{Mapping, Tags, Transfer};
 use crate::{
+    nbt_wire::uuid,
     operations::{WriteProgress, maybe_open},
     sections::{self, Sections},
     selection::{Mask, Region, Selection},
@@ -159,20 +160,6 @@ impl Transfer<'_> {
     }
 }
 
-fn parse(value: &Value) -> Option<Uuid> {
-    match value {
-        Value::IntArray(words) if words.len() == 4 => {
-            let mut bytes = [0; 16];
-            for (part, word) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(words.iter()) {
-                *part = word.to_be_bytes();
-            }
-            Some(Uuid::from_bytes(bytes))
-        }
-        Value::String(text) => Uuid::try_parse(text).ok(),
-        _ => None,
-    }
-}
-
 fn halves(t: &Tags, high: &str, low: &str) -> Option<Uuid> {
     let (Value::Long(a), Value::Long(b)) = (t.get(high)?, t.get(low)?) else {
         return None;
@@ -190,7 +177,7 @@ fn collect(value: &Value, ids: &mut Vec<Uuid>, depth: usize) -> Result<()> {
     };
     let mut found = None;
     if let Some(value) = t.get("UUID") {
-        found = Some(parse(value).context("Malformed entity UUID")?);
+        found = Some(uuid(value).context("Malformed entity UUID")?);
     }
     if t.contains_key("UUIDMost") || t.contains_key("UUIDLeast") {
         let old = halves(t, "UUIDMost", "UUIDLeast").context("Incomplete legacy entity UUID")?;
@@ -301,7 +288,7 @@ impl Remap<'_> {
     }
 
     fn replace(&mut self, value: &mut Value) {
-        let Some(new) = parse(value).and_then(|id| self.ids.get(&id)) else {
+        let Some(new) = uuid(value).and_then(|id| self.ids.get(&id)) else {
             return;
         };
         self.changed = true;

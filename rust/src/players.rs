@@ -1,102 +1,264 @@
-//! Build a finite chunk selection from Java Edition player data once per filter.
-use crate::{query::get, selection::Selection};
+//! Resolve player predicates once per query, before scanning terrain. A pair
+//! of predicates over the same directory shares the same snapshot.
+use crate::{nbt_wire::uuid, query::Progress, selection::Selection, world::World};
 use anyhow::{Context, Result, ensure};
-use fastnbt::Value;
+use fastnbt::{IntArray, Value};
 use flate2::read::{GzDecoder, ZlibDecoder};
+use serde::{Deserialize, de::DeserializeOwned};
 use std::{
+    collections::HashMap,
     fs,
     io::{BufRead, BufReader, Read},
     path::Path,
+    sync::Arc,
 };
+use uuid::Uuid;
 
 const LIMIT: u64 = 16 * 1024 * 1024;
 
-fn player_name(name: &str) -> bool {
-    let Some(id) = name.strip_suffix(".dat") else {
-        return false;
-    };
-    id.len() == 36
-        && id.bytes().enumerate().all(|(i, c)| {
-            if matches!(i, 8 | 13 | 18 | 23) {
-                c == b'-'
-            } else {
-                c.is_ascii_hexdigit()
-            }
-        })
+#[derive(Deserialize)]
+struct Level {
+    #[serde(rename = "Data")]
+    data: Metadata,
 }
-fn matches_dimension(tag: Option<&Value>, dimension: &str) -> bool {
+
+#[derive(Deserialize)]
+struct Metadata {
+    #[serde(rename = "Player")]
+    player: Option<Player>,
+    singleplayer_uuid: Option<Value>,
+}
+
+// Do not allocate player inventories, advancements or the world generator.
+#[derive(Deserialize)]
+#[allow(non_snake_case)]
+struct Player {
+    UUID: Option<Value>,
+    UUIDMost: Option<i64>,
+    UUIDLeast: Option<i64>,
+    Dimension: Option<Value>,
+    Pos: Option<[f64; 3]>,
+    SpawnDimension: Option<Value>,
+    SpawnX: Option<i32>,
+    SpawnZ: Option<i32>,
+    respawn: Option<Respawn>,
+}
+
+#[derive(Deserialize)]
+struct Respawn {
+    dimension: Value,
+    pos: IntArray,
+}
+
+fn matches_dimension(tag: &Value, dimension: &str) -> bool {
     match tag {
-        Some(Value::String(s)) => s == dimension,
-        Some(Value::Int(i)) => dimension.parse::<i32>().ok() == Some(*i),
+        Value::String(s) => s == dimension,
+        Value::Int(i) => {
+            dimension.parse::<i32>().ok() == Some(*i)
+                || matches!(
+                    (*i, dimension),
+                    (0, "minecraft:overworld")
+                        | (-1, "minecraft:the_nether")
+                        | (1, "minecraft:the_end")
+                )
+        }
         _ => false,
     }
 }
-fn position(v: &Value, spawn: bool, dim: &str) -> Option<(i32, i32)> {
-    if spawn {
-        if let Some(respawn) = get(v, "respawn") {
-            if !matches_dimension(get(respawn, "dimension"), dim) {
-                return None;
-            }
-            return match get(respawn, "pos")? {
-                Value::IntArray(pos) if pos.len() == 3 => Some((pos[0], pos[2])),
-                _ => None,
-            };
+
+impl Player {
+    fn id(&self) -> Option<Uuid> {
+        self.UUID.as_ref().and_then(uuid).or_else(|| {
+            Some(Uuid::from_u64_pair(
+                self.UUIDMost? as u64,
+                self.UUIDLeast? as u64,
+            ))
+        })
+    }
+
+    fn spawn(&self, dim: &str) -> Option<(i32, i32)> {
+        if let Some(respawn) = &self.respawn {
+            return (respawn.pos.len() == 3 && matches_dimension(&respawn.dimension, dim))
+                .then(|| (respawn.pos[0], respawn.pos[2]));
         }
-        if !matches_dimension(get(v, "SpawnDimension"), dim) {
-            return None;
-        }
-        Some((
-            get(v, "SpawnX")?.as_i64()?.try_into().ok()?,
-            get(v, "SpawnZ")?.as_i64()?.try_into().ok()?,
-        ))
-    } else {
-        if !matches_dimension(get(v, "Dimension"), dim) {
-            return None;
-        }
-        let Value::List(pos) = get(v, "Pos")? else {
-            return None;
+        // Before dimension-qualified spawn points, beds implied the Overworld.
+        let matches = match &self.SpawnDimension {
+            Some(d) => matches_dimension(d, dim),
+            None => matches!(dim, "minecraft:overworld" | "0"),
         };
-        if pos.len() != 3 {
-            return None;
-        }
-        let (x, z) = (pos[0].as_f64()?, pos[2].as_f64()?);
-        // A fractional block to the west of zero belongs to chunk -1.
-        (x.is_finite() && z.is_finite()).then_some((x.floor() as i32, z.floor() as i32))
+        matches.then_some((self.SpawnX?, self.SpawnZ?))
     }
 }
 
-fn read(path: &Path) -> Result<Value> {
-    let mut file = BufReader::new(fs::File::open(path)?);
-    let reader: Box<dyn Read> = match file.fill_buf()? {
-        [0x1f, 0x8b, ..] => Box::new(GzDecoder::new(file)),
-        [0x78, ..] => Box::new(ZlibDecoder::new(file)),
-        _ => Box::new(file),
-    };
-    let mut data = Vec::new();
-    reader.take(LIMIT + 1).read_to_end(&mut data)?;
-    ensure!(data.len() as u64 <= LIMIT, "player record exceeds 16 MiB");
-    Ok(fastnbt::from_bytes(&data)?)
+#[derive(Default)]
+struct Positions {
+    locations: Selection,
+    spawns: Selection,
 }
-pub(crate) fn load(spec: &str, spawn: bool) -> Result<Selection> {
-    let (dir, dim) = spec
-        .rsplit_once(';')
-        .or_else(|| spec.split_once(':').filter(|_| !cfg!(windows)))
-        .context("expected a playerdata directory and dimension separated by ;")?;
-    ensure!(
-        !dir.is_empty() && !dim.is_empty(),
-        "missing playerdata directory or dimension"
-    );
-    let mut found = Selection::default();
-    for item in fs::read_dir(dir)? {
-        let item = item?;
-        if !item.file_type()?.is_file() || !item.file_name().to_str().is_some_and(player_name) {
-            continue;
+
+impl Positions {
+    fn add(&mut self, player: &Player, dim: &str) {
+        if let Some([x, _, z]) = player.Pos
+            && player
+                .Dimension
+                .as_ref()
+                .is_some_and(|d| matches_dimension(d, dim))
+            && x.is_finite()
+            && z.is_finite()
+        {
+            // A fractional block west of zero is in chunk -1.
+            self.locations
+                .set((x.floor() as i32) >> 4, (z.floor() as i32) >> 4, true);
         }
-        let record =
-            read(&item.path()).with_context(|| format!("reading {}", item.path().display()))?;
-        if let Some((x, z)) = position(&record, spawn, dim) {
-            found.set(x >> 4, z >> 4, true);
+        if let Some((x, z)) = player.spawn(dim) {
+            self.spawns.set(x >> 4, z >> 4, true);
         }
     }
-    Ok(found)
+
+    fn scan(
+        &mut self,
+        dir: &Path,
+        dim: &str,
+        skip: Option<Uuid>,
+        progress: Option<&Progress>,
+    ) -> Result<usize> {
+        let mut count = 0;
+        let mut buffer = Vec::new();
+        for item in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+            ensure!(
+                !progress.is_some_and(Progress::cancelled),
+                "Filter cancelled"
+            );
+            let item = item?;
+            let name = item.file_name();
+            let Some(id) = name
+                .to_str()
+                .and_then(|s| s.strip_suffix(".dat"))
+                .filter(|s| s.len() == 36)
+                .and_then(|s| Uuid::try_parse(s).ok())
+            else {
+                continue;
+            };
+            if Some(id) == skip || !item.file_type()?.is_file() {
+                continue;
+            }
+            self.add(&read(&item.path(), &mut buffer)?, dim);
+            count += 1;
+        }
+        Ok(count)
+    }
+
+    fn world(world: &World, progress: Option<&Progress>) -> Result<Self> {
+        let dim = &world.dimensions[world.dimension].0;
+        let base = &world.base;
+        let level = base.join("level.dat");
+        let modern = base.join("players/data");
+        let legacy = base.join("playerdata");
+        let has_modern = modern.try_exists()?;
+        let has_legacy = legacy.try_exists()?;
+        ensure!(
+            !(has_modern && has_legacy),
+            "Both players/data and playerdata exist. Specify a player folder and dimension"
+        );
+        let mut found = Self::default();
+        let mut skip = None;
+        let mut embedded = false;
+        if level.try_exists()? {
+            let data = read::<Level>(&level, &mut Vec::new())?.data;
+            // In older single-player saves the in-level record wins over
+            // the matching UUID file. New saves point at the file instead.
+            if data.singleplayer_uuid.is_none()
+                && let Some(player) = data.player
+            {
+                skip = player.id();
+                found.add(&player, dim);
+                embedded = true;
+            }
+        }
+        let count = if has_modern || has_legacy {
+            found.scan(
+                if has_modern { &modern } else { &legacy },
+                dim,
+                skip,
+                progress,
+            )?
+        } else {
+            0
+        };
+        ensure!(
+            embedded || count > 0,
+            "No player records found. Open the save root or specify a player folder and dimension"
+        );
+        Ok(found)
+    }
 }
+
+fn read<T: DeserializeOwned>(path: &Path, buffer: &mut Vec<u8>) -> Result<T> {
+    let mut read_inner = || -> Result<T> {
+        let mut file = BufReader::new(fs::File::open(path)?);
+        let reader: Box<dyn Read> = match file.fill_buf()? {
+            [0x1f, 0x8b, ..] => Box::new(GzDecoder::new(file)),
+            [0x78, ..] => Box::new(ZlibDecoder::new(file)),
+            _ => Box::new(file),
+        };
+        buffer.clear();
+        reader.take(LIMIT + 1).read_to_end(buffer)?;
+        ensure!(buffer.len() as u64 <= LIMIT, "player record exceeds 16 MiB");
+        Ok(fastnbt::from_bytes(buffer)?)
+    };
+    read_inner().with_context(|| format!("reading {}", path.display()))
+}
+
+#[derive(Default)]
+pub(crate) struct Sources<'a> {
+    world: Option<&'a World>,
+    progress: Option<&'a Progress>,
+    cache: HashMap<String, [Arc<Selection>; 2]>,
+}
+
+impl<'a> Sources<'a> {
+    pub fn new(world: &'a World, progress: Option<&'a Progress>) -> Self {
+        Self {
+            world: Some(world),
+            progress,
+            ..Self::default()
+        }
+    }
+
+    pub fn load(&mut self, spec: String, spawn: bool) -> Result<Arc<Selection>> {
+        ensure!(
+            !self.progress.is_some_and(Progress::cancelled),
+            "Filter cancelled"
+        );
+        let index = usize::from(spawn);
+        if let Some(pair) = self.cache.get(&spec) {
+            return Ok(pair[index].clone());
+        }
+        let positions = if spec == "@world" {
+            Positions::world(
+                self.world.context("@world requires an open world")?,
+                self.progress,
+            )?
+        } else {
+            let (dir, dim) = spec
+                .rsplit_once(';')
+                .or_else(|| spec.split_once(':').filter(|_| !cfg!(windows)))
+                .context("expected @world or a player directory and dimension separated by ;")?;
+            ensure!(
+                !dir.is_empty() && !dim.is_empty(),
+                "missing player directory or dimension"
+            );
+            let mut positions = Positions::default();
+            positions.scan(Path::new(dir), dim, None, self.progress)?;
+            positions
+        };
+        let pair = [Arc::new(positions.locations), Arc::new(positions.spawns)];
+        let result = pair[index].clone();
+        self.cache.insert(spec, pair);
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+#[path = "player_tests.rs"]
+mod tests;

@@ -6,6 +6,7 @@ use crate::region::LIMIT;
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::{Tag, Value};
 use std::collections::HashMap;
+use uuid::Uuid;
 
 #[path = "record_lists.rs"]
 mod record_lists;
@@ -19,6 +20,21 @@ pub(crate) use query_fields::Fields;
 #[path = "counters.rs"]
 mod counters;
 pub(crate) use counters::{CounterEdit, edit_counters};
+
+/// Java stores UUIDs as four signed, big-endian words or a string.
+pub(crate) fn uuid(value: &Value) -> Option<Uuid> {
+    match value {
+        Value::IntArray(words) if words.len() == 4 => {
+            let mut bytes = [0; 16];
+            for (part, word) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(words.iter()) {
+                *part = word.to_be_bytes();
+            }
+            Some(Uuid::from_bytes(bytes))
+        }
+        Value::String(text) => Uuid::try_parse(text).ok(),
+        _ => None,
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Step<'a> {

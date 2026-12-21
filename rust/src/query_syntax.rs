@@ -56,8 +56,8 @@ pub const FIELDS: &[FieldSpec] = &[
     field("#TileEntities", NUMBER, "0"),
     field("Structures", NAMES, "village"),
     field("StructureStarts", NAMES, "village"),
-    field("PlayerLocation", SET, ""),
-    field("PlayerSpawn", SET, ""),
+    field("PlayerLocation", SET, "@world"),
+    field("PlayerSpawn", SET, "@world"),
     field("Selection", EQUALITY, ""),
     field("Custom", EQUALITY, "return true"),
 ];
@@ -299,7 +299,7 @@ mod tests {
             for &op in field.operators {
                 let source = Rule::Check(field, op, field.initial.to_owned()).source()?;
                 // Paths are resolved when a scan starts, after editing.
-                if !field.initial.is_empty() {
+                if !matches!(field.initial, "" | "@world") {
                     Query::parse(&source).with_context(|| source)?;
                 }
             }

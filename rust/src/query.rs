@@ -1,6 +1,7 @@
 use crate::entity_lists::EntityLists;
 use crate::lighting::LightFlag;
 use crate::nbt_wire::Fields;
+use crate::players::Sources;
 use crate::script::{self, Program};
 use crate::{
     region::Reader,
@@ -95,6 +96,7 @@ enum Test {
     Custom(bool, Box<Program>),
     Circle(bool, Vec<(i32, i32, i32)>),
     Selection(bool, Selection),
+    Player(bool, Arc<Selection>),
 }
 enum Expr {
     And(Box<Expr>, Box<Expr>),
@@ -164,20 +166,24 @@ pub struct Query {
 }
 
 impl Rule {
-    fn compile(self) -> Result<Expr> {
+    fn compile(self, players: &mut Sources<'_>) -> Result<Expr> {
         Ok(match self {
-            Rule::And(a, b) => Expr::And(Box::new(a.compile()?), Box::new(b.compile()?)),
-            Rule::Or(a, b) => Expr::Or(Box::new(a.compile()?), Box::new(b.compile()?)),
-            Rule::Not(inner) => Expr::Not(Box::new(inner.compile()?)),
+            Rule::And(a, b) => {
+                Expr::And(Box::new(a.compile(players)?), Box::new(b.compile(players)?))
+            }
+            Rule::Or(a, b) => {
+                Expr::Or(Box::new(a.compile(players)?), Box::new(b.compile(players)?))
+            }
+            Rule::Not(inner) => Expr::Not(Box::new(inner.compile(players)?)),
             Rule::Check(field, op, value) => {
-                let test = Test::compile(field.name.to_ascii_lowercase(), op, value)?;
+                let test = Test::compile(field.name.to_ascii_lowercase(), op, value, players)?;
                 Expr::Test(test.phase(), test)
             }
         })
     }
 }
 impl Test {
-    fn compile(field: String, op: Op, value: String) -> Result<Self> {
+    fn compile(field: String, op: Op, value: String, players: &mut Sources<'_>) -> Result<Self> {
         match field.as_str() {
             "custom" => Ok(Test::Custom(
                 op == Op::Eq,
@@ -195,9 +201,9 @@ impl Test {
                 }
                 Ok(Test::Circle(op == Op::All, circles))
             }
-            "playerlocation" | "playerspawn" => Ok(Test::Selection(
+            "playerlocation" | "playerspawn" => Ok(Test::Player(
                 op == Op::All,
-                crate::players::load(&value, field == "playerspawn")?,
+                players.load(value, field == "playerspawn")?,
             )),
             "selection" => Ok(Test::Selection(
                 op == Op::Eq,
@@ -483,7 +489,7 @@ impl<'a> Record<'a> {
 impl Test {
     fn phase(&self) -> Phase {
         match self {
-            Self::Selection(..) | Self::Circle(..) => Phase::Position,
+            Self::Player(..) | Self::Selection(..) | Self::Circle(..) => Phase::Position,
             Self::Number(s, ..) if s == "timestamp" => Phase::Header,
             Self::Number(s, ..) if s == "compression" => Phase::Compression,
             Self::Custom(..) => Phase::Full,
@@ -504,6 +510,7 @@ impl Test {
                 })
             }
             Test::Selection(on, sel) => *on == sel.contains(x, z),
+            Test::Player(on, sel) => *on == sel.contains(x, z),
             _ => unreachable!("not a positional filter"),
         }
     }
@@ -516,7 +523,7 @@ impl Test {
                 op.compare(r.method as i8 as i64, *v)
             }
             Test::Number(field, op, v) => op.compare(r.number(field), *v),
-            Test::Circle(..) | Test::Selection(..) => self.position(r.x, r.z),
+            Test::Circle(..) | Test::Selection(..) | Test::Player(..) => self.position(r.x, r.z),
             Test::Names(field, op, wanted) => {
                 if field == "structures" {
                     return op.names(
@@ -719,6 +726,13 @@ impl Query {
     }
 
     pub fn parse(s: &str) -> Result<Self> {
+        Self::compile(s, Sources::default())
+    }
+    /// Bind @world to the selected dimension at the start of this scan.
+    pub fn parse_for_world(s: &str, world: &World, progress: Option<&Progress>) -> Result<Self> {
+        Self::compile(s, Sources::new(world, progress))
+    }
+    fn compile(s: &str, mut players: Sources<'_>) -> Result<Self> {
         if let Some(text) = s.trim_start().strip_prefix("Script:") {
             let expr = Expr::Test(
                 Phase::Full,
@@ -731,7 +745,7 @@ impl Query {
             expr.needs(&mut needs);
             return Ok(Self { expr, needs });
         }
-        let expr = Rule::parse(s)?.compile()?;
+        let expr = Rule::parse(s)?.compile(&mut players)?;
         let mut needs = Needs::default();
         expr.needs(&mut needs);
         Ok(Self { expr, needs })

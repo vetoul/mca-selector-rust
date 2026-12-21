@@ -62,7 +62,7 @@ impl Filter {
             );
             world.selected(selection)
         } else {
-            let query = Query::parse(&self.query)?;
+            let query = Query::parse_for_world(&self.query, world, Some(progress))?;
             if purpose == Purpose::Select {
                 self.index.select(&query, world, limit, progress)?
             } else {

@@ -511,6 +511,20 @@ mod tests {
     }
 
     #[test]
+    fn player_rules_default_to_the_current_save() -> Result<()> {
+        let mut builder = Builder::open("")?;
+        builder.edit(Edit::Pick(Pick::Replace))?;
+        builder.edit(field("PlayerLocation"))?;
+        builder.edit(Edit::Pick(Pick::Or))?;
+        builder.edit(field("PlayerSpawn"))?;
+        assert_eq!(
+            builder.root.source()?,
+            r#"PlayerLocation contains "@world" OR PlayerSpawn contains "@world""#
+        );
+        Ok(())
+    }
+
+    #[test]
     fn text_is_escaped_and_invalid_steps_do_not_change_the_tree() -> Result<()> {
         let mut builder = Builder::open("Biome contains plains")?;
         let before = builder.root.clone();

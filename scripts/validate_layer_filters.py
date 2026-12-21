@@ -2,6 +2,7 @@
 import argparse
 import gzip
 import io
+import os
 from pathlib import Path
 import struct
 from tempfile import TemporaryDirectory
@@ -66,7 +67,25 @@ def coordinates(file):
     return result
 
 
-def cases():
+def player_cases(world, originals):
+    # Two players are on terrain, one on an entities-only slot and one
+    # in an entities-only region. The last two have no selectable terrain.
+    folder = world / "playerdata"
+    folder.mkdir()
+    for x, spawn in [(1, 0), (6, 9), (10, 5), (36, 37)]:
+        player = nbt.File({
+            "Dimension": nbt.String("minecraft:overworld"),
+            "Pos": nbt.List[nbt.Double]([x * 16.0 + 0.5, 65.0, 0.0]),
+            "SpawnDimension": nbt.String("minecraft:overworld"),
+            "SpawnX": nbt.Int(spawn * 16), "SpawnY": nbt.Int(65), "SpawnZ": nbt.Int(0),
+        })
+        file = folder / f"00000000-0000-0000-0000-{x:012d}.dat"
+        player.save(file, gzipped=True)
+        originals[file] = file.read_bytes()
+    return folder.as_posix() + os.pathsep + "minecraft:overworld"
+
+
+def cases(player):
     def row(*xs):
         return {(x, 0) for x in xs}
 
@@ -77,6 +96,10 @@ def cases():
     center = row(36)
     pigs = row(*(offset + i for offset in (0, 32) for i in (2, 4, 5, 8, 10, 11)))
     return {
+        f'PlayerLocation contains "{player}"': row(1, 10),
+        f'PlayerLocation !contains "{player}"': all_slots - row(1, 10),
+        f'PlayerSpawn contains "{player}"': row(0, 5),
+        f'PlayerSpawn !contains "{player}"': all_slots - row(0, 5),
         "Compression = GZIP": gzip_slots,
         "Compression = ZLIB": zlib_slots,
         "Compression != GZIP": all_slots - gzip_slots,
@@ -114,10 +137,12 @@ def main():
         root = Path(directory)
         world = root / "sparse"
         originals = create(world)
-        for i, (query, expected) in enumerate(cases().items()):
+        player = player_cases(world, originals)
+        for i, (query, expected) in enumerate(cases(player).items()):
             for name, cmd in tools.items():
                 output = root / f"{name}{i}.csv"
-                run(*cmd, "-m", "select", "-w", world, "-q", query, "-o", output)
+                expr = query.replace(player, "@world") if name == "Rust-12" else query
+                run(*cmd, "-m", "select", "-w", world, "-q", expr, "-o", output)
                 assert output.is_file(), (name, query, "missing CSV")
                 actual = coordinates(output)
                 assert expected == actual, (name, query, len(actual), sorted(expected ^ actual)[:10])

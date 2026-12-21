@@ -464,9 +464,11 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
             mca_selector::groovy::filter(jar, q, filter_world, limit.as_ref())?
         }
         (Some(q), _) if args.mode == Some(Mode::Select) => {
-            Query::parse(q)?.select(filter_world, limit.as_ref())?
+            Query::parse_for_world(q, filter_world, None)?.select(filter_world, limit.as_ref())?
         }
-        (Some(q), _) => Query::parse(q)?.run(filter_world, limit.as_ref())?,
+        (Some(q), _) => {
+            Query::parse_for_world(q, filter_world, None)?.run(filter_world, limit.as_ref())?
+        }
         (None, _)
             if limit.is_none()
                 && matches!(

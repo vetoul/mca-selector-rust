@@ -124,6 +124,8 @@ A search inside the current selection can reuse that index. A restricted search 
 
 **Edit rules** opens a visual version of the text filter. Choose a field, comparison and value. Select a condition or group, then use **+ AND**, **+ OR** or **NOT** to build a nested expression. Selecting AND or OR lets you switch the group operator. **Use filter** updates the query text. **Run filter** also starts a scan. **Cancel** leaves the previous text intact. To start over, clear the text before opening the editor. Text-only scripts starting with `Script:` stay in the text editor. Player paths, CSV selections and custom scripts are resolved when you run the filter.
 
+In **source builds after preview 17**, open the save root and choose **PlayerLocation** or **PlayerSpawn** in the rule editor. Leave `@world` in the value box to search the current dimension. Join the two rules with **OR** to find both player positions and personal respawn points. Run the filter and check the highlighted chunks before expanding the selection. [Player folder options](cli.md) also work with older saves.
+
 **Options → Export matches** writes the matching chunks to a new folder. **Save copy without matches** creates a new world with those chunks removed. Both commands respect the radius and **Search inside selection**. The dialog shows how many chunks match. Replace, Add and Subtract only affect selection changes. Direct outputs leave the map selection and its undo history alone. Press Esc during the scan to discard the result or cancel the folder dialog before writing.
 
 ## Navigate and style the map

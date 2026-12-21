@@ -20,6 +20,7 @@ import net.minecraft.core.registries.Registries;
 import net.minecraft.data.registries.VanillaRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.util.Util;
@@ -175,11 +176,26 @@ class VanillaCheck {
         System.out.println("Verified " + root + " with " + live.size() + " live block entities");
     }
 
+    private static void upgradePlayer() throws IOException {
+        String player = "00000000-0000-0002-0000-000000000003.dat";
+        var input = Path.of("old/playerdata").resolve(player);
+        var output = Path.of("upgraded/players/data").resolve(player);
+        var record = NbtIo.readCompressed(input, NbtAccounter.create(1 << 20));
+        int version = record.getInt("DataVersion").orElseThrow();
+        var updated = DataFixTypes.PLAYER.updateToCurrentVersion(DataFixers.getDataFixer(), record, version);
+        updated.putInt("DataVersion", SharedConstants.getCurrentVersion().dataVersion().version());
+        Files.createDirectories(output.getParent());
+        try (var out = Files.newOutputStream(output, java.nio.file.StandardOpenOption.CREATE_NEW)) {
+            NbtIo.writeCompressed(updated, out);
+        }
+    }
+
     public static void main(String[] args) throws IOException {
         try {
             SharedConstants.tryDetectVersion();
             Bootstrap.bootStrap();
             var test = new VanillaCheck();
+            upgradePlayer();
             for (String sample : args) {
                 check(sample.matches("(shulkers|mounted)-[0-9]{4}"), sample);
                 test.verify(Path.of(sample), Integer.parseInt(sample.split("-")[1]));

@@ -13,7 +13,10 @@ import shutil
 import subprocess
 import tempfile
 
+import nbtlib as nbt
+
 from validate_anvil import REGION
+from validate_layer_filters import coordinates, create
 import validate_mounts as mounts
 import validate_shulkers as boxes
 from validate_scripts import run
@@ -94,6 +97,42 @@ def generate(root, exe, factory, version):
     return sample
 
 
+def generate_player(root):
+    path = root / "old/playerdata/00000000-0000-0002-0000-000000000003.dat"
+    path.parent.mkdir(parents=True)
+    player = nbt.File({
+        "DataVersion": nbt.Int(1343), "Dimension": nbt.Int(-1),
+        "Pos": nbt.List[nbt.Double]([31.5, 65.0, 0.0]),
+        "SpawnX": nbt.Int(160), "SpawnY": nbt.Int(64), "SpawnZ": nbt.Int(0),
+        "UUIDMost": nbt.Long(2), "UUIDLeast": nbt.Long(3),
+    })
+    player.save(path, gzipped=True)
+    return path, path.read_bytes()
+
+
+def check_player(root, exe, original):
+    path, raw = original
+    modern = root / "upgraded/players/data" / path.name
+    upgraded = nbt.load(modern)
+    assert upgraded["Dimension"] == "minecraft:the_nether"
+    assert upgraded["respawn"]["dimension"] == "minecraft:overworld"
+    assert list(upgraded["respawn"]["pos"]) == [160, 64, 0]
+    updated = modern.read_bytes()
+    for layout, overworld, nether in (
+        ("old", "", "DIM-1"),
+        ("upgraded", "dimensions/minecraft/overworld", "dimensions/minecraft/the_nether"),
+    ):
+        world = root / layout
+        for dim, folder, expected in (("overworld", overworld, (10, 0)), ("the_nether", nether, (1, 0))):
+            create(world / folder)
+            output = root / f"{layout}-{dim}.csv"
+            query = 'PlayerLocation contains "@world" OR PlayerSpawn contains "@world"'
+            run(exe, "-m", "select", "-w", world, "--dimension", dim, "-q", query, "-o", output)
+            assert coordinates(output) == {expected}, (layout, dim, output.read_text())
+    assert path.read_bytes() == raw and modern.read_bytes() == updated
+    print("Player position and spawn matched in both dimensions before and after the game upgrade")
+
+
 def verify(args):
     cp = classpath(args.minecraft)
     java = shutil.which(args.java)
@@ -102,6 +141,7 @@ def verify(args):
     check = Path(__file__).with_name("VanillaCheck.java").resolve()
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
+        player = generate_player(root)
         samples = [generate(root, args.exe.resolve(), shulkers, v) for v in (1343, 2230, 2730, 3465)]
         samples += [generate(root, args.exe.resolve(), mounted, v) for v in (1631, 2230, 2730, 3465)]
         command = [str(Path(java).resolve()), "-Xmx2g", "-Djava.awt.headless=true", "-cp", cp, check, *samples]
@@ -111,6 +151,7 @@ def verify(args):
         if result.returncode:
             raise RuntimeError(f"Minecraft verification exited with {result.returncode}")
         assert result.stdout.count("Verified ") == len(samples)
+        check_player(root, args.exe.resolve(), player)
         assert all(text not in result.stdout for text in ("/WARN]", "/ERROR]", "Serialization errors"))
 
 

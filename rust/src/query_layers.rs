@@ -81,6 +81,8 @@ impl super::Expr {
                         .then(|| extra.map_or(*op == Op::Ne, |r| test.matches(r)))
                 }
                 Test::Custom(..) => Some(false),
+                // Java tests player membership only for a present terrain record.
+                Test::Player(on, _) => Some(!on),
                 Test::Names(_, op, _) => Some(matches!(op, Op::Ne | Op::None)),
                 Test::Number(field, op, value) => Some(match field.as_str() {
                     "border" => op.compare(9, *value),
