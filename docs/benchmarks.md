@@ -80,6 +80,8 @@ Each row gives the median of 15 timed pairs after one warmup pair, with alternat
 
 Using the fixture [below](#reproduce-the-cli-benchmarks) and Python 3.11 or newer, run `python scripts/benchmark_legacy.py PATH_TO_PREVIEW_15 PATH_TO_DEVELOPMENT_CLI target/bench-legacy --runs 15`.
 
+A second run compared [the build before banner support](https://github.com/vetoul/mca-selector-rust/commit/b85f684) with the new two-ID scan for block entities. On the same 4,096 chunks, median times fell from 127.72 to 120.36 ms for lilac, 122.62 to 116.74 ms for stone, 111.56 to 103.67 ms for absent diamond blocks and 184.02 to 177.01 ms for both stone and lilac. Counting stone took 126.90 and 123.33 ms respectively. All 85 pairs (one warmup and 16 timed pairs per workload) returned the expected selection or count of 52,113,408. This fixture tests the cost of checking for special blocks in ordinary terrain.
+
 ## Earlier comparisons
 
 <details>

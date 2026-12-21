@@ -51,10 +51,10 @@ impl Start {
     }
 }
 
-fn retained(items: &mut Vec<Value>, mut keep: impl FnMut(&Value) -> bool) -> Vec<Option<u32>> {
+fn retained(items: &mut Vec<Value>, mut keep: impl FnMut(&mut Value) -> bool) -> Vec<Option<u32>> {
     let mut next = 0;
     let mut positions = Vec::with_capacity(items.len());
-    items.retain(|item| {
+    items.retain_mut(|item| {
         let retain = keep(item);
         positions.push(retain.then_some(next));
         next += u32::from(retain);
@@ -98,7 +98,7 @@ impl Records {
         &mut self,
         key: &'static str,
         items: &mut Vec<Value>,
-        keep: impl FnMut(&Value) -> bool,
+        keep: impl FnMut(&mut Value) -> bool,
     ) {
         let order = retained(items, keep);
         if let Some(previous) = self.lists.get_mut(key) {
@@ -114,7 +114,12 @@ impl Records {
         self.lists.insert(key, Vec::new());
     }
 
-    pub fn filter_poi(&mut self, y: i32, items: &mut Vec<Value>, keep: impl FnMut(&Value) -> bool) {
+    pub fn filter_poi(
+        &mut self,
+        y: i32,
+        items: &mut Vec<Value>,
+        keep: impl FnMut(&mut Value) -> bool,
+    ) {
         self.poi_records
             .insert(y.to_string(), retained(items, keep));
     }

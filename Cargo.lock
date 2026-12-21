@@ -3172,6 +3172,7 @@ dependencies = [
  "libdeflater",
  "lz4_flex",
  "md-5",
+ "memchr",
  "png",
  "pollster 0.4.0",
  "rayon",

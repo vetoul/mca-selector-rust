@@ -6,7 +6,7 @@ use crate::{query::get, sections, tags};
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::{LongArray, Value};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     sync::{Arc, OnceLock},
 };
 
@@ -157,7 +157,7 @@ impl Replacements {
 struct Pending {
     edges: crate::legacy::PlantEdges,
     tiles: Tiles,
-    keep_tiles: HashSet<(i32, usize)>,
+    keep_tiles: HashMap<(i32, usize), Variant>,
     affected: Affected,
     new_tiles: Vec<Value>,
     size: usize,
@@ -197,8 +197,9 @@ impl Replacements {
                     };
                     if let Some(kind) = Variant::named(name)
                         && (by_name.insert(kind.name(), rule.clone()).is_some()
-                            || (matches!(kind, Variant::Head(_))
-                                && self.named.contains_key("minecraft:skull")))
+                            || kind.alias().is_some_and(|alias| {
+                                self.named.contains_key(&format!("minecraft:{alias}"))
+                            }))
                     {
                         return None;
                     }
@@ -241,8 +242,8 @@ impl Replacements {
             let by_state = || rules.states.get(matched as usize).and_then(Option::as_ref);
             let rule = match stored {
                 Some(record) => rules.by_name.get(record.name()).or_else(|| {
-                    // The historical "skull" rule covers all known skull types.
-                    if matches!(record.variant, Some(Variant::Head(_))) {
+                    // Broad aliases are keyed by the original physical ID.
+                    if record.variant.and_then(Variant::alias).is_some() {
                         by_state()
                     } else {
                         None
@@ -256,6 +257,9 @@ impl Replacements {
                 target.props.is_none(),
                 "numeric blocks cannot store modern properties"
             );
+            let variant = rule
+                .variant
+                .map(|kind| kind.for_record(&target.name, stored));
             if target.tile.is_none() {
                 // A record can change while the physical state remains
                 // identical. Conversely, an identity edit must not drop
@@ -263,14 +267,14 @@ impl Replacements {
                 if target.name == "minecraft:skull" && tiles::is_skull(state) {
                     continue;
                 }
-                if let Some(kind) = rule.variant
+                if let Some(kind) = variant
                     && stored.map_or(rule.state == Some(state), |old| old.name() == kind.name())
                 {
                     continue;
                 }
             }
-            let variant = rule.variant.filter(|kind| {
-                matches!(kind, Variant::Head(_))
+            let variant = variant.filter(|kind| {
+                !matches!(kind, Variant::Pot(_))
                     || version > 0
                     || stored.is_some()
                     || target.tile.is_some()
@@ -301,7 +305,7 @@ impl Replacements {
                     work.insert(tile, chunk, y, i)?;
                 } else if let Some(kind) = variant {
                     if kind.keep_entity(stored) {
-                        work.keep_tiles.insert((y, i));
+                        work.keep_tiles.insert((y, i), kind);
                     } else {
                         work.insert(&kind.tile(version, stored), chunk, y, i)?;
                     }
@@ -707,7 +711,7 @@ impl Affected {
         tags: &mut Tags,
         chunk: Point,
         moves: &mut Records,
-        keep: &HashSet<(i32, usize)>,
+        keep: &HashMap<(i32, usize), Variant>,
     ) -> Result<()> {
         for key in [
             "block_entities",
@@ -730,7 +734,14 @@ impl Affected {
                         return true;
                     }
                     let i = ((y & 15) * 256 + (z & 15) * 16 + (x & 15)) as usize;
-                    key == "TileEntities" && keep.contains(&(y >> 4, i))
+                    if key == "TileEntities"
+                        && let Some(kind) = keep.get(&(y >> 4, i))
+                        && let Value::Compound(tags) = rec
+                    {
+                        kind.update_kept(tags);
+                        return true;
+                    }
+                    false
                 });
             }
         }

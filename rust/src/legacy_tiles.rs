@@ -6,10 +6,13 @@ use fastnbt::Value;
 use serde::Deserialize;
 use std::collections::HashMap;
 
+#[path = "legacy_banners.rs"]
+mod banners;
 #[path = "legacy_heads.rs"]
 mod heads;
 #[path = "legacy_pots.rs"]
 mod pots;
+use banners::Banner;
 use heads::Head;
 use pots::Plant;
 pub(crate) use pots::canonical;
@@ -18,6 +21,7 @@ pub(crate) use pots::canonical;
 pub(crate) enum Variant {
     Pot(&'static Plant),
     Head(Head),
+    Banner(Banner),
 }
 
 impl Variant {
@@ -25,7 +29,7 @@ impl Variant {
         if canonical(name) == "skull" {
             Self::named("skeleton_skull")
         } else {
-            Self::named(name)
+            Self::named(name).or_else(|| Banner::mount(canonical(name), None).map(Self::Banner))
         }
     }
 
@@ -34,12 +38,34 @@ impl Variant {
         Plant::named(name)
             .map(Self::Pot)
             .or_else(|| Head::named(name).map(Self::Head))
+            .or_else(|| Banner::named(name).map(Self::Banner))
+    }
+
+    /// A generic mount target keeps an existing banner's base color.
+    pub fn for_record(self, target: &str, old: Option<&Stored>) -> Self {
+        if let Self::Banner(_) = self
+            && let Some(Self::Banner(previous)) = old.and_then(|t| t.variant)
+            && let Some(mounted) = Banner::mount(canonical(target), Some(previous))
+        {
+            Self::Banner(mounted)
+        } else {
+            self
+        }
+    }
+
+    pub fn alias(self) -> Option<&'static str> {
+        match self {
+            Self::Pot(_) => None,
+            Self::Head(_) => Some("skull"),
+            Self::Banner(b) => Some(b.alias()),
+        }
     }
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Pot(p) => p.name,
             Self::Head(h) => h.name(),
+            Self::Banner(b) => b.name(),
         }
     }
 
@@ -47,6 +73,7 @@ impl Variant {
         match self {
             Self::Pot(_) => u16::from(pots::ID) << 4,
             Self::Head(head) => head.state(previous),
+            Self::Banner(b) => b.state(previous),
         }
     }
 
@@ -54,23 +81,41 @@ impl Variant {
         match self {
             Self::Pot(p) => p.tile(version, old),
             Self::Head(h) => h.tile(version, old.map_or(0, |v| v.rotation)),
+            Self::Banner(b) => b.tile(version),
         }
     }
 
-    /// A change of mounting alone keeps the existing record in the list.
-    /// This also preserves typed empty lists and custom skin information.
+    /// Keep the original list position for custom skins and banner patterns.
     pub fn keep_entity(self, old: Option<&Stored>) -> bool {
-        matches!((self, old.and_then(|v| v.variant)), (Self::Head(a),Some(Self::Head(b))) if a.same_type(b))
+        match (self, old.and_then(|v| v.variant)) {
+            (Self::Head(a), Some(Self::Head(b))) => a.same_type(b),
+            (Self::Banner(_), Some(Self::Banner(_))) => true,
+            _ => false,
+        }
+    }
+
+    pub fn update_kept(self, tags: &mut Tags) {
+        if let Self::Banner(b) = self {
+            b.recolor(tags);
+        }
     }
 }
 
 pub fn needs_record(name: &str) -> bool {
-    canonical(name) == "skull" || Variant::named(name).is_some()
+    matches!(canonical(name), "skull" | "standing_banner" | "wall_banner")
+        || Variant::named(name).is_some()
 }
 
 pub fn matches(name: &str, wanted: &str) -> bool {
     let wanted = canonical(wanted);
-    name == wanted || (wanted == "skull" && Head::named(name).is_some())
+    name == wanted
+        || match wanted {
+            "skull" => Head::named(name).is_some(),
+            "standing_banner" | "wall_banner" => {
+                Banner::named(name).is_some_and(|b| b.alias() == wanted)
+            }
+            _ => false,
+        }
 }
 
 pub(crate) struct Stored {
@@ -92,19 +137,25 @@ pub fn is_skull(state: u16) -> bool {
 }
 
 fn relevant(id: u16) -> bool {
-    id == u16::from(pots::ID) || id == u16::from(heads::ID)
+    [pots::ID, heads::ID, banners::STANDING, banners::WALL]
+        .map(u16::from)
+        .contains(&id)
 }
 
 fn may_contain(blocks: &[i8]) -> bool {
-    blocks.contains(&(pots::ID as i8)) || blocks.contains(&(heads::ID as i8))
+    // Look for two IDs per pass using the platform's vectorized byte search.
+    // Check the high bits separately if an Add array exists.
+    let bytes = bytemuck::cast_slice(blocks);
+    memchr::memchr2(pots::ID, heads::ID, bytes).is_some()
+        || memchr::memchr2(banners::STANDING, banners::WALL, bytes).is_some()
 }
 
-/// Only allocate this sparse index when a pot or skull is present. Unknown
+/// Only allocate this sparse index when a pot, skull or banner is present. Unknown
 /// items stay distinct from empty pots and never match a vanilla name.
 #[derive(Default)]
 pub(crate) struct Tiles(HashMap<(i32, usize), Stored>);
 
-/// Only retain arrays for sections that may contain a pot or skull.
+/// Only retain arrays for sections that may contain a pot, skull or banner.
 /// Use the full twelve-bit ID to exclude modded blocks sharing the same low bytes.
 #[derive(Default)]
 pub(crate) struct Locations<'a>(Vec<(i32, Section<'a>)>);
@@ -131,7 +182,7 @@ impl<'a> Locations<'a> {
             return Ok(Tiles::default());
         }
         // Skip light, entities, inventories and tick lists. This second
-        // read is only needed for numeric chunks that contain a pot or skull.
+        // read is only needed for numeric chunks that contain a pot, skull or banner.
         let mut root: Chunk = fastnbt::from_bytes(bytes)?;
         let body = root.level.take().map_or(root, |level| *level);
         self.resolve(body.x, body.z, body.tiles.unwrap_or_default())
@@ -146,12 +197,14 @@ impl<'a> Locations<'a> {
                 Some("FlowerPot" | "minecraft:flower_pot" | "flower_pot")
             );
             let head = matches!(kind, Some("Skull" | "minecraft:skull" | "skull"));
+            let banner = matches!(kind, Some("Banner" | "minecraft:banner" | "banner"));
+            let known = pot || head || banner;
             let (Some(x), Some(y), Some(z)) = (tile.x, tile.y, tile.z) else {
-                ensure!(!pot && !head, "missing block entity coordinate");
+                ensure!(!known, "missing block entity coordinate");
                 continue;
             };
             if cx != Some(x >> 4) || cz != Some(z >> 4) {
-                ensure!(!pot && !head, "block entity outside chunk");
+                ensure!(!known, "block entity outside chunk");
                 continue;
             }
             let index = ((y & 15) * 256 + (z & 15) * 16 + (x & 15)) as usize;
@@ -163,13 +216,14 @@ impl<'a> Locations<'a> {
             if !relevant(id) {
                 continue;
             }
-            let is_pot = id == u16::from(pots::ID);
-            let variant = if is_pot && pot {
-                Plant::read(&tile).map(Variant::Pot)
-            } else if !is_pot && head {
-                Head::read(&tile, state).map(Variant::Head)
-            } else {
-                None
+            // relevant() has already excluded extended IDs.
+            let variant = match id as u8 {
+                pots::ID if pot => Plant::read(&tile).map(Variant::Pot),
+                heads::ID if head => Head::read(&tile, state).map(Variant::Head),
+                banners::STANDING | banners::WALL if banner => {
+                    Banner::read(&tile, state).map(Variant::Banner)
+                }
+                _ => None,
             };
             let entry = Stored {
                 variant,
@@ -187,7 +241,11 @@ impl<'a> Locations<'a> {
             ensure!(
                 tiles_by_position.0.insert((y >> 4, index), entry).is_none(),
                 "duplicate {} coordinates",
-                if is_pot { "flower pot" } else { "skull" }
+                match id as u8 {
+                    pots::ID => "flower pot",
+                    heads::ID => "skull",
+                    _ => "banner",
+                }
             );
         }
         Ok(tiles_by_position)
@@ -216,6 +274,8 @@ struct Tile {
     item: Option<Value>,
     #[serde(rename = "Data")]
     data: Option<Value>,
+    #[serde(rename = "Base")]
+    base: Option<Value>,
     #[serde(rename = "SkullType")]
     skull_type: Option<Value>,
     #[serde(rename = "Rot")]

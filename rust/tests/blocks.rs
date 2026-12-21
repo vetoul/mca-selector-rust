@@ -1176,3 +1176,79 @@ fn legacy_skulls_filter_by_type_and_keep_owner_on_remount() -> Result<()> {
     assert_eq!(read(&src, "region")?, old);
     Ok(())
 }
+
+#[test]
+fn numeric_banners_keep_custom_fields_and_create_new_records() -> Result<()> {
+    use fastnbt::ByteArray;
+    use mca_selector::{
+        overlay::{Metric, Overlay},
+        query::Query,
+    };
+    for (version, id) in [(169, "Banner"), (1343, "minecraft:banner")] {
+        let temp = tempfile::tempdir()?;
+        let src = temp.path().join("banners");
+        let dst = temp.path().join("result");
+        let mut ids = vec![0i8; 4096];
+        ids[..4].copy_from_slice(&[-80, -79, 1, -79]);
+        let mut data = vec![0i8; 2048];
+        data[..2].copy_from_slice(&[0x5d, 0x40]);
+        let banner = |x, base| {
+            nbt!({"id":id,"x":x,"y":16,"z":0,"Base":base,
+            "CustomName":"Original","Patterns":[{"Color":1,"Pattern":"cre"}]})
+        };
+        let original = nbt!({"DataVersion":version,"Level":{"xPos":-1,"zPos":0,
+            "Sections":[{"Y":1i8,"Blocks":ByteArray::new(ids),"Data":ByteArray::new(data)}],
+            "TileEntities":[banner(-16,1i16),banner(-15,4i16)],
+            "TileTicks":[{"x":-16,"y":16,"z":0},{"x":-13,"y":16,"z":0}]
+        }});
+        store(&src, "region", original.clone())?;
+        let world = World::open(&src)?;
+        for (id, count) in [
+            ("red_banner", 1),
+            ("red_wall_banner", 0),
+            ("blue_wall_banner", 1),
+            ("standing_banner", 1),
+            ("wall_banner", 2),
+            ("blue_wall_banner,wall_banner", 2),
+            ("white_wall_banner", 0),
+        ] {
+            let counts = Overlay::preset(Metric::Blocks)
+                .with_data(id)?
+                .read(&src, Region(-1, 0))?;
+            assert_eq!(counts[31], count, "{id}");
+        }
+        for suffix in ["", " AND #TileEntities = 2"] {
+            let q = Query::parse(&format!(
+                r#"Palette = "air,stone,red_banner,wall_banner"{suffix}"#
+            ))?;
+            assert_eq!(world.count_selected(&q.run(&world, None)?), 1);
+        }
+        edit(
+            &src,
+            &dst,
+            r#"ReplaceBlocks="red_banner=light_blue_banner,blue_wall_banner=white_banner,stone=red_wall_banner""#,
+        )?;
+        let after = read(&dst, "region")?;
+        let level = get(&after, "Level").unwrap();
+        let section = &list(level, "Sections")[0];
+        let Some(Value::ByteArray(ids)) = get(section, "Blocks") else {
+            panic!()
+        };
+        let Some(Value::ByteArray(bits)) = get(section, "Data") else {
+            panic!()
+        };
+        assert_eq!(&ids[..4], &[-80, -80, -79, -79]);
+        assert_eq!(&bits[..2], &[0x0d, 0x42]);
+        assert_eq!(
+            list(level, "TileEntities"),
+            [
+                banner(-16, 12i16),
+                banner(-15, 15i16),
+                nbt!({"id":id,"x":-14,"y":16,"z":0,"Base":1})
+            ]
+        );
+        assert_eq!(list(level, "TileTicks"), [nbt!({"x":-13,"y":16,"z":0})]);
+        assert_eq!(read(&src, "region")?, original);
+    }
+    Ok(())
+}

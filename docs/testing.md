@@ -75,6 +75,8 @@ Run `python scripts/validate_legacy_states.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_S
 
 Run `python scripts/validate_pots.py PATH_TO_CLI` to check 22 flower pot contents in both numeric and named item formats. The test reads back 44 replacements with nbtlib and compares neighboring metadata, timestamps and block entities. It also verifies byte preservation for unchanged pots, extended IDs, custom tiles and unknown or malformed items. A duplicate record must stop the edit before it publishes any files.
 
+Run `python scripts/validate_banners.py PATH_TO_CLI PATH_TO_LEGACY_JSON` to check 32 exact banner names and both generic mounts on 804 slots. The test verifies counts, rotations, facing, pattern order, custom names, nested list types and the original bytes after 640 recolorings and 640 changes of mount.
+
 Run `python scripts/validate_heads.py PATH_TO_CLI PATH_TO_LEGACY_JSON` with the same PrismarineJS registry. It checks the six skull types on floors and walls, owner data during 24 changes of mount, 144 type changes and 144 extended IDs. It also checks unknown types, missing records, custom entities and overlapping replacements.
 
 ## Images and scripts

@@ -85,7 +85,7 @@ impl<'a> Counter<'a> {
         let sections = root.level.map_or(root.sections, |level| level.sections);
         let sections = sections.unwrap_or_default();
         // A normal block count never needs a neighbor lookup. Even when
-        // the chunk contains a tall plant, pot or skull, its own ID cannot
+        // the chunk contains a tall plant or block entity, its own ID cannot
         // match an unrelated filter.
         let mut edges = legacy::PlantEdges::default();
         let mut locations = legacy::tiles::Locations::default();

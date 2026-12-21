@@ -130,7 +130,7 @@ impl Palettes {
                 // Validate every section and the tile index above, even
                 // if the requested block occurs in the first section.
                 if let Projection::Single { id, .. } = projection
-                    && !data.blocks.contains(&id)
+                    && memchr::memchr(id as u8, bytemuck::cast_slice(data.blocks)).is_none()
                 {
                     continue;
                 }
