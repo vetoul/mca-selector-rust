@@ -824,7 +824,11 @@ impl Query {
                 if pending.is_empty() {
                     return Ok((pos, selected));
                 }
-                let mut file = Reader::open(&world.layers.region, pos)?;
+                let mut file = Reader::open_for_scan(
+                    &world.layers.region,
+                    pos,
+                    pending == mask && !n.timestamps,
+                )?;
                 ensure!(file.mask == mask, "Region changed. Reload the world first.");
                 let (mut buf, mut nbt) = (Vec::new(), Vec::new());
                 let mut values = capture.map(|_| Box::new([0i64; 1024]));

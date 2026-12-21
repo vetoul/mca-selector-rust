@@ -54,24 +54,40 @@ fn be(bytes: &[u8]) -> u32 {
 
 impl Reader {
     pub fn open(dir: &Path, pos: Region) -> Result<Self> {
+        Self::open_for_scan(dir, pos, false)
+    }
+
+    // Hints are limited to whole-region, physical-order scans. Header-only
+    // indexing and sparse or random readers retain ordinary cache behavior.
+    pub(crate) fn open_for_scan(dir: &Path, pos: Region, sequential: bool) -> Result<Self> {
         let path = dir.join(pos.name());
-        Self::open_file(&path, pos).with_context(|| format!("reading {}", path.display()))
+        Self::open_file(&path, pos, sequential)
+            .with_context(|| format!("reading {}", path.display()))
     }
     /// No payload buffer or decoder is needed when opening a world.
     pub(crate) fn occupancy(dir: &Path, pos: Region) -> Result<Mask> {
         let path = dir.join(pos.name());
-        Ok(Self::read_header(&path)
+        Ok(Self::read_header(&path, false)
             .with_context(|| format!("reading {}", path.display()))?
             .1
             .mask)
     }
-    fn read_header(path: &Path) -> Result<(File, Header)> {
-        let mut file = File::open(path)?;
+    fn read_header(path: &Path, sequential: bool) -> Result<(File, Header)> {
+        let mut options = File::options();
+        #[cfg(windows)]
+        if sequential {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_SEQUENTIAL_SCAN;
+            options.custom_flags(FILE_FLAG_SEQUENTIAL_SCAN);
+        }
+        #[cfg(not(windows))]
+        let _ = sequential;
+        let mut file = options.read(true).open(path)?;
         let header = Self::header(&mut file)?;
         Ok((file, header))
     }
-    fn open_file(path: &Path, pos: Region) -> Result<Self> {
-        let (file, header) = Self::read_header(path)?;
+    fn open_file(path: &Path, pos: Region, sequential: bool) -> Result<Self> {
+        let (file, header) = Self::read_header(path, sequential)?;
         let Header { mask, slots, order } = header;
         Ok(Self {
             pos,
