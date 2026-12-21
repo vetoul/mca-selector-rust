@@ -312,3 +312,82 @@ fn unowned_external_names_survive_and_block_conflicting_conversions() -> Result<
     }
     Ok(())
 }
+
+#[test]
+fn import_streams_sparse_regions_only_when_every_stored_record_is_wanted() -> Result<()> {
+    use mca_selector::region::{SECTOR, encode};
+
+    fn write(dir: &Path, slots: &[usize]) -> Result<()> {
+        fs::create_dir_all(dir.join("region"))?;
+        let mut writer = Writer::create(&dir.join("region/r.0.0.mca"))?;
+        for &i in slots {
+            let chunk = fastnbt::nbt!({"xPos":i as i32,"zPos":0,"marker":i as i32});
+            writer.push(i, 100 + i as u32, &encode(&fastnbt::to_bytes(&chunk)?)?)?;
+        }
+        writer.finish()
+    }
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let source = root.join("source");
+    let base = root.join("base");
+    let region = "region/r.0.0.mca";
+    // Slot 27 precedes slot 2 on disk. An ordinary rewrite sorts the pair.
+    write(&source, &[27, 2])?;
+    fs::create_dir_all(base.join("region"))?;
+    let clean = fs::read(source.join(region))?;
+    let mut dirty = clean.clone();
+    dirty[SECTOR..SECTOR + 4].copy_from_slice(&1234u32.to_be_bytes());
+    fs::write(source.join(region), &dirty)?;
+    let import = |name: &str, selection: &Selection| -> Result<_> {
+        let out = root.join(name);
+        apply(
+            &World::open(&base)?,
+            selection,
+            Edit::Import {
+                source: &World::open(&source)?,
+                overwrite: true,
+            },
+            &out,
+        )?;
+        Ok(out)
+    };
+
+    let mut selection = Selection::default();
+    selection.set(27, 0, true);
+    let partial = import("one", &selection)?;
+    assert_eq!(World::open(&partial)?.count, 1);
+    assert_eq!(
+        record(&partial, "region", 27)?,
+        record(&source, "region", 27)?
+    );
+
+    selection.set(2, 0, true);
+    let both = import("both", &selection)?;
+    assert_eq!(fs::read(both.join(region))?, clean);
+    assert_eq!(fs::read(source.join(region))?, dirty);
+
+    // Insert a free sector between the two live records.
+    dirty.splice(3 * SECTOR..3 * SECTOR, std::iter::repeat_n(0xa5, SECTOR));
+    dirty[8..12].copy_from_slice(&((4u32 << 8) | 1).to_be_bytes());
+    fs::write(source.join(region), &dirty)?;
+    let compact = import("compact", &selection)?;
+    assert_eq!(
+        fs::metadata(compact.join(region))?.len(),
+        clean.len() as u64
+    );
+    for i in [27, 2] {
+        assert_eq!(
+            record(&compact, "region", i)?,
+            record(&source, "region", i)?
+        );
+    }
+    assert_eq!(fs::read(source.join(region))?, dirty);
+
+    fs::write(source.join(region), &clean)?;
+    write(&base, &[5])?;
+    let merged = import("merged", &selection)?;
+    assert_eq!(World::open(&merged)?.count, 3);
+    assert_eq!(record(&merged, "region", 5)?, record(&base, "region", 5)?);
+    Ok(())
+}

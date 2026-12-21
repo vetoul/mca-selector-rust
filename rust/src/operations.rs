@@ -1,7 +1,7 @@
 //! Copy-on-write operations on a closed, offline world. The original is never opened for writing.
 pub use crate::changes::Changes;
 use crate::{
-    region::{LAYERS, Reader, SECTOR, Writer},
+    region::{LAYERS, Reader, SECTOR, Timestamps, Writer},
     relocate::{Transfer, transfer_record},
     sections::Sections,
     selection::{Mask, Region, Selection},
@@ -207,7 +207,7 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
     {
         let file = base.context("missing layer for timestamp edit")?;
         return file
-            .copy_preserving_layout(dst, progress, Some((&selected, stamp)))
+            .copy_preserving_layout(dst, progress, Timestamps::Set(&selected, stamp))
             .map(Some);
     }
     let mut incoming: HashMap<Region, Option<Reader>> = HashMap::new();
@@ -229,7 +229,8 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
         _ => {
             if let Some(plan) = transfer {
                 let targets = plan.targets.mask(r);
-                if targets == Mask::FULL
+                keep = keep.intersect(targets.inverted());
+                if keep.is_empty()
                     && plan.same_location()
                     && sections.is_none()
                     && identities.is_empty()
@@ -238,12 +239,16 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
                         ensure!(layer != "region", "source region disappeared during import");
                         return Ok(None);
                     };
-                    if file.fully_allocated()? {
-                        return file.copy_intact(dst, progress).map(Some);
+                    // An entire occupied layer can move in physical order even
+                    // when its header is sparse. Never include unselected chunks
+                    // or the data from a deleted slot.
+                    if !file.mask.is_empty() && file.mask == targets && file.fully_allocated()? {
+                        return file
+                            .copy_preserving_layout(dst, progress, Timestamps::ClearUnused)
+                            .map(Some);
                     }
                     incoming.insert(r, Some(file));
                 }
-                keep = keep.intersect(targets.inverted());
                 for i in targets.indices() {
                     let src = plan.origin(r.chunk(i));
                     let (from, j) = Region::at(src.0, src.1);

@@ -8,7 +8,7 @@ use crate::{
     blocks::Affected,
     changes::{Changes, Standalone},
     groovy::Header,
-    region::{Reader, Writer},
+    region::{Reader, Timestamps, Writer},
     script::LAYERS,
     selection::{Mask, Region, Selection},
     world::World,
@@ -186,7 +186,7 @@ fn rewrite(
             outputs.push(reader.copy_preserving_layout(
                 &dir,
                 progress,
-                Some((&selected, stamp)),
+                Timestamps::Set(&selected, stamp),
             )?);
             continue;
         }

@@ -55,6 +55,13 @@ fn be(bytes: &[u8]) -> u32 {
 #[path = "region_index.rs"]
 mod index;
 
+#[derive(Clone, Copy)]
+pub(crate) enum Timestamps<'a> {
+    Preserve,
+    ClearUnused,
+    Set(&'a Mask, u32),
+}
+
 impl Reader {
     pub fn open(dir: &Path, pos: Region) -> Result<Self> {
         Self::open_for_scan(dir, pos, false)
@@ -237,18 +244,19 @@ impl Reader {
         Ok(method)
     }
     /// All declared sectors are disjoint and in range after header validation.
-    /// Require a fully occupied header and no holes or trailing sectors before
-    /// moving a whole file between saves. Free space may contain deleted data.
+    /// Empty slots cost no space. Reject gaps and trailing sectors that
+    /// could carry deleted records into a different save.
     pub(crate) fn fully_allocated(&self) -> Result<bool> {
-        if self.mask != Mask::FULL {
-            return Ok(false);
-        }
+        Ok(self.file.get_ref().metadata()?.len() == self.allocated_len())
+    }
+
+    fn allocated_len(&self) -> u64 {
         let sectors = self
             .slots
             .iter()
             .map(|slot| u64::from(slot.sectors))
             .sum::<u64>();
-        Ok(self.file.get_ref().metadata()?.len() == (sectors + 2) * SECTOR as u64)
+        (sectors + 2) * SECTOR as u64
     }
 
     pub(crate) fn copy_intact(
@@ -256,7 +264,7 @@ impl Reader {
         dst: &Path,
         progress: &crate::write_progress::WriteProgress,
     ) -> Result<File> {
-        self.copy_preserving_layout(dst, progress, None)
+        self.copy_preserving_layout(dst, progress, Timestamps::Preserve)
     }
 
     /// Copy in disk order, validating record prefixes and external files.
@@ -265,14 +273,20 @@ impl Reader {
         mut self,
         dst: &Path,
         progress: &crate::write_progress::WriteProgress,
-        timestamps: Option<(&Mask, u32)>,
+        timestamps: Timestamps<'_>,
     ) -> Result<File> {
         let meta = self.file.get_ref().metadata()?;
+        if matches!(timestamps, Timestamps::ClearUnused) {
+            ensure!(
+                meta.len() == self.allocated_len(),
+                "Region length changed before import"
+            );
+        }
         let mut slots = self.order.iter().copied().map(usize::from).peekable();
         self.file.rewind()?;
         let mut target = File::options()
             .create_new(true)
-            .read(timestamps.is_some())
+            .read(matches!(timestamps, Timestamps::Set(..)))
             .write(true)
             .open(dst.join(self.pos.name()))?;
         // A multiple of SECTOR keeps each five-byte prefix inside a single read.
@@ -289,8 +303,12 @@ impl Reader {
                         be(&bytes[index * 4..]) == loc,
                         "Region header changed during copy"
                     );
+                    if loc == 0 && matches!(timestamps, Timestamps::ClearUnused) {
+                        let start = SECTOR + index * 4;
+                        bytes[start..start + 4].fill(0);
+                    }
                 }
-                if let Some((selected, stamp)) = timestamps {
+                if let Timestamps::Set(selected, stamp) = timestamps {
                     for i in self.mask.intersect(*selected).indices() {
                         let start = SECTOR + i * 4;
                         bytes[start..start + 4].copy_from_slice(&stamp.to_be_bytes());
@@ -325,7 +343,7 @@ impl Reader {
                 && after.modified()? == meta.modified()?,
             "Region changed during copy"
         );
-        if let Some((selected, stamp)) = timestamps {
+        if let Timestamps::Set(selected, stamp) = timestamps {
             target.rewind()?;
             let staged = Self::header(&mut target)?;
             ensure!(
