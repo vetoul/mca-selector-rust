@@ -665,16 +665,14 @@ impl Studio {
                         Ok(Update::Cleared(count)) => self.cache_cleared(clear, count),
                         Ok(Update::Script(target, content, name)) => {
                             self.editing = None;
-                            let run = match target {
+                            match target {
                                 ScriptTarget::Filter => {
                                     self.builder = None;
                                     self.filter.query = content;
-                                    "Run filter"
                                 }
                                 ScriptTarget::Change => {
                                     self.changes = None;
                                     self.tools.fields = content;
-                                    "Save edited copy"
                                 }
                                 ScriptTarget::Overlay => {
                                     if self.map.overlay.metric
@@ -685,10 +683,9 @@ impl Studio {
                                         continue;
                                     }
                                     self.map.data = content;
-                                    "Apply overlay"
                                 }
-                            };
-                            self.status = format!("Loaded {name}  ·  Choose {run} to run it");
+                            }
+                            self.status = ui_language::script_message(target, &name);
                         }
                         Ok(Update::Limits(saved)) => {
                             self.processing.writers = saved.writers();

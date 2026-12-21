@@ -226,6 +226,20 @@ pub(crate) fn copied_message(count: u64, hint: &'static str) -> String {
     )
 }
 
+pub(super) fn script_message(target: ScriptTarget, name: &str) -> String {
+    let action = match target {
+        ScriptTarget::Filter => tr("Run filter").to_owned(),
+        ScriptTarget::Overlay => tr("Apply overlay").to_owned(),
+        ScriptTarget::Change => format!(
+            "{} / {}",
+            tr(ChangeScope::Selected.label()),
+            tr(ChangeScope::Dimension.label()),
+        ),
+    };
+    // Keep the action visible even when a long file name is truncated.
+    format!("{}   →   {action}   ·   {name}", tr("Script loaded"))
+}
+
 pub(super) fn panel_width() -> f32 {
     if current() == 0 { 272. } else { 346. }
 }
@@ -395,6 +409,30 @@ mod tests {
             }
             set((index + 1) % LANGUAGES.len());
             assert_eq!(std::thread::spawn(get_result).join().unwrap(), expected);
+        }
+        set(0);
+    }
+
+    #[test]
+    fn loaded_scripts_show_the_actual_actions_and_keep_the_file_name() {
+        use super::{ScriptTarget, script_message, set, tr};
+        let name = "世界 {run} — filter.rhai";
+        for (index, lang) in LANGUAGES.iter().enumerate() {
+            set(index);
+            let run = script_message(ScriptTarget::Filter, name);
+            let apply = script_message(ScriptTarget::Overlay, name);
+            let change = script_message(ScriptTarget::Change, name);
+            for message in [&run, &apply, &change] {
+                assert!(message.starts_with(tr("Script loaded")));
+                assert!(message.ends_with(name));
+                if index != 0 {
+                    assert!(!message.contains("Script loaded"), "{}", lang.code);
+                }
+            }
+            assert!(run.contains(tr("Run filter")));
+            assert!(apply.contains(tr("Apply overlay")));
+            assert!(change.contains(tr("Selection only")));
+            assert!(change.contains(tr("Whole dimension")));
         }
         set(0);
     }
