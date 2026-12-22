@@ -6,7 +6,9 @@
 
 The native [Rhai](https://github.com/rhaiscript/rhai) engine runs a fresh scope for each generated chunk. Use reviewed local scripts only. Choose **Options → Load filter script**, **Tools → Load change script** or **View → Overlay → Script → Load overlay script**. Review the file in your text editor before choosing the run, save or apply button. Script overlays last for the session.
 
-Choose **New** to start a script, or click a loaded script to edit it. Use **Shift+Enter** to add a line. **Escape** restores the previous text while the field still has focus.
+Choose **New** to start a script, or click a loaded script to edit it. While the script has focus, **Ctrl+N** starts a draft and **Ctrl+O** opens a script for the same operation. You can cancel either action if there are unsaved edits.
+
+Line numbers stay visible as you move along a long line. The editor colors keywords, calls, quoted text, numbers and comments as you type. Colors are a reading aid. An incomplete or invalid script can still have colored text. Use **Shift+Enter** to add a line. **Escape** restores the previous text while the field still has focus.
 
 **Save script as…** or **Ctrl+Shift+S** creates a new file. To update a script you opened or saved in this session, choose **Save** beside its filename or press **Ctrl+S** while editing it. Check the full path and choose **Replace**. If the file changed on disk, keep your edits under a new name and compare the two files. **New** starts without a destination. Pressing Escape while still editing restores the previous file association.
 

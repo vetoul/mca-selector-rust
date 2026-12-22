@@ -4,6 +4,8 @@ use super::*;
 mod field_canvas;
 #[path = "native_input.rs"]
 mod native_input;
+#[path = "script_colors.rs"]
+mod script_colors;
 #[path = "text_edit.rs"]
 mod text_edit;
 #[path = "text_lines.rs"]
@@ -50,6 +52,7 @@ pub(super) struct Editing {
     prior_script: Option<(ScriptTarget, Arc<script_files::Snapshot>)>,
     buffer: Buffer,
     geometry: Geometry,
+    colors: std::cell::RefCell<script_colors::Colors>,
     dragging: bool,
     column: Option<usize>,
 }
@@ -91,6 +94,7 @@ impl Studio {
             original,
             prior_script: None,
             geometry: Geometry::default(),
+            colors: Default::default(),
             dragging: false,
             column: None,
         });
@@ -107,6 +111,18 @@ impl Studio {
             }
             _ => None,
         }
+    }
+
+    // Empty script drafts still support New and Open. An ordinary query
+    // or assignment in the same field must never dispatch a script command.
+    fn editing_script(&self, field: Field) -> Option<ScriptTarget> {
+        self.script_target(field).filter(|&target| {
+            target == ScriptTarget::Overlay
+                || self
+                    .script_field(target)
+                    .trim_start()
+                    .starts_with("Script:")
+        })
     }
 
     pub(super) fn new_script_field(&mut self, target: ScriptTarget) {
@@ -206,6 +222,7 @@ impl Studio {
                 .child(field_canvas::active_field(
                     value,
                     edit,
+                    self.editing_script(kind).is_some(),
                     self.focus.clone(),
                     cx.entity(),
                     match kind {
@@ -306,6 +323,21 @@ impl Studio {
         }
         let ctrl = k.modifiers.control && !k.modifiers.alt;
         let shift = k.modifiers.shift;
+        if ctrl && !shift && matches!(k.key.as_str(), "n" | "o") {
+            let target = self.editing_script(edit.field);
+            self.editing = Some(edit);
+            if let Some(target) = target {
+                cx.stop_propagation();
+                let request = if k.key == "n" {
+                    script_files::Request::New
+                } else {
+                    script_files::Request::Load(None)
+                };
+                self.request_script(target, request, win, cx);
+                cx.notify();
+            }
+            return;
+        }
         if ctrl && k.key == "s" {
             let target = self.script_target(edit.field);
             self.editing = Some(edit);

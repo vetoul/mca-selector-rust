@@ -8,6 +8,8 @@ Independent checks include Java 2.9 CSV comparisons, cross-codec reads, renderer
 
 ## Desktop workflows
 
+Run `cargo test --release --locked --bin mca-selector compact_script_editor -- --ignored --nocapture` on Windows to check the filter, change and overlay editors in all 19 languages. Set `MCA_SELECTOR_SCRIPT_FRAMES` to a new folder to inspect the first and last visible lines of each script. The test checks caret visibility, manual scrolling, the filter controls, Windows newlines and cancellation. The standard tests also exercise script shortcuts, Unicode selection and syntax color boundaries.
+
 On Windows, run `cargo test --release --locked --bin mca-selector compact_dimensions_in_every_language -- --ignored --nocapture` to check the dimension list. The hidden GPUI window scrolls to the first and last of 44 dimensions in every language. It opens a custom dimension and then the Nether beside a broken Overworld, verifying both choices in an isolated recent-worlds database. Set `MCA_SELECTOR_DIMENSION_FRAMES` to a new folder to keep the 38 frames.
 
 Run `cargo test --release --locked --bin mca-selector compact_imports_in_every_language -- --ignored --nocapture` on Windows. The test opens placement at the top of the panel in all 19 languages, scrolls to the bottom and checks a vertical shift, reset, horizontal movement, overwrite and cancellation without changing the map bounds. The test checks that occupied locations block saving until overwrite is enabled. Set `MCA_SELECTOR_IMPORT_FRAMES` to a new folder to keep the 38 frames. `cargo test --release --locked --test sections --test relocation` verifies positions, command text, previous output and untouched source records on generated copies.

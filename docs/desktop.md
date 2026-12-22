@@ -112,7 +112,7 @@ Click a field to select its contents. Click again to place the caret, double-cli
 
 In a filter, change command, field value or overlay script, press **Shift+Enter** for a new line. Enter keeps its usual action, which can run the filter or apply an overlay. The active field shows up to six lines. Use ↑ and ↓ to move between lines, Home and End for the current line, or Ctrl+Home and Ctrl+End for the entire field. Hold Shift while moving to select across lines.
 
-While editing a [script](scripting.md), **Ctrl+S** saves the script and **Ctrl+Shift+S** saves it under a new name. To save a selection CSV, leave the text field first or use **Save CSV**.
+While editing a [script](scripting.md), use **Ctrl+N** for a new draft, **Ctrl+O** to open a file, **Ctrl+S** to save and **Ctrl+Shift+S** to save under a new name. These shortcuts apply to the active script editor. To save a selection CSV, leave the text field first or use **Save CSV**.
 
 ## Select and filter chunks
 

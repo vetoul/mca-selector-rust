@@ -134,9 +134,21 @@ fn excerpt(text: &str, around: usize) -> (usize, SharedString) {
     )
 }
 
+fn run(len: usize, color: u32) -> TextRun {
+    TextRun {
+        len,
+        font: font("Consolas"),
+        color: rgb(color).into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    }
+}
+
 pub(super) fn active_field(
     value: &str,
     edit: &Editing,
+    script: bool,
     focus: FocusHandle,
     view: Entity<Studio>,
     panel: Option<ScrollHandle>,
@@ -158,6 +170,32 @@ pub(super) fn active_field(
     let rows = text_lines::visible(value, head, first);
     let height = px(20.);
     let total = height * rows.len() as f32;
+    let colors = script.then(|| {
+        let mut colors = edit.colors.borrow_mut();
+        colors.update(value);
+        colors
+    });
+    let numbers = colors.as_ref().map(|colors| {
+        let first_line = colors.line(rows[0].start);
+        let digits = (first_line + rows.len() - 1).ilog10() + 1;
+        div()
+            .flex_none()
+            .pr_1()
+            .mr_1()
+            .border_r_1()
+            .border_color(rgb(EDGE))
+            .w(px(8. * digits as f32 + 7.))
+            .text_size(px(11.))
+            .line_height(height)
+            .text_right()
+            .children(rows.iter().enumerate().map(|(index, row)| {
+                let current = (row.start..=row.end).contains(&head) && selection.is_empty();
+                div()
+                    .h(height)
+                    .text_color(rgb(if current { ACCENT } else { MUTED }))
+                    .child((first_line + index).to_string())
+            }))
+    });
     let visible: Vec<_> = rows
         .into_iter()
         .map(|row| {
@@ -165,82 +203,88 @@ pub(super) fn active_field(
             let cursor = (row.start..=row.end).contains(&head);
             let (offset, text) = excerpt(&value[row.clone()], if cursor { local } else { 0 });
             let start = row.start + offset;
-            (row, start, text, cursor)
+            let runs = if let Some(colors) = &colors
+                && !text.is_empty()
+            {
+                colors
+                    .runs(start..start + text.len())
+                    .map(|(n, color)| run(n, color))
+                    .collect::<Vec<_>>()
+            } else {
+                vec![run(text.len(), FG)]
+            };
+            (row, start, text, cursor, runs)
         })
         .collect();
     let reveal = geometry.clone();
-    div().w_full().min_w_0().overflow_hidden().child(
-        canvas(
-            move |bounds, win, _| {
-                if let Some(panel) = panel {
-                    reveal.reveal(&panel, caret, bounds, None, win);
-                }
-            },
-            move |bounds, _, window, cx| {
-                window.handle_input(&focus, ElementInputHandler::new(bounds, view), cx);
-                let mut lines = geometry.lines.borrow_mut();
-                lines.clear();
-                for (index, (row, start, text, cursor)) in visible.into_iter().enumerate() {
-                    let run = TextRun {
-                        len: text.len(),
-                        font: font("Consolas"),
-                        color: rgb(FG).into(),
-                        background_color: None,
-                        underline: None,
-                        strikethrough: None,
-                    };
-                    let glyphs = window.text_system().shape_line(text, px(13.), &[run], None);
-                    let scroll = if cursor {
-                        let x = glyphs.x_for_index(head - start);
-                        (x - bounds.size.width + px(3.)).max(px(0.))
-                    } else {
-                        px(0.)
-                    };
-                    let line = Line {
-                        glyphs,
-                        start,
-                        row,
-                        origin: point(
-                            bounds.origin.x - scroll,
-                            bounds.origin.y + height * index as f32,
-                        ),
-                        height,
-                    };
-                    if line.overlaps(&selection) {
-                        let mut area = line.bounds(selection.clone());
-                        if selection.end > line.row.end {
-                            // Include the selected line break on empty rows too.
-                            area.size.width += px(5.);
-                        }
-                        window.paint_quad(fill(area, rgb(0x265f69)));
+    // Clip the horizontally scrolling text separately from the fixed gutter.
+    div().flex().w_full().min_w_0().children(numbers).child(
+        div().flex_1().min_w_0().overflow_hidden().child(
+            canvas(
+                move |bounds, win, _| {
+                    if let Some(panel) = panel {
+                        reveal.reveal(&panel, caret, bounds, None, win);
                     }
-                    if let Err(e) = line.glyphs.paint(
-                        line.origin,
-                        line.height,
-                        TextAlign::Left,
-                        None,
-                        window,
-                        cx,
-                    ) {
-                        eprintln!("Cannot draw text input: {e}");
-                    }
-                    if let Some(part) = &mark
-                        && line.overlaps(part)
+                },
+                move |bounds, _, window, cx| {
+                    window.handle_input(&focus, ElementInputHandler::new(bounds, view), cx);
+                    let mut lines = geometry.lines.borrow_mut();
+                    lines.clear();
+                    for (index, (row, start, text, cursor, runs)) in visible.into_iter().enumerate()
                     {
-                        let mut underline = line.bounds(part.clone());
-                        underline.origin.y += line.height - px(1.);
-                        underline.size.height = px(1.);
-                        window.paint_quad(fill(underline, rgb(ACCENT)));
+                        let glyphs = window.text_system().shape_line(text, px(13.), &runs, None);
+                        let scroll = if cursor {
+                            let x = glyphs.x_for_index(head - start);
+                            (x - bounds.size.width + px(3.)).max(px(0.))
+                        } else {
+                            px(0.)
+                        };
+                        let line = Line {
+                            glyphs,
+                            start,
+                            row,
+                            origin: point(
+                                bounds.origin.x - scroll,
+                                bounds.origin.y + height * index as f32,
+                            ),
+                            height,
+                        };
+                        if line.overlaps(&selection) {
+                            let mut area = line.bounds(selection.clone());
+                            if selection.end > line.row.end {
+                                // Include the selected line break on empty rows too.
+                                area.size.width += px(5.);
+                            }
+                            window.paint_quad(fill(area, rgb(0x265f69)));
+                        }
+                        if let Err(e) = line.glyphs.paint(
+                            line.origin,
+                            line.height,
+                            TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        ) {
+                            eprintln!("Cannot draw text input: {e}");
+                        }
+                        if let Some(part) = &mark
+                            && line.overlaps(part)
+                        {
+                            let mut underline = line.bounds(part.clone());
+                            underline.origin.y += line.height - px(1.);
+                            underline.size.height = px(1.);
+                            window.paint_quad(fill(underline, rgb(ACCENT)));
+                        }
+                        if cursor && selection.is_empty() {
+                            window.paint_quad(fill(line.bounds(selection.clone()), rgb(ACCENT)));
+                        }
+                        lines.push(line);
                     }
-                    if cursor && selection.is_empty() {
-                        window.paint_quad(fill(line.bounds(selection.clone()), rgb(ACCENT)));
-                    }
-                    lines.push(line);
-                }
-            },
-        )
-        .w_full()
-        .h(total),
+                },
+            )
+            .w_full()
+            .h(total),
+        ),
     )
 }
 

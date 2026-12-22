@@ -539,7 +539,15 @@ mod tests {
             view.read_with(cx, |s, _| {
                 assert_eq!(target.body(s.script_field(target)), Some("x"))
             });
-            view.update_in(cx, |s, win, cx| s.act(Action::NewScript(target), win, cx));
+            cx.simulate_keystrokes("ctrl-o");
+            assert!(cx.has_pending_prompt());
+            cx.simulate_prompt_answer("Cancel");
+            cx.run_until_parked();
+            view.read_with(cx, |s, _| {
+                assert!(s.editing.is_some());
+                assert_eq!(target.body(s.script_field(target)), Some("x"));
+            });
+            cx.simulate_keystrokes("ctrl-n");
             cx.simulate_prompt_answer("Discard edits");
             cx.run_until_parked();
             view.read_with(cx, |s, _| {
