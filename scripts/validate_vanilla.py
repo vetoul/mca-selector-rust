@@ -19,6 +19,7 @@ import validate_air
 import validate_colors
 import validate_biome_grids as grids
 from validate_anvil import REGION, parse, records
+from validate_inventories import chests
 from validate_layer_filters import coordinates, create
 import validate_mounts as mounts
 import validate_shulkers as boxes
@@ -625,6 +626,7 @@ def verify(args):
         generate_listeners(root, args.exe.resolve())
         generate_grids(root, args.exe.resolve(), args.version)
         samples = [generate(root, args.exe.resolve(), shulkers, v) for v in (1343, 2230, 2730, 3465)]
+        samples += [generate(root, args.exe.resolve(), chests, v) for v in (1343, 1519, 1631, 2230, 2730, 3465, 4189)]
         samples += [generate(root, args.exe.resolve(), mounted, v) for v in (1631, 2230, 2730, 3465)]
         for version in validate_air.VERSIONS:
             validate_air.generate(root, args.exe.resolve(), version)

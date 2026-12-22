@@ -229,6 +229,8 @@ In builds after preview 18, use `Status=noise_biomes` to find chunks waiting for
 
 Under **Save edited copy**, choose **Selection only** to edit the selected coordinates. Pressing Enter in the command box always uses this scope. Choose **Whole dimension** to apply the same changes across the open dimension, even with nothing selected. This includes applicable entity and POI records at positions without terrain. The save dialog shows the scope and dimension. Pick a new output folder. Both options keep your selection and copy other dimensions unchanged.
 
+**Avoid converting between regular and trapped chests in Preview 18.** Both directions empty the affected chests in the edited copy. If you have already made this change, start again from a backup.
+
 **Replacing air can fill entire sections.** In preview 18, `air=glass` also fills gaps in the stored terrain. In a fixed-height world that can include all 16 sections of a chunk. Start with one chunk on a copy and check the [height rules](cli.md#field-changes-and-compaction).
 
 **Check village edits made in preview 17 or earlier.** Recoloring a bed or changing a workstation could release a villager’s [claim](cli.md#field-changes-and-compaction). If you still have the original, repeat the edit on a fresh copy with preview 18 or later.

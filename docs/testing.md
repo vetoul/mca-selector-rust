@@ -109,6 +109,8 @@ Run `python scripts/validate_shulkers.py PATH_TO_CLI --jar PATH_TO_MCA_SELECTOR_
 
 Run `python scripts/validate_inventories.py PATH_TO_CLI` with nbtlib and NumPy to check chest inventories in four generated saves. The verifier checks identical compressed payloads for same-block replacements, the new facing and retained typed data after a property change, and explicit replacement of a chest's entire block entity. It also checks lit and unlit furnaces facing all four directions, cooking progress and custom tags, with eight extended block IDs as controls. It checks each source file after every operation.
 
+The same command swaps 104 regular and trapped chests across nine generated saves, reverses the swaps and tests explicit inventory resets separately. The cases on either side of DataVersion 1624 check when trapped chests started using their own block entity ID. The Minecraft verifier loads 80 of the chests across seven versions, compares their items with upgraded controls and saves them again. Preview 18 and Java 2.9 both removed all 80 inventories in this test. The current source deliberately preserves them.
+
 ## Terrain and overlays
 
 Run `python scripts/validate_biome_grids.py PATH_TO_CLI --jar PATH_TO_MCA_SELECTOR_2.9.jar --javafx MODULE_PATH` with NumPy, nbtlib and Pillow. This models a [reported rendering problem at biome boundaries](https://github.com/Querz/mcaselector/issues/619). The generated sections use 64 biome cells at DataVersion 5023 and 4,096 at DataVersion 5136. Each grid has variants with two, three and five biomes. Both renderers matched all five single-biome controls in both layouts.

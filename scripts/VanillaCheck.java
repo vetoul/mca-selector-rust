@@ -44,6 +44,7 @@ import net.minecraft.world.entity.ai.village.poi.PoiSection;
 import net.minecraft.world.entity.ai.village.poi.PoiType;
 import net.minecraft.world.entity.ai.village.poi.PoiTypes;
 import net.minecraft.world.entity.monster.warden.AngerManagement;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.trading.MerchantOffers;
 import net.minecraft.world.level.ChunkPos;
@@ -53,6 +54,7 @@ import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BannerBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity;
 import net.minecraft.world.level.block.entity.SignBlockEntity;
 import net.minecraft.world.level.block.entity.SignTextSlot;
@@ -184,16 +186,19 @@ class VanillaCheck {
         return key.getName(state.getValue(key));
     }
 
+    private static void verifyInventory(ItemStack stack, BlockPos pos) {
+        int x = pos.getX(), section = pos.getY() >> 4;
+        check(stack.getItem() == Items.DIAMOND && stack.getCount() == 1 + x + section, pos);
+        var data = stack.get(DataComponents.CUSTOM_DATA);
+        String note = "地図 " + x + "," + section + "," + pos.getZ();
+        check(data != null && note.equals(data.copyTag().getStringOr("note", "")), pos);
+    }
+
     private static void verifyEntity(BlockEntity entity, BlockPos pos, int version) {
-        int x = pos.getX(), y = pos.getY() >> 4, z = pos.getZ();
+        int x = pos.getX(), y = pos.getY() >> 4;
         switch (entity) {
-            case ShulkerBoxBlockEntity box -> {
-                var stack = box.getItem(2);
-                check(stack.getItem() == Items.DIAMOND && stack.getCount() == 1 + x + y, pos);
-                var data = stack.get(DataComponents.CUSTOM_DATA);
-                String note = "地図 " + x + "," + y + "," + z;
-                check(data != null && note.equals(data.copyTag().getStringOr("note", "")), pos);
-            }
+            case ShulkerBoxBlockEntity box -> verifyInventory(box.getItem(2), pos);
+            case ChestBlockEntity chest -> verifyInventory(chest.getItem(2), pos);
             case SignBlockEntity sign -> {
                 var front = sign.getText(SignTextSlot.FRONT);
                 String line = "世界 " + x + "," + y;
@@ -255,6 +260,16 @@ class VanillaCheck {
         var chunk = read(root.resolve("edited/region"), true);
         var live = inspect(expected, chunk, version);
         if (root.getFileName().toString().startsWith("mounted-") && version >= 2230) verifyBedClaims(root, chunk);
+        if (root.getFileName().toString().startsWith("chests-")) {
+            // Compare the complete saved inventory after changing just the expected type.
+            for (var tile : control.values()) {
+                tile.putString("id", switch (tile.getStringOr("id", "")) {
+                    case "minecraft:chest" -> "minecraft:trapped_chest";
+                    case "minecraft:trapped_chest" -> "minecraft:chest";
+                    default -> throw new AssertionError(tile);
+                });
+            }
+        }
         check(live.equals(control), "Upgraded block entity differs from control in " + root);
         var roundTrip = Files.createDirectory(root.resolve("resaved"));
         try (var file = region(roundTrip); var output = file.getChunkDataOutputStream(origin)) {
@@ -574,7 +589,7 @@ class VanillaCheck {
             test.verifyListeners(Path.of("shift"), new Vec3(93.5, 93.25, 74.75));
             System.out.println("Minecraft decoded copied and shifted memories, anger, listeners, impact positions, trades and trial spawners");
             for (String sample : args) {
-                check(sample.matches("(shulkers|mounted|air)-[0-9]{4}"), sample);
+                check(sample.matches("(shulkers|chests|mounted|air)-[0-9]{4}"), sample);
                 int version = Integer.parseInt(sample.split("-")[1]);
                 if (sample.startsWith("air-")) test.verifyAir(Path.of(sample), version);
                 else test.verify(Path.of(sample), version);
