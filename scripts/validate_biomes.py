@@ -125,6 +125,70 @@ def check_numeric(exe, source, base, original):
     print(f"Verified 524 numeric biome entries, {len(names)} names and {len(names) * len(sample)} writes")
 
 
+def custom_region(root):
+    data = bytearray(8192)
+    for i in range(1024):
+        parts = []
+        for y in [-4, 0, 19]:
+            palette = nbt.List[nbt.String](["minecraft:plains", "test_pack:forest"])
+            biomes = nbt.Compound(palette=palette, data=nbt.LongArray([0x5555555555555555]),
+                                  extension=nbt.Int(i + y))
+            blocks = nbt.Compound(palette=nbt.List([nbt.Compound(Name=nbt.String("minecraft:stone"))]))
+            parts.append(nbt.Compound(Y=nbt.Byte(y), biomes=biomes, block_states=blocks))
+        chunk = nbt.File(dict(DataVersion=nbt.Int(3465), xPos=nbt.Int(i % 32), zPos=nbt.Int(i // 32),
+                              Status=nbt.String("minecraft:full"), sections=nbt.List(parts),
+                              other=nbt.Long(2**44 + i)))
+        add_chunk(data, i, chunk)
+    (root / REGION).parent.mkdir(parents=True)
+    (root / REGION).write_bytes(data)
+
+
+def check_repeated_edits(exe, tmp):
+    # Nine application launches on a generated 1.20.1 region. Cover different
+    # namespaces sharing a path and finish with a selection crossing all stripes.
+    world = tmp / "generated"
+    custom_region(world)
+    original = (world / REGION).read_bytes()
+    expected = {i: parse(data) for i, _, data in records(world / REGION)}
+    labels = ["blue_planet:orange_town", "blue_planet:forest", "blue_planet:orange/town",
+              "other:orange_town", "blue_planet:the_void", "minecraft:forest", "test_pack:forest",
+              "blue_planet:deep.ocean", "test_pack:orange_town"]
+    edited = unchanged = 0
+    for step, name in enumerate(labels):
+        before = {i: (time, data) for i, time, data in records(world / REGION)}
+        if step < 8:
+            changed = {i for i in expected if i % 32 // 4 == step}
+        else:
+            changed = {i for i in expected if (i % 32 + i // 32) % 7 == 0}
+        selection = tmp / f"selection-{step}.csv"
+        selection.write_text("".join(f"0;0;{i % 32};{i // 32}\n" for i in sorted(changed)), encoding="utf8")
+        dest = tmp / f"save-{step}"
+        run(exe, "-m", "change", "-w", world, "-s", selection, "--fields", "Biome=" + name, "-o", dest)
+        assert before == {i: (time, data) for i, time, data in records(world / REGION)}
+        saved = {i: (time, data) for i, time, data in records(dest / REGION)}
+        assert set(saved) == set(expected)
+        for i, (time, data) in saved.items():
+            assert time == before[i][0]
+            if i in changed:
+                for part in expected[i]["sections"]:
+                    biomes = part["biomes"]
+                    biomes.pop("data", None)
+                    biomes["palette"] = nbt.List[nbt.String]([name])
+                assert canonical(parse(data)) == canonical(expected[i]), (step, name, i)
+                edited += 1
+            else:
+                assert data == before[i][1], (step, name, i)
+                unchanged += 1
+        world = dest
+    for step, name in enumerate(labels):
+        out = tmp / f"query-{step}.csv"
+        run(exe, "-m", "select", "-w", world, "-q", f'Biome contains "{name}"', "-o", out)
+        wanted = {i for i, chunk in expected.items() if chunk["sections"][0]["biomes"]["palette"][0] == name}
+        assert wanted and rows(out) == wanted, (name, len(wanted), len(rows(out)))
+    assert (tmp / "generated" / REGION).read_bytes() == original
+    print(f"{len(labels)} successive saves and queries, {edited} changed records, {unchanged} untouched records")
+
+
 def create(world, source):
     registries = {}
     data = bytearray(8192)
@@ -162,6 +226,7 @@ def main():
     ids = {int(row.split()[2]) for row in rows if row.startswith("M ")}
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp)
+        check_repeated_edits(args.exe, base)
         world = base / "input"
         registries = create(world, args.registries)
         original = (world / REGION).read_bytes()
