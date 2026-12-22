@@ -7,6 +7,7 @@ use mca_selector::{
     overlay::Overlay,
     query::Progress,
     selection::Selection,
+    tiles::{Display, VerticalView},
     world::World,
 };
 use std::{
@@ -79,7 +80,14 @@ fn cancelled_script_scans_never_try_to_load_the_jar() -> Result<()> {
     progress.cancel();
     let jar = Path::new("never-loaded.jar");
     let filter = groovy::filter_tracked(jar, "bad", &world, None, &progress);
-    let overlay = Overlay::trusted_statistics(jar, "bad", &world, &Selection::default(), &progress);
+    let overlay = Overlay::trusted_statistics(
+        jar,
+        "bad",
+        &world,
+        &Selection::default(),
+        Display::default(),
+        &progress,
+    );
     for result in [filter.map(|_| ()), overlay.map(|_| ())] {
         assert!(result.unwrap_err().to_string().contains("cancelled"));
     }
@@ -140,7 +148,14 @@ void pauseHere() {{
                     "get" => {
                         let mut mask = Selection::default();
                         mask.set(0, 0, true);
-                        Overlay::trusted_statistics(&jar, &program, &world, &mask, &scan)?;
+                        Overlay::trusted_statistics(
+                            &jar,
+                            &program,
+                            &world,
+                            &mask,
+                            Display::default(),
+                            &scan,
+                        )?;
                     }
                     _ => changed(&world, &jar, &program, &out, &write)?,
                 }
@@ -199,7 +214,13 @@ int get(ChunkData c) {
 }
 "#;
     let stop = Arc::new(Progress::default());
-    let session = MapSession::open(&jar()?, program.into(), &world, stop.clone())?;
+    let session = MapSession::open(
+        &jar()?,
+        program.into(),
+        &world,
+        Display::default(),
+        stop.clone(),
+    )?;
     let overlay = session.style(Overlay::preset(Metric::Script))?;
     let r = *world.regions.keys().next().unwrap();
     let region = world.layers.region.clone();
@@ -240,7 +261,13 @@ fn live_map_error_reaches_the_owner_and_stops_further_reads() -> Result<()> {
 import net.querz.mcaselector.io.mca.ChunkData
 int get(ChunkData c) { throw new IllegalStateException('deliberate map failure') }
 "#;
-    let session = MapSession::open(&jar()?, source.into(), &world, Default::default())?;
+    let session = MapSession::open(
+        &jar()?,
+        source.into(),
+        &world,
+        Display::default(),
+        Default::default(),
+    )?;
     let overlay = session.style(Overlay::preset(Metric::Script))?;
     let region = *world.regions.keys().next().unwrap();
     thread::scope(|pool| -> Result<()> {
@@ -284,12 +311,21 @@ fn map_values_and_png_match_native_scripts_across_restyles() -> Result<()> {
     let original = fs::read(root.join("region/r.0.0.mca"))?;
     let world = World::open(&root)?;
     let db = dir.path().join("tiles.sqlite");
-    let tiles = Tiles::open_world(&world, &db, Default::default())?;
+    let display = Display {
+        view: VerticalView::Below(62),
+        shading: true,
+        water: false,
+        altitude: false,
+    };
+    let tiles = Tiles::open_world(&world, &db, display)?;
     let r = *world.regions.keys().next().unwrap();
     let source = r#"
 import net.querz.mcaselector.io.mca.ChunkData
 import net.querz.mcaselector.config.ConfigProvider
-def marker = new File(ConfigProvider.WORLD.worldDirs.region.parentFile.parentFile, "started")
+def view = ConfigProvider.WORLD
+assert view.renderHeight == 62 && !view.renderLayerOnly && !view.renderCaves
+assert view.shade && !view.shadeWater && !view.shadeAltitude
+def marker = new File(view.worldDirs.region.parentFile.parentFile, "started")
 marker.append('1')
 Integer get(ChunkData c) {
     int x = c.location().getX()
@@ -298,7 +334,7 @@ Integer get(ChunkData c) {
     return x % 7 == 0 ? null : x - 2 * z
 }
 "#;
-    let session = MapSession::open(&jar()?, source.into(), &world, Default::default())?;
+    let session = MapSession::open(&jar()?, source.into(), &world, display, Default::default())?;
     let mut selection = Selection::default();
     selection.set(1, 0, true);
     selection.set(31, 23, true);
@@ -332,7 +368,7 @@ Integer get(ChunkData c) {
             let path = dir.path().join(format!("{name}{index}.png"));
             PngExport {
                 scale: PngScale::FULL,
-                display: Default::default(),
+                display,
                 overlay: Some(overlay),
             }
             .save(&world, &selection, &path, &db, &Default::default())?;

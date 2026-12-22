@@ -55,10 +55,21 @@ final class McaSelectorBridge {
         return path.isEmpty() ? null : new File(path)
     }
 
+    private void readView() {
+        def world = ConfigProvider.WORLD
+        world.setRenderHeight(input.readInt())
+        world.setRenderCaves(input.readBoolean())
+        world.setRenderLayerOnly(input.readBoolean())
+        world.setShade(input.readBoolean())
+        world.setShadeWater(input.readBoolean())
+        world.setShadeAltitude(input.readBoolean())
+    }
+
     @CompileDynamic
     private void start(String name) {
         mode = name
         ConfigProvider.WORLD.setWorldDirs(new WorldDirectories(directory(), directory(), directory()))
+        if (mode == 'get') readView()
         script = new GroovyShell(getClass().getClassLoader()).parse(text())
         script.run()
         if (!script.metaClass.respondsTo(script, mode, ChunkData)) {

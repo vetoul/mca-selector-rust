@@ -2,8 +2,12 @@ use super::*;
 use std::time::Instant;
 
 fn setup() -> (MapSession, Receiver<Request>, Overlay) {
-    let (session, requests) =
-        MapSession::channel(Layers::default(), "first".into(), Arc::default());
+    let (session, requests) = MapSession::channel(
+        Layers::default(),
+        "first".into(),
+        Display::default(),
+        Arc::default(),
+    );
     let overlay = session.style(Overlay::preset(Metric::Script)).unwrap();
     (session, requests, overlay)
 }

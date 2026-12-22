@@ -218,7 +218,7 @@ Run `cargo test --release --locked --lib blocks::totals` to check packed block c
 
 ## Images and scripts
 
-With Pillow 10 or newer installed, use `python scripts/validate_overlays.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar --javafx $mods` to compare decoded RGBA pixels across full and sparse selections, a reversed hue range, and a slice above the terrain. Use a trusted JAR. This check also runs the same Groovy overlay in both programs and compares nullable results with explicit zeros from a native expression.
+With Pillow 10 or newer installed, use `python scripts/validate_overlays.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar --javafx $mods` to compare decoded RGBA pixels across full and sparse selections, a reversed hue range, and a slice above the terrain. Use a trusted JAR. This check also runs the same Groovy overlay in both programs and compares nullable results with explicit zeros from a native expression. Four more exports compare the settings observed by a script initializer with Java 2.9 and independently specified values. The script records the elevation and five flags for a surface, a height-limited view, one layer and a cave view below zero. Each pair of 512 × 512 exports must match pixel for pixel.
 
 Use `python scripts/validate_script_tags.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar` for five more filters and a change script on 512 selected chunks. The [upstream custom-filter tutorial](https://github.com/Querz/mcaselector/wiki/Custom-Filter-Tutorial) describes the palette lookup. The script verifies both versions against the expected selection and all 1,024 typed chunk trees.
 

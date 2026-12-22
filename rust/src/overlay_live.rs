@@ -5,6 +5,7 @@ use crate::{
     groovy::{Groovy, Hook},
     query::Progress,
     selection::{Mask, Region},
+    tiles::Display,
     world::{Layers, World},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -31,6 +32,7 @@ pub struct MapSession(Arc<Client>);
 struct Client {
     layers: Layers,
     source: String,
+    display: Display,
     stop: Arc<Progress>,
     requests: SyncSender<Request>,
     failure: Arc<OnceLock<String>>,
@@ -61,7 +63,13 @@ impl Drop for MapSession {
 impl MapSession {
     /// Call from a background job with a fresh progress handle. Retain no
     /// JAR path or launch configuration once the worker has started.
-    pub fn open(jar: &Path, source: String, world: &World, stop: Arc<Progress>) -> Result<Self> {
+    pub fn open(
+        jar: &Path,
+        source: String,
+        world: &World,
+        display: Display,
+        stop: Arc<Progress>,
+    ) -> Result<Self> {
         let check = || {
             ensure!(!stop.cancelled(), "Overlay scan cancelled");
             Ok(())
@@ -70,13 +78,13 @@ impl MapSession {
         let worker = Groovy::start(
             jar,
             &source,
-            Hook::Overlay,
+            Hook::Overlay(display),
             &world.layers,
             Some(&stop.groovy),
         )?;
         world.check_revision_while(check)?;
         let layers = world.layers.clone();
-        let (session, requests) = Self::channel(layers.clone(), source, stop.clone());
+        let (session, requests) = Self::channel(layers.clone(), source, display, stop.clone());
         let failure = session.0.failure.clone();
         thread::Builder::new()
             .name("Groovy map".into())
@@ -118,13 +126,19 @@ impl MapSession {
         Ok(session)
     }
 
-    fn channel(layers: Layers, source: String, stop: Arc<Progress>) -> (Self, Receiver<Request>) {
+    fn channel(
+        layers: Layers,
+        source: String,
+        display: Display,
+        stop: Arc<Progress>,
+    ) -> (Self, Receiver<Request>) {
         // Each renderer can have at most one outstanding read. A queued
         // request holds a mask, never a terrain tile or decoded NBT.
         let (requests, receiver) = mpsc::sync_channel(8);
         let client = Client {
             layers,
             source,
+            display,
             stop,
             requests,
             failure: Arc::default(),
@@ -134,6 +148,10 @@ impl MapSession {
 
     pub fn source(&self) -> &str {
         &self.0.source
+    }
+
+    pub fn display(&self) -> Display {
+        self.0.display
     }
 
     pub fn failure(&self) -> Option<&str> {

@@ -45,7 +45,7 @@ fn cancelled_or_stale_trust_prompts_cannot_start_a_job(cx: &mut TestAppContext) 
     let world = Arc::new(World::open(&path).unwrap());
     let (view, cx) = cx.add_window_view(|win, cx| Studio::empty(None, win, cx));
     let jar = dir.path().join("never-loaded.jar");
-    for case in 0..=11 {
+    for case in 0..=13 {
         view.update_in(cx, |s, win, cx| {
             s.accept_index(world.clone());
             s.camera.scale = viewport::TERRAIN_SCALE / 2.;
@@ -56,8 +56,8 @@ fn cancelled_or_stale_trust_prompts_cannot_start_a_job(cx: &mut TestAppContext) 
             s.map.data = SUM_PROGRAM.into();
             let run = match case {
                 5 | 6 => Run::Change(ChangeScope::Dimension),
-                7 | 8 => Run::Sum,
-                9..=11 => Run::Map,
+                7 | 8 | 13 => Run::Sum,
+                9..=12 => Run::Map,
                 _ => Run::Filter,
             };
             let request = Request::capture(s, run).unwrap();
@@ -75,12 +75,13 @@ fn cancelled_or_stale_trust_prompts_cannot_start_a_job(cx: &mut TestAppContext) 
                 8 => s.apply(Arc::new(Selection::default())),
                 10 => s.map.data.push(' '),
                 11 => s.map.overlay = Overlay::preset(Metric::DataVersion),
+                12 | 13 => s.display.altitude = !s.display.altitude,
                 _ => unreachable!(),
             }
         });
         cx.simulate_prompt_answer(match case {
             0 | 9 => "Cancel",
-            10 | 11 => START,
+            10..=12 => START,
             _ => ONCE,
         });
         cx.run_until_parked();
@@ -142,16 +143,24 @@ fn a_groovy_total_belongs_to_one_script_selection_and_world(cx: &mut TestAppCont
             min: -2,
             max: 6,
         };
-        s.accept_trusted_sum(old.clone(), SUM_PROGRAM.into(), stats);
+        let original = s.display;
+        s.display.view = VerticalView::Caves(-15);
+        s.accept_trusted_sum(old.clone(), SUM_PROGRAM.into(), original, stats);
+        assert_eq!(s.trusted_sum(), None);
+        s.display = original;
+        s.accept_trusted_sum(old.clone(), SUM_PROGRAM.into(), original, stats);
+        s.display.shading = !s.display.shading;
+        assert_eq!(s.trusted_sum(), None);
+        s.display = original;
         assert_eq!(s.trusted_sum(), Some(stats));
         s.map.data.push(' ');
         assert_eq!(s.trusted_sum(), None);
         s.map.data.pop();
         s.apply(Arc::new(Selection::default()));
-        s.accept_trusted_sum(old, SUM_PROGRAM.into(), stats);
+        s.accept_trusted_sum(old, SUM_PROGRAM.into(), s.display, stats);
         assert_eq!(s.trusted_sum(), None);
         s.apply(Arc::new(strip()));
-        s.accept_trusted_sum(s.selected.clone(), SUM_PROGRAM.into(), stats);
+        s.accept_trusted_sum(s.selected.clone(), SUM_PROGRAM.into(), s.display, stats);
         assert_eq!(s.trusted_sum(), Some(stats));
         s.accept_index(world);
         assert_eq!(s.trusted_sum(), None);
@@ -182,8 +191,16 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
     let mut expected = Selection::default();
     expected.set(8, 0, true);
     assert_eq!(left, expected);
+    let view = Display {
+        view: VerticalView::Layer(-30),
+        ..Default::default()
+    };
+    let program = SUM_PROGRAM.replace(
+        "return c.location()",
+        "assert net.querz.mcaselector.config.ConfigProvider.WORLD.renderHeight == -30; return c.location()",
+    );
     let stats =
-        Overlay::trusted_statistics(&jar, SUM_PROGRAM, &world, &selected, &Default::default())?;
+        Overlay::trusted_statistics(&jar, &program, &world, &selected, view, &Default::default())?;
     assert_eq!(
         stats,
         Statistics {
@@ -262,6 +279,7 @@ fn compact_trusted_scripts_in_every_language() -> Result<()> {
                         s.accept_trusted_sum(
                             s.selected.clone(),
                             SUM_PROGRAM.into(),
+                            s.display,
                             Statistics {
                                 count: 4,
                                 sum: 3,
@@ -351,7 +369,7 @@ fn live_groovy_map_on_a_real_gpui_window() -> Result<()> {
             let world = Arc::new(World::open(&folder)?);
             let file = world.layers.region.join("r.0.0.mca");
             let original = std::fs::read(&file)?;
-            for scenario in ["stop", "edit", "reload", "failure"] {
+            for scenario in ["stop", "edit", "reload", "view", "failure"] {
                 let fail = scenario == "failure";
                 cx.update_window(handle, |root, win, cx| {
                     let studio = root.downcast::<Studio>().unwrap();
@@ -366,7 +384,13 @@ fn live_groovy_map_on_a_real_gpui_window() -> Result<()> {
                         s.map.section = Section::Overlay;
                         s.map.overlay = Overlay::preset(Metric::Script);
                         s.map.active = false;
-                        s.map.data = if fail {
+                        s.map.data = if scenario == "view" {
+                            s.display.view = VerticalView::Below(62);
+                            SUM_PROGRAM.replace(
+                                "return c.location()",
+                                "assert net.querz.mcaselector.config.ConfigProvider.WORLD.renderHeight == 62; return c.location()",
+                            )
+                        } else if fail {
                             SUM_PROGRAM.replace(
                                 "return c.location().getX() - 2",
                                 "throw new IllegalStateException('deliberate map failure')",
@@ -435,6 +459,7 @@ fn live_groovy_map_on_a_real_gpui_window() -> Result<()> {
                             cx.notify();
                         }
                         "reload" => s.accept_index(world.clone()),
+                        "view" => s.act(Action::View(VerticalView::Surface), win, cx),
                         _ => unreachable!(),
                     });
                     win.draw(cx).clear(cx);

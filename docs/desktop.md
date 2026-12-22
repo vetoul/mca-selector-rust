@@ -188,7 +188,7 @@ The map samples terrain and activity at up to 16 blocks per pixel across as many
 
 Press **Ctrl+K** to clear the visible area, **Ctrl+J** to clear regions with at least one selected chunk, or **Ctrl+Shift+K** to clear this dimension. The command uses the area you chose when you pressed the keys, even if you pan while a render finishes. It clears every zoom and style in that area, keeps other regions cached and redraws visible tiles.
 
-For a trusted Groovy map, choose **View → Overlay → Script → Map with Groovy…**. Review the script and JAR first. **Start Groovy** authorizes repeated calls as the view changes, including selections you sum or export. Use **Stop Groovy** in the status bar to end the session.
+For a trusted Groovy map, choose **View → Overlay → Script → Map with Groovy…**. Review the script and JAR first. **Start Groovy** authorizes repeated calls while you pan, zoom, change the gradient, sum or export. Changing the terrain view, height limit or shading ends the session. You can also choose **Stop Groovy** in the status bar.
 
 For **Sum selection**, select chunks, enable **Activity**, then open **View → Overlay**. Choose an overlay and apply any changes. The sum uses raw values before the gradient is applied and shows the minimum, maximum and number of generated chunks. **Copy total** copies the decimal integer. Press **Esc** to cancel a scan. Changing the selection discards the result. The CLI prints only the total. Omit both the query and CSV to cover the whole dimension. Negative values and totals beyond 64 bits are supported. Errors decoding selected data stop the scan.
 

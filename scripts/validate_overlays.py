@@ -16,6 +16,62 @@ def run(command, args, folder):
         raise RuntimeError((command[0], result.stdout[-500:], result.stderr[-500:]))
 
 
+def check_render_settings(root, fixture, rust, java, jar):
+    """Check the world configuration visible to a script before the first sample."""
+    script = root / "view.groovy"
+    observed = root / "observed.txt"
+    script.write_text("""import net.querz.mcaselector.config.ConfigProvider
+import net.querz.mcaselector.io.mca.ChunkData
+import groovy.transform.Field
+@Field def world = ConfigProvider.WORLD
+@Field int height = world.renderHeight
+@Field int flags = (world.renderCaves ? 1 : 0) + (world.renderLayerOnly ? 2 : 0) +
+    (world.shade ? 4 : 0) + (world.shadeWater ? 8 : 0) + (world.shadeAltitude ? 16 : 0)
+@Field boolean first = true
+int get(ChunkData c) {
+    if (first) {
+        first = false
+        File root = world.worldDirs.region.parentFile.parentFile
+        new File(root, 'observed.txt').setText(height + ',' + flags, 'UTF-8')
+    }
+    return flags
+}
+""", encoding="utf-8")
+    scope = root / "one.csv"
+    scope.write_text("0;0\n", encoding="ascii")
+    differences = []
+    for name, options, expected in [
+        ("surface", [], "319,28"),
+        ("below", ["--render-height", "58", "--render-shade", "false",
+                   "--render-water-shade", "true", "--render-height-shade", "false"], "58,8"),
+        ("layer", ["--render-height", "51", "--render-layer-only"], "51,18"),
+        ("caves", ["--render-height", "-17", "--render-caves"], "-17,17"),
+    ]:
+        images = []
+        for label, command, extra in [
+            ("java", java, ["--overlay-data", script.as_posix()]),
+            ("rust", rust, ["--trusted-groovy-jar", jar, "--overlay-script", script]),
+        ]:
+            folder = root / f"view-{name}-{label}"
+            folder.mkdir()
+            out = folder / "view.png"
+            run(command, ["-m", "image", "-w", fixture, "-s", scope, "--process-threads", "1",
+                          "--overlay-type", "Script", "--overlay-min-value", "0", "--overlay-max-value",
+                          "31", *options, *extra, "-o", out], folder)
+            value = observed.read_text(encoding="utf-8")
+            observed.unlink()
+            if value != expected:
+                differences.append((name, label, value, expected))
+            with Image.open(out) as image:
+                assert image.size == (512, 512)
+                images.append(image.convert("RGBA").tobytes())
+        if images[0] != images[1]:
+            differences.append((name, "different pixels"))
+        print(name, "checked script settings and 262,144 pixels", flush=True)
+    if differences:
+        raise AssertionError(differences)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=Path)
@@ -29,6 +85,7 @@ def main():
         root = Path(work)
         fixture = root / "source"
         run(rust, ["-m", "fixture", "--side", "2", "--terrain", "-o", fixture], root)
+        check_render_settings(root, fixture, rust, java, args.jar.resolve())
         full = root / "all.csv"
         full.write_text("-1;-1\n0;-1\n-1;0\n0;0\n", encoding="utf-8")
         sparse = root / "sparse.csv"

@@ -5,6 +5,7 @@ use crate::{
     overlay::Scope,
     region::LIMIT,
     selection::{Mask, Region, Selection},
+    tiles::{Display, VerticalView},
     world::{Layers, World},
 };
 use anyhow::{Context, Result, ensure};
@@ -28,7 +29,7 @@ const SCAN_BATCH: usize = 64;
 pub(crate) enum Hook {
     Filter { region_bound: usize },
     Change,
-    Overlay,
+    Overlay(Display),
 }
 
 impl Hook {
@@ -45,7 +46,7 @@ impl Hook {
         match self {
             Self::Filter { .. } => "filter",
             Self::Change => "apply",
-            Self::Overlay => "get",
+            Self::Overlay(_) => "get",
         }
     }
 
@@ -208,6 +209,28 @@ fn check_coordinates(layer: &str, old: &Value, new: &Value) -> Result<()> {
     Ok(())
 }
 
+// Java's script initializers can read ConfigProvider.WORLD before get()
+// is called. Send the view once, as data, before the script itself.
+fn write_view(tx: &mut impl Write, display: Display) -> std::io::Result<()> {
+    let (height, caves, layer) = match display.view {
+        VerticalView::Surface => (319, false, false),
+        VerticalView::Below(y) => (y, false, false),
+        VerticalView::Caves(y) => (y, true, false),
+        VerticalView::Layer(y) => (y, false, true),
+    };
+    tx.write_all(&height.to_be_bytes())?;
+    tx.write_all(
+        &[
+            caves,
+            layer,
+            display.shading,
+            display.water,
+            display.altitude,
+        ]
+        .map(u8::from),
+    )
+}
+
 impl Worker {
     fn start(
         jar: &Path,
@@ -287,6 +310,9 @@ impl Worker {
             } else {
                 worker.text("")?;
             }
+        }
+        if let Hook::Overlay(display) = hook {
+            write_view(&mut worker.tx, display)?;
         }
         worker.text(source)?;
         worker.ack().context("Groovy startup or before() failed")?;
@@ -637,6 +663,31 @@ mod tests {
     use fastnbt::{IntArray, nbt};
 
     #[test]
+    fn overlay_view_precedes_the_script_in_java_data_stream_order() {
+        for (view, y, flags) in [
+            (VerticalView::Surface, 319_i32, [0, 0]),
+            (VerticalView::Below(58), 58, [0, 0]),
+            (VerticalView::Layer(51), 51, [0, 1]),
+            (VerticalView::Caves(-17), -17, [1, 0]),
+        ] {
+            let mut data = Vec::new();
+            write_view(
+                &mut data,
+                Display {
+                    view,
+                    shading: false,
+                    water: true,
+                    altitude: false,
+                },
+            )
+            .unwrap();
+            assert_eq!(data[..4], y.to_be_bytes());
+            assert_eq!(data[4..6], flags);
+            assert_eq!(data[6..], [0, 1, 0]);
+        }
+    }
+
+    #[test]
     fn adapter_directory_is_per_worker_and_contains_only_the_bridge() {
         let jar = Path::new("editor.jar");
         let mut cmd = Command::new("java");
@@ -674,7 +725,7 @@ mod tests {
             (Hook::filter(16, None), false, true),
             (Hook::filter(17, None), false, false),
             (Hook::Change, false, false),
-            (Hook::Overlay, false, false),
+            (Hook::Overlay(Display::default()), false, false),
         ] {
             let mut cmd = Command::new("java");
             hook.configure(&mut cmd, custom);

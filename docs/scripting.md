@@ -83,6 +83,8 @@ You can cancel during processing. On Windows this stops the Java worker and disc
 
 ### Live map sessions
 
+Groovy overlays can read the active terrain settings from `net.querz.mcaselector.config.ConfigProvider.WORLD` before the first `get` call. The binding includes `renderHeight`, `renderCaves`, `renderLayerOnly`, `shade`, `shadeWater` and `shadeAltitude`. A desktop sum uses the same settings as a new live map. For CLI image exports, cave and layer views disable slope and water shading in the script configuration, matching Java 2.9.
+
 While **Stop Groovy** appears in the status bar, panning, zooming, adjusting the gradient and refreshing the map can run `get` again. The same session serves **Sum selection** and **Save PNG**. These two actions send only selected terrain chunks. To avoid inconsistent results when a tile is revisited, compute each value from its input chunk. An example for worlds with a root-level activity counter follows.
 
 ```groovy
@@ -92,7 +94,7 @@ int get(ChunkData chunk) {
 }
 ```
 
-Use **Stop Groovy**, **Turn off** or **H** to end the session. Editing the script, changing metrics, inspecting chunk tags, reloading or changing worlds also ends it. A script error stops the map and shows the error. Cancelling a sum or export during a callback can end the session. Starting another live map requires a fresh approval.
+Use **Stop Groovy**, **Turn off** or **H** to end the session. Changing the terrain view, height limit or shading ends the session because the script may have stored those settings when it started. Editing the script, changing metrics, inspecting chunk tags, reloading or changing worlds also ends it. A script error stops the map and shows the error. Cancelling a sum or export during a callback can end the session. Starting another live map requires a fresh approval.
 
 ### Command line
 

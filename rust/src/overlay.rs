@@ -15,6 +15,7 @@ use crate::{
     query::{duration, timestamp},
     region::Reader,
     selection::{Mask, Region, Selection},
+    tiles::Display,
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -338,10 +339,17 @@ impl Overlay {
         jar: &Path,
         source: &str,
         layers: &crate::world::Layers,
+        display: Display,
     ) -> Result<Self> {
         ensure!(self.metric == Metric::Script, "Expected a Script overlay");
         self.data = Some(Arc::new(Data::Trusted(Box::new(
-            crate::groovy::Groovy::start(jar, source, crate::groovy::Hook::Overlay, layers, None)?,
+            crate::groovy::Groovy::start(
+                jar,
+                source,
+                crate::groovy::Hook::Overlay(display),
+                layers,
+                None,
+            )?,
         ))));
         Ok(self)
     }
@@ -387,6 +395,7 @@ impl Overlay {
         source: &str,
         world: &crate::world::World,
         selection: &Selection,
+        display: Display,
         progress: &crate::query::Progress,
     ) -> Result<Statistics> {
         let check = || {
@@ -399,7 +408,7 @@ impl Overlay {
         let program = crate::groovy::Groovy::start(
             jar,
             source,
-            crate::groovy::Hook::Overlay,
+            crate::groovy::Hook::Overlay(display),
             &world.layers,
             Some(&progress.groovy),
         )?;

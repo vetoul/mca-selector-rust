@@ -66,6 +66,7 @@ struct Request {
     world: Arc<World>,
     selection: Arc<Selection>,
     filter: filter_panel::Filter,
+    display: Display,
 }
 
 impl Request {
@@ -76,6 +77,7 @@ impl Request {
             world: studio.world.clone()?,
             selection: studio.selected.clone(),
             filter: studio.filter.clone(),
+            display: studio.display,
         })
     }
 
@@ -89,6 +91,7 @@ impl Request {
                 .is_some_and(|w| Arc::ptr_eq(w, &self.world))
             && Arc::ptr_eq(&studio.selected, &self.selection)
             && self.run.source(studio) == Some(self.source.as_str())
+            && (!matches!(self.run, Run::Map | Run::Sum) || studio.display == self.display)
             && (!matches!(self.run, Run::Filter)
                 || (studio.filter.radius == self.filter.radius
                     && studio.filter.mode == self.filter.mode
@@ -147,6 +150,7 @@ impl Request {
             selection,
             source,
             filter,
+            display,
         } = self;
         match run {
             Run::Filter => studio.start_scan(ScanKind::Filter, move |progress| {
@@ -154,13 +158,14 @@ impl Request {
                     filter.trusted_select(&world, &selection, progress, &jar, &source)?;
                 Ok(Update::Selection(selection, selected))
             }),
-            Run::Map => studio.start_groovy_map(jar, source, world),
+            Run::Map => studio.start_groovy_map(jar, source, world, display),
             Run::Sum => {
                 studio.scripts.total = None;
                 studio.start_scan(ScanKind::Sum, move |progress| {
-                    let stats =
-                        Overlay::trusted_statistics(&jar, &source, &world, &selection, progress)?;
-                    Ok(Update::TrustedSum(selection, source, stats))
+                    let stats = Overlay::trusted_statistics(
+                        &jar, &source, &world, &selection, display, progress,
+                    )?;
+                    Ok(Update::TrustedSum(selection, source, display, stats))
                 });
             }
             Run::Change(scope) => {
@@ -198,7 +203,13 @@ fn change(
 impl Studio {
     /// Opening the JVM may take seconds. Only install it if the same
     /// dimension and exact editor text are still current on completion.
-    fn start_groovy_map(&mut self, jar: PathBuf, source: String, world: Arc<World>) {
+    fn start_groovy_map(
+        &mut self,
+        jar: PathBuf,
+        source: String,
+        world: Arc<World>,
+        display: Display,
+    ) {
         if self.busy || self.scripts.map_session.is_some() {
             return;
         }
@@ -208,7 +219,7 @@ impl Studio {
             progress: progress.clone(),
         });
         self.start(STARTING, move || {
-            let session = MapSession::open(&jar, source, &world, progress)?;
+            let session = MapSession::open(&jar, source, &world, display, progress)?;
             Ok(Update::GroovyMap(world, session))
         });
     }
@@ -219,6 +230,7 @@ impl Studio {
             .as_ref()
             .is_some_and(|current| Arc::ptr_eq(&world, current))
             || Run::Map.source(self) != Some(session.source())
+            || session.display() != self.display
             || self.scripts.map_session.is_some()
         {
             self.status = "Overlay changed".into();
@@ -258,6 +270,11 @@ impl Studio {
         if !self.map.active || !session.owns(&self.map.overlay) || session.source() != self.map.data
         {
             self.stop_groovy_map();
+        } else if session.display() != self.display {
+            // A script may capture the original view in @Field initializers.
+            // Never mix those cached values with a different terrain view.
+            self.stop_groovy_map();
+            self.status = STOPPED.into();
         } else if session.stopped() {
             if let Some(error) = session.failure() {
                 self.status = error.to_owned();
@@ -308,20 +325,24 @@ impl Studio {
     }
 
     pub(super) fn trusted_sum(&self) -> Option<Statistics> {
-        let (source, stats) = self.scripts.total.as_ref()?;
-        (Run::Sum.source(self) == Some(source.as_str())).then_some(*stats)
+        let (source, display, stats) = self.scripts.total.as_ref()?;
+        (self.display == *display && Run::Sum.source(self) == Some(source.as_str()))
+            .then_some(*stats)
     }
 
     pub(super) fn accept_trusted_sum(
         &mut self,
         selection: Arc<Selection>,
         source: String,
+        display: Display,
         stats: Statistics,
     ) {
-        if Arc::ptr_eq(&selection, &self.selected) && Run::Sum.source(self) == Some(source.as_str())
+        if self.display == display
+            && Arc::ptr_eq(&selection, &self.selected)
+            && Run::Sum.source(self) == Some(source.as_str())
         {
             self.status = format!("{}   ·   {}", tr(SUM), stats.sum);
-            self.scripts.total = Some((source, stats));
+            self.scripts.total = Some((source, display, stats));
         } else {
             self.status = "Overlay changed".into();
         }

@@ -583,13 +583,6 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
         );
         return Ok(());
     }
-    let overlay = match overlay {
-        Some((overlay, Some((jar, source)))) => {
-            Some(overlay.with_trusted_groovy(jar, source, &world.layers)?)
-        }
-        Some((overlay, None)) => Some(overlay),
-        None => None,
-    };
     use mca_selector::tiles::{Display, VerticalView};
     let y = args.render_height.unwrap_or(319);
     let view = if args.render_caves {
@@ -606,6 +599,20 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
         shading: args.render_shade,
         water: args.render_water_shade,
         altitude: args.render_height_shade,
+    };
+    let overlay = match overlay {
+        Some((overlay, Some((jar, source)))) => {
+            // Java 2.9's image command disables slope and water shading for
+            // caves and single layers. Altitude shading is independent.
+            let mut script_view = display;
+            if args.render_caves || args.render_layer_only {
+                script_view.shading = false;
+                script_view.water = false;
+            }
+            Some(overlay.with_trusted_groovy(jar, source, &world.layers, script_view)?)
+        }
+        Some((overlay, None)) => Some(overlay),
+        None => None,
     };
     let selection = args.selection.as_deref().map(Selection::load).transpose()?;
     let (mut limit, destination) = if args.mode == Some(Mode::Import) {
