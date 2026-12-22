@@ -140,8 +140,38 @@ impl Interrupt {
     }
 }
 
+// Both launch modes run the same adapter. A normal build lets Groovy
+// compile it in the JVM. Release builders can embed one Java 21 class.
+#[cfg(precompiled_groovy)]
+const BRIDGE: Option<&[u8]> = Some(include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/McaSelectorBridge.class"
+)));
+#[cfg(not(precompiled_groovy))]
+const BRIDGE: Option<&[u8]> = None;
+
+fn adapter(cmd: &mut Command, jar: &Path, compiled: Option<&[u8]>) -> Option<tempfile::TempDir> {
+    // The JVM loads classes by name. Use a fresh directory per operation
+    // and keep it alive until the worker exits. Never stage user code or
+    // world data here. A full or unsuitable temp volume can use source mode.
+    if let Some(bytes) = compiled
+        && let Ok(dir) = tempfile::Builder::new().prefix("mca-bridge-").tempdir()
+        && dir.path().is_absolute()
+        && env::split_paths(dir.path()).eq([dir.path()])
+        && let Ok(paths) = env::join_paths([dir.path(), jar])
+        && std::fs::write(dir.path().join("McaSelectorBridge.class"), bytes).is_ok()
+    {
+        cmd.arg(paths).arg("McaSelectorBridge");
+        return Some(dir);
+    }
+    cmd.arg(jar)
+        .args(["groovy.ui.GroovyMain", "-e", include_str!("bridge.groovy")]);
+    None
+}
+
 #[derive(Debug)]
 struct Worker {
+    _adapter: Option<tempfile::TempDir>,
     process: Arc<Runtime>,
     tx: BufWriter<ChildStdin>,
     rx: BufReader<ChildStdout>,
@@ -215,15 +245,10 @@ impl Worker {
         }
         #[cfg(windows)]
         let job = job::Job::new().context("Create Java process job")?;
+        cmd.args(["-Xmx512m", "-Djava.awt.headless=true", "-cp"]);
+        let classes = adapter(&mut cmd, &path, BRIDGE);
         let mut process = cmd
-            .args(["-Xmx512m", "-Djava.awt.headless=true", "-cp"])
-            .arg(path)
-            .args([
-                "groovy.ui.GroovyMain",
-                "-e",
-                include_str!("bridge.groovy"),
-                hook.name(),
-            ])
+            .arg(hook.name())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -236,6 +261,7 @@ impl Worker {
             return Err(error.context("Assign Java process to script job"));
         }
         let mut worker = Self {
+            _adapter: classes,
             tx: BufWriter::new(process.stdin.take().expect("piped stdin")),
             rx: BufReader::new(process.stdout.take().expect("piped stdout")),
             process: Arc::new(Runtime {
@@ -609,6 +635,31 @@ pub fn filter_tracked(
 mod tests {
     use super::*;
     use fastnbt::{IntArray, nbt};
+
+    #[test]
+    fn adapter_directory_is_per_worker_and_contains_only_the_bridge() {
+        let jar = Path::new("editor.jar");
+        let mut cmd = Command::new("java");
+        assert!(adapter(&mut cmd, jar, None).is_none());
+        assert_eq!(cmd.get_args().nth(1).unwrap(), "groovy.ui.GroovyMain");
+        let class = BRIDGE.unwrap_or(b"placeholder");
+        let mut one = Command::new("java");
+        let mut two = Command::new("java");
+        let first = adapter(&mut one, jar, Some(class)).unwrap();
+        let second = adapter(&mut two, jar, Some(class)).unwrap();
+        let path = first.path().to_owned();
+        assert_ne!(path, second.path());
+        assert!(env::split_paths(one.get_args().next().unwrap()).eq([path.as_path(), jar]));
+        assert_eq!(one.get_args().nth(1).unwrap(), "McaSelectorBridge");
+        assert_eq!(std::fs::read_dir(&path).unwrap().count(), 1);
+        assert_eq!(
+            std::fs::read(path.join("McaSelectorBridge.class")).unwrap(),
+            class
+        );
+        drop(first);
+        assert!(!path.exists());
+        assert!(second.path().exists());
+    }
 
     #[test]
     fn only_bounded_filters_without_user_jvm_options_use_fast_startup() {

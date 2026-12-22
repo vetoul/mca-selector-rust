@@ -1,7 +1,9 @@
+mod build_bridge;
 #[path = "windows/icon.rs"]
 mod icon;
 
 fn main() {
+    build_bridge::prepare();
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=windows/icon.rs");
     println!("cargo:rerun-if-changed=Cargo.toml");

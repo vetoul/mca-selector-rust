@@ -58,6 +58,8 @@ dunce = { version = "1", optional = true }
 [build-dependencies]
 embed-resource = "3"
 png = "0.18"
+sha2 = "0.11"
+tempfile = "3"
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }

@@ -66,6 +66,8 @@ Use this option only for a jar and scripts you have reviewed and trust. **They r
 
 The desktop and CLI use the native engine by default. To run existing standalone Groovy programs with imports, shared fields and lifecycle hooks, supply a local [MCA Selector 2.9 jar](https://github.com/Querz/mcaselector/releases/tag/2.9) and Java via `JAVA_HOME` or `PATH`. This option uses the jar's [Apache Groovy](https://groovy-lang.org/) runtime and Querz chunk API. The ZIP does not include Java or the jar.
 
+Some builds include a [precompiled adapter](development.md#optional-groovy-precompilation) to reduce startup time. Each worker writes this one class to a fresh temporary folder and removes the folder on exit. The adapter receives the script and chunk data in memory. If the folder cannot be used, Java compiles the same adapter from source at startup.
+
 ### Desktop builds after preview 18
 
 Load a standalone script in the corresponding editor. Read the entire script before running it. Choose a JAR for each operation. Check the JAR and terrain folder shown in the warning. **Run once** authorizes a single operation. **Start Groovy** authorizes a live map session. Opening a file, viewing history, pressing Enter and applying a normal overlay never start Java.

@@ -19,6 +19,21 @@ The packaging script builds the GUI first. It embeds that executable’s SHA-256
 
 The packaging script enables thin link-time optimization for the console executable and uses one code generation unit for the application crate. This adds build time and can cause Cargo to rebuild dependencies on the first packaging run. The desktop and ordinary Cargo builds keep their usual settings. To reproduce CLI measurements, benchmark the executable extracted from the ZIP.
 
+## Optional Groovy precompilation
+
+Ordinary builds need no JDK. For faster startup of [trusted Groovy scripts](scripting.md#trusted-groovy-scripts), you can compile the adapter in `rust/src/bridge.groovy` when packaging. Use a JDK with Java 21 or newer and a trusted copy of the [MCA Selector 2.9 JAR](https://github.com/Querz/mcaselector/releases/tag/2.9). In a fresh PowerShell session, run
+
+```powershell
+$env:MCA_SELECTOR_BRIDGE_JAR = (Resolve-Path '.\mcaselector-2.9.jar').Path
+try {
+    ./scripts/package.ps1 -OutputDirectory target/development
+} finally {
+    Remove-Item Env:MCA_SELECTOR_BRIDGE_JAR
+}
+```
+
+The build checks the JAR's SHA-256 against `8e35eaa6a5119ce711b53530c22aaac531332e8fdffda2357d16eb6f52327267` before invoking the included Groovy compiler on a private copy. It embeds a single Java 21 class in each executable. The JDK and JAR stay out of the package. The setting only affects compilation. Users still choose and authorize their own local JAR for each operation.
+
 ## Project layout
 
 - `rust/src` contains the GPUI app, CLI and shared world operations.

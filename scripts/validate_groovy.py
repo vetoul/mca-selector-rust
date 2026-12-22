@@ -5,6 +5,7 @@ Requires Python 3.10+, NumPy, nbtlib and a compatible Java installation.
 """
 import argparse
 import io
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -126,12 +127,38 @@ def expect_failure(args, output, text=None):
         assert text in result.stderr, result.stderr[-900:]
 
 
+def check_adapter(root, world, trusted, script, precompiled):
+    """Inspect what Java loaded, including the fallback for an unusable class path."""
+    script.write_text("""import net.querz.mcaselector.io.mca.ChunkData
+int get(ChunkData data) {
+    def resource = ClassLoader.getSystemResource("McaSelectorBridge.class")
+    if (resource == null) return 3
+    File bridge = new File(resource.toURI())
+    assert bridge.parentFile.name.startsWith("mca-bridge-")
+    assert bridge.parentFile.list().toList() == [bridge.name]
+    return 7
+}
+""", encoding="utf-8")
+    for name, staged in (("worker temp", precompiled), ("temp" + os.pathsep + "fallback", False)):
+        directory = root / name
+        directory.mkdir()
+        env = dict(os.environ, TEMP=str(directory), TMP=str(directory), TMPDIR=str(directory))
+        result = subprocess.run([*trusted, "-m", "sum", "-w", world, "--overlay-type", "Script",
+                                 "--overlay-script", script], env=env, capture_output=True, timeout=60)
+        # The generated world contains three chunks.
+        assert result.returncode == 0 and result.stdout.strip() == (b"21" if staged else b"9"), result
+        assert not list(directory.glob("mca-bridge-*")), directory
+    print("Verified adapter loading, class path fallback and cleanup", flush=True)
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Run with assertions enabled")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=Path)
     parser.add_argument("jar", type=Path)
+    parser.add_argument("--adapter", choices=("source", "precompiled"),
+                        help="verify the build's adapter and automatic source fallback")
     args = parser.parse_args()
     exe, jar = args.exe.resolve(), args.jar.resolve()
     with tempfile.TemporaryDirectory(prefix="Groovy script checks ") as tmp:
@@ -162,6 +189,8 @@ void after() { assert calls.get() == 1024 }
         change = write("change three layers", CHANGE)
         overlay = write("visitor score", OVERLAY)
         trusted = [exe, "--trusted-groovy-jar", jar]
+        if args.adapter:
+            check_adapter(root, world, trusted, root / "adapter.groovy", args.adapter == "precompiled")
         out = root / "must not exist"
         # A file extension, query string or jar argument alone cannot switch
         # the application's expression runtime.
