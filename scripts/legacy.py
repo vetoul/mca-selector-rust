@@ -136,6 +136,8 @@ def generate(source):
             blocks.setdefault(name, []).extend(int(block) * 16 + value for value in values)
     legacy_states(blocks)
     biomes = json.loads((mappings / "registry/biome_name_to_id.json").read_text(encoding="utf8"))
+    # Minecraft's chunk converter includes this peak alongside 180 and 181.
+    biomes["minecraft:stony_peaks"] = 182
     transparent = json.loads((old / "heightmaps_legacy.json").read_text(encoding="utf8"))
     rows = [" ".join(map(str, sorted(set(transparent))))]
     rows.extend(f"B {name} " + " ".join(map(str, dict.fromkeys(values)))

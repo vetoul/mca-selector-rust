@@ -521,6 +521,31 @@ def run_client(root, command):
     return result.stdout
 
 
+def verify_saved_biomes(path, slots):
+    """Check the palettes that Minecraft itself wrote after the upgrade."""
+    seen = set()
+    for slot, _, raw in records(path):
+        tag = parse(raw)
+        # From 26.4, old chunks await conversion. The full-resolution
+        # biomes field may still be the temporary plains palette.
+        pending = int(tag["DataVersion"]) >= 5116
+        field = "noise_biomes" if pending else "biomes"
+        if pending:
+            assert tag["status"] == "minecraft:noise_biomes", (slot, tag["status"])
+            job = tag["retrogen"]
+            assert job["target_status"] == "minecraft:full"
+            assert "minecraft:biomes" in job["statuses_to_rerun"]
+        rows = [s for s in tag["sections"] if -4 <= s["Y"] < 20]
+        assert len(rows) == 24 and {int(s["Y"]) for s in rows} == set(range(-4, 20))
+        expected = "minecraft:stony_peaks" if slot % 2 else "minecraft:warm_ocean"
+        for row in rows:
+            grid = row[field]
+            assert grid["palette"] == [expected] and "data" not in grid, (slot, row["Y"], grid["palette"])
+        seen.add(slot)
+    assert seen == set(slots)
+    print(f"Verified all {len(seen) * 24} edited biome palettes after Minecraft's second save")
+
+
 def fastanvil(root, exe, fixture, command):
     """Upgrade only copies. The game opens its region files for writing."""
     import validate_anvil
@@ -541,7 +566,21 @@ def fastanvil(root, exe, fixture, command):
     edited = root / "gold" / REGION
     validate_anvil.verify(source, root / "repair" / REGION, edited)
     before = edited.read_bytes()
+
+    # Use disjoint selections so both numeric identifiers survive the second edit.
+    current = root / "gold"
+    for parity, number, target in [(0, 47, "ocean"), (1, 182, "biomes")]:
+        scope = root / f"{number}.csv"
+        chosen = [i for i in slots if i % 2 == parity]
+        assert chosen
+        scope.write_text("".join(f"0;0;{i % 32};{i // 32}\n" for i in chosen), encoding="ascii")
+        run(exe, "-m", "change", "-w", current, "-s", scope,
+            "--fields", f"Biome={number}", "-o", root / target)
+        current = root / target
+    saved = (current / REGION).read_bytes()
     log = run_client(root, [*command, "--fastanvil"])
+    verify_saved_biomes(root / "resaved" / REGION.name, slots)
+    assert (current / REGION).read_bytes() == saved
     assert "FastAnvil verified 225 chunks, 1546603 replacements" in log
     assert source.read_bytes() == fixture.read_bytes() == payload
     assert edited.read_bytes() == before

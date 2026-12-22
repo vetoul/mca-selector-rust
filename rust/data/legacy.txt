@@ -557,6 +557,7 @@ M snowy_taiga_mountains 158
 M snowy_tundra 12
 M soul_sand_valley 170
 M stone_shore 25
+M stony_peaks 182
 M sunflower_plains 129
 M swamp 6
 M swamp_hills 134

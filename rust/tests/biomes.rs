@@ -61,6 +61,8 @@ fn write_and_select_numeric_ids_across_the_palette_transition() -> Result<()> {
         ("164", 164, "shattered_savanna_plateau", "windswept_savanna"),
         ("12", 12, "snowy_tundra", "snowy_plains"),
         ("18", 18, "wooded_hills", "forest"),
+        ("182", 182, "stony_peaks", "stony_peaks"),
+        ("stony_peaks", 182, "stony_peaks", "stony_peaks"),
         (
             "old_growth_pine_taiga",
             32,
@@ -96,18 +98,62 @@ fn write_and_select_numeric_ids_across_the_palette_transition() -> Result<()> {
 }
 
 #[test]
+fn deep_warm_ocean_merges_after_the_main_biome_renames() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("source");
+    let dest = dir.path().join("copy");
+    let versions = [2834, 2838, 2842, 2843, 2860];
+    let mut records = numeric(1).to_vec();
+    records.extend(versions.map(|v| palette(v, "minecraft:plains")));
+    let world = write(&source, &records)?;
+    let changes = Changes::parse("Biome=47", false)?;
+    let all = Selection {
+        inverted: true,
+        ..Default::default()
+    };
+    apply(&world, &all, Edit::Change(&changes), &dest)?;
+    let edited = World::open(&dest)?;
+    let mut expected = numeric(47).to_vec();
+    expected.extend(versions.map(|v| {
+        let name = if v < 2843 {
+            "minecraft:deep_warm_ocean"
+        } else {
+            "minecraft:warm_ocean"
+        };
+        palette(v, name)
+    }));
+    for (i, tag) in expected.iter().enumerate() {
+        assert_eq!(read(&edited, i)?, *tag);
+        assert_eq!(read(&world, i)?, records[i]);
+    }
+    for (id, count) in [
+        ("47", 7),
+        ("44", 2),
+        ("deep_warm_ocean", 5),
+        ("warm_ocean", 2),
+    ] {
+        let hits = Query::parse(&format!("Biome = {id}"))?.run(&edited, None)?;
+        assert_eq!(edited.count_selected(&hits), count, "{id}");
+    }
+    Ok(())
+}
+
+#[test]
 fn unknown_numeric_biomes_cannot_publish_but_custom_palettes_stay_literal() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let world = write(
         &dir.path().join("src"),
-        &[palette(3465, "minecraft:plains")],
+        &[
+            palette(2834, "minecraft:plains"),
+            palette(3465, "minecraft:plains"),
+        ],
     )?;
     let all = Selection {
         inverted: true,
         ..Default::default()
     };
     let out = dir.path().join("out");
-    for bad in ["Biome=47", "Biome=-1", "Biome=245"] {
+    for bad in ["Biome=176", "Biome=-1", "Biome=245"] {
         let changes = Changes::parse(bad, false)?;
         assert!(apply(&world, &all, Edit::Change(&changes), &out).is_err());
         assert!(!out.exists());
@@ -115,7 +161,8 @@ fn unknown_numeric_biomes_cannot_publish_but_custom_palettes_stay_literal() -> R
     let good = Changes::parse("Biome='example:mountains'", false)?;
     apply(&world, &all, Edit::Change(&good), &out)?;
     let edited = World::open(&out)?;
-    assert_eq!(read(&edited, 0)?, palette(3465, "example:mountains"));
+    assert_eq!(read(&edited, 0)?, palette(2834, "example:mountains"));
+    assert_eq!(read(&edited, 1)?, palette(3465, "example:mountains"));
     assert!(
         Query::parse("Biome contains 3")?
             .run(&edited, None)?

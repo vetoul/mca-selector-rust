@@ -145,29 +145,29 @@ pub fn palette_biome(name: &str, version: i64) -> Option<&str> {
 }
 
 pub fn biome_name(id: i32, version: i64) -> Option<&'static str> {
+    // The numeric invalid sentinel has no corresponding palette entry.
+    if id == -1 {
+        return None;
+    }
     if version < 2838 {
         return REGISTRY.names.get(&id).copied();
-    }
-    // There is no named, modern vanilla equivalent for the invalid
-    // sentinel or the unused deep warm ocean. Never write an invented key.
-    if matches!(id, -1 | 47) {
-        return None;
     }
     if let Some(&(name, _)) = RENAMED_BIOMES.iter().find(|(_, ids)| ids.contains(&id)) {
         return Some(name);
     }
     let base = match id {
-        15 => 14,       // mushroom fields
-        17 | 130 => 2,  // desert
-        18 => 4,        // forest
-        19 | 133 => 5,  // taiga
-        22 | 149 => 21, // jungle
-        28 => 27,       // birch forest
-        31 | 158 => 30, // snowy taiga
-        39 | 167 => 37, // badlands
-        134 => 6,       // swamp
-        157 => 29,      // dark forest
-        169 => 168,     // bamboo jungle
+        15 => 14,                    // mushroom fields
+        17 | 130 => 2,               // desert
+        18 => 4,                     // forest
+        19 | 133 => 5,               // taiga
+        22 | 149 => 21,              // jungle
+        28 => 27,                    // birch forest
+        31 | 158 => 30,              // snowy taiga
+        39 | 167 => 37,              // badlands
+        47 if version >= 2843 => 44, // deep warm ocean merged into warm ocean
+        134 => 6,                    // swamp
+        157 => 29,                   // dark forest
+        169 => 168,                  // bamboo jungle
         _ => id,
     };
     REGISTRY.names.get(&base).copied()

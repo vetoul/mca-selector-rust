@@ -231,10 +231,11 @@ def main():
         registries = create(world, args.registries)
         original = (world / REGION).read_bytes()
         seen = set()
-        for number in sorted(ids):
+        assert 47 in ids and 182 in ids and -1 in ids and 245 not in ids
+        for number in sorted(ids | {245}):
             out = base / f"result{number}"
             command = [args.exe, "-m", "change", "-w", world, "--fields", f"Biome={number}", "-o", out]
-            if number in (-1, 47):
+            if number in (-1, 245):
                 result = subprocess.run(command, timeout=30, capture_output=True)
                 assert result.returncode and b"No biome name" in result.stderr and not out.exists()
                 continue
@@ -246,13 +247,17 @@ def main():
                 actual = parse(after[2])
                 name, = actual["sections"][0]["biomes"]["palette"]
                 assert name.startswith("minecraft:") and name[10:] in registries[i], (number, name)
+                if number == 47:
+                    assert name == "minecraft:warm_ocean"
+                elif number == 182:
+                    assert name == "minecraft:stony_peaks"
                 expected["sections"][0]["biomes"]["palette"][0] = nbt.String(name)
                 assert canonical(actual) == canonical(expected)
                 seen.add((number, i))
             csv = base / f"check{number}.csv"
             run(args.exe, "-m", "select", "-w", out, "-q", f"Biome = {number}", "-o", csv)
             assert sorted(csv.read_text().splitlines()) == [f"0;0;{i};0" for i in registries]
-        assert len(seen) == (len(ids) - 2) * len(registries)
+        assert len(seen) == (len(ids) - 1) * len(registries)
         print(f"Verified {len(seen)} versioned biome writes and selections and two rejected IDs")
         if args.jar:
             java = base / "java"

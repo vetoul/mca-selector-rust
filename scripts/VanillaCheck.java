@@ -134,7 +134,7 @@ class VanillaCheck {
         var slots = Files.readAllLines(Path.of("full.txt"));
         check(slots.size() == 225, slots.size());
         try (var source = region(Path.of("input/region"));
-             var edited = region(Path.of("gold/region"));
+             var edited = region(Path.of("biomes/region"));
              var saved = region(Files.createDirectory(Path.of("resaved")))) {
             for (String slot : slots) {
                 int i = Integer.parseInt(slot);
