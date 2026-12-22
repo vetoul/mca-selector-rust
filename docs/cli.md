@@ -50,6 +50,14 @@ Run `mca-selector-cli.exe` from the Windows package. Commands with `-m` run inde
 * A legacy bed without a saved dimension belongs to the Overworld. The personal spawn filter does not include the shared world spawn. Player hits require terrain. Check positive matches before using `!contains`, which can select the whole map when no player matches the chosen dimension.
 * CSV uses the original semicolon-separated format with optional `inverted` header. `--radius` expands a finite selection by up to 128 chunks.
 
+## Delete chunks
+
+`-m delete -w WorldCopy -s trim.csv -o Trimmed` writes a new world without the selected chunks. By default, structure links in surviving chunks stay unchanged.
+
+In builds after Preview 18, add `--prune-structure-references` to remove links to deleted terrain within eight chunks on each axis, including diagonals across region boundaries. For example, if you remove a village start, a neighboring chunk drops its reference to that start. The blocks in the neighbor stay put. This option preserves links to positions that were already vacant and links outside that range. Invalid reference data in the affected neighbors stops the operation before the copy is published.
+
+To remove the rest of a structure as well, use **Include structure pieces** and review the expanded selection before deleting.
+
 ## Import and swap
 
 * Import fills absent chunks unless `--overwrite` is specified. Use `--source-selection` for the source and `--selection` to restrict destinations. The two dimensions can be set independently with `--source-dimension` and `--dimension`. X and Z offsets are in chunks.

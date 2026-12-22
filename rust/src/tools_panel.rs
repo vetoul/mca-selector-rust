@@ -150,6 +150,16 @@ impl Studio {
                 .child(divider())
                 .child(button(
                     cx,
+                    "Remove chunks and links",
+                    Action::Job(Command::DeleteLinked),
+                    false,
+                ))
+                .child(hint(
+                    "Saves a copy without selected chunks or nearby structure links to them.",
+                ))
+                .child(divider())
+                .child(button(
+                    cx,
                     if self.count == 0 {
                         "Compact world"
                     } else {

@@ -180,6 +180,7 @@ def verify_connected(exe, src, work):
     links = [{src_slot, starts[key]} for src_slot, key in references if key in starts]
     assert links
     verify_swaps(exe, src, work, starts, references)
+    verify_deletions(exe, src, work, starts, references)
 
     def row(slot):
         return f"0;0;{slot % 32};{slot // 32}"
@@ -200,6 +201,50 @@ def verify_connected(exe, src, work):
     reject = subprocess.run([exe.resolve(), "-m", "change", "-w", src, "--include-structure-pieces",
                              "--fields", "InhabitedTime=7", "-o", dest], capture_output=True)
     assert reject.returncode and b"require select mode" in reject.stderr and not dest.exists()
+
+
+def verify_deletions(exe, src, work, starts, references):
+    """Check sparse, grouped and inverted deletions against the recorded links."""
+    before = {i: (stamp, raw) for i, stamp, raw in records(src / REGION)}
+    selected = sorted(set(starts.values()))
+    removed = changed = intact = 0
+    for n, slots in enumerate([selected[:1], selected[1::2], selected]):
+        deleted = set(slots)
+        inverted = n == 2
+        listed = sorted(before.keys() - deleted) if inverted else slots
+        csv = work / "delete.csv"
+        csv.write_text(("inverted\n" if inverted else "") +
+                       "".join(f"0;0;{i % 32};{i // 32}\n" for i in listed))
+        out = work / f"pruned-{n}"
+        subprocess.run([exe.resolve(), "-m", "delete", "--prune-structure-references",
+                        "-w", src, "-s", csv, "-o", out], check=True, stdout=subprocess.DEVNULL)
+        deleted_ids = {((i // 32) << 32) | (i % 32) for i in deleted}
+        affected = {i for i, (_, ref) in references if ref in deleted_ids}
+        after = {i: (stamp, raw) for i, stamp, raw in records(out / REGION)}
+        assert after.keys() == before.keys() - deleted
+        for i, (stamp, raw) in after.items():
+            old_stamp, old_raw = before[i]
+            assert stamp == old_stamp
+            if i not in affected:
+                assert raw == old_raw
+                intact += 1
+                continue
+            old, new = parse(old_raw), parse(raw)
+            original = old["structures"].pop("References")
+            current = new["structures"].pop("References")
+            assert original.keys() == current.keys()
+            for name, ids in original.items():
+                keep = [int(ref) for ref in ids if int(ref) not in deleted_ids]
+                assert type(current[name]) is nbtlib.LongArray
+                assert list(current[name]) == keep
+                removed += len(ids) - len(keep)
+            left, right = io.BytesIO(), io.BytesIO()
+            old.write(left)
+            new.write(right)
+            assert left.getvalue() == right.getvalue()
+            changed += 1
+    assert removed and changed and intact
+    print(f"Verified 3 deletions, {removed} removed links, {changed} neighbors, {intact} intact records")
 
 
 def verify_swaps(exe, src, work, starts, references):

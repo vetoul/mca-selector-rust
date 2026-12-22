@@ -195,6 +195,8 @@ On Windows, Ctrl+C copies a selection as CSV with a local reference for pasting 
 
 On Windows, **Tools → Copy for Java** places a single MCA Selector 2.9 selection on the clipboard. It includes the local paths of the source dimension's region, POI and entity folders. Only use it when you intend to share those paths. In the Java editor, paste as usual. For the other direction, copy in Java and use **Tools → Paste from Java**. Select the matching source world or dimension when prompted. Rust decodes region masks and ignores all incoming path data. It bounds the selection to generated terrain, then lets you position the import. The Java format is limited to 32 MiB and 200,000 regions. Use selection CSV for other releases and larger transfers.
 
+**Ctrl+D** saves a copy without the selected chunks. In builds after Preview 18, **Tools → Remove chunks and links** also removes [nearby structure references](cli.md#delete-chunks) to those chunks. A village can still have houses outside your selection. Use **Include structure pieces** first if you want to include them.
+
 For a two-chunk swap, **Ctrl+M** changes only the selected chunks. **Tools → Swap with structure links** also updates references in neighboring chunks in the new copy. Blocks in those neighbors stay in place. To move an entire build, use **Include structure pieces**, check the selection and copy the chunks together.
 
 See [import behavior](cli.md#import-and-swap) for vertical slices, structures, entity IDs and dimension changes.

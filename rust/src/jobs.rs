@@ -254,6 +254,7 @@ pub enum Command {
     ExportMatches,
     TrimMatches,
     Delete,
+    DeleteLinked,
     Image(tiles::PngScale),
     Source,
     Paste,
@@ -302,7 +303,7 @@ impl Command {
             Self::Save => "Saving selection…",
             Self::Image(_) => "Writing image…",
             Self::TrimMatches => "Creating copy without matches…",
-            Self::Delete => "Creating copy without selection…",
+            Self::Delete | Self::DeleteLinked => "Creating copy without selection…",
             Self::ExportMatches => "Copying matching chunks…",
             Self::Export => "Copying selected chunks…",
             Self::Source => "Reading import source…",
@@ -604,7 +605,7 @@ pub fn run(
                 _ => tr("Compacted world"),
             })
             .save_file(),
-        Command::Delete => dialog
+        Command::Delete | Command::DeleteLinked => dialog
             .set_title(tr(
                 "Choose a new directory for the world without selected chunks",
             ))
@@ -664,6 +665,7 @@ pub fn run(
                 &path,
             )?;
         }
+        Command::DeleteLinked => job.save_copy(&w, &selection, Edit::DeleteLinked, &path)?,
         Command::Delete | Command::TrimMatches => {
             job.save_copy(&w, &selection, Edit::Delete, &path)?
         }

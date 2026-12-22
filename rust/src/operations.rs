@@ -19,6 +19,8 @@ use std::{
 
 #[path = "layer_writer.rs"]
 mod layer_writer;
+#[path = "structure_delete.rs"]
+mod structure_delete;
 #[path = "structure_swap.rs"]
 mod structure_swap;
 pub use crate::write_progress::{Phase, WriteProgress};
@@ -26,6 +28,8 @@ pub use crate::write_progress::{Phase, WriteProgress};
 pub enum Edit<'a> {
     Export,
     Delete,
+    /// Also remove nearby references to terrain records deleted in this copy.
+    DeleteLinked,
     Compact,
     Import {
         source: &'a World,
@@ -186,13 +190,21 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
         return Ok(None);
     }
     let mut base = maybe_open(world, layer, r)?;
+    let prune = if layer == "region" && matches!(edit, Edit::DeleteLinked) {
+        let kept = mask(&base).intersect(selected.inverted());
+        structure_delete::boundary(&world.regions, selection, r, kept)
+    } else {
+        Mask::default()
+    };
     let untouched = match edit {
         Edit::Export => false,
         Edit::Compact => selected.is_empty(),
         Edit::Change(changes) => {
             mask(&base).intersect(selected).is_empty() || !changes.applies_to(layer)
         }
-        Edit::Delete => mask(&base).intersect(selected).is_empty(),
+        Edit::Delete | Edit::DeleteLinked => {
+            prune.is_empty() && mask(&base).intersect(selected).is_empty()
+        }
         Edit::Import { .. } | Edit::Paste { .. } | Edit::Swap | Edit::SwapLinked => {
             transfer
                 .context("Missing transfer plan")?
@@ -235,7 +247,7 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
     let partial = sections.is_some_and(|s| !s.all());
     match edit {
         Edit::Export => keep = keep.intersect(selected),
-        Edit::Delete => keep = keep.intersect(selected.inverted()),
+        Edit::Delete | Edit::DeleteLinked => keep = keep.intersect(selected.inverted()),
         _ => {
             if let Some(plan) = transfer {
                 let targets = plan.targets.mask(r);
@@ -289,7 +301,7 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
     // These edits only rewrite slots from a single source, so the header
     // can retain the logical coordinates while we read sequentially.
     let order = match (&base, edit) {
-        (Some(file), Edit::Change(_) | Edit::Tags(_) | Edit::Delete) => {
+        (Some(file), Edit::Change(_) | Edit::Tags(_) | Edit::Delete | Edit::DeleteLinked) => {
             rayon::iter::Either::Left(file.scan_order(keep))
         }
         _ => rayon::iter::Either::Right(0..1024),
@@ -376,6 +388,14 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
         } else if let Some(plan) = links.filter(|plan| plan.contains(destination)) {
             let codec = reader.decode(j, &mut buf, &mut nbt)?;
             if plan.apply(destination, &mut nbt)? {
+                writer.encode(&mut buf, &nbt, codec)?;
+                new_record = true;
+            }
+        } else if prune.contains(i) {
+            let codec = reader.decode(j, &mut buf, &mut nbt)?;
+            if structure_delete::prune(&world.regions, selection, destination, &mut nbt)
+                .with_context(|| format!("Checking structure links in {destination:?}"))?
+            {
                 writer.encode(&mut buf, &nbt, codec)?;
                 new_record = true;
             }

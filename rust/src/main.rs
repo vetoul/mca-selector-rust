@@ -144,6 +144,9 @@ struct Args {
     /// In swap mode, move structure links in neighboring chunks with their starts.
     #[arg(long, requires = "mode")]
     move_structure_references: bool,
+    /// In delete mode, remove nearby structure links to deleted chunks.
+    #[arg(long, requires = "mode")]
+    prune_structure_references: bool,
     /// In select mode only, add all chunks linked via matching structure starts.
     #[arg(long, requires = "mode")]
     include_structures: bool,
@@ -302,6 +305,10 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
     anyhow::ensure!(
         !args.move_structure_references || args.mode == Some(Mode::Swap),
         "--move-structure-references requires swap mode"
+    );
+    anyhow::ensure!(
+        !args.prune_structure_references || args.mode == Some(Mode::Delete),
+        "--prune-structure-references requires delete mode"
     );
     anyhow::ensure!(
         !(args.include_structures
@@ -685,7 +692,14 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
             limits.writers(),
             output_layers,
         )?,
-        Some(Mode::Delete) => apply(&world, &selected, Edit::Delete, output()?)?,
+        Some(Mode::Delete) => {
+            let edit = if args.prune_structure_references {
+                Edit::DeleteLinked
+            } else {
+                Edit::Delete
+            };
+            apply(&world, &selected, edit, output()?)?;
+        }
         Some(Mode::Compact) => apply(&world, &selected, Edit::Compact, output()?)?,
         Some(Mode::Import) => apply(
             &world,

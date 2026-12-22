@@ -110,6 +110,23 @@ impl ReferenceTable {
         if self.arrays == *next {
             return Ok(false);
         }
+        self.write(data, next)
+    }
+
+    pub(crate) fn retain(mut self, data: &mut Vec<u8>, keep: impl Fn(i64) -> bool) -> Result<bool> {
+        let mut changed = false;
+        for ids in self.arrays.values_mut() {
+            let len = ids.len();
+            ids.retain(|&id| keep(id));
+            changed |= ids.len() != len;
+        }
+        if !changed {
+            return Ok(false);
+        }
+        self.write(data, &self.arrays)
+    }
+
+    fn write(&self, data: &mut Vec<u8>, next: &References) -> Result<bool> {
         let mut bytes = Vec::new();
         if let Some(parent) = self.insert {
             match parent {
@@ -141,7 +158,7 @@ impl ReferenceTable {
             data.len() - self.payload.len() + bytes.len() <= LIMIT,
             "structure references exceed chunk limit"
         );
-        data.splice(self.payload, bytes);
+        data.splice(self.payload.clone(), bytes);
         Ok(true)
     }
 }
