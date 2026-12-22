@@ -1,8 +1,9 @@
 """Time one reviewed filter on a fresh fixture, including process startup.
 
-Requires a trusted MCA Selector 2.9 JAR, Java, nbtlib and NumPy. No existing
-world or user script is accepted. Each implementation uses the same script,
-JDK (when needed), terrain, processing limit and unique output path.
+Requires a trusted MCA Selector 2.9 JAR, Java, nbtlib and NumPy. The only external
+terrain accepted is a pair of pinned public rust-anvil samples. Each program
+uses the same script, JDK (when needed), terrain and worker counts. Each
+run writes a separate output file.
 """
 import argparse
 import csv
@@ -21,6 +22,28 @@ boolean filter(ChunkData data) {
     return data.region().getData().getLong("InhabitedTime") < 1200
 }
 """
+
+
+# The two pinned regions straddle the move of chunk fields out of Level.
+ANVIL_FILTER = """import net.querz.mcaselector.io.mca.ChunkData
+boolean filter(ChunkData data) {
+    def root = data.region().getData();
+    def level = root.getCompoundTag("Level");
+    return (level != null && level.getLong("InhabitedTime") >= 900)
+        || (level == null && root.getLong("InhabitedTime") >= 120000);
+}
+"""
+
+
+def anvil_fixture(assets, terrain):
+    """Only copy the two pinned public test regions, never an arbitrary save."""
+    from validate_rust_anvil import SAMPLES, stage_sample
+
+    expected = set()
+    for sample in SAMPLES:
+        _, coords = stage_sample(assets, terrain, *sample)
+        expected.update(coords)
+    return len(SAMPLES) * 1024, expected, ANVIL_FILTER
 
 
 def snapshot(root):
@@ -55,17 +78,24 @@ def run(command, output, env, expected, measure_peak):
     return elapsed, peak
 
 
-def trials(args, root, writer):
-    terrain = root / "terrain"
+def fixture(args, root, terrain):
+    if args.rust_anvil:
+        return anvil_fixture(args.rust_anvil, terrain)
     subprocess.run([args.cli, "-m", "fixture", "--side", str(args.side), "--terrain", "-o", terrain],
                    cwd=root, check=True, timeout=180, capture_output=True)
-    original = snapshot(terrain)
     # InhabitedTime is generated from absolute coordinates in fixture.rs.
     low = -(args.side // 2) * 32
     axis = range(low, low + args.side * 32)
     expected = {(x, z) for x in axis for z in axis if (193 * x + 317 * z) % 12000 < 1200}
+    return len(axis) ** 2, expected, FILTER
+
+
+def trials(args, root, writer):
+    terrain = root / "terrain"
+    count, expected, script = fixture(args, root, terrain)
+    original = snapshot(terrain)
     program = root / "visits.groovy"
-    program.write_text(FILTER, encoding="utf-8")
+    program.write_text(script, encoding="utf-8")
     source = program.read_bytes()
     java = java_runtime()
     env = os.environ.copy()
@@ -83,7 +113,7 @@ def trials(args, root, writer):
     names = list(commands)
     times = {name: [] for name in names}
     memory = {name: [] for name in names}
-    print(f"{len(axis) ** 2:,} chunks, {len(expected):,} expected matches")
+    print(f"{count:,} chunks, {len(expected):,} expected matches")
     # One warmup excluded from medians, then equal turns in each position.
     for turn in range(1 + args.cycles * len(names)):
         for slot, name in enumerate(names):
@@ -110,7 +140,9 @@ def main():
     parser.add_argument("jar", type=Path, help="trusted local MCA Selector 2.9 JAR")
     parser.add_argument("csv", type=Path, help="new output file for individual trials")
     parser.add_argument("--previous", type=Path, help="optional earlier Rust CLI with Groovy support")
-    parser.add_argument("--side", type=int, default=4)
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument("--side", type=int, default=4)
+    inputs.add_argument("--rust-anvil", type=Path, help="pinned rust-anvil assets directory")
     parser.add_argument("--cycles", type=int, default=1)
     args = parser.parse_args()
     if not 1 <= args.side <= 16 or args.cycles < 1:

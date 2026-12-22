@@ -233,7 +233,11 @@ cargo test --release --locked --bin mca-selector compact_trusted_scripts -- --ig
 
 Use `python scripts/benchmark_scripts.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar trials.csv` for a single-threaded comparison of the native filter, Java 2.9 and the trusted Groovy adapter. Add `--previous OLD_CLI` to include an earlier adapter. The benchmark creates 16,384 chunks and checks all 1,634 expected matches and the source files after every run. It rotates execution order and excludes the first round from medians. Timings include process startup. Peak working sets cover only the two single-process paths.
 
+For the two public rust-anvil regions described below, add `--rust-anvil ASSETS_DIRECTORY` to the script benchmark. It verifies both file hashes and runs only on temporary copies. The filter selects chunks with at least 900 ticks in the older `Level` compound or 120,000 ticks in the newer root format. The independent NBT reader checks all 2,048 coordinates and expects 82 and 814 matches respectively.
+
 Run `python scripts/validate_groovy.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar` with a trusted jar to exercise the optional runtime. The verifier creates its own temporary scripts and worlds. It compares world directories, UUIDs, split input folders, imports and edits to three NBT layers with Java 2.9. It also checks Unicode paths, dimension switches, absent sidecar directories, an overlay sum, a region gate and late failures.
+
+Add `--adapter precompiled` for a [precompiled build](development.md#optional-groovy-precompilation) or `--adapter source` for an ordinary build. This verifies which adapter the JVM loaded, checks that the temporary folder contains just one class, and checks cleanup on exit. A second run uses a temporary path containing the Java class path separator to exercise the source fallback.
 
 Run `python scripts/validate_scripts.py "target/package/MCA Selector/mca-selector-cli.exe" PATH_TO_MCA_SELECTOR_2.9.jar` for six inline filters, file-based filtering, typed NBT edits, unselected payload checks and a scripted image comparison on generated data. A four-region fixture also verifies 512 selected chunks, 1,024 changed chunks and three untouched files for the region callback. Only temporary copies receive edits.
 

@@ -13,7 +13,6 @@ from pathlib import Path
 import tempfile
 
 import nbtlib
-from PIL import Image
 
 from validate_anvil import parse, records
 from validate_scripts import canonical, run
@@ -25,20 +24,33 @@ SAMPLES = [
 ]
 
 
-def inspect(path, rx, rz, threshold):
-    rows, slots = set(), set()
-    for i, _, raw in records(path):
+def stage_sample(assets, src, rx, rz, threshold, count, digest):
+    """Verify a pinned region, copy it and calculate exact matches independently."""
+    relative = Path("region") / f"r.{rx}.{rz}.mca"
+    data = (assets / relative.name).read_bytes()
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError(f"Expected the pinned rust-anvil sample for {relative.name}")
+    (src / relative).parent.mkdir(parents=True, exist_ok=True)
+    (src / relative).write_bytes(data)
+    coords = set()
+    total = 0
+    for i, _, raw in records(src / relative):
+        total += 1
         chunk = parse(raw)
         level = chunk.get("Level", chunk)
         x, z = rx * 32 + i % 32, rz * 32 + i // 32
-        assert (level["xPos"], level["zPos"]) == (x, z)
+        if (level["xPos"], level["zPos"]) != (x, z):
+            raise ValueError(f"Unexpected coordinates in {relative} at {i}")
         if level["InhabitedTime"] >= threshold:
-            rows.add(f"{rx};{rz};{x};{z}")
-            slots.add(i)
-    return rows, slots
+            coords.add((x, z))
+    if total != 1024 or len(coords) != count:
+        raise ValueError(f"Unexpected chunk or match count in {relative}")
+    return relative, coords
 
 
 def check_map(root, src, scope, tool, name, threshold, expected):
+    from PIL import Image
+
     cache = root / f"{name}-cache"
     cache.mkdir()
     os.environ.update(APPDATA=str(cache), LOCALAPPDATA=str(cache))
@@ -81,23 +93,19 @@ def check_writes(root, src, relative, rust, slots):
 
 
 def verify(args, root, rust, java, rx, rz, threshold, count, digest):
-    relative = Path("region") / f"r.{rx}.{rz}.mca"
-    original = args.assets / relative.name
-    data = original.read_bytes()
-    assert hashlib.sha256(data).hexdigest() == digest, original
     src = root / "input"
-    (src / relative).parent.mkdir(parents=True)
-    (src / relative).write_bytes(data)
+    relative, coords = stage_sample(args.assets, src, rx, rz, threshold, count, digest)
     scope = root / "all.csv"
     scope.write_text(f"{rx};{rz}\n", encoding="ascii")
-    expected, slots = inspect(src / relative, rx, rz, threshold)
-    assert len(slots) == count
+    expected = {f"{rx};{rz};{x};{z}" for x, z in coords}
+    slots = {(z % 32) * 32 + x % 32 for x, z in coords}
     pixels = check_map(root, src, scope, rust, "rust", threshold, expected)
     if java:
         reference = check_map(root, src, scope, java, "java", threshold, expected)
         assert reference == pixels, f"{relative} differs from Java"
     check_writes(root, src, relative, rust, slots)
-    assert original.read_bytes() == (src / relative).read_bytes() == data
+    data = (src / relative).read_bytes()
+    assert (args.assets / relative.name).read_bytes() == data and hashlib.sha256(data).hexdigest() == digest
     print(relative.name, count, "edits,", 1024 - count, "untouched, 1024 verified after compaction and repair,",
           "262144 matching RGBA pixels" if java else "rendered without Java comparison")
 
