@@ -99,6 +99,7 @@ pub enum Update {
         mca_selector::overlay::Overlay,
         mca_selector::overlay::Statistics,
     ),
+    TrustedSum(Arc<Selection>, String, mca_selector::overlay::Statistics),
     Script(ScriptTarget, ScriptDraft, PathBuf, String, Result<()>),
     SavedScript(ScriptTarget, String, PathBuf, Result<()>),
     ScriptList(ScriptTarget, Vec<PathBuf>),
@@ -203,7 +204,7 @@ pub struct OutputJob {
 }
 
 impl OutputJob {
-    fn save_copy(
+    pub(crate) fn save_copy(
         &self,
         world: &World,
         selection: &Selection,
@@ -281,7 +282,7 @@ impl ChangeScope {
         }
     }
 
-    fn target(self, selection: Arc<Selection>) -> Arc<Selection> {
+    pub(crate) fn target(self, selection: Arc<Selection>) -> Arc<Selection> {
         match self {
             Self::Selected => selection,
             // Include entity and POI records even where terrain is absent,
@@ -494,6 +495,18 @@ pub fn index(
     unreachable!("only read commands index a world")
 }
 
+pub(crate) fn change_destination(world: &World, scope: ChangeScope) -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title(format!(
+            "{}   ·   {}   ·   {}",
+            tr("Save edited copy"),
+            tr(scope.label()),
+            world.dimensions[world.dimension].0
+        ))
+        .set_file_name(tr("Edited world"))
+        .save_file()
+}
+
 pub fn run(
     action: Command,
     world: Option<Arc<World>>,
@@ -593,15 +606,7 @@ pub fn run(
             .set_title(tr("Choose a new directory name for selected chunks"))
             .set_file_name(tr("Selected chunks"))
             .save_file(),
-        Command::Change(scope) => dialog
-            .set_title(format!(
-                "{}   ·   {}   ·   {}",
-                tr("Save edited copy"),
-                tr(scope.label()),
-                w.dimensions[w.dimension].0
-            ))
-            .set_file_name(tr("Edited world"))
-            .save_file(),
+        Command::Change(scope) => change_destination(&w, scope),
         Command::Paste | Command::Swap | Command::SwapLinked | Command::Compact => dialog
             .set_title(tr("Save as a new world outside the original"))
             .set_file_name(match action {

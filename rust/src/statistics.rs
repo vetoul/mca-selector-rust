@@ -1,7 +1,7 @@
 //! Sum the active overlay on generated chunks in the current selection.
 //! Results are tied to both the selection and the configured metric.
 use super::*;
-use mca_selector::overlay::{Overlay, Statistics};
+use mca_selector::overlay::Statistics;
 
 impl Studio {
     pub(super) fn sum_selection(&mut self) {
@@ -44,13 +44,18 @@ impl Studio {
         if let Some((overlay, stats)) = &self.statistics
             && self.map.current().as_ref() == Some(overlay)
         {
-            panel = panel.child(summary(overlay, *stats, cx));
+            panel = panel.child(summary(overlay.metric, *stats, Action::CopySum, cx));
         }
         panel
     }
 }
 
-fn summary(overlay: &Overlay, stats: Statistics, cx: &mut Context<Studio>) -> Div {
+pub(super) fn summary(
+    metric: mca_selector::overlay::Metric,
+    stats: Statistics,
+    copy: Action,
+    cx: &mut Context<Studio>,
+) -> Div {
     div()
         .flex()
         .flex_col()
@@ -64,7 +69,7 @@ fn summary(overlay: &Overlay, stats: Statistics, cx: &mut Context<Studio>) -> Di
                 .text_size(px(12.))
                 .child(format!(
                     "{}   ·   {} {}",
-                    ui_language::metric_label(overlay.metric),
+                    ui_language::metric_label(metric),
                     formatted(stats.count),
                     tr(if stats.count == 1 { "chunk" } else { "chunks" })
                 )),
@@ -90,5 +95,5 @@ fn summary(overlay: &Overlay, stats: Statistics, cx: &mut Context<Studio>) -> Di
                 .text_size(px(12.))
                 .child(format!("{}   {}", tr("MAXIMUM"), stats.max)),
         )
-        .child(button(cx, "Copy total", Action::CopySum, false))
+        .child(button(cx, "Copy total", copy, false))
 }

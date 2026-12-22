@@ -60,6 +60,8 @@ mod panel_scroll;
 mod placement_preview;
 #[path = "script_files.rs"]
 mod script_files;
+#[path = "trusted_scripts.rs"]
+mod trusted_scripts;
 use panel_scroll::Panel as ScrollPanel;
 #[path = "preferences.rs"]
 mod preferences;
@@ -189,6 +191,8 @@ enum Action {
     ClearHistory,
     Job(Command),
     LoadSelection(Combine),
+    Trusted(trusted_scripts::Run),
+    CopyTrustedSum,
     NewScript(ScriptTarget),
     Script(ScriptTarget),
     SaveScript(ScriptTarget),
@@ -529,6 +533,7 @@ impl Studio {
             self.tools.limit = false;
         }
         self.statistics = None;
+        self.scripts.total = None;
     }
     fn change(&mut self, s: Selection) {
         if *self.selected != s {
@@ -585,6 +590,9 @@ impl Studio {
                         continue;
                     }
                     match result {
+                        Ok(Update::TrustedSum(selection, source, stats)) => {
+                            self.accept_trusted_sum(selection, source, stats);
+                        }
                         Ok(Update::Statistics(overlay, stats)) => {
                             if self.map.current().as_ref() == Some(&overlay) {
                                 self.status = "Ready".into();
@@ -875,6 +883,7 @@ impl Studio {
         self.status = ui_language::selection_message(before, self.count);
     }
     fn accept_index(&mut self, world: Arc<World>) {
+        self.scripts.total = None;
         if let Some(t) = &mut self.timing {
             t.indexed(&world, self.processing.writers);
         }
@@ -1064,6 +1073,13 @@ impl Studio {
             Action::SavesFolder(reset) => self.change_saves_folder(reset),
             Action::ToggleTiming => self.toggle_timing(),
             Action::ShowLog => self.show_log(cx),
+            Action::Trusted(run) => self.pick_groovy(run, win, cx),
+            Action::CopyTrustedSum => {
+                if let Some(stats) = self.trusted_sum() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(stats.sum.to_string()));
+                    self.status = "Copied total".into();
+                }
+            }
             Action::Sum => self.sum_selection(),
             Action::CopySum => {
                 if let Some((overlay, stats)) = &self.statistics
@@ -1489,6 +1505,16 @@ fn button(
     action: Action,
     active: bool,
 ) -> impl IntoElement + Styled + use<> {
+    caption_button(cx, name, tr(name).into(), action, active)
+}
+
+fn caption_button(
+    cx: &mut Context<Studio>,
+    name: &'static str,
+    caption: SharedString,
+    action: Action,
+    active: bool,
+) -> impl IntoElement + Styled + use<> {
     div()
         .id(name)
         .flex_none()
@@ -1510,7 +1536,7 @@ fn button(
         .text_color(rgb(if active { 0x092a24 } else { FG }))
         .hover(move |s| s.bg(rgb(if active { 0x93f2da } else { 0x35475b })))
         .on_click(cx.listener(move |this, _, win, cx| this.act(action, win, cx)))
-        .child(tr(name))
+        .child(caption)
 }
 
 fn mark() -> Div {

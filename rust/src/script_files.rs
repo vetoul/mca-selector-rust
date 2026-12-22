@@ -15,6 +15,8 @@ pub(super) struct Snapshot {
 #[derive(Default)]
 pub(super) struct ScriptFiles {
     pub(super) recent: Option<(ScriptTarget, Vec<PathBuf>)>,
+    pub(super) total: Option<(String, mca_selector::overlay::Statistics)>,
+    pub(super) picking_jar: bool,
     pub(super) reveal: Rc<Cell<bool>>,
     // Snapshots belong to this session. SQLite stores paths only.
     pub(super) clean: [Option<Arc<Snapshot>>; 3],
@@ -335,6 +337,7 @@ impl Studio {
                 Action::SaveScriptAs(target),
                 false,
             ));
+            panel = panel.child(self.trusted_controls(target, cx));
         }
         panel
     }

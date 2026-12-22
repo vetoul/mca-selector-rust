@@ -40,6 +40,34 @@ impl Filter {
         progress: &Progress,
         purpose: Purpose,
     ) -> anyhow::Result<Selection> {
+        self.execute_with(world, selection, progress, purpose, None)
+    }
+
+    pub(super) fn trusted_select(
+        &self,
+        world: &Arc<World>,
+        selection: &Selection,
+        progress: &Progress,
+        jar: &std::path::Path,
+        source: &str,
+    ) -> anyhow::Result<Selection> {
+        self.execute_with(
+            world,
+            selection,
+            progress,
+            Purpose::Select,
+            Some((jar, source)),
+        )
+    }
+
+    fn execute_with(
+        &self,
+        world: &Arc<World>,
+        selection: &Selection,
+        progress: &Progress,
+        purpose: Purpose,
+        groovy: Option<(&std::path::Path, &str)>,
+    ) -> anyhow::Result<Selection> {
         let expand_only = purpose == Purpose::Grow;
         let radius = self
             .radius
@@ -61,6 +89,8 @@ impl Filter {
                 "Enter a radius above zero to grow the selection"
             );
             world.selected(selection)
+        } else if let Some((jar, source)) = groovy {
+            mca_selector::groovy::filter_tracked(jar, source, world, limit, progress)?
         } else {
             let query = Query::parse_for_world(&self.query, world, Some(progress))?;
             if purpose == Purpose::Select {

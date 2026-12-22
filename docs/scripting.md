@@ -44,7 +44,7 @@ return palette != null && palette.contains(StringTag.valueOf("minecraft:plains")
 
 ## Compatibility with Java scripts
 
-For Java command lines, `--script` aliases the change script in change mode and the filter script elsewhere. The loader accepts the original editor's imports, empty before/after hooks and a single `boolean filter(ChunkData data)`, `void apply(ChunkData data)` or `int get(ChunkData data)` wrapper around a compatible expression. For example, `return data.region().getData().getInt("DataVersion") > 3000;` works in a filter. For scripts using Groovy libraries, shared state or nonempty lifecycle hooks, see **Trusted Groovy scripts on the CLI** below. Native scripts are limited to 64 KiB of UTF-8, 50,000 engine operations per chunk and 1 MiB of edits per script invocation across all layers of a chunk.
+For Java command lines, `--script` aliases the change script in change mode and the filter script elsewhere. The loader accepts the original editor's imports, empty before/after hooks and a single `boolean filter(ChunkData data)`, `void apply(ChunkData data)` or `int get(ChunkData data)` wrapper around a compatible expression. For example, `return data.region().getData().getInt("DataVersion") > 3000;` works in a filter. For scripts using Groovy libraries, shared state or nonempty lifecycle hooks, see [Trusted Groovy scripts](#trusted-groovy-scripts). Native scripts are limited to 64 KiB of UTF-8, 50,000 engine operations per chunk and 1 MiB of edits per script invocation across all layers of a chunk.
 
 The standalone filter and change templates support the [region callback](https://github.com/Querz/mcaselector/wiki/Chunk-Filter#boolean-matchesregionint-x-int-z) documented after Java 2.9. The callback receives signed **region** coordinates. Each region spans 32 × 32 chunks. In this example it runs the chunk filter only west of region X zero.
 
@@ -60,13 +60,27 @@ boolean filter(ChunkData data) {
 
 A false result skips decoding the region. A change operation copies the excluded region file intact. A callback error stops the operation and discards the staged output. The callback runs in its own scope with only `x` and `z` and the normal engine limits. It cannot access chunk data. Inline Custom clauses and overlays do not accept this callback.
 
-## Trusted Groovy scripts on the CLI
-
-The optional Groovy runtime is available from Windows preview 14 onward.
+## Trusted Groovy scripts
 
 Use this option only for a jar and scripts you have reviewed and trust. **They run with your account's permissions**, including file and network access. A script can modify files itself, even in a selection operation. Work on disposable copies with independent backups. MCA Selector can discard its own staged output if a script fails. It cannot undo the script's own side effects.
 
-The desktop and normal CLI use the native engine. To run existing standalone Groovy programs with imports, shared fields and lifecycle hooks, supply a local [MCA Selector 2.9 jar](https://github.com/Querz/mcaselector/releases/tag/2.9) and Java via `JAVA_HOME` or `PATH`. This option uses the jar's [Apache Groovy](https://groovy-lang.org/) runtime and Querz chunk API. The ZIP does not include Java or the jar.
+The desktop and CLI use the native engine by default. To run existing standalone Groovy programs with imports, shared fields and lifecycle hooks, supply a local [MCA Selector 2.9 jar](https://github.com/Querz/mcaselector/releases/tag/2.9) and Java via `JAVA_HOME` or `PATH`. This option uses the jar's [Apache Groovy](https://groovy-lang.org/) runtime and Querz chunk API. The ZIP does not include Java or the jar.
+
+### Desktop builds after preview 18
+
+Load a standalone script in the corresponding editor. Read the entire script before running it. Each run requires a fresh JAR choice and **Run once** confirmation. Check the JAR and terrain folder shown in the warning. Opening a file, viewing history, pressing Enter and applying a normal overlay never start Java.
+
+| Editor | Action | Effect |
+| --- | --- | --- |
+| Filter options | **Filter with Groovy…** | Runs `filter` with the current search scope, radius and selection mode. |
+| Tools | **Save copy with Groovy** | Choose **Groovy · Selection only…** or **Groovy · Whole dimension…**. Choose a new output folder to run `apply`. |
+| View → Overlay → Script | **Sum with Groovy…** | Calls `get` on selected terrain chunks and reports the count, total and range. Live map overlays use the native engine. |
+
+You can cancel during processing. On Windows this stops the Java worker and discards any unfinished copy. A script can still make changes outside the copy. No trust decision or JAR path is saved.
+
+### Command line
+
+The CLI has supported trusted Groovy since Windows preview 14.
 
 ```powershell
 $jar = 'C:\Tools\mcaselector-2.9.jar'
@@ -75,7 +89,7 @@ $jar = 'C:\Tools\mcaselector-2.9.jar'
 ./mca-selector-cli.exe -m sum -w WorldCopy --trusted-groovy-jar $jar --overlay-type Script --overlay-script count.groovy
 ```
 
-The option applies only to files passed explicitly with `--filter-script`, `--change-script`, `--overlay-script` or `--script`. Inline queries and fields stay on the native engine. A file extension never enables Groovy. Each file gets its own headless process and binding. The input limit is 64 KiB of UTF-8 per script. The JVM heap limit is 512 MiB. The native operation and edit budgets do not apply.
+The CLI option applies only to files passed explicitly with `--filter-script`, `--change-script`, `--overlay-script` or `--script`. Inline queries and fields stay on the native engine. A file extension never enables Groovy. Each file gets its own headless process and binding. The input limit is 64 KiB of UTF-8 per script. The JVM heap limit is 512 MiB. The native operation and edit budgets do not apply.
 
 * Filters and changes call optional `before()` once, `matchesRegion(int x, int z)` per included region, and `after()` once following successful processing. Check for missing layers, including empty coordinates within the selected regions. Use `boolean filter(ChunkData data)` or `void apply(ChunkData data)`. Output records must remain compounds. The adapter supports updating existing records, timestamps and compression. Removing a record requires a separate delete operation.
 * Overlays use `int get(ChunkData data)` on selected generated terrain. Use a function independent of region order. Overlay scans may request regions in any order.
