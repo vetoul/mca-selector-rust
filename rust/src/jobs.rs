@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use gpui::RenderImage;
 use mca_selector::{
     fixture,
-    operations::{self, Changes, Edit},
+    operations::{self, Changes, Edit, LinkScope},
     overlay::Overlay,
     query::Progress,
     selection::{Combine, Region, Selection},
@@ -362,7 +362,8 @@ pub struct Tools {
     pub clipboard: Option<Clipboard>,
     pub offset: Option<(i32, i32)>,
     pub overwrite: bool,
-    pub structure_links: bool,
+    pub structure_links: Option<LinkScope>,
+    pub copy_links: LinkScope,
     pub limit: bool,
     pub vertical: i32,
     pub sections: String,
@@ -373,7 +374,7 @@ impl Tools {
     pub fn reset_import(&mut self) {
         self.limit = false;
         self.overwrite = false;
-        self.structure_links = false;
+        self.structure_links = None;
         self.vertical = 0;
         self.sections = ":".into();
     }
@@ -385,7 +386,8 @@ impl Default for Tools {
             clipboard: None,
             offset: None,
             overwrite: false,
-            structure_links: false,
+            structure_links: None,
+            copy_links: LinkScope::Nearby,
             limit: false,
             vertical: 0,
             sections: ":".into(),
@@ -656,7 +658,9 @@ pub fn run(
             &path,
         )?,
         Command::Swap => job.save_copy(&w, &selection, Edit::Swap, &path)?,
-        Command::SwapLinked => job.save_copy(&w, &selection, Edit::SwapLinked, &path)?,
+        Command::SwapLinked => {
+            job.save_copy(&w, &selection, Edit::SwapLinked(tools.copy_links), &path)?
+        }
         Command::Compact => {
             let all = Selection {
                 inverted: true,
@@ -669,7 +673,9 @@ pub fn run(
                 &path,
             )?;
         }
-        Command::DeleteLinked => job.save_copy(&w, &selection, Edit::DeleteLinked, &path)?,
+        Command::DeleteLinked => {
+            job.save_copy(&w, &selection, Edit::DeleteLinked(tools.copy_links), &path)?
+        }
         Command::Delete | Command::TrimMatches => {
             job.save_copy(&w, &selection, Edit::Delete, &path)?
         }

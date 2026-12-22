@@ -88,7 +88,7 @@ fn shifted_command_blocks_keep_commands_and_output_literal() -> Result<()> {
             &destination,
             &selected(),
             Edit::Paste {
-                structure_links: false,
+                structure_links: None,
                 source: &source,
                 offset: (x, 0),
                 destination: None,
@@ -125,7 +125,7 @@ fn partial_section_merge_preserves_unselected_data_in_all_layers() -> Result<()>
         &dst,
         &selected(),
         Edit::Paste {
-            structure_links: false,
+            structure_links: None,
             source: &source,
             offset: (0, 0),
             destination: None,
@@ -177,7 +177,7 @@ fn partial_import_can_create_chunks_and_remove_only_targeted_sidecar_data() -> R
     let source = create(&tmp.path().join("src"), "source", false)?;
     let ranges = Sections::parse("0:1", -1)?;
     let edit = |x| Edit::Paste {
-        structure_links: false,
+        structure_links: None,
         source: &source,
         offset: (x, 0),
         destination: None,
@@ -239,7 +239,7 @@ fn delete_ranges_retain_biomes_and_reject_invalid_requests() -> Result<()> {
             &w,
             &selected(),
             Edit::Paste {
-                structure_links: false,
+                structure_links: None,
                 source: &w,
                 offset: (1, 0),
                 destination: None,
@@ -304,7 +304,7 @@ fn three_dimensional_biome_rows_follow_partial_transfers() -> Result<()> {
                 &dst,
                 &selected(),
                 Edit::Paste {
-                    structure_links: false,
+                    structure_links: None,
                     source: &src,
                     offset: (x, 0),
                     destination: None,
@@ -377,7 +377,7 @@ fn legacy_grid_conflicts_and_out_of_height_shifts_abort_staging() -> Result<()> 
                 &dst,
                 &selected(),
                 Edit::Paste {
-                    structure_links: false,
+                    structure_links: None,
                     source: &other,
                     offset: (0, 0),
                     destination: None,

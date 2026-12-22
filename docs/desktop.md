@@ -211,6 +211,10 @@ In builds after Preview 18, **Update structure links** in the import panel also 
 
 For a two-chunk swap, **Ctrl+M** changes only the selected chunks. **Tools → Swap with structure links** also updates references in neighboring chunks in the new copy. Blocks in those neighbors stay in place. To move an entire build, use **Include structure pieces**, check the selection and copy the chunks together.
 
+For modded structures that span more than eight chunks in either direction, turn on **Include distant links**. In **Tools → World copies**, this affects **Swap with structure links** and **Remove chunks and links**. For an import, turn on **Update structure links** first. Each new placement starts with both switches off.
+
+The wider scan checks the whole dimension. It can take longer and change links far outside the selection. It follows existing references only. It cannot recreate missing links or chunks.
+
 See [import behavior](cli.md#import-and-swap) for vertical slices, structures, entity IDs and dimension changes.
 
 ## Edit fields and NBT

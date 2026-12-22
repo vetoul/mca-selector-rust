@@ -537,6 +537,8 @@ mod tests {
                 "Select exactly two existing chunks to swap",
                 "Swap with structure links",
                 "Update structure links",
+                "Include distant links",
+                "Scans the entire dimension. Links far outside the selection may change.",
                 "Remove chunks and links",
                 "Saves a copy without selected chunks or nearby structure links to them.",
                 "Also updates links in nearby chunks. Their blocks stay in place.",

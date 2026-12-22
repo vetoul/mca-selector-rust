@@ -73,9 +73,37 @@ mod tests {
                         cx,
                         "Update structure links",
                         Action::ImportLinks,
-                        s.tools.structure_links,
+                        s.tools.structure_links.is_some(),
+                    ))
+                    .child(setting(
+                        cx,
+                        tools_panel::DISTANT_LINKS,
+                        Action::DistantImportLinks,
+                        s.tools.structure_links == Some(LinkScope::Dimension),
                     ))
             })
+        }
+    }
+
+    #[gpui::test]
+    fn distant_import_requires_link_updates_and_resets_when_disabled(cx: &mut TestAppContext) {
+        let (panel, cx) =
+            cx.add_window_view(|window, cx| Panel(cx.new(|cx| Studio::empty(None, window, cx))));
+        cx.run_until_parked();
+        let studio = panel.read_with(cx, |panel, _| panel.0.clone());
+        for (y, expected) in [
+            (119., None), // A stale click after the row disappeared.
+            (85., Some(LinkScope::Nearby)),
+            (119., Some(LinkScope::Dimension)),
+            (85., None),
+            (85., Some(LinkScope::Nearby)),
+        ] {
+            cx.simulate_click(point(px(217.), px(y)), Default::default());
+            studio.read_with(cx, |s, _| {
+                assert_eq!(s.tools.structure_links, expected);
+                assert_eq!(s.tools.copy_links, LinkScope::Nearby);
+                assert!(!s.busy && s.writing.is_none());
+            });
         }
     }
 
@@ -92,7 +120,11 @@ mod tests {
                     let mut expected = [false; 3];
                     expected[i] = on;
                     assert_eq!(
-                        [s.tools.overwrite, s.tools.limit, s.tools.structure_links],
+                        [
+                            s.tools.overwrite,
+                            s.tools.limit,
+                            s.tools.structure_links.is_some()
+                        ],
                         expected
                     );
                     assert!(!s.busy && s.writing.is_none());

@@ -1,7 +1,7 @@
 use anyhow::Result;
 use fastnbt::{Value, nbt};
 use mca_selector::{
-    operations::{Edit, apply},
+    operations::{Edit, LinkScope, apply},
     region::{Reader, Writer, encode_as},
     selection::{Region, Selection},
     world::World,
@@ -110,7 +110,7 @@ fn linked_swap_crosses_regions_and_keeps_stationary_links_and_unknown_tags() -> 
     let world = fixture(&src, &chunks, Some((0, 0)))?;
     let before = fs::read(src.join("region/c.0.0.mcc"))?;
     let pair = selection(a, b);
-    apply(&world, &pair, Edit::SwapLinked, &out)?;
+    apply(&world, &pair, Edit::SwapLinked(LinkScope::Nearby), &out)?;
     assert_eq!(World::open(&out)?.count, world.count);
     assert_eq!(
         read(&out, a)?.2,
@@ -237,7 +237,12 @@ fn malformed_neighbor_aborts_only_when_a_start_requires_scanning_it() -> Result<
             None,
         )?;
         let before = fs::read(src.join("region/r.0.0.mca"))?;
-        let result = apply(&world, &selection((0, 0), (1, 0)), Edit::SwapLinked, &out);
+        let result = apply(
+            &world,
+            &selection((0, 0), (1, 0)),
+            Edit::SwapLinked(LinkScope::Nearby),
+            &out,
+        );
         assert_eq!(result.is_err(), valid);
         assert_eq!(out.exists(), !valid);
         assert_eq!(before, fs::read(src.join("region/r.0.0.mca"))?);
@@ -292,7 +297,12 @@ fn prune_only_links_to_deleted_terrain_in_range() -> Result<()> {
     apply(&world, &selected, Edit::Delete, &plain)?;
     assert_eq!(fs::read(plain.join("region/c.0.0.mcc"))?, before);
     let out = tmp.path().join("pruned");
-    apply(&world, &selected, Edit::DeleteLinked, &out)?;
+    apply(
+        &world,
+        &selected,
+        Edit::DeleteLinked(LinkScope::Nearby),
+        &out,
+    )?;
     assert_eq!(World::open(&out)?.count, 4);
     assert!(!out.join("region/r.-1.-1.mca").exists());
     assert_eq!(
@@ -390,7 +400,7 @@ fn malformed_references_only_block_linked_deletion_inside_the_boundary() -> Resu
         )?;
         let before = fs::read(src.join("region/r.0.0.mca"))?;
         let one = selection((0, 0), (0, 0));
-        let result = apply(&world, &one, Edit::DeleteLinked, &out);
+        let result = apply(&world, &one, Edit::DeleteLinked(LinkScope::Nearby), &out);
         assert_eq!(result.is_err(), z == 8);
         assert_eq!(out.exists(), z == 9);
         apply(
@@ -483,7 +493,7 @@ fn linked_import_reconciles_both_sides_after_clipping_and_across_regions() -> Re
             Edit::Paste {
                 source: &incoming,
                 overwrite,
-                structure_links,
+                structure_links: structure_links.then_some(LinkScope::Nearby),
                 offset: (64, 32),
                 destination: Some(&clip),
                 sections: None,
@@ -561,7 +571,7 @@ fn linked_import_rejects_malformed_neighbors_and_never_publishes_a_partial_copy(
         destination: None,
         sections: None,
     };
-    let err = apply(&world, &selected, edit(true), &out).unwrap_err();
+    let err = apply(&world, &selected, edit(Some(LinkScope::Nearby)), &out).unwrap_err();
     assert!(
         format!("{err:#}").contains("reference long array"),
         "{err:#}"
@@ -569,7 +579,7 @@ fn linked_import_rejects_malformed_neighbors_and_never_publishes_a_partial_copy(
     assert!(!out.exists());
     assert_eq!(fs::read_dir(tmp.path())?.count(), 2);
     assert_eq!(raw(&dst, next)?, original);
-    apply(&world, &selected, edit(false), &out)?;
+    apply(&world, &selected, edit(None), &out)?;
     assert_eq!(raw(&out, next)?, original);
     Ok(())
 }
@@ -619,7 +629,7 @@ fn zero_offset_import_keeps_both_entity_remaps_and_stationary_links() -> Result<
         Edit::Paste {
             source: &source,
             overwrite: true,
-            structure_links: true,
+            structure_links: Some(LinkScope::Nearby),
             offset: (0, 0),
             destination: None,
             sections: None,
@@ -657,5 +667,228 @@ fn zero_offset_import_keeps_both_entity_remaps_and_stationary_links() -> Result<
         "Starts":{"Village":{"id":"Village"}},"References":{"Mine":[L;31i64]}}}})
     );
     assert_eq!(read(&src, at)?.2, original);
+    Ok(())
+}
+
+#[test]
+fn distant_swap_and_delete_follow_recorded_links_only() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("input");
+    let (a, b) = ((0, 0), (32, -1));
+    let (from, to) = (packed(a), packed(b));
+    let (p, q) = ((-1_000_000, 12), (-999_968, 11));
+    let vacant = packed((55, -8));
+    let extreme = packed((i32::MIN, i32::MAX));
+    let other = packed((90, 90));
+    let source = nbt!({"xPos":0,"zPos":0,"structures":{
+        "starts":{"mod:Keep":{"id":"mod:Keep"},"Ghost":{"id":"INVALID"}}}});
+    let remote = |ids| {
+        nbt!({"opaque":12,"Level":{"Structures":{"References":{
+        "mod:Keep":fastnbt::LongArray::new(ids),"mod:keep":[L;from],"Ghost":[L;from]}}}})
+    };
+    let world = fixture(
+        &root,
+        &[
+            (a, source),
+            (b, nbt!({"xPos":32,"zPos":-1})),
+            (p, remote(vec![from, from, vacant, extreme])),
+            (
+                q,
+                nbt!({"owner":"stationary","structures":{"References":{"mod:Keep":[L;other]}}}),
+            ),
+            ((900, 900), remote(vec![from])),
+        ],
+        Some(p),
+    )?;
+    let external = root.join("region/c.-1000000.12.mcc");
+    let original = fs::read(&external)?;
+    let pair = selection(a, b);
+    let nearby = tmp.path().join("nearby");
+    apply(&world, &pair, Edit::SwapLinked(LinkScope::Nearby), &nearby)?;
+    assert_eq!(read(&root, p)?, read(&nearby, p)?);
+    assert_eq!(raw(&root, q)?, raw(&nearby, q)?);
+    let swap = tmp.path().join("swap");
+    apply(&world, &pair, Edit::SwapLinked(LinkScope::Dimension), &swap)?;
+    assert_eq!(read(&swap, p)?.0, 130);
+    assert_eq!(read(&swap, p)?.2, remote(vec![vacant, extreme]));
+    assert_eq!(
+        read(&swap, q)?.2,
+        nbt!({"owner":"stationary","structures":{"References":{"mod:Keep":[L;other,to]}}})
+    );
+    assert_eq!(read(&swap, (900, 900))?.2, remote(vec![]));
+    assert_eq!(World::open(&swap)?.count, world.count);
+    let delete = tmp.path().join("delete");
+    apply(
+        &world,
+        &selection(a, (55, -8)),
+        Edit::DeleteLinked(LinkScope::Dimension),
+        &delete,
+    )?;
+    assert_eq!(
+        read(&delete, p)?.2,
+        nbt!({"opaque":12,"Level":{"Structures":{"References":{
+        "mod:Keep":[L;vacant,extreme],"mod:keep":fastnbt::LongArray::new(vec![]),"Ghost":fastnbt::LongArray::new(vec![])}}}})
+    );
+    assert_eq!(raw(&root, q)?, raw(&delete, q)?);
+    assert_eq!(fs::read(external)?, original);
+    Ok(())
+}
+
+#[test]
+fn distant_import_handles_many_source_regions_and_rejects_overflowing_ids() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut selected = Selection::default();
+    let mut chunks = Vec::new();
+    let mut wanted = Vec::new();
+    let mut ids = Vec::new();
+    for x in (1..=42).map(|n| n * 32) {
+        selected.set(x, 0, true);
+        chunks.push((
+            (x, 0),
+            nbt!({"xPos":x,"zPos":0,"structures":{"starts":{
+            "mod:vault":{"id":"mod:vault","ChunkX":x,"ChunkZ":0}}}}),
+        ));
+        ids.push(packed((x, 0)));
+        wanted.push(packed((x + 1, -1)));
+    }
+    ids.extend_from_within(..);
+    ids.extend([packed((i32::MAX, 0)), packed((0, i32::MIN))]);
+    let references =
+        |ids| nbt!({"structures":{"References":{"mod:vault":fastnbt::LongArray::new(ids)}}});
+    chunks.push(((0, 0), references(ids)));
+    let input = fixture(&tmp.path().join("incoming"), &chunks, Some((0, 0)))?;
+    let at = (1, -1);
+    let base = fixture(&tmp.path().join("base"), &[(at, nbt!({}))], None)?;
+    let out = tmp.path().join("out");
+    apply(
+        &base,
+        &selected,
+        Edit::Paste {
+            source: &input,
+            overwrite: false,
+            structure_links: Some(LinkScope::Dimension),
+            offset: at,
+            destination: None,
+            sections: None,
+        },
+        &out,
+    )?;
+    assert_eq!(read(&out, at)?.2, references(wanted));
+    assert_eq!(World::open(&out)?.count, 43);
+    Ok(())
+}
+
+#[test]
+fn distant_scans_abort_on_malformed_links_but_skip_empty_edits() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("source");
+    let far = (90_000, 90_000);
+    let a = (0, 0);
+    let b = (1, 0);
+    let start = nbt!({"xPos":0,"zPos":0,"structures":{"starts":{"fort":{"id":"fort"}}}});
+    let world = fixture(
+        &root,
+        &[
+            (a, start.clone()),
+            (b, nbt!({})),
+            (far, nbt!({"structures":{"References":{"fort":"broken"}}})),
+        ],
+        None,
+    )?;
+    let original = raw(&root, far)?;
+    let source = fixture(&tmp.path().join("incoming"), &[(a, start)], None)?;
+    let out = tmp.path().join("out");
+    let pair = selection(a, b);
+    let paste = |overwrite| Edit::Paste {
+        source: &source,
+        overwrite,
+        structure_links: Some(LinkScope::Dimension),
+        offset: (0, 0),
+        destination: None,
+        sections: None,
+    };
+    for edit in [
+        Edit::DeleteLinked(LinkScope::Dimension),
+        Edit::SwapLinked(LinkScope::Dimension),
+        paste(true),
+    ] {
+        let err = apply(&world, &pair, edit, &out).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("reference long array"),
+            "{err:#}"
+        );
+        assert!(!out.exists());
+        assert_eq!(fs::read_dir(tmp.path())?.count(), 2);
+    }
+    apply(&world, &pair, paste(false), &out)?;
+    assert_eq!(raw(&out, far)?, original);
+    let empty = tmp.path().join("empty");
+    apply(
+        &world,
+        &selection((2, 2), (3, 3)),
+        Edit::DeleteLinked(LinkScope::Dimension),
+        &empty,
+    )?;
+    assert_eq!(raw(&empty, far)?, original);
+    assert_eq!(raw(&root, far)?, original);
+    Ok(())
+}
+
+#[test]
+fn dimension_swap_does_not_accumulate_unrelated_reference_tables() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("src");
+    let pair = selection((0, 0), (1, 0));
+    fixture(
+        &root,
+        &[
+            (
+                (0, 0),
+                nbt!({"xPos":0,"zPos":0,"structures":{"starts":{"mod:house":{"id":"mod:house"}}}}),
+            ),
+            ((1, 0), nbt!({"xPos":1,"zPos":0})),
+        ],
+        None,
+    )?;
+    // 33 MiB of unrelated IDs exceed the entire edit budget together.
+    let file = "region/r.10.0.mca";
+    let mut writer = Writer::create(&root.join(file))?;
+    let value =
+        nbt!({"structures":{"References":{"mod:other":fastnbt::LongArray::new(vec![4;65536])}}});
+    let record = encode_as(&fastnbt::to_bytes(&value)?, 2)?;
+    for slot in 0..66 {
+        writer.push(slot, 123, &record)?;
+    }
+    writer.finish()?;
+    let out = tmp.path().join("out");
+    apply(
+        &World::open(&root)?,
+        &pair,
+        Edit::SwapLinked(LinkScope::Dimension),
+        &out,
+    )?;
+    assert_eq!(fs::read(root.join(file))?, fs::read(out.join(file))?);
+    Ok(())
+}
+
+#[test]
+fn widening_the_scan_requires_an_explicit_linked_edit() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("src");
+    fixture(&root, &[((0, 0), nbt!({}))], None)?;
+    for mode in ["swap", "delete", "import", "select"] {
+        let out = tmp.path().join(mode);
+        let result = Command::new(env!("CARGO_BIN_EXE_mca-selector"))
+            .args(["-m", mode, "--include-distant-links", "-w"])
+            .arg(&root)
+            .arg("-o")
+            .arg(&out)
+            .output()?;
+        assert!(!result.status.success());
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("--include-distant-links requires")
+        );
+        assert!(!out.exists());
+    }
     Ok(())
 }

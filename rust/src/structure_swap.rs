@@ -1,20 +1,23 @@
 //! Keep stationary references at their original coordinates. Translate the
 //! recorded footprint of each moved start from one immutable snapshot so
 //! overlapping neighborhoods cannot move the same reference twice.
-use super::{WriteProgress, maybe_open};
+use super::{LinkScope, WriteProgress, maybe_open, structure_delete::RADIUS, structure_import};
 use crate::{
     nbt_wire::{ReferenceTable, References},
     region::LIMIT,
     relocate::Transfer,
-    selection::{Region, Selection},
+    selection::{Mask, Region, Selection},
     structures::{canonical, packed, start_keys},
     world::World,
 };
 use anyhow::{Context, Result};
-use std::collections::{BTreeMap, HashSet};
+use rayon::prelude::*;
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Mutex,
+};
 
 type Coord = (i32, i32);
-const RADIUS: i32 = 8;
 
 struct Movement {
     from: Coord,
@@ -23,130 +26,214 @@ struct Movement {
 }
 
 impl Movement {
-    fn destination(&self, at: Coord, key: &str) -> Option<Coord> {
-        let (dx, dz) = (at.0 - self.from.0, at.1 - self.from.1);
-        (dx.abs() <= RADIUS && dz.abs() <= RADIUS && self.keys.contains(key))
-            .then_some((self.to.0 + dx, self.to.1 + dz))
+    fn matches(&self, scope: LinkScope, at: Coord, key: &str) -> bool {
+        scope.includes(at, self.from) && self.keys.contains(key)
     }
 }
 
+/// Only the two swapped slots lose their original reference tables when
+/// terrain moves. Resolve every other slot from its original bytes at write
+/// time so unrelated references never accumulate during a dimension scan.
 pub(super) struct Plan {
-    updates: BTreeMap<Coord, References>,
+    scope: LinkScope,
+    moves: Vec<Movement>,
+    originals: BTreeMap<Coord, (u32, References)>,
+    changes: Changes,
+}
+
+struct Addition {
+    source: (Region, u32),
+    name: String,
+    id: i64,
+}
+
+struct Changes {
     touched: Selection,
+    additions: BTreeMap<Coord, Vec<Addition>>,
+    remaining: usize,
+}
+
+impl Changes {
+    fn record(
+        &mut self,
+        world: &World,
+        at: Coord,
+        sector: u32,
+        name: &str,
+        movement: &Movement,
+    ) -> Result<()> {
+        // Allow for a donor and receiver mask, two map nodes and an ID.
+        self.remaining = self
+            .remaining
+            .checked_sub(768 + name.len())
+            .context("structure reference changes exceed memory budget")?;
+        self.touched.set(at.0, at.1, true);
+        let to = (
+            at.0 + (movement.to.0 - movement.from.0),
+            at.1 + (movement.to.1 - movement.from.1),
+        );
+        let (region, slot) = Region::at(to.0, to.1);
+        if world.regions.get(&region).is_some_and(|m| m.contains(slot)) {
+            self.additions.entry(to).or_default().push(Addition {
+                source: (Region::at(at.0, at.1).0, sector),
+                name: name.to_owned(),
+                id: packed(movement.to),
+            });
+            self.touched.set(to.0, to.1, true);
+        }
+        Ok(())
+    }
 }
 
 fn scan(
     world: &World,
-    selection: &Selection,
+    r: Region,
+    mask: Mask,
     progress: &WriteProgress,
-    mut visit: impl FnMut(Coord, &[u8]) -> Result<()>,
+    mut visit: impl FnMut(Coord, u32, &[u8]) -> Result<()>,
 ) -> Result<()> {
+    progress.check()?;
+    if mask.is_empty() {
+        return Ok(());
+    }
     let (mut raw, mut data) = (Vec::new(), Vec::new());
-    for (r, mask) in world.selection_masks(selection) {
+    let mut reader = maybe_open(world, "region", r)?.context("missing terrain region")?;
+    for slot in reader.scan_order(mask) {
         progress.check()?;
-        if mask.is_empty() {
-            continue;
-        }
-        let mut reader = maybe_open(world, "region", r)?.context("missing terrain region")?;
-        for slot in reader.scan_order(mask) {
-            progress.check()?;
-            let at = r.chunk(slot);
-            let (_, bytes) = reader.decode_view(slot, &mut raw, &mut data)?;
-            visit(at, bytes).with_context(|| format!("Reading structure links in {at:?}"))?;
-        }
+        let at = r.chunk(slot);
+        let sector = reader.slots[slot].sector;
+        let (_, bytes) = reader.decode_view(slot, &mut raw, &mut data)?;
+        visit(at, sector, bytes).with_context(|| format!("Reading structure links in {at:?}"))?;
     }
     Ok(())
 }
 
 impl Plan {
-    pub(super) fn prepare(transfer: &Transfer, progress: &WriteProgress) -> Result<Self> {
+    pub(super) fn prepare(
+        transfer: &Transfer,
+        scope: LinkScope,
+        progress: &WriteProgress,
+    ) -> Result<Self> {
         let world = transfer.source;
         let mut moves = Vec::new();
-        let mut candidates = transfer.targets.clone();
-        scan(world, &transfer.targets, progress, |at, bytes| {
-            let keys = start_keys(bytes)?;
-            if !keys.is_empty() {
-                let to = transfer.origin(at);
-                for (x, z) in [at, to] {
+        let mut originals = BTreeMap::new();
+        let mut remaining = LIMIT;
+        for (r, mask) in world.selection_masks(&transfer.targets) {
+            scan(world, r, mask, progress, |at, sector, bytes| {
+                let keys = start_keys(bytes)?;
+                if !keys.is_empty() {
+                    moves.push(Movement {
+                        from: at,
+                        to: transfer.origin(at),
+                        keys,
+                    });
+                }
+                originals.insert(
+                    at,
+                    (sector, ReferenceTable::read(bytes, &mut remaining)?.arrays),
+                );
+                Ok(())
+            })?;
+        }
+
+        let changes = Mutex::new(Changes {
+            touched: transfer.targets.clone(),
+            additions: BTreeMap::new(),
+            remaining,
+        });
+        let record = |at: Coord, sector: u32, arrays: &References| -> Result<()> {
+            for (name, ids) in arrays {
+                let key = canonical(name);
+                for movement in &moves {
+                    if movement.matches(scope, at, &key) && ids.contains(&packed(movement.from)) {
+                        changes
+                            .lock()
+                            .unwrap()
+                            .record(world, at, sector, name, movement)?;
+                    }
+                }
+            }
+            Ok(())
+        };
+        for (&at, (sector, arrays)) in &originals {
+            record(at, *sector, arrays)?;
+        }
+        if !moves.is_empty() {
+            let mut candidates = Selection::default();
+            if scope == LinkScope::Dimension {
+                candidates.inverted = true;
+            } else {
+                for &(x, z) in originals.keys() {
                     for dz in -RADIUS..=RADIUS {
                         for dx in -RADIUS..=RADIUS {
                             candidates.set(x + dx, z + dz, true);
                         }
                     }
                 }
-                moves.push(Movement { from: at, to, keys });
             }
-            Ok(())
-        })?;
-
-        let mut touched = transfer.targets.clone();
-        let mut updates = BTreeMap::new();
-        let mut additions = BTreeMap::<Coord, References>::new();
-        // At most two 17x17 neighborhoods, with a separate aggregate limit
-        // for unusually large reference arrays or structure names.
-        let mut budget = LIMIT;
-        scan(world, &candidates, progress, |at, bytes| {
-            let mut arrays = ReferenceTable::read(bytes, &mut budget)?.arrays;
-            for (name, ids) in &mut arrays {
-                let key = canonical(name);
-                for movement in &moves {
-                    let Some(to) = movement.destination(at, &key) else {
-                        continue;
-                    };
-                    let start = packed(movement.from);
-                    let before = ids.len();
-                    ids.retain(|&id| id != start);
-                    if before == ids.len() {
-                        continue;
-                    }
-                    touched.set(at.0, at.1, true);
-                    let (region, slot) = Region::at(to.0, to.1);
-                    if world.regions.get(&region).is_some_and(|m| m.contains(slot)) {
-                        additions
-                            .entry(to)
-                            .or_default()
-                            .entry(name.clone())
-                            .or_default()
-                            .push(packed(movement.to));
-                        touched.set(to.0, to.1, true);
-                    }
-                }
-            }
-            if !arrays.is_empty() {
-                updates.insert(at, arrays);
-            }
-            Ok(())
-        })?;
-        for (at, incoming) in additions {
-            progress.check()?;
-            let arrays = updates.entry(at).or_default();
-            let mut names: BTreeMap<_, _> =
-                arrays.keys().map(|s| (canonical(s), s.clone())).collect();
-            for (name, ids) in incoming {
-                let key = names.entry(canonical(&name)).or_insert(name);
-                let existing = arrays.entry(key.clone()).or_default();
-                for id in ids {
-                    if !existing.contains(&id) {
-                        existing.push(id);
-                    }
-                }
-            }
+            world
+                .selection_masks(&candidates)
+                .par_bridge()
+                .try_for_each(|(r, mask)| {
+                    let others = mask.intersect(transfer.targets.mask(r).inverted());
+                    scan(world, r, others, progress, |at, sector, bytes| {
+                        let mut budget = LIMIT;
+                        record(
+                            at,
+                            sector,
+                            &ReferenceTable::read(bytes, &mut budget)?.arrays,
+                        )
+                    })
+                })?;
         }
-        updates.retain(|&(x, z), _| touched.contains(x, z));
-        Ok(Self { updates, touched })
+        let mut changes = changes.into_inner().unwrap();
+        // Preserve the original region and sector traversal order even when
+        // overlapping footprints arrived from different scan workers.
+        for entries in changes.additions.values_mut() {
+            entries.sort_by_key(|entry| entry.source);
+        }
+        Ok(Self {
+            scope,
+            moves,
+            originals,
+            changes,
+        })
     }
 
     pub(super) fn touches(&self, r: Region) -> bool {
-        self.touched.regions.contains_key(&r)
+        self.changes.touched.regions.contains_key(&r)
     }
 
     pub(super) fn contains(&self, (x, z): Coord) -> bool {
-        self.touched.contains(x, z)
+        self.changes.touched.contains(x, z)
     }
 
     pub(super) fn apply(&self, at: Coord, data: &mut Vec<u8>) -> Result<bool> {
         let mut budget = LIMIT;
         let slot = ReferenceTable::read(data, &mut budget)?;
-        slot.replace(data, self.updates.get(&at).unwrap_or(&References::new()))
+        let mut next = self
+            .originals
+            .get(&at)
+            .map_or(&slot.arrays, |(_, arrays)| arrays)
+            .clone();
+        for (name, ids) in &mut next {
+            let key = canonical(name);
+            for movement in &self.moves {
+                if movement.matches(self.scope, at, &key) {
+                    ids.retain(|&id| id != packed(movement.from));
+                }
+            }
+        }
+        if let Some(entries) = self.changes.additions.get(&at) {
+            let mut incoming = References::new();
+            for entry in entries {
+                incoming
+                    .entry(entry.name.clone())
+                    .or_default()
+                    .push(entry.id);
+            }
+            structure_import::merge(&mut next, incoming, |_, id| Ok(Some(id)))?;
+        }
+        slot.replace(data, &next)
     }
 }

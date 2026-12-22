@@ -4,6 +4,19 @@ use mca_selector::changes::fields;
 pub(super) const COMMAND_WARNING: &str =
     "Moving chunks leaves commands inside command blocks unchanged.";
 
+pub(super) const DISTANT_LINKS: &str = "Include distant links";
+pub(super) const LINK_WARNING: &str =
+    "Scans the entire dimension. Links far outside the selection may change.";
+
+fn link_hint(scope: LinkScope) -> Div {
+    match scope {
+        LinkScope::Dimension => hint(LINK_WARNING).text_color(rgb(0xffce77)),
+        LinkScope::Nearby => {
+            hint("Also updates links in nearby chunks. Their blocks stay in place.")
+        }
+    }
+}
+
 fn hint(text: &'static str) -> Div {
     div()
         .text_size(px(12.))
@@ -200,25 +213,31 @@ impl Studio {
                     Action::Job(Command::Swap),
                     false,
                 ))
+                .child(divider())
+                .child(setting(
+                    cx,
+                    DISTANT_LINKS,
+                    Action::DistantCopyLinks,
+                    self.tools.copy_links == LinkScope::Dimension,
+                ))
+                .child(link_hint(self.tools.copy_links))
                 .child(button(
                     cx,
                     "Swap with structure links",
                     Action::Job(Command::SwapLinked),
                     false,
                 ))
-                .child(hint(
-                    "Also updates links in nearby chunks. Their blocks stay in place.",
-                ))
-                .child(divider())
                 .child(button(
                     cx,
                     "Remove chunks and links",
                     Action::Job(Command::DeleteLinked),
                     false,
                 ))
-                .child(hint(
-                    "Saves a copy without selected chunks or nearby structure links to them.",
-                ))
+                .when(self.tools.copy_links == LinkScope::Nearby, |d| {
+                    d.child(hint(
+                        "Saves a copy without selected chunks or nearby structure links to them.",
+                    ))
+                })
                 .child(divider())
                 .child(button(
                     cx,
@@ -306,11 +325,17 @@ impl Studio {
                     cx,
                     "Update structure links",
                     Action::ImportLinks,
-                    self.tools.structure_links,
+                    self.tools.structure_links.is_some(),
                 ))
-                .child(hint(
-                    "Also updates links in nearby chunks. Their blocks stay in place.",
-                )),
+                .when_some(self.tools.structure_links, |d, scope| {
+                    d.child(setting(
+                        cx,
+                        DISTANT_LINKS,
+                        Action::DistantImportLinks,
+                        scope == LinkScope::Dimension,
+                    ))
+                    .child(link_hint(scope))
+                }),
         );
         // Keep consequences and actions in view while scrolling through the settings.
         shell()

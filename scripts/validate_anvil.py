@@ -179,9 +179,17 @@ def verify_connected(exe, src, work):
             references.extend((slot, (name, int(i))) for i in ids)
     links = [{src_slot, starts[key]} for src_slot, key in references if key in starts]
     assert links
-    for mode in ("swap", "import"):
-        verify_transfers(exe, src, work, starts, references, mode)
-    verify_deletions(exe, src, work, starts, references)
+    original = (src / REGION).read_bytes()
+    # All recorded footprints in this vanilla fixture fit inside eight chunks.
+    # Both search scopes must therefore produce the very same link graph.
+    for scope, extra in (("nearby", []), ("dimension", ["--include-distant-links"])):
+        edits = work / scope
+        edits.mkdir()
+        print(f"Checking {scope} structure links")
+        for mode in ("swap", "import"):
+            verify_transfers(exe, src, edits, starts, references, mode, extra)
+        verify_deletions(exe, src, edits, starts, references, extra)
+        assert (src / REGION).read_bytes() == original
 
     def row(slot):
         return f"0;0;{slot % 32};{slot // 32}"
@@ -204,7 +212,7 @@ def verify_connected(exe, src, work):
     assert reject.returncode and b"require select mode" in reject.stderr and not dest.exists()
 
 
-def verify_deletions(exe, src, work, starts, references):
+def verify_deletions(exe, src, work, starts, references, extra):
     """Check sparse, grouped and inverted deletions against the recorded links."""
     before = {i: (stamp, raw) for i, stamp, raw in records(src / REGION)}
     selected = sorted(set(starts.values()))
@@ -217,7 +225,7 @@ def verify_deletions(exe, src, work, starts, references):
         csv.write_text(("inverted\n" if inverted else "") +
                        "".join(f"0;0;{i % 32};{i // 32}\n" for i in listed))
         out = work / f"pruned-{n}"
-        subprocess.run([exe.resolve(), "-m", "delete", "--prune-structure-references",
+        subprocess.run([exe.resolve(), "-m", "delete", "--prune-structure-references", *extra,
                         "-w", src, "-s", csv, "-o", out], check=True, stdout=subprocess.DEVNULL)
         deleted_ids = {((i // 32) << 32) | (i % 32) for i in deleted}
         affected = {i for i, (_, ref) in references if ref in deleted_ids}
@@ -248,7 +256,7 @@ def verify_deletions(exe, src, work, starts, references):
     print(f"Verified 3 deletions, {removed} removed links, {changed} neighbors, {intact} intact records")
 
 
-def verify_transfers(exe, src, work, starts, references, mode):
+def verify_transfers(exe, src, work, starts, references, mode, extra):
     """Compare every resulting link with the original footprint in X/Z space."""
     def point(i):
         return i % 32, i // 32
@@ -282,7 +290,7 @@ def verify_transfers(exe, src, work, starts, references, mode):
                        "--x-offset", str(point(b)[0] - point(a)[0]),
                        "--z-offset", str(point(b)[1] - point(a)[1])]
         csv.write_text("".join(f"0;0;{x};{z}\n" for x, z in origins.values()))
-        subprocess.run([exe.resolve(), "-m", mode, "--move-structure-references",
+        subprocess.run([exe.resolve(), "-m", mode, "--move-structure-references", *extra,
                         "-w", src, *options, "-o", output], check=True, stdout=subprocess.DEVNULL)
         destinations = {start: target for target, start in origins.items()}
         expected = set()

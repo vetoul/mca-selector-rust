@@ -1,7 +1,7 @@
 use anyhow::Result;
 use fastnbt::{Value, nbt};
 use mca_selector::{
-    operations::{Edit, apply},
+    operations::{Edit, LinkScope, apply},
     query::get,
     region::{Reader, Writer, encode},
     sections::Sections,
@@ -63,7 +63,7 @@ fn merge(src: &World, dst: &World, path: &Path, selection: &Selection) -> Result
         dst,
         selection,
         Edit::Paste {
-            structure_links: false,
+            structure_links: None,
             source: src,
             overwrite: true,
             offset: (-2, 0),
@@ -179,7 +179,7 @@ fn update_neighbors_only_for_pieces_that_survive_the_section_cut() -> Result<()>
             Edit::Paste {
                 source: &src,
                 overwrite: true,
-                structure_links: true,
+                structure_links: Some(LinkScope::Nearby),
                 offset: (-2, 0),
                 sections: Some(&ranges),
                 destination: None,

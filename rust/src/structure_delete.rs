@@ -1,5 +1,6 @@
 //! Delete links only to terrain records removed by this operation. Unselected
 //! chunks may carry references across the boundary of the edited region.
+use super::LinkScope;
 use crate::{
     nbt_wire::ReferenceTable,
     region::LIMIT,
@@ -10,10 +11,25 @@ use std::collections::BTreeMap;
 
 pub(super) const RADIUS: i32 = 8;
 
+impl LinkScope {
+    pub(super) fn affected(
+        self,
+        regions: &BTreeMap<Region, Mask>,
+        selection: &Selection,
+        region: Region,
+        kept: Mask,
+    ) -> Mask {
+        match self {
+            Self::Nearby => boundary(regions, selection, region, kept),
+            Self::Dimension => kept,
+        }
+    }
+}
+
 /// Per-worker mask of surviving terrain within vanilla's square lookup range.
 /// A region's 32 rows need only the eight adjacent region headers. No world-size
 /// list of links or decoded start records is retained.
-pub(super) fn boundary(
+fn boundary(
     regions: &BTreeMap<Region, Mask>,
     selection: &Selection,
     region: Region,
@@ -53,15 +69,16 @@ pub(super) fn boundary(
 }
 
 pub(super) fn prune(
+    scope: LinkScope,
     regions: &BTreeMap<Region, Mask>,
     selection: &Selection,
-    (x, z): (i32, i32),
+    at: (i32, i32),
     data: &mut Vec<u8>,
 ) -> Result<bool> {
     let mut budget = LIMIT;
     ReferenceTable::read(data, &mut budget)?.retain(data, |id| {
         let (sx, sz) = (id as i32, (id >> 32) as i32);
-        if x.abs_diff(sx) > RADIUS as u32 || z.abs_diff(sz) > RADIUS as u32 {
+        if !scope.includes(at, (sx, sz)) {
             return true;
         }
         let (r, slot) = Region::at(sx, sz);

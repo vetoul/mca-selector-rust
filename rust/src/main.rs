@@ -17,7 +17,7 @@ mod trace;
 mod viewport;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, ValueEnum};
-use mca_selector::operations::{Changes, Edit, apply_with_writers};
+use mca_selector::operations::{Changes, Edit, LinkScope, apply_with_writers};
 use mca_selector::{
     fixture,
     query::Query,
@@ -149,6 +149,9 @@ struct Args {
     /// In delete mode, remove nearby structure links to deleted chunks.
     #[arg(long, requires = "mode")]
     prune_structure_references: bool,
+    /// With --move-structure-references or --prune-structure-references, scan the whole dimension.
+    #[arg(long, requires = "mode")]
+    include_distant_links: bool,
     /// In select mode only, add all chunks linked via matching structure starts.
     #[arg(long, requires = "mode")]
     include_structures: bool,
@@ -365,6 +368,12 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
     anyhow::ensure!(
         !args.prune_structure_references || args.mode == Some(Mode::Delete),
         "--prune-structure-references requires delete mode"
+    );
+    anyhow::ensure!(
+        !args.include_distant_links
+            || args.move_structure_references
+            || args.prune_structure_references,
+        "--include-distant-links requires --move-structure-references or --prune-structure-references"
     );
     anyhow::ensure!(
         !(args.include_structures
@@ -681,6 +690,7 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
         selected.regions.len(),
         selected.inverted
     ));
+    let scope = LinkScope::include_distant(args.include_distant_links);
     let apply = |world: &World, selection: &Selection, edit: Edit<'_>, output: &std::path::Path| {
         apply_with_writers(world, selection, edit, output, limits.writers())
     };
@@ -738,7 +748,7 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
         )?,
         Some(Mode::Delete) => {
             let edit = if args.prune_structure_references {
-                Edit::DeleteLinked
+                Edit::DeleteLinked(scope)
             } else {
                 Edit::Delete
             };
@@ -754,13 +764,13 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
                 sections: (!sections.all() || args.y_offset != 0).then_some(&sections),
                 source: filter_world,
                 overwrite: args.overwrite,
-                structure_links: args.move_structure_references,
+                structure_links: args.move_structure_references.then_some(scope),
             },
             output()?,
         )?,
         Some(Mode::Swap) => {
             let edit = if args.move_structure_references {
-                Edit::SwapLinked
+                Edit::SwapLinked(scope)
             } else {
                 Edit::Swap
             };

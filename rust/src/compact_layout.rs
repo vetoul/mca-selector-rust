@@ -355,10 +355,13 @@ fn import_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathB
                 (Action::Move(1, 0), Some((1, 1, 1)), Some("skip")),
                 (Action::Overwrite, Some((1, 1, 2)), None),
                 (Action::ImportLinks, Some((1, 1, 2)), Some("overwrite")),
+                (Action::DistantImportLinks, Some((1, 1, 2)), Some("distant")),
                 (Action::LimitPaste, Some((0, 0, 0)), Some("clipped")),
                 (Action::LimitPaste, Some((1, 1, 2)), None),
                 (Action::Move(32, 0), Some((2, 0, 2)), Some("empty")),
                 (Action::CancelPaste, None, None),
+                (Action::DistantCopyLinks, None, Some("copies")),
+                (Action::DistantCopyLinks, None, None),
             ] {
                 studio.update(cx, |s, cx| s.act(action, window, cx));
                 window.draw(cx).clear(cx);
@@ -389,7 +392,11 @@ fn import_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathB
                         lang.code
                     );
                     if capture == Some("overwrite") {
-                        ensure!(s.tools.structure_links);
+                        ensure!(s.tools.structure_links == Some(LinkScope::Nearby));
+                    }
+                    if capture == Some("distant") {
+                        ensure!(s.tools.structure_links == Some(LinkScope::Dimension));
+                        ensure!(s.tools.copy_links == LinkScope::Nearby);
                     }
                     // The pinned command warning uses space for either kind of shift.
                     if s.tools.offset == Some((0, 0)) && s.tools.vertical == 0 {
@@ -402,7 +409,10 @@ fn import_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathB
                         );
                     }
                 } else {
-                    ensure!(s.tools.offset.is_none() && !s.tools.structure_links);
+                    ensure!(s.tools.offset.is_none() && s.tools.structure_links.is_none());
+                    ensure!(
+                        (s.tools.copy_links == LinkScope::Dimension) == (capture == Some("copies"))
+                    );
                     ensure!(edge > origin && !s.can_import() && s.placement_counts().is_none());
                 }
                 if let (Some(name), Some(dir)) = (capture, &output) {

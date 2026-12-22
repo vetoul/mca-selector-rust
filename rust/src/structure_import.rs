@@ -1,7 +1,7 @@
 //! Repair links across an import boundary without moving neighboring terrain.
 //! Work on the effective destination mask (after clipping and overwrite
 //! protection). All lookups refer to the two immutable input worlds.
-use super::{maybe_open, structure_delete};
+use super::{LinkScope, maybe_open};
 use crate::{
     nbt_wire::{ReferenceTable, References},
     region::{LIMIT, Reader},
@@ -14,31 +14,39 @@ use std::collections::{BTreeMap, HashMap, HashSet, hash_map::Entry};
 
 type Coord = (i32, i32);
 
-/// Each writer handles one destination region at a time. Even when the
-/// selection spans millions of chunks, a lookup can reach only eight chunks
-/// past that region's edges. Don't retain decoded terrain or a world-wide map.
+/// Each writer handles one destination region. Bound both caches even if a
+/// single modded structure reaches thousands of distant regions.
 pub(super) struct Links<'a> {
     transfer: &'a Transfer<'a>,
     pub affected: Mask,
-    files: HashMap<Region, Option<Reader>>,
+    scope: LinkScope,
+    files: HashMap<Region, Reader>,
     starts: HashMap<Coord, HashSet<String>>,
     remaining: usize,
     raw: Vec<u8>,
     data: Vec<u8>,
 }
 
-fn nearby(at: Coord, id: i64) -> Option<Coord> {
+fn in_scope(scope: LinkScope, at: Coord, id: i64) -> Option<Coord> {
     let p = (id as i32, (id >> 32) as i32);
-    let radius = structure_delete::RADIUS as u32;
-    (at.0.abs_diff(p.0) <= radius && at.1.abs_diff(p.1) <= radius).then_some(p)
+    scope.includes(at, p).then_some(p)
 }
 
 impl<'a> Links<'a> {
-    pub fn new(transfer: &'a Transfer<'a>, region: Region, terrain: Mask) -> Self {
+    pub fn new(
+        transfer: &'a Transfer<'a>,
+        region: Region,
+        terrain: Mask,
+        scope: LinkScope,
+    ) -> Self {
         let targets = &transfer.targets;
         let incoming = targets.mask(region);
         let kept = terrain.intersect(incoming.inverted());
-        let neighbors = structure_delete::boundary(&targets.regions, targets, region, kept);
+        let neighbors = if targets.regions.is_empty() {
+            Mask::default()
+        } else {
+            scope.affected(&targets.regions, targets, region, kept)
+        };
         // Partial merges already reconcile both sets of links inside the
         // selection using the surviving structure pieces.
         let affected = if transfer.structures.is_some() {
@@ -49,6 +57,7 @@ impl<'a> Links<'a> {
         Self {
             transfer,
             affected,
+            scope,
             files: HashMap::new(),
             starts: HashMap::new(),
             remaining: 2 * 1024 * 1024,
@@ -59,12 +68,24 @@ impl<'a> Links<'a> {
 
     fn source(&mut self, (x, z): Coord) -> Result<Option<&[u8]>> {
         let (r, slot) = Region::at(x, z);
-        let reader = match self.files.entry(r) {
-            Entry::Occupied(e) => e.into_mut(),
-            Entry::Vacant(e) => e.insert(maybe_open(self.transfer.source, "region", r)?),
-        };
-        let Some(file) = reader.as_mut().filter(|f| f.mask.contains(slot)) else {
+        if !self
+            .transfer
+            .source
+            .regions
+            .get(&r)
+            .is_some_and(|m| m.contains(slot))
+        {
             return Ok(None);
+        }
+        if self.files.len() >= 16 && !self.files.contains_key(&r) {
+            self.files.clear();
+        }
+        let file = match self.files.entry(r) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => e.insert(
+                maybe_open(self.transfer.source, "region", r)?
+                    .context("missing source terrain region")?,
+            ),
         };
         let (_, bytes) = file.decode_view(slot, &mut self.raw, &mut self.data)?;
         Ok(Some(bytes))
@@ -96,7 +117,7 @@ impl<'a> Links<'a> {
 
     /// A full paste has already translated the source arrays. Retain links
     /// to starts that came along, then restore links from the old destination
-    /// to stationary starts. Long-range modded links follow normal paste rules.
+    /// to stationary starts. Out-of-scope links follow normal paste rules.
     pub fn target(&mut self, at: Coord, data: &mut Vec<u8>, old: Option<&[u8]>) -> Result<bool> {
         let mut budget = LIMIT;
         let table = ReferenceTable::read(data, &mut budget)?;
@@ -105,7 +126,7 @@ impl<'a> Links<'a> {
             let key = canonical(name);
             let mut kept = Vec::with_capacity(ids.len());
             for &id in ids {
-                if let Some(start) = nearby(at, id)
+                if let Some(start) = in_scope(self.scope, at, id)
                     && !self.imported(start, &key)?
                 {
                     continue;
@@ -117,7 +138,7 @@ impl<'a> Links<'a> {
         if let Some(bytes) = old {
             let existing = ReferenceTable::read(bytes, &mut budget)?;
             merge(&mut next, existing.arrays, |_, id| {
-                Ok(nearby(at, id)
+                Ok(in_scope(self.scope, at, id)
                     .filter(|&(x, z)| !self.transfer.targets.contains(x, z))
                     .map(|_| id))
             })?;
@@ -134,7 +155,7 @@ impl<'a> Links<'a> {
         for (name, ids) in &mut next {
             let key = canonical(name);
             ids.retain(|&id| {
-                let Some((x, z)) = nearby(at, id) else {
+                let Some((x, z)) = in_scope(self.scope, at, id) else {
                     return true;
                 };
                 if let Some(plan) = &self.transfer.structures {
@@ -148,10 +169,17 @@ impl<'a> Links<'a> {
         if let Some(bytes) = self.source(from)? {
             let source = ReferenceTable::read(bytes, &mut budget)?;
             merge(&mut next, source.arrays, |key, id| {
-                let Some((x, z)) = nearby(from, id) else {
+                let Some((x, z)) = in_scope(self.scope, from, id) else {
                     return Ok(None);
                 };
-                let start = (at.0 + (x - from.0), at.1 + (z - from.1));
+                // Only generated, imported starts can match. Extreme IDs
+                // that would wrap into the target mask are never candidates.
+                let (Some(x), Some(z)) =
+                    (x.checked_add(at.0 - from.0), z.checked_add(at.1 - from.1))
+                else {
+                    return Ok(None);
+                };
+                let start = (x, z);
                 Ok(self.imported(start, key)?.then(|| packed(start)))
             })?;
         }
@@ -159,7 +187,7 @@ impl<'a> Links<'a> {
     }
 }
 
-fn merge(
+pub(super) fn merge(
     out: &mut References,
     incoming: References,
     mut map: impl FnMut(&str, i64) -> Result<Option<i64>>,
@@ -168,10 +196,17 @@ fn merge(
     for (name, ids) in incoming {
         let key = canonical(&name);
         let name = names.entry(key.clone()).or_insert(name);
+        let mut seen = None;
         for id in ids {
             if let Some(link) = map(&key, id)? {
                 let entries = out.entry(name.clone()).or_default();
-                if !entries.contains(&link) {
+                let new = if entries.len() < 32 {
+                    !entries.contains(&link)
+                } else {
+                    seen.get_or_insert_with(|| entries.iter().copied().collect::<HashSet<_>>())
+                        .insert(link)
+                };
+                if new {
                     entries.push(link);
                 }
             }

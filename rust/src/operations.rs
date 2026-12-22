@@ -27,11 +27,32 @@ mod structure_import;
 mod structure_swap;
 pub use crate::write_progress::{Phase, WriteProgress};
 
+/// Reach of an explicitly requested structure-link edit. The dimension
+/// option scans generated terrain only, never other dimensions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LinkScope {
+    #[default]
+    Nearby,
+    Dimension,
+}
+
+impl LinkScope {
+    pub fn include_distant(on: bool) -> Self {
+        if on { Self::Dimension } else { Self::Nearby }
+    }
+
+    fn includes(self, at: (i32, i32), start: (i32, i32)) -> bool {
+        let radius = structure_delete::RADIUS as u32;
+        self == Self::Dimension
+            || (at.0.abs_diff(start.0) <= radius && at.1.abs_diff(start.1) <= radius)
+    }
+}
+
 pub enum Edit<'a> {
     Export,
     Delete,
-    /// Also remove nearby references to terrain records deleted in this copy.
-    DeleteLinked,
+    /// Also remove references to terrain records deleted in this copy.
+    DeleteLinked(LinkScope),
     Compact,
     Import {
         source: &'a World,
@@ -40,15 +61,15 @@ pub enum Edit<'a> {
     Paste {
         source: &'a World,
         overwrite: bool,
-        /// Reconcile nearby references across the boundary of the pasted terrain.
-        structure_links: bool,
+        /// Reconcile references across the boundary of the pasted terrain.
+        structure_links: Option<LinkScope>,
         offset: (i32, i32),
         destination: Option<&'a Selection>,
         sections: Option<&'a Sections>,
     },
     Swap,
     /// Move recorded structure footprints, including links in neighboring terrain.
-    SwapLinked,
+    SwapLinked(LinkScope),
     Change(&'a Changes),
     Tags(&'a crate::tags::Document),
 }
@@ -194,26 +215,28 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
     }
     let mut base = maybe_open(world, layer, r)?;
     let mut import = if layer == "region"
-        && matches!(
-            edit,
-            Edit::Paste {
-                structure_links: true,
-                ..
-            }
-        ) {
+        && let Edit::Paste {
+            structure_links: Some(scope),
+            ..
+        } = edit
+    {
         Some(structure_import::Links::new(
             transfer.context("missing import plan")?,
             r,
             mask(&base),
+            *scope,
         ))
     } else {
         None
     };
-    let prune = if layer == "region" && matches!(edit, Edit::DeleteLinked) {
+    let prune = if layer == "region"
+        && let Edit::DeleteLinked(scope) = edit
+    {
         let kept = mask(&base).intersect(selected.inverted());
-        structure_delete::boundary(&world.regions, selection, r, kept)
+        let affected = scope.affected(&world.regions, selection, r, kept);
+        Some((*scope, affected))
     } else {
-        Mask::default()
+        None
     };
     let untouched = match edit {
         Edit::Export => false,
@@ -221,10 +244,10 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
         Edit::Change(changes) => {
             mask(&base).intersect(selected).is_empty() || !changes.applies_to(layer)
         }
-        Edit::Delete | Edit::DeleteLinked => {
-            prune.is_empty() && mask(&base).intersect(selected).is_empty()
+        Edit::Delete | Edit::DeleteLinked(_) => {
+            prune.is_none_or(|(_, m)| m.is_empty()) && mask(&base).intersect(selected).is_empty()
         }
-        Edit::Import { .. } | Edit::Paste { .. } | Edit::Swap | Edit::SwapLinked => {
+        Edit::Import { .. } | Edit::Paste { .. } | Edit::Swap | Edit::SwapLinked(_) => {
             transfer
                 .context("Missing transfer plan")?
                 .targets
@@ -267,7 +290,7 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
     let partial = sections.is_some_and(|s| !s.all());
     match edit {
         Edit::Export => keep = keep.intersect(selected),
-        Edit::Delete | Edit::DeleteLinked => keep = keep.intersect(selected.inverted()),
+        Edit::Delete | Edit::DeleteLinked(_) => keep = keep.intersect(selected.inverted()),
         _ => {
             if let Some(plan) = transfer {
                 let targets = plan.targets.mask(r);
@@ -322,7 +345,7 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
     // These edits only rewrite slots from a single source, so the header
     // can retain the logical coordinates while we read sequentially.
     let order = match (&base, edit) {
-        (Some(file), Edit::Change(_) | Edit::Tags(_) | Edit::Delete | Edit::DeleteLinked) => {
+        (Some(file), Edit::Change(_) | Edit::Tags(_) | Edit::Delete | Edit::DeleteLinked(_)) => {
             rayon::iter::Either::Left(file.scan_order(keep))
         }
         _ => rayon::iter::Either::Right(0..1024),
@@ -424,9 +447,9 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
             if new_record {
                 writer.encode(&mut buf, &nbt, codec)?;
             }
-        } else if prune.contains(i) {
+        } else if let Some((scope, _)) = prune.filter(|(_, m)| m.contains(i)) {
             let codec = reader.decode(j, &mut buf, &mut nbt)?;
-            if structure_delete::prune(&world.regions, selection, destination, &mut nbt)
+            if structure_delete::prune(scope, &world.regions, selection, destination, &mut nbt)
                 .with_context(|| format!("Checking structure links in {destination:?}"))?
             {
                 writer.encode(&mut buf, &nbt, codec)?;
@@ -608,6 +631,16 @@ fn apply_inner(
         !world.contains(&parent),
         WorldPathError::InsideWorld(output.to_owned())
     );
+    // An empty selection of generated terrain cannot invalidate a link.
+    // Avoid parsing unrelated chunks for a no-op dimension scan.
+    let edit = match edit {
+        Edit::DeleteLinked(LinkScope::Dimension)
+            if !world.selection_masks(selection).any(|(_, m)| !m.is_empty()) =>
+        {
+            Edit::Delete
+        }
+        other => other,
+    };
     let check_inputs = || -> Result<()> {
         world.check_revision(progress)?;
         if let Edit::Import { source, .. } | Edit::Paste { source, .. } = &edit
@@ -624,7 +657,7 @@ fn apply_inner(
         document.validate_source(world)?;
     }
     let transfer = match &edit {
-        Edit::Swap | Edit::SwapLinked => Some(Transfer::swap(world, selection)?),
+        Edit::Swap | Edit::SwapLinked(_) => Some(Transfer::swap(world, selection)?),
         Edit::Import { source, overwrite }
         | Edit::Paste {
             source, overwrite, ..
@@ -657,9 +690,10 @@ fn apply_inner(
         }
         _ => None,
     };
-    let links = if matches!(edit, Edit::SwapLinked) {
+    let links = if let Edit::SwapLinked(scope) = &edit {
         Some(structure_swap::Plan::prepare(
             transfer.as_ref().context("missing swap")?,
+            *scope,
             progress,
         )?)
     } else {

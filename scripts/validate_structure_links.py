@@ -78,15 +78,14 @@ def read(root):
             yield (int(x) * 32 + i % 32, int(z) * 32 + i // 32), (stamp, raw)
 
 
-def expected(links, remaining, swap, deleted, starts):
-    # Translate only the footprint of a valid moving start. Coordinates
-    # outside vanilla's search range and unrelated links stay stationary.
+def expected(links, remaining, swap, deleted, starts, distant):
+    # Translate only recorded footprints of valid, in-scope starts.
     result = set()
     for here, key, start in links:
         if here in deleted:
             continue
         dx, dz = here[0] - start[0], here[1] - start[1]
-        if max(abs(dx), abs(dz)) <= 8:
+        if distant or max(abs(dx), abs(dz)) <= 8:
             if start in deleted:
                 continue
             if start in swap and (start, key) in starts:
@@ -121,7 +120,7 @@ def verify(after, before, swap, wanted):
     return changed
 
 
-def check(exe, root, rng, case):
+def check(exe, root, rng, case, distant):
     src = root / "source"
     swap, deleted, starts, links = fixture(src, rng, case)
     hashes = {p: sha256(p.read_bytes()).digest() for p in (src / "region").iterdir()}
@@ -137,12 +136,13 @@ def check(exe, root, rng, case):
         selected = before.keys() - removed if inverted else removed or moved.keys()
         csv.write_text(("inverted\n" if inverted else "") +
                        "".join(f"{x // 32};{z // 32};{x};{z}\n" for x, z in sorted(selected)))
-        subprocess.run([exe, "-m", mode, flag, "--process-threads", "4", "-s", csv,
+        subprocess.run([exe, "-m", mode, flag, *(["--include-distant-links"] if distant else []),
+                        "--process-threads", "4", "-s", csv,
                         "-w", src, "-o", output], check=True, stdout=subprocess.DEVNULL)
         assert hashes == {p: sha256(p.read_bytes()).digest() for p in (src / "region").iterdir()}
         after = dict(read(output))
         assert after.keys() == before.keys() - removed
-        wanted = expected(links, after, moved, removed, starts)
+        wanted = expected(links, after, moved, removed, starts, distant)
         changed += verify(after, before, moved, wanted)
     return len(before), len(links), changed
 
@@ -153,15 +153,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=Path)
     args = parser.parse_args()
+    for distant in (False, True):
+        run(args.exe.resolve(), distant)
+
+
+def run(exe, distant):
     rng = Random(7654321)
     chunks = links = changed = 0
     for case in range(32):
         with tempfile.TemporaryDirectory() as tmp:
-            counts = check(args.exe.resolve(), Path(tmp), rng, case)
+            counts = check(exe, Path(tmp), rng, case, distant)
             chunks += counts[0]
             links += counts[1]
             changed += counts[2]
-    print(f"32 swaps and 32 deletions on {chunks} input chunks, {links} links, {changed} neighbor edits")
+    print("Dimension" if distant else "Nearby", f"32 swaps and 32 deletions on {chunks} input chunks, {links} links, {changed} neighbor edits")
 
 
 if __name__ == "__main__":

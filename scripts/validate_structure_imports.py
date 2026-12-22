@@ -28,7 +28,7 @@ def in_range(a, b):
     return max(abs(x - y) for x, y in zip(a, b)) <= 8
 
 
-def check(exe, root, rng, case):
+def check(exe, root, rng, case, distant):
     source = root / "source"
     dest = root / "dest"
     output = root / "copy"
@@ -56,6 +56,7 @@ def check(exe, root, rng, case):
         "--source-selection", selection(root / "from.csv", selected),
         "-s", selection(root / "to.csv", clip), "-o", output,
         *(["--overwrite"] if overwrite else []),
+        *(["--include-distant-links"] if distant else []),
     ], check=True, stdout=subprocess.DEVNULL)
     assert hashes == fingerprints(source, dest)
     after = dict(read(output))
@@ -64,13 +65,13 @@ def check(exe, root, rng, case):
     # how the program locates each reference in the NBT stream.
     wanted = set()
     for p, key, start in old_links:
-        if (start not in moved if in_range(p, start) else p not in moved):
+        if (start not in moved if distant or in_range(p, start) else p not in moved):
             wanted.add((p, key, packed(*start)))
     for p, key, start in links:
         here, new_start = translate(p), translate(start)
         if here not in after:
             continue
-        if in_range(p, start):
+        if distant or in_range(p, start):
             if new_start not in moved or (start, key) not in starts:
                 continue
         elif here not in moved:
@@ -92,13 +93,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=Path)
     args = parser.parse_args()
+    for distant in (False, True):
+        run(args.exe.resolve(), distant)
+
+
+def run(exe, distant):
     rng = Random(317874)
     totals = [0] * 4
     for case in range(32):
         with tempfile.TemporaryDirectory() as tmp:
-            counts = check(args.exe.resolve(), Path(tmp), rng, case)
+            counts = check(exe, Path(tmp), rng, case, distant)
             totals = [a + b for a, b in zip(totals, counts)]
-    print("32 imports, {} pasted chunks, {} output chunks, {} links, {} neighbor edits".format(*totals))
+    print("Dimension" if distant else "Nearby",
+          "32 imports, {} pasted chunks, {} output chunks, {} links, {} neighbor edits".format(*totals))
 
 
 if __name__ == "__main__":

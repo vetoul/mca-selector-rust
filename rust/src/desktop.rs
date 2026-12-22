@@ -8,6 +8,7 @@ use core::prelude::v1::test;
 use gpui::{prelude::*, *};
 use mca_selector::tiles::{Display, VerticalView};
 use mca_selector::{
+    operations::LinkScope,
     selection::{Combine, Region, Selection},
     structures::{Coverage, StructureRule},
     world::World,
@@ -248,6 +249,8 @@ enum Action {
     Overwrite,
     LimitPaste,
     ImportLinks,
+    DistantImportLinks,
+    DistantCopyLinks,
     Force,
     Move(i32, i32),
 }
@@ -541,7 +544,7 @@ impl Studio {
         }
     }
     fn place_at(&mut self, offset: (i32, i32)) {
-        self.tools.structure_links = false;
+        self.tools.structure_links = None;
         self.pointer = PointerMode::Select;
         self.map.open = false;
         self.tools_open = true;
@@ -652,6 +655,7 @@ impl Studio {
                             self.stroke = None;
                             self.tools.offset = None;
                             self.tools.reset_import();
+                            self.tools.copy_links = LinkScope::Nearby;
                             self.tools_open = false;
                             self.editing = None;
                             self.grab = None;
@@ -1155,11 +1159,26 @@ impl Studio {
             }
             Action::CancelPaste => {
                 self.tools.offset = None;
-                self.tools.structure_links = false;
+                self.tools.structure_links = None;
                 self.grab = None;
                 self.status = "Placement cancelled".into();
             }
-            Action::ImportLinks => self.tools.structure_links = !self.tools.structure_links,
+            Action::ImportLinks => {
+                self.tools.structure_links = self
+                    .tools
+                    .structure_links
+                    .is_none()
+                    .then_some(LinkScope::Nearby);
+            }
+            Action::DistantImportLinks => {
+                if let Some(scope) = &mut self.tools.structure_links {
+                    *scope = LinkScope::include_distant(*scope == LinkScope::Nearby);
+                }
+            }
+            Action::DistantCopyLinks => {
+                self.tools.copy_links =
+                    LinkScope::include_distant(self.tools.copy_links == LinkScope::Nearby);
+            }
             Action::LimitPaste => self.tools.limit = !self.tools.limit,
             Action::Overwrite => self.tools.overwrite = !self.tools.overwrite,
             Action::Force => self.tools.force = !self.tools.force,

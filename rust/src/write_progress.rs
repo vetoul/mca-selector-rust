@@ -171,7 +171,7 @@ mod tests {
             Edit::Compact,
             Edit::Export,
             Edit::Paste {
-                structure_links: false,
+                structure_links: None,
                 source: &w,
                 overwrite: true,
                 offset: (1, 0),
