@@ -214,6 +214,7 @@ async fn pan_views(
     })?;
     let mut steps = Vec::new();
     let mut hashes = Vec::new();
+    let mut timings = Vec::new();
     for run in 0..8 {
         let mut total = Duration::ZERO;
         let mut missing = 0;
@@ -229,7 +230,11 @@ async fn pan_views(
             let (missing_here, retained) = wait_for_tiles(cx, handle, changes).await?;
             missing += missing_here;
             peak = peak.max(retained);
-            total += start.elapsed();
+            let elapsed = start.elapsed();
+            total += elapsed;
+            if run == 0 {
+                timings.push(elapsed.as_micros());
+            }
             // Compare every displayed map pixel after timing each step.
             let hash = cx.update_window(handle, |root, win, cx| {
                 let frame = win.render_to_image()?;
@@ -263,6 +268,7 @@ async fn pan_views(
     );
     ensure!(hashes[0] != hashes[1], "Use a fixture with --terrain");
     steps.sort_by(f64::total_cmp);
+    println!("First trip by stop (µs) {timings:?}");
     println!("Frames {hashes:?}");
     println!("Median {:.3} ms", steps[steps.len() / 2]);
     Ok(())

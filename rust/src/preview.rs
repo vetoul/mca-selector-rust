@@ -89,13 +89,13 @@ pub(super) struct Demand {
 struct View {
     stride: usize,
     bounds: std::sync::Mutex<[i32; 4]>,
-    session: mca_selector::tiles::PreviewSession,
+    workers: jobs::TileWorkers,
 }
 
 impl View {
     fn wants(&self, Region(x, z): Region) -> bool {
         let [left, top, right, bottom] = *self.bounds.lock().unwrap();
-        !self.session.progress.cancelled()
+        !self.workers.session.progress.cancelled()
             && (left..=right).contains(&x)
             && (top..=bottom).contains(&z)
     }
@@ -104,7 +104,7 @@ impl View {
 impl Demand {
     pub(super) fn cancel(&mut self) {
         if let Some(old) = self.view.take() {
-            old.session.progress.cancel();
+            old.workers.session.progress.cancel();
             self.generation += 1;
             self.active = 0;
         }
@@ -118,10 +118,7 @@ impl Demand {
             Arc::new(View {
                 stride,
                 bounds: std::sync::Mutex::new(bounds),
-                session: mca_selector::tiles::PreviewSession {
-                    rows: self.rows.clone(),
-                    ..Default::default()
-                },
+                workers: jobs::TileWorkers::new(self.rows.clone()),
             })
         });
         *current.bounds.lock().unwrap() = bounds;
@@ -296,13 +293,12 @@ impl Studio {
                 self.batches += 1;
                 self.demand.active += 1;
                 rayon::spawn(move || {
-                    let rendered = jobs::render_batch(
+                    let rendered = view.workers.render_batch(
                         &world,
                         &regions,
                         overlay,
                         display,
                         p.stride,
-                        &view.session,
                         |r| view.wants(r),
                     );
                     let _ = tx.try_send(Message::Tiles {
@@ -324,34 +320,34 @@ mod tests {
     fn batches_follow_the_latest_bounds_resolution_and_world() {
         use super::{Demand, Region};
         let mut demand = Demand::default();
-        let worker = demand.request(16, [-1, -2, 2, 0]);
+        let distant = demand.request(16, [-1, -2, 2, 0]);
         let first = Region(-1, -2);
         let last = Region(2, 0);
-        assert!(worker.wants(first) && worker.wants(last));
-        assert!(!worker.wants(Region(3, 0)));
+        assert!(distant.wants(first) && distant.wants(last));
+        assert!(!distant.wants(Region(3, 0)));
         let bounds = [0, 0, 4, 4];
         demand.request(16, bounds);
-        assert!(!worker.wants(first) && worker.wants(last));
+        assert!(!distant.wants(first) && distant.wants(last));
         let detail = demand.request(1, bounds);
-        assert!(worker.session.progress.cancelled() && !worker.wants(last));
+        assert!(distant.workers.session.progress.cancelled() && !distant.wants(last));
         assert!(detail.wants(last));
         assert!(std::sync::Arc::ptr_eq(
-            &worker.session.rows,
-            &detail.session.rows
+            &distant.workers.session.rows,
+            &detail.workers.session.rows
         ));
         demand.clear_rows();
         let next = demand.request(1, bounds);
-        assert!(detail.session.progress.cancelled() && !detail.wants(last));
+        assert!(detail.workers.session.progress.cancelled() && !detail.wants(last));
         assert!(next.wants(last));
         assert!(!std::sync::Arc::ptr_eq(
-            &detail.session.rows,
-            &next.session.rows
+            &detail.workers.session.rows,
+            &next.workers.session.rows
         ));
         demand.cancel();
         assert!(!next.wants(last));
         // Zooming back must not revive a previous request.
         assert!(demand.request(16, bounds).wants(last));
-        assert!(worker.session.progress.cancelled());
+        assert!(distant.workers.session.progress.cancelled());
     }
     #[test]
     fn late_batches_cannot_release_current_work_or_exceed_the_limit() {

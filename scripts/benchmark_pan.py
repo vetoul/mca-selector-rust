@@ -1,7 +1,8 @@
 """Compare hidden Windows map draws from Java 2.9 and Rust on a generated fixture.
 
-Use the native release test binary containing desktop::preview_jump, a JDK
-and a trusted MCA Selector 2.9 JAR. No original Minecraft saves are needed.
+Use the release test binary containing desktop::preview_jump. Compare with a
+second Rust build, Java 2.9 or both. Java requires a JDK and a trusted JAR.
+No original Minecraft saves are needed.
 """
 import argparse
 import csv
@@ -26,10 +27,10 @@ def fingerprint(root):
     return {path.relative_to(root): digest(path) for path in root.rglob("*") if path.is_file()}
 
 
-def measure(label, command, world, frames):
+def measure(label, command, world, frames, budget):
     with TemporaryDirectory(prefix="mca-pan-") as tmp:
         env = dict(os.environ, LOCALAPPDATA=tmp, APPDATA=tmp, RAYON_NUM_THREADS="12",
-                   MCA_SELECTOR_TILE_MIB="64", MCA_SELECTOR_BENCH_WORLD=str(world))
+                   MCA_SELECTOR_TILE_MIB=str(budget), MCA_SELECTOR_BENCH_WORLD=str(world))
         args = list(command)
         if label == "java":
             args.insert(1, "-Duser.home=" + tmp)
@@ -51,10 +52,19 @@ def measure(label, command, world, frames):
     key = "java" if label == "java" else "rust"
     if frames.setdefault(key, signature[1]) != signature[1]:
         raise ValueError(f"Different {key} map frames across launches")
-    if key == "rust" and ("1 passed" not in output or output.count("missing=0 ") != 7):
-        raise ValueError(output)
-    if label == "java":
-        print(re.search(r"^Retried [0-9]+$", output, re.M)[0], flush=True)
+    if key == "rust":
+        loads = re.findall(r"^pass \d+ missing=(\d+) peak_pixels=(\d+)", output, re.M)
+        if "1 passed" not in output or len(loads) != 8:
+            raise ValueError(output)
+        if any(int(pixels) * 4 > budget * 2**20 for _, pixels in loads):
+            raise ValueError("Tile memory budget exceeded")
+        if budget >= 48 and any(int(missing) for missing, _ in loads[1:]):
+            raise ValueError("Revisited terrain was unexpectedly reloaded")
+    else:
+        retries = re.search(r"^Retried [0-9]+$", output, re.M)
+        if not retries:
+            raise ValueError(output)
+        print(retries[0], flush=True)
     return [float(ms) for _, ms in passes], peak
 
 
@@ -62,30 +72,35 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("world", type=Path, help="Generated --side 12 --terrain world")
     parser.add_argument("rust", type=Path, help="Windows unit test executable for the desktop binary")
-    parser.add_argument("jar", type=Path)
-    parser.add_argument("--javafx", required=True, help="Absolute JavaFX module path")
+    parser.add_argument("jar", nargs="?", type=Path, help="Trusted Java 2.9 JAR")
+    parser.add_argument("--javafx", help="Absolute JavaFX module path")
+    parser.add_argument("--tile-mib", type=int, choices=(32, 64, 128, 256), default=64,
+                        help="Rust map texture budget in MiB")
     parser.add_argument("--baseline", type=Path, help="Previous build of the same Rust test")
     parser.add_argument("--csv", type=Path, required=True, help="New file for per-trip measurements")
     options = parser.parse_args()
     if os.name != "nt":
         parser.error("Use Windows for GPUI and working set measurements")
     world = options.world.resolve(strict=True)
-    jar = options.jar.resolve(strict=True)
+    if not options.jar and not options.baseline:
+        parser.error("Supply a Java JAR or --baseline for comparison")
+    if bool(options.jar) != bool(options.javafx):
+        parser.error("Use a Java JAR and --javafx together")
     if len(list((world / "region").glob("r.*.mca"))) != 144:
         parser.error("Generate a new fixture with -m fixture --side 12 --terrain")
     before = fingerprint(world)
-    jvm = java_runtime()
-    modules = ["--module-path", options.javafx, "--add-modules", "javafx.controls,javafx.swing"]
     test = ["--exact", "desktop::preview_jump::pan_back_and_forth", "--ignored", "--nocapture"]
     frames = {}
     with TemporaryDirectory(prefix="mca-oracle-") as classes, options.csv.open("x", newline="") as file:
-        src = Path(__file__).with_name("PanOracle.java")
-        subprocess.run([jvm.with_name("javac.exe"), "-proc:none", "-encoding", "UTF-8", *modules,
-                        "-cp", jar, "-d", classes, src], check=True, timeout=60)
-        commands = {
-            "rust": [options.rust.resolve(strict=True), *test],
-            "java": [jvm, *modules, "-cp", classes + os.pathsep + str(jar), "PanOracle", world],
-        }
+        commands = {"rust": [options.rust.resolve(strict=True), *test]}
+        if options.jar:
+            jar = options.jar.resolve(strict=True)
+            jvm = java_runtime()
+            modules = ["--module-path", options.javafx, "--add-modules", "javafx.controls,javafx.swing"]
+            src = Path(__file__).with_name("PanOracle.java")
+            subprocess.run([jvm.with_name("javac.exe"), "-proc:none", "-encoding", "UTF-8", *modules,
+                            "-cp", jar, "-d", classes, src], check=True, timeout=60)
+            commands["java"] = [jvm, *modules, "-cp", classes + os.pathsep + str(jar), "PanOracle", world]
         if options.baseline:
             commands["baseline"] = [options.baseline.resolve(strict=True), *test]
         orders = list(permutations(commands))
@@ -96,7 +111,7 @@ def main():
         results = {label: [] for label in commands}
         for turn, order in enumerate(orders):
             for position, label in enumerate(order):
-                trips, peak = measure(label, commands[label], world, frames)
+                trips, peak = measure(label, commands[label], world, frames, options.tile_mib)
                 for i, ms in enumerate(trips):
                     writer.writerow([turn, position, label, i, ms, round(peak, 3)])
                 file.flush()

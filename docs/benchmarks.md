@@ -708,6 +708,27 @@ $tests = cargo test --release --locked --bin mca-selector --no-run --message-for
 python scripts/benchmark_pan.py target/pan-world $tests.executable $jar --javafx $mods --csv target/panning.csv
 ```
 
+### Reusing SQLite connections while panning
+
+The editor can now hold four idle SQLite connections for a map view. This avoids reopening the database for every tile read. Each worker takes exclusive ownership of a connection while it reads or renders a batch. A new world, display mode or zoom level gets a separate set. The last connection closes on a background worker so a database checkpoint cannot stall the UI thread.
+
+On the same 13-stop route with a **32 MiB** texture budget, 32 tiles needed reloading on each repeat trip. Reusing connections reduced median repeat time from **167.80 ms to 35.85 ms**. At **64 MiB**, all 48 tiles stayed in memory and repeat times were similar.
+
+| Texture budget | First trip before / after | Repeat before / after | Repeat p95 before / after | Process peak before / after |
+|---|---:|---:|---:|---:|
+| 32 MiB | 1,161 / 973 ms | 167.80 / 35.85 ms | 202.94 / 55.46 ms | 195.38 / 196.34 MiB |
+| 64 MiB | 1,117 / 983 ms | 11.12 / 10.96 ms | 15.84 / 12.28 ms | 211.83 / 212.03 MiB |
+
+These figures compare the [previous Rust build](https://github.com/vetoul/mca-selector-rust/commit/df6631a2c5055c3ede3a88db0b322045b29a4fa5) with connection reuse. Each row covers six alternating pairs with 12 workers and separate application caches. Medians use all first trips, 42 repeats per build and six process peaks per build. The visible map matched at all 13 stops across both builds and budgets. Input hashes matched after the runs. A second six-pair run at 32 MiB gave repeat medians of 137.63 ms before and 35.13 ms after.
+
+Zooming during an activity scan gave mixed results. In a follow-up with 20 pairs on the 4,194,304-chunk world, first zooms took a median 91.62 ms before and 89.19 ms after. Across 140 repeats per build, median latency rose from 25.58 to 28.51 ms while p95 fell from 51.72 to 47.11 ms. Each zoom waited for all four detail tiles after cancelling the previous view.
+
+Use the test executables above. Run separately for each budget and use a new output path each time.
+
+```powershell
+python scripts/benchmark_pan.py target/pan-world $tests.executable --baseline $previousTest --tile-mib 32 --csv target/pan32.csv
+```
+
 ## Zooming during a scan
 
 A hidden GPUI window fits the generated world, turns on Activity and requests 48 coarse tiles. After a 20 ms timer it resets zoom to 100%. Timing starts with the zoom command and ends when a draw has all four center tiles at full resolution with no pending work. It includes map rendering and scheduling. It excludes monitor presentation and Java.

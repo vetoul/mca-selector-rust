@@ -682,36 +682,9 @@ pub struct Image {
     pub values: Option<Box<[i64; 1024]>>,
 }
 
-/// Reuse one worker-local connection. Keep a corrupt region from
-/// discarding adjacent successful tiles or stalling the render queue.
-pub fn render_batch(
-    world: &World,
-    regions: &[Region],
-    overlay: Option<Overlay>,
-    display: tiles::Display,
-    stride: usize,
-    session: &tiles::PreviewSession,
-    wanted: impl Fn(Region) -> bool,
-) -> Vec<(Region, Result<Image>)> {
-    let mut cache = None;
-    regions
-        .iter()
-        .filter(|&&r| wanted(r))
-        .filter_map(|&r| {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let tiles = match &cache {
-                    Some(tiles) => tiles,
-                    None => cache.insert(Tiles::open_world(world, &tiles::cache_path()?, display)?),
-                };
-                render(tiles, r, overlay.clone(), stride, session)
-            }))
-            .unwrap_or_else(|_| Err(anyhow::anyhow!("Renderer failed")));
-            // A superseded request frees its reservation but must never mark
-            // the region unreadable or suppress its next render.
-            (!session.progress.cancelled()).then_some((r, result))
-        })
-        .collect()
-}
+#[path = "tile_workers.rs"]
+mod tile_workers;
+pub use tile_workers::TileWorkers;
 
 fn render(
     cache: &Tiles,
