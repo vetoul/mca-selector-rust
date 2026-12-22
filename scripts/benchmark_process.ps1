@@ -21,6 +21,22 @@ namespace McaSelector {
         private static extern bool K32GetProcessMemoryInfo(
             SafeProcessHandle process, out Counters counters, uint size);
 
+        // https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-io_counters
+        [StructLayout(LayoutKind.Sequential)]
+        public struct IoCounters {
+            public ulong ReadOperationCount, WriteOperationCount, OtherOperationCount;
+            public ulong ReadTransferCount, WriteTransferCount, OtherTransferCount;
+        }
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetProcessIoCounters(
+            SafeProcessHandle process, out IoCounters counters);
+
+        public static IoCounters ReadCounters(SafeProcessHandle process) {
+            if (!GetProcessIoCounters(process, out IoCounters counters))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            return counters;
+        }
+
         public static long PeakBytes(SafeProcessHandle process) {
             if (!K32GetProcessMemoryInfo(process, out Counters memory, (uint)Marshal.SizeOf<Counters>()))
                 throw new Win32Exception(Marshal.GetLastWin32Error());

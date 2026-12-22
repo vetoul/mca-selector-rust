@@ -7,6 +7,7 @@ param(
     [string]$Rust = "$PSScriptRoot/../target/release/mca-selector.exe",
     [string]$BaselineRust,
     [Parameter(ParameterSetName="World")][string]$Query = 'InhabitedTime < 1200',
+    [Parameter(ParameterSetName="World")][string]$QuerySelection,
     [Parameter(ParameterSetName="World")][string]$ImageSelection,
     [Parameter(ParameterSetName="World")][switch]$ActivityOverlay,
     [Parameter(ParameterSetName="World")]
@@ -22,6 +23,9 @@ param(
     [Parameter(ParameterSetName="World")][ValidateRange(0,128)][int]$Radius=0
 )
 $ErrorActionPreference='Stop'
+if ($QuerySelection -and ($ImageSelection -or $ExportSelection)) {
+    throw 'QuerySelection applies only to selection queries'
+}
 if ($PSBoundParameters.ContainsKey('Radius') -and ($ImageSelection -or $ExportSelection)) {
     throw 'Radius applies only to selection queries'
 }
@@ -83,6 +87,7 @@ if ($ChangeFixture) {
     $null=Get-Command ffmpeg,ffprobe -ErrorAction Stop
     $extension='png'
 } else {
+    if ($QuerySelection) { $selectionPath=(Resolve-Path -LiteralPath $QuerySelection).Path }
     $extension='csv'
 }
 function Get-WorldFiles([string]$directory) {
@@ -160,6 +165,7 @@ function Measure-SelectorRun([string]$program,[string]$output) {
         }
     } else {
         $mode=@('--mode','select','--query',$Query)
+        if ($QuerySelection) { $mode+=@('--selection',$selectionPath) }
         if ($Radius) { $mode+=@('--radius',"$Radius") }
     }
     if (!$ChangeFixture) { $mode+=@('--world',$worldPath,$outputFlag,$output) }
@@ -173,8 +179,18 @@ function Measure-SelectorRun([string]$program,[string]$output) {
         $stderr=$p.StandardError.ReadToEndAsync()
         $peak=Wait-SelectorBenchmark -Process $p -Timer $timer -TimeoutSeconds $TimeoutSeconds
         if ($p.ExitCode -or !(Test-Path -LiteralPath $output)) {throw ($stderr.Result+$stdout.Result)}
+        $row=[ordered]@{
+            Program=$program
+            Milliseconds=[math]::Round($timer.Elapsed.TotalMilliseconds,2)
+            PeakMiB=[math]::Round($peak/1MB,2)
+        }
+        if ($IsWindows) {
+            $io=[McaSelector.Benchmark]::ReadCounters($p.SafeHandle)
+            $row.ReadOps=$io.ReadOperationCount
+            $row.ReadMiB=[math]::Round($io.ReadTransferCount/1MB,2)
+        }
+        [PSCustomObject]$row
     } finally { $p.Dispose() }
-    [PSCustomObject]@{Program=$program;Milliseconds=[math]::Round($timer.Elapsed.TotalMilliseconds,2);PeakMiB=[math]::Round($peak/1MB,2)}
 }
 $rows=foreach ($i in 0..$Runs) {
     $order=if ($BaselineRust) {

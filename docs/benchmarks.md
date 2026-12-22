@@ -853,6 +853,16 @@ Get-ChildItem target/bench-isles/region -Filter "*.mca" | ForEach-Object {
 ./scripts/benchmark.ps1 -Jar $jar -World target/bench-isles -ImageSelection target/surface.csv -JavaFxModulePath $mods
 ```
 
+Use `-QuerySelection` to search inside an existing CSV. This example checks the first chunk in every region. Add `-BaselineRust path/to/previous-cli.exe` to compare two Rust builds with Java in all six launch orders. On Windows, `ReadOps` and `ReadMiB` cover the [entire process](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-io_counters), including startup and cached reads. Physical disk traffic can differ.
+
+```powershell
+Get-ChildItem target/bench-world/region -Filter "r.*.*.mca" | ForEach-Object {
+    $rx, $rz = [int[]]$_.BaseName.Substring(2).Split(".")
+    "$rx;$rz;$($rx * 32);$($rz * 32)"
+} | Set-Content -Encoding utf8 target/sparse.csv
+./scripts/benchmark.ps1 -Rust $exe -Jar $jar -World target/bench-world -Threads 1 -QuerySelection target/sparse.csv -Query "InhabitedTime < 6000"
+```
+
 For the pre-1.13 search, download the pinned [FastAnvil 1.12 sample](https://github.com/owengage/fastnbt/blob/60c7ee0de70c7ce6bfffc553fe372f834c3b32e9/fastanvil/resources/1.12.chunk). The fixture builder verifies its Git blob ID and copies the terrain to 4,096 chunk positions. This repeated sample measures numeric block decoding. Use it only for read benchmarks.
 
 ```powershell
