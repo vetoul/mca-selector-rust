@@ -15,6 +15,7 @@ pub const LAYERS: [&str; 3] = ["region", "poi", "entities"];
 pub struct Entry {
     pub sector: u32,
     pub sectors: u8,
+    read_ahead: u8,
     missing_padding: u16,
     pub timestamp: u32,
 }
@@ -37,35 +38,61 @@ struct Header {
     order: Vec<u16>,
 }
 
+// At most one 256 KiB read-ahead buffer per open layer. Keep each
+// record's planned length in the spare byte of its location entry.
+const WINDOW_SECTORS: u8 = 64;
+
 impl Header {
-    /// Keep the 256 KiB window for dense scans. For sparse reads, fit the
-    /// longest run of adjacent selected records, in file order. Distant
-    /// records should not each fetch a whole window of unrelated chunks.
-    fn read_ahead(&self, within: &Mask) -> usize {
-        const WINDOW: u32 = 64;
-        // For scattered one-sector records, extra seeks were cheaper
-        // than reading gaps through one eighth of a region. Beyond
-        // that, keep the larger window so neighboring reads share a fill.
-        const SPARSE_SLOTS: u32 = 1024 / 8;
-        if within.len() > SPARSE_SLOTS {
-            return WINDOW as usize * SECTOR;
+    /// Plan one forward read from any selected slot. A backwards pass over
+    /// validated, disjoint ranges lets each slot share the end of its group.
+    /// A caller can skip a slot or visit it out of order without changing
+    /// which bytes a later read will return.
+    fn plan_reads(&mut self, within: &Mask) -> usize {
+        if *within == Mask::FULL {
+            return usize::from(WINDOW_SECTORS) * SECTOR;
         }
-        let (mut end, mut run, mut longest) = (0, 0, 1);
-        for &i in &self.order {
+        // On scattered scans a short gap costs less than another seek
+        // and read. Stop before a longer gap, even for large selections.
+        const MAX_GAP: u32 = 3;
+        let mut next = u32::MAX;
+        let mut group_end = 0;
+        let mut capacity = 1;
+        for &i in self.order.iter().rev() {
             let i = usize::from(i);
             if !within.contains(i) {
                 continue;
             }
-            let slot = self.slots[i];
-            if slot.sector != end {
-                run = 0;
+            let slot = &mut self.slots[i];
+            let end = slot.sector + u32::from(slot.sectors);
+            if next > end + MAX_GAP {
+                group_end = end;
             }
-            let size = u32::from(slot.sectors);
-            end = slot.sector + size;
-            run += size;
-            longest = longest.max(run);
+            next = slot.sector;
+            slot.read_ahead = (group_end - next).min(u32::from(WINDOW_SECTORS)) as u8;
+            capacity = capacity.max(slot.read_ahead);
         }
-        longest.min(WINDOW) as usize * SECTOR
+        usize::from(capacity) * SECTOR
+    }
+}
+
+/// BufReader owns the buffer and handles seeks within it. Restrict the
+/// next fill at the file boundary so a long group elsewhere in the file
+/// doesn't cause every isolated record to read the full buffer.
+struct WindowedFile {
+    file: File,
+    limit: usize,
+}
+
+impl Read for WindowedFile {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = buf.len().min(self.limit);
+        self.file.read(&mut buf[..n])
+    }
+}
+
+impl Seek for WindowedFile {
+    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.file.seek(pos)
     }
 }
 
@@ -81,7 +108,7 @@ pub struct Reader {
     pub mask: Mask,
     pub slots: Box<[Entry; 1024]>,
     order: Vec<u16>,
-    file: std::io::BufReader<File>,
+    file: std::io::BufReader<WindowedFile>,
     cursor: u64,
     decoder: Inflate,
 }
@@ -121,9 +148,13 @@ impl Reader {
         sequential: bool,
     ) -> Result<Self> {
         let path = dir.join(pos.name());
-        let (file, header) = Self::read_header(&path, sequential)
+        let (file, mut header) = Self::read_header(&path, sequential)
             .with_context(|| format!("reading {}", path.display()))?;
-        let capacity = header.read_ahead(within);
+        let capacity = header.plan_reads(within);
+        let file = WindowedFile {
+            file,
+            limit: capacity,
+        };
         let Header { mask, slots, order } = header;
         Ok(Self {
             pos,
@@ -184,6 +215,7 @@ impl Reader {
             *slot = Entry {
                 sector: start,
                 sectors: count,
+                read_ahead: WINDOW_SECTORS,
                 missing_padding: 0,
                 timestamp: be(&header[SECTOR + 4 * i..]),
             };
@@ -247,6 +279,9 @@ impl Reader {
                 .seek_relative(offset as i64 - self.cursor as i64)?;
         }
         self.cursor = offset;
+        // Large records can bypass the buffer and read directly into the
+        // caller's storage. Never split those reads at the window size.
+        self.file.get_mut().limit = usize::from(slot.read_ahead.max(slot.sectors)) * SECTOR;
         Ok(slot.stored_bytes())
     }
 
@@ -296,7 +331,7 @@ impl Reader {
     /// Empty slots cost no space. Reject gaps and trailing sectors that
     /// could carry deleted records into a different save.
     pub(crate) fn fully_allocated(&self) -> Result<bool> {
-        Ok(self.file.get_ref().metadata()?.len() == self.allocated_len())
+        Ok(self.file.get_ref().file.metadata()?.len() == self.allocated_len())
     }
 
     fn allocated_len(&self) -> u64 {
@@ -324,7 +359,7 @@ impl Reader {
         progress: &crate::write_progress::WriteProgress,
         timestamps: Timestamps<'_>,
     ) -> Result<File> {
-        let meta = self.file.get_ref().metadata()?;
+        let meta = self.file.get_ref().file.metadata()?;
         if matches!(timestamps, Timestamps::ClearUnused) {
             ensure!(
                 meta.len() == self.allocated_len(),
@@ -332,6 +367,7 @@ impl Reader {
             );
         }
         let mut slots = self.order.iter().copied().map(usize::from).peekable();
+        self.file.get_mut().limit = usize::MAX;
         self.file.rewind()?;
         let mut target = File::options()
             .create_new(true)
@@ -385,7 +421,7 @@ impl Reader {
             target.write_all(&bytes[..count])?;
             offset = end;
         }
-        let after = self.file.get_ref().metadata()?;
+        let after = self.file.get_ref().file.metadata()?;
         ensure!(
             slots.next().is_none()
                 && after.len() == meta.len()
@@ -901,7 +937,82 @@ mod tests {
     }
 
     #[test]
-    fn scattered_eighth_uses_short_reads_but_contiguous_runs_fill_the_window() {
+    fn scattered_scans_limit_each_fill_even_past_one_eighth_of_a_region() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let pos = Region(-3, 7);
+        let mut writer = Writer::create(&temp.path().join(pos.name()))?;
+        let mut wanted = Mask::default();
+        // Reverse physical order. The first two selected chunks are near
+        // each other. The others are isolated, including the final record.
+        for page in 0..1024 {
+            let i = 1023 - page;
+            writer.push(i, 17, &encode_as(&(i as u32).to_be_bytes(), 3)?)?;
+            wanted.set(i, page == 0 || page == 4 || (page >= 15 && page % 8 == 7));
+        }
+        writer.finish()?;
+        assert_eq!(wanted.len(), 129);
+        let mut reader = Reader::open_for_scan(temp.path(), pos, &wanted, false)?;
+        let (mut buf, mut out) = (Vec::new(), Vec::new());
+        for i in reader.scan_order(wanted) {
+            assert_eq!(reader.compression(i)?, 3);
+            // A five-sector read covers the leading pair. No other
+            // selected slot should fetch an unrelated tail.
+            let pages = if i == 1023 { 5 } else { 1 };
+            assert_eq!(reader.file.buffer().len(), pages * SECTOR);
+            let (_, data) = reader.decode_view(i, &mut buf, &mut out)?;
+            assert_eq!(data, (i as u32).to_be_bytes());
+        }
+        // A hint must not restrict subsequent reads outside the selection.
+        for i in [811, 3, 1019, 1023] {
+            reader.decode(i, &mut buf, &mut out)?;
+            assert_eq!(out, (i as u32).to_be_bytes());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn planned_reads_handle_split_records_and_unpadded_final_sectors() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let pos = Region(1, -1);
+        let path = temp.path().join(pos.name());
+        let mut writer = Writer::create(&path)?;
+        // Slot 7 straddles the first 64-sector fill. Slot 9 is larger
+        // than the buffer. Slot 1 separates the final record by four sectors.
+        let mut wanted = Mask::default();
+        let mut originals = Vec::new();
+        for (i, sectors) in [(8, 63), (7, 3), (9, 255), (1, 4), (2, 1)] {
+            let size = if i == 2 { 37 } else { sectors * SECTOR - 5 };
+            let raw = encode_as(&vec![i as u8; size], 3)?;
+            writer.push(i, 5, &raw)?;
+            wanted.set(i, i != 1);
+            originals.push((i, raw));
+        }
+        writer.finish()?;
+        let padding = SECTOR - originals.last().unwrap().1.len();
+        let len = path.metadata()?.len();
+        File::options()
+            .write(true)
+            .open(&path)?
+            .set_len(len - padding as u64)?;
+        let mut reader = Reader::open_for_scan(temp.path(), pos, &wanted, false)?;
+        assert_eq!(reader.file.capacity(), 64 * SECTOR);
+        assert_eq!(reader.slots[9].read_ahead, 64);
+        assert_eq!(reader.slots[2].read_ahead, 1);
+        let (mut buf, mut out) = (Vec::new(), Vec::new());
+        for (i, raw) in originals.iter().filter(|(i, _)| wanted.contains(*i)) {
+            let (_, bytes) = reader.decode_view(*i, &mut buf, &mut out)?;
+            assert_eq!(bytes, &raw[5..]);
+        }
+        for (i, raw) in originals.iter().rev() {
+            reader.decode(*i, &mut buf, &mut out)?;
+            assert_eq!(&buf, raw);
+            assert_eq!(out, raw[5..]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn reads_span_selected_groups_in_physical_order() {
         let mut header = Header {
             mask: Mask::FULL,
             slots: Box::new([Entry::default(); 1024]),
@@ -915,14 +1026,13 @@ mod tests {
             scattered.set(i, i % 8 == 0);
             adjacent.set(i, i < 128);
         }
-        assert_eq!(header.read_ahead(&scattered), SECTOR);
-        assert_eq!(header.read_ahead(&adjacent), 64 * SECTOR);
-        // Adding a neighbor to each selected slot makes this a dense
-        // scan, even though each individual run is only two sectors.
+        assert_eq!(header.plan_reads(&scattered), SECTOR);
+        assert_eq!(header.plan_reads(&adjacent), 64 * SECTOR);
+        // Double the selection without making the distant pairs share a read.
         for i in (1..1024).step_by(8) {
             scattered.set(i, true);
         }
-        assert_eq!(header.read_ahead(&scattered), 64 * SECTOR);
+        assert_eq!(header.plan_reads(&scattered), 2 * SECTOR);
     }
 
     #[test]
