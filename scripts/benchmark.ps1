@@ -132,7 +132,7 @@ function Measure-SelectorRun([string]$program,[string]$output) {
     if ($ChangeFixture) {
         $source=if ($program -eq 'Java') { $output } else { "$output-input" }
         Copy-Item -LiteralPath $worldPath -Destination $source -Recurse
-        $mode=@('--mode','change','--write-threads',"$WriteThreads",'--world',$source)
+        $mode=@('--mode','change','--world',$source)
         if ($ChangeFixture -eq 'Timestamp') {
             $mode+=@('--fields','Timestamp=1710000000')
         } elseif ($ChangeFixture -eq 'Sites') {
@@ -144,7 +144,7 @@ function Measure-SelectorRun([string]$program,[string]$output) {
         }
         if ($program -ne 'Java') { $mode+=@('--output',$output) }
     } elseif ($ExportSelection) {
-        $mode=@('--mode','export','--selection',$selectionPath,'--write-threads',"$WriteThreads")
+        $mode=@('--mode','export','--selection',$selectionPath)
         $outputFlag='--output-world'
     } elseif ($ImageSelection) {
         # Isolate any application caches from earlier measurements.
@@ -169,7 +169,9 @@ function Measure-SelectorRun([string]$program,[string]$output) {
         if ($Radius) { $mode+=@('--radius',"$Radius") }
     }
     if (!$ChangeFixture) { $mode+=@('--world',$worldPath,$outputFlag,$output) }
-    foreach ($param in ($mode+@('--process-threads',"$Threads"))) {
+    # Use the requested limits in every mode, including selection and
+    # image export. Java limits its default writer count to the processor count.
+    foreach ($param in ($mode+@('--process-threads',"$Threads",'--write-threads',"$WriteThreads"))) {
         $info.ArgumentList.Add($param)
     }
     $timer=[Diagnostics.Stopwatch]::StartNew()
