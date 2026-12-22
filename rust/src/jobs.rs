@@ -688,7 +688,7 @@ pub struct Image {
 
 #[path = "tile_workers.rs"]
 mod tile_workers;
-pub use tile_workers::TileWorkers;
+pub use tile_workers::{TilePool, TileWorkers};
 
 fn render(
     cache: &Tiles,

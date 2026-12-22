@@ -710,7 +710,7 @@ python scripts/benchmark_pan.py target/pan-world $tests.executable $jar --javafx
 
 ### Reusing SQLite connections while panning
 
-The editor can now hold four idle SQLite connections for a map view. This avoids reopening the database for every tile read. Each worker takes exclusive ownership of a connection while it reads or renders a batch. A new world, display mode or zoom level gets a separate set. The last connection closes on a background worker so a database checkpoint cannot stall the UI thread.
+Each worker has exclusive use of a SQLite connection while it reads or renders a batch. The current overview holds up to four idle connections. [Full detail](#returning-to-full-detail) has its own four, which survive zoom changes. A world reload, display change or cache clear discards them. Final connections close on background workers to keep database checkpoints off the UI thread.
 
 On the same 13-stop route with a **32 MiB** texture budget, 32 tiles needed reloading on each repeat trip. Reusing connections reduced median repeat time from **167.80 ms to 35.85 ms**. At **64 MiB**, all 48 tiles stayed in memory and repeat times were similar.
 
@@ -732,6 +732,23 @@ python scripts/benchmark_pan.py target/pan-world $tests.executable --baseline $p
 ## Zooming during a scan
 
 A hidden GPUI window fits the generated world, turns on Activity and requests 48 coarse tiles. After a 20 ms timer it resets zoom to 100%. Timing starts with the zoom command and ends when a draw has all four center tiles at full resolution with no pending work. It includes map rendering and scheduling. It excludes monitor presentation and Java.
+
+### Returning to full detail
+
+The desktop editor now keeps four SQLite readers available for full detail while the overview renders. All 14 pairs of launches on each world had faster median repeat zooms than [the preceding version](https://github.com/vetoul/mca-selector-rust/commit/d12dfdf4c13794ef2eaa79ccafd09cf61747fd8f). First zooms took slightly longer in this sample and process peaks rose by 5–6 MiB.
+
+| World | First zoom before / after | Repeat before / after | Repeat p95 before / after | Peak before / after |
+|---|---:|---:|---:|---:|
+| 4,194,304 single-state chunks | 65.8 / 69.6 ms | 26.54 / 5.36 ms | 35.37 / 17.88 ms | 116 / 122 MiB |
+| 2,166,784 terrain chunks | 114.8 / 121.8 ms | 27.83 / 6.45 ms | 32.71 / 17.73 ms | 115 / 120 MiB |
+
+Each launch used a fresh profile, 12 workers and a 64 MiB tile budget. Each build went first seven times per world. The tables use medians and the nearest-rank p95 across 98 repeats per build and world, excluding the first two of nine zooms per launch. Peaks are median Windows working sets. The slowest first zoom took 245 ms in the new build.
+
+The 13-stop panning route showed a small slowdown. Across six launches per build at 32 MiB, the median repeat went from 36.10 to 36.26 ms and p95 went from 50.46 to 55.95 ms. At 64 MiB, the median went from 10.76 to 10.93 ms and p95 from 12.04 to 12.73 ms.
+
+For a longer test, replace `zoom_during_activity` in the command below with `zoom_and_verify_activity_frames`. It renders each result to an image after timing, checks the map checksum and verifies that the previous images were released. Three runs per world matched across all 384 frames. Input hashes stayed unchanged.
+
+### Earlier results
 
 On preview 15, a run with two warmups and seven timed jumps per world reached all four detail tiles in a median 20.27 ms on 4,194,304 single-state chunks and 22.25 ms on 2,166,784 terrain chunks. A separate comparison of two earlier scheduler builds follows.
 

@@ -7,7 +7,15 @@ use std::time::{Duration, Instant};
 #[test]
 #[ignore = "Requires a large generated terrain fixture and a Windows GPU"]
 fn zoom_during_activity() -> Result<()> {
-    measure(Exercise::Zoom)
+    measure(Exercise::Zoom {
+        check_frames: false,
+    })
+}
+
+#[test]
+#[ignore = "Requires a large generated terrain fixture and a Windows GPU"]
+fn zoom_and_verify_activity_frames() -> Result<()> {
+    measure(Exercise::Zoom { check_frames: true })
 }
 
 #[test]
@@ -49,7 +57,7 @@ enum Search {
 
 enum Exercise {
     Search(Search),
-    Zoom,
+    Zoom { check_frames: bool },
     Pan,
     Range,
 }
@@ -62,7 +70,7 @@ fn measure(exercise: Exercise) -> Result<()> {
             matches!(world.regions.len(), 144 | 4096),
             "Use a 12 or 64 region side fixture"
         );
-    } else if !matches!(exercise, Exercise::Zoom) {
+    } else if !matches!(exercise, Exercise::Zoom { .. }) {
         ensure!(world.regions.len() == 144, "Use a 12 × 12 region fixture");
     } else {
         ensure!(
@@ -117,16 +125,19 @@ fn measure(exercise: Exercise) -> Result<()> {
                         let _ = notify.try_send(());
                     })
                 })?;
-                match exercise {
+                let check_frames = match exercise {
                     Exercise::Search(search) => {
                         return filter_searches(cx, handle, world, &changes, search).await;
                     }
                     Exercise::Pan => return pan_views(cx, handle, world, &changes).await,
                     Exercise::Range => return change_ranges(cx, handle, world, &changes).await,
-                    Exercise::Zoom => {}
-                }
+                    Exercise::Zoom { check_frames } => check_frames,
+                };
                 let mut times = Vec::new();
-                for run in 0..9 {
+                let mut previous = Vec::<std::sync::Weak<RenderImage>>::new();
+                let mut checksum = None;
+                let rounds = if check_frames { 64 } else { 9 };
+                for run in 0..rounds {
                     let queued = cx.update_window(handle, |root, window, cx| {
                         let studio = root.downcast::<Studio>().unwrap();
                         window.draw(cx).clear(cx);
@@ -154,6 +165,7 @@ fn measure(exercise: Exercise) -> Result<()> {
                             s.act(Action::Map(Control::ResetZoom), window, cx)
                         });
                     })?;
+                    let mut visible = None;
                     let ready = loop {
                         let (pending, ready, failed, batches) =
                             cx.update_window(handle, |root, window, cx| {
@@ -163,6 +175,9 @@ fn measure(exercise: Exercise) -> Result<()> {
                                 (s.pending.len(), s.ready_tiles, s.failed.len(), s.batches)
                             })?;
                         ensure!(failed == 0, "Failed tiles after zoom");
+                        if ready == 4 {
+                            visible.get_or_insert_with(|| start.elapsed());
+                        }
                         if pending == 0 {
                             ensure!(
                                 batches == 0 && ready == 4,
@@ -173,10 +188,38 @@ fn measure(exercise: Exercise) -> Result<()> {
                         ensure!(changes.recv().await.is_ok(), "Terrain did not settle");
                     };
                     let elapsed = start.elapsed().as_secs_f64() * 1000.;
+                    let visible_ms = visible.unwrap().as_secs_f64() * 1000.;
                     println!("run {run} queued={queued} ready={ready} latency_ms={elapsed:.2}");
+                    println!("Visible {run} ms={visible_ms:.2}");
+                    if check_frames {
+                        // Draw alone can queue texture uploads without submitting
+                        // a frame on a hidden window. Read it back after timing.
+                        let hash = cx.update_window(handle, |root, win, cx| {
+                            let studio = root.downcast::<Studio>().unwrap();
+                            let s = studio.read(cx);
+                            let frame = win.render_to_image()?;
+                            ensure!(
+                                previous.iter().all(|image| image.strong_count() == 0),
+                                "Previous detail images still live after zoom {run}"
+                            );
+                            ensure!(
+                                s.retained_pixels() == 4 * 512 * 512,
+                                "Unexpected retained tiles"
+                            );
+                            previous.clear();
+                            for tile in s.images.values() {
+                                previous.push(Arc::downgrade(&tile.image));
+                            }
+                            s.map_checksum(win, &frame)
+                        })??;
+                        ensure!(*checksum.get_or_insert(hash) == hash, "Map changed at zoom {run}");
+                    }
                     if run >= 2 {
                         times.push(elapsed);
                     }
+                }
+                if let Some(hash) = checksum {
+                    println!("Verified {rounds} rendered maps with checksum {hash}");
                 }
                 times.sort_by(f64::total_cmp);
                 println!("Median {:.2} ms", times[times.len() / 2]);

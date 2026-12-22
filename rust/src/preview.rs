@@ -84,6 +84,8 @@ pub(super) struct Demand {
     generation: u64,
     active: usize,
     rows: Arc<mca_selector::tiles::PreviewRows>,
+    display: mca_selector::tiles::Display,
+    detail: jobs::TilePool,
 }
 
 struct View {
@@ -110,7 +112,17 @@ impl Demand {
         }
     }
 
-    fn request(&mut self, stride: usize, bounds: [i32; 4]) -> Arc<View> {
+    fn request(
+        &mut self,
+        stride: usize,
+        bounds: [i32; 4],
+        display: mca_selector::tiles::Display,
+    ) -> Arc<View> {
+        if self.display != display {
+            self.cancel();
+            self.display = display;
+            self.detail = Default::default();
+        }
         if self.view.as_ref().is_some_and(|v| v.stride != stride) {
             self.cancel();
         }
@@ -118,7 +130,16 @@ impl Demand {
             Arc::new(View {
                 stride,
                 bounds: std::sync::Mutex::new(bounds),
-                workers: jobs::TileWorkers::new(self.rows.clone()),
+                // Coarse batches can still be running when the user zooms
+                // in. Keep the four detail readers available for that jump.
+                workers: jobs::TileWorkers::new(
+                    self.rows.clone(),
+                    if stride == 1 {
+                        self.detail.clone()
+                    } else {
+                        Default::default()
+                    },
+                ),
             })
         });
         *current.bounds.lock().unwrap() = bounds;
@@ -133,9 +154,11 @@ impl Demand {
             .min((2 * workers).min(12).saturating_sub(outstanding))
     }
 
+    /// Discard both cached metric rows and detail readers on reload or cache clear.
     pub(super) fn clear_rows(&mut self) {
         self.cancel();
         self.rows = Default::default();
+        self.detail = Default::default();
     }
 
     pub(super) fn finish(&mut self, generation: u64) -> bool {
@@ -223,7 +246,7 @@ impl Studio {
         let can_queue = matches!(self.cache_clear, CacheClear::Idle);
         let bounds = self.camera.region_bounds();
         let view = if let Some(p) = plan.filter(|_| can_queue) {
-            Some(self.demand.request(p.stride, bounds))
+            Some(self.demand.request(p.stride, bounds, self.display))
         } else {
             self.demand.cancel();
             None
@@ -320,15 +343,15 @@ mod tests {
     fn batches_follow_the_latest_bounds_resolution_and_world() {
         use super::{Demand, Region};
         let mut demand = Demand::default();
-        let distant = demand.request(16, [-1, -2, 2, 0]);
+        let distant = demand.request(16, [-1, -2, 2, 0], Default::default());
         let first = Region(-1, -2);
         let last = Region(2, 0);
         assert!(distant.wants(first) && distant.wants(last));
         assert!(!distant.wants(Region(3, 0)));
         let bounds = [0, 0, 4, 4];
-        demand.request(16, bounds);
+        demand.request(16, bounds, Default::default());
         assert!(!distant.wants(first) && distant.wants(last));
-        let detail = demand.request(1, bounds);
+        let detail = demand.request(1, bounds, Default::default());
         assert!(distant.workers.session.progress.cancelled() && !distant.wants(last));
         assert!(detail.wants(last));
         assert!(std::sync::Arc::ptr_eq(
@@ -336,7 +359,7 @@ mod tests {
             &detail.workers.session.rows
         ));
         demand.clear_rows();
-        let next = demand.request(1, bounds);
+        let next = demand.request(1, bounds, Default::default());
         assert!(detail.workers.session.progress.cancelled() && !detail.wants(last));
         assert!(next.wants(last));
         assert!(!std::sync::Arc::ptr_eq(
@@ -346,18 +369,45 @@ mod tests {
         demand.cancel();
         assert!(!next.wants(last));
         // Zooming back must not revive a previous request.
-        assert!(demand.request(16, bounds).wants(last));
+        assert!(demand.request(16, bounds, Default::default()).wants(last));
         assert!(distant.workers.session.progress.cancelled());
     }
+    #[test]
+    fn detail_readers_survive_zoom_but_not_a_different_display_or_world() {
+        let mut demand = super::Demand::default();
+        let bounds = [0, 0, 1, 1];
+        let surface = mca_selector::tiles::Display::default();
+        let first = demand.request(1, bounds, surface);
+        let overview = demand.request(16, bounds, surface);
+        assert!(!first.workers.shares_readers(&overview.workers));
+        demand.cancel();
+        let second = demand.request(1, bounds, surface);
+        assert!(first.workers.shares_readers(&second.workers));
+        assert!(first.workers.session.progress.cancelled());
+        assert!(overview.workers.session.progress.cancelled());
+        assert!(!second.workers.session.progress.cancelled());
+        let changed = mca_selector::tiles::Display {
+            shading: !surface.shading,
+            ..surface
+        };
+        let other = demand.request(1, bounds, changed);
+        assert!(!second.workers.shares_readers(&other.workers));
+        assert!(second.workers.session.progress.cancelled());
+        demand.clear_rows();
+        let reload = demand.request(1, bounds, changed);
+        assert!(!other.workers.shares_readers(&reload.workers));
+        assert!(other.workers.session.progress.cancelled());
+    }
+
     #[test]
     fn late_batches_cannot_release_current_work_or_exceed_the_limit() {
         let mut demand = super::Demand::default();
         let bounds = [-1, -1, 1, 1];
-        demand.request(16, bounds);
+        demand.request(16, bounds, Default::default());
         let old = demand.generation;
         demand.active = 3;
         assert_eq!(demand.capacity(3, 3), 0);
-        demand.request(1, bounds);
+        demand.request(1, bounds, Default::default());
         assert_eq!(demand.capacity(4, 3), 4);
         let current = demand.generation;
         demand.active = 4;
@@ -385,11 +435,11 @@ mod tests {
         view.update(cx, |s, cx| {
             let r = Region(0, 0);
             let bounds = [-1, -1, 0, 0];
-            s.demand.request(16, bounds);
+            s.demand.request(16, bounds, Default::default());
             let old = s.demand.generation;
             s.pending.insert((old, r));
             s.demand.active = 1;
-            s.demand.request(1, bounds);
+            s.demand.request(1, bounds, Default::default());
             let current = s.demand.generation;
             s.pending.insert((current, r));
             s.demand.active = 1;

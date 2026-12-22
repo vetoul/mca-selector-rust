@@ -14,9 +14,14 @@ use std::sync::{Arc, Mutex};
 // views can run additional workers without permanently holding those caches.
 const IDLE_LIMIT: usize = 4;
 
+/// Hold readers between full-resolution visits. Each view has an
+/// independent cancellation token, even when it borrows the same readers.
+#[derive(Clone, Default)]
+pub struct TilePool(Arc<Mutex<Idle>>);
+
 pub struct TileWorkers {
     pub session: PreviewSession,
-    idle: Mutex<Idle>,
+    idle: Arc<Mutex<Idle>>,
 }
 
 #[derive(Default)]
@@ -32,14 +37,19 @@ struct Worker {
 }
 
 impl TileWorkers {
-    pub fn new(rows: Arc<PreviewRows>) -> Self {
+    pub fn new(rows: Arc<PreviewRows>, pool: TilePool) -> Self {
         Self {
             session: PreviewSession {
                 rows,
                 ..Default::default()
             },
-            idle: Mutex::default(),
+            idle: pool.0,
         }
+    }
+
+    #[cfg(test)]
+    pub fn shares_readers(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.idle, &other.idle)
     }
 
     fn acquire(
@@ -49,6 +59,9 @@ impl TileWorkers {
         path: impl FnOnce() -> Result<std::path::PathBuf>,
     ) -> Result<Worker> {
         let mut idle = self.idle.lock().unwrap_or_else(|err| err.into_inner());
+        // While the first opener establishes WAL, the user may already
+        // have changed resolution. Leave any free readers for the new view.
+        anyhow::ensure!(!self.session.progress.cancelled(), "Preview cancelled");
         if let Some(index) = idle
             .available
             .iter()
@@ -131,13 +144,12 @@ impl TileWorkers {
     }
 }
 
-impl Drop for TileWorkers {
+impl Drop for Idle {
     fn drop(&mut self) {
         // The final connection can checkpoint the WAL. The last view handle
         // often belongs to GPUI, so leave that disk work on a worker.
-        let idle = self.idle.get_mut().unwrap_or_else(|err| err.into_inner());
-        if !idle.available.is_empty() && rayon::current_thread_index().is_none() {
-            let workers = std::mem::take(&mut idle.available);
+        if !self.available.is_empty() && rayon::current_thread_index().is_none() {
+            let workers = std::mem::take(&mut self.available);
             rayon::spawn(move || drop(workers));
         }
     }
@@ -160,7 +172,7 @@ mod tests {
             shading: false,
             ..display
         };
-        let pool = TileWorkers::new(Default::default());
+        let pool = TileWorkers::new(Default::default(), Default::default());
         let open = || Ok(db.clone());
         let miss = || Err(anyhow!("cache miss"));
         assert!(pool.acquire(&first, display, miss).is_err());
@@ -174,16 +186,23 @@ mod tests {
         }
         assert!(pool.acquire(&reload, display, miss).is_err());
         assert!(pool.acquire(&first, changed, miss).is_err());
-        // A hit must not even look up the cache directory again.
+        // A new detail view must not even look up the cache directory again.
+        let next = TileWorkers::new(pool.session.rows.clone(), TilePool(pool.idle.clone()));
+        pool.session.progress.cancel();
+        assert!(!next.session.progress.cancelled());
+        assert!(
+            pool.acquire(&first, display, || panic!("cancelled view reopened SQLite"))
+                .is_err()
+        );
         let mut leases = Vec::new();
         for _ in 0..IDLE_LIMIT {
-            leases.push(pool.acquire(&first, display, miss)?);
+            leases.push(next.acquire(&first, display, miss)?);
         }
-        assert!(pool.acquire(&first, display, miss).is_err());
+        assert!(next.acquire(&first, display, miss).is_err());
         let region = Region(0, 0);
         let expected = leases[0].tiles.tile(region)?;
         assert_eq!(expected, leases[1].tiles.tile(region)?);
-        let mut other = pool.acquire(&first, changed, open)?;
+        let mut other = next.acquire(&first, changed, open)?;
         assert_ne!(expected, other.tiles.tile(region)?);
         // A separate connection can clear both variants even while the
         // previous readers and their prepared statements remain alive.
@@ -201,7 +220,7 @@ mod tests {
         let root = tmp.path().join("test world");
         mca_selector::fixture::generate(&root, 1, false)?;
         let world = Arc::new(World::open(&root)?);
-        let pool = TileWorkers::new(Default::default());
+        let pool = TileWorkers::new(Default::default(), Default::default());
         let render = |wanted| {
             pool.render_batch(&world, &[Region(0, 0)], None, Display::default(), 1, |_| {
                 wanted
