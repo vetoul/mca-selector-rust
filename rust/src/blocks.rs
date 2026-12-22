@@ -79,6 +79,9 @@ mod air_sections;
 #[path = "block_change.rs"]
 mod block_change;
 use block_change::BlockChange;
+#[path = "chest_changes.rs"]
+mod chest_changes;
+use chest_changes::ChestChanges;
 
 struct Target {
     name: String,
@@ -206,6 +209,7 @@ struct Pending {
     // Compatible changes keep the original block entity, but still
     // invalidate lighting and scheduled ticks.
     preserve_entities: Affected,
+    chests: ChestChanges,
     affected: Affected,
     new_tiles: Vec<Value>,
     size: usize,
@@ -483,6 +487,11 @@ impl Replacements {
                     work.insert(tile, chunk, y, i)?;
                 } else if rule.change != BlockChange::Replace {
                     preserve_entities[i / 64] |= bit;
+                    if version >= 1624
+                        && let BlockChange::Chest { trapped } = rule.change
+                    {
+                        work.chests.mark(y, i, trapped, uniform);
+                    }
                 }
             }
             if let Some(mapped) = remap[old] {
@@ -602,8 +611,7 @@ impl Replacements {
         if work.affected.0.is_empty() {
             return Ok(false);
         }
-        work.affected
-            .clean(t, chunk, moves, &work.update_tiles, &work.preserve_entities)?;
+        work.clean(t, chunk, moves)?;
         if !work.new_tiles.is_empty() {
             let key = if legacy {
                 "TileEntities"
@@ -777,14 +785,10 @@ impl Affected {
         }
         Ok(changed)
     }
-    fn clean(
-        &self,
-        tags: &mut Tags,
-        chunk: Point,
-        moves: &mut Records,
-        keep: &HashMap<(i32, usize), Variant>,
-        preserve_entities: &Affected,
-    ) -> Result<()> {
+}
+
+impl Pending {
+    fn clean(&self, tags: &mut Tags, chunk: Point, moves: &mut Records) -> Result<()> {
         for key in [
             "block_entities",
             "TileEntities",
@@ -802,17 +806,18 @@ impl Affected {
                     let (Some(x), Some(y), Some(z)) = (coord("x"), coord("y"), coord("z")) else {
                         return true;
                     };
-                    if !self.hit(chunk, x, y, z) {
+                    if !self.affected.hit(chunk, x, y, z) {
                         return true;
                     }
                     let i = ((y & 15) * 256 + (z & 15) * 16 + (x & 15)) as usize;
                     if matches!(key, "block_entities" | "TileEntities")
-                        && preserve_entities.hit(chunk, x, y, z)
+                        && self.preserve_entities.hit(chunk, x, y, z)
                     {
+                        self.chests.update(chunk, x, y, z, rec);
                         return true;
                     }
                     if key == "TileEntities"
-                        && let Some(kind) = keep.get(&(y >> 4, i))
+                        && let Some(kind) = self.update_tiles.get(&(y >> 4, i))
                         && let Value::Compound(tags) = rec
                     {
                         kind.update_kept(tags);

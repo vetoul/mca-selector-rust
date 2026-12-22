@@ -42,6 +42,7 @@ fn family(id: &str) -> Option<(Family<'_>, bool)> {
 pub(super) enum BlockChange {
     Same,
     Compatible,
+    Chest { trapped: bool },
     Mount { wall: bool, hanging: bool },
     Replace,
 }
@@ -50,6 +51,13 @@ impl BlockChange {
     pub(super) fn between(from: &str, to: &str) -> Self {
         if from == to {
             return Self::Same;
+        }
+        match (from, to) {
+            ("minecraft:chest", "minecraft:trapped_chest") => return Self::Chest { trapped: true },
+            ("minecraft:trapped_chest", "minecraft:chest") => {
+                return Self::Chest { trapped: false };
+            }
+            _ => {}
         }
         if let Some((kind, was_wall)) = family(from)
             && let Some((target, wall)) = family(to)
@@ -69,7 +77,7 @@ impl BlockChange {
     pub(super) fn inherited(self, original: &Value) -> Result<Option<Value>> {
         let Self::Mount { wall, hanging } = self else {
             return Ok(match self {
-                Self::Compatible => properties(original).cloned(),
+                Self::Compatible | Self::Chest { .. } => properties(original).cloned(),
                 _ => None,
             });
         };
@@ -181,6 +189,9 @@ mod tests {
     #[test]
     fn only_matching_vanilla_families_share_data() {
         for (a, b) in [
+            ("minecraft:chest", "mod:trapped_chest"),
+            ("minecraft:trapped_chest", "minecraft:ender_chest"),
+            ("minecraft:barrel", "minecraft:chest"),
             ("minecraft:oak_sign", "mod:oak_sign"),
             ("minecraft:unknown_sign", "minecraft:birch_sign"),
             ("minecraft:oak_sign", "minecraft:oak_hanging_sign"),

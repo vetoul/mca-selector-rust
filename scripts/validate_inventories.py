@@ -88,6 +88,121 @@ def verify(exe, root, version):
     print(f"DataVersion {version} verified chest facing, contents and explicit replacement")
 
 
+CHESTS = {"chest": "trapped_chest", "trapped_chest": "chest"}
+FACING = {2: "north", 3: "south", 4: "west", 5: "east"}
+
+
+def chests(version):
+    """Both directions, four facings, and paired halves with distinct inventories."""
+    numeric = version == 1343
+    before, after = {}, {}
+    section = n.Compound(Y=n.Byte(0))
+    entities = n.List[n.Compound]()
+    palette = n.List[n.Compound]([n.Compound(Name=n.String("minecraft:air"))])
+    blocks, metadata, data = bytearray(4096), bytearray(2048), [0] * 256
+    for index, name in enumerate(CHESTS):
+        positions = [(x * 2 + 8 * index, 0, facing, "single") for x, facing in enumerate(FACING)]
+        if not numeric:
+            positions += [(8 * index + half, 3, 2, side) for half, side in enumerate(("left", "right"))]
+        for x, z, facing, side in positions:
+            pos = (x, 0, z)
+            props = dict(facing=FACING[facing], waterlogged="true" if z else "false", type=side)
+            before[pos] = ("minecraft:" + name, props)
+            after[pos] = ("minecraft:" + CHESTS[name], props)
+            if numeric:
+                blocks[x] = (54, 146)[index]
+                metadata[x // 2] = facing
+            else:
+                properties = n.Compound({key: n.String(value) for key, value in props.items()})
+                data[z] |= len(palette) << (4 * x)
+                palette.append(n.Compound(Name=n.String(before[pos][0]), Properties=properties))
+            tile = "minecraft:chest" if version < 1624 else before[pos][0]
+            note = n.Compound(note=n.String(f"地図 {x},0,{z}"))
+            stack = n.Compound(id=n.String("minecraft:diamond"), Slot=n.Byte(2))
+            if version >= 3837:
+                stack.update(count=n.Int(1 + x), components=n.Compound({"minecraft:custom_data": note}))
+            else:
+                stack.update(Count=n.Byte(1 + x), tag=note)
+            entities.append(n.Compound(id=n.String(tile), x=n.Int(x), y=n.Int(0), z=n.Int(z),
+                                       Items=n.List([stack]), history=n.List[n.Long]()))
+    if numeric:
+        section.update(Blocks=n.ByteArray(memoryview(blocks).cast('b')), Data=n.ByteArray(list(metadata)))
+    elif version < 2800:
+        section.update(Palette=palette, BlockStates=n.LongArray(data))
+    else:
+        section["block_states"] = n.Compound(palette=palette, data=n.LongArray(data))
+    body = n.Compound(xPos=n.Int(0), zPos=n.Int(0), Status=n.String("full"))
+    if version < 2800:
+        body.update(Sections=n.List([section]), TileEntities=entities)
+        body = n.Compound(Level=body)
+    else:
+        body.update(sections=n.List([section]), block_entities=entities, yPos=n.Int(-4))
+    raw = io.BytesIO()
+    n.File(dict(body, DataVersion=n.Int(version))).write(raw)
+    return bytes(fixture(raw.getvalue(), 0, 0)), CHESTS, before, after
+
+
+def verify_chests(exe, root, version):
+    source, rules, before, after = chests(version)
+    world = root / "input"
+    (world / REGION).parent.mkdir(parents=True)
+    (world / REGION).write_bytes(source)
+    entry, = records(world / REGION)
+    doc = parse(entry[2])
+    body = doc.get("Level", doc)
+    original = body.get("TileEntities", body.get("block_entities"))
+    fields = ",".join(f"{a}={b}" for a, b in rules.items())
+    for label, wanted in [("swapped", after), ("back", before)]:
+        dest = root / label
+        run(exe, "-m", "change", "-w", world, "-o", dest, "--fields", f'ReplaceBlocks="{fields}"')
+        record, = records(dest / REGION)
+        assert record[:2] == entry[:2]
+        doc = parse(record[2])
+        body = doc.get("Level", doc)
+        section, = body.get("Sections", body.get("sections"))
+        tiles = body.get("TileEntities", body.get("block_entities"))
+        assert len(tiles) == len(wanted)
+        for old, tile in zip(original, tiles, strict=True):
+            x, y, z = (int(old[k]) for k in "xyz")
+            name, props = wanted[x, y, z]
+            if version == 1343:
+                assert int(section["Blocks"][x]) & 255 == (54 if name == "minecraft:chest" else 146)
+                assert FACING[int(section["Data"][x // 2]) & 15] == props["facing"]
+            else:
+                states = section.get("block_states", section)
+                words = states.get("BlockStates", states.get("data"))
+                state = states.get("Palette", states.get("palette"))[(int(words[z]) >> (4 * x)) & 15]
+                assert state["Name"] == name and state["Properties"].unpack() == props
+            expected = n.Compound(old)
+            if version >= 1624:
+                expected["id"] = n.String(name)
+            assert canonical(tile) == canonical(expected) and tile["history"].subtype == n.Long
+        world = dest
+    # Supplying a replacement block entity is an intentional inventory reset.
+    # Check by position because newly created entities can be appended in any order.
+    dest = root / "reset"
+    tile_id = "minecraft:chest" if version < 1624 else "minecraft:trapped_chest"
+    template = f"{{id:'{tile_id}',CustomName:'Empty'}}"
+    run(exe, "-m", "change", "-w", root / "input", "-o", dest,
+        "--fields", f'ReplaceBlocks="chest=trapped_chest;{template}"')
+    record, = records(dest / REGION)
+    assert record[:2] == entry[:2]
+    doc = parse(record[2])
+    body = doc.get("Level", doc)
+    tiles = body.get("TileEntities", body.get("block_entities"))
+    by_pos = {tuple(int(tile[k]) for k in "xyz"): tile for tile in tiles}
+    assert len(tiles) == len(by_pos) == len(original)
+    for old in original:
+        pos = tuple(int(old[k]) for k in "xyz")
+        tile = by_pos[pos]
+        if before[pos][0] == "minecraft:chest":
+            assert tile["id"] == tile_id and tile["CustomName"] == "Empty" and "Items" not in tile
+        else:
+            assert canonical(tile) == canonical(old)
+    assert (root / "input" / REGION).read_bytes() == source
+    print(f"DataVersion {version} verified {len(before)} chest swaps and reversals, plus explicit resets")
+
+
 def verify_furnaces(exe, root):
     """Exercise both numeric IDs, four facings, modded lookalikes and explicit resets."""
     world = root / "source"
@@ -145,3 +260,5 @@ if __name__ == "__main__":
         for version in (1343, 2230, 2730, 3465):
             verify(args.exe.resolve(), Path(tmp) / str(version), version)
         verify_furnaces(args.exe.resolve(), Path(tmp) / "furnaces")
+        for version in (1343, 1519, 1623, 1624, 1631, 2230, 2730, 3465, 4189):
+            verify_chests(args.exe.resolve(), Path(tmp) / f"chests-{version}", version)
