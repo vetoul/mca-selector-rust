@@ -12,6 +12,7 @@ pub(crate) enum Data {
     Blocks(HashSet<String>),
     Script(Box<crate::script::Program>),
     Trusted(Box<crate::groovy::Groovy>),
+    Map(crate::overlay::live::Reader),
     Path {
         layer: String,
         steps: Vec<String>,
@@ -83,6 +84,7 @@ impl Data {
         let (layer, mut counter) = match self {
             Self::Blocks(ids) => ("region", Some(block_count::Counter::new(ids))),
             Self::Trusted(program) => return program.scan(root, r, scope, false),
+            Self::Map(reader) => return reader.read(root, r, scope),
             Self::Script(program) => return program.overlay_layers(root, r, scope),
             Self::Path { layer, .. } => (layer.as_str(), None),
         };

@@ -307,6 +307,7 @@ impl Tiles {
                 .map(|p| p.unreadable.slots.inverted());
             let scope = crate::overlay::Scope {
                 chunks: allowed.as_ref(),
+                preview: preview.is_some(),
                 progress,
                 ..Default::default()
             };

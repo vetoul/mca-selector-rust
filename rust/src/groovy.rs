@@ -582,7 +582,7 @@ pub fn filter_tracked(
             Scope {
                 chunks: mask.as_ref(),
                 progress: Some(progress),
-                output: None,
+                ..Default::default()
             },
             true,
         )?;

@@ -1,5 +1,8 @@
 //! Numeric per-chunk overlays. Decode just the requested metadata and store raw
 //! values for the status bar, independent of the chosen display range.
+#[path = "overlay_live.rs"]
+pub(crate) mod live;
+pub use live::MapSession;
 #[path = "overlay_edges.rs"]
 mod edges;
 #[path = "smooth.rs"]
@@ -60,6 +63,7 @@ pub(crate) struct Scope<'a> {
     pub chunks: Option<&'a Mask>,
     pub progress: Option<&'a crate::query::Progress>,
     pub output: Option<&'a crate::write_progress::WriteProgress>,
+    pub preview: bool,
 }
 
 impl Scope<'_> {
@@ -346,6 +350,16 @@ impl Overlay {
         Ok(self)
     }
     pub fn read(&self, root: &Path, r: Region) -> Result<Box<[i64; 1024]>> {
+        // Map sessions are bound to the resolved inventory, including
+        // Windows verbatim prefixes. Match World::open for this convenience
+        // entry point. Tile workers already have the resolved layer paths.
+        let canonical;
+        let root = if matches!(self.data.as_deref(), Some(Data::Map(_))) {
+            canonical = root.canonicalize()?;
+            canonical.as_path()
+        } else {
+            root
+        };
         self.read_layers(&crate::world::Layers::standard(root), r)
     }
     pub(crate) fn read_layers(
@@ -412,7 +426,7 @@ impl Overlay {
                 let scope = Scope {
                     chunks: Some(&mask),
                     progress,
-                    output: None,
+                    ..Default::default()
                 };
                 scope.check()?;
                 let mut stats = Statistics::default();

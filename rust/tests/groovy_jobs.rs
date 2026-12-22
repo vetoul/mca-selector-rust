@@ -175,3 +175,132 @@ void pauseHere() {{
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires a trusted local MCA Selector 2.9 jar and Java"]
+fn live_map_teardown_interrupts_a_blocked_tile_while_readers_survive() -> Result<()> {
+    use mca_selector::overlay::{MapSession, Metric};
+    use std::sync::Arc;
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("dimension");
+    fixture::generate(&root, 1, false)?;
+    let world = World::open(&root)?;
+    let original = fs::read(root.join("region/r.0.0.mca"))?;
+    let flag = temp.path().join("entered");
+    let program = r#"
+import net.querz.mcaselector.io.mca.ChunkData
+import net.querz.mcaselector.config.ConfigProvider
+int get(ChunkData c) {
+    def dir = ConfigProvider.WORLD.worldDirs.region.parentFile.parentFile
+    new File(dir, 'entered').createNewFile()
+    Thread.sleep(30000)
+    return 42
+}
+"#;
+    let stop = Arc::new(Progress::default());
+    let session = MapSession::open(&jar()?, program.into(), &world, stop.clone())?;
+    let overlay = session.style(Overlay::preset(Metric::Script))?;
+    let r = *world.regions.keys().next().unwrap();
+    let region = world.layers.region.clone();
+    thread::scope(|pool| -> Result<()> {
+        let task = pool.spawn(|| overlay.read(&root, r));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !flag.exists() && !task.is_finished() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let start = Instant::now();
+        drop(session);
+        let result = task.join().unwrap();
+        ensure!(
+            flag.exists() && result.is_err(),
+            "Script never blocked or read escaped shutdown: {:?}",
+            result.as_ref().map(|_| ()).map_err(|e| format!("{e:#}"))
+        );
+        ensure!(stop.cancelled() && start.elapsed() < Duration::from_secs(3));
+        println!("Blocked map reader released after {:?}", start.elapsed());
+        ensure!(overlay.read(&root, r).is_err());
+        Ok(())
+    })?;
+    assert_eq!(fs::read(region.join("r.0.0.mca"))?, original);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a trusted local MCA Selector 2.9 jar and Java"]
+fn map_values_and_png_match_native_scripts_across_restyles() -> Result<()> {
+    use mca_selector::{
+        overlay::{MapSession, Metric},
+        tiles::{PngExport, PngScale, Tiles},
+    };
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("Groovy terrain");
+    fixture::generate(&root, 1, true)?;
+    let original = fs::read(root.join("region/r.0.0.mca"))?;
+    let world = World::open(&root)?;
+    let db = dir.path().join("tiles.sqlite");
+    let tiles = Tiles::open_world(&world, &db, Default::default())?;
+    let r = *world.regions.keys().next().unwrap();
+    let source = r#"
+import net.querz.mcaselector.io.mca.ChunkData
+import net.querz.mcaselector.config.ConfigProvider
+def marker = new File(ConfigProvider.WORLD.worldDirs.region.parentFile.parentFile, "started")
+marker.append('1')
+int get(ChunkData c) {
+    int x = c.location().getX()
+    int z = c.location().getZ()
+    if (c.selected()) assert (x == 1 && z == 0) || (x == 31 && z == 23)
+    return x - 2 * z
+}
+"#;
+    let session = MapSession::open(&jar()?, source.into(), &world, Default::default())?;
+    let mut selection = Selection::default();
+    selection.set(1, 0, true);
+    selection.set(31, 23, true);
+    for (index, (stride, smooth, high)) in [(1, false, "30"), (4, true, "15"), (16, false, "5")]
+        .into_iter()
+        .enumerate()
+    {
+        let style =
+            Overlay::parse(Metric::Script, "-35", high, Some((0.7, 0.11)))?.with_smoothing(smooth);
+        let map = session.style(style.clone())?;
+        let native = style.with_data("x - 2 * z")?;
+        let (a, err) = tiles.preview_at(r, Some(map.clone()), stride)?;
+        let (b, _) = tiles.preview_at(r, Some(native.clone()), stride)?;
+        ensure!(
+            err.is_none() && a.values == b.values && a.pixels == b.pixels,
+            "map mismatch at {stride}"
+        );
+        let samples = a.values.unwrap();
+        for (i, &value) in samples.iter().enumerate() {
+            assert_eq!(value, (i % 32) as i64 - 2 * (i / 32) as i64);
+        }
+        let stats = map.statistics(&world, &selection, None)?;
+        assert_eq!(
+            (stats.count, stats.sum, stats.min, stats.max),
+            (2, -14, -15, 1)
+        );
+        let save = |name: &str, overlay| -> Result<Vec<u8>> {
+            let path = dir.path().join(format!("{name}{index}.png"));
+            PngExport {
+                scale: PngScale::FULL,
+                display: Default::default(),
+                overlay: Some(overlay),
+            }
+            .save(&world, &selection, &path, &db, &Default::default())?;
+            Ok(fs::read(path)?)
+        };
+        ensure!(
+            save("trusted", &map)? == save("native", &native)?,
+            "PNG mismatch at {stride}"
+        );
+        println!(
+            "Stride {stride} verified {} pixels, 1024 samples, sum and selected PNG",
+            a.pixels.len() / 4
+        );
+    }
+    drop(session);
+    assert_eq!(fs::read(dir.path().join("started"))?, b"1");
+    assert_eq!(fs::read(root.join("region/r.0.0.mca"))?, original);
+    Ok(())
+}
