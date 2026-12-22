@@ -13,7 +13,7 @@ use crate::{
     region::Reader,
     selection::{Mask, Region, Selection},
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{path::Path, sync::Arc};
 
@@ -239,6 +239,23 @@ struct Times {
     level: Option<Box<Times>>,
 }
 
+/// Identifies a value that failed to parse, separately from a valid
+/// pair of numbers in the wrong order. Keep the parser's cause intact.
+#[derive(Debug, PartialEq, Eq)]
+pub enum InvalidBound {
+    Minimum,
+    Maximum,
+}
+
+impl std::fmt::Display for InvalidBound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Minimum => "Invalid overlay minimum",
+            Self::Maximum => "Invalid overlay maximum",
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Overlay {
     pub metric: Metric,
@@ -265,7 +282,8 @@ impl Overlay {
         }
     }
     pub fn parse(metric: Metric, min: &str, max: &str, hues: Option<(f32, f32)>) -> Result<Self> {
-        let (low, high) = (metric.value(min.trim())?, metric.value(max.trim())?);
+        let low = metric.value(min.trim()).context(InvalidBound::Minimum)?;
+        let high = metric.value(max.trim()).context(InvalidBound::Maximum)?;
         ensure!(low < high, "overlay minimum must be below maximum");
         if let Some((a, b)) = hues {
             ensure!(
@@ -517,6 +535,28 @@ pub(crate) fn blend_selected(pixels: &mut [u8], colors: &[u32; 1024], mask: &Mas
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn invalid_endpoints_identify_the_input_and_keep_the_parse_error() {
+        for (metric, min, max, expected) in [
+            (Metric::InhabitedTime, "?", "", InvalidBound::Minimum),
+            (Metric::Timestamp, "0", "2147483648", InvalidBound::Maximum),
+            (Metric::Entities, "0", "-", InvalidBound::Maximum),
+        ] {
+            let error = Overlay::parse(metric, min, max, None).unwrap_err();
+            assert_eq!(error.downcast_ref::<InvalidBound>(), Some(&expected));
+            let input = match expected {
+                InvalidBound::Minimum => min,
+                InvalidBound::Maximum => max,
+            };
+            let original = metric.value(input).unwrap_err();
+            assert!(format!("{error:#}").ends_with(&format!("{original:#}")));
+        }
+        for (max, hues) in [("0", None), ("1", Some((0., f32::NAN)))] {
+            let error = Overlay::parse(Metric::Entities, "0", max, hues).unwrap_err();
+            assert!(!error.is::<InvalidBound>());
+        }
+    }
+
     #[test]
     fn all_channel_tint_and_alpha_combinations_match_original_rounding() {
         for base in 0..=255u8 {

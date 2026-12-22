@@ -1,5 +1,5 @@
 use super::{coordinates::Coordinates, preferences::Defaults, *};
-use mca_selector::overlay::{Metric, Overlay};
+use mca_selector::overlay::{InvalidBound, Metric, Overlay};
 
 pub(super) const DEFAULT_HEIGHT: i32 = 56;
 
@@ -185,6 +185,27 @@ fn location(text: &str) -> anyhow::Result<(f64, f64)> {
     Ok((convert(x)?, convert(z)?))
 }
 impl Studio {
+    /// Keep the field and a valid example in the footer. Details and the
+    /// clipboard also include the original parser error, in full.
+    pub(super) fn view_error(&mut self, error: anyhow::Error) {
+        self.error = true;
+        let Some(bound) = error.downcast_ref::<InvalidBound>() else {
+            self.status = error.to_string();
+            return;
+        };
+        let (low, high) = self.map.overlay.metric.default_range();
+        let (key, example) = match bound {
+            InvalidBound::Minimum => ("MINIMUM", low),
+            InvalidBound::Maximum => ("MAXIMUM", high),
+        };
+        self.status = format!(
+            "{}   ·   {}   ·   {}   {example}\n{error:#}",
+            tr(key),
+            tr("Invalid value"),
+            tr("Example"),
+        );
+    }
+
     pub(super) fn control(&mut self, control: Control) {
         self.error = false;
         match control {
@@ -301,8 +322,7 @@ impl Studio {
                     },
                 };
                 if let Err(e) = result {
-                    self.error = true;
-                    self.status = e.to_string();
+                    self.view_error(e);
                     return;
                 }
                 self.status = if self.map.active {
@@ -336,8 +356,7 @@ impl Studio {
                     self.status = "Overlay updated".into();
                 }
                 Err(e) => {
-                    self.status = e.to_string();
-                    self.error = true;
+                    self.view_error(e);
                     return;
                 }
             },
@@ -382,10 +401,7 @@ impl Studio {
                         defaults.save()?;
                         Ok(Update::Done("View defaults saved".into()))
                     }),
-                    Err(e) => {
-                        self.error = true;
-                        self.status = e.to_string();
-                    }
+                    Err(e) => self.view_error(e),
                 }
                 return;
             }
@@ -729,6 +745,66 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::{Metric, Overlay, Settings, location};
+    #[gpui::test]
+    fn invalid_overlay_bounds_keep_the_map_and_identify_the_field_in_every_language(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::{Control, Studio, World, tr, ui_language};
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("world");
+        mca_selector::fixture::generate(&path, 1, false).unwrap();
+        let world = World::open(&path).unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| Studio::empty(None, window, cx));
+        view.update(cx, |s, _| {
+            // Saving a dimension view needs a world. Keep it out of the draw
+            // loop so no terrain workers wake GPUI's single-threaded test executor.
+            s.world = Some(world.into());
+            for index in 0..crate::language::LANGUAGES.len() {
+                ui_language::set(index);
+                for metric in Metric::ALL {
+                    let (min, max) = metric.default_range();
+                    for (field, example) in [("MINIMUM", min), ("MAXIMUM", max)] {
+                        s.map.install(
+                            Overlay::preset(metric),
+                            metric.default_data().unwrap_or_default().into(),
+                        );
+                        if field == "MINIMUM" {
+                            s.map.low = "?".into();
+                        } else {
+                            s.map.high = "?".into();
+                        }
+                        let before = s.map.current();
+                        let details = format!("{:#}", s.map.parsed().unwrap_err());
+                        let expected = format!(
+                            "{}   ·   {}   ·   {}   {example}\n{details}",
+                            tr(field),
+                            tr("Invalid value"),
+                            tr("Example")
+                        );
+                        for action in [
+                            Control::Apply,
+                            Control::Remember,
+                            Control::Save,
+                            Control::DimensionView(true),
+                        ] {
+                            // Script overlays cannot be saved even when their range is valid.
+                            if metric == Metric::Script && !matches!(action, Control::Apply) {
+                                continue;
+                            }
+                            s.status.clear();
+                            s.control(action);
+                            assert!(s.error && !s.busy && s.map.presets.is_empty());
+                            assert_eq!(s.status, expected);
+                            assert_eq!(s.map.current(), before);
+                        }
+                    }
+                }
+            }
+            ui_language::set(0);
+            s.world = None;
+        });
+    }
+
     #[test]
     fn preset_and_panel_describe_the_same_metric() -> anyhow::Result<()> {
         for metric in Metric::ALL {

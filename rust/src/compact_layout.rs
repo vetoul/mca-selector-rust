@@ -758,13 +758,23 @@ fn compact_errors_in_every_language() -> Result<()> {
         for (i, lang) in crate::language::LANGUAGES.iter().enumerate() {
             cx.update_window(handle, |root, window, cx| -> Result<()> {
                 let studio = root.downcast::<Studio>().unwrap();
-                for screen in ["map", "nbt", "packed"] {
+                for screen in ["map", "overlay", "nbt", "packed"] {
                     studio.update(cx, |s, cx| {
                         ui_language::set(i);
                         s.map.style.level = 1;
                         s.accept_index(world.clone());
                         s.camera.fit(&world);
-                        s.inspector = (screen != "map").then(|| Editor::new(doc.clone()));
+                        s.inspector =
+                            matches!(screen, "nbt" | "packed").then(|| Editor::new(doc.clone()));
+                        if screen == "overlay" {
+                            s.map.high = "?".into();
+                            s.control(Control::Apply);
+                            assert!(s.error && s.status.starts_with(tr("MAXIMUM")));
+                            assert!(s.status.contains(tr("Invalid value")));
+                            assert!(s.status.contains("\nInvalid overlay maximum"));
+                            s.map.high = s.map.overlay.high.to_string();
+                            return;
+                        }
                         if screen == "packed" {
                             for part in ["sections", "0", "block_states", "data"] {
                                 s.tags.index = part.into();

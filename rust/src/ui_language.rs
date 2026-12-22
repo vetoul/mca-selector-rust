@@ -549,6 +549,10 @@ mod tests {
                 "Skipped (occupied)",
                 "To overwrite",
                 "Outside world limits",
+                "overlay minimum must be below maximum",
+                "Remove a preset before adding another",
+                "Scripts are session only",
+                "Switch overlays before saving. Scripts are session only.",
             ] {
                 assert_eq!(tr(key) == key, i == 0, "{} {key}", language.code);
             }
@@ -584,6 +588,14 @@ mod tests {
                 "Region coverage   ·   Ctrl+click to zoom to terrain",
                 &["Ctrl+"][..],
             ),
+            ("Enter a color such as #00A300", &["#00A300"][..]),
+            (
+                "Enter a selection color as #RRGGBB or #RRGGBBAA",
+                &["#RRGGBB", "#RRGGBBAA"][..],
+            ),
+            ("Set both hues from 0 to 1", &["0", "1"][..]),
+            ("hues must range from 0 to 1", &["0", "1"][..]),
+            ("Overlay data exceeds 4096 bytes", &["4096"][..]),
             ("VALUE IN SNBT", &["SNBT"][..]),
             ("expected a byte such as 1b", &["1b"][..]),
             ("expected a long such as 1L", &["1L"][..]),

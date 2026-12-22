@@ -140,8 +140,7 @@ impl Studio {
             {
                 Ok(defaults) => defaults,
                 Err(err) => {
-                    self.error = true;
-                    self.status = err.to_string();
+                    self.view_error(err);
                     return;
                 }
             };
