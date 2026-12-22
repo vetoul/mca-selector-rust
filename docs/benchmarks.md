@@ -686,6 +686,28 @@ $env:LOCALAPPDATA = (New-Item -ItemType Directory -Path "target/pan-$([guid]::Ne
 cargo test --release --locked --bin mca-selector pan_back_and_forth -- --ignored --nocapture
 ```
 
+### Java 2.9 and GPUI on the same route
+
+On Windows with an i9-14900K and RTX 4090, the first 13-stop trip took **1.13 s in [Rust](https://github.com/vetoul/mca-selector-rust/commit/df6631a2c5055c3ede3a88db0b322045b29a4fa5)** and **8.50 s in Java 2.9**. The test uses the generated 147,456-chunk terrain fixture above. It measures the sum of waits for the map to finish drawing at each stop, excluding frame readback and monitor presentation.
+
+| Implementation | First trip | Repeat trip | Repeat p95 | Peak working set |
+|---|---:|---:|---:|---:|
+| [Previous Rust](https://github.com/vetoul/mca-selector-rust/commit/abd0db7f05c6bb6249bd11b78a6c1604e85c0a5b) | 1,149 ms | 11.67 ms | 17.23 ms | 211 MiB |
+| Rust | 1,133 ms | 11.15 ms | 15.22 ms | 208 MiB |
+| Java 2.9 | 8,503 ms | 667.61 ms | 753.70 ms | 657 MiB |
+
+Each application used 12 processing threads and a fresh cache per launch. All six launch orders ran once. Medians cover six first trips, 42 repeat trips and six process peaks per implementation. The two Rust builds had overlapping times. The slowest first trips took 2.28 s in the current build, 2.74 s in the previous build and 11.82 s in Java.
+
+Both tests use hidden views at six logical pixels per chunk. The [Java harness](https://github.com/vetoul/mca-selector-rust/blob/main/scripts/PanOracle.java) drives the original JavaFX map canvas, including its update and draw timers. The [Rust test](https://github.com/vetoul/mca-selector-rust/blob/df6631a2c5055c3ede3a88db0b322045b29a4fa5/rust/src/preview_jump.rs) drives the editor through GPUI and waits for tile notifications. At this scale the applications choose different sampling levels. Java draws 256 × 256 terrain tiles and Rust draws 512 × 512 tiles. The test checks frame consistency within each application and across Rust builds. Two Java draws needed a retry after the tile state indicated readiness. See the separate tile test above for cross-renderer pixel comparisons at matching resolutions.
+
+Use the generated world above, Python 3.11 or later with nbtlib and NumPy, and the same JDK, JavaFX module path and trusted Java 2.9 JAR as the tile test. Optionally add `--baseline` with the previous Rust test executable. Choose an unused CSV name.
+
+```powershell
+$tests = cargo test --release --locked --bin mca-selector --no-run --message-format=json |
+    ConvertFrom-Json | Where-Object { $_.profile.test -and $_.executable }
+python scripts/benchmark_pan.py target/pan-world $tests.executable $jar --javafx $mods --csv target/panning.csv
+```
+
 ## Zooming during a scan
 
 A hidden GPUI window fits the generated world, turns on Activity and requests 48 coarse tiles. After a 20 ms timer it resets zoom to 100%. Timing starts with the zoom command and ends when a draw has all four center tiles at full resolution with no pending work. It includes map rendering and scheduling. It excludes monitor presentation and Java.
