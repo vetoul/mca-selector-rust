@@ -7,7 +7,7 @@ use super::{WriteProgress, copy_auxiliary, maybe_open, store_external, write_reg
 use crate::{
     blocks::Affected,
     changes::{Changes, Standalone},
-    groovy::{Groovy, Header},
+    groovy::{Groovy, Header, Hook},
     region::{Reader, Timestamps, Writer},
     script::LAYERS,
     selection::{Mask, Region, Selection},
@@ -54,7 +54,7 @@ pub(super) fn apply(
                 program: Groovy::start(
                     jar,
                     source,
-                    "apply",
+                    Hook::Change,
                     &world.layers,
                     Some(&progress.groovy),
                 )?,

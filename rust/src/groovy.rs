@@ -24,6 +24,52 @@ const END: u8 = 3;
 const SCAN: u8 = 4;
 const SCAN_BATCH: usize = 64;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Hook {
+    Filter { region_bound: usize },
+    Change,
+    Overlay,
+}
+
+impl Hook {
+    fn filter(regions: usize, limit: Option<&Selection>) -> Self {
+        // Inverted selections can reach areas absent from their exception map.
+        let region_bound = match limit {
+            Some(mask) if !mask.inverted => regions.min(mask.regions.len()),
+            _ => regions,
+        };
+        Self::Filter { region_bound }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Filter { .. } => "filter",
+            Self::Change => "apply",
+            Self::Overlay => "get",
+        }
+    }
+
+    fn configure(self, cmd: &mut Command, custom_options: bool) {
+        // Short-lived filters pay for HotSpot compilation before optimized
+        // code can amortize it. Limit this hint to the measured range of
+        // <=16,384 callbacks. Preserve explicit JVM settings and leave long
+        // scans, edits and interactive overlay lifetimes alone.
+        if !custom_options
+            && matches!(
+                self,
+                Self::Filter {
+                    region_bound: 0..=16
+                }
+            )
+        {
+            cmd.args([
+                "-XX:+IgnoreUnrecognizedVMOptions",
+                "-XX:TieredStopAtLevel=1",
+            ]);
+        }
+    }
+}
+
 fn java() -> Result<PathBuf> {
     let name = if cfg!(windows) { "java.exe" } else { "java" };
     let home = env::var_os("JAVA_HOME").map(|home| PathBuf::from(home).join("bin"));
@@ -136,7 +182,7 @@ impl Worker {
     fn start(
         jar: &Path,
         source: &str,
-        mode: &str,
+        hook: Hook,
         layers: &Layers,
         interrupt: Option<&Interrupt>,
     ) -> Result<Self> {
@@ -158,6 +204,10 @@ impl Worker {
         );
         ensure!(layers.region.is_dir(), "Missing Groovy terrain directory");
         let mut cmd = Command::new(java()?);
+        let custom_options = ["JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"]
+            .iter()
+            .any(|name| env::var_os(name).is_some());
+        hook.configure(&mut cmd, custom_options);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -172,7 +222,7 @@ impl Worker {
                 "groovy.ui.GroovyMain",
                 "-e",
                 include_str!("bridge.groovy"),
-                mode,
+                hook.name(),
             ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -358,11 +408,11 @@ impl Groovy {
     pub(crate) fn start(
         jar: &Path,
         source: &str,
-        mode: &str,
+        hook: Hook,
         layers: &Layers,
         interrupt: Option<&Interrupt>,
     ) -> Result<Self> {
-        let worker = Worker::start(jar, source, mode, layers, interrupt)?;
+        let worker = Worker::start(jar, source, hook, layers, interrupt)?;
         Ok(Self(Mutex::new(Some(worker))))
     }
 
@@ -510,7 +560,13 @@ pub fn filter_tracked(
     };
     check()?;
     world.check_revision_while(check)?;
-    let program = Groovy::start(jar, source, "filter", &world.layers, Some(&progress.groovy))?;
+    let program = Groovy::start(
+        jar,
+        source,
+        Hook::filter(world.regions.len(), limit),
+        &world.layers,
+        Some(&progress.groovy),
+    )?;
     let mut result = Selection::default();
     progress.begin_regions(world.regions.len());
     for &pos in world.regions.keys() {
@@ -555,6 +611,33 @@ mod tests {
     use fastnbt::{IntArray, nbt};
 
     #[test]
+    fn only_bounded_filters_without_user_jvm_options_use_fast_startup() {
+        let mut one_region = Selection::default();
+        one_region.set(0, 0, true);
+        let limited = Hook::filter(1000, Some(&one_region));
+        one_region.inverted = true;
+        for (hook, custom, expected) in [
+            (limited, false, true),
+            (limited, true, false),
+            (Hook::filter(1000, Some(&one_region)), false, false),
+            (Hook::filter(16, None), false, true),
+            (Hook::filter(17, None), false, false),
+            (Hook::Change, false, false),
+            (Hook::Overlay, false, false),
+        ] {
+            let mut cmd = Command::new("java");
+            hook.configure(&mut cmd, custom);
+            assert_eq!(
+                cmd.get_args().any(|arg| arg == "-XX:TieredStopAtLevel=1"),
+                expected
+            );
+            if !expected {
+                assert_eq!(cmd.get_args().count(), 0);
+            }
+        }
+    }
+
+    #[test]
     fn only_import_or_swap_may_change_chunk_coordinates() {
         let terrain = nbt!({"xPos":-4,"zPos":7});
         let old = nbt!({"Level":terrain.clone()});
@@ -584,7 +667,7 @@ mod tests {
         let path = tmp.path().join("unrelated.txt");
         std::fs::write(&path, b"not a jar")?;
         let layers = Layers::standard(tmp.path());
-        let error = Worker::start(&path, "true", "filter", &layers, None).unwrap_err();
+        let error = Worker::start(&path, "true", Hook::filter(1, None), &layers, None).unwrap_err();
         assert!(
             error
                 .to_string()

@@ -337,7 +337,7 @@ impl Overlay {
     ) -> Result<Self> {
         ensure!(self.metric == Metric::Script, "Expected a Script overlay");
         self.data = Some(Arc::new(Data::Trusted(Box::new(
-            crate::groovy::Groovy::start(jar, source, "get", layers, None)?,
+            crate::groovy::Groovy::start(jar, source, crate::groovy::Hook::Overlay, layers, None)?,
         ))));
         Ok(self)
     }
@@ -385,7 +385,7 @@ impl Overlay {
         let program = crate::groovy::Groovy::start(
             jar,
             source,
-            "get",
+            crate::groovy::Hook::Overlay,
             &world.layers,
             Some(&progress.groovy),
         )?;
