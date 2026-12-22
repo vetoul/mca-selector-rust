@@ -1,11 +1,5 @@
 //! Compile a custom overlay once, then reuse it across background tile jobs.
-use crate::{
-    blocks,
-    overlay::Metric,
-    region::{LAYERS, Reader},
-    selection::Region,
-    tags,
-};
+use crate::{blocks, overlay::Metric, region::LAYERS, selection::Region, tags};
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::Value;
 use std::collections::HashSet;
@@ -97,7 +91,7 @@ impl Data {
         if !dir.join(r.name()).try_exists()? {
             return Ok(values);
         }
-        let mut reader = Reader::open(dir, r)?;
+        let mut reader = scope.reader(dir, r)?;
         let (mut buf, mut bytes) = (Vec::new(), Vec::new());
         for i in reader.scan_order(scope.mask(reader.mask)) {
             scope.check()?;

@@ -3,8 +3,7 @@
 //! input directories, coordinates and framed NBT, never an output path.
 use crate::{
     overlay::Scope,
-    region::{LIMIT, Reader},
-    script::sidecar,
+    region::LIMIT,
     selection::{Mask, Region, Selection},
     world::{Layers, World},
 };
@@ -304,12 +303,12 @@ impl Groovy {
         scope: Scope<'_>,
         filter: bool,
     ) -> Result<Box<[i64; 1024]>> {
-        let terrain = Reader::open(&root.region, pos)?;
+        let terrain = scope.reader(&root.region, pos)?;
         let generated = terrain.mask;
         let mut files = [
             Some(terrain),
-            sidecar(root, pos, "entities", true)?,
-            sidecar(root, pos, "poi", true)?,
+            scope.sidecar(&root.entities, pos, true)?,
+            scope.sidecar(&root.poi, pos, true)?,
         ];
         // Original standalone filters can deliberately select vacant slots.
         // Numeric overlays only sample existing terrain.

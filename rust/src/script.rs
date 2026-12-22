@@ -405,9 +405,9 @@ impl Program {
         scope: crate::overlay::Scope<'_>,
     ) -> Result<Box<[i64; 1024]>> {
         let mut values = Box::new([0; 1024]);
-        let mut regions = Reader::open(&path.region, r)?;
-        let mut entities = sidecar(path, r, "entities", self.mentions("entities"))?;
-        let mut poi = sidecar(path, r, "poi", self.mentions("poi"))?;
+        let mut regions = scope.reader(&path.region, r)?;
+        let mut entities = scope.sidecar(&path.entities, r, self.mentions("entities"))?;
+        let mut poi = scope.sidecar(&path.poi, r, self.mentions("poi"))?;
         let (mut buf, mut bytes) = (Vec::new(), Vec::new());
         for i in regions.scan_order(scope.mask(regions.mask)) {
             scope.check()?;
@@ -431,18 +431,5 @@ impl Program {
                 .context("Overlay script must return an integer")?;
         }
         Ok(values)
-    }
-}
-pub(crate) fn sidecar(
-    root: &crate::world::Layers,
-    r: Region,
-    name: &str,
-    needed: bool,
-) -> Result<Option<Reader>> {
-    let dir = root.dir(name);
-    if needed && dir.join(r.name()).try_exists()? {
-        Ok(Some(Reader::open(dir, r)?))
-    } else {
-        Ok(None)
     }
 }

@@ -63,6 +63,21 @@ pub(crate) struct Scope<'a> {
 }
 
 impl Scope<'_> {
+    pub(crate) fn reader(&self, dir: &Path, region: Region) -> Result<Reader> {
+        Reader::open_for_scan(dir, region, self.chunks.unwrap_or(&Mask::FULL), false)
+    }
+    pub(crate) fn sidecar(
+        &self,
+        dir: &Path,
+        region: Region,
+        needed: bool,
+    ) -> Result<Option<Reader>> {
+        if needed && dir.join(region.name()).try_exists()? {
+            Ok(Some(self.reader(dir, region)?))
+        } else {
+            Ok(None)
+        }
+    }
     pub fn mask(&self, generated: Mask) -> Mask {
         self.chunks.map_or(generated, |m| m.intersect(generated))
     }
@@ -172,13 +187,8 @@ impl Metric {
         if let Some(text) = self.default_data() {
             return Data::parse(self, text)?.read(root, r, scope);
         }
-        let mut region = Reader::open(&root.region, r)?;
-        let dir = &root.entities;
-        let mut entities = if self == Self::Entities && dir.join(r.name()).try_exists()? {
-            Some(Reader::open(dir, r)?)
-        } else {
-            None
-        };
+        let mut region = scope.reader(&root.region, r)?;
+        let mut entities = scope.sidecar(&root.entities, r, self == Self::Entities)?;
         let mut values = Box::new([0; 1024]);
         let (mut buf, mut data) = (Vec::new(), Vec::new());
         for i in region.scan_order(scope.mask(region.mask)) {
