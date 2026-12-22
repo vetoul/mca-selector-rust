@@ -43,7 +43,11 @@ impl Header {
     /// records should not each fetch a whole window of unrelated chunks.
     fn read_ahead(&self, within: &Mask) -> usize {
         const WINDOW: u32 = 64;
-        if within.len() >= WINDOW {
+        // For scattered one-sector records, extra seeks were cheaper
+        // than reading gaps through one eighth of a region. Beyond
+        // that, keep the larger window so neighboring reads share a fill.
+        const SPARSE_SLOTS: u32 = 1024 / 8;
+        if within.len() > SPARSE_SLOTS {
             return WINDOW as usize * SECTOR;
         }
         let (mut end, mut run, mut longest) = (0, 0, 1);
@@ -894,6 +898,31 @@ mod tests {
             assert!(data.iter().all(|b| *b == i as u8));
         }
         Ok(())
+    }
+
+    #[test]
+    fn scattered_eighth_uses_short_reads_but_contiguous_runs_fill_the_window() {
+        let mut header = Header {
+            mask: Mask::FULL,
+            slots: Box::new([Entry::default(); 1024]),
+            order: (0..1024).collect(),
+        };
+        let mut scattered = Mask::default();
+        let mut adjacent = Mask::default();
+        for (i, entry) in header.slots.iter_mut().enumerate() {
+            entry.sector = i as u32 + 2;
+            entry.sectors = 1;
+            scattered.set(i, i % 8 == 0);
+            adjacent.set(i, i < 128);
+        }
+        assert_eq!(header.read_ahead(&scattered), SECTOR);
+        assert_eq!(header.read_ahead(&adjacent), 64 * SECTOR);
+        // Adding a neighbor to each selected slot makes this a dense
+        // scan, even though each individual run is only two sectors.
+        for i in (1..1024).step_by(8) {
+            scattered.set(i, true);
+        }
+        assert_eq!(header.read_ahead(&scattered), 64 * SECTOR);
     }
 
     #[test]
