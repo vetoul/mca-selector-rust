@@ -16,7 +16,7 @@ async-channel = { version = "2.5", optional = true }
 anyhow = "1"
 cesu8 = "1.1"
 clap = { version = "4", features = ["derive"] }
-conic-worldmap = { git = "https://github.com/vetoul/conic-worldmap", rev = "298a8704ded9fff815c6a354bf83f5995fb71f69" }
+conic-worldmap = { git = "https://github.com/vetoul/conic-worldmap", rev = "da9c7d2d68eb603f4c026ebb3b1703d22b8c58d0" }
 md-5 = "0.11"
 fastnbt = "2.6"
 hashlink = "0.12"

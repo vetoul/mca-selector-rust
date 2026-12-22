@@ -28,7 +28,12 @@ We used the following format references for pre-1.13 block entities. The editor 
 
 ## conic-worldmap
 
-[Broken-Deer's conic-worldmap](https://github.com/conic-apps/conic-worldmap) supplies the rendering core and mappings. Our [fork](https://github.com/vetoul/conic-worldmap/tree/298a8704ded9fff815c6a354bf83f5995fb71f69) adds streaming NBT input in physical file order, selective terrain decoding, faster uniform sections, vertical views, multi-resolution sampling, parser limits, [compact and padded block indices](https://github.com/conic-apps/conic-worldmap/pull/3) including wider storage after palette changes, cave shading, 1.13–1.14 integer biome columns, custom-height grids, pending 26.4 biome upgrades, [compact default colors and Ice Caves tints](https://github.com/vetoul/conic-worldmap/blob/298a8704ded9fff815c6a354bf83f5995fb71f69/data/mapping/README.md), [12-bit legacy IDs](https://github.com/conic-apps/conic-worldmap/pull/6), [Java modified UTF-8](https://github.com/conic-apps/conic-worldmap/pull/7), [opaque black terrain](https://github.com/conic-apps/conic-worldmap/pull/8), cache fixes and per-chunk error reporting.
+[Broken-Deer's conic-worldmap](https://github.com/conic-apps/conic-worldmap) supplies the rendering core and mappings. Our [fork](https://github.com/vetoul/conic-worldmap/tree/da9c7d2d68eb603f4c026ebb3b1703d22b8c58d0) adds support for the editor’s map views and several world formats.
+
+* The renderer streams terrain in file order, reads only the NBT fields it needs and reports errors per chunk. It limits parser allocations, handles uniform sections and [skips transparent roofs and reuses biome colors](https://github.com/vetoul/conic-worldmap/commit/da9c7d2d68eb603f4c026ebb3b1703d22b8c58d0) when drawing the map.
+* Map views use multi-resolution sampling, vertical slices, cave shading, cache fixes and [opaque black terrain](https://github.com/conic-apps/conic-worldmap/pull/8).
+* Format support includes [compact and padded block indices](https://github.com/conic-apps/conic-worldmap/pull/3) after palette changes, [12-bit legacy IDs](https://github.com/conic-apps/conic-worldmap/pull/6), [Java modified UTF-8](https://github.com/conic-apps/conic-worldmap/pull/7), 1.13–1.14 integer biome columns and custom-height grids.
+* The mappings handle pending 26.4 biome upgrades, [compact default colors and Ice Caves tints](https://github.com/vetoul/conic-worldmap/blob/da9c7d2d68eb603f4c026ebb3b1703d22b8c58d0/data/mapping/README.md).
 
 ## GPUI
 
