@@ -228,6 +228,51 @@ int get(ChunkData c) {
 
 #[test]
 #[ignore = "requires a trusted local MCA Selector 2.9 jar and Java"]
+fn live_map_error_reaches_the_owner_and_stops_further_reads() -> Result<()> {
+    use mca_selector::overlay::{MapSession, Metric};
+
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("dimension");
+    fixture::generate(&root, 1, true)?;
+    let world = World::open(&root)?;
+    let original = fs::read(root.join("region/r.0.0.mca"))?;
+    let source = r#"
+import net.querz.mcaselector.io.mca.ChunkData
+int get(ChunkData c) { throw new IllegalStateException('deliberate map failure') }
+"#;
+    let session = MapSession::open(&jar()?, source.into(), &world, Default::default())?;
+    let overlay = session.style(Overlay::preset(Metric::Script))?;
+    let region = *world.regions.keys().next().unwrap();
+    thread::scope(|pool| -> Result<()> {
+        let task = pool.spawn(|| overlay.read(&root, region));
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !task.is_finished() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        if !task.is_finished() {
+            drop(session);
+            anyhow::bail!("Script failure blocked the region reader");
+        }
+        let err = task.join().unwrap().err().context("Script should fail")?;
+        ensure!(
+            format!("{err:#}").contains("deliberate map failure"),
+            "{err:#}"
+        );
+        ensure!(session.stopped());
+        let error = session.failure().context("Missing map error")?;
+        ensure!(
+            error.contains("deliberate map failure") && error.contains("r.0.0.mca"),
+            "{error}"
+        );
+        ensure!(overlay.read(&root, region).is_err());
+        Ok(())
+    })?;
+    assert_eq!(fs::read(root.join("region/r.0.0.mca"))?, original);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a trusted local MCA Selector 2.9 jar and Java"]
 fn map_values_and_png_match_native_scripts_across_restyles() -> Result<()> {
     use mca_selector::{
         overlay::{MapSession, Metric},

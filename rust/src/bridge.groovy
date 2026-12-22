@@ -74,6 +74,7 @@ try {
     // immediately. Drain the rest of its request before sending the error so
     // the two ends can never both be waiting to write a full pipe.
     int[] results = new int[64]
+    byte[] discard = new byte[8192]
     while (true) {
         int op = input.readUnsignedByte()
         if (op == 3) {
@@ -107,7 +108,17 @@ try {
                 if (failure != null) {
                     for (int layer = 0; layer < 3; layer++) {
                         int length = input.readInt()
-                        if (length) input.skipNBytes(5L + length)
+                        // stdin is a pipe. Seeking past the buffer can leave
+                        // the next layer misaligned on Windows. Consume the
+                        // timestamp, codec and payload with bounded reads.
+                        if (length) {
+                            int left = 5 + length
+                            while (left > 0) {
+                                int n = Math.min(left, discard.length)
+                                input.readFully(discard, 0, n)
+                                left -= n
+                            }
+                        }
                     }
                     continue
                 }
