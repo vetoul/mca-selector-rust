@@ -783,7 +783,7 @@ impl Studio {
                         Ok(Update::Cancelled) => self.status = "Ready".into(),
                         Err(e) => {
                             self.error = true;
-                            self.status = format!("{e:#}");
+                            self.status = error_details::job_error(&e);
                         }
                     }
                 }

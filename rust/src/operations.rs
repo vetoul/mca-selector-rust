@@ -5,7 +5,7 @@ use crate::{
     relocate::{Transfer, transfer_record},
     sections::Sections,
     selection::{Mask, Region, Selection},
-    world::{Overrides, World},
+    world::{Overrides, World, WorldPathError},
 };
 use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
@@ -137,8 +137,7 @@ pub(crate) fn maybe_open(world: &World, layer: &str, r: Region) -> Result<Option
     if layer == "region" {
         ensure!(
             reader.as_ref().map(|file| &file.mask) == world.regions.get(&r),
-            "{} changed. Reload the world before saving.",
-            r.name()
+            WorldPathError::Changed(dir.join(r.name()))
         );
     }
     Ok(reader)
@@ -596,13 +595,19 @@ fn apply_inner(
         (1..=128).contains(&writers),
         "write thread count out of range"
     );
-    ensure!(!output.try_exists()?, "destination must be a new directory");
+    ensure!(
+        !output.try_exists()?,
+        WorldPathError::DestinationExists(output.to_owned())
+    );
     let parent = output
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."))
         .canonicalize()?;
-    ensure!(!world.contains(&parent), "destination inside source world");
+    ensure!(
+        !world.contains(&parent),
+        WorldPathError::InsideWorld(output.to_owned())
+    );
     let check_inputs = || -> Result<()> {
         world.check_revision(progress)?;
         if let Edit::Import { source, .. } | Edit::Paste { source, .. } = &edit
@@ -624,7 +629,10 @@ fn apply_inner(
         | Edit::Paste {
             source, overwrite, ..
         } => {
-            ensure!(!source.contains(&parent), "destination inside import world");
+            ensure!(
+                !source.contains(&parent),
+                WorldPathError::InsideImport(output.to_owned())
+            );
             let (offset, destination, sections) = match &edit {
                 Edit::Paste {
                     offset,

@@ -1,7 +1,7 @@
 //! Detect stale offline edits without hashing or decoding the whole world.
 //! Directory entries already contain length and write time on Windows.
 //! This is a guard against accidental changes, not a filesystem snapshot.
-use super::{Layers, Region, World};
+use super::{Layers, Region, World, WorldPathError};
 use crate::{region::LAYERS, write_progress::WriteProgress};
 use anyhow::{Context, Result, ensure};
 use std::{fs, io::ErrorKind, path::Path, time::SystemTime};
@@ -44,6 +44,28 @@ pub(crate) fn external_coords(name: &str) -> Option<(i32, i32)> {
 }
 
 impl Files {
+    /// Entries are sorted by coordinate. At the first mismatch, the smaller
+    /// key was added or removed. Equal keys have different size or write time.
+    /// Allocate a file name only on failure.
+    fn changed_file(&self, current: &Self) -> Option<String> {
+        fn first<K: Ord + Copy>(old: &[(K, Stamp)], new: &[(K, Stamp)]) -> Option<K> {
+            for (a, b) in old.iter().zip(new) {
+                if a != b {
+                    return Some(a.0.min(b.0));
+                }
+            }
+            old.get(new.len())
+                .or_else(|| new.get(old.len()))
+                .map(|v| v.0)
+        }
+
+        first(&self.regions, &current.regions)
+            .map(Region::name)
+            .or_else(|| {
+                first(&self.external, &current.external).map(|(x, z)| format!("c.{x}.{z}.mcc"))
+            })
+    }
+
     fn read(path: &Path, check: &impl Fn() -> Result<()>) -> Result<Self> {
         let mut files = Self::default();
         let entries = match fs::read_dir(path) {
@@ -134,17 +156,15 @@ impl World {
         check()?;
         ensure!(
             self.revision.level == Stamp::level(&self.base)?,
-            "level.dat changed. Reload the world before continuing."
+            WorldPathError::Changed(self.base.join("level.dat"))
         );
         for (expected, name) in self.revision.layers.iter().zip(LAYERS) {
             let path = self.layers.dir(name);
             let current = Files::read(path, &check)
                 .with_context(|| format!("Checking {}", path.display()))?;
-            ensure!(
-                expected == &current,
-                "Files changed in {}. Reload the world before continuing.",
-                path.display()
-            );
+            if let Some(name) = expected.changed_file(&current) {
+                anyhow::bail!(WorldPathError::Changed(path.join(name)));
+            }
         }
         Ok(())
     }

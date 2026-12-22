@@ -4,6 +4,26 @@
 use super::*;
 use std::borrow::Cow;
 
+/// Only decorate known validation failures. Raw paths, scripts and nested OS
+/// messages must reach the Details dialog without substring substitution.
+pub(super) fn job_error(error: &anyhow::Error) -> String {
+    use mca_selector::world::WorldPathError::*;
+    let Some(problem) = error.downcast_ref::<mca_selector::world::WorldPathError>() else {
+        return format!("{error:#}");
+    };
+    let hint = match problem {
+        Inaccessible(_) => "Check the world folder path and permissions.",
+        NotDirectory(_) | NoRegions(_) | MissingRegionFolder(_) => {
+            "Choose a Java Edition world with a region folder."
+        }
+        InvalidLayer(..) => "Check the folder for this layer.",
+        DestinationExists(_) => "Choose a new folder name. This one is already in use.",
+        InsideWorld(_) | InsideImport(_) => "Save the copy outside the world folders.",
+        Changed(_) => "World files changed. Reload the world.",
+    };
+    format!("{}\n{error:#}", tr(hint))
+}
+
 pub(super) fn message(status: &str, error: bool, cx: &mut Context<Studio>) -> Div {
     let text = tr(status);
     let mut line = row().flex_1().min_w_0();
@@ -96,6 +116,120 @@ mod tests {
         let short = preview(&line);
         assert!(short.ends_with('…') && short.len() <= 1206);
         assert_eq!(preview(&"a\n".repeat(60)).lines().count(), 14);
+    }
+
+    #[test]
+    fn world_errors_keep_paths_and_nested_causes_in_every_language() -> anyhow::Result<()> {
+        use crate::language::LANGUAGES;
+        use mca_selector::{
+            operations::{Edit, apply},
+            world::Overrides,
+        };
+        use std::fs;
+
+        let tmp = tempfile::tempdir()?;
+        let base = tmp.path().join("世界 {count} — Save CSV");
+        let source = tmp.path().join("Import 地図");
+        let vacant = tmp.path().join("No region");
+        let missing = tmp.path().join("Unknown {path}");
+        let file = tmp.path().join("level.dat");
+        fs::create_dir(&vacant)?;
+        fs::write(&file, b"untouched")?;
+        for root in [&base, &source] {
+            fs::create_dir_all(root.join("region"))?;
+        }
+        let world = World::open(&base)?;
+        let other = World::open(&source)?;
+        let selected = Selection::default();
+        let save = |path: &std::path::Path| apply(&world, &selected, Edit::Compact, path);
+        let import = |path: &std::path::Path| {
+            apply(
+                &world,
+                &selected,
+                Edit::Import {
+                    source: &other,
+                    overwrite: false,
+                },
+                path,
+            )
+        };
+        let nested = base.join("copy");
+        let incoming = source.join("copy");
+        let output = tmp.path().join("copy");
+        let layers = Overrides {
+            poi: Some(&missing),
+            ..Default::default()
+        };
+        let mut errors = vec![
+            (
+                World::open(&missing).err().unwrap(),
+                "Check the world folder path and permissions.",
+                &missing,
+            ),
+            (
+                World::open(&vacant).err().unwrap(),
+                "Choose a Java Edition world with a region folder.",
+                &vacant,
+            ),
+            (
+                World::open(&file).err().unwrap(),
+                "Choose a Java Edition world with a region folder.",
+                &file,
+            ),
+            (
+                World::open_layers(&base, None, layers).err().unwrap(),
+                "Check the folder for this layer.",
+                &missing,
+            ),
+            (
+                save(&file).unwrap_err(),
+                "Choose a new folder name. This one is already in use.",
+                &file,
+            ),
+            (
+                save(&nested).unwrap_err(),
+                "Save the copy outside the world folders.",
+                &nested,
+            ),
+            (
+                import(&incoming).unwrap_err(),
+                "Save the copy outside the world folders.",
+                &incoming,
+            ),
+        ];
+        fs::write(source.join("level.dat"), b"metadata changed")?;
+        let stale = import(&output).unwrap_err();
+        assert!(format!("{stale:#}").starts_with("Checking import source"));
+        errors.push((stale, "World files changed. Reload the world.", &source));
+        assert!(!output.exists() && !nested.exists() && !incoming.exists());
+        assert_eq!(fs::read(&file)?, b"untouched");
+
+        for (i, lang) in LANGUAGES.iter().enumerate() {
+            ui_language::set(i);
+            for (error, label, path) in &errors {
+                let display = job_error(error);
+                let (hint, details) = display.split_once('\n').unwrap();
+                assert_eq!(hint, tr(label));
+                assert_eq!(hint == *label, i == 0, "{} {label}", lang.code);
+                assert_eq!(details, format!("{error:#}"));
+                assert!(details.contains(&path.display().to_string()), "{details}");
+            }
+            for key in [
+                "Drop files from a single world directory",
+                "Drop a Java world, its region directory or terrain region files",
+                "The world paths changed. Reopen this world.",
+                "Choose a new file for the screenshot",
+                "Could not render the map screenshot",
+                "Map size changed. Wait for the next frame and try again.",
+            ] {
+                assert_eq!(tr(key) == key, i == 0, "{} {key}", lang.code);
+            }
+            // An arbitrary script can produce text that resembles a path error.
+            let raw = anyhow::anyhow!("No Java region data found in {name}", name = file.display());
+            assert_eq!(job_error(&raw), raw.to_string());
+        }
+        ui_language::set(0);
+        Ok(())
     }
 
     #[gpui::test]

@@ -54,7 +54,7 @@ You can also launch `"MCA Selector.exe" --world WorldCopy --region Terrain --poi
 
 **Use closed, disposable copies.** The current editor always creates a new output. Keep an independent backup. A world being saved by Minecraft or a server can change between reads. Game compatibility has not been validated across all supported versions.
 
-If an error appears in the status bar, choose **Details** to read it. The map and NBT editor both offer **Copy full message** for long errors. **Back** closes the dialog without changing the clipboard. Check for world paths or private information before sharing a message.
+If the editor cannot open a world, detects changed files or rejects a destination, check the status bar for advice in your selected language. Choose **Details** to see the path and underlying error. The map and NBT editor both offer **Copy full message** for long errors. **Back** closes the dialog without changing the clipboard. Check for world paths or private information before sharing a message.
 
 A red cross on the terrain map means a chunk couldn’t be read. Hover over the cross for its coordinates. The status bar gives the count for the affected region and the first error. At low zoom, zoom in to see the crosses. If an external chunk file was missing, restore it on a disposable copy and press **F5**. This preview does not repair the world. Invalid region headers can still prevent opening the world.
 

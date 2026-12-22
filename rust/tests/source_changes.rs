@@ -5,7 +5,7 @@ use mca_selector::{
     operations::{Edit, apply},
     region::Writer,
     selection::Selection,
-    world::World,
+    world::{World, WorldPathError},
 };
 use std::{
     fs,
@@ -20,9 +20,21 @@ fn all() -> Selection {
     }
 }
 
-fn refused(world: &World, edit: Edit, output: &Path) -> Result<()> {
+fn refused(world: &World, edit: Edit, output: &Path, changed: &Path) -> Result<()> {
     let err = apply(world, &all(), edit, output).expect_err("stale edit was published");
     assert!(format!("{err:#}").contains("Reload the world"), "{err:#}");
+    let Some(WorldPathError::Changed(path)) = err.downcast_ref::<WorldPathError>() else {
+        panic!("Missing the changed file in {err:#}");
+    };
+    // The removed file itself may no longer canonicalize.
+    assert_eq!(
+        *path,
+        changed
+            .parent()
+            .unwrap()
+            .canonicalize()?
+            .join(changed.file_name().unwrap())
+    );
     assert!(!output.exists());
     for entry in fs::read_dir(output.parent().unwrap())? {
         assert!(
@@ -49,19 +61,46 @@ fn detect_additions_removals_and_same_size_changes_in_all_layers() -> Result<()>
         let mut w = Writer::create(&path)?;
         w.push(31, 7, &fixture::chunk(-33, 32, false)?)?;
         w.finish()?;
-        refused(&before, Edit::Delete, &dst)?;
+        refused(&before, Edit::Delete, &dst, &path)?;
         let loaded = World::open(&src)?;
         let f = fs::File::options().write(true).open(&path)?;
         f.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000))?;
         drop(f);
-        refused(&loaded, Edit::Compact, &dst)?;
+        refused(&loaded, Edit::Compact, &dst, &path)?;
         let loaded = World::open(&src)?;
         fs::remove_file(&path)?;
-        refused(&loaded, Edit::Export, &dst)?;
+        refused(&loaded, Edit::Export, &dst, &path)?;
     }
     let loaded = World::open(&src)?;
     fs::write(src.join("level.dat"), b"changed metadata")?;
-    refused(&loaded, Edit::Delete, &dst)?;
+    refused(&loaded, Edit::Delete, &dst, &src.join("level.dat"))?;
+    Ok(())
+}
+
+#[test]
+fn identify_external_additions_and_removals_among_unchanged_neighbors() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("base");
+    let dst = tmp.path().join("output");
+    fs::create_dir_all(root.join("region"))?;
+    for layer in ["region", "entities", "poi"] {
+        let dir = root.join(layer);
+        fs::create_dir_all(&dir)?;
+        for x in [-1, 2] {
+            fs::write(dir.join(format!("c.{x}.5.mcc")), b"unchanged")?;
+        }
+        // Exercise an insertion and removal before, between and after the
+        // unchanged entries. Their sorted positions differ from file order.
+        for x in [-3, 0, 10] {
+            let path = dir.join(format!("c.{x}.5.mcc"));
+            let before = World::open(&root)?;
+            fs::write(&path, b"new sidecar")?;
+            refused(&before, Edit::Compact, &dst, &path)?;
+            let with_file = World::open(&root)?;
+            fs::remove_file(&path)?;
+            refused(&with_file, Edit::Compact, &dst, &path)?;
+        }
+    }
     Ok(())
 }
 
@@ -88,6 +127,7 @@ fn import_checks_both_sources_and_external_payloads() -> Result<()> {
             overwrite: false,
         },
         &dst,
+        &payload,
     )?;
     let refreshed = World::open(&src)?;
     let edit = || Edit::Import {
@@ -98,7 +138,7 @@ fn import_checks_both_sources_and_external_payloads() -> Result<()> {
     let mut w = Writer::create(&base.join("region/r.0.0.mca"))?;
     w.push(0, 27, &fixture::chunk(0, 0, false)?)?;
     w.finish()?;
-    refused(&world, edit(), &dst)?;
+    refused(&world, edit(), &dst, &base.join("region/r.0.0.mca"))?;
     let current = World::open(&base)?;
     apply(&current, &all(), edit(), &dst)?;
     assert_eq!(
@@ -128,7 +168,7 @@ fn a_mask_change_is_detected_even_if_file_length_and_time_are_restored() -> Resu
         .open(&file)?
         .set_modified(stamp)?;
     assert_eq!(file.metadata()?.modified()?, stamp);
-    refused(&loaded, Edit::Delete, &tmp.path().join("out"))?;
+    refused(&loaded, Edit::Delete, &tmp.path().join("out"), &file)?;
     assert_eq!(fs::read(file)?, bytes);
     Ok(())
 }

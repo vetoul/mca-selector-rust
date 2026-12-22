@@ -43,11 +43,12 @@ impl Startup {
 // An Anvil file identifies its terrain directory. It does not restrict the map
 // to one region. Reject mixed worlds and never treat POI/entity data as terrain.
 fn world_path(paths: &[PathBuf]) -> Result<&Path> {
-    let first = paths.first().context("Drop a Java world folder")?;
+    const DROP_HINT: &str = "Drop a Java world, its region directory or terrain region files";
+    let first = paths.first().context(DROP_HINT)?;
     if paths.len() == 1 && first.is_dir() {
         return Ok(first);
     }
-    let parent = first.parent().context("Drop a Java world folder")?;
+    let parent = first.parent().context(DROP_HINT)?;
     ensure!(
         paths.iter().all(|p| p.parent() == Some(parent)),
         "Drop files from a single world directory"
@@ -79,7 +80,7 @@ fn world_path(paths: &[PathBuf]) -> Result<&Path> {
     {
         return Ok(parent);
     }
-    anyhow::bail!("Drop a Java world, its region directory or terrain region files")
+    anyhow::bail!(DROP_HINT)
 }
 
 impl Studio {

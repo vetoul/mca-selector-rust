@@ -464,7 +464,7 @@ pub fn index(
             .pick_folder()
             .map_or(Ok(Update::Cancelled), |path| open(path, progress));
     }
-    let w = world.context("Open a world first")?;
+    let w = world.context("Open a Java world or region directory")?;
     if matches!(action, Command::Reload) {
         return reload(&w, progress);
     }
@@ -506,7 +506,7 @@ pub fn run(
     }
     let progress = job.progress.as_ref();
     let dialog = rfd::FileDialog::new();
-    let w = world.context("Open a world first")?;
+    let w = world.context("Open a Java world or region directory")?;
     let selection = match action {
         Command::Change(scope) => scope.target(selection),
         _ => selection,

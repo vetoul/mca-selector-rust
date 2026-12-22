@@ -16,6 +16,52 @@ mod revision;
 pub use revision::Revision;
 pub(crate) use revision::external_coords;
 
+/// Keep validation failures distinct from paths and arbitrary I/O messages.
+/// The desktop can give recovery advice while retaining the CLI diagnostic.
+#[derive(Debug)]
+pub enum WorldPathError {
+    Inaccessible(PathBuf),
+    NotDirectory(PathBuf),
+    InvalidLayer(&'static str, PathBuf),
+    NoRegions(PathBuf),
+    MissingRegionFolder(PathBuf),
+    DestinationExists(PathBuf),
+    InsideWorld(PathBuf),
+    InsideImport(PathBuf),
+    Changed(PathBuf),
+}
+
+impl std::fmt::Display for WorldPathError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (message, path) = match self {
+            Self::Inaccessible(path) => ("Cannot access world folder", path),
+            Self::NotDirectory(path) => ("world must be a directory", path),
+            Self::InvalidLayer(name, path) => {
+                return write!(f, "invalid {name} directory: {}", path.display());
+            }
+            Self::NoRegions(path) => {
+                return write!(f, "No Java region data found in {}", path.display());
+            }
+            Self::MissingRegionFolder(path) => {
+                return write!(f, "No region folder in {}", path.display());
+            }
+            Self::DestinationExists(path) => ("destination must be a new directory", path),
+            Self::InsideWorld(path) => ("destination inside source world", path),
+            Self::InsideImport(path) => ("destination inside import world", path),
+            Self::Changed(path) => {
+                return write!(
+                    f,
+                    "{} changed. Reload the world before continuing.",
+                    path.display()
+                );
+            }
+        };
+        write!(f, "{message}: {}", path.display())
+    }
+}
+
+impl std::error::Error for WorldPathError {}
+
 /// Minecraft normally keeps all three layers below the dimension folder.
 /// A split save can point each layer at its own directory.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -56,14 +102,15 @@ impl Layers {
     }
 
     fn resolve(root: &Path, paths: Overrides) -> Result<Self> {
-        let dir = |layer: &str| -> Result<PathBuf> {
+        let dir = |layer: &'static str| -> Result<PathBuf> {
             if let Some(value) = paths.get(layer) {
                 ensure!(
                     value.is_dir(),
-                    "invalid {layer} directory: {}",
-                    value.display()
+                    WorldPathError::InvalidLayer(layer, value.to_owned())
                 );
-                Ok(value.canonicalize()?)
+                value
+                    .canonicalize()
+                    .with_context(|| WorldPathError::InvalidLayer(layer, value.to_owned()))
             } else {
                 Ok(root.join(layer))
             }
@@ -330,8 +377,10 @@ impl WorldFiles {
 impl DimensionList {
     fn read(path: &Path, explicit: bool, check: &impl Fn() -> Result<()>) -> Result<Self> {
         check()?;
-        let path = path.canonicalize()?;
-        ensure!(path.is_dir(), "world must be a directory");
+        let path = path
+            .canonicalize()
+            .with_context(|| WorldPathError::Inaccessible(path.to_owned()))?;
+        ensure!(path.is_dir(), WorldPathError::NotDirectory(path));
         let base = if !explicit
             && path.file_name().is_some_and(|n| n == "region")
             && !path.join("region").is_dir()
@@ -370,11 +419,7 @@ impl DimensionList {
         }
         dimensions.sort_by_key(|(id, _)| (id != "minecraft:overworld", id.clone()));
         dimensions.dedup_by(|a, b| a.0 == b.0);
-        ensure!(
-            !dimensions.is_empty(),
-            "No Java region data found in {}",
-            base.display()
-        );
+        ensure!(!dimensions.is_empty(), WorldPathError::NoRegions(base));
         Ok(Self {
             base,
             entries: dimensions,
@@ -405,7 +450,7 @@ impl DimensionList {
             layers.validate(&base, &root, &dimensions)?;
         }
         let dir = &layers.region;
-        ensure!(dir.is_dir(), "No region folder in {}", root.display());
+        ensure!(dir.is_dir(), WorldPathError::MissingRegionFolder(root));
         let revision = Revision::read(&base, &layers, check)?;
         Ok(WorldFiles {
             base,

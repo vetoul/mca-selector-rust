@@ -58,7 +58,7 @@ impl Crop {
         stream.finish()?;
         writer.finish()?;
         file.persist_noclobber(path)
-            .context("Choose a new file for the screenshot")?;
+            .context(tr("Choose a new file for the screenshot"))?;
         Ok(())
     }
 }
@@ -80,7 +80,7 @@ impl Studio {
         let frame = win.render_to_image();
         self.prepare_output();
         self.start("Saving map screenshot…", move || {
-            let image = frame.context("Could not render the map screenshot")?;
+            let image = frame.context(tr("Could not render the map screenshot"))?;
             let crop = Crop::new(bounds, scale, image.dimensions())?;
             let Some(path) = rfd::FileDialog::new()
                 .set_title(tr("Save screenshot"))
