@@ -235,6 +235,7 @@ impl Remap<'_> {
             "passenger nesting too deep"
         );
         self.listener(t)?;
+        self.anger(t);
         self.pair(t, "UUIDMost", "UUIDLeast");
         for key in [
             "UUID",
@@ -269,6 +270,29 @@ impl Remap<'_> {
             self.actor(rider, depth + 1)?;
         }
         Ok(())
+    }
+
+    fn anger(&mut self, t: &mut Tags) {
+        // Only the entity target follows a copy. Keep the memory expiry,
+        // player relationships, suspect scores and unrelated UUIDs intact.
+        if let Some(target) = entities::brain_memories(t)
+            .and_then(|m| entities::child(m, "minecraft:angry_at"))
+            .and_then(|memory| memory.get_mut("value"))
+        {
+            self.replace(target);
+        }
+        if entities::id(t) == "warden"
+            && let Some(Value::List(suspects)) =
+                entities::child(t, "anger").and_then(|anger| anger.get_mut("suspects"))
+        {
+            for suspect in suspects {
+                if let Value::Compound(entry) = suspect
+                    && let Some(id) = entry.get_mut("uuid")
+                {
+                    self.replace(id);
+                }
+            }
+        }
     }
 
     fn listener(&mut self, t: &mut Tags) -> Result<()> {

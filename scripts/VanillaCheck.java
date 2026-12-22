@@ -12,6 +12,7 @@ import java.util.Set;
 import java.util.UUID;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.GlobalPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.MappedRegistry;
@@ -35,9 +36,14 @@ import net.minecraft.tags.TagLoader;
 import net.minecraft.util.Util;
 import net.minecraft.util.datafix.DataFixTypes;
 import net.minecraft.util.datafix.DataFixers;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.ai.Brain;
+import net.minecraft.world.entity.ai.memory.ExpirableValue;
+import net.minecraft.world.entity.ai.memory.MemoryModuleType;
 import net.minecraft.world.entity.ai.village.poi.PoiSection;
 import net.minecraft.world.entity.ai.village.poi.PoiType;
 import net.minecraft.world.entity.ai.village.poi.PoiTypes;
+import net.minecraft.world.entity.monster.warden.AngerManagement;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.trading.MerchantOffers;
 import net.minecraft.world.level.ChunkPos;
@@ -456,6 +462,26 @@ class VanillaCheck {
         check(expected.isEmpty(), expected);
     }
 
+    private <T> void verifyMemory(CompoundTag mob, MemoryModuleType<T> type, T expected) {
+        var ops = lookup.createSerializationContext(NbtOps.INSTANCE);
+        var brain = mob.read(LivingEntity.TAG_BRAIN, Brain.Packed.CODEC, ops).orElseThrow();
+        check(ExpirableValue.of(expected, 55L).equals(brain.memories().get(type)), mob);
+    }
+
+    private void verifyAnger(CompoundTag warden, UUID copy, UUID outside) {
+        var codec = AngerManagement.codec(entity -> true);
+        var anger = warden.read("anger", codec).orElseThrow();
+        var saved = codec.encodeStart(NbtOps.INSTANCE, anger).getOrThrow().asCompound().orElseThrow();
+        var suspects = saved.getList("suspects").orElseThrow();
+        var scores = new HashMap<>(Map.of(copy, 75, outside, 50));
+        for (var entry : suspects) {
+            var suspect = entry.asCompound().orElseThrow();
+            var id = suspect.read("uuid", UUIDUtil.CODEC).orElseThrow();
+            check(suspect.getInt("anger").orElseThrow().equals(scores.remove(id)), suspect);
+        }
+        check(scores.isEmpty(), scores);
+    }
+
     private void verifyListeners(Path root, Vec3 expected) throws IOException {
         var ops = lookup.createSerializationContext(NbtOps.INSTANCE);
         var actors = NbtIo.readCompressed(root.resolve("entities.dat"), NbtAccounter.create(1 << 20))
@@ -468,7 +494,19 @@ class VanillaCheck {
         check(!copy.equals(new UUID(1, 2)), copy);
         check(stand.read("current_explosion_impact_pos", Vec3.CODEC).orElseThrow().equals(expected), stand);
 
-        for (var listener : List.of(actors.getCompound(1).orElseThrow(), tiles.getCompound(0).orElseThrow())) {
+        var warden = actors.getCompound(1).orElseThrow();
+        verifyAnger(warden, copy, outside);
+        verifyMemory(actors.getCompound(3).orElseThrow(), MemoryModuleType.ANGRY_AT, copy);
+        verifyMemory(actors.getCompound(4).orElseThrow(), MemoryModuleType.LIKED_PLAYER, outside);
+        var golem = actors.getCompound(5).orElseThrow();
+        var sites = Set.of(GlobalPos.of(Level.OVERWORLD, BlockPos.containing(expected)),
+                GlobalPos.of(Level.END, new BlockPos(61, 93, 122)));
+        verifyMemory(golem, MemoryModuleType.VISITED_BLOCK_POSITIONS, sites);
+        verifyMemory(golem, MemoryModuleType.UNREACHABLE_TRANSPORT_BLOCK_POSITIONS, sites);
+        verifyMemory(actors.getCompound(6).orElseThrow(), MemoryModuleType.BREEZE_JUMP_TARGET,
+                BlockPos.containing(expected));
+
+        for (var listener : List.of(warden, tiles.getCompound(0).orElseThrow())) {
             var data = listener.read("listener", VibrationSystem.Data.CODEC, ops).orElseThrow();
             var active = data.getCurrentVibration();
             var queued = data.getSelectionStrategy().chosenCandidate(15).orElseThrow();
@@ -534,7 +572,7 @@ class VanillaCheck {
             test.verifyRetrogen();
             test.verifyListeners(Path.of("copy"), new Vec3(61.5, 93.25, 122.75));
             test.verifyListeners(Path.of("shift"), new Vec3(93.5, 93.25, 74.75));
-            System.out.println("Minecraft decoded copied and shifted listeners, impact positions, trades and trial spawners");
+            System.out.println("Minecraft decoded copied and shifted memories, anger, listeners, impact positions, trades and trial spawners");
             for (String sample : args) {
                 check(sample.matches("(shulkers|mounted|air)-[0-9]{4}"), sample);
                 int version = Integer.parseInt(sample.split("-")[1]);

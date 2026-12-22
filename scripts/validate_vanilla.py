@@ -207,8 +207,28 @@ def trader(pos):
                          "Offers": nbt.Compound({"Recipes": nbt.List([offer])})})
 
 
+def saved_memories(pos, actor, outside):
+    def mob(name, **memories):
+        saved = nbt.Compound({"minecraft:" + key: nbt.Compound({"value": value, "ttl": nbt.Long(55)})
+                              for key, value in memories.items()})
+        return nbt.Compound({"id": nbt.String("minecraft:" + name), "Pos": pos,
+                             "Brain": nbt.Compound({"memories": saved})})
+
+    def location(dimension):
+        return nbt.Compound({"dimension": nbt.String("minecraft:" + dimension),
+                             "pos": nbt.IntArray([61, 93, 122])})
+
+    sites = nbt.List([location("overworld"), location("the_end")])
+    return [
+        mob("piglin", angry_at=actor),
+        mob("allay", liked_player=outside),
+        mob("copper_golem", visited_block_positions=sites, unreachable_transport_block_positions=sites),
+        mob("breeze", breeze_jump_target=nbt.IntArray([61, 93, 122])),
+    ]
+
+
 def generate_listeners(root, exe):
-    """Link block entities to an actor in a separate region file."""
+    """Link saved memories and block entities to an actor in the entity layer."""
     actor = nbt.IntArray([0, 1, 0, 2])
     outside = nbt.IntArray([0, 3, 0, 4])
     pos = nbt.List[nbt.Double]([61.5, 93.25, 122.75])
@@ -221,7 +241,10 @@ def generate_listeners(root, exe):
     listener = nbt.Compound({"event": event(actor, outside), "selector": candidate, "event_delay": nbt.Int(2)})
     stand = nbt.Compound({"id": nbt.String("minecraft:armor_stand"), "UUID": actor,
                           "Pos": pos, "current_explosion_impact_pos": pos})
-    warden = nbt.Compound({"id": nbt.String("minecraft:warden"), "Pos": pos, "listener": listener})
+    suspects = nbt.List([nbt.Compound({"uuid": value, "anger": nbt.Int(score)})
+                         for value, score in [(actor, 75), (outside, 50)]])
+    warden = nbt.Compound({"id": nbt.String("minecraft:warden"), "Pos": pos, "listener": listener,
+                           "anger": nbt.Compound({"suspects": suspects})})
     spawn = nbt.Compound({"entity": nbt.Compound({"id": nbt.String("minecraft:breeze"), "Pos": pos})})
     config = nbt.Compound({"spawn_potentials": nbt.List([nbt.Compound({"weight": nbt.Int(1), "data": spawn})])})
     sensor = nbt.Compound({"id": nbt.String("minecraft:sculk_sensor"), "listener": listener,
@@ -233,7 +256,7 @@ def generate_listeners(root, exe):
     level["DataVersion"] = nbt.Int(5023)
     level["block_entities"] = nbt.List([sensor, trial])
     mobs = nbt.File({"DataVersion": level["DataVersion"], "Position": nbt.IntArray(START),
-                     "Entities": nbt.List([stand, warden, trader(pos)])})
+                     "Entities": nbt.List([stand, warden, trader(pos), *saved_memories(pos, actor, outside)])})
     for name, offset in [("copy", (0, 0)), ("shift", (2, -3))]:
         case = root / name
         result = import_records(case, exe, {"region": level, "entities": mobs}, offset)

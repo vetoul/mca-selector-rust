@@ -105,6 +105,64 @@ fn references_follow_copied_entities_across_region_files() -> Result<()> {
 }
 
 #[test]
+fn anger_links_follow_only_copied_targets_across_regions() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let src = temp.path().join("source");
+    let base = temp.path().join("destination");
+    let target = nbt!([I;55,-6,77,8]);
+    let mut selection = Selection::default();
+    for x in [0, 32] {
+        selection.set(x, 0, true);
+        put(&src, "region", x, nbt!({"xPos":x,"zPos":0}))?;
+    }
+    put(
+        &src,
+        "entities",
+        32,
+        nbt!({"Position":[I;32,0],"Entities":[
+            {"id":"minecraft:horse","Pos":[512.5,60.,1.],"UUID":target.clone()}
+        ]}),
+    )?;
+    let suspects = |id: &Value| nbt!({"suspects":[{"uuid":id.clone(),"anger":75},{"uuid":[I;0,3,0,4],"anger":50}]});
+    let brain = |id: &Value| {
+        nbt!({"memories":{
+            "minecraft:angry_at":{"value":id.clone(),"ttl":55i64},
+            "minecraft:liked_player":{"value":[I;0,3,0,4]},
+            "mod:angry_at":{"value":target.clone()}
+        }})
+    };
+    let group = nbt!({"DataVersion":5023,"Position":[I;0,0],"Entities":[
+        {"id":"minecraft:warden","Pos":[1.,60.,1.],"anger":suspects(&target),
+         "Passengers":[{"id":"minecraft:piglin","Pos":[1.,62.,1.],"Brain":brain(&target)}]},
+        {"id":"mod:warden","Pos":[1.,60.,2.],"anger":suspects(&target)}
+    ]});
+    put(&src, "entities", 0, group.clone())?;
+    let source = World::open(&src)?;
+    put(&base, "region", 64, nbt!({"xPos":64,"zPos":0}))?;
+    let world = World::open(&base)?;
+    for (offset, include) in [(-64, true), (0, true), (0, false)] {
+        selection.set(32, 0, include);
+        let out = temp.path().join(format!("out{offset}-{include}"));
+        apply(&world, &selection, paste(&source, offset), &out)?;
+        let expected = if include {
+            let copy = key(&actors(&out, offset + 32)?[0]).clone();
+            assert_ne!(copy, target);
+            copy
+        } else {
+            target.clone()
+        };
+        let mobs = actors(&out, offset)?;
+        let rider = &list(&mobs[0], "Passengers")[0];
+        assert_eq!(get(rider, "Brain"), Some(&brain(&expected)));
+        assert_eq!(get(&mobs[0], "anger"), Some(&suspects(&expected)));
+        assert_eq!(get(&mobs[1], "anger"), Some(&suspects(&target)));
+    }
+    assert_eq!(actors(&src, 0)?, list(&group, "Entities"));
+    assert_eq!(key(&actors(&src, 32)?[0]), &target);
+    Ok(())
+}
+
+#[test]
 fn overlapping_paste_remaps_only_the_surviving_duplicate_and_swap_keeps_ids() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let base = temp.path().join("src");

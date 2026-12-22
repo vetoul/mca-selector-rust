@@ -12,11 +12,15 @@ fn nested(depth: usize) -> Result<()> {
     Ok(())
 }
 
-fn child<'a>(parent: &'a mut Tags, key: &str) -> Option<&'a mut Tags> {
+pub(super) fn child<'a>(parent: &'a mut Tags, key: &str) -> Option<&'a mut Tags> {
     match parent.get_mut(key)? {
         Value::Compound(child) => Some(child),
         _ => None,
     }
+}
+
+pub(super) fn brain_memories(tags: &mut Tags) -> Option<&mut Tags> {
+    child(child(tags, "Brain")?, "memories")
 }
 
 pub(super) fn id(tags: &Tags) -> &str {
@@ -78,9 +82,12 @@ impl Offset<'_> {
     }
 
     fn memories(&self, tags: &mut Tags) -> Result<()> {
-        let Some(memories) = child(tags, "Brain").and_then(|brain| child(brain, "memories")) else {
+        let Some(memories) = brain_memories(tags) else {
             return Ok(());
         };
+        if let Some(jump) = child(memories, "minecraft:breeze_jump_target") {
+            self.positions_at(jump, &["value"])?;
+        }
         for key in [
             "minecraft:home",
             "minecraft:job_site",
@@ -89,6 +96,8 @@ impl Offset<'_> {
             "minecraft:liked_noteblock",
             "minecraft:secondary_job_site",
             "minecraft:sniffer_explored_positions",
+            "minecraft:visited_block_positions",
+            "minecraft:unreachable_transport_block_positions",
         ] {
             let Some(memory) = child(memories, key) else {
                 continue;

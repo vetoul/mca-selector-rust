@@ -45,7 +45,11 @@ fn mob(x: i32, y: i32, z: i32, dim: &str) -> Value {
     let here = nbt!({"pos":[I;x,y,z],"dimension":dim});
     let elsewhere = nbt!({"pos":[I;3,10,8],"dimension":"minecraft:the_end"});
     let brains = nbt!({"memories":{
-        "minecraft:sniffer_explored_positions":{"value":[here.clone(),elsewhere]},
+        "minecraft:sniffer_explored_positions":{"value":[here.clone(),elsewhere.clone()]},
+        "minecraft:visited_block_positions":{"value":[here.clone(),elsewhere.clone()]},
+        "minecraft:unreachable_transport_block_positions":{"value":[elsewhere,here.clone()],"ttl":38i64},
+        "minecraft:breeze_jump_target":{"value":[I;x,y,z],"ttl":55i64},
+        "mod:breeze_jump_target":{"value":[I;3,10,8]},
         "minecraft:job_site":{"value":here.clone()},
         "minecraft:home":here,
         "mod:history":{"value":{"pos":[I;3,10,8]}}
