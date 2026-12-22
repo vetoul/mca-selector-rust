@@ -57,7 +57,8 @@ impl Stages {
 }
 
 const LIMIT: usize = 32 * 1024 * 1024;
-type Row = [i64; 1024];
+const SLOT_BITS: u32 = 10;
+type Row = [i64; 1 << SLOT_BITS];
 
 #[derive(Default)]
 pub struct FilterIndex {
@@ -142,6 +143,11 @@ enum Column {
     // its slot. The terrain header alone cannot answer an NBT predicate.
     X(i64),
     Z(i64),
+    // Low ten bits hold the absolute slot, the rest hold its nonzero value.
+    // All other present slots are zero. Partial still handles missing fields.
+    Sparse16(Box<[u16]>),
+    Sparse32(Box<[u32]>),
+    Sparse64(Box<[u64]>),
     Bytes(i64, Box<[u8]>),
     Shorts(i64, Box<[u16]>),
     Ints(i64, Box<[u32]>),
@@ -149,17 +155,55 @@ enum Column {
 }
 
 impl Column {
-    // Values follow the world's immutable occupancy mask in ascending slot
-    // order. A restricted search uses the same mask to map offsets back to
-    // slots. Never use the restricted mask to compute those offsets.
+    // Dense offsets count present slots in the original mask. Sparse
+    // entries carry their own slot. Neither uses the search limit.
     fn pack(mask: Mask, row: Box<Row>) -> Self {
+        fn visit(mask: Mask, f: impl FnMut(usize)) {
+            if mask == Mask::FULL {
+                (0..1024).for_each(f);
+            } else {
+                mask.indices().for_each(f);
+            }
+        }
         let (mut low, mut high) = (i64::MAX, i64::MIN);
-        for i in mask.indices() {
+        let mut nonzero = 0;
+        visit(mask, |i| {
+            nonzero += usize::from(row[i] != 0);
             low = low.min(row[i]);
             high = high.max(row[i]);
-        }
+        });
         if mask.is_empty() || low == high {
             return Self::Constant(low);
+        }
+        // Below 25% even a four-byte entry beats a dense byte per slot.
+        // Eight-byte entries replace at least four bytes per slot. Full
+        // regions allow direct lookup, so cap their lists at 128 entries
+        // to keep searches inside small selections fast.
+        let sparse_enough = if mask == Mask::FULL {
+            nonzero <= 128
+        } else {
+            nonzero * 4 < mask.len() as usize
+        };
+        if low == 0 && sparse_enough {
+            fn sparse<T>(mask: Mask, row: &Row, len: usize, encode: impl Fn(u64) -> T) -> Box<[T]> {
+                let mut values = Vec::with_capacity(len);
+                visit(mask, |i| {
+                    if row[i] != 0 {
+                        values.push(encode((row[i] as u64) << SLOT_BITS | i as u64));
+                    }
+                });
+                values.into_boxed_slice()
+            }
+            let max = high as u64;
+            if max <= u64::from(u16::MAX >> SLOT_BITS) {
+                return Self::Sparse16(sparse(mask, &row, nonzero, |x| x as u16));
+            }
+            if max <= u64::from(u32::MAX >> SLOT_BITS) {
+                return Self::Sparse32(sparse(mask, &row, nonzero, |x| x as u32));
+            }
+            if max <= u64::MAX >> SLOT_BITS {
+                return Self::Sparse64(sparse(mask, &row, nonzero, |x| x));
+            }
         }
         fn packed<T>(mask: Mask, value: impl Fn(usize) -> T) -> Box<[T]> {
             if mask == Mask::FULL {
@@ -219,6 +263,9 @@ impl Column {
             Self::Absent => 0,
             Self::Partial(data) => size_of_val(data.as_ref()) + data.1.heap_bytes(),
             Self::Constant(_) | Self::X(_) | Self::Z(_) => 0,
+            Self::Sparse16(row) => size_of_val(row.as_ref()),
+            Self::Sparse32(row) => size_of_val(row.as_ref()),
+            Self::Sparse64(row) => size_of_val(row.as_ref()),
             Self::Bytes(_, row) => size_of_val(row.as_ref()),
             Self::Shorts(_, row) => size_of_val(row.as_ref()),
             Self::Ints(_, row) => size_of_val(row.as_ref()),
@@ -268,6 +315,23 @@ impl Column {
         debug_assert_eq!(active.intersect(occupied), active);
         if active.is_empty() {
             return active;
+        }
+        fn sparse<T: Copy + Into<u64>>(
+            entries: &[T],
+            active: Mask,
+            matches: impl Fn(i64) -> bool,
+        ) -> Mask {
+            let mut result = if matches(0) {
+                Mask::FULL
+            } else {
+                Mask::default()
+            };
+            for &entry in entries {
+                let bits = entry.into();
+                let slot = bits as usize & ((1 << SLOT_BITS) - 1);
+                result.set(slot, matches((bits >> SLOT_BITS) as i64));
+            }
+            active.intersect(result)
         }
         fn collect(
             occupied: Mask,
@@ -357,6 +421,9 @@ impl Column {
                     row(dz) | (row(dz + 1) << 32)
                 })))
             }
+            Self::Sparse16(row) => sparse(row, active, matches),
+            Self::Sparse32(row) => sparse(row, active, matches),
+            Self::Sparse64(row) => sparse(row, active, matches),
             Self::Bytes(base, row) => {
                 collect(occupied, active, matches, |i| *base + i64::from(row[i]))
             }
@@ -722,6 +789,89 @@ mod tests {
         }
     }
 
+    #[test]
+    fn sparse_values_keep_their_slots_and_distinguish_missing_fields() {
+        let mut missing = Mask::default();
+        missing.set(1, true);
+        for (occupied, missing) in [
+            (Mask::FULL, Mask::default()),
+            (Mask::FULL, missing),
+            (Mask([0x8000_0400_0000_0003; 16]), missing),
+        ] {
+            for (high, width) in [
+                (1, 2),
+                (63, 2),
+                (64, 4),
+                (255, 4),
+                (256, 4),
+                ((1 << 22) - 1, 4),
+                (1 << 22, 8),
+                ((1 << 54) - 1, 8),
+            ] {
+                let mut values = Box::new([0; 1024]);
+                values[0] = 1;
+                if missing.contains(1) {
+                    values[1] = i64::MIN;
+                }
+                values[63] = high;
+                values[64] = 1;
+                values[1023] = high;
+                let column = Column::pack_present(
+                    "dataversion",
+                    Region(0, 0),
+                    occupied,
+                    missing,
+                    values.clone(),
+                );
+                let overhead = if missing.is_empty() {
+                    0
+                } else {
+                    size_of::<(Mask, Column)>()
+                };
+                assert_eq!(column.heap_bytes(), overhead + width * 4);
+                let scope = occupied.intersect(Mask([0x8000_0000_0000_0002; 16]));
+                for active in [occupied, scope, occupied.intersect(scope.inverted())] {
+                    for op in [Op::Eq, Op::Ne, Op::Gt, Op::Ge, Op::Lt, Op::Le] {
+                        for t in [-1, 0, 1, high - 1, high, high + 1] {
+                            let mut expected = Mask::default();
+                            for slot in active.indices() {
+                                expected.set(
+                                    slot,
+                                    !missing.contains(slot) && op.compare(values[slot], t),
+                                );
+                            }
+                            assert_eq!(column.select(occupied, active, op, t), expected);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sparse_encoding_falls_back_before_overflow_or_a_size_tie() {
+        for high in [1 << 54, i64::MAX, -1, i64::MIN] {
+            let mut values = Box::new([0; 1024]);
+            values[1023] = high;
+            let column = Column::pack(Mask::FULL, values);
+            let hits = column.select(Mask::FULL, Mask::FULL, Op::Eq, high);
+            assert_eq!(hits.len(), 1);
+            assert!(hits.contains(1023));
+        }
+        for (mask, count) in [(Mask::FULL, 129), (Mask([u32::MAX as u64; 16]), 128)] {
+            let mut values = Box::new([0; 1024]);
+            for i in mask.indices().take(count) {
+                values[i] = 255;
+            }
+            assert!(matches!(
+                Column::pack(mask, values.clone()),
+                Column::Bytes(..)
+            ));
+            values[0] = 0;
+            assert_eq!(Column::pack(mask, values).heap_bytes(), (count - 1) * 4);
+        }
+    }
+
     /// Exercise only column storage and evaluation. Region reads, metadata
     /// checks and allocation of the output selection are outside this timing.
     #[test]
@@ -820,7 +970,7 @@ mod tests {
             ),
             data: Mutex::new(Some(vec![Data {
                 rows: Vec::new(),
-                bytes: LIMIT - 10,
+                bytes: LIMIT - 1,
             }])),
         };
         let mut row = Box::new([0; 1024]);

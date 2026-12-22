@@ -278,6 +278,59 @@ fn sparse_index_keeps_original_slots_when_filtering_inside_a_selection() -> Resu
 }
 
 #[test]
+fn mostly_zero_counts_and_ticks_match_direct_scans_inside_inverted_limits() -> Result<()> {
+    use fastnbt::nbt;
+    use mca_selector::region::{Writer, encode};
+
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().join("region");
+    fs::create_dir(&dir)?;
+    let region = Region(-1, -1);
+    let mut file = Writer::create(&dir.join(region.name()))?;
+    let mut limit = Selection::default();
+    for slot in (3..1024).step_by(4) {
+        let value = match slot {
+            63 => nbt!({"Status":"full", "InhabitedTime":64i64, "block_entities":[{}]}),
+            67 => nbt!({"Status":"minecraft:full", "InhabitedTime":65_535i64}),
+            1023 => nbt!({"InhabitedTime":9_000_000_000i64, "block_entities":[{},{}]}),
+            _ => nbt!({"Status":"mod:custom", "InhabitedTime":0i64}),
+        };
+        file.push(slot, 0, &encode(&fastnbt::to_bytes(&value)?)?)?;
+        if slot % 3 == 0 {
+            let (x, z) = region.chunk(slot);
+            limit.set(x, z, true);
+        }
+    }
+    file.finish()?;
+    let world = Arc::new(World::open(tmp.path())?);
+    let cache = FilterIndex::default();
+    for (text, count, indexed) in [
+        ("InhabitedTime > 0 OR Status = full", 3, false),
+        ("#TileEntities = 0", 254, false),
+        ("!(Status = full OR #TileEntities > 0)", 253, true),
+        ("InhabitedTime > 65535 AND #TileEntities = 2", 1, true),
+        ("Status != full AND InhabitedTime = 0", 253, true),
+    ] {
+        let query = Query::parse(text)?;
+        let p = Progress::default();
+        let all = cache.select(&query, &world, None, &p)?;
+        assert_eq!(p.used_index(), indexed);
+        assert_eq!(world.count_selected(&all), count, "{text}");
+        assert_eq!(all, query.run(&world, None)?);
+        for inverted in [false, true] {
+            limit.inverted = inverted;
+            let p = Progress::default();
+            let hits = cache.select(&query, &world, Some(&limit), &p)?;
+            assert!(p.used_index());
+            assert_eq!(hits, query.run(&world, Some(&limit))?, "{text}");
+        }
+    }
+    // All three columns together occupy less than one dense byte column.
+    assert!(cache.bytes() < world.count as usize);
+    Ok(())
+}
+
+#[test]
 fn cold_mixed_filters_skip_unneeded_corrupt_records() -> Result<()> {
     use fastnbt::nbt;
     use mca_selector::region::{Writer, encode};
