@@ -196,7 +196,7 @@ impl Studio {
             );
         }
         div().flex().flex_col().gap_2()
-            .child(button(cx,"Smooth rendering",Action::Map(Control::Sampling),style.smooth))
+            .child(setting(cx,"Smooth rendering",Action::Map(Control::Sampling),style.smooth))
             .child(label("LOW DETAIL ZOOM LEVEL"))
             .child(levels)
             .child(div().text_size(px(12.)).text_color(rgb(MUTED))
@@ -214,7 +214,7 @@ impl Studio {
             .when(style.rgb().is_none(), |d| d.child(div().text_size(px(12.)).text_color(rgb(0xff998c)).child("#RRGGBB")))
             .child(label("BACKGROUND PATTERN"))
             .child(patterns)
-            .child(button(cx,"Show nonexistent regions",Action::Map(Control::Missing),style.show_missing))
+            .child(setting(cx,"Show nonexistent regions",Action::Map(Control::Missing),style.show_missing))
             .child(div().h(px(1.)).my_1().bg(rgb(EDGE)))
             .child(row().flex_wrap()
                 .child(label("SELECTION"))

@@ -190,7 +190,7 @@ impl Studio {
                         .child(div().flex_1())
                         .child(div().w(px(64.)).child(self.entry(cx, Field::Radius))),
                 )
-                .child(button(
+                .child(setting(
                     cx,
                     "Search inside selection",
                     Action::Within,

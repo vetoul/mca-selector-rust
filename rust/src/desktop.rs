@@ -89,6 +89,9 @@ mod screenshot;
 #[path = "shortcuts.rs"]
 mod shortcuts;
 use desktop_cache::{CacheClear, Scope};
+#[path = "settings_row.rs"]
+mod settings_row;
+use settings_row::setting;
 #[path = "sidebar.rs"]
 mod sidebar;
 #[path = "statistics.rs"]

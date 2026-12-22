@@ -113,7 +113,7 @@ impl Studio {
                     false,
                 ))
                 .child(self.script_controls(cx, ScriptTarget::Change))
-                .child(button(
+                .child(setting(
                     cx,
                     "Create missing fields",
                     Action::Force,
@@ -198,7 +198,13 @@ impl Studio {
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(label("Offset"))
+                        .child(
+                            row()
+                                .flex_wrap()
+                                .justify_between()
+                                .child(label("Offset"))
+                                .child(button(cx, "Reset offset", Action::Original, false)),
+                        )
                         .child(
                             div()
                                 .font_family("Consolas")
@@ -209,19 +215,14 @@ impl Studio {
                             "Drag the gold preview. Use arrow keys to move one chunk at a time.",
                         )),
                 )
-                .child(
-                    row()
-                        .flex_wrap()
-                        .child(button(cx, "Reset offset", Action::Original, false))
-                        .child(button(
-                            cx,
-                            "Overwrite",
-                            Action::Overwrite,
-                            self.tools.overwrite,
-                        )),
-                )
+                .child(setting(
+                    cx,
+                    "Overwrite",
+                    Action::Overwrite,
+                    self.tools.overwrite,
+                ))
                 .when(self.count > 0, |d| {
-                    d.child(button(
+                    d.child(setting(
                         cx,
                         "Limit to selection",
                         Action::LimitPaste,
@@ -243,7 +244,7 @@ impl Studio {
                 .child(label("SOURCE SECTIONS"))
                 .child(self.entry(cx, Field::Sections))
                 .child(hint("Use : for all sections or a range such as -4:3,6."))
-                .child(button(
+                .child(setting(
                     cx,
                     "Update structure links",
                     Action::ImportLinks,
