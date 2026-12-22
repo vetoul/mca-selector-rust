@@ -13,9 +13,12 @@ try {
     $previous = $env:MCA_SELECTOR_GUI_SHA256
     try {
         $env:MCA_SELECTOR_GUI_SHA256 = (Get-FileHash -LiteralPath (Join-Path $out 'MCA Selector.exe') -Algorithm SHA256).Hash
-        # Optimize the console build as a single unit without slowing down
-        # normal rebuilds or changing code generation for dependencies.
-        cargo build --release --locked --no-default-features --features package-cli --config 'profile.release.package.mca-selector.codegen-units=1'
+        # Limit the extra link-time work to the packaged console executable.
+        $cliOptions = @(
+            '--config', 'profile.release.package.mca-selector.codegen-units=1'
+            '--config', "profile.release.lto='thin'"
+        )
+        cargo build --release --locked --no-default-features --features package-cli @cliOptions
         if ($LASTEXITCODE) { throw 'Command-line build failed' }
     } finally {
         $env:MCA_SELECTOR_GUI_SHA256 = $previous
