@@ -199,6 +199,8 @@ On Windows, **Tools → Copy for Java** places a single MCA Selector 2.9 selecti
 
 **Ctrl+D** saves a copy without the selected chunks. In builds after Preview 18, **Tools → Remove chunks and links** also removes [nearby structure references](cli.md#delete-chunks) to those chunks. A village can still have houses outside your selection. Use **Include structure pieces** first if you want to include them.
 
+In builds after Preview 18, **Update structure links** in the import panel also updates references in nearby chunks in the saved copy. For example, if you paste a village start near a selection edge, an existing chunk just outside the selection can receive a link to that village. Its blocks stay in place. The option starts off for each placement. Use **Include structure pieces** before copying to bring the buildings too.
+
 For a two-chunk swap, **Ctrl+M** changes only the selected chunks. **Tools → Swap with structure links** also updates references in neighboring chunks in the new copy. Blocks in those neighbors stay in place. To move an entire build, use **Include structure pieces**, check the selection and copy the chunks together.
 
 See [import behavior](cli.md#import-and-swap) for vertical slices, structures, entity IDs and dimension changes.

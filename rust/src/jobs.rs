@@ -362,6 +362,7 @@ pub struct Tools {
     pub clipboard: Option<Clipboard>,
     pub offset: Option<(i32, i32)>,
     pub overwrite: bool,
+    pub structure_links: bool,
     pub limit: bool,
     pub vertical: i32,
     pub sections: String,
@@ -372,6 +373,7 @@ impl Tools {
     pub fn reset_import(&mut self) {
         self.limit = false;
         self.overwrite = false;
+        self.structure_links = false;
         self.vertical = 0;
         self.sections = ":".into();
     }
@@ -383,6 +385,7 @@ impl Default for Tools {
             clipboard: None,
             offset: None,
             overwrite: false,
+            structure_links: false,
             limit: false,
             vertical: 0,
             sections: ":".into(),
@@ -639,6 +642,7 @@ pub fn run(
                     source: &source.world,
                     offset: tools.offset.context("Missing offset")?,
                     overwrite: tools.overwrite,
+                    structure_links: tools.structure_links,
                     destination: tools.limit.then_some(&selection),
                     sections: sections.as_ref(),
                 },

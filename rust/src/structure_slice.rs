@@ -43,6 +43,18 @@ impl Plan {
         Ok(Self { import, remove })
     }
 
+    pub fn imports(&self, id: i64, key: &str) -> bool {
+        self.import
+            .get(&id)
+            .is_some_and(|keys| keys.iter().any(|s| s == key))
+    }
+
+    pub fn removes(&self, id: i64, key: &str) -> bool {
+        self.remove
+            .get(&id)
+            .is_some_and(|keys| keys.iter().any(|s| s == key))
+    }
+
     pub fn source(&self, t: &mut Tags, slice: &Sections, records: &mut Records) -> Result<()> {
         filter(t, slice, Side::Source, &self.import, records)
     }

@@ -8,7 +8,7 @@ use crate::{
 use anyhow::Result;
 use std::collections::BTreeMap;
 
-const RADIUS: i32 = 8;
+pub(super) const RADIUS: i32 = 8;
 
 /// Per-worker mask of surviving terrain within vanilla's square lookup range.
 /// A region's 32 rows need only the eight adjacent region headers. No world-size

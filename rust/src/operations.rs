@@ -21,6 +21,8 @@ use std::{
 mod layer_writer;
 #[path = "structure_delete.rs"]
 mod structure_delete;
+#[path = "structure_import.rs"]
+mod structure_import;
 #[path = "structure_swap.rs"]
 mod structure_swap;
 pub use crate::write_progress::{Phase, WriteProgress};
@@ -38,6 +40,8 @@ pub enum Edit<'a> {
     Paste {
         source: &'a World,
         overwrite: bool,
+        /// Reconcile nearby references across the boundary of the pasted terrain.
+        structure_links: bool,
         offset: (i32, i32),
         destination: Option<&'a Selection>,
         sections: Option<&'a Sections>,
@@ -190,6 +194,22 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
         return Ok(None);
     }
     let mut base = maybe_open(world, layer, r)?;
+    let mut import = if layer == "region"
+        && matches!(
+            edit,
+            Edit::Paste {
+                structure_links: true,
+                ..
+            }
+        ) {
+        Some(structure_import::Links::new(
+            transfer.context("missing import plan")?,
+            r,
+            mask(&base),
+        ))
+    } else {
+        None
+    };
     let prune = if layer == "region" && matches!(edit, Edit::DeleteLinked) {
         let kept = mask(&base).intersect(selected.inverted());
         structure_delete::boundary(&world.regions, selection, r, kept)
@@ -212,6 +232,7 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
                 .mask(r)
                 .is_empty()
                 && !links.is_some_and(|plan| plan.touches(r))
+                && import.as_ref().is_none_or(|p| p.affected.is_empty())
         }
         Edit::Tags(document) => {
             Region::at(document.x, document.z).0 != r
@@ -253,6 +274,7 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
                 let targets = plan.targets.mask(r);
                 keep = keep.intersect(targets.inverted());
                 if keep.is_empty()
+                    && import.is_none()
                     && plan.same_location()
                     && sections.is_none()
                     && identities.is_empty()
@@ -308,8 +330,9 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
     };
     for i in order {
         progress.check()?;
+        let import = import.as_mut().filter(|p| p.affected.contains(i));
         let existing = if slots[i].is_some()
-            && partial
+            && (partial || import.is_some())
             && let Some(dst) = base.as_mut().filter(|b| b.mask.contains(i))
         {
             dst.decode(i, &mut buf, &mut old_record)?;
@@ -339,6 +362,10 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
         let stamp = change
             .and_then(|c| c.timestamp)
             .unwrap_or(reader.slots[j].timestamp);
+        let relocate = origin != destination
+            || (slots[i].is_some()
+                && (sections.is_some() || transfer.is_some_and(Transfer::cross_dimension)));
+        let update_ids = slots[i].is_some() && identities.contains(i);
         let mut new_record = false;
         if let Edit::Tags(document) = edit
             && let Some((original, replacement)) = document.replacement(layer, destination)
@@ -359,37 +386,44 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
                 .cut(&mut value, layer, &mut records)?;
             writer.encode(&mut buf, &records.encode(&value, &nbt)?, codec)?;
             new_record = true;
-        } else if origin != destination
-            || (slots[i].is_some()
-                && (sections.is_some() || transfer.is_some_and(Transfer::cross_dimension)))
+        } else if relocate
+            || update_ids
+            || import.is_some()
+            || links.is_some_and(|p| p.contains(destination))
         {
             let codec = reader.decode(j, &mut buf, &mut nbt)?;
-            transfer_record(
-                &mut nbt,
-                layer,
-                origin,
-                destination,
-                sections,
-                existing,
-                transfer,
-            )?;
+            if relocate {
+                transfer_record(
+                    &mut nbt,
+                    layer,
+                    origin,
+                    destination,
+                    sections,
+                    existing.filter(|_| partial),
+                    transfer,
+                )?;
+                new_record = true;
+            } else if update_ids
+                && let Some(rewritten) = transfer
+                    .context("missing entity identity plan")?
+                    .remap_identities(&nbt)?
+            {
+                nbt = rewritten;
+                new_record = true;
+            }
             if let Some(plan) = links {
-                plan.apply(destination, &mut nbt)?;
+                new_record |= plan.apply(destination, &mut nbt)?;
             }
-            writer.encode(&mut buf, &nbt, codec)?;
-            new_record = true;
-        } else if slots[i].is_some() && identities.contains(i) {
-            let codec = reader.decode(j, &mut buf, &mut nbt)?;
-            let plan = transfer.context("missing entity identity plan")?;
-            if let Some(rewritten) = plan.remap_identities(&nbt)? {
-                writer.encode(&mut buf, &rewritten, codec)?;
-                new_record = true;
+            if let Some(plan) = import {
+                new_record |= if slots[i].is_some() {
+                    plan.target(destination, &mut nbt, existing)
+                } else {
+                    plan.neighbor(destination, &mut nbt)
+                }
+                .with_context(|| format!("Checking imported structure links in {destination:?}"))?;
             }
-        } else if let Some(plan) = links.filter(|plan| plan.contains(destination)) {
-            let codec = reader.decode(j, &mut buf, &mut nbt)?;
-            if plan.apply(destination, &mut nbt)? {
+            if new_record {
                 writer.encode(&mut buf, &nbt, codec)?;
-                new_record = true;
             }
         } else if prune.contains(i) {
             let codec = reader.decode(j, &mut buf, &mut nbt)?;

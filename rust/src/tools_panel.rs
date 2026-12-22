@@ -242,7 +242,16 @@ impl Studio {
                 )
                 .child(label("SOURCE SECTIONS"))
                 .child(self.entry(cx, Field::Sections))
-                .child(hint("Use : for all sections or a range such as -4:3,6.")),
+                .child(hint("Use : for all sections or a range such as -4:3,6."))
+                .child(button(
+                    cx,
+                    "Update structure links",
+                    Action::ImportLinks,
+                    self.tools.structure_links,
+                ))
+                .child(hint(
+                    "Also updates links in nearby chunks. Their blocks stay in place.",
+                )),
         );
         // Keep consequences and actions in view while scrolling through the settings.
         shell()

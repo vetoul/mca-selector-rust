@@ -67,6 +67,7 @@ fn linked(base: &Path) -> Result<(World, Selection)> {
 
 fn paste<'a>(source: &'a World, x: i32) -> Edit<'a> {
     Edit::Paste {
+        structure_links: false,
         source,
         offset: (x, 0),
         destination: None,
@@ -139,6 +140,7 @@ fn vertical_paste_indexes_only_the_selected_vehicle_and_its_passengers() -> Resu
         &world,
         &selection,
         Edit::Paste {
+            structure_links: false,
             source: &world,
             offset: (0, 0),
             destination: None,

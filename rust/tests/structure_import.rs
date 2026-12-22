@@ -63,6 +63,7 @@ fn merge(src: &World, dst: &World, path: &Path, selection: &Selection) -> Result
         dst,
         selection,
         Edit::Paste {
+            structure_links: false,
             source: src,
             overwrite: true,
             offset: (-2, 0),
@@ -154,5 +155,51 @@ fn broken_structure_aborts_without_publication() -> Result<()> {
     assert!(format!("{err:#}").contains("bounding box"));
     assert!(!out.exists());
     assert_eq!(original, fs::read(path)?);
+    Ok(())
+}
+
+#[test]
+fn update_neighbors_only_for_pieces_that_survive_the_section_cut() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let base = temp.path();
+    let src = fixture(&base.join("src"), true, false)?;
+    let dst = fixture(&base.join("dst"), false, false)?;
+    let mut selection = Selection::default();
+    selection.set(0, 0, true);
+    for (section, shift, moved, removed) in [
+        ("-1", 2, true, true),
+        ("2", 0, true, false),
+        ("0", 0, false, false),
+    ] {
+        let out = base.join(format!("slice{section}"));
+        let ranges = Sections::parse(section, shift)?;
+        apply(
+            &dst,
+            &selection,
+            Edit::Paste {
+                source: &src,
+                overwrite: true,
+                structure_links: true,
+                offset: (-2, 0),
+                sections: Some(&ranges),
+                destination: None,
+            },
+            &out,
+        )?;
+        let tag = read(&out, 31)?;
+        let refs = get(&tag, "References").unwrap();
+        let start = 4294967294i64;
+        let mines = if moved {
+            nbt!([L;91i64,start])
+        } else {
+            nbt!([L; 91i64])
+        };
+        let houses = if removed {
+            nbt!([L; 91i64])
+        } else {
+            nbt!([L;start,91i64])
+        };
+        assert_eq!(*refs, nbt!({"Mine":mines, "minecraft:house":houses}));
+    }
     Ok(())
 }

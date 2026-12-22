@@ -111,6 +111,7 @@ fn move_known_positions_once_across_regions_heights_and_dimensions() -> Result<(
         &world,
         &one(),
         Edit::Paste {
+            structure_links: false,
             source: &source,
             overwrite: false,
             offset: (-33, 32),
@@ -176,6 +177,7 @@ fn overflow_in_a_nested_target_rolls_back_the_whole_paste() -> Result<()> {
         &world,
         &one(),
         Edit::Paste {
+            structure_links: false,
             source: &world,
             overwrite: false,
             offset: (1, 0),
@@ -218,6 +220,7 @@ fn standalone_dimension_inputs_translate_only_matching_references() -> Result<()
         &World::open(&dst)?,
         &one(),
         Edit::Paste {
+            structure_links: false,
             source: &input,
             overwrite: false,
             offset: (1, -1),
@@ -289,6 +292,7 @@ fn nested_trade_items_move_only_in_known_offers() -> Result<()> {
         &world,
         &one(),
         Edit::Paste {
+            structure_links: false,
             source: &world,
             overwrite: false,
             offset: (2, -3),

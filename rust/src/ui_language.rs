@@ -536,6 +536,7 @@ mod tests {
                 "No chunks matched the filter",
                 "Select exactly two existing chunks to swap",
                 "Swap with structure links",
+                "Update structure links",
                 "Remove chunks and links",
                 "Saves a copy without selected chunks or nearby structure links to them.",
                 "Also updates links in nearby chunks. Their blocks stay in place.",

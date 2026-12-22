@@ -179,7 +179,8 @@ def verify_connected(exe, src, work):
             references.extend((slot, (name, int(i))) for i in ids)
     links = [{src_slot, starts[key]} for src_slot, key in references if key in starts]
     assert links
-    verify_swaps(exe, src, work, starts, references)
+    for mode in ("swap", "import"):
+        verify_transfers(exe, src, work, starts, references, mode)
     verify_deletions(exe, src, work, starts, references)
 
     def row(slot):
@@ -247,7 +248,7 @@ def verify_deletions(exe, src, work, starts, references):
     print(f"Verified 3 deletions, {removed} removed links, {changed} neighbors, {intact} intact records")
 
 
-def verify_swaps(exe, src, work, starts, references):
+def verify_transfers(exe, src, work, starts, references, mode):
     """Compare every resulting link with the original footprint in X/Z space."""
     def point(i):
         return i % 32, i // 32
@@ -267,35 +268,47 @@ def verify_swaps(exe, src, work, starts, references):
     pairs = [(245, 623), (601, 537), (184, 354), (366, 645), (294, 396)]
     assert set(starts.values()) == {i for pair in pairs for i in pair} - {396}
     moved = patched = intact = 0
+    if mode == "import":
+        pairs += [(b, a) for a, b in pairs]
     for a, b in pairs:
-        output = work / f"swap-{a}-{b}"
+        output = work / f"{mode}-{a}-{b}"
         csv = work / "pair.csv"
-        csv.write_text("".join(f"0;0;{x};{z}\n" for x, z in [point(a), point(b)]))
-        subprocess.run([exe.resolve(), "-m", "swap", "--move-structure-references",
-                        "-w", src, "-s", csv, "-o", output], check=True, stdout=subprocess.DEVNULL)
-        swap = {point(a): point(b), point(b): point(a)}
+        origins = {point(b): point(a)}
+        if mode == "swap":
+            origins[point(a)] = point(b)
+            options = ["-s", csv]
+        else:
+            options = ["--source-selection", csv, "--source-world", src, "--overwrite",
+                       "--x-offset", str(point(b)[0] - point(a)[0]),
+                       "--z-offset", str(point(b)[1] - point(a)[1])]
+        csv.write_text("".join(f"0;0;{x};{z}\n" for x, z in origins.values()))
+        subprocess.run([exe.resolve(), "-m", mode, "--move-structure-references",
+                        "-w", src, *options, "-o", output], check=True, stdout=subprocess.DEVNULL)
+        destinations = {start: target for target, start in origins.items()}
         expected = set()
         for here, name, ref in original:
+            anchor = (ref & 0xffffffff, ref >> 32)
             slot = starts.get((name, ref))
-            if slot in (a, b):
-                start = point(slot)
-                dx, dz = here[0] - start[0], here[1] - start[1]
-                assert max(abs(dx), abs(dz)) <= 8
-                x, z = swap[start]
-                here = x + dx, z + dz
-                ref = (z << 32) | x
-                if here not in before:
-                    continue
+            if anchor not in origins or (mode == "swap" and slot is None):
+                expected.add((here, name, ref))
+            if slot is None or point(slot) not in destinations:
+                continue
+            start = point(slot)
+            dx, dz = here[0] - start[0], here[1] - start[1]
+            assert max(abs(dx), abs(dz)) <= 8
+            x, z = destinations[start]
+            translated = x + dx, z + dz
+            if translated in before:
                 moved += 1
-            expected.add((here, name, ref))
+                expected.add((translated, name, (z << 32) | x))
         changed = {here for here, _, _ in original ^ expected}
         seen, actual = set(), []
         for i, stamp, raw in records(output / REGION):
             here = point(i)
             seen.add(here)
-            old_stamp, old_raw = before[swap.get(here, here)]
+            old_stamp, old_raw = before[origins.get(here, here)]
             assert stamp == old_stamp
-            if here not in changed and here not in swap:
+            if here not in changed and here not in origins:
                 assert raw == old_raw, (a, b, here)
                 intact += 1
                 continue
@@ -303,7 +316,7 @@ def verify_swaps(exe, src, work, starts, references):
             structures = chunk.get("structures", {})
             for key, ids in structures.get("References", {}).items():
                 actual.extend((here, key, int(ref)) for ref in ids)
-            if here in swap:
+            if here in origins:
                 assert (chunk["xPos"], chunk["zPos"]) == here
                 old = parse(old_raw)
                 assert structures.get("starts", {}).keys() == old.get("structures", {}).get("starts", {}).keys()
@@ -314,10 +327,10 @@ def verify_swaps(exe, src, work, starts, references):
                 assert without_links(chunk) == without_links(parse(old_raw)), (a, b, here)
                 patched += 1
         assert seen == before.keys()
-        affected = changed | swap.keys()
+        affected = changed | origins.keys()
         assert sorted(actual) == sorted(row for row in expected if row[0] in affected)
     assert moved and patched
-    print(f"Verified {len(pairs)} linked swaps, {moved} moved links, {patched} neighbors, {intact} intact records")
+    print(f"Verified {len(pairs)} linked {mode}s, {moved} translated links, {patched} neighbors, {intact} intact records")
 
 
 def exercise_exclusion(exe, src, work, row, occupied, links):

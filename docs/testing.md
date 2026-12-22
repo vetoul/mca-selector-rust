@@ -4,7 +4,7 @@
 
 ## Known limitations
 
-Independent checks include Java 2.9 CSV comparisons, cross-codec reads, renderer pixel comparisons, malformed regions, external records, staged outputs and cross-dimension preservation. The executable is a preview. Known gaps include structure links outside imports, long-range modded links, Groovy scripts tied to Java desktop state, some older block and biome mappings, complete localization and broad real-save testing. Do not use it as the only copy of a world.
+Independent checks include Java 2.9 CSV comparisons, cross-codec reads, renderer pixel comparisons, malformed regions, external records, staged outputs and cross-dimension preservation. The executable is a preview. Known gaps include missing and long-range modded structure links, Groovy scripts tied to Java desktop state, some older block and biome mappings, complete localization and broad real-save testing. Do not use it as the only copy of a world.
 
 ## Desktop workflows
 
@@ -112,7 +112,11 @@ The Cargo suite uses synthetic fixtures. For an independent check with the [Fast
 
 Run `python scripts/validate_structure_links.py PATH_TO_CLI` with nbtlib and NumPy. The script generates 32 sparse worlds in temporary folders and tests both swapping and deleting chunks in each. It calculates link destinations from the original coordinates, checks named NBT roots and untouched compressed records, and verifies the input hashes after each operation. Cases include negative coordinates, overlapping footprints, missing terrain, custom identifiers, inverted selections and references beyond eight chunks.
 
+Run `python scripts/validate_structure_imports.py PATH_TO_CLI` for 32 imports between pairs of generated worlds. The script independently computes expected links for 905 pasted chunks and their neighbors, including clipped selections, protected destinations and invalid starts. It checks 24,945 links across 10,751 output chunks and verifies both input worlds. The Rust tests in `structure_links` and `structure_import` also cover external records, partial heights, malformed arrays and cleanup after failure.
+
 For [deletion with link cleanup](cli.md#delete-chunks), the verifier deletes one start, a group of starts, then all nine starts with an inverted selection. It checks the complete set of surviving slots and timestamps, the order and type of the remaining reference arrays, the other tags in each changed neighbor and the compressed bytes of all untouched records.
+
+For [linked imports](cli.md#import-and-swap), the FastAnvil verifier pastes ten individual chunks, including a position without a start. It verifies 55 translated links, compares every unrelated tag in 88 changed neighbors and requires the 6,662 untouched records to match byte for byte.
 
 For [linked swaps](cli.md#import-and-swap), the same script calculates the expected links in each destination from the original coordinates. Five swaps exercise all nine structure starts, moving 55 links. The reader checks all 88 changed neighbors outside their reference tables and compares 3,282 untouched records byte for byte across the five outputs. Run `cargo test --release --locked --test structure_links --test relocation` for negative coordinates, overlapping links, legacy structures, external records, missing terrain, invalid arrays and ordinary swaps.
 

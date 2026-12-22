@@ -351,6 +351,7 @@ fn import_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathB
                 Action::Original,
                 Action::Move(1, 0),
                 Action::Overwrite,
+                Action::ImportLinks,
                 Action::CancelPaste,
             ]
             .into_iter()
@@ -367,11 +368,12 @@ fn import_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathB
                     lang.code
                 );
                 ensure!(
-                    s.can_import() == (step == 3),
+                    s.can_import() == matches!(step, 3 | 4),
                     "unexpected save state {}",
                     lang.code
                 );
-                if step < 4 {
+                ensure!(s.tools.structure_links == (step == 4), "{}", lang.code);
+                if step < 5 {
                     let counts = s.placement_counts().unwrap().as_ref().unwrap();
                     ensure!(counts.empty == 0 && counts.occupied == 1);
                 }
@@ -380,10 +382,10 @@ fn import_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathB
                 let edge = scroll.bounds().bottom();
                 match step {
                     1 => ensure!(edge == origin && s.tools.vertical == 0),
-                    4 => ensure!(edge > origin && s.tools.offset.is_none()),
+                    5 => ensure!(edge > origin && s.tools.offset.is_none()),
                     _ => ensure!(edge < origin && scroll.bounds().size.height > px(220.)),
                 }
-                if matches!(step, 0 | 3)
+                if matches!(step, 0 | 4)
                     && let Some(dir) = &output
                 {
                     let name = if step == 0 { "vertical" } else { "overwrite" };

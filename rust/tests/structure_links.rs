@@ -403,3 +403,259 @@ fn malformed_references_only_block_linked_deletion_inside_the_boundary() -> Resu
     }
     Ok(())
 }
+
+#[test]
+fn linked_import_reconciles_both_sides_after_clipping_and_across_regions() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("source");
+    let dst = tmp.path().join("base");
+    let from = (-1, -1);
+    let to = (63, 31);
+    let dest_neighbor = (64, 32);
+    let id = packed(from);
+    let other = packed((0, 0));
+    let moved = packed(to);
+    let stationary = packed(dest_neighbor);
+    let incoming = fixture(
+        &src,
+        &[
+            (
+                from,
+                nbt!({"xPos":-1,"zPos":-1,"owner":"imported","structures":{
+            "starts":{"Village":{"id":"minecraft:village","ChunkX":-1,"ChunkZ":-1},
+                      "mine":{"id":"INVALID"}},
+            "References":{"Village":[L;id,other],"mine":[L;id],"other":[L;other]}}}),
+            ),
+            (
+                (0, 0),
+                nbt!({"xPos":0,"zPos":0,"structures":{
+            "starts":{"Village":{"id":"minecraft:village","ChunkX":0,"ChunkZ":0}},
+            "References":{"minecraft:village":[L;id,id,other],"mine":[L;id],"mod:Village":[L;id]}}}),
+            ),
+            (
+                (7, 7),
+                nbt!({"structures":{"References":{"Village":[L;id]}}}),
+            ),
+            (
+                (8, 8),
+                nbt!({"structures":{"References":{"Village":[L;id]}}}),
+            ),
+        ],
+        Some((0, 0)),
+    )?;
+    let original = fixture(
+        &dst,
+        &[
+            (
+                to,
+                nbt!({"xPos":63,"zPos":31,"structures":{
+            "starts":{"ruin":{"id":"ruin"}},
+            "References":{"ruin":[L;moved],"minecraft:village":[L;stationary]}}}),
+            ),
+            (
+                dest_neighbor,
+                nbt!({"xPos":64,"zPos":32,"owner":"stay","structures":{
+            "starts":{"Village":{"id":"minecraft:village","ChunkX":64,"ChunkZ":32}},
+            "References":{"Village":[L;stationary],"ruin":[L;moved]}}}),
+            ),
+            ((71, 39), nbt!({"Level":{"custom":13}})),
+            ((72, 40), nbt!({"custom":"out of range"})),
+            (
+                (62, 30),
+                nbt!({"structures":{"References":{"ruin":[L;moved]}}}),
+            ),
+        ],
+        Some(dest_neighbor),
+    )?;
+    let source_selection = selection(from, (0, 0));
+    let clip = selection(to, to);
+    let old_source = fs::read(src.join("region/c.0.0.mcc"))?;
+    let old_destination = fs::read(dst.join("region/c.64.32.mcc"))?;
+    for (name, overwrite, structure_links) in [
+        ("protected", false, true),
+        ("normal", true, false),
+        ("linked", true, true),
+    ] {
+        let out = tmp.path().join(name);
+        apply(
+            &original,
+            &source_selection,
+            Edit::Paste {
+                source: &incoming,
+                overwrite,
+                structure_links,
+                offset: (64, 32),
+                destination: Some(&clip),
+                sections: None,
+            },
+            &out,
+        )?;
+        assert_eq!(raw(&out, (72, 40))?, raw(&dst, (72, 40))?);
+        if !overwrite || !structure_links {
+            assert_eq!(read(&out, dest_neighbor)?, read(&dst, dest_neighbor)?);
+            assert_eq!(raw(&out, (62, 30))?, raw(&dst, (62, 30))?);
+            if !overwrite {
+                assert_eq!(raw(&out, to)?, raw(&dst, to)?);
+            }
+            continue;
+        }
+        assert_eq!(
+            read(&out, to)?.2,
+            nbt!({"xPos":63,"zPos":31,"owner":"imported","structures":{
+            "starts":{"Village":{"id":"minecraft:village","ChunkX":63,"ChunkZ":31},"mine":{"id":"INVALID"}},
+            "References":{"Village":[L;moved,stationary],"mine":fastnbt::LongArray::new(vec![]),"other":fastnbt::LongArray::new(vec![])}}})
+        );
+        assert!(out.join("region/c.64.32.mcc").is_file());
+        assert_ne!(fs::read(out.join("region/c.64.32.mcc"))?, old_destination);
+        assert_eq!(
+            read(&out, dest_neighbor)?,
+            (
+                130,
+                100,
+                nbt!({"xPos":64,"zPos":32,"owner":"stay","structures":{
+            "starts":{"Village":{"id":"minecraft:village","ChunkX":64,"ChunkZ":32}},
+            "References":{"Village":[L;stationary,moved],"ruin":fastnbt::LongArray::new(vec![])}}})
+            )
+        );
+        assert_eq!(
+            read(&out, (71, 39))?.2,
+            nbt!({"Level":{"custom":13,"Structures":{"References":{"Village":[L;moved]}}}})
+        );
+        assert_eq!(
+            read(&out, (62, 30))?.2,
+            nbt!({"structures":{"References":{"ruin":fastnbt::LongArray::new(vec![])}}})
+        );
+    }
+    assert_eq!(fs::read(src.join("region/c.0.0.mcc"))?, old_source);
+    assert_eq!(fs::read(dst.join("region/c.64.32.mcc"))?, old_destination);
+    Ok(())
+}
+
+#[test]
+fn linked_import_rejects_malformed_neighbors_and_never_publishes_a_partial_copy() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("source");
+    let dst = tmp.path().join("base");
+    let center = (0, 0);
+    let next = (1, 0);
+    let source = fixture(
+        &src,
+        &[
+            (
+                center,
+                nbt!({"structures":{"starts":{"mine":{"id":"mine"}}}}),
+            ),
+            (next, nbt!({"structures":{"References":{"mine":"broken"}}})),
+        ],
+        None,
+    )?;
+    let world = fixture(&dst, &[(next, nbt!({"keep":1}))], None)?;
+    let out = tmp.path().join("out");
+    let original = raw(&dst, next)?;
+    let selected = selection(center, center);
+    let edit = |structure_links| Edit::Paste {
+        source: &source,
+        overwrite: false,
+        structure_links,
+        offset: (0, 0),
+        destination: None,
+        sections: None,
+    };
+    let err = apply(&world, &selected, edit(true), &out).unwrap_err();
+    assert!(
+        format!("{err:#}").contains("reference long array"),
+        "{err:#}"
+    );
+    assert!(!out.exists());
+    assert_eq!(fs::read_dir(tmp.path())?.count(), 2);
+    assert_eq!(raw(&dst, next)?, original);
+    apply(&world, &selected, edit(false), &out)?;
+    assert_eq!(raw(&out, next)?, original);
+    Ok(())
+}
+
+#[test]
+fn zero_offset_import_keeps_both_entity_remaps_and_stationary_links() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (src, dst, out) = (
+        tmp.path().join("source"),
+        tmp.path().join("base"),
+        tmp.path().join("copy"),
+    );
+    let at = (31, 0);
+    let neighbor = (32, 0);
+    let entity = nbt!({"UUIDMost":-1i64,"UUIDLeast":2i64,"Pos":[497.,62.,1.]});
+    let original = nbt!({"DataVersion":1343,"Level":{"xPos":31,"zPos":0,
+        "Entities":[entity.clone()],"Structures":{"Starts":{"Mine":{"id":"Mine"}},
+        "References":{"Mine":[L;31i64],"Ruins":[L;32i64]}}}});
+    let source = fixture(
+        &src,
+        &[
+            (at, original.clone()),
+            (
+                neighbor,
+                nbt!({"Level":{"Structures":{"References":{"Mine":[L;31i64]}}}}),
+            ),
+        ],
+        None,
+    )?;
+    let base = fixture(
+        &dst,
+        &[
+            (
+                at,
+                nbt!({"Level":{"Structures":{"References":{"Village":[L;32i64]}}}}),
+            ),
+            (
+                neighbor,
+                nbt!({"Level":{"Structures":{"Starts":{"Village":{"id":"Village"}}}}}),
+            ),
+        ],
+        None,
+    )?;
+    apply(
+        &base,
+        &selection(at, at),
+        Edit::Paste {
+            source: &source,
+            overwrite: true,
+            structure_links: true,
+            offset: (0, 0),
+            destination: None,
+            sections: None,
+        },
+        &out,
+    )?;
+    let copied = read(&out, at)?.2;
+    use mca_selector::query::get;
+    let level = get(&copied, "Level").unwrap();
+    let Some(Value::List(entities)) = get(level, "Entities") else {
+        panic!("Expected entities")
+    };
+    assert_eq!(entities.len(), 1);
+    let uuid = |value: &Value| {
+        (
+            get(value, "UUIDMost").cloned(),
+            get(value, "UUIDLeast").cloned(),
+        )
+    };
+    let remapped = uuid(&entities[0]);
+    assert!(matches!(
+        remapped,
+        (Some(Value::Long(_)), Some(Value::Long(_)))
+    ));
+    assert_ne!(remapped, uuid(&entity));
+    assert_eq!(get(&entities[0], "Pos"), get(&entity, "Pos"));
+    assert_eq!(
+        get(level, "Structures"),
+        Some(&nbt!({"Starts":{"Mine":{"id":"Mine"}},
+        "References":{"Mine":[L;31i64],"Ruins":fastnbt::LongArray::new(vec![]),"Village":[L;32i64]}}))
+    );
+    assert_eq!(
+        read(&out, neighbor)?.2,
+        nbt!({"Level":{"Structures":{
+        "Starts":{"Village":{"id":"Village"}},"References":{"Mine":[L;31i64]}}}})
+    );
+    assert_eq!(read(&src, at)?.2, original);
+    Ok(())
+}

@@ -143,7 +143,7 @@ struct Args {
     /// Expand matches by a radius of 0 to 128 chunks.
     #[arg(long, short, default_value_t = 0)]
     radius: i32,
-    /// In swap mode, move structure links in neighboring chunks with their starts.
+    /// In import or swap mode, update nearby structure links in the output copy.
     #[arg(long, requires = "mode")]
     move_structure_references: bool,
     /// In delete mode, remove nearby structure links to deleted chunks.
@@ -359,8 +359,8 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
         "--blocks-per-pixel requires image mode"
     );
     anyhow::ensure!(
-        !args.move_structure_references || args.mode == Some(Mode::Swap),
-        "--move-structure-references requires swap mode"
+        !args.move_structure_references || matches!(args.mode, Some(Mode::Swap | Mode::Import)),
+        "--move-structure-references requires swap mode or import mode"
     );
     anyhow::ensure!(
         !args.prune_structure_references || args.mode == Some(Mode::Delete),
@@ -754,6 +754,7 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
                 sections: (!sections.all() || args.y_offset != 0).then_some(&sections),
                 source: filter_world,
                 overwrite: args.overwrite,
+                structure_links: args.move_structure_references,
             },
             output()?,
         )?,

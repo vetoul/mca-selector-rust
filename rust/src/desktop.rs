@@ -244,6 +244,7 @@ enum Action {
     Original,
     Overwrite,
     LimitPaste,
+    ImportLinks,
     Force,
     Move(i32, i32),
 }
@@ -537,6 +538,7 @@ impl Studio {
         }
     }
     fn place_at(&mut self, offset: (i32, i32)) {
+        self.tools.structure_links = false;
         self.pointer = PointerMode::Select;
         self.map.open = false;
         self.tools_open = true;
@@ -1150,9 +1152,11 @@ impl Studio {
             }
             Action::CancelPaste => {
                 self.tools.offset = None;
+                self.tools.structure_links = false;
                 self.grab = None;
                 self.status = "Placement cancelled".into();
             }
+            Action::ImportLinks => self.tools.structure_links = !self.tools.structure_links,
             Action::LimitPaste => self.tools.limit = !self.tools.limit,
             Action::Overwrite => self.tools.overwrite = !self.tools.overwrite,
             Action::Force => self.tools.force = !self.tools.force,
