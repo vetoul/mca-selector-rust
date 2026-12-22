@@ -506,6 +506,21 @@ def check_heights(root, exe):
     print(f"All four heightmaps matched Minecraft on {checked:,} block states")
 
 
+def run_client(root, command):
+    """Allow time for client startup and upgrades when the machine is busy."""
+    try:
+        result = subprocess.run(command, cwd=root, timeout=900, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+    except subprocess.TimeoutExpired as exc:
+        if exc.stdout:
+            print(exc.stdout.decode("utf-8", errors="replace"))
+        raise RuntimeError(f"Minecraft verification timed out after {exc.timeout} seconds") from exc
+    print(result.stdout)
+    result.check_returncode()
+    assert all(text not in result.stdout for text in ("/WARN]", "/ERROR]", "Serialization errors"))
+    return result.stdout
+
+
 def fastanvil(root, exe, fixture, command):
     """Upgrade only copies. The game opens its region files for writing."""
     import validate_anvil
@@ -526,13 +541,8 @@ def fastanvil(root, exe, fixture, command):
     edited = root / "gold" / REGION
     validate_anvil.verify(source, root / "repair" / REGION, edited)
     before = edited.read_bytes()
-    result = subprocess.run([*command, "--fastanvil"], cwd=root, timeout=900,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, encoding="utf-8", errors="replace")
-    print(result.stdout)
-    result.check_returncode()
-    assert "FastAnvil verified 225 chunks, 1546603 replacements" in result.stdout
-    assert all(text not in result.stdout for text in ("/WARN]", "/ERROR]", "Serialization errors"))
+    log = run_client(root, [*command, "--fastanvil"])
+    assert "FastAnvil verified 225 chunks, 1546603 replacements" in log
     assert source.read_bytes() == fixture.read_bytes() == payload
     assert edited.read_bytes() == before
 
@@ -557,12 +567,8 @@ def verify(args):
         for version in validate_air.VERSIONS:
             validate_air.generate(root, args.exe.resolve(), version)
             samples.append(f"air-{version}")
-        result = subprocess.run([*command, *samples], cwd=root, timeout=180, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
-        print(result.stdout)
-        if result.returncode:
-            raise RuntimeError(f"Minecraft verification exited with {result.returncode}")
-        assert result.stdout.count("Verified ") == len(samples)
+        log = run_client(root, [*command, *samples])
+        assert log.count("Verified ") == len(samples)
         check_heights(root / "heights", args.exe.resolve())
         client = args.minecraft / "versions" / args.version / (args.version + ".jar")
         validate_colors.check(root / "heights", args.exe.resolve(), client, args.version)
@@ -575,7 +581,6 @@ def verify(args):
             check_retrogen(root / "retrogen")
             check_grid_imports(root / "retrogen")
             check_pending_air(root / "retrogen")
-        assert all(text not in result.stdout for text in ("/WARN]", "/ERROR]", "Serialization errors"))
 
 
 if __name__ == "__main__":

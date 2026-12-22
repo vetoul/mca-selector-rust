@@ -12,6 +12,7 @@ import java.util.Set;
 import java.util.UUID;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.MappedRegistry;
 import net.minecraft.core.RegistrationInfo;
@@ -35,6 +36,7 @@ import net.minecraft.util.Util;
 import net.minecraft.util.datafix.DataFixTypes;
 import net.minecraft.util.datafix.DataFixers;
 import net.minecraft.world.entity.ai.village.poi.PoiSection;
+import net.minecraft.world.entity.ai.village.poi.PoiType;
 import net.minecraft.world.entity.ai.village.poi.PoiTypes;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.trading.MerchantOffers;
@@ -420,12 +422,19 @@ class VanillaCheck {
             var homes = sites.pack().records();
             check(sites.isValid() && homes.size() == 1, root + " section " + y);
             var home = homes.getFirst();
-            check(home.poiType().is(PoiTypes.HOME), home.pos());
+            checkHome(home.poiType(), home.pos());
             check(home.pos().equals(new BlockPos(7, y * 16, 0)), home.pos());
             check(home.freeTickets() == 1 - (y & 1), root + " bed claim at " + home.pos());
             count++;
         }
         check(count == 16, root);
+    }
+
+    // PoiTypes.HOME changed from a key to a holder in 26.4. Check the
+    // registered identifier directly on both versions.
+    private static void checkHome(Holder<PoiType> type, BlockPos pos) {
+        var id = type.unwrapKey().orElseThrow().identifier();
+        check(id.toString().equals("minecraft:home"), pos + " has POI type " + id);
     }
 
     private static PoiSection readSites(CompoundTag chunk, int y) {
@@ -441,7 +450,7 @@ class VanillaCheck {
         // Unpacking indexes by position. Repacking must retain both distinct homes.
         var expected = new HashMap<>(Map.of(bed, 0, bed.west(), 1));
         for (var record : section.pack().records()) {
-            check(record.poiType().is(PoiTypes.HOME), record.pos());
+            checkHome(record.poiType(), record.pos());
             check(Integer.valueOf(record.freeTickets()).equals(expected.remove(record.pos())), record.pos());
         }
         check(expected.isEmpty(), expected);
