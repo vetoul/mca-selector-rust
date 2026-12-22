@@ -1,13 +1,15 @@
 """Check inventory preservation on generated numeric, classic and modern chunks."""
 
 import argparse
+import hashlib
 import io
 from pathlib import Path
 import tempfile
 
 import nbtlib as n
+import numpy as np
 
-from validate_anvil import REGION, parse, records
+from validate_anvil import REGION, SHA256, parse, records, states
 from validate_scripts import canonical, run
 from validate_versions import fixture
 
@@ -203,6 +205,76 @@ def verify_chests(exe, root, version):
     print(f"DataVersion {version} verified {len(before)} chest swaps and reversals, plus explicit resets")
 
 
+def palette_values(section):
+    # All three pinned regions use padded words, including the pre-1.18 one.
+    if "Palette" in section:
+        return states({"block_states": {"palette": section["Palette"], "data": section["BlockStates"]}})
+    if "block_states" in section:
+        return states(section)
+    return None
+
+
+def check_chest_records(original, edited, swap):
+    names = {"minecraft:" + a: "minecraft:" + b for a, b in CHESTS.items()}
+    filled = loot = empty = changed = 0
+    for src, out in zip(records(original), records(edited), strict=True):
+        assert src[:2] == out[:2]
+        old = parse(src[2])
+        before = old.get("Level", old)
+        tiles = before.get("TileEntities", before.get("block_entities", []))
+        chests = [tile for tile in tiles if tile["id"] in names]
+        if not chests:
+            assert src == out, src[0]
+            continue
+        changed += 1
+        new = parse(out[2])
+        after = new.get("Level", new)
+        for tile in chests:
+            if tile.get("Items"):
+                filled += 1
+            elif "LootTable" in tile:
+                loot += 1
+            else:
+                empty += 1
+            if swap:
+                tile["id"] = n.String(names[tile["id"]])
+        # Compare every block entity, including adjacent hoppers and ender chests.
+        assert canonical(tiles) == canonical(after.get("TileEntities", after.get("block_entities"))), src[0]
+        old_sections = before.get("Sections", before.get("sections"))
+        new_sections = after.get("Sections", after.get("sections"))
+        for a, b in zip(old_sections, new_sections, strict=True):
+            assert a["Y"] == b["Y"]
+            if swap:
+                for state in a.get("Palette", a.get("block_states", {}).get("palette", [])):
+                    if state["Name"] in names:
+                        state["Name"] = n.String(names[state["Name"]])
+            assert np.array_equal(palette_values(a), palette_values(b)), (src[0], a["Y"])
+    return filled, loot, empty, changed
+
+
+def verify_public_chests(exe, root, fixture_path, digest, region, expected):
+    data = fixture_path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError(f"Expected the pinned test region for {region.name}")
+    src = root / "input"
+    (src / region).parent.mkdir(parents=True)
+    (src / region).write_bytes(data)
+    world = src
+    for label in ("swapped", "restored"):
+        snapshot = (world / region).read_bytes()
+        dest = root / label
+        run(exe, "-m", "change", "-w", world, "-o", dest,
+            "--fields", 'ReplaceBlocks="chest=trapped_chest,trapped_chest=chest"')
+        assert (world / region).read_bytes() == snapshot
+        totals = check_chest_records(src / region, dest / region, label == "swapped")
+        assert totals[:3] == expected, totals
+        world = dest
+    assert (src / region).read_bytes() == data
+    filled, loot, empty, changed = totals
+    print(f"{region.name} swapped and restored {filled} filled, {loot} loot and {empty} empty chests "
+          f"in {changed} chunks")
+
+
 def verify_furnaces(exe, root):
     """Exercise both numeric IDs, four facings, modded lookalikes and explicit resets."""
     world = root / "source"
@@ -255,6 +327,8 @@ if __name__ == "__main__":
         raise RuntimeError("Run with assertions enabled")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=Path)
+    parser.add_argument("--fastanvil", type=Path, help="Pinned FastAnvil 1.19.4 region")
+    parser.add_argument("--rust-anvil", type=Path, help="Pinned rust-anvil assets directory")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         for version in (1343, 2230, 2730, 3465):
@@ -262,3 +336,13 @@ if __name__ == "__main__":
         verify_furnaces(args.exe.resolve(), Path(tmp) / "furnaces")
         for version in (1343, 1519, 1623, 1624, 1631, 2230, 2730, 3465, 4189):
             verify_chests(args.exe.resolve(), Path(tmp) / f"chests-{version}", version)
+        if args.fastanvil:
+            verify_public_chests(args.exe.resolve(), Path(tmp) / "fastanvil", args.fastanvil,
+                                 SHA256, REGION, (0, 14, 0))
+        if args.rust_anvil:
+            from validate_rust_anvil import SAMPLES
+            expected = {(11, -5): (0, 12, 0), (8, -9): (776, 32, 312)}
+            for rx, rz, _, _, digest in SAMPLES:
+                name = f"r.{rx}.{rz}.mca"
+                verify_public_chests(args.exe.resolve(), Path(tmp) / name, args.rust_anvil / name,
+                                     digest, Path("region") / name, expected[rx, rz])
