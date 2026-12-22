@@ -28,19 +28,6 @@ def directory = {
     String path = readText()
     path.isEmpty() ? null : new File(path)
 }
-// Match the CLI's world context before initializers or before() can run.
-ConfigProvider.WORLD.setWorldDirs(new WorldDirectories(directory(), directory(), directory()))
-def script = new GroovyShell(getClass().getClassLoader()).parse(readText())
-script.run()
-if (!script.metaClass.respondsTo(script, mode, ChunkData)) {
-    throw new IllegalArgumentException("Missing ${mode}(ChunkData) function")
-}
-def hooks = mode != 'get'
-if (hooks && script.metaClass.respondsTo(script, 'before')) script.before()
-def gate = hooks && script.metaClass.respondsTo(script, 'matchesRegion', 0, 0)
-output.writeInt(0x4D434131)
-output.flush()
-
 def load = { Class kind, Point2i pos ->
     int length = input.readInt()
     if (!length) return null
@@ -67,45 +54,97 @@ def save = { Chunk chunk ->
     output.writeByte(chunk.getCompressionType().getByte())
     bytes.writeTo(output)
 }
-while (true) {
-    int op = input.readUnsignedByte()
-    if (op == 3) {
-        if (hooks && script.metaClass.respondsTo(script, 'after')) script.after()
-        output.writeInt(0x4D434131)
-        output.flush()
-        break
+
+try {
+    // Match the CLI's world context before initializers or before() can run.
+    ConfigProvider.WORLD.setWorldDirs(new WorldDirectories(directory(), directory(), directory()))
+    def script = new GroovyShell(getClass().getClassLoader()).parse(readText())
+    script.run()
+    if (!script.metaClass.respondsTo(script, mode, ChunkData)) {
+        throw new IllegalArgumentException("Missing ${mode}(ChunkData) function")
     }
-    int x = input.readInt()
-    int z = input.readInt()
-    if (op == 1) {
-        output.writeInt(!gate || script.matchesRegion(x, z) ? 1 : 0)
-    } else if (op == 2) {
-        def pos = new Point2i(x, z)
-        boolean selected = input.readBoolean()
-        def region = load(RegionChunk, pos)
-        def entities = load(EntitiesChunk, pos)
-        def poi = load(PoiChunk, pos)
-        def data = new ChunkData(pos, region, poi, entities, selected)
-        switch (mode) {
-            case 'filter':
-                def result = script.filter(data)
-                if (!(result instanceof Boolean)) throw new IOException('Expected boolean filter result')
-                output.writeInt(result ? 1 : 0)
-                break
-            case 'get':
-                def value = script.get(data)
-                if (!(value instanceof Integer)) throw new IOException('Expected integer overlay result')
-                output.writeInt(value)
-                break
-            case 'apply':
-                script.apply(data)
-                save(region)
-                save(entities)
-                save(poi)
-                break
-        }
-    } else {
-        throw new IOException('Invalid operation')
-    }
+    def hooks = mode != 'get'
+    if (hooks && script.metaClass.respondsTo(script, 'before')) script.before()
+    def gate = hooks && script.metaClass.respondsTo(script, 'matchesRegion', 0, 0)
+    output.writeInt(0x4D434131)
     output.flush()
+
+    // One binding, ordered callbacks. Stream each slot and retain only the
+    // integer results for one batch. A failed callback stops script execution
+    // immediately. Drain the rest of its request before sending the error so
+    // the two ends can never both be waiting to write a full pipe.
+    int[] results = new int[64]
+    while (true) {
+        int op = input.readUnsignedByte()
+        if (op == 3) {
+            if (hooks && script.metaClass.respondsTo(script, 'after')) script.after()
+            output.writeInt(0x4D434131)
+            output.flush()
+            break
+        }
+        if (op == 1) {
+            int x = input.readInt()
+            int z = input.readInt()
+            output.writeInt(!gate || script.matchesRegion(x, z) ? 1 : 0)
+        } else if (op == 2 && mode == 'apply') {
+            def pos = new Point2i(input.readInt(), input.readInt())
+            boolean selected = input.readBoolean()
+            def region = load(RegionChunk, pos)
+            def entities = load(EntitiesChunk, pos)
+            def poi = load(PoiChunk, pos)
+            script.apply(new ChunkData(pos, region, poi, entities, selected))
+            save(region)
+            save(entities)
+            save(poi)
+        } else if (op == 4 && mode != 'apply') {
+            int count = input.readUnsignedByte()
+            boolean selected = input.readBoolean()
+            if (count < 1 || count > results.length) throw new IOException('Invalid scan batch')
+            Throwable failure = null
+            for (int i = 0; i < count; i++) {
+                int x = input.readInt()
+                int z = input.readInt()
+                if (failure != null) {
+                    for (int layer = 0; layer < 3; layer++) {
+                        int length = input.readInt()
+                        if (length) input.skipNBytes(5L + length)
+                    }
+                    continue
+                }
+                def pos = new Point2i(x, z)
+                def region = load(RegionChunk, pos)
+                def entities = load(EntitiesChunk, pos)
+                def poi = load(PoiChunk, pos)
+                def data = new ChunkData(pos, region, poi, entities, selected)
+                try {
+                    if (mode == 'filter') {
+                        def result = script.filter(data)
+                        if (!(result instanceof Boolean)) throw new IOException('Expected boolean filter result')
+                        results[i] = result ? 1 : 0
+                    } else {
+                        def result = script.get(data)
+                        if (!(result instanceof Integer)) throw new IOException('Expected integer overlay result')
+                        results[i] = result
+                    }
+                } catch (Throwable ex) {
+                    failure = new IOException("Groovy ${mode} at chunk ${x},${z}: ${ex}", ex)
+                }
+            }
+            if (failure != null) throw failure
+            output.writeInt(0x4D434131)
+            for (int i = 0; i < count; i++) output.writeInt(results[i])
+        } else {
+            throw new IOException('Invalid operation')
+        }
+        output.flush()
+    }
+} catch (Throwable error) {
+    // The desktop has no terminal. Return a bounded diagnostic in place
+    // of the response header. Sample values and timestamps are unrestricted.
+    byte[] message = error.toString().take(1024).getBytes('UTF-8')
+    output.writeInt(-1)
+    output.writeInt(message.length)
+    output.write(message)
+    output.flush()
+    throw error
 }

@@ -1,0 +1,130 @@
+"""Time one reviewed filter on a fresh fixture, including process startup.
+
+Requires a trusted MCA Selector 2.9 JAR, Java, nbtlib and NumPy. No existing
+world or user script is accepted. Each implementation uses the same script,
+JDK (when needed), terrain, processing limit and unique output path.
+"""
+import argparse
+import csv
+import os
+from pathlib import Path
+from statistics import median
+import subprocess
+import tempfile
+from time import perf_counter
+
+from benchmark_import import digest, java_runtime, peak_mib
+
+
+FILTER = """import net.querz.mcaselector.io.mca.ChunkData
+boolean filter(ChunkData data) {
+    return data.region().getData().getLong("InhabitedTime") < 1200
+}
+"""
+
+
+def snapshot(root):
+    return {p: digest(p) for p in root.rglob("*") if p.is_file()}
+
+
+def run(command, output, env, expected, measure_peak):
+    start = perf_counter()
+    with subprocess.Popen([*command, "-o", output], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          cwd=output.parent, env=env) as child:
+        try:
+            stdout, stderr = child.communicate(timeout=180)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.communicate()
+            raise
+        elapsed = (perf_counter() - start) * 1000
+        # The Rust compatibility process has a JVM child. A parent-only
+        # working set would underreport its memory, so omit that figure.
+        peak = peak_mib(child) if measure_peak else None
+        if child.returncode or not output.is_file():
+            raise RuntimeError((command, stdout[-500:], stderr[-1000:]))
+    rows = output.read_text(encoding="utf-8").splitlines()
+    actual = set()
+    for row in rows:
+        rx, rz, x, z = map(int, row.split(";"))
+        if (x // 32, z // 32) != (rx, rz):
+            raise ValueError(f"Bad region for {row}")
+        actual.add((x, z))
+    if len(rows) != len(expected) or actual != expected:
+        raise ValueError(f"{output.name} has {len(rows)} rows and {len(actual ^ expected)} mismatches")
+    return elapsed, peak
+
+
+def trials(args, root, writer):
+    terrain = root / "terrain"
+    subprocess.run([args.cli, "-m", "fixture", "--side", str(args.side), "--terrain", "-o", terrain],
+                   cwd=root, check=True, timeout=180, capture_output=True)
+    original = snapshot(terrain)
+    # InhabitedTime is generated from absolute coordinates in fixture.rs.
+    low = -(args.side // 2) * 32
+    axis = range(low, low + args.side * 32)
+    expected = {(x, z) for x in axis for z in axis if (193 * x + 317 * z) % 12000 < 1200}
+    program = root / "visits.groovy"
+    program.write_text(FILTER, encoding="utf-8")
+    source = program.read_bytes()
+    java = java_runtime()
+    env = os.environ.copy()
+    if isinstance(java, Path):
+        env["JAVA_HOME"] = str(java.parent.parent)
+    else:
+        env.pop("JAVA_HOME", None)
+    trusted = ["--trusted-groovy-jar", args.jar]
+    commands = {"native": [args.cli], "java": [java, "-Xmx512m", "-jar", args.jar],
+                "trusted": [args.cli, *trusted]}
+    if args.previous:
+        commands["prior"] = [args.previous, *trusted]
+    options = ["-m", "select", "-w", terrain, "--script", program, "--process-threads", "1",
+               "--write-threads", "1"]
+    names = list(commands)
+    times = {name: [] for name in names}
+    memory = {name: [] for name in names}
+    print(f"{len(axis) ** 2:,} chunks, {len(expected):,} expected matches")
+    # One warmup excluded from medians, then equal turns in each position.
+    for turn in range(1 + args.cycles * len(names)):
+        for slot, name in enumerate(names):
+            output = root / f"{turn}-{name}.csv"
+            elapsed, peak = run(commands[name] + options, output, env, expected,
+                                name in ("native", "java"))
+            if snapshot(terrain) != original or program.read_bytes() != source:
+                raise RuntimeError(f"Input changed during {name}")
+            writer.writerow([turn, slot, name, round(elapsed, 3), peak, len(expected)])
+            if turn:
+                times[name].append(elapsed)
+                if peak is not None:
+                    memory[name].append(peak)
+            print(f"{turn} {name} {elapsed:.1f} ms", flush=True)
+        names = names[1:] + names[:1]
+    for name, values in times.items():
+        peak = f", median peak {median(memory[name]):.1f} MiB" if memory[name] else ""
+        print(f"{name} median {median(values):.1f} ms{peak}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("cli", type=Path)
+    parser.add_argument("jar", type=Path, help="trusted local MCA Selector 2.9 JAR")
+    parser.add_argument("csv", type=Path, help="new output file for individual trials")
+    parser.add_argument("--previous", type=Path, help="optional earlier Rust CLI with Groovy support")
+    parser.add_argument("--side", type=int, default=4)
+    parser.add_argument("--cycles", type=int, default=1)
+    args = parser.parse_args()
+    if not 1 <= args.side <= 16 or args.cycles < 1:
+        parser.error("Use 1–16 regions per side and at least one cycle")
+    args.cli = args.cli.resolve(strict=True)
+    args.jar = args.jar.resolve(strict=True)
+    if args.previous:
+        args.previous = args.previous.resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="MCA script benchmark ") as tmp, \
+            args.csv.open("x", encoding="utf-8", newline="") as file:
+        writer = csv.writer(file)
+        writer.writerow(["run", "position", "program", "ms", "peak_mib", "selected"])
+        trials(args, Path(tmp), writer)
+
+
+if __name__ == "__main__":
+    main()

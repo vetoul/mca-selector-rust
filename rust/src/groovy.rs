@@ -21,6 +21,8 @@ const ACK: u32 = 0x4D434131;
 const GATE: u8 = 1;
 const CHUNK: u8 = 2;
 const END: u8 = 3;
+const SCAN: u8 = 4;
+const SCAN_BATCH: usize = 64;
 
 fn java() -> Result<PathBuf> {
     let name = if cfg!(windows) { "java.exe" } else { "java" };
@@ -237,9 +239,24 @@ impl Worker {
         Ok(u32::from_be_bytes(bytes))
     }
 
+    // Only response headers reserve the error marker. Negative overlay
+    // values (including -1) and all 32 timestamp bits remain valid data.
+    fn header(&mut self) -> Result<u32> {
+        let value = self.word()?;
+        if value != u32::MAX {
+            return Ok(value);
+        }
+        let size = self.word()? as usize;
+        ensure!(size <= 4096, "Invalid Groovy error length");
+        let mut bytes = vec![0; size];
+        self.rx.read_exact(&mut bytes)?;
+        let detail = String::from_utf8_lossy(&bytes).replace(char::is_control, " ");
+        anyhow::bail!("Groovy error: {detail}")
+    }
+
     fn ack(&mut self) -> Result<()> {
         self.tx.flush()?;
-        ensure!(self.word()? == ACK, "Invalid Groovy acknowledgement");
+        ensure!(self.header()? == ACK, "Invalid Groovy acknowledgement");
         Ok(())
     }
 
@@ -253,7 +270,11 @@ impl Worker {
     fn gate(&mut self, Region(x, z): Region) -> Result<bool> {
         self.begin(GATE, (x, z))?;
         self.tx.flush()?;
-        Ok(self.word()? == 1)
+        match self.header()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => anyhow::bail!("Invalid Groovy region response"),
+        }
     }
 
     fn send(&mut self, header: Header, bytes: &[u8]) -> Result<()> {
@@ -292,7 +313,7 @@ impl Worker {
             .zip(&mut result)
             .zip(crate::script::LAYERS)
         {
-            let len = self.word()? as usize;
+            let len = self.header()? as usize;
             ensure!(len <= LIMIT, "Script output exceeds 32 MiB");
             ensure!(
                 value.is_some() == (len != 0),
@@ -418,31 +439,46 @@ impl Groovy {
         let mut results = Box::new([0; 1024]);
         let (mut raw, mut nbt) = (Vec::new(), Vec::new());
         self.use_worker(|worker| {
-            for i in mask.indices() {
-                scope.check()?;
-                worker.begin(CHUNK, pos.chunk(i))?;
-                worker.tx.write_all(&[scope.chunks.is_some() as u8])?;
-                for reader in &mut files {
-                    if let Some(file) = reader.as_mut().filter(|f| f.mask.contains(i)) {
-                        let (codec, bytes) = file.decode_view(i, &mut raw, &mut nbt)?;
-                        worker.send(
-                            Header {
-                                codec,
-                                timestamp: file.slots[i].timestamp,
-                            },
-                            bytes,
-                        )?;
-                    } else {
-                        worker.send(Header::default(), &[])?;
+            // Keep callbacks in slot order, even across sparse selections.
+            // Only indices are batched. Each layer goes directly to the
+            // buffered pipe and reuses the same decompression scratch space.
+            let mut slots = [0usize; SCAN_BATCH];
+            let mut indices = mask.indices();
+            let mut remaining = mask.len() as usize;
+            while remaining > 0 {
+                let count = remaining.min(SCAN_BATCH);
+                remaining -= count;
+                let batch = &mut slots[..count];
+                worker
+                    .tx
+                    .write_all(&[SCAN, count as u8, scope.chunks.is_some() as u8])?;
+                for (slot, i) in batch.iter_mut().zip(indices.by_ref()) {
+                    *slot = i;
+                    scope.check()?;
+                    let (x, z) = pos.chunk(i);
+                    worker.tx.write_all(&x.to_be_bytes())?;
+                    worker.tx.write_all(&z.to_be_bytes())?;
+                    for reader in &mut files {
+                        if let Some(file) = reader.as_mut().filter(|f| f.mask.contains(i)) {
+                            let (codec, bytes) = file.decode_view(i, &mut raw, &mut nbt)?;
+                            worker.send(
+                                Header {
+                                    codec,
+                                    timestamp: file.slots[i].timestamp,
+                                },
+                                bytes,
+                            )?;
+                        } else {
+                            worker.send(Header::default(), &[])?;
+                        }
                     }
                 }
-                worker.tx.flush()?;
-                results[i] = i64::from(
-                    worker
-                        .word()
-                        .with_context(|| format!("Groovy script in {} slot {i}", pos.name()))?
-                        as i32,
-                );
+                worker
+                    .ack()
+                    .with_context(|| format!("Groovy scan in {}", pos.name()))?;
+                for &i in batch.iter() {
+                    results[i] = i64::from(worker.word()? as i32);
+                }
             }
             Ok(results)
         })

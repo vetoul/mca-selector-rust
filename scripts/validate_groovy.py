@@ -269,6 +269,53 @@ int get(ChunkData data) {
         assert (terrain / REGION).read_bytes() == original
         print("Verified timestamp and codec edits, original records and 1,024-chunk overlay PNG", flush=True)
 
+        # Two full batches and a short tail with non-contiguous slots.
+        # A shared counter detects skipped, reordered or repeated callbacks.
+        slots = list(range(3, 900, 7))
+        assert len(slots) == 129
+        sparse = root / "sparse.csv"
+        rows = [f"0;0;{i % 32};{i // 32}" for i in slots]
+        sparse.write_text("\n".join(rows) + "\n", encoding="ascii")
+        counter = """import net.querz.mcaselector.io.mca.ChunkData
+import groovy.transform.Field
+@Field int calls = 0
+"""
+        ordered = write("ordered sparse callbacks", counter + """
+boolean filter(ChunkData data) {
+    int n = calls++
+    assert data.selected()
+    assert data.location().getX() + 32 * data.location().getZ() == 3 + 7 * n
+    return n == 0 || n == 63 || n == 64 || n == 127 || n == 128
+}
+void after() { assert calls == 129 }
+""")
+        chosen = root / "ordered.csv"
+        select = [*trusted, "-m", "select", "-w", terrain, "-s", sparse, "--filter-script"]
+        run(*select, ordered, "-o", chosen)
+        assert sorted(chosen.read_text().splitlines()) == sorted(rows[i] for i in [0, 63, 64, 127, 128])
+
+        # A failure on the first slot of the second batch must reach the
+        # parent even when the remaining input exceeds the OS pipe buffer.
+        failed = write("reject mid scan", counter + """
+boolean filter(ChunkData data) {
+    int n = calls++
+    if (n == 64) throw new IOException('ordered failure')
+    return true
+}
+""")
+        expect_failure([*select, failed, "-o", out], out, b"Groovy filter at chunk 3,14")
+        signed = write("signed samples", """import net.querz.mcaselector.io.mca.ChunkData
+int get(ChunkData data) {
+    int x = data.location().getX()
+    return x == 0 ? Integer.MIN_VALUE : (x == 1 ? Integer.MAX_VALUE : -1)
+}
+""")
+        signed_total = subprocess.run([*trusted, "-m", "sum", "-w", terrain, "--overlay-type", "Script",
+                                       "--overlay-script", signed], capture_output=True, timeout=60, check=True)
+        assert signed_total.stdout.strip() == b"-992", signed_total
+        assert (terrain / REGION).read_bytes() == original
+        print("Verified 129 ordered callbacks, a mid-batch error and signed 32-bit samples", flush=True)
+
         # 2.9 predates matchesRegion. Validate this newer hook separately.
         gated = write("reject this region", IMPORTS + """
 boolean matchesRegion(int x, int z) { return x != 0 || z != 0 }
