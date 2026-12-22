@@ -1,5 +1,5 @@
 // Optional integration test using a local Java Edition client.
-// The Python runner supplies only disposable, generated copies. No game UI,
+// The Python runner supplies only disposable fixture copies. No game UI,
 // world session, login or server is started.
 import com.mojang.serialization.Lifecycle;
 import java.io.IOException;
@@ -87,10 +87,17 @@ class VanillaCheck {
     }
 
     private SerializableChunkData read(Path folder, boolean upgrade) throws IOException {
-        try (var file = region(folder); var input = file.getChunkDataInputStream(origin)) {
+        try (var file = region(folder)) {
+            return read(file, origin, upgrade);
+        }
+    }
+
+    private SerializableChunkData read(RegionFile file, ChunkPos pos, boolean upgrade) throws IOException {
+        try (var input = file.getChunkDataInputStream(pos)) {
+            check(input != null, pos);
             var tag = NbtIo.read(input);
             int version = tag.getIntOr("DataVersion", -1);
-            check(version > 0, folder);
+            check(version > 0, pos);
             if (upgrade) {
                 var context = new CompoundTag();
                 context.putString("dimension", "minecraft:overworld");
@@ -101,9 +108,68 @@ class VanillaCheck {
                 check(version == SharedConstants.getCurrentVersion().dataVersion().version(), version);
             }
             var chunk = SerializableChunkData.parse(LevelHeightAccessor.create(-64, 384), palettes, tag);
-            check(chunk != null && chunk.chunkPos().equals(origin), folder);
+            check(chunk != null && chunk.chunkPos().equals(pos), pos);
             return chunk;
         }
+    }
+
+    // The pinned 1.19.4 fixture has 24 block sections per full chunk.
+    // Light-only sections can extend one section beyond the build limits.
+    private static LevelChunkSection[] fullSections(SerializableChunkData chunk) {
+        var sections = new LevelChunkSection[24];
+        for (var section : chunk.sectionData()) {
+            int index = section.y() + 4;
+            if (index < 0 || index >= sections.length) continue;
+            check(sections[index] == null && section.chunkSection() != null, chunk.chunkPos());
+            sections[index] = section.chunkSection();
+        }
+        for (var section : sections) check(section != null, chunk.chunkPos());
+        return sections;
+    }
+
+    private void verifyFastAnvil() throws IOException {
+        int changed = 0, entities = 0;
+        var slots = Files.readAllLines(Path.of("full.txt"));
+        check(slots.size() == 225, slots.size());
+        try (var source = region(Path.of("input/region"));
+             var edited = region(Path.of("gold/region"));
+             var saved = region(Files.createDirectory(Path.of("resaved")))) {
+            for (String slot : slots) {
+                int i = Integer.parseInt(slot);
+                var pos = new ChunkPos(i % 32, i / 32);
+                var before = read(source, pos, true);
+                var after = read(edited, pos, true);
+                try (var output = saved.getChunkDataOutputStream(pos)) {
+                    NbtIo.write(after.write(), output);
+                }
+                var reloaded = read(saved, pos, false);
+                for (var test : List.of(after, reloaded)) {
+                    check(before.chunkStatus() == test.chunkStatus(), pos);
+                    check(before.blockEntities().equals(test.blockEntities()), pos);
+                }
+                entities += before.blockEntities().size();
+                var old = fullSections(before);
+                var gold = fullSections(after);
+                var again = fullSections(reloaded);
+                for (int s = 0; s < old.length; s++) {
+                    for (int b = 0; b < 4096; b++) {
+                        int x = b & 15, y = b >> 8, z = (b >> 4) & 15;
+                        var expected = old[s].getBlockState(x, y, z);
+                        if (expected.getBlock() == Blocks.STONE) {
+                            expected = Blocks.GOLD_BLOCK.defaultBlockState();
+                            changed++;
+                        }
+                        if (gold[s].getBlockState(x, y, z) != expected
+                                || again[s].getBlockState(x, y, z) != expected) {
+                            throw new AssertionError(pos + " section " + (s - 4) + " index " + b);
+                        }
+                    }
+                }
+            }
+        }
+        check(changed == 1546603, changed);
+        System.out.println("FastAnvil verified " + slots.size() + " chunks, " + changed
+                + " replacements and " + entities + " block entities through upgrade and second save");
     }
 
     private static <T extends Comparable<T>> String property(BlockState state, Property<T> key) {
@@ -442,6 +508,10 @@ class VanillaCheck {
             SharedConstants.tryDetectVersion();
             Bootstrap.bootStrap();
             var test = new VanillaCheck();
+            if (args.length == 1 && args[0].equals("--fastanvil")) {
+                test.verifyFastAnvil();
+                return;
+            }
             String player = "00000000-0000-0002-0000-000000000003.dat";
             upgrade(DataFixTypes.PLAYER, Path.of("old/playerdata").resolve(player),
                     Path.of("upgraded/players/data").resolve(player));

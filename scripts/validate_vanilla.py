@@ -506,14 +506,48 @@ def check_heights(root, exe):
     print(f"All four heightmaps matched Minecraft on {checked:,} block states")
 
 
+def fastanvil(root, exe, fixture, command):
+    """Upgrade only copies. The game opens its region files for writing."""
+    import validate_anvil
+
+    payload = fixture.read_bytes()
+    if hashlib.sha256(payload).hexdigest() != validate_anvil.SHA256:
+        raise ValueError("Expected the pinned FastAnvil 1.19.4 test region")
+    source = root / "input" / REGION
+    source.parent.mkdir(parents=True)
+    source.write_bytes(payload)
+    slots = [slot for slot, _, raw in records(source)
+             if parse(raw)["Status"] in ("full", "minecraft:full")]
+    assert len(slots) == len(set(slots)) == 225
+    (root / "full.txt").write_text("".join(f"{i}\n" for i in slots), encoding="ascii")
+    change = [exe, "-m", "change", "-w", root / "input"]
+    run(*change, "--fields", "FixHeightmaps=1", "-o", root / "repair")
+    run(*change, "-q", "Status = full", "--fields", "ReplaceBlocks=stone=gold_block", "-o", root / "gold")
+    edited = root / "gold" / REGION
+    validate_anvil.verify(source, root / "repair" / REGION, edited)
+    before = edited.read_bytes()
+    result = subprocess.run([*command, "--fastanvil"], cwd=root, timeout=900,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, encoding="utf-8", errors="replace")
+    print(result.stdout)
+    result.check_returncode()
+    assert "FastAnvil verified 225 chunks, 1546603 replacements" in result.stdout
+    assert all(text not in result.stdout for text in ("/WARN]", "/ERROR]", "Serialization errors"))
+    assert source.read_bytes() == fixture.read_bytes() == payload
+    assert edited.read_bytes() == before
+
+
 def verify(args):
     cp = classpath(args.minecraft, args.version)
     java = shutil.which(args.java)
     if java is None:
         raise FileNotFoundError("Set --java to the Java executable in a JDK 25 installation")
     check = Path(__file__).with_name("VanillaCheck.java").resolve()
+    command = [str(Path(java).resolve()), "-Xmx2g", "-Djava.awt.headless=true", "-cp", cp, check]
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
+        if args.fastanvil:
+            return fastanvil(root, args.exe.resolve(), args.fastanvil, command)
         player = generate_player(root)
         generate_entities(root, args.exe.resolve())
         generate_listeners(root, args.exe.resolve())
@@ -523,8 +557,7 @@ def verify(args):
         for version in validate_air.VERSIONS:
             validate_air.generate(root, args.exe.resolve(), version)
             samples.append(f"air-{version}")
-        command = [str(Path(java).resolve()), "-Xmx2g", "-Djava.awt.headless=true", "-cp", cp, check, *samples]
-        result = subprocess.run(command, cwd=root, timeout=180, stdout=subprocess.PIPE,
+        result = subprocess.run([*command, *samples], cwd=root, timeout=180, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
         print(result.stdout)
         if result.returncode:
@@ -551,6 +584,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=Path)
     parser.add_argument("minecraft", type=Path, help="Game folder containing versions and libraries")
+    parser.add_argument("--fastanvil", type=Path, help="Run the pinned 1.19.4 region check instead of generated cases")
     parser.add_argument("--version", choices=CLIENT_SHA256, default="26.3")
     parser.add_argument("--java", default="java", help="Path to java from a JDK 25 installation")
     verify(parser.parse_args())
