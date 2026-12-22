@@ -590,6 +590,9 @@ impl Studio {
                         continue;
                     }
                     match result {
+                        Ok(Update::GroovyMap(world, session)) => {
+                            self.install_groovy_map(world, session)
+                        }
                         Ok(Update::TrustedSum(selection, source, stats)) => {
                             self.accept_trusted_sum(selection, source, stats);
                         }
@@ -707,6 +710,7 @@ impl Studio {
                             self.status = "Source ready at original coordinates".into();
                         }
                         Ok(Update::Inspected(doc)) => {
+                            self.stop_groovy_map();
                             self.tags = Default::default();
                             self.editing = None;
                             self.inspector = Some(Editor::new(doc));
@@ -883,6 +887,7 @@ impl Studio {
         self.status = ui_language::selection_message(before, self.count);
     }
     fn accept_index(&mut self, world: Arc<World>) {
+        self.stop_groovy_map();
         self.scripts.total = None;
         if let Some(t) = &mut self.timing {
             t.indexed(&world, self.processing.writers);
@@ -1259,6 +1264,10 @@ impl Studio {
             {
                 self.control(Control::Apply);
             }
+            Action::Heat(false) if self.scripts.map_session.is_some() => {
+                self.stop_groovy_map();
+                self.status = trusted_scripts::STOPPED.into();
+            }
             Action::Heat(on) if self.map.active != on => {
                 self.map.active = on;
                 self.reset_tiles();
@@ -1283,6 +1292,7 @@ impl Studio {
             Action::Brush => self.pointer = PointerMode::Brush,
             Action::Pan => self.pointer = PointerMode::Pan,
         }
+        self.check_groovy_map();
         cx.notify();
     }
     fn hit(&self, p: (f64, f64)) -> (i32, i32) {
@@ -1564,6 +1574,7 @@ impl Render for Studio {
         self.camera.width = (f32::from(sz.width) - panel_width()).max(1.) as f64;
         self.camera.height = (f32::from(sz.height) - 96.).max(1.) as f64;
         self.poll(cx);
+        self.check_groovy_map();
         // Scans and writes update an atomic counter between completion messages.
         // Redraw their status at most ten times per second when otherwise idle.
         if (self.scan.is_some() || self.writing.is_some()) && !self.progress_timer {
@@ -1853,6 +1864,13 @@ impl Render for Studio {
             } else {
                 ACCENT
             })))
+            .when(self.scripts.map_session.is_some(), |bar| {
+                bar.child(
+                    button(cx, trusted_scripts::STOP, Action::Heat(false), false)
+                        .h(px(26.))
+                        .text_color(rgb(0xf4c766)),
+                )
+            })
             .child(error_details::message(
                 &status,
                 self.error && !self.busy,

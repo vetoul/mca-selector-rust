@@ -128,7 +128,7 @@ impl Settings {
         self.overlay.smooth = false;
     }
 
-    pub fn parsed(&self) -> anyhow::Result<Overlay> {
+    pub(super) fn style_only(&self) -> anyhow::Result<Overlay> {
         let hues = match &self.hues {
             None => None,
             Some([a, b]) => {
@@ -140,8 +140,20 @@ impl Settings {
                 Some((hue(a)?, hue(b)?))
             }
         };
-        let overlay = Overlay::parse(self.overlay.metric, &self.low, &self.high, hues)?
-            .with_smoothing(self.overlay.smooth);
+        Ok(
+            Overlay::parse(self.overlay.metric, &self.low, &self.high, hues)?
+                .with_smoothing(self.overlay.smooth),
+        )
+    }
+
+    pub fn parsed(&self) -> anyhow::Result<Overlay> {
+        let overlay = self.style_only()?;
+        if self.active
+            && self.overlay.metric == Metric::Script
+            && let Some(reused) = self.overlay.restyle_map(overlay.clone(), &self.data)
+        {
+            return Ok(reused);
+        }
         if overlay.metric.default_data().is_some() {
             overlay.with_data(&self.data)
         } else {

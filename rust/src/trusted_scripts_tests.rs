@@ -27,7 +27,9 @@ fn strip() -> Selection {
 fn every_language_has_a_trust_warning_and_explicit_commands() {
     for (i, lang) in crate::language::LANGUAGES.iter().enumerate() {
         ui_language::set(i);
-        for key in [FILTER, CHANGE, SUM, CHOOSE, WARNING, ONCE] {
+        for key in [
+            FILTER, CHANGE, SUM, CHOOSE, WARNING, ONCE, MAP, START, STOP, STARTING, STOPPED, NOTICE,
+        ] {
             assert_eq!(tr(key) == key, i == 0, "{} {key}", lang.code);
         }
         assert!(tr(WARNING).contains("JAR"), "{}", lang.code);
@@ -43,7 +45,7 @@ fn cancelled_or_stale_trust_prompts_cannot_start_a_job(cx: &mut TestAppContext) 
     let world = Arc::new(World::open(&path).unwrap());
     let (view, cx) = cx.add_window_view(|win, cx| Studio::empty(None, win, cx));
     let jar = dir.path().join("never-loaded.jar");
-    for case in 0..=8 {
+    for case in 0..=11 {
         view.update_in(cx, |s, win, cx| {
             s.accept_index(world.clone());
             s.camera.scale = viewport::TERRAIN_SCALE / 2.;
@@ -55,13 +57,14 @@ fn cancelled_or_stale_trust_prompts_cannot_start_a_job(cx: &mut TestAppContext) 
             let run = match case {
                 5 | 6 => Run::Change(ChangeScope::Dimension),
                 7 | 8 => Run::Sum,
+                9..=11 => Run::Map,
                 _ => Run::Filter,
             };
             let request = Request::capture(s, run).unwrap();
             assert!(request.current(s));
             request.confirm(jar.clone(), s, win, cx);
             match case {
-                0 => (),
+                0 | 9 => (),
                 1 => s.filter.query.push(' '),
                 2 => s.filter.radius = "1".into(),
                 3 => s.filter.mode = Combine::Add,
@@ -70,10 +73,16 @@ fn cancelled_or_stale_trust_prompts_cannot_start_a_job(cx: &mut TestAppContext) 
                 6 => s.accept_index(Arc::new(World::open(&path).unwrap())),
                 7 => s.map.overlay = Overlay::preset(Metric::Timestamp),
                 8 => s.apply(Arc::new(Selection::default())),
+                10 => s.map.data.push(' '),
+                11 => s.map.overlay = Overlay::preset(Metric::DataVersion),
                 _ => unreachable!(),
             }
         });
-        cx.simulate_prompt_answer(if case == 0 { "Cancel" } else { ONCE });
+        cx.simulate_prompt_answer(match case {
+            0 | 9 => "Cancel",
+            10 | 11 => START,
+            _ => ONCE,
+        });
         cx.run_until_parked();
         view.read_with(cx, |s, _| {
             assert!(
@@ -289,4 +298,160 @@ fn compact_trusted_scripts_in_every_language() -> Result<()> {
         }
         Ok(())
     })
+}
+
+// This hidden window uses the real worker, GPUI scene, shader, tile jobs
+// and status values. Only the reviewed scripts below are ever launched.
+#[cfg(windows)]
+#[test]
+#[ignore = "requires a trusted MCA Selector 2.9 JAR, Windows, Java and GPU"]
+fn live_groovy_map_on_a_real_gpui_window() -> Result<()> {
+    use map_controls::{Control, Section};
+    use std::time::{Duration, Instant};
+    let jar = PathBuf::from(
+        std::env::var_os("MCA_SELECTOR_REFERENCE_JAR").context("Specify the trusted 2.9 JAR")?,
+    );
+    async fn wait(cx: &mut AsyncApp, handle: AnyWindowHandle, fail: bool) -> Result<()> {
+        let start = Instant::now();
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(25))
+                .await;
+            if cx.update_window(handle, |root, win, cx| -> Result<bool> {
+                win.draw(cx).clear(cx);
+                let studio = root.downcast::<Studio>().unwrap();
+                let s = studio.read(cx);
+                ensure!(
+                    start.elapsed() < Duration::from_secs(60),
+                    "Map timed out with {} batches and {} pending tiles. Status was {}",
+                    s.batches,
+                    s.pending.len(),
+                    s.status
+                );
+                ensure!(fail || !s.error, "Unexpected desktop error: {}", s.status);
+                if s.busy || !s.pending.is_empty() || s.batches != 0 {
+                    return Ok(false);
+                }
+                if fail {
+                    return Ok(s.error && s.scripts.map_session.is_none() && !s.map.active);
+                }
+                Ok(s.scripts.map_session.is_some() && s.map.active && s.ready_tiles == 1)
+            })?? {
+                return Ok(());
+            }
+        }
+    }
+
+    compact_layout::compact_async(
+        "MCA_SELECTOR_LIVE_FRAMES",
+        async move |cx, handle, output| {
+            let dir = tempfile::tempdir()?;
+            let folder = dir.path().join("Generated terrain");
+            fixture::generate(&folder, 1, true)?;
+            let world = Arc::new(World::open(&folder)?);
+            let file = world.layers.region.join("r.0.0.mca");
+            let original = std::fs::read(&file)?;
+            for scenario in ["stop", "edit", "reload", "failure"] {
+                let fail = scenario == "failure";
+                cx.update_window(handle, |root, win, cx| {
+                    let studio = root.downcast::<Studio>().unwrap();
+                    studio.update(cx, |s, cx| {
+                        ui_language::set(0);
+                        s.accept_index(world.clone());
+                        s.apply(Arc::new(strip()));
+                        s.camera.x = 16.;
+                        s.camera.z = 16.;
+                        s.camera.scale = 12.;
+                        s.map.open = true;
+                        s.map.section = Section::Overlay;
+                        s.map.overlay = Overlay::preset(Metric::Script);
+                        s.map.active = false;
+                        s.map.data = if fail {
+                            SUM_PROGRAM.replace(
+                                "return c.location().getX() - 2",
+                                "throw new IllegalStateException('deliberate map failure')",
+                            )
+                        } else {
+                            SUM_PROGRAM.into()
+                        };
+                        s.map.low = "-2".into();
+                        s.map.high = "29".into();
+                        let request = Request::capture(s, Run::Map).unwrap();
+                        assert!(request.current(s));
+                        request.start(jar.clone(), s);
+                        assert!(s.busy && s.scan.is_some());
+                        cx.notify();
+                    });
+                    win.draw(cx).clear(cx);
+                })?;
+                wait(cx, handle, fail).await?;
+                if fail {
+                    cx.update_window(handle, |root, _, cx| {
+                        let studio = root.downcast::<Studio>().unwrap();
+                        let s = studio.read(cx);
+                        assert!(s.status.contains("deliberate map failure"), "{}", s.status);
+                    })?;
+                    continue;
+                }
+                let first = cx.update_window(handle, |root, win, cx| {
+                    let studio = root.downcast::<Studio>().unwrap();
+                    studio.update(cx, |s, cx| {
+                        s.hover = Some((8, 0));
+                        assert_eq!(s.overlay_sample(false), Some(6));
+                        let before = s.map.current().unwrap();
+                        s.map.high = "12".into();
+                        s.act(Action::Map(Control::Apply), win, cx);
+                        s.act(Action::Map(Control::Smooth), win, cx);
+                        let edited = s.map.current().unwrap();
+                        assert!(s.scripts.map_session.as_ref().unwrap().owns(&edited));
+                        assert!(edited.smooth && edited.high == 12);
+                        s.act(Action::Sum, win, cx);
+                        before
+                    })
+                })?;
+                wait(cx, handle, false).await?;
+                cx.update_window(handle, |root, win, cx| -> Result<()> {
+                    let studio = root.downcast::<Studio>().unwrap();
+                    win.draw(cx).clear(cx);
+                    let s = studio.read(cx);
+                    ensure!(
+                        s.statistics
+                            .as_ref()
+                            .is_some_and(|(_, stats)| stats.sum == 3 && stats.count == 4)
+                    );
+                    ensure!(s.overlay_sample(false) == Some(6));
+                    if scenario == "stop"
+                        && let Some(path) = &output
+                    {
+                        let scroll = s.panel_scroll(ScrollPanel::View);
+                        scroll.set_offset(point(px(0.), -scroll.max_offset().y));
+                        win.draw(cx).clear(cx);
+                        win.render_to_image()?.save(path.join("live.png"))?;
+                    }
+                    studio.update(cx, |s, cx| match scenario {
+                        "stop" => s.act(Action::Heat(false), win, cx),
+                        "edit" => {
+                            s.map.data.push(' ');
+                            cx.notify();
+                        }
+                        "reload" => s.accept_index(world.clone()),
+                        _ => unreachable!(),
+                    });
+                    win.draw(cx).clear(cx);
+                    let s = studio.read(cx);
+                    ensure!(
+                        !s.map.active && s.scripts.map_session.is_none() && s.statistics.is_none()
+                    );
+                    Ok(())
+                })??;
+                ensure!(
+                    first.read(&folder, Region(0, 0)).is_err(),
+                    "reader survived {scenario}"
+                );
+                assert_eq!(std::fs::read(&file)?, original);
+                println!("Live map {scenario} released the binding and preserved the original");
+            }
+            Ok(())
+        },
+    )
 }

@@ -17,6 +17,7 @@ pub(super) struct ScriptFiles {
     pub(super) recent: Option<(ScriptTarget, Vec<PathBuf>)>,
     pub(super) total: Option<(String, mca_selector::overlay::Statistics)>,
     pub(super) picking_jar: bool,
+    pub(super) map_session: Option<mca_selector::overlay::MapSession>,
     pub(super) reveal: Rc<Cell<bool>>,
     // Snapshots belong to this session. SQLite stores paths only.
     pub(super) clean: [Option<Arc<Snapshot>>; 3],

@@ -100,6 +100,7 @@ pub enum Update {
         mca_selector::overlay::Statistics,
     ),
     TrustedSum(Arc<Selection>, String, mca_selector::overlay::Statistics),
+    GroovyMap(Arc<World>, mca_selector::overlay::MapSession),
     Script(ScriptTarget, ScriptDraft, PathBuf, String, Result<()>),
     SavedScript(ScriptTarget, String, PathBuf, Result<()>),
     ScriptList(ScriptTarget, Vec<PathBuf>),

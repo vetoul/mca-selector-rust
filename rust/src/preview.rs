@@ -239,7 +239,13 @@ impl Studio {
             Plan::new(visible.len(), self.camera.scale, budget)
         };
         let workers = plan.map_or(0, |p| {
-            p.workers(rayon::current_num_threads(), self.map.active)
+            // The session shares one stateful script binding. More map
+            // readers would queue behind it and occupy extra Rayon workers.
+            if self.scripts.map_session.is_some() {
+                1
+            } else {
+                p.workers(rayon::current_num_threads(), self.map.active)
+            }
         });
         self.ready_tiles = if headers { visible.len() } else { 0 };
         let mut tiles = Vec::with_capacity(visible.len());

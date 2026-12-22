@@ -1,9 +1,9 @@
-//! One-shot desktop operations. No JAR path, live JVM or permission to run
-//! code is stored in preferences, recent files or the active map overlay.
+//! Explicit approvals for one-shot operations and the current live map.
+//! No JAR, runtime or permission survives a view or world change.
 use super::*;
 use mca_selector::{
     operations::{Changes, Edit},
-    overlay::{Metric, Overlay, Statistics},
+    overlay::{MapSession, Metric, Overlay, Statistics},
 };
 use std::path::Path;
 
@@ -17,11 +17,18 @@ const SUM: &str = "Sum with Groovy…";
 const CHOOSE: &str = "Choose the MCA Selector 2.9 JAR";
 const WARNING: &str = "The JAR and script can access your files and network. Run only if you trust both. Cancelling cannot undo their actions.";
 const ONCE: &str = "Run once";
+const MAP: &str = "Map with Groovy…";
+const NOTICE: &str = "Java stays active for this map. Panning, sums and PNG exports can run the script again. Use Stop Groovy to end the session.";
+const START: &str = "Start Groovy";
+pub(super) const STOP: &str = "Stop Groovy";
+pub(super) const STARTING: &str = "Starting Groovy…";
+pub(super) const STOPPED: &str = "Groovy stopped";
 
 #[derive(Clone, Copy)]
 pub(super) enum Run {
     Filter,
     Change(ChangeScope),
+    Map,
     Sum,
 }
 
@@ -30,7 +37,7 @@ impl Run {
         match self {
             Self::Filter => ScriptTarget::Filter,
             Self::Change(_) => ScriptTarget::Change,
-            Self::Sum => ScriptTarget::Overlay,
+            Self::Map | Self::Sum => ScriptTarget::Overlay,
         }
     }
 
@@ -38,12 +45,13 @@ impl Run {
         match self {
             Self::Filter => tr(FILTER).to_owned(),
             Self::Change(scope) => format!("{}   ·   {}", tr(CHANGE), tr(scope.label())),
+            Self::Map => tr(MAP).to_owned(),
             Self::Sum => tr(SUM).to_owned(),
         }
     }
 
     fn source(self, studio: &Studio) -> Option<&str> {
-        if matches!(self, Self::Sum) && studio.map.overlay.metric != Metric::Script {
+        if matches!(self, Self::Sum | Self::Map) && studio.map.overlay.metric != Metric::Script {
             return None;
         }
         self.target().body(studio.script_field(self.target()))
@@ -73,6 +81,7 @@ impl Request {
 
     fn current(&self, studio: &Studio) -> bool {
         !studio.busy
+            && (!matches!(self.run, Run::Map) || studio.scripts.map_session.is_none())
             && studio.inspector.is_none()
             && studio
                 .world
@@ -96,9 +105,15 @@ impl Request {
         if !self.current(studio) {
             return;
         }
+        let live = matches!(self.run, Run::Map);
+        let notice = if live {
+            format!("{}\n\n{}", tr(WARNING), tr(NOTICE))
+        } else {
+            tr(WARNING).into()
+        };
         let description = format!(
             "{}\n\n{}\n{}",
-            tr(WARNING),
+            notice,
             jar.display(),
             self.world.layers.region.display()
         );
@@ -108,7 +123,7 @@ impl Request {
             Some(&description),
             &[
                 PromptButton::cancel(tr("Cancel")),
-                PromptButton::ok(tr(ONCE)),
+                PromptButton::ok(tr(if live { START } else { ONCE })),
             ],
             cx,
         );
@@ -139,6 +154,7 @@ impl Request {
                     filter.trusted_select(&world, &selection, progress, &jar, &source)?;
                 Ok(Update::Selection(selection, selected))
             }),
+            Run::Map => studio.start_groovy_map(jar, source, world),
             Run::Sum => {
                 studio.scripts.total = None;
                 studio.start_scan(ScanKind::Sum, move |progress| {
@@ -180,6 +196,77 @@ fn change(
 }
 
 impl Studio {
+    /// Opening the JVM may take seconds. Only install it if the same
+    /// dimension and exact editor text are still current on completion.
+    fn start_groovy_map(&mut self, jar: PathBuf, source: String, world: Arc<World>) {
+        if self.busy || self.scripts.map_session.is_some() {
+            return;
+        }
+        let progress = Arc::new(mca_selector::query::Progress::default());
+        self.scan = Some(Scan {
+            kind: ScanKind::GroovyMap,
+            progress: progress.clone(),
+        });
+        self.start(STARTING, move || {
+            let session = MapSession::open(&jar, source, &world, progress)?;
+            Ok(Update::GroovyMap(world, session))
+        });
+    }
+
+    pub(super) fn install_groovy_map(&mut self, world: Arc<World>, session: MapSession) {
+        if !self
+            .world
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(&world, current))
+            || Run::Map.source(self) != Some(session.source())
+            || self.scripts.map_session.is_some()
+        {
+            self.status = "Overlay changed".into();
+            return;
+        }
+        match self.map.style_only().and_then(|style| session.style(style)) {
+            Ok(overlay) => {
+                self.scripts.map_session = Some(session);
+                self.scripts.total = None;
+                self.statistics = None;
+                self.map.overlay = overlay;
+                self.map.active = true;
+                self.status = "Overlay updated".into();
+                self.reset_tiles();
+            }
+            Err(error) => self.view_error(error),
+        }
+    }
+
+    pub(super) fn stop_groovy_map(&mut self) {
+        let Some(session) = self.scripts.map_session.take() else {
+            return;
+        };
+        let current = session.owns(&self.map.overlay);
+        drop(session);
+        self.statistics = None;
+        if current {
+            self.map.active = false;
+            self.reset_tiles();
+        }
+    }
+
+    pub(super) fn check_groovy_map(&mut self) {
+        let Some(session) = &self.scripts.map_session else {
+            return;
+        };
+        if !self.map.active || !session.owns(&self.map.overlay) || session.source() != self.map.data
+        {
+            self.stop_groovy_map();
+        } else if session.stopped() {
+            if let Some(error) = session.failure() {
+                self.status = error.to_owned();
+                self.error = true;
+            }
+            self.stop_groovy_map();
+        }
+    }
+
     pub(super) fn pick_groovy(&mut self, run: Run, win: &mut Window, cx: &mut Context<Self>) {
         if self.busy || self.scripts.picking_jar || self.inspector.is_some() {
             return;
@@ -191,6 +278,15 @@ impl Studio {
             self.status = "Select chunks on the map first".into();
             self.error = true;
             return;
+        }
+        if matches!(run, Run::Map) {
+            if self.scripts.map_session.is_some() {
+                return;
+            }
+            if let Err(error) = self.map.style_only() {
+                self.view_error(error);
+                return;
+            }
         }
         let Some(request) = Request::capture(self, run) else {
             return;
@@ -258,7 +354,10 @@ impl Studio {
                 }),
             ),
             ScriptTarget::Overlay => panel
-                .child(button(cx, SUM, Action::Trusted(Run::Sum), false))
+                .when(self.scripts.map_session.is_none(), |p| {
+                    p.child(button(cx, MAP, Action::Trusted(Run::Map), false))
+                        .child(button(cx, SUM, Action::Trusted(Run::Sum), false))
+                })
                 .when_some(self.trusted_sum(), |p, stats| {
                     p.child(statistics::summary(
                         Metric::Script,

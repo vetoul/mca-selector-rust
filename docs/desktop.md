@@ -116,7 +116,7 @@ Click a field to select its contents. Click again to place the caret, double-cli
 
 In a filter, change command, field value or overlay script, press **Shift+Enter** for a new line. Enter keeps its usual action, which can run the filter or apply an overlay. The active field shows up to six lines. Use ↑ and ↓ to move between lines, Home and End for the current line, or Ctrl+Home and Ctrl+End for the entire field. Hold Shift while moving to select across lines.
 
-For standalone Java scripts that require Groovy, see [one-time Groovy runs](scripting.md#desktop-builds-after-preview-18). The JAR and script run with your account’s permissions.
+For standalone Java scripts that require Groovy, see [Groovy commands and live maps](scripting.md#desktop-builds-after-preview-18). The JAR and script run with your account’s permissions.
 
 While editing a [script](scripting.md), use **Ctrl+N** for a new draft, **Ctrl+O** to open a file, **Ctrl+S** to save and **Ctrl+Shift+S** to save under a new name. These shortcuts apply to the active script editor. To save a selection CSV, leave the text field first or use **Save CSV**.
 
@@ -187,6 +187,8 @@ The map samples terrain and activity at up to 16 blocks per pixel across as many
 **View → World** lets you build or clear the terrain cache for selected regions. With no selection, it applies to the active dimension. The SQLite cache holds up to 2,048 detail tiles and 8,192 small previews. Cached terrain and the sample live under `%LOCALAPPDATA%\MCA Selector`.
 
 Press **Ctrl+K** to clear the visible area, **Ctrl+J** to clear regions with at least one selected chunk, or **Ctrl+Shift+K** to clear this dimension. The command uses the area you chose when you pressed the keys, even if you pan while a render finishes. It clears every zoom and style in that area, keeps other regions cached and redraws visible tiles.
+
+For a trusted Groovy map, choose **View → Overlay → Script → Map with Groovy…**. Review the script and JAR first. **Start Groovy** authorizes repeated calls as the view changes, including selections you sum or export. Use **Stop Groovy** in the status bar to end the session.
 
 For **Sum selection**, select chunks, enable **Activity**, then open **View → Overlay**. Choose an overlay and apply any changes. The sum uses raw values before the gradient is applied and shows the minimum, maximum and number of generated chunks. **Copy total** copies the decimal integer. Press **Esc** to cancel a scan. Changing the selection discards the result. The CLI prints only the total. Omit both the query and CSV to cover the whole dimension. Negative values and totals beyond 64 bits are supported. Errors decoding selected data stop the scan.
 

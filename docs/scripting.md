@@ -68,15 +68,29 @@ The desktop and CLI use the native engine by default. To run existing standalone
 
 ### Desktop builds after preview 18
 
-Load a standalone script in the corresponding editor. Read the entire script before running it. Each run requires a fresh JAR choice and **Run once** confirmation. Check the JAR and terrain folder shown in the warning. Opening a file, viewing history, pressing Enter and applying a normal overlay never start Java.
+Load a standalone script in the corresponding editor. Read the entire script before running it. Choose a JAR for each operation. Check the JAR and terrain folder shown in the warning. **Run once** authorizes a single operation. **Start Groovy** authorizes a live map session. Opening a file, viewing history, pressing Enter and applying a normal overlay never start Java.
 
 | Editor | Action | Effect |
 | --- | --- | --- |
 | Filter options | **Filter with Groovy…** | Runs `filter` with the current search scope, radius and selection mode. |
 | Tools | **Save copy with Groovy** | Choose **Groovy · Selection only…** or **Groovy · Whole dimension…**. Choose a new output folder to run `apply`. |
-| View → Overlay → Script | **Sum with Groovy…** | Calls `get` on selected terrain chunks and reports the count, total and range. Live map overlays use the native engine. |
+| View → Overlay → Script | **Sum with Groovy…** | Runs once on selected terrain chunks and reports the count, total and range. |
+| View → Overlay → Script | **Map with Groovy…** | Keeps one `get` script active for this dimension. Zoom in to see values on the terrain. |
 
 You can cancel during processing. On Windows this stops the Java worker and discards any unfinished copy. A script can still make changes outside the copy. No trust decision or JAR path is saved.
+
+### Live map sessions
+
+While **Stop Groovy** appears in the status bar, panning, zooming, adjusting the gradient and refreshing the map can run `get` again. The same session serves **Sum selection** and **Save PNG**. These two actions send only selected terrain chunks. To avoid inconsistent results when a tile is revisited, compute each value from its input chunk. An example for worlds with a root-level activity counter follows.
+
+```groovy
+import net.querz.mcaselector.io.mca.ChunkData
+int get(ChunkData chunk) {
+    return (int) Math.min(2147483647L, chunk.region().getData().getLong('InhabitedTime'))
+}
+```
+
+Use **Stop Groovy**, **Turn off** or **H** to end the session. Editing the script, changing metrics, inspecting chunk tags, reloading or changing worlds also ends it. A script error stops the map and shows the error. Cancelling a sum or export during a callback can end the session. Starting another live map requires a fresh approval.
 
 ### Command line
 

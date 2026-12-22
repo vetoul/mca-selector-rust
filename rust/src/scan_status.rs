@@ -12,6 +12,7 @@ pub(super) enum ScanKind {
     Filter,
     Grow,
     Structures,
+    GroovyMap,
     Sum,
 }
 
@@ -26,6 +27,7 @@ impl ScanKind {
             Self::Filter => "Filtering chunks…",
             Self::Grow => "Growing selection…",
             Self::Structures => "Reading structure references…",
+            Self::GroovyMap => super::trusted_scripts::STARTING,
             Self::Sum => "Summing selection…",
         }
     }
@@ -58,6 +60,7 @@ impl ScanKind {
             Self::Filter => "Filter cancelled",
             Self::Grow => "Selection growth cancelled",
             Self::Structures => "Structure scan cancelled",
+            Self::GroovyMap => super::trusted_scripts::STOPPED,
             Self::Sum => "Sum cancelled",
         }
     }
@@ -132,6 +135,7 @@ mod tests {
                 Filter,
                 Grow,
                 Structures,
+                GroovyMap,
                 Sum,
             ] {
                 assert_ne!(kind.status(0, 9), kind.title());
@@ -157,7 +161,7 @@ mod tests {
         use ScanKind::*;
         use mca_selector::selection::Selection;
         let (view, cx) = cx.add_window_view(|window, cx| Studio::empty(None, window, cx));
-        for kind in [Load, Filter, Grow, Structures, Sum] {
+        for kind in [Load, Filter, Grow, Structures, GroovyMap, Sum] {
             let progress = Arc::new(Progress::default());
             let before = view.update(cx, |s, _| {
                 s.busy = true;
@@ -273,7 +277,7 @@ mod tests {
         assert_eq!(Load.status(42, 42), "Loading selection…   ·   42%");
         assert_eq!(Load.status(100, 42), "Finishing selection…");
         assert_eq!(Grow.status(0, 5), "Growing selection…");
-        for kind in [Load, Filter, Grow, Structures, Sum] {
+        for kind in [Load, Filter, Grow, Structures, GroovyMap, Sum] {
             let scan = Scan {
                 kind,
                 progress: Arc::default(),
