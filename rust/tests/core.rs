@@ -141,6 +141,22 @@ fn player_location_and_spawn_filter_only_uuid_files_in_matching_dimension() -> R
 }
 
 #[test]
+fn one_chunk_radius_never_wraps_across_a_row_or_fills_a_diagonal() -> Result<()> {
+    // Exercise both halves of every word and each region boundary.
+    for slot in 0..1024 {
+        let (x, z) = Region(-1, 2).chunk(slot);
+        let mut seed = Selection::default();
+        seed.set(x, z, true);
+        let mut expected = seed.clone();
+        for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+            expected.set(x + dx, z + dz, true);
+        }
+        assert_eq!(seed.expand(1)?, expected, "slot {slot}");
+    }
+    Ok(())
+}
+
+#[test]
 fn selection_expansion_matches_exact_disc_across_region_edges() -> Result<()> {
     let mut sel = Selection::default();
     for z in -39..38 {

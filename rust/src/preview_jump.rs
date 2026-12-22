@@ -54,10 +54,17 @@ fn search_radius() -> Result<()> {
     measure(Exercise::Search(Search::Radius))
 }
 
+#[test]
+#[ignore = "Requires a generated 12 or 64 region side fixture and a Windows GPU"]
+fn search_radius_one() -> Result<()> {
+    measure(Exercise::Search(Search::Neighbors))
+}
+
 #[derive(Clone, Copy)]
 enum Search {
     Combined,
     Coordinates,
+    Neighbors,
     Radius,
     Status,
 }
@@ -433,6 +440,9 @@ async fn filter_searches(
     // The generated world has only full chunks. Reconstruct the requested
     // subset independently and verify every coordinate after drawing.
     let subset = !matches!(search, Search::Status);
+    let expanding = matches!(search, Search::Neighbors | Search::Radius);
+    let (min, max) = world.chunk_bounds().expect("nonempty generated fixture");
+    let ticks = |x: i32, z: i32| (193 * i64::from(x) + 317 * i64::from(z)).rem_euclid(12000);
     let mut expected_mask = Selection::default();
     let total = if subset {
         for (&region, occupied) in &world.regions {
@@ -444,9 +454,14 @@ async fn filter_searches(
                     // The fixture fills every Z. Growing x < -128 by
                     // 128 chunks reaches x = -1 everywhere and stops.
                     Search::Radius => x < 0,
-                    Search::Combined => {
-                        (193 * i64::from(x) + 317 * i64::from(z)).rem_euclid(12000) < 6000
-                    }
+                    Search::Neighbors => [(x, z), (x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)]
+                        .into_iter()
+                        .any(|(a, b)| {
+                            (min.0..=max.0).contains(&a)
+                                && (min.1..=max.1).contains(&b)
+                                && ticks(a, b) < 1200
+                        }),
+                    Search::Combined => ticks(x, z) < 6000,
                     Search::Status => unreachable!(),
                 };
                 selected.set(i, include);
@@ -504,14 +519,14 @@ async fn filter_searches(
         let (start, progress) = cx.update_window(handle, |root, win, cx| {
             let studio = root.downcast::<Studio>().unwrap();
             studio.update(cx, |s, cx| {
-                if matches!(search, Search::Radius) {
-                    s.filter.radius = "128".into();
-                    s.filter.query = if select {
-                        "xPos < -128"
-                    } else {
-                        "xPos < -128 AND xPos >= -128"
-                    }
-                    .into();
+                if expanding {
+                    let (radius, query, reset) = match search {
+                        Search::Neighbors => ("1", "InhabitedTime < 1200", "InhabitedTime < 0"),
+                        Search::Radius => ("128", "xPos < -128", "xPos < -128 AND xPos >= -128"),
+                        _ => unreachable!(),
+                    };
+                    s.filter.radius = radius.into();
+                    s.filter.query = if select { query } else { reset }.into();
                     return;
                 }
                 if matches!(search, Search::Coordinates) {
@@ -591,7 +606,7 @@ async fn filter_searches(
         println!("run {run} selected={expected} bytes={bytes} latency_ms={ms:.2} hash={hash}");
         // For radius searches the empty runs only reset the map. Time
         // the five cached expansions separately from those resets.
-        if run >= WARMUPS && (select || !matches!(search, Search::Radius)) {
+        if run >= WARMUPS && (select || !expanding) {
             warm.push(ms);
         }
     }

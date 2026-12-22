@@ -102,28 +102,34 @@ impl Mask {
             return;
         }
 
-        let mut parts = [Self::default(); 4];
-        for (i, pair) in self.0.into_iter().enumerate() {
-            if pair == 0 {
-                continue;
-            }
-            for half in 0..2 {
-                let row = (pair >> (half * 32)) as u32;
-                let moved = u64::from(row) << sx;
-                let z = i * 2 + half + sz;
-                let left = (z >> 5) * 2;
-                let word = (z & 31) / 2;
-                let shift = (z & 1) * 32;
-                parts[left].0[word] |= (moved & 0xffff_ffff) << shift;
-                parts[left + 1].0[word] |= (moved >> 32) << shift;
-            }
+        // Place all 32 rows at their destination Z first. Splitting at row 32
+        // handles the region boundary, including an odd shift between words.
+        let mut rows = [0u32; 64];
+        let (pairs, _) = rows[sz..sz + 32].as_chunks_mut::<2>();
+        for (pair, word) in pairs.iter_mut().zip(self.0) {
+            *pair = [word as u32, (word >> 32) as u32];
         }
-        for (index, part) in parts.into_iter().enumerate() {
-            if !part.is_empty() {
-                visit(
-                    Region(base.0 + (index & 1) as i32, base.1 + (index >> 1) as i32),
-                    part,
-                );
+
+        // The low sx bits in each destination row come from its western
+        // neighbor. Mask both halves of a word to shift two rows at a time.
+        let low = (1u64 << sx) - 1;
+        let carry = low | (low << 32);
+        let height = if sz == 0 { 32 } else { 64 };
+        let (bands, _) = rows[..height].as_chunks::<32>();
+        for (dz, band) in bands.iter().enumerate() {
+            let words: [u64; 16] = std::array::from_fn(|i| {
+                u64::from(band[i * 2]) | (u64::from(band[i * 2 + 1]) << 32)
+            });
+            let z = base.1 + dz as i32;
+            let west = Self(words.map(|w| (w << sx) & !carry));
+            if !west.is_empty() {
+                visit(Region(base.0, z), west);
+            }
+            if sx != 0 {
+                let east = Self(words.map(|w| (w >> (32 - sx)) & carry));
+                if !east.is_empty() {
+                    visit(Region(base.0 + 1, z), east);
+                }
             }
         }
     }

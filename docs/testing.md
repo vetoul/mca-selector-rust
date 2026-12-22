@@ -32,6 +32,7 @@ Use the same command with these test names. Each checks the selected chunks inde
 |---|---|
 | `search_combined_filters` | Combine `InhabitedTime` and `Status`. |
 | `search_stored_coordinates` | Alternate a rectangle and an empty selection using `xPos` and `zPos`. |
+| `search_radius_one` | Expand `InhabitedTime < 1200` by one chunk. Verify the center and four neighbors against the fixture formula, clipped to generated chunks. |
 | `search_radius` | Grow `xPos < -128` by 128 chunks. The highlight must stop at x = −1. The median includes five cached expansions through redraw and excludes the empty resets. |
 
 For a CLI comparison, add `-Radius 128` to a [selection benchmark](benchmarks.md#position-filters-after-preview-17). Use `cargo test --release --locked --test core selection_expansion` to check the disc boundary, distant regions and cancellation. The `filter_index` tests cover damaged records and incomplete, cancelled or restricted reads.

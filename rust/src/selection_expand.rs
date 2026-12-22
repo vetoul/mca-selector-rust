@@ -102,15 +102,39 @@ fn append(spans: &mut Vec<Span>, left: i32, right: i32) {
 // At radius one the disc is a cross. Move entire masks at once even
 // when every other chunk is selected.
 fn grow_one(input: &Selection, active: impl Fn() -> bool) -> Result<Selection> {
-    let mut out = input.clone();
-    for (&region, mask) in &input.regions {
-        ensure!(active(), "Expansion cancelled");
-        for offset in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-            mask.translated(region, offset, |pos, part| {
-                let dest = out.regions.entry(pos).or_default();
-                *dest = dest.union(part);
-            });
+    let mut out = Selection::default();
+    let mut add = |region, mask: Mask| {
+        if !mask.is_empty() {
+            let dest = out.regions.entry(region).or_default();
+            *dest = dest.union(mask);
         }
+    };
+
+    // Each word holds two 32-bit rows. Exclude the first column before a
+    // westward shift and after an eastward shift so rows never wrap.
+    const FIRST: u64 = 0x0000_0001_0000_0001;
+    for (&region, &Mask(words)) in &input.regions {
+        ensure!(active(), "Expansion cancelled");
+        let Region(x, z) = region;
+        let mut inside =
+            words.map(|w| w | ((w & !FIRST) >> 1) | ((w << 1) & !FIRST) | w.rotate_left(32));
+        // The rotation covers vertical neighbors within each word.
+        // Copy bordering rows between consecutive words as well.
+        for i in 1..16 {
+            inside[i] |= words[i - 1] >> 32;
+            inside[i - 1] |= words[i] << 32;
+        }
+        add(region, Mask(inside));
+
+        // Only the four outer edges can affect neighboring regions.
+        add(Region(x - 1, z), Mask(words.map(|w| (w & FIRST) << 31)));
+        add(Region(x + 1, z), Mask(words.map(|w| (w >> 31) & FIRST)));
+        let mut north = Mask::default();
+        north.0[15] = words[0] << 32;
+        add(Region(x, z - 1), north);
+        let mut south = Mask::default();
+        south.0[0] = words[15] >> 32;
+        add(Region(x, z + 1), south);
     }
     Ok(out)
 }
