@@ -140,6 +140,16 @@ impl Studio {
                 ))
                 .child(button(
                     cx,
+                    "Swap with structure links",
+                    Action::Job(Command::SwapLinked),
+                    false,
+                ))
+                .child(hint(
+                    "Also updates links in nearby chunks. Their blocks stay in place.",
+                ))
+                .child(divider())
+                .child(button(
+                    cx,
                     if self.count == 0 {
                         "Compact world"
                     } else {

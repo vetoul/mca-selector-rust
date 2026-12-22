@@ -58,7 +58,7 @@ fn links<'a, S: Deserialize<'a>>(data: &'a [u8]) -> Result<Option<Links<S>>> {
 
 impl Index {
     fn start(&mut self, name: &str, id: Option<&str>, here: i64) -> bool {
-        if id.is_none_or(|id| id.is_empty() || id == "INVALID") {
+        if !super::active_start(id) {
             return false;
         }
         // Join on the container key. Different variants can share an ID.

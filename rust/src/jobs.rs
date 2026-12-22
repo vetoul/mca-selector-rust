@@ -260,6 +260,7 @@ pub enum Command {
     Compact,
     Warm,
     Swap,
+    SwapLinked,
     Change(ChangeScope),
 }
 
@@ -306,7 +307,7 @@ impl Command {
             Self::Export => "Copying selected chunks…",
             Self::Source => "Reading import source…",
             Self::Paste => "Importing to a new copy…",
-            Self::Swap => "Swapping chunks in a new copy…",
+            Self::Swap | Self::SwapLinked => "Swapping chunks in a new copy…",
             Self::Compact => "Repacking the world…",
             Self::Warm => "Caching terrain…",
             Self::Change(_) => "Applying changes to a new copy…",
@@ -524,7 +525,7 @@ pub fn run(
             tr("Regions rendered")
         )));
     }
-    if matches!(action, Command::Swap) {
+    if matches!(action, Command::Swap | Command::SwapLinked) {
         anyhow::ensure!(count == 2, "Select exactly two existing chunks to swap");
     } else if matches!(action, Command::Paste) {
         anyhow::ensure!(
@@ -595,11 +596,11 @@ pub fn run(
             ))
             .set_file_name(tr("Edited world"))
             .save_file(),
-        Command::Paste | Command::Swap | Command::Compact => dialog
+        Command::Paste | Command::Swap | Command::SwapLinked | Command::Compact => dialog
             .set_title(tr("Save as a new world outside the original"))
             .set_file_name(match action {
                 Command::Paste => tr("Imported world"),
-                Command::Swap => tr("Swapped world"),
+                Command::Swap | Command::SwapLinked => tr("Swapped world"),
                 _ => tr("Compacted world"),
             })
             .save_file(),
@@ -650,6 +651,7 @@ pub fn run(
             &path,
         )?,
         Command::Swap => job.save_copy(&w, &selection, Edit::Swap, &path)?,
+        Command::SwapLinked => job.save_copy(&w, &selection, Edit::SwapLinked, &path)?,
         Command::Compact => {
             let all = Selection {
                 inverted: true,

@@ -26,6 +26,9 @@ pub(crate) use terrain_actors::skip_terrain_actors;
 #[path = "array_payload.rs"]
 mod array_payload;
 pub(crate) use array_payload::array_payload;
+#[path = "reference_table.rs"]
+mod reference_table;
+pub(crate) use reference_table::{ReferenceTable, References};
 #[path = "counters.rs"]
 mod counters;
 pub(crate) use counters::{CounterEdit, edit_counters};

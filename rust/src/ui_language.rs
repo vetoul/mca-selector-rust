@@ -515,6 +515,7 @@ mod tests {
                 Command::Compact,
                 Command::Warm,
                 Command::Swap,
+                Command::SwapLinked,
                 Command::Change(ChangeScope::Selected),
                 Command::Change(ChangeScope::Dimension),
             ] {
@@ -533,6 +534,8 @@ mod tests {
                 "Enter a radius above zero to grow the selection",
                 "No chunks matched the filter",
                 "Select exactly two existing chunks to swap",
+                "Swap with structure links",
+                "Also updates links in nearby chunks. Their blocks stay in place.",
                 "Select exactly one existing chunk to inspect",
                 "Place copied chunks on the map first",
                 "Using factory defaults",

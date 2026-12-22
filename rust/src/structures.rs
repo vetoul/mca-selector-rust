@@ -113,6 +113,25 @@ pub(crate) fn references(data: &[u8]) -> Result<HashSet<String>> {
         .collect())
 }
 
+fn active_start(id: Option<&str>) -> bool {
+    id.is_some_and(|id| !id.is_empty() && id != "INVALID")
+}
+
+/// References identify the entry key. Several variants can share the same id.
+pub(crate) fn start_keys(data: &[u8]) -> Result<HashSet<String>> {
+    let root: Root<Points> = fastnbt::from_bytes(data)?;
+    Ok(root
+        .level
+        .and_then(|b| b.structures)
+        .or(root.structures)
+        .and_then(|s| s.starts)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(_, start)| active_start(start.id.as_deref()))
+        .map(|(key, _)| canonical(&key))
+        .collect())
+}
+
 pub(crate) fn starts(data: &[u8]) -> Result<Vec<String>> {
     let root: Root<Points> = fastnbt::from_bytes(data)?;
     let legacy = root.level.is_some();

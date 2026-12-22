@@ -19,6 +19,8 @@ use std::{
 
 #[path = "layer_writer.rs"]
 mod layer_writer;
+#[path = "structure_swap.rs"]
+mod structure_swap;
 pub use crate::write_progress::{Phase, WriteProgress};
 
 pub enum Edit<'a> {
@@ -37,6 +39,8 @@ pub enum Edit<'a> {
         sections: Option<&'a Sections>,
     },
     Swap,
+    /// Move recorded structure footprints, including links in neighboring terrain.
+    SwapLinked,
     Change(&'a Changes),
     Tags(&'a crate::tags::Document),
 }
@@ -163,6 +167,7 @@ struct Inputs<'a> {
     selection: &'a Selection,
     edit: &'a Edit<'a>,
     transfer: Option<&'a Transfer<'a>>,
+    links: Option<&'a structure_swap::Plan>,
     progress: &'a WriteProgress,
 }
 
@@ -172,8 +177,10 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
         selection,
         edit,
         transfer,
+        links,
         progress,
     } = *input;
+    let links = links.filter(|_| layer == "region");
     let selected = selection.mask(r);
     if matches!(edit, Edit::Export) && selected.is_empty() {
         return Ok(None);
@@ -186,11 +193,14 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
             mask(&base).intersect(selected).is_empty() || !changes.applies_to(layer)
         }
         Edit::Delete => mask(&base).intersect(selected).is_empty(),
-        Edit::Import { .. } | Edit::Paste { .. } | Edit::Swap => transfer
-            .context("Missing transfer plan")?
-            .targets
-            .mask(r)
-            .is_empty(),
+        Edit::Import { .. } | Edit::Paste { .. } | Edit::Swap | Edit::SwapLinked => {
+            transfer
+                .context("Missing transfer plan")?
+                .targets
+                .mask(r)
+                .is_empty()
+                && !links.is_some_and(|plan| plan.touches(r))
+        }
         Edit::Tags(document) => {
             Region::at(document.x, document.z).0 != r
                 || document
@@ -351,6 +361,9 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
                 existing,
                 transfer,
             )?;
+            if let Some(plan) = links {
+                plan.apply(destination, &mut nbt)?;
+            }
             writer.encode(&mut buf, &nbt, codec)?;
             new_record = true;
         } else if slots[i].is_some() && identities.contains(i) {
@@ -358,6 +371,12 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
             let plan = transfer.context("missing entity identity plan")?;
             if let Some(rewritten) = plan.remap_identities(&nbt)? {
                 writer.encode(&mut buf, &rewritten, codec)?;
+                new_record = true;
+            }
+        } else if let Some(plan) = links.filter(|plan| plan.contains(destination)) {
+            let codec = reader.decode(j, &mut buf, &mut nbt)?;
+            if plan.apply(destination, &mut nbt)? {
+                writer.encode(&mut buf, &nbt, codec)?;
                 new_record = true;
             }
         } else if let Some(changes) = change.filter(|c| c.needs_nbt(layer)) {
@@ -546,7 +565,7 @@ fn apply_inner(
         document.validate_source(world)?;
     }
     let transfer = match &edit {
-        Edit::Swap => Some(Transfer::swap(world, selection)?),
+        Edit::Swap | Edit::SwapLinked => Some(Transfer::swap(world, selection)?),
         Edit::Import { source, overwrite }
         | Edit::Paste {
             source, overwrite, ..
@@ -575,6 +594,14 @@ fn apply_inner(
             Some(plan)
         }
         _ => None,
+    };
+    let links = if matches!(edit, Edit::SwapLinked) {
+        Some(structure_swap::Plan::prepare(
+            transfer.as_ref().context("missing swap")?,
+            progress,
+        )?)
+    } else {
+        None
     };
     progress.check()?;
     let stage = crate::output::Output::new(world, output, &parent, paths)?;
@@ -609,6 +636,7 @@ fn apply_inner(
         selection,
         edit: &edit,
         transfer: transfer.as_ref(),
+        links: links.as_ref(),
         progress,
     };
     for (i, layer) in LAYERS.into_iter().enumerate() {

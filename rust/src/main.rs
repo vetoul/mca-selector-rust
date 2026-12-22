@@ -141,6 +141,9 @@ struct Args {
     /// Expand matches by a radius of 0 to 128 chunks.
     #[arg(long, short, default_value_t = 0)]
     radius: i32,
+    /// In swap mode, move structure links in neighboring chunks with their starts.
+    #[arg(long, requires = "mode")]
+    move_structure_references: bool,
     /// In select mode only, add all chunks linked via matching structure starts.
     #[arg(long, requires = "mode")]
     include_structures: bool,
@@ -295,6 +298,10 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
     anyhow::ensure!(
         args.blocks_per_pixel.is_none() || args.mode == Some(Mode::Image),
         "--blocks-per-pixel requires image mode"
+    );
+    anyhow::ensure!(
+        !args.move_structure_references || args.mode == Some(Mode::Swap),
+        "--move-structure-references requires swap mode"
     );
     anyhow::ensure!(
         !(args.include_structures
@@ -692,7 +699,14 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
             },
             output()?,
         )?,
-        Some(Mode::Swap) => apply(&world, &selected, Edit::Swap, output()?)?,
+        Some(Mode::Swap) => {
+            let edit = if args.move_structure_references {
+                Edit::SwapLinked
+            } else {
+                Edit::Swap
+            };
+            apply(&world, &selected, edit, output()?)?;
+        }
         Some(Mode::Change) => {
             let target = output()?;
             let fields = args.fields.as_deref().context("--fields required")?;

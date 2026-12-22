@@ -179,6 +179,7 @@ def verify_connected(exe, src, work):
             references.extend((slot, (name, int(i))) for i in ids)
     links = [{src_slot, starts[key]} for src_slot, key in references if key in starts]
     assert links
+    verify_swaps(exe, src, work, starts, references)
 
     def row(slot):
         return f"0;0;{slot % 32};{slot // 32}"
@@ -199,6 +200,79 @@ def verify_connected(exe, src, work):
     reject = subprocess.run([exe.resolve(), "-m", "change", "-w", src, "--include-structure-pieces",
                              "--fields", "InhabitedTime=7", "-o", dest], capture_output=True)
     assert reject.returncode and b"require select mode" in reject.stderr and not dest.exists()
+
+
+def verify_swaps(exe, src, work, starts, references):
+    """Compare every resulting link with the original footprint in X/Z space."""
+    def point(i):
+        return i % 32, i // 32
+
+    def without_links(chunk):
+        fields = chunk.get("structures", {})
+        fields.pop("References", None)
+        if not fields:
+            chunk.pop("structures", None)
+        stream = io.BytesIO()
+        chunk.write(stream)
+        return stream.getvalue()
+
+    before = {point(i): (stamp, raw) for i, stamp, raw in records(src / REGION)}
+    original = {(point(i), name, ref) for i, (name, ref) in references}
+    assert len(original) == len(references)
+    pairs = [(245, 623), (601, 537), (184, 354), (366, 645), (294, 396)]
+    assert set(starts.values()) == {i for pair in pairs for i in pair} - {396}
+    moved = patched = intact = 0
+    for a, b in pairs:
+        output = work / f"swap-{a}-{b}"
+        csv = work / "pair.csv"
+        csv.write_text("".join(f"0;0;{x};{z}\n" for x, z in [point(a), point(b)]))
+        subprocess.run([exe.resolve(), "-m", "swap", "--move-structure-references",
+                        "-w", src, "-s", csv, "-o", output], check=True, stdout=subprocess.DEVNULL)
+        swap = {point(a): point(b), point(b): point(a)}
+        expected = set()
+        for here, name, ref in original:
+            slot = starts.get((name, ref))
+            if slot in (a, b):
+                start = point(slot)
+                dx, dz = here[0] - start[0], here[1] - start[1]
+                assert max(abs(dx), abs(dz)) <= 8
+                x, z = swap[start]
+                here = x + dx, z + dz
+                ref = (z << 32) | x
+                if here not in before:
+                    continue
+                moved += 1
+            expected.add((here, name, ref))
+        changed = {here for here, _, _ in original ^ expected}
+        seen, actual = set(), []
+        for i, stamp, raw in records(output / REGION):
+            here = point(i)
+            seen.add(here)
+            old_stamp, old_raw = before[swap.get(here, here)]
+            assert stamp == old_stamp
+            if here not in changed and here not in swap:
+                assert raw == old_raw, (a, b, here)
+                intact += 1
+                continue
+            chunk = parse(raw)
+            structures = chunk.get("structures", {})
+            for key, ids in structures.get("References", {}).items():
+                actual.extend((here, key, int(ref)) for ref in ids)
+            if here in swap:
+                assert (chunk["xPos"], chunk["zPos"]) == here
+                old = parse(old_raw)
+                assert structures.get("starts", {}).keys() == old.get("structures", {}).get("starts", {}).keys()
+                for start in structures.get("starts", {}).values():
+                    if start.get("id") != "INVALID":
+                        assert (start["ChunkX"], start["ChunkZ"]) == here
+            else:
+                assert without_links(chunk) == without_links(parse(old_raw)), (a, b, here)
+                patched += 1
+        assert seen == before.keys()
+        affected = changed | swap.keys()
+        assert sorted(actual) == sorted(row for row in expected if row[0] in affected)
+    assert moved and patched
+    print(f"Verified {len(pairs)} linked swaps, {moved} moved links, {patched} neighbors, {intact} intact records")
 
 
 def exercise_exclusion(exe, src, work, row, occupied, links):

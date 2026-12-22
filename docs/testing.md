@@ -4,7 +4,7 @@
 
 ## Known limitations
 
-Independent checks include Java 2.9 CSV comparisons, cross-codec reads, renderer pixel comparisons, malformed regions, external records, staged outputs and cross-dimension preservation. The executable is a preview. Known gaps include references in chunks outside the edited selection, Groovy scripts tied to Java desktop state, some older block and biome mappings, complete localization and broad real-save testing. Do not use it as the only copy of a world.
+Independent checks include Java 2.9 CSV comparisons, cross-codec reads, renderer pixel comparisons, malformed regions, external records, staged outputs and cross-dimension preservation. The executable is a preview. Known gaps include structure links outside imports and deletions, Groovy scripts tied to Java desktop state, some older block and biome mappings, complete localization and broad real-save testing. Do not use it as the only copy of a world.
 
 ## Desktop workflows
 
@@ -107,6 +107,8 @@ The unrestricted `FixHeightmaps` checks compare compressed records and timestamp
 The Cargo suite checks malformed compression, invalid NBT and missing external payloads at all five terrain resolutions. It verifies that only unreadable slots get a red cross, that SQLite receives no partial tiles and that PNG export fails without publishing a file. Run `cargo test --release --locked --test render` to repeat these checks.
 
 The Cargo suite uses synthetic fixtures. For an independent check with the [FastAnvil 1.19.4 fixture](https://github.com/owengage/fastnbt/blob/60c7ee0de70c7ce6bfffc553fe372f834c3b32e9/fastanvil/resources/1.19.4.mca), install Python 3.10+, NumPy and nbtlib 2.0.4, then run `python scripts/validate_anvil.py "target/package/MCA Selector/mca-selector-cli.exe" PATH_TO_1.19.4.mca`. The script checks the fixture digest, operates on temporary copies and verifies the saved blocks and properties, untouched chunks, timestamps, heightmap idempotence, structure references and all nine start positions. An independent check compares selection expansion from 52 seeds using only references and 185 seeds with piece bounds enabled. It tests all 465 piece boxes against the generated columns. The largest connected group grows from 33 to 74 chunks. Another 60 cases start with ordinary and inverted CSVs. The verifier repeatedly removes endpoints of split links until none remain and compares that result with **Deselect partial structures**. The script also checks 288 structure pieces, six entrances and 44 references in a partial underground transfer.
+
+For [linked swaps](cli.md#import-and-swap), the same script calculates the expected links in each destination from the original coordinates. Five swaps exercise all nine structure starts, moving 55 links. The reader checks all 88 changed neighbors outside their reference tables and compares 3,282 untouched records byte for byte across the five outputs. Run `cargo test --release --locked --test structure_swap --test relocation` for negative coordinates, overlapping links, legacy structures, external records, missing terrain, invalid arrays and ordinary swaps.
 
 Use `scripts/OverlayOracle.java` to compare sums against unmodified 2.9 on a terrain-only test fixture. With a JDK, the 2.9 JAR and JavaFX on Windows, run the following from the checkout. Use the same JavaFX module path as the image benchmarks.
 
