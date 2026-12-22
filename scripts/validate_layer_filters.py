@@ -131,6 +131,28 @@ def cases(player):
     }
 
 
+def searches(player, scope):
+    expected = cases(player)
+    for query, hits in expected.items():
+        yield query, hits, []
+
+    # Force short read-ahead windows on all three layers. Include a vacant
+    # slot and some entity and POI records with no corresponding terrain.
+    included = {(x, 0) for x in (1, 2, 4, 5, 6, 7, 8, 10, 11, 32, 35, 36, 37, 38, 39, 40, 43, 54)}
+    scope.write_text("".join(f"{x // 32};0;{x};0\n" for x, _ in sorted(included)), encoding="utf-8")
+    for query in (
+        "Compression = GZIP",
+        "Compression = ZLIB",
+        "Compression = ZLIB OR InhabitedTime >= 1000",
+        "#Entities > 0",
+        "Entities contains pig",
+        "Compression = GZIP AND Entities contains pig",
+        "!(Compression = GZIP OR #Entities = 0)",
+        "InhabitedTime > 0 AND Entities contains pig",
+    ):
+        yield query, expected[query] & included, ["--selection", scope]
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Run with assertions enabled")
@@ -151,15 +173,15 @@ def main():
         world = root / "sparse"
         originals = create(world, mixed_statuses=True)
         player = player_cases(world, originals)
-        for i, (query, expected) in enumerate(cases(player).items()):
+        for i, (query, expected, limit) in enumerate(searches(player, root / "scope.csv")):
             for name, cmd in tools.items():
                 output = root / f"{name}{i}.csv"
                 expr = query.replace(player, "@world") if name == "Rust-12" else query
-                run(*cmd, "-m", "select", "-w", world, "-q", expr, "-o", output)
+                run(*cmd, "-m", "select", "-w", world, "-q", expr, *limit, "-o", output)
                 assert output.is_file(), (name, query, "missing CSV")
                 actual = coordinates(output)
                 assert expected == actual, (name, query, len(actual), sorted(expected ^ actual)[:10])
-            print(query, len(expected), "coordinates matched", flush=True)
+            print("Scoped" if limit else "All", query, len(expected), "coordinates matched", flush=True)
         for path, data in originals.items():
             assert path.read_bytes() == data, path
 

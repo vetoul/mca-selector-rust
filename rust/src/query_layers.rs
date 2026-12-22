@@ -16,15 +16,22 @@ pub(super) struct Sidecar<'a> {
     world: &'a World,
     region: Region,
     name: &'static str,
+    within: &'a Mask,
     file: Option<Option<Reader>>,
 }
 
 impl<'a> Sidecar<'a> {
-    pub(super) fn new(world: &'a World, region: Region, name: &'static str) -> Self {
+    pub(super) fn new(
+        world: &'a World,
+        region: Region,
+        name: &'static str,
+        within: &'a Mask,
+    ) -> Self {
         Self {
             world,
             region,
             name,
+            within,
             file: None,
         }
     }
@@ -32,7 +39,12 @@ impl<'a> Sidecar<'a> {
     fn open(&mut self) -> Result<Option<&mut Reader>> {
         if self.file.is_none() {
             let reader = if self.world.revision.has_region(self.name, self.region) {
-                Some(Reader::open(self.world.layers.dir(self.name), self.region)?)
+                Some(Reader::open_for_scan(
+                    self.world.layers.dir(self.name),
+                    self.region,
+                    self.within,
+                    false,
+                )?)
             } else {
                 None
             };

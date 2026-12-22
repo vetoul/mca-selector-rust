@@ -23,7 +23,7 @@ pub struct Current {
 impl Current {
     pub fn read(world: &World, selection: &Selection) -> Result<Self> {
         let (r, i) = world.single_chunk(selection)?;
-        let mut reader = Reader::open(&world.layers.region, r)?;
+        let mut reader = Reader::open_slot(&world.layers.region, r, i)?;
         ensure!(
             reader.mask.contains(i),
             "Chunk no longer available. Reload the world."

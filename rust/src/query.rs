@@ -849,8 +849,8 @@ impl Query {
                 {
                     return Ok((pos, selected));
                 }
-                let mut sidecar = layers::Sidecar::new(world, pos, "entities");
-                let mut poi_file = layers::Sidecar::new(world, pos, "poi");
+                let mut sidecar = layers::Sidecar::new(world, pos, "entities", &undecided);
+                let mut poi_file = layers::Sidecar::new(world, pos, "poi", &undecided);
                 if all_slots && mask != Mask::FULL {
                     selected = selected.union(self.vacant_slots(
                         undecided.intersect(mask.inverted()),
@@ -866,6 +866,7 @@ impl Query {
                 let mut file = Reader::open_for_scan(
                     &world.layers.region,
                     pos,
+                    &pending,
                     pending == mask && !n.timestamps,
                 )?;
                 ensure!(file.mask == mask, "Region changed. Reload the world first.");

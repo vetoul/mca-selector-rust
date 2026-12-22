@@ -37,6 +37,34 @@ struct Header {
     order: Vec<u16>,
 }
 
+impl Header {
+    /// Keep the 256 KiB window for dense scans. For sparse reads, fit the
+    /// longest run of adjacent selected records, in file order. Distant
+    /// records should not each fetch a whole window of unrelated chunks.
+    fn read_ahead(&self, within: &Mask) -> usize {
+        const WINDOW: u32 = 64;
+        if within.len() >= WINDOW {
+            return WINDOW as usize * SECTOR;
+        }
+        let (mut end, mut run, mut longest) = (0, 0, 1);
+        for &i in &self.order {
+            let i = usize::from(i);
+            if !within.contains(i) {
+                continue;
+            }
+            let slot = self.slots[i];
+            if slot.sector != end {
+                run = 0;
+            }
+            let size = u32::from(slot.sectors);
+            end = slot.sector + size;
+            run += size;
+            longest = longest.max(run);
+        }
+        longest.min(WINDOW) as usize * SECTOR
+    }
+}
+
 pub struct Reader {
     pub pos: Region,
     pub path: PathBuf,
@@ -64,16 +92,41 @@ pub(crate) enum Timestamps<'a> {
 
 impl Reader {
     pub fn open(dir: &Path, pos: Region) -> Result<Self> {
-        Self::open_for_scan(dir, pos, false)
+        Self::open_for_scan(dir, pos, &Mask::FULL, false)
     }
 
-    // Hints are limited to whole-region, physical-order scans. Header-only
-    // indexing and sparse or random readers retain ordinary cache behavior.
-    pub(crate) fn open_for_scan(dir: &Path, pos: Region, sequential: bool) -> Result<Self> {
-        let path = dir.join(pos.name());
-        Self::open_file(&path, pos, sequential)
-            .with_context(|| format!("reading {}", path.display()))
+    pub(crate) fn open_slot(dir: &Path, pos: Region, index: usize) -> Result<Self> {
+        ensure!(index < 1024, "slot out of range");
+        let mut one = Mask::default();
+        one.set(index, true);
+        Self::open_for_scan(dir, pos, &one, false)
     }
+
+    /// `within` sizes read-ahead only. Validate the entire location table
+    /// even if the caller plans to read just one record.
+    pub(crate) fn open_for_scan(
+        dir: &Path,
+        pos: Region,
+        within: &Mask,
+        sequential: bool,
+    ) -> Result<Self> {
+        let path = dir.join(pos.name());
+        let (file, header) = Self::read_header(&path, sequential)
+            .with_context(|| format!("reading {}", path.display()))?;
+        let capacity = header.read_ahead(within);
+        let Header { mask, slots, order } = header;
+        Ok(Self {
+            pos,
+            path,
+            mask,
+            slots,
+            order,
+            file: std::io::BufReader::with_capacity(capacity, file),
+            cursor: 8192,
+            decoder: None,
+        })
+    }
+
     fn read_header(path: &Path, sequential: bool) -> Result<(File, Header)> {
         let mut options = File::options();
         #[cfg(windows)]
@@ -87,20 +140,6 @@ impl Reader {
         let mut file = options.read(true).open(path)?;
         let header = Self::header(&mut file)?;
         Ok((file, header))
-    }
-    fn open_file(path: &Path, pos: Region, sequential: bool) -> Result<Self> {
-        let (file, header) = Self::read_header(path, sequential)?;
-        let Header { mask, slots, order } = header;
-        Ok(Self {
-            pos,
-            path: path.to_owned(),
-            mask,
-            slots,
-            order,
-            file: std::io::BufReader::with_capacity(256 * 1024, file),
-            cursor: 8192,
-            decoder: None,
-        })
     }
 
     /// Read back a freshly sealed region without reopening it by path.
@@ -727,6 +766,41 @@ mod tests {
             assert_eq!(out, *data);
             assert_eq!(buf[..raw.len()], *raw);
             assert_eq!(buf.len(), raw.len().next_multiple_of(SECTOR));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn sparse_read_ahead_follows_physical_runs_without_limiting_access() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let pos = Region(2, -1);
+        let mut writer = Writer::create(&temp.path().join(pos.name()))?;
+        for (slot, sectors) in [(511, 2), (2, 1), (43, 66), (1023, 1)] {
+            let body = vec![slot as u8; sectors * SECTOR - 5];
+            writer.push(slot, 123, &encode_as(&body, 3)?)?;
+        }
+        writer.finish()?;
+        let open = |slot| Reader::open_slot(temp.path(), pos, slot);
+        assert_eq!(open(2)?.file.capacity(), SECTOR);
+        assert_eq!(open(511)?.file.capacity(), 2 * SECTOR);
+        assert_eq!(open(43)?.file.capacity(), 64 * SECTOR);
+        assert!(!open(0)?.mask.contains(0));
+        assert!(open(1024).is_err());
+        assert_eq!(Reader::open(temp.path(), pos)?.file.capacity(), 64 * SECTOR);
+
+        let mut wanted = Mask::default();
+        for slot in [2, 511, 710, 1023] {
+            wanted.set(slot, true);
+        }
+        let mut reader = Reader::open_for_scan(temp.path(), pos, &wanted, false)?;
+        assert_eq!(reader.file.capacity(), 3 * SECTOR);
+        let (mut buf, mut out) = (Vec::new(), Vec::new());
+        // Read both adjacent records, then cross the buffer in both directions.
+        for (i, size) in [(511, 2), (2, 1), (1023, 1), (43, 66), (2, 1)] {
+            assert_eq!(reader.compression(i)?, 3);
+            let (_, data) = reader.decode_view(i, &mut buf, &mut out)?;
+            assert_eq!(data.len(), size * SECTOR - 5);
+            assert!(data.iter().all(|b| *b == i as u8));
         }
         Ok(())
     }

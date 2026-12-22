@@ -411,7 +411,7 @@ impl Document {
             if name != "region" && !dir.join(r.name()).try_exists()? {
                 continue;
             }
-            let mut reader = Reader::open(dir, r)?;
+            let mut reader = Reader::open_slot(dir, r, i)?;
             if !reader.mask.contains(i) {
                 ensure!(name != "region", "chunk is no longer available");
                 continue;
