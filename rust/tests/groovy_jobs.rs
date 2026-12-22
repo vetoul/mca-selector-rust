@@ -291,17 +291,18 @@ import net.querz.mcaselector.io.mca.ChunkData
 import net.querz.mcaselector.config.ConfigProvider
 def marker = new File(ConfigProvider.WORLD.worldDirs.region.parentFile.parentFile, "started")
 marker.append('1')
-int get(ChunkData c) {
+Integer get(ChunkData c) {
     int x = c.location().getX()
     int z = c.location().getZ()
-    if (c.selected()) assert (x == 1 && z == 0) || (x == 31 && z == 23)
-    return x - 2 * z
+    if (c.selected()) assert (x == 1 && z == 0) || (x == 31 && z == 23) || (x == 7 && z == 1)
+    return x % 7 == 0 ? null : x - 2 * z
 }
 "#;
     let session = MapSession::open(&jar()?, source.into(), &world, Default::default())?;
     let mut selection = Selection::default();
     selection.set(1, 0, true);
     selection.set(31, 23, true);
+    selection.set(7, 1, true);
     for (index, (stride, smooth, high)) in [(1, false, "30"), (4, true, "15"), (16, false, "5")]
         .into_iter()
         .enumerate()
@@ -309,7 +310,7 @@ int get(ChunkData c) {
         let style =
             Overlay::parse(Metric::Script, "-35", high, Some((0.7, 0.11)))?.with_smoothing(smooth);
         let map = session.style(style.clone())?;
-        let native = style.with_data("x - 2 * z")?;
+        let native = style.with_data("if x % 7 == 0 { 0 } else { x - 2 * z }")?;
         let (a, err) = tiles.preview_at(r, Some(map.clone()), stride)?;
         let (b, _) = tiles.preview_at(r, Some(native.clone()), stride)?;
         ensure!(
@@ -318,12 +319,14 @@ int get(ChunkData c) {
         );
         let samples = a.values.unwrap();
         for (i, &value) in samples.iter().enumerate() {
-            assert_eq!(value, (i % 32) as i64 - 2 * (i / 32) as i64);
+            let x = (i % 32) as i64;
+            let z = (i / 32) as i64;
+            assert_eq!(value, if x % 7 == 0 { 0 } else { x - 2 * z });
         }
         let stats = map.statistics(&world, &selection, None)?;
         assert_eq!(
             (stats.count, stats.sum, stats.min, stats.max),
-            (2, -14, -15, 1)
+            (3, -14, -15, 1)
         );
         let save = |name: &str, overlay| -> Result<Vec<u8>> {
             let path = dir.path().join(format!("{name}{index}.png"));

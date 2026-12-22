@@ -34,6 +34,13 @@ def main():
         sparse = root / "sparse.csv"
         chunks = [(-31, -31), (-1, -1), (-1, 0), (0, -1), (0, 0), (19, 14), (20, 14), (30, 30)]
         sparse.write_text("".join(f"{x // 32};{z // 32};{x};{z}\n" for x, z in chunks), encoding="utf-8")
+        nullable = root / "signed or absent.groovy"
+        nullable.write_text("""import net.querz.mcaselector.io.mca.ChunkData
+Integer get(ChunkData c) {
+    int x = c.location().getX()
+    return x % 7 == 0 ? null : x - 2 * c.location().getZ()
+}
+""", encoding="utf-8")
         mismatch = []
         for name, selection, metric, low, high, flags in [
             ("ticks", full, "InhabitedTime", 0, 12000, []),
@@ -43,6 +50,7 @@ def main():
             ("version", full, "DataVersion", 0, 5000, []),
             ("header", full, "Timestamp", 1700000000, 1700001023, []),
             ("layer", sparse, "InhabitedTime", 0, 12000, ["--render-height", "205", "--render-layer-only"]),
+            ("nullable", full, "Script", -96, 96, []),
             ("signed", full, "Timestamp", -512, 511, []),
         ]:
             if name == "signed":
@@ -53,16 +61,30 @@ def main():
                         stream.seek(4096)
                         stream.write(times)
             images = []
-            for label, program in [("java", java), ("rust", rust)]:
+            programs = [("java", java, flags), ("rust", rust, flags)]
+            if name == "nullable":
+                # The third image is an independent control. It must also
+                # catch both implementations silently returning only zeros.
+                programs = [
+                    ("java", java, ["--overlay-data", nullable.as_posix()]),
+                    ("rust", rust, ["--trusted-groovy-jar", args.jar.resolve(),
+                                    "--overlay-script", nullable]),
+                    ("native", rust, ["--overlay-data", "if x % 7 == 0 { 0 } else { x - 2 * z }"]),
+                ]
+            for label, program, options in programs:
                 folder = root / f"{label}-{name}"
                 folder.mkdir()
                 out = folder / "overlay.png"
                 run(program, ["-m", "image", "--process-threads", "1", "-w", fixture, "-s", selection,
                               "--overlay-type", metric, "--overlay-min-value", str(low),
-                              "--overlay-max-value", str(high), *flags, "-o", out], folder)
+                              "--overlay-max-value", str(high), *options, "-o", out], folder)
                 with Image.open(out) as image:
                     images.append(image.convert("RGBA"))
-            a, b = images
+            a, b = images[:2]
+            if len(images) == 3:
+                reference = images[2]
+                if a.size != reference.size or a.tobytes() != reference.tobytes():
+                    raise AssertionError("Java nullable samples differ from explicit native zeros")
             if a.size != b.size:
                 raise AssertionError((name, a.size, b.size))
             diff = ImageChops.difference(a, b)

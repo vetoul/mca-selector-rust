@@ -146,6 +146,19 @@ def main():
             return target
 
         pick = write("filter by visits", FILTER)
+        mixed = write("boolean results", IMPORTS + """
+def filter(ChunkData data) {
+    calls.incrementAndGet()
+    if (data.region() == null) return null
+    switch (data.location().getX()) {
+        case 1: return 'true'
+        case 2: return 1
+        case 3: return true
+        default: return false
+    }
+}
+void after() { assert calls.get() == 1024 }
+""")
         change = write("change three layers", CHANGE)
         overlay = write("visitor score", OVERLAY)
         trusted = [exe, "--trusted-groovy-jar", jar]
@@ -162,6 +175,12 @@ def main():
             opts = ["--process-threads", "1", "--write-threads", "1"]
             run(*program, "-m", "select", "-w", world, "-o", csv, "--script", pick, *opts)
             assert sorted(csv.read_text().splitlines()) == ["0;0;2;7", "0;0;3;7"], label
+            # Java selects only the Boolean true. A string, a number
+            # or a missing result must never become a positive match.
+            strict = root / (label + "-booleans.csv")
+            run(*program, "-m", "select", "-w", world, "-o", strict, "--script", mixed, *opts)
+            assert strict.read_text().splitlines() == ["0;0;3;7"], label
+            print(f"{label} matched only Boolean true across 1024 callbacks", flush=True)
             edited = root / (label + " edited")
             paths = ["-w", world, "-o", edited]
             if not native:
@@ -315,6 +334,16 @@ int get(ChunkData data) {
         assert signed_total.stdout.strip() == b"-992", signed_total
         assert (terrain / REGION).read_bytes() == original
         print("Verified 129 ordered callbacks, a mid-batch error and signed 32-bit samples", flush=True)
+
+        # Null samples count as zero. Invalid non-null values still fail
+        # the export and must not publish an image with invented scores.
+        invalid = write("invalid score", """import net.querz.mcaselector.io.mca.ChunkData
+def get(ChunkData c) { return c.location().getX() == 0 ? null : '0' }
+""")
+        incomplete = root / "invalid.png"
+        expect_failure([*trusted, *image, "--overlay-type", "Script", "--overlay-script", invalid,
+                        "-o", incomplete], incomplete, b"Expected integer overlay result")
+        assert (terrain / REGION).read_bytes() == original
 
         # 2.9 predates matchesRegion. Validate this newer hook separately.
         gated = write("reject this region", IMPORTS + """

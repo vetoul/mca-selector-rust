@@ -130,12 +130,15 @@ try {
                 try {
                     if (mode == 'filter') {
                         def result = script.filter(data)
-                        if (!(result instanceof Boolean)) throw new IOException('Expected boolean filter result')
-                        results[i] = result ? 1 : 0
+                        // Match GroovyScriptEngine.test. Groovy truth would
+                        // select chunks for nonempty strings and numbers.
+                        results[i] = Boolean.TRUE.equals(result) ? 1 : 0
                     } else {
                         def result = script.get(data)
-                        if (!(result instanceof Integer)) throw new IOException('Expected integer overlay result')
-                        results[i] = result
+                        // ScriptOverlay uses zero for a missing sample.
+                        if (result == null) results[i] = 0
+                        else if (result instanceof Integer) results[i] = result
+                        else throw new IOException('Expected integer overlay result')
                     }
                 } catch (Throwable ex) {
                     failure = new IOException("Groovy ${mode} at chunk ${x},${z}: ${ex}", ex)
