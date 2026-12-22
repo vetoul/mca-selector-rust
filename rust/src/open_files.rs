@@ -234,6 +234,84 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires Windows and GPUI"]
+    fn open_region_in_the_editor_then_apply_the_startup_csv() -> Result<()> {
+        use std::time::{Duration, Instant};
+        // Keep recent worlds, settings and preview databases out of the user's profile.
+        if std::env::var_os("MCA_SELECTOR_OPEN_TEST_CHILD").is_none() {
+            let tmp = tempfile::tempdir()?;
+            let status = std::process::Command::new(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "desktop::open_files::tests::open_region_in_the_editor_then_apply_the_startup_csv",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env("LOCALAPPDATA", tmp.path())
+                .env("APPDATA", tmp.path())
+                .env("MCA_SELECTOR_OPEN_TEST_CHILD", "1")
+                .status()?;
+            ensure!(status.success() && tmp.path().join("MCA Selector/recent.sqlite").is_file());
+            return Ok(());
+        }
+        compact_layout::compact_async(None, async |cx, handle, _| {
+            let tmp = tempfile::tempdir()?;
+            let root = tmp.path().join("世界 1");
+            mca_selector::fixture::generate(&root, 1, false)?;
+            let selection = tmp.path().join("selected chunks.csv");
+            fs::write(&selection, "0;0;7;10\n0;0;8;10\n")?;
+            let mut args = crate::Args::try_parse_from([
+                "app",
+                "-m",
+                "open",
+                "--region",
+                root.join("region").to_str().unwrap(),
+                "--selection",
+                selection.to_str().unwrap(),
+                "-q",
+                "xPos < 1",
+                "-r",
+                "3",
+            ])?;
+            args.resolve_inputs()?;
+            let startup = Startup::from_args(args)?.unwrap();
+            cx.update_window(handle, |app, _, cx| {
+                app.downcast::<Studio>().unwrap().update(cx, |s, cx| {
+                    s.open_startup(startup);
+                    cx.notify();
+                });
+            })?;
+            let deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(10))
+                    .await;
+                let done = cx.update_window(handle, |app, window, cx| -> Result<bool> {
+                    window.draw(cx).clear(cx);
+                    let studio = app.downcast::<Studio>().unwrap();
+                    let s = studio.read(cx);
+                    ensure!(!s.error, "{}", s.status);
+                    if s.busy || s.ready_tiles != 1 {
+                        return Ok(false);
+                    }
+                    ensure!(s.world.as_ref().unwrap().base == root.canonicalize()?);
+                    ensure!(
+                        s.count == 2 && s.selected.contains(7, 10) && s.selected.contains(8, 10)
+                    );
+                    ensure!(
+                        s.filter.query == "xPos < 1" && s.filter.radius == "3" && s.filter.options
+                    );
+                    Ok(true)
+                })??;
+                if done {
+                    return Ok(());
+                }
+                ensure!(Instant::now() < deadline, "Editor startup timed out");
+            }
+        })
+    }
+
+    #[test]
     fn explorer_files_resolve_one_world_without_guessing_across_layers() {
         let tmp = tempfile::tempdir().unwrap();
         let world = tmp.path().join("世界 1");
