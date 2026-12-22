@@ -97,7 +97,30 @@ struct NumericRule {
     target: Arc<Target>,
     state: Option<u16>,
     variant: Option<Variant>,
+    same_block: bool,
 }
+
+// Only numeric sections treat different names as aliases. The first
+// variant is a placement default, so order can differ. Overlap alone
+// (for example birch_planks and planks) does not imply identity.
+fn numeric_aliases(from: &str, to: &str) -> bool {
+    fn states(name: &str) -> &'static [u16] {
+        // The older filters also match reserved metadata for these four
+        // blocks. Compare the registered states without changing what
+        // each filter selects or writing a new value to a reserved slot.
+        crate::legacy::variants(match name {
+            "minecraft:powered_rail" => "golden_rail",
+            "minecraft:moving_piston" => "piston_extension",
+            "minecraft:oak_door" => "wooden_door",
+            "minecraft:cobblestone_stairs" => "stone_stairs",
+            _ => name,
+        })
+    }
+    let a = states(from);
+    let b = states(to);
+    !a.is_empty() && a.len() == b.len() && a.iter().all(|v| b.contains(v))
+}
+
 struct NumericRules {
     states: Vec<Option<NumericRule>>,
     by_name: HashMap<&'static str, NumericRule>,
@@ -219,6 +242,8 @@ impl Replacements {
                         target: target.clone(),
                         state: crate::legacy::variants(&target.name).first().copied(),
                         variant: Variant::target(&target.name),
+                        same_block: target.change == BlockChange::Same
+                            || numeric_aliases(name, &target.name),
                     };
                     if let Some(kind) = Variant::named(name)
                         && (by_name.insert(kind.name(), rule.clone()).is_some()
@@ -279,7 +304,7 @@ impl Replacements {
             };
             let Some(rule) = rule else { continue };
             let target = &rule.target;
-            if target.identity() {
+            if rule.same_block && target.tile.is_none() && target.props.is_none() {
                 continue;
             }
             ensure!(
@@ -318,7 +343,7 @@ impl Replacements {
                     || stored.is_some()
                     || target.tile.is_some()
             });
-            let next = if target.change == BlockChange::Same {
+            let next = if rule.same_block {
                 // An explicit block entity by itself does not reset metadata.
                 state
             } else if let Some(kind) = variant {

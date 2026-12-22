@@ -1572,6 +1572,91 @@ fn identical_replacements_preserve_numeric_metadata_and_inventories() -> Result<
 }
 
 #[test]
+fn numeric_aliases_keep_orientations_power_piston_data_and_ticks() -> Result<()> {
+    use fastnbt::ByteArray;
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("source");
+    let mut ids = vec![0i8; 4096];
+    ids[..10].copy_from_slice(&[36, 64, 55, 90, 67, 27, 143u8 as i8, 78, 1, 5]);
+    let mut data = vec![0i8; 2048];
+    data[..5].copy_from_slice(&[0x95u8 as i8, 0x2f, 0xb7u8 as i8, 0x7d, 0x20]);
+    let old = nbt!({"DataVersion":1343,"Level":{"xPos":-1,"zPos":0,
+        "Sections":[{"Y":0i8,"Blocks":ByteArray::new(ids),"Data":ByteArray::new(data)}],
+        "TileEntities":[{"x":-16,"y":0,"z":0,"id":"minecraft:piston","blockId":1,
+            "blockData":5,"facing":5,"progress":0.5f32,"extending":1i8}],
+        "TileTicks":[{"x":-14,"y":0,"z":0,"i":"minecraft:redstone_wire","t":8},
+            {"x":-8,"y":0,"z":0,"i":"minecraft:stone","t":5}] }});
+    store(&src, "region", old.clone())?;
+    let input = fs::read(src.join("region/r.-1.0.mca"))?;
+    let pairs = [
+        ("moving_piston", "piston_extension"),
+        ("wooden_door", "oak_door"),
+        ("redstone_dust", "redstone_wire"),
+        ("portal", "nether_portal"),
+        ("stone_stairs", "cobblestone_stairs"),
+        ("powered_rail", "golden_rail"),
+        ("oak_button", "wooden_button"),
+        ("snow", "snow_layer"),
+    ];
+    for reverse in [false, true] {
+        let rules = pairs
+            .iter()
+            .map(|(a, b)| {
+                if reverse {
+                    format!("{b}={a}")
+                } else {
+                    format!("{a}={b}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let same = tmp.path().join(format!("same-{reverse}"));
+        edit(&src, &same, &format!(r#"ReplaceBlocks="{rules}""#))?;
+        assert_eq!(fs::read(same.join("region/r.-1.0.mca"))?, input);
+        let mixed = tmp.path().join(format!("mixed-{reverse}"));
+        edit(
+            &src,
+            &mixed,
+            &format!(r#"ReplaceBlocks="{rules},stone=dirt,birch_planks=planks""#),
+        )?;
+        let result = read(&mixed, "region")?;
+        let body = get(&result, "Level").unwrap();
+        let section = &list(body, "Sections")[0];
+        let Some(Value::ByteArray(ids)) = get(section, "Blocks") else {
+            panic!()
+        };
+        let Some(Value::ByteArray(meta)) = get(section, "Data") else {
+            panic!()
+        };
+        assert_eq!(&ids[..10], &[36, 64, 55, 90, 67, 27, 143u8 as i8, 78, 3, 5]);
+        assert_eq!(&meta[..5], &[0x95u8 as i8, 0x2f, 0xb7u8 as i8, 0x7d, 0]);
+        let prev = get(&old, "Level").unwrap();
+        assert_eq!(list(body, "TileEntities"), list(prev, "TileEntities"));
+        assert_eq!(list(body, "TileTicks"), &list(prev, "TileTicks")[..1]);
+    }
+    // An explicit tile replacement must still run, without resetting
+    // the piston or changing the door in the other half of the byte.
+    let template = tmp.path().join("template");
+    edit(
+        &src,
+        &template,
+        r#"ReplaceBlocks="moving_piston=piston_extension;{id:'minecraft:piston',progress:0.75f}""#,
+    )?;
+    let result = read(&template, "region")?;
+    let body = get(&result, "Level").unwrap();
+    assert_eq!(
+        list(body, "TileEntities"),
+        &[nbt!({"id":"minecraft:piston","progress":0.75f32,"x":-16,"y":0,"z":0})]
+    );
+    assert_eq!(
+        get(&list(body, "Sections")[0], "Data"),
+        get(&list(get(&old, "Level").unwrap(), "Sections")[0], "Data")
+    );
+    assert_eq!(fs::read(src.join("region/r.-1.0.mca"))?, input);
+    Ok(())
+}
+
+#[test]
 fn property_edits_keep_only_the_matching_block_entities() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let src = tmp.path().join("source");

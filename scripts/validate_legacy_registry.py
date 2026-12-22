@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import os
+from itertools import permutations
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -135,6 +136,42 @@ def check_targets(exe, targets, defaults):
         assert source.read_bytes() == original
 
 
+def check_aliases(exe, mapping, table):
+    # Ignore reserved metadata when identifying aliases. Include it in
+    # the actual chunks so a rename cannot normalize an unknown state.
+    groups = {}
+    for file in (table, table.with_name("legacy_aliases.txt")):
+        for row in file.read_text(encoding="utf8").splitlines():
+            if row.startswith("B "):
+                _, name, *values = row.split()
+                key = frozenset(v for v in map(int, values) if v in mapping)
+                assert key, name
+                groups.setdefault(key, []).append(name)
+    aliases = [(min(states) // 16, list(permutations(names, 2)))
+               for states, names in groups.items() if len(names) > 1]
+    assert len(aliases) == len({block for block, _ in aliases}) == 42
+    count = 0
+    for step in range(max(len(pairs) for _, pairs in aliases)):
+        cases = [(block, pairs[step]) for block, pairs in aliases if step < len(pairs)]
+        for offset in range(0, len(cases), 32):
+            batch = cases[offset:offset + 32]
+            states = [block * 16 + meta for block, _ in batch for meta in range(16)]
+            rules = ",".join(f"{a}={b}" for _, (a, b) in batch)
+            with TemporaryDirectory() as tmp:
+                world = Path(tmp) / "input"
+                src = world / REGION
+                src.parent.mkdir(parents=True)
+                original = make_region(states)
+                src.write_bytes(original)
+                out = world.parent / "output"
+                run(exe, "-w", world, "-m", "change", "--fields", f'ReplaceBlocks="{rules}"',
+                    "-o", out)
+                assert src.read_bytes() == original
+                assert (out / REGION).read_bytes() == original, rules
+                count += len(batch)
+    print(f"Verified {count} alias directions on {count * 16} numeric states and as many Add controls")
+
+
 def check_original(exe, mapping, blocks, client, classpath):
     original = json.loads(checked(blocks, "4ff204c27ac0d8486ad126615ac19a1609e2df41"))
     table = Path(__file__).resolve().parents[1] / "rust/data/legacy.txt"
@@ -181,6 +218,7 @@ def check_original(exe, mapping, blocks, client, classpath):
         assert result.returncode and b"overlapping numeric" in result.stderr and not out.exists()
         assert source.read_bytes() == before
     print(f"Checked {len(aliases) + len(more)} written defaults and overlapping rules")
+    check_aliases(exe, mapping, table)
 
 
 def check_states(exe, mapping):
