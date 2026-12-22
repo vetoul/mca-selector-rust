@@ -172,3 +172,68 @@ fn a_mask_change_is_detected_even_if_file_length_and_time_are_restored() -> Resu
     assert_eq!(fs::read(file)?, bytes);
     Ok(())
 }
+
+// Exercise an offline tool that writes in place, then restores the write
+// time. Use a real timestamp update in the region header, keeping occupancy
+// and the file size identical. Run on a filesystem with change timestamps.
+#[cfg(any(windows, unix))]
+#[test]
+fn restored_mtime_does_not_hide_an_edit() -> Result<()> {
+    use mca_selector::query::{FilterIndex, Progress, Query};
+    use std::{
+        io::{Seek, SeekFrom, Write},
+        sync::Arc,
+    };
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("generated");
+    let dst = tmp.path().join("output");
+    fs::create_dir_all(&src)?;
+    let change = |path: &Path, offset: u64| -> Result<()> {
+        let before = Arc::new(World::open(&src)?);
+        let cache = FilterIndex::default();
+        let filter = Query::parse("Timestamp = 7")?;
+        let select = |world| cache.select(&filter, world, None, &Progress::default());
+        let previous = select(&before)?;
+        assert!(cache.bytes() > 0);
+        let meta = path.metadata()?;
+        std::thread::sleep(Duration::from_millis(20));
+        let mut file = fs::File::options().write(true).open(path)?;
+        file.seek(SeekFrom::Start(offset))?;
+        file.write_all(&42u32.to_be_bytes())?;
+        drop(file);
+        fs::File::options()
+            .write(true)
+            .open(path)?
+            .set_modified(meta.modified()?)?;
+        assert_eq!(path.metadata()?.modified()?, meta.modified()?);
+        assert_eq!(path.metadata()?.len(), meta.len());
+        let error = select(&before).expect_err("stale index reused");
+        assert!(matches!(
+            error.downcast_ref::<WorldPathError>(),
+            Some(WorldPathError::Changed(_))
+        ));
+        let reload = Arc::new(World::open(&src)?);
+        let current = select(&reload)?;
+        assert_eq!(current, filter.run(&reload, None)?);
+        if path == src.join("region/r.-1.0.mca") {
+            assert!(previous.contains(-32, 0));
+            assert!(!current.contains(-32, 0));
+        }
+        refused(&before, Edit::Compact, &dst, path)
+    };
+    for layer in ["region", "entities", "poi"] {
+        let dir = src.join(layer);
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("r.-1.0.mca");
+        let mut region = Writer::create(&path)?;
+        region.push(0, 7, &fixture::chunk(-32, 0, false)?)?;
+        region.finish()?;
+        change(&path, 4096)?;
+        let path = dir.join("c.-32.0.mcc");
+        fs::write(&path, [0; 8])?;
+        change(&path, 0)?;
+    }
+    let level = src.join("level.dat");
+    fs::write(&level, [0; 8])?;
+    change(&level, 0)
+}

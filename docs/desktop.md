@@ -58,7 +58,9 @@ If the editor cannot open a world, detects changed files or rejects a destinatio
 
 A red cross on the terrain map means a chunk couldn’t be read. Hover over the cross for its coordinates. The status bar gives the count for the affected region and the first error. At low zoom, zoom in to see the crosses. If an external chunk file was missing, restore it on a disposable copy and press **F5**. This preview does not repair the world. Invalid region headers can still prevent opening the world.
 
-When the world opens, the editor records the size and modification time of `level.dat` and the active dimension’s terrain, entity and POI region files, including external chunk files. World edits and exports recheck this information before staging and before publishing. Imports check both worlds. A changed terrain chunk mask also stops the operation when the region is read. If a change is reported, close other editors, reload with **F5** and review the selection. These checks can miss writes that preserve metadata and the same occupied slots. They cannot prevent concurrent writes.
+When you open a world, the editor records the size and modification time of `level.dat` and the active dimension’s terrain, entity and POI files, including external chunks. On NTFS it also checks the file’s change time. This helps detect edits even if another program restores the original modification time. A file attribute change can also trigger a reload request.
+
+Before staging and publishing an edited world or exporting chunks, the editor checks the files again. Imports check both worlds. A change to the occupied terrain slots also stops the operation when the region is read. Close other editors, press **F5** to reload and review your selection. These checks cannot prevent concurrent writes and can miss edits if the filesystem reports identical metadata and the same occupied slots.
 
 When copying large files such as other dimensions or mod data, the status bar shows MiB for each file of at least 16 MiB. Esc can interrupt a copy while the file is still being transferred.
 

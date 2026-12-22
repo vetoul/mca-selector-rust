@@ -814,3 +814,50 @@ fn all_unreadable_slots_are_distinct_from_empty_or_invalid_regions() -> Result<(
     assert!(tiles.preview_at(Region(2, 0), None, 16).is_err());
     Ok(())
 }
+
+#[cfg(any(windows, unix))]
+#[test]
+fn restored_mtime_invalidates_detail_and_overview_tiles() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    fs::create_dir(root.join("region"))?;
+    let path = root.join("region/r.0.0.mca");
+    let color = |file: &std::path::Path, name: &str| -> Result<()> {
+        let mut w = Writer::create(file)?;
+        let chunk = fastnbt::nbt!({"DataVersion":3465,"xPos":0,"zPos":0,"yPos":0,
+            "sections":[{"Y":0i8, "block_states":{"palette":[{"Name":name}]},
+                        "biomes":{"palette":["minecraft:plains"]}}]});
+        w.push(0, 7, &encode(&fastnbt::to_bytes(&chunk)?)?)?;
+        w.finish()?;
+        Ok(())
+    };
+    color(&path, "minecraft:stone")?;
+    let meta = path.metadata()?;
+    let db = root.join("db");
+    let sample = |db: &std::path::Path| -> Result<Vec<Vec<u8>>> {
+        let tiles = Tiles::open(root, db, Display::default())?;
+        [1, 16]
+            .into_iter()
+            .map(|stride| {
+                let image = tiles.render_at(Region(0, 0), None, stride)?;
+                Ok(image.pixels[..4].to_vec())
+            })
+            .collect()
+    };
+    let stone = sample(&db)?;
+    assert_eq!(stone, sample(&db)?);
+    let tmp_file = root.join("replacement");
+    color(&tmp_file, "minecraft:sand")?;
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(&path, fs::read(tmp_file)?)?;
+    fs::File::options()
+        .write(true)
+        .open(&path)?
+        .set_modified(meta.modified()?)?;
+    assert_eq!(meta.len(), path.metadata()?.len());
+    assert_eq!(meta.modified()?, path.metadata()?.modified()?);
+    let expected = sample(&root.join("fresh"))?;
+    assert!(stone.iter().zip(&expected).all(|(old, new)| old != new));
+    assert_eq!(sample(&db)?, expected);
+    Ok(())
+}

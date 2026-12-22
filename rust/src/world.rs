@@ -14,7 +14,7 @@ use std::{
 #[path = "revision.rs"]
 mod revision;
 pub use revision::Revision;
-pub(crate) use revision::external_coords;
+pub(crate) use revision::{external_coords, fingerprint};
 
 /// Keep validation failures distinct from paths and arbitrary I/O messages.
 /// The desktop can give recovery advice while retaining the CLI diagnostic.

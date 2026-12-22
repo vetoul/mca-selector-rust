@@ -66,14 +66,7 @@ pub struct Tiles {
     display: Display,
 }
 
-pub(crate) fn fingerprint(path: &Path) -> Result<String> {
-    let m = path.metadata()?;
-    Ok(format!(
-        "{}:{}",
-        m.len(),
-        m.modified()?.duration_since(UNIX_EPOCH)?.as_nanos()
-    ))
-}
+pub(crate) use crate::world::fingerprint;
 
 pub(crate) fn matches_stamp(
     saved: &str,

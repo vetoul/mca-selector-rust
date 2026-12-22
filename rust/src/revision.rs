@@ -1,31 +1,79 @@
 //! Detect stale offline edits without hashing or decoding the whole world.
-//! Directory entries already contain length and write time on Windows.
 //! This is a guard against accidental changes, not a filesystem snapshot.
 use super::{Layers, Region, World, WorldPathError};
 use crate::{region::LAYERS, write_progress::WriteProgress};
 use anyhow::{Context, Result, ensure};
-use std::{fs, io::ErrorKind, path::Path, time::SystemTime};
+use std::{fs, io::ErrorKind, path::Path};
 
+#[cfg(windows)]
+#[path = "windows_inventory.rs"]
+mod windows;
+
+#[cfg(windows)]
+use windows::Stamp;
+
+#[cfg(not(windows))]
 #[derive(Debug, PartialEq, Eq)]
 struct Stamp {
     bytes: u64,
-    written: SystemTime,
+    written: std::time::SystemTime,
+    #[cfg(unix)]
+    changed: (i64, i64),
 }
+
+#[cfg(not(windows))]
 impl Stamp {
     fn new(meta: fs::Metadata) -> Result<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
         ensure!(meta.is_file(), "Expected a regular file");
         Ok(Self {
             bytes: meta.len(),
             written: meta.modified()?,
+            #[cfg(unix)]
+            changed: (meta.ctime(), meta.ctime_nsec()),
         })
     }
+
+    fn read(path: &Path) -> Result<Self> {
+        Self::new(fs::symlink_metadata(path)?)
+    }
+
+    fn key(&self) -> String {
+        let written = match self.written.duration_since(std::time::UNIX_EPOCH) {
+            Ok(t) => t.as_nanos() as i128,
+            Err(e) => -(e.duration().as_nanos() as i128),
+        };
+        #[cfg(unix)]
+        return format!(
+            "{}:{written}:{}:{}",
+            self.bytes, self.changed.0, self.changed.1
+        );
+        #[cfg(not(unix))]
+        format!("{}:{written}", self.bytes)
+    }
+}
+
+impl Stamp {
     fn level(base: &Path) -> Result<Option<Self>> {
-        match fs::symlink_metadata(base.join("level.dat")) {
-            Ok(meta) => Ok(Some(Self::new(meta)?)),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
+        let path = base.join("level.dat");
+        match Self::read(&path) {
+            Ok(stamp) => Ok(Some(stamp)),
+            Err(e)
+                if e.downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| io.kind() == ErrorKind::NotFound) =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(e).with_context(|| format!("Checking {}", path.display())),
         }
     }
+}
+
+/// Include metadata changes in both detail and overview cache keys. The extra
+/// field also invalidates entries written with the old length/mtime keys.
+pub(crate) fn fingerprint(path: &Path) -> Result<String> {
+    Ok(Stamp::read(path)?.key())
 }
 
 #[derive(Default, Debug, PartialEq, Eq)]
@@ -45,7 +93,7 @@ pub(crate) fn external_coords(name: &str) -> Option<(i32, i32)> {
 
 impl Files {
     /// Entries are sorted by coordinate. At the first mismatch, the smaller
-    /// key was added or removed. Equal keys have different size or write time.
+    /// key was added or removed. Equal keys have different metadata.
     /// Allocate a file name only on failure.
     fn changed_file(&self, current: &Self) -> Option<String> {
         fn first<K: Ord + Copy>(old: &[(K, Stamp)], new: &[(K, Stamp)]) -> Option<K> {
@@ -66,7 +114,30 @@ impl Files {
             })
     }
 
+    fn insert(&mut self, name: &str, stamp: impl FnOnce() -> Result<Stamp>) -> Result<()> {
+        let load = || stamp().with_context(|| format!("Checking {name}"));
+        if let Some(r) = Region::parse(name) {
+            self.regions.push((r, load()?));
+        } else if let Some(c) = external_coords(name) {
+            self.external.push((c, load()?));
+        }
+        Ok(())
+    }
+
     fn read(path: &Path, check: &impl Fn() -> Result<()>) -> Result<Self> {
+        #[cfg(windows)]
+        let mut files = match windows::inventory(path, check)? {
+            Some(files) => files,
+            None => Self::portable(path, check)?,
+        };
+        #[cfg(not(windows))]
+        let mut files = Self::portable(path, check)?;
+        files.regions.sort_unstable_by_key(|(r, _)| *r);
+        files.external.sort_unstable_by_key(|(c, _)| *c);
+        Ok(files)
+    }
+
+    fn portable(path: &Path, check: &impl Fn() -> Result<()>) -> Result<Self> {
         let mut files = Self::default();
         let entries = match fs::read_dir(path) {
             Ok(entries) => entries,
@@ -78,16 +149,8 @@ impl Files {
             let entry = entry?;
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
-            let stamp =
-                || Stamp::new(entry.metadata()?).with_context(|| format!("Checking {name}"));
-            if let Some(r) = Region::parse(name) {
-                files.regions.push((r, stamp()?));
-            } else if let Some(c) = external_coords(name) {
-                files.external.push((c, stamp()?));
-            }
+            files.insert(name, || Stamp::new(entry.metadata()?))?;
         }
-        files.regions.sort_unstable_by_key(|(r, _)| *r);
-        files.external.sort_unstable_by_key(|(c, _)| *c);
         Ok(files)
     }
 }
@@ -168,4 +231,30 @@ impl World {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires the generated 4,194,304-chunk fixture"]
+fn time_revision_checks() -> Result<()> {
+    use std::time::Instant;
+    let source = std::env::var_os("MCA_SELECTOR_SCALE_FIXTURE").unwrap();
+    let start = Instant::now();
+    let world = World::open(source.as_ref())?;
+    let opened = start.elapsed();
+    assert_eq!(world.count, 4_194_304);
+    assert_eq!(world.revision.terrain().len(), 4096);
+    world.check_revision_while(|| Ok(()))?;
+    let mut times = Vec::new();
+    for _ in 0..25 {
+        let start = Instant::now();
+        world.check_revision_while(|| Ok(()))?;
+        times.push(start.elapsed());
+    }
+    times.sort_unstable();
+    eprintln!(
+        "open {opened:?}, recheck median {:?}, max {:?}",
+        times[12], times[24]
+    );
+    Ok(())
 }
