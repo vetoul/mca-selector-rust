@@ -21,6 +21,7 @@ use std::{
 /// One scan per progress handle. Cancellation discards the entire partial result.
 #[derive(Default)]
 pub struct Progress {
+    pub(crate) groovy: crate::groovy::Interrupt,
     state: AtomicU8,
     regions: AtomicUsize,
     finished: AtomicUsize,
@@ -48,7 +49,9 @@ impl Progress {
             .store(percent.min(100) as usize, Ordering::Relaxed);
     }
     pub fn cancel(&self) {
-        let _ = self.transition(Self::CANCELLED);
+        if self.transition(Self::CANCELLED) {
+            self.groovy.cancel();
+        }
     }
     pub fn cancelled(&self) -> bool {
         self.state.load(Ordering::Relaxed) == Self::CANCELLED

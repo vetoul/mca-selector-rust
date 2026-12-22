@@ -14,6 +14,10 @@ def output = new DataOutputStream(new BufferedOutputStream(System.out))
 System.setOut(System.err)
 System.setIn(InputStream.nullInputStream())
 
+// The Windows parent checks that even a launcher-spawned JVM can be
+// stopped before it sends any world paths or user script.
+output.writeInt((int) ProcessHandle.current().pid())
+output.flush()
 def mode = args[0]
 def readText = {
     byte[] bytes = new byte[input.readInt()]

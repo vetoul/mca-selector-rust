@@ -29,6 +29,7 @@ impl Phase {
 
 #[derive(Default)]
 pub struct WriteProgress {
+    pub(crate) groovy: crate::groovy::Interrupt,
     phase: Mutex<Phase>,
     stop: AtomicBool,
     done: AtomicUsize,
@@ -59,6 +60,8 @@ impl WriteProgress {
         }
         *phase = Phase::Cancelling;
         self.stop.store(true, Ordering::Release);
+        drop(phase);
+        self.groovy.cancel();
         true
     }
 

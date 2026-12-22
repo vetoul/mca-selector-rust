@@ -14,7 +14,7 @@ use std::{
     io::{BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
-    sync::Mutex,
+    sync::{Arc, Mutex, Weak},
 };
 
 const ACK: u32 = 0x4D434131;
@@ -34,9 +34,67 @@ fn java() -> Result<PathBuf> {
         .context("Trusted Groovy needs Java in JAVA_HOME or PATH")
 }
 
+#[cfg(windows)]
+#[path = "groovy_job.rs"]
+mod job;
+
+#[derive(Debug)]
+struct Runtime {
+    child: Mutex<Child>,
+    #[cfg(windows)]
+    job: job::Job,
+}
+
+impl Runtime {
+    fn stop(&self) {
+        #[cfg(windows)]
+        self.job.stop();
+        #[cfg(not(windows))]
+        let _ = self.child.lock().unwrap_or_else(|e| e.into_inner()).kill();
+    }
+}
+
+// A script may block inside its initializer, a hook, an individual chunk
+// or JVM shutdown. Keep the process handle independent of the I/O lock so
+// cancellation can close the pipes without waiting for a reply.
+#[derive(Default)]
+pub(crate) struct Interrupt(Mutex<InterruptState>);
+
+#[derive(Default)]
+enum InterruptState {
+    #[default]
+    Waiting,
+    Running(Weak<Runtime>),
+    Cancelled,
+}
+
+impl Interrupt {
+    fn attach(&self, child: &Arc<Runtime>) -> Result<()> {
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        ensure!(
+            matches!(*state, InterruptState::Waiting),
+            "Groovy job cancelled or already started"
+        );
+        *state = InterruptState::Running(Arc::downgrade(child));
+        Ok(())
+    }
+
+    pub(crate) fn cancel(&self) {
+        let state = std::mem::replace(
+            &mut *self.0.lock().unwrap_or_else(|e| e.into_inner()),
+            InterruptState::Cancelled,
+        );
+        if let InterruptState::Running(child) = state
+            && let Some(child) = child.upgrade()
+        {
+            child.stop();
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Worker {
-    process: Child,
+    process: Arc<Runtime>,
     tx: BufWriter<ChildStdin>,
     rx: BufReader<ChildStdout>,
 }
@@ -44,8 +102,10 @@ struct Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         // Covers errors, early cancellation and overlays (no after hook).
-        let _ = self.process.kill();
-        let _ = self.process.wait();
+        self.process.stop();
+        let mut process = self.process.child.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = process.kill();
+        let _ = process.wait();
     }
 }
 
@@ -71,7 +131,13 @@ fn check_coordinates(layer: &str, old: &Value, new: &Value) -> Result<()> {
 }
 
 impl Worker {
-    fn start(jar: &Path, source: &str, mode: &str, layers: &Layers) -> Result<Self> {
+    fn start(
+        jar: &Path,
+        source: &str,
+        mode: &str,
+        layers: &Layers,
+        interrupt: Option<&Interrupt>,
+    ) -> Result<Self> {
         let path = std::path::absolute(jar)?;
         ensure!(
             path.is_file()
@@ -95,6 +161,8 @@ impl Worker {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
+        #[cfg(windows)]
+        let job = job::Job::new().context("Create Java process job")?;
         let mut process = cmd
             .args(["-Xmx512m", "-Djava.awt.headless=true", "-cp"])
             .arg(path)
@@ -109,11 +177,29 @@ impl Worker {
             .stderr(Stdio::inherit())
             .spawn()
             .context("Start trusted Groovy runtime")?;
+        #[cfg(windows)]
+        if let Err(error) = job.assign(&process) {
+            let _ = process.kill();
+            let _ = process.wait();
+            return Err(error.context("Assign Java process to script job"));
+        }
         let mut worker = Self {
             tx: BufWriter::new(process.stdin.take().expect("piped stdin")),
             rx: BufReader::new(process.stdout.take().expect("piped stdout")),
-            process,
+            process: Arc::new(Runtime {
+                child: Mutex::new(process),
+                #[cfg(windows)]
+                job,
+            }),
         };
+        if let Some(interrupt) = interrupt {
+            interrupt.attach(&worker.process)?;
+        }
+        let pid = worker.word().context("Start Groovy bridge")?;
+        #[cfg(windows)]
+        worker.process.job.verify(pid)?;
+        #[cfg(not(windows))]
+        let _ = pid;
         // Indexing resolves layer overrides and dimension paths. Send those
         // exact inputs as data, never as Groovy source or JVM arguments.
         worker.directory(&layers.region)?;
@@ -248,8 +334,14 @@ impl PartialEq for Groovy {
 }
 
 impl Groovy {
-    pub(crate) fn start(jar: &Path, source: &str, mode: &str, layers: &Layers) -> Result<Self> {
-        let worker = Worker::start(jar, source, mode, layers)?;
+    pub(crate) fn start(
+        jar: &Path,
+        source: &str,
+        mode: &str,
+        layers: &Layers,
+        interrupt: Option<&Interrupt>,
+    ) -> Result<Self> {
+        let worker = Worker::start(jar, source, mode, layers, interrupt)?;
         Ok(Self(Mutex::new(Some(worker))))
     }
 
@@ -274,11 +366,21 @@ impl Groovy {
             .context("Groovy session has ended")?;
         worker.tx.write_all(&[END])?;
         worker.ack().context("Groovy after() failed")?;
-        ensure!(
-            worker.process.wait()?.success(),
-            "Groovy script failed on exit"
-        );
-        Ok(())
+        // A script can leave non-daemon threads running after the last
+        // acknowledgement. Don't hold the cancellation lock across wait().
+        loop {
+            let status = worker
+                .process
+                .child
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .try_wait()?;
+            if let Some(status) = status {
+                ensure!(status.success(), "Groovy script failed on exit");
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     pub(crate) fn matches_region(&self, region: Region) -> Result<bool> {
@@ -355,11 +457,31 @@ pub fn filter(
     world: &World,
     limit: Option<&Selection>,
 ) -> Result<Selection> {
-    let program = Groovy::start(jar, source, "filter", &world.layers)?;
+    filter_tracked(jar, source, world, limit, &Default::default())
+}
+
+/// Standalone trusted filter for a single cancellable operation.
+pub fn filter_tracked(
+    jar: &Path,
+    source: &str,
+    world: &World,
+    limit: Option<&Selection>,
+    progress: &crate::query::Progress,
+) -> Result<Selection> {
+    let check = || {
+        ensure!(!progress.cancelled(), "Groovy filter cancelled");
+        Ok(())
+    };
+    check()?;
+    world.check_revision_while(check)?;
+    let program = Groovy::start(jar, source, "filter", &world.layers, Some(&progress.groovy))?;
     let mut result = Selection::default();
+    progress.begin_regions(world.regions.len());
     for &pos in world.regions.keys() {
+        check()?;
         let mask = limit.map(|s| s.mask(pos));
         if mask.is_some_and(|m| m.is_empty()) || !program.matches_region(pos)? {
+            progress.finish_region();
             continue;
         }
         let values = program.scan(
@@ -367,7 +489,8 @@ pub fn filter(
             pos,
             Scope {
                 chunks: mask.as_ref(),
-                ..Default::default()
+                progress: Some(progress),
+                output: None,
             },
             true,
         )?;
@@ -382,8 +505,11 @@ pub fn filter(
         if !matched.is_empty() {
             result.regions.insert(pos, matched);
         }
+        progress.finish_region();
     }
+    check()?;
     program.finish()?;
+    world.check_revision_while(check)?;
     Ok(result)
 }
 
@@ -422,7 +548,7 @@ mod tests {
         let path = tmp.path().join("unrelated.txt");
         std::fs::write(&path, b"not a jar")?;
         let layers = Layers::standard(tmp.path());
-        let error = Worker::start(&path, "true", "filter", &layers).unwrap_err();
+        let error = Worker::start(&path, "true", "filter", &layers, None).unwrap_err();
         assert!(
             error
                 .to_string()

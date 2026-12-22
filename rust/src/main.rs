@@ -781,7 +781,7 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
             let fields = args.fields.as_deref().context("--fields required")?;
             let changes = match trusted {
                 Some(jar) if args.change_script.is_some() => {
-                    Changes::trusted_groovy(jar, fields, restricted, &world.layers)?
+                    Changes::trusted_groovy(jar, fields, restricted)?
                 }
                 _ => Changes::parse(fields, args.force)?,
             };

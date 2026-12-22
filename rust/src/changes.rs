@@ -22,7 +22,8 @@ type Tags = HashMap<String, Value>;
 pub(crate) enum Standalone {
     Native(Box<crate::script::Program>),
     Trusted {
-        program: Box<crate::groovy::Groovy>,
+        jar: std::path::PathBuf,
+        source: String,
         selected: bool,
     },
 }
@@ -75,15 +76,16 @@ fn remove_structures(tags: &mut Tags, names: &[String]) -> bool {
 }
 
 impl Changes {
-    pub fn trusted_groovy(
-        jar: &std::path::Path,
-        source: &str,
-        selected: bool,
-        layers: &crate::world::Layers,
-    ) -> Result<Self> {
+    pub fn trusted_groovy(jar: &std::path::Path, source: &str, selected: bool) -> Result<Self> {
+        ensure!(
+            !source.trim().is_empty() && source.len() <= 65536,
+            "Expected a script up to 64 KiB"
+        );
+        // Launch only after the writer validates the inputs and destination.
         Ok(Self {
             standalone: Some(Standalone::Trusted {
-                program: Box::new(crate::groovy::Groovy::start(jar, source, "apply", layers)?),
+                jar: jar.to_owned(),
+                source: source.to_owned(),
                 selected,
             }),
             ..Default::default()

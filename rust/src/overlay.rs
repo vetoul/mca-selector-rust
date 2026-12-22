@@ -337,7 +337,7 @@ impl Overlay {
     ) -> Result<Self> {
         ensure!(self.metric == Metric::Script, "Expected a Script overlay");
         self.data = Some(Arc::new(Data::Trusted(Box::new(
-            crate::groovy::Groovy::start(jar, source, "get", layers)?,
+            crate::groovy::Groovy::start(jar, source, "get", layers, None)?,
         ))));
         Ok(self)
     }
@@ -366,6 +366,36 @@ impl Overlay {
             None => self.metric.read_scoped(root, r, scope),
         }
     }
+    /// Run a single trusted sum. No live script or program is returned to
+    /// the view, tile cache, presets or subsequent exports.
+    pub fn trusted_statistics(
+        jar: &Path,
+        source: &str,
+        world: &crate::world::World,
+        selection: &Selection,
+        progress: &crate::query::Progress,
+    ) -> Result<Statistics> {
+        let check = || {
+            ensure!(!progress.cancelled(), "Overlay scan cancelled");
+            Ok(())
+        };
+        check()?;
+        world.check_revision_while(check)?;
+        let mut overlay = Self::parse(Metric::Script, "0", "1", None)?;
+        let program = crate::groovy::Groovy::start(
+            jar,
+            source,
+            "get",
+            &world.layers,
+            Some(&progress.groovy),
+        )?;
+        overlay.data = Some(Arc::new(Data::Trusted(Box::new(program))));
+        let result = overlay.statistics(world, selection, Some(progress))?;
+        drop(overlay);
+        world.check_revision_while(check)?;
+        Ok(result)
+    }
+
     pub fn statistics(
         &self,
         world: &crate::world::World,

@@ -7,7 +7,7 @@ use super::{WriteProgress, copy_auxiliary, maybe_open, store_external, write_reg
 use crate::{
     blocks::Affected,
     changes::{Changes, Standalone},
-    groovy::Header,
+    groovy::{Groovy, Header},
     region::{Reader, Timestamps, Writer},
     script::LAYERS,
     selection::{Mask, Region, Selection},
@@ -20,6 +20,11 @@ use std::{
     fs::{self, File},
     path::{Path, PathBuf},
 };
+
+enum Runner<'a> {
+    Native(&'a crate::script::Program),
+    Trusted { program: Groovy, selected: bool },
+}
 
 pub(super) fn apply(
     world: &World,
@@ -37,7 +42,27 @@ pub(super) fn apply(
             fs::create_dir(dst.join(name))?;
         }
     }
-    let program = changes.standalone.as_ref();
+    let program = match changes.standalone.as_ref() {
+        Some(Standalone::Native(p)) => Some(Runner::Native(p)),
+        Some(Standalone::Trusted {
+            jar,
+            source,
+            selected,
+        }) => {
+            progress.check()?;
+            Some(Runner::Trusted {
+                program: Groovy::start(
+                    jar,
+                    source,
+                    "apply",
+                    &world.layers,
+                    Some(&progress.groovy),
+                )?,
+                selected: *selected,
+            })
+        }
+        None => None,
+    };
     let label = if program.is_some() {
         "script"
     } else {
@@ -45,10 +70,18 @@ pub(super) fn apply(
     };
     progress.layer(label, regions.len())?;
     let prepare = |r: Region| {
-        rewrite(world, r, selection.mask(r), changes, dst, progress)
-            .with_context(|| format!("Changes in {}", r.name()))
+        rewrite(
+            world,
+            r,
+            selection.mask(r),
+            changes,
+            program.as_ref(),
+            dst,
+            progress,
+        )
+        .with_context(|| format!("Changes in {}", r.name()))
     };
-    if let Some(Standalone::Trusted { program, .. }) = program {
+    if let Some(Runner::Trusted { program, .. }) = &program {
         // A stateful script observes a deterministic region and slot order.
         for &r in &regions {
             progress.check()?;
@@ -147,13 +180,13 @@ fn rewrite(
     r: Region,
     selected: Mask,
     changes: &Changes,
+    program: Option<&Runner>,
     dst: &Path,
     progress: &WriteProgress,
 ) -> Result<Vec<File>> {
     let mut outputs = Vec::with_capacity(3);
     let mut layers = [None, None, None];
-    let program = changes.standalone.as_ref();
-    let trusted = matches!(program, Some(Standalone::Trusted { .. }));
+    let trusted = matches!(program, Some(Runner::Trusted { .. }));
     let mut enabled = None;
     for (layer, name) in layers.iter_mut().zip(LAYERS) {
         let Some(reader) = maybe_open(world, name, r)? else {
@@ -170,8 +203,8 @@ fn rewrite(
         }
         if enabled.is_none() {
             enabled = Some(match program {
-                Some(Standalone::Native(p)) => p.matches_region(r)?,
-                Some(Standalone::Trusted { program, .. }) => program.matches_region(r)?,
+                Some(Runner::Native(p)) => p.matches_region(r)?,
+                Some(Runner::Trusted { program, .. }) => program.matches_region(r)?,
                 None => true,
             });
         }
@@ -242,10 +275,10 @@ fn rewrite(
             }
         }
         let results = match program {
-            Standalone::Native(p) if inputs.iter().any(Option::is_some) => {
+            Runner::Native(p) if inputs.iter().any(Option::is_some) => {
                 p.change_layers(inputs, r.chunk(i))?
             }
-            Standalone::Trusted {
+            Runner::Trusted {
                 program,
                 selected: has_selection,
             } if selected.contains(i) => {
