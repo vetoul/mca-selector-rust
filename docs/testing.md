@@ -26,7 +26,15 @@ Run `cargo test --release --locked --bin mca-selector compact_change_status_in_e
 
 To check **Run filter** in a hidden Windows window, use the [pan or zoom fixture setup](benchmarks.md#zooming-during-a-scan) with a 12 × 12 terrain world or a 64 × 64 single-state world. Run `cargo test --release --locked --bin mca-selector search_generation_status -- --ignored --nocapture`. The test alternates between all and no chunks selected, verifies index reuse, compares rendered map checksums and checks Undo and Redo. Set `MCA_SELECTOR_FILTER_FRAMES` to an empty directory to keep the frames.
 
-With the same setup, run `cargo test --release --locked --bin mca-selector search_combined_filters -- --ignored --nocapture` to check `InhabitedTime` and `Status` together. Run the same command with `search_stored_coordinates` to alternate a rectangle and an empty selection using `xPos` and `zPos`. Both tests reconstruct the expected selection independently, check the displayed map after each edit and verify Undo and Redo. `cargo test --release --locked --test filter_index` also checks that incomplete, cancelled and restricted reads cannot publish partial columns. The test with damaged records exercises both early exits and required reads.
+Use the same command with these test names. Each checks the selected chunks independently, compares the map after each search and verifies Undo and Redo.
+
+| Test | Workload |
+|---|---|
+| `search_combined_filters` | Combine `InhabitedTime` and `Status`. |
+| `search_stored_coordinates` | Alternate a rectangle and an empty selection using `xPos` and `zPos`. |
+| `search_radius` | Grow `xPos < -128` by 128 chunks. The highlight must stop at x = −1. The median includes five cached expansions through redraw and excludes the empty resets. |
+
+For a CLI comparison, add `-Radius 128` to a [selection benchmark](benchmarks.md#position-filters-after-preview-17). Use `cargo test --release --locked --test core selection_expansion` to check the disc boundary, distant regions and cancellation. The `filter_index` tests cover damaged records and incomplete, cancelled or restricted reads.
 
 For array edits, use `cargo test --release --locked --no-default-features --test tags benchmark_large_array_patch -- --ignored --nocapture`. Updating one long in a generated 5 MiB record took 2.82 ms using the array editor and 6.98 ms with a full rebuild on Windows. These are medians of 16 alternating pairs after a warmup. The editor rewrites the array payload and decodes the record to verify the change. A separate byte comparison checks an unrelated NaN, a named root, a typed empty list and two array fields with the same name in different list entries.
 

@@ -1,0 +1,193 @@
+use super::{Mask, Region, Selection};
+use anyhow::{Result, ensure};
+use std::collections::BTreeMap;
+
+// Inclusive X coordinates, sorted and disjoint within each row.
+type Span = (i32, i32);
+
+#[derive(Default)]
+struct Row {
+    z: i32,
+    spans: Vec<Span>,
+}
+
+// Buffer one horizontal strip of regions. Most masks are updated on
+// 32 consecutive lines, but need just one insertion into the sorted result.
+#[derive(Default)]
+struct Output {
+    result: Selection,
+    z: i32,
+    columns: std::collections::HashMap<i32, Mask>,
+}
+
+impl Output {
+    fn flush(&mut self) {
+        // A gap in the input can retire rows in a different order. Merge
+        // with any earlier strip at the same Z.
+        for (x, mask) in self.columns.drain() {
+            let dest = self.result.regions.entry(Region(x, self.z)).or_default();
+            *dest = dest.union(mask);
+        }
+    }
+}
+
+impl Row {
+    fn flush(&mut self, out: &mut Output) {
+        if self.spans.is_empty() {
+            return;
+        }
+        if out.z != self.z >> 5 {
+            out.flush();
+            out.z = self.z >> 5;
+        }
+        let shift = (self.z & 1) * 32;
+        let word = ((self.z & 31) >> 1) as usize;
+        for (left, right) in self.spans.drain(..) {
+            for x in (left >> 5)..=(right >> 5) {
+                let start = (left - x * 32).max(0);
+                let end = (right - x * 32).min(31);
+                let bits = (u32::MAX << start) & (u32::MAX >> (31 - end));
+                let mask = out.columns.entry(x).or_default();
+                mask.0[word] |= (bits as u64) << shift;
+            }
+        }
+    }
+
+    fn include(&mut self, source: &[Span], dx: i32, max_gap: i32, scratch: &mut Vec<Span>) {
+        let left = source[0].0 - dx;
+        let right = source[source.len() - 1].1 + dx;
+        if let &[(a, b)] = self.spans.as_slice()
+            && a <= left
+            && b >= right
+        {
+            return;
+        }
+
+        // Once the widest gap closes, even a stippled row is one run.
+        let single = [(left, right)];
+        let (source, dx) = if max_gap <= 2 * dx {
+            (&single[..], 0)
+        } else {
+            (source, dx)
+        };
+        let mut old = self.spans.as_slice();
+        scratch.clear();
+        for &(start, end) in source {
+            let left = start - dx;
+            while let Some(&(a, b)) = old.first()
+                && a < left
+            {
+                append(scratch, a, b);
+                old = &old[1..];
+            }
+            append(scratch, left, end + dx);
+        }
+        for &(a, b) in old {
+            append(scratch, a, b);
+        }
+        std::mem::swap(&mut self.spans, scratch);
+    }
+}
+
+fn append(spans: &mut Vec<Span>, left: i32, right: i32) {
+    if let Some(last) = spans.last_mut()
+        && left <= last.1 + 1
+    {
+        last.1 = last.1.max(right);
+    } else {
+        spans.push((left, right));
+    }
+}
+
+// At radius one the disc is a cross. Move entire masks at once even
+// when every other chunk is selected.
+fn grow_one(input: &Selection, active: impl Fn() -> bool) -> Result<Selection> {
+    let mut out = input.clone();
+    for (&region, mask) in &input.regions {
+        ensure!(active(), "Expansion cancelled");
+        for offset in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            mask.translated(region, offset, |pos, part| {
+                let dest = out.regions.entry(pos).or_default();
+                *dest = dest.union(part);
+            });
+        }
+    }
+    Ok(out)
+}
+
+fn source_line(regions: &[(i32, &Mask)], line: usize, min_width: i32, spans: &mut Vec<Span>) {
+    spans.clear();
+    for &(rx, mask) in regions {
+        let mut bits = (mask.0[line / 2] >> (32 * (line % 2))) as u32;
+        while bits != 0 {
+            let start = bits.trailing_zeros();
+            let n = (bits >> start).trailing_ones();
+            let left = rx * 32 + start as i32;
+            append(spans, left - min_width, left + n as i32 - 1 + min_width);
+            bits &= !((u32::MAX >> (32 - n)) << start);
+        }
+    }
+}
+
+pub(super) fn grow(input: &Selection, radius: i32, active: impl Fn() -> bool) -> Result<Selection> {
+    if radius == 1 {
+        return grow_one(input, active);
+    }
+    let mut rows = BTreeMap::<i32, Vec<(i32, &Mask)>>::new();
+    for (i, (&Region(x, z), mask)) in input.regions.iter().enumerate() {
+        if i % 1024 == 0 {
+            ensure!(active(), "Expansion cancelled");
+        }
+        rows.entry(z).or_default().push((x, mask));
+    }
+
+    // Java uses a radius of r + 0.3. Preserve its boundary exactly in tenths.
+    let widths: Vec<_> = (0..=radius)
+        .map(|dz| (((10 * radius + 3).pow(2) - 100 * dz * dz) as u32).isqrt() as i32 / 10)
+        .collect();
+    // Even the top and bottom edges of a disc have this half-width.
+    // Close those gaps once before visiting each destination row.
+    let min_width = widths[radius as usize];
+    // A source line can only reach 2r+1 consecutive destination lines. A
+    // different Z in the same slot proves the old row can never change again.
+    let height = 2 * radius + 1;
+    let mut band: Vec<_> = (0..height).map(|_| Row::default()).collect();
+    let mut out = Output::default();
+    let mut spans = Vec::new();
+    let mut scratch = Vec::new();
+    for (rz, regions) in rows {
+        for line in 0..32 {
+            ensure!(active(), "Expansion cancelled");
+            source_line(&regions, line, min_width, &mut spans);
+            if spans.is_empty() {
+                continue;
+            }
+            let max_gap = spans
+                .windows(2)
+                .map(|pair| pair[1].0 - pair[0].1 - 1)
+                .max()
+                .unwrap_or(0);
+            for dz in -radius..=radius {
+                ensure!(active(), "Expansion cancelled");
+                let z = rz * 32 + line as i32 + dz;
+                let row = &mut band[z.rem_euclid(height) as usize];
+                if row.z != z {
+                    row.flush(&mut out);
+                    row.z = z;
+                }
+                row.include(
+                    &spans,
+                    widths[dz.unsigned_abs() as usize] - min_width,
+                    max_gap,
+                    &mut scratch,
+                );
+            }
+        }
+    }
+    for row in &mut band {
+        ensure!(active(), "Expansion cancelled");
+        row.flush(&mut out);
+    }
+    out.flush();
+    Ok(out.result)
+}

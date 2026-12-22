@@ -48,10 +48,17 @@ fn search_stored_coordinates() -> Result<()> {
     measure(Exercise::Search(Search::Coordinates))
 }
 
+#[test]
+#[ignore = "Requires a generated 12 or 64 region side fixture and a Windows GPU"]
+fn search_radius() -> Result<()> {
+    measure(Exercise::Search(Search::Radius))
+}
+
 #[derive(Clone, Copy)]
 enum Search {
     Combined,
     Coordinates,
+    Radius,
     Status,
 }
 
@@ -434,6 +441,9 @@ async fn filter_searches(
                 let (x, z) = region.chunk(i);
                 let include = match search {
                     Search::Coordinates => x >= -7 && z < 6,
+                    // The fixture fills every Z. Growing x < -128 by
+                    // 128 chunks reaches x = -1 everywhere and stops.
+                    Search::Radius => x < 0,
                     Search::Combined => {
                         (193 * i64::from(x) + 317 * i64::from(z)).rem_euclid(12000) < 6000
                     }
@@ -494,6 +504,16 @@ async fn filter_searches(
         let (start, progress) = cx.update_window(handle, |root, win, cx| {
             let studio = root.downcast::<Studio>().unwrap();
             studio.update(cx, |s, cx| {
+                if matches!(search, Search::Radius) {
+                    s.filter.radius = "128".into();
+                    s.filter.query = if select {
+                        "xPos < -128"
+                    } else {
+                        "xPos < -128 AND xPos >= -128"
+                    }
+                    .into();
+                    return;
+                }
                 if matches!(search, Search::Coordinates) {
                     s.filter.query = match run {
                         0 | 4 | 8 => "xPos >= -7 AND zPos < 6",
@@ -569,7 +589,9 @@ async fn filter_searches(
             "Wrong map after search {run}"
         );
         println!("run {run} selected={expected} bytes={bytes} latency_ms={ms:.2} hash={hash}");
-        if run >= WARMUPS {
+        // For radius searches the empty runs only reset the map. Time
+        // the five cached expansions separately from those resets.
+        if run >= WARMUPS && (select || !matches!(search, Search::Radius)) {
             warm.push(ms);
         }
     }

@@ -194,6 +194,93 @@ fn selection_expansion_matches_exact_disc_across_region_edges() -> Result<()> {
 }
 
 #[test]
+fn selection_expansion_wraps_across_empty_bands_and_negative_coordinates() -> Result<()> {
+    // One row just touches the previous disc. The next reuses its buffer
+    // slot. The remote points must not force a scan of the intervening space.
+    for radius in [1i32, 8, 31, 32, 127, 128] {
+        let points = [
+            (-127_999_000, -127_999_000),
+            (-95, -radius),
+            (-32, -radius),
+            (31, -radius),
+            (-32, radius),
+            (127, radius + 1),
+            (127_999_000, radius + 1),
+            (0, 127_999_000),
+        ];
+        let mut source = Selection::default();
+        let mut expected = Selection::default();
+        for (x, z) in points {
+            source.set(x, z, true);
+            for dz in -radius..=radius {
+                for dx in -radius..=radius {
+                    if (dx * dx + dz * dz) * 100 <= (radius * 10 + 3).pow(2) {
+                        expected.set(x + dx, z + dz, true);
+                    }
+                }
+            }
+        }
+        assert_eq!(source.expand(radius)?, expected, "radius {radius}");
+    }
+    Ok(())
+}
+
+#[test]
+fn selection_expansion_preserves_bounds_and_discards_cancelled_work() -> Result<()> {
+    use std::cell::Cell;
+    let mut source = Selection::default();
+    source.set_mask(Region(-1, -1), Mask::FULL);
+    source.set_mask(Region(5, 1), Mask::FULL);
+    let before = source.clone();
+    let checks = Cell::new(0);
+    let result = source.expand_while(128, || {
+        checks.set(checks.get() + 1);
+        checks.get() < 16
+    });
+    assert_eq!(result.unwrap_err().to_string(), "Expansion cancelled");
+    assert_eq!(source, before);
+    assert!(source.expand(-1).is_err());
+    assert!(source.expand(129).is_err());
+
+    let mut limit = Selection {
+        inverted: true,
+        ..Selection::default()
+    };
+    limit.set(0, 0, false);
+    let clipped = source.expand_within(128, Some(&limit))?;
+    assert!(clipped.contains(1, 0));
+    assert!(!clipped.contains(0, 0));
+    assert!(limit.expand(1).is_err());
+    assert_eq!(limit.expand(0)?, limit);
+    Ok(())
+}
+
+#[test]
+fn selection_expansion_checks_csv_limits_after_clipping() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("grown.csv");
+    for (x, z, radius) in [
+        (128_000_031, 0, 1),
+        (-128_000_000, 0, 128),
+        (0, 128_000_031, 2),
+        (0, -128_000_000, 32),
+    ] {
+        let mut seed = Selection::default();
+        seed.set(x, z, true);
+        let grown = seed.expand(radius)?;
+        let err = grown.save_csv(&path, &Default::default()).unwrap_err();
+        assert!(err.to_string().contains("cannot save CSV region"));
+        assert!(fs::read_dir(dir.path())?.next().is_none());
+
+        let clipped = seed.clone().expand_within(radius, Some(&seed))?;
+        let mut csv = Vec::new();
+        clipped.write(&mut csv)?;
+        assert_eq!(Selection::read(&csv[..])?, seed);
+    }
+    Ok(())
+}
+
+#[test]
 fn generated_world_filters() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let dir = temp.path().join("world");

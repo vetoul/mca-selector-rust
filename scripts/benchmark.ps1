@@ -18,9 +18,13 @@ param(
     [int]$Threads = 1,
     [int]$WriteThreads = 4,
     [int]$Runs = 5,
-    [ValidateRange(1, 86400)][int]$TimeoutSeconds = 60
+    [ValidateRange(1, 86400)][int]$TimeoutSeconds = 60,
+    [Parameter(ParameterSetName="World")][ValidateRange(0,128)][int]$Radius=0
 )
 $ErrorActionPreference='Stop'
+if ($PSBoundParameters.ContainsKey('Radius') -and ($ImageSelection -or $ExportSelection)) {
+    throw 'Radius applies only to selection queries'
+}
 . "$PSScriptRoot/benchmark_process.ps1"
 $work=New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ("mca-bench-"+[guid]::NewGuid()))
 $jarPath=(Resolve-Path -LiteralPath $Jar).Path
@@ -156,6 +160,7 @@ function Measure-SelectorRun([string]$program,[string]$output) {
         }
     } else {
         $mode=@('--mode','select','--query',$Query)
+        if ($Radius) { $mode+=@('--radius',"$Radius") }
     }
     if (!$ChangeFixture) { $mode+=@('--world',$worldPath,$outputFlag,$output) }
     foreach ($param in ($mode+@('--process-threads',"$Threads"))) {
