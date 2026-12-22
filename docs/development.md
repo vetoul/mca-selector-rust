@@ -17,6 +17,8 @@ The GPU library tests need a Direct3D 12 adapter. The sampling test uses a hidde
 
 The packaging script builds the GUI first. It embeds that executable’s SHA-256 digest in the smaller console build using the `package-cli` feature. Calls with `--mode open` or no mode verify and launch the adjacent GUI with the original arguments. All other modes run in the console executable alone. If signing binaries, sign the GUI before calculating its digest.
 
+The packaging script uses one code generation unit for the console application. This takes longer to compile and leaves ordinary Cargo builds and dependencies unchanged. To reproduce CLI measurements, benchmark the executable extracted from the ZIP.
+
 ## Project layout
 
 - `rust/src` contains the GPUI app, CLI and shared world operations.

@@ -13,7 +13,9 @@ try {
     $previous = $env:MCA_SELECTOR_GUI_SHA256
     try {
         $env:MCA_SELECTOR_GUI_SHA256 = (Get-FileHash -LiteralPath (Join-Path $out 'MCA Selector.exe') -Algorithm SHA256).Hash
-        cargo build --release --locked --no-default-features --features package-cli
+        # Optimize the console build as a single unit without slowing down
+        # normal rebuilds or changing code generation for dependencies.
+        cargo build --release --locked --no-default-features --features package-cli --config 'profile.release.package.mca-selector.codegen-units=1'
         if ($LASTEXITCODE) { throw 'Command-line build failed' }
     } finally {
         $env:MCA_SELECTOR_GUI_SHA256 = $previous
