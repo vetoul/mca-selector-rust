@@ -545,6 +545,9 @@ mod tests {
                 "Using factory defaults",
                 "Could not update recent worlds",
                 "Chunks to import",
+                "Empty locations",
+                "Skipped (occupied)",
+                "To overwrite",
                 "Outside world limits",
             ] {
                 assert_eq!(tr(key) == key, i == 0, "{} {key}", language.code);

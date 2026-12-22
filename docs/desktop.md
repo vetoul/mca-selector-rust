@@ -188,7 +188,7 @@ For **Sum selection**, select chunks, enable **Activity**, then open **View → 
 
 ## Copy and import chunks
 
-Use **Tools → Import folder** to load chunks at their original coordinates. To center a copied selection on the map, press **Ctrl+V**. The placement panel shows the source world and chunk count. The gold outline covers the whole source selection. **Chunks to import** counts only eligible destinations after applying overwrite protection and the destination selection. The count covers horizontal positions. The editor checks section contents when it saves.
+Use **Tools → Import folder** to load chunks at their original coordinates. To center a copied selection on the map, press **Ctrl+V**. The placement panel shows the source world and chunk count. The gold outline covers the whole source selection. **Chunks to import** counts only eligible destinations after applying overwrite protection and the destination selection. **Empty locations** shows how many destinations have no terrain. With **Overwrite** off, **Skipped (occupied)** counts protected destinations. Turn it on to see **To overwrite** and include those destinations in the total. A nonzero overwrite count appears in amber. These counts cover horizontal positions within the destination selection when that limit is on. The editor checks section contents when it saves.
 
 In the placement panel, a switch with its knob on the right is on. Click either the label or the switch to change it. Only **Save import** or **Ctrl+V** starts the save.
 

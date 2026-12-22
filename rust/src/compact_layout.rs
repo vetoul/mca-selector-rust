@@ -319,6 +319,8 @@ fn import_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathB
     let world = Arc::new(World::open(&folder)?);
     let mut selected = Selection::default();
     selected.set(2, 3, true);
+    // A one-chunk move crosses the region edge with one of two chunks.
+    selected.set(31, 3, true);
     let clip = jobs::Clipboard::copy(world.clone(), &selected)?;
     for (index, lang) in crate::language::LANGUAGES.iter().enumerate() {
         cx.update_window(handle, |root, window, cx| -> Result<()> {
@@ -346,17 +348,18 @@ fn import_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathB
                 "{}",
                 lang.code
             );
-            for (step, action) in [
-                Action::Vertical(1),
-                Action::Original,
-                Action::Move(1, 0),
-                Action::Overwrite,
-                Action::ImportLinks,
-                Action::CancelPaste,
-            ]
-            .into_iter()
-            .enumerate()
-            {
+            // Expected empty, occupied and eligible positions after each action.
+            for (action, expected, capture) in [
+                (Action::Vertical(1), Some((0, 2, 0)), Some("vertical")),
+                (Action::Original, Some((0, 2, 0)), None),
+                (Action::Move(1, 0), Some((1, 1, 1)), Some("skip")),
+                (Action::Overwrite, Some((1, 1, 2)), None),
+                (Action::ImportLinks, Some((1, 1, 2)), Some("overwrite")),
+                (Action::LimitPaste, Some((0, 0, 0)), Some("clipped")),
+                (Action::LimitPaste, Some((1, 1, 2)), None),
+                (Action::Move(32, 0), Some((2, 0, 2)), Some("empty")),
+                (Action::CancelPaste, None, None),
+            ] {
                 studio.update(cx, |s, cx| s.act(action, window, cx));
                 window.draw(cx).clear(cx);
                 scroll.set_offset(point(px(0.), -scroll.max_offset().y));
@@ -367,28 +370,42 @@ fn import_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathB
                     "map moved in {}",
                     lang.code
                 );
-                ensure!(
-                    s.can_import() == matches!(step, 3 | 4),
-                    "unexpected save state {}",
-                    lang.code
-                );
-                ensure!(s.tools.structure_links == (step == 4), "{}", lang.code);
-                if step < 5 {
-                    let counts = s.placement_counts().unwrap().as_ref().unwrap();
-                    ensure!(counts.empty == 0 && counts.occupied == 1);
-                }
-                // The pinned controls reduce the scroll area. The warning
-                // occupies space for a Y-only shift or any chunk offset.
                 let edge = scroll.bounds().bottom();
-                match step {
-                    1 => ensure!(edge == origin && s.tools.vertical == 0),
-                    5 => ensure!(edge > origin && s.tools.offset.is_none()),
-                    _ => ensure!(edge < origin && scroll.bounds().size.height > px(220.)),
+                if let Some((empty, occupied, eligible)) = expected {
+                    let counts = s.placement_counts().unwrap().as_ref().unwrap();
+                    ensure!(
+                        (counts.empty, counts.occupied) == (empty, occupied),
+                        "{}",
+                        lang.code
+                    );
+                    ensure!(
+                        counts.affected(s.tools.overwrite) == eligible,
+                        "{}",
+                        lang.code
+                    );
+                    ensure!(
+                        s.can_import() == (eligible > 0),
+                        "unexpected save state {}",
+                        lang.code
+                    );
+                    if capture == Some("overwrite") {
+                        ensure!(s.tools.structure_links);
+                    }
+                    // The pinned command warning uses space for either kind of shift.
+                    if s.tools.offset == Some((0, 0)) && s.tools.vertical == 0 {
+                        ensure!(edge == origin);
+                    } else {
+                        ensure!(
+                            edge < origin && scroll.bounds().size.height > px(220.),
+                            "{}",
+                            lang.code
+                        );
+                    }
+                } else {
+                    ensure!(s.tools.offset.is_none() && !s.tools.structure_links);
+                    ensure!(edge > origin && !s.can_import() && s.placement_counts().is_none());
                 }
-                if matches!(step, 0 | 4)
-                    && let Some(dir) = &output
-                {
-                    let name = if step == 0 { "vertical" } else { "overwrite" };
+                if let (Some(name), Some(dir)) = (capture, &output) {
                     window
                         .render_to_image()?
                         .save(dir.join(format!("{name}-{}.png", lang.code)))?;

@@ -11,6 +11,68 @@ fn hint(text: &'static str) -> Div {
         .child(tr(text))
 }
 
+/// The two destination counts come from the same completed placement. In
+/// particular, never show an old conflict count while dragging a large paste.
+fn placement_rows(
+    preview: Option<&anyhow::Result<mca_selector::relocate::ImportCounts>>,
+    overwrite: bool,
+) -> [(&'static str, String, u32); 3] {
+    let occupied = if overwrite {
+        "To overwrite"
+    } else {
+        "Skipped (occupied)"
+    };
+    match preview {
+        Some(Ok(counts)) => {
+            let total = counts.affected(overwrite);
+            [
+                (
+                    "Chunks to import",
+                    formatted(total),
+                    if total == 0 { 0xffce77 } else { ACCENT },
+                ),
+                ("Empty locations", formatted(counts.empty), MUTED),
+                (
+                    occupied,
+                    formatted(counts.occupied),
+                    if overwrite && counts.occupied > 0 {
+                        0xffce77
+                    } else {
+                        MUTED
+                    },
+                ),
+            ]
+        }
+        other => {
+            let (status, blank) = if other.is_none() {
+                ("…", "…")
+            } else {
+                (tr("Outside world limits"), "—")
+            };
+            [
+                ("Chunks to import", status.into(), 0xffce77),
+                ("Empty locations", blank.into(), MUTED),
+                (occupied, blank.into(), MUTED),
+            ]
+        }
+    }
+}
+
+fn placement_row((name, value, color): (&'static str, String, u32)) -> Div {
+    row()
+        .flex_wrap()
+        .justify_between()
+        .child(label(name))
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(color))
+                .child(value),
+        )
+}
+
 fn source(clip: &jobs::Clipboard) -> Div {
     let name = clip
         .world
@@ -173,11 +235,7 @@ impl Studio {
     }
 
     fn placement_panel(&self, (x, z): (i32, i32), cx: &mut Context<Self>) -> Div {
-        let count = match self.placement_counts() {
-            Some(Ok(n)) => formatted(n.affected(self.tools.overwrite)),
-            Some(Err(_)) => tr("Outside world limits").to_owned(),
-            None => "…".to_owned(),
-        };
+        let rows = placement_rows(self.placement_counts(), self.tools.overwrite);
         let ready = self.can_import();
         let shifted = (x, z) != (0, 0) || self.tools.vertical != 0;
         let body = div().p_4().child(
@@ -269,26 +327,15 @@ impl Studio {
                     .border_t_1()
                     .border_color(rgb(EDGE))
                     .child(
-                        row()
-                            .flex_wrap()
-                            .child(label("Chunks to import"))
-                            .child(div().flex_1())
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(if ready { ACCENT } else { 0xffce77 }))
-                                    .child(count),
-                            ),
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .children(rows.into_iter().map(placement_row)),
                     )
                     .when(shifted, |d| {
                         d.child(hint(COMMAND_WARNING).text_color(rgb(0xffce77)))
                     })
-                    .child(hint(if self.tools.overwrite {
-                        "Existing chunks will be replaced."
-                    } else {
-                        "Only empty locations will be filled."
-                    }))
                     .child(
                         row()
                             .flex_wrap()
@@ -299,5 +346,42 @@ impl Studio {
                             .child(button(cx, "Cancel", Action::CancelPaste, false)),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mca_selector::relocate::ImportCounts;
+
+    #[test]
+    fn placement_shows_only_current_destinations_and_warns_for_actual_overwrites() {
+        for (empty, occupied) in [(0, 0), (12, 0), (0, 7), (12, 7), (4_194_304, 13_800)] {
+            let result = Ok(ImportCounts { empty, occupied });
+            for overwrite in [false, true] {
+                let [total, free, existing] = placement_rows(Some(&result), overwrite);
+                assert_eq!(
+                    total.1,
+                    formatted(if overwrite { empty + occupied } else { empty })
+                );
+                assert_eq!(free.1, formatted(empty));
+                assert_eq!(
+                    existing.0,
+                    if overwrite {
+                        "To overwrite"
+                    } else {
+                        "Skipped (occupied)"
+                    }
+                );
+                assert_eq!(existing.1, formatted(occupied));
+                assert_eq!(existing.2 == 0xffce77, overwrite && occupied != 0);
+            }
+        }
+
+        let pending = placement_rows(None, true);
+        assert!(pending.iter().all(|row| row.1 == "…"));
+        let outside = placement_rows(Some(&Err(anyhow::anyhow!("overflow"))), false);
+        assert_eq!(outside[0].1, tr("Outside world limits"));
+        assert!(outside[1..].iter().all(|row| row.1 == "—"));
     }
 }
