@@ -7,14 +7,14 @@ use std::path::PathBuf;
     Clone, Debug, Default, PartialEq, Eq, clap::Args, serde::Deserialize, serde::Serialize,
 )]
 pub(crate) struct InputPaths {
-    /// Override the active dimension's terrain directory.
-    #[arg(long, requires = "world")]
+    /// Override the terrain directory, or open a standard region folder in the editor.
+    #[arg(long)]
     pub region: Option<PathBuf>,
     /// Override the active dimension's POI directory.
-    #[arg(long, requires = "world")]
+    #[arg(long)]
     pub poi: Option<PathBuf>,
     /// Override the active dimension's entity directory.
-    #[arg(long, requires = "world")]
+    #[arg(long)]
     pub entities: Option<PathBuf>,
 }
 

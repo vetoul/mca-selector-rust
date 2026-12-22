@@ -1,4 +1,4 @@
-//! Keep no-mode launches working in the Windows ZIP without linking GPUI
+//! Forward desktop launches in the Windows ZIP without linking GPUI
 //! into every command-line process. The package pins its GUI at build time.
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};

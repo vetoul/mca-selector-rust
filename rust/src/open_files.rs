@@ -186,6 +186,54 @@ mod tests {
     }
 
     #[test]
+    fn explicit_open_uses_the_same_world_and_keeps_custom_sidecars() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("世界 1");
+        mca_selector::fixture::generate(&root, 1, false)?;
+        let terrain = root.join("region");
+        let poi = tmp.path().join("custom poi");
+        let entities = tmp.path().join("entity data");
+        fs::create_dir(&poi)?;
+        fs::create_dir(&entities)?;
+        for (key, folder) in [("--world", &root), ("--region", &terrain)] {
+            let mut args = crate::Args::try_parse_from([
+                "app",
+                "--mode",
+                "open",
+                key,
+                folder.to_str().unwrap(),
+                "--poi",
+                poi.to_str().unwrap(),
+                "--entities",
+                entities.to_str().unwrap(),
+                "--selection",
+                "my selection.csv",
+                "--query",
+                "xPos < 8",
+            ])?;
+            args.resolve_inputs()?;
+            assert!(args.opens_editor());
+            let startup = Startup::from_args(args)?.unwrap();
+            let world = World::open_layers(
+                &startup.path,
+                startup.dimension.as_deref(),
+                startup.inputs.paths(),
+            )?;
+            assert_eq!(world.base, root.canonicalize()?);
+            assert_eq!(world.layers.region, terrain.canonicalize()?);
+            assert_eq!(world.layers.poi, poi.canonicalize()?);
+            assert_eq!(world.layers.entities, entities.canonicalize()?);
+            assert_eq!(world.count, 1024);
+            assert_eq!(
+                startup.selection.as_deref(),
+                Some(Path::new("my selection.csv"))
+            );
+            assert_eq!(startup.query.as_deref(), Some("xPos < 8"));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn explorer_files_resolve_one_world_without_guessing_across_layers() {
         let tmp = tempfile::tempdir().unwrap();
         let world = tmp.path().join("世界 1");

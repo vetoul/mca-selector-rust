@@ -15,7 +15,7 @@ cargo clippy --release --locked --all-targets -- -D warnings
 
 The GPU library tests need a Direct3D 12 adapter. The sampling test uses a hidden GPUI window on a Windows desktop and checks pixels rendered by Direct3D 11. The package is written to `target/package/MCA-Selector-Windows-x64.zip`. To keep a development build separate, use `./scripts/package.ps1 -OutputDirectory target/development`. Relative paths start at the repository root. The Cargo binary is `target/release/mca-selector.exe`. Use `--no-default-features` for a CLI-only build. See [measurements and reproduction](benchmarks.md).
 
-The packaging script builds the GUI first. It embeds that executable’s SHA-256 digest in the smaller console build using the `package-cli` feature. Calls without a mode verify and launch the adjacent GUI with the original arguments. Explicit modes run in the console executable alone. If signing binaries, sign the GUI before calculating its digest.
+The packaging script builds the GUI first. It embeds that executable’s SHA-256 digest in the smaller console build using the `package-cli` feature. Calls with `--mode open` or no mode verify and launch the adjacent GUI with the original arguments. All other modes run in the console executable alone. If signing binaries, sign the GUI before calculating its digest.
 
 ## Project layout
 

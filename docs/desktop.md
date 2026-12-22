@@ -22,6 +22,8 @@ To open a world with a saved selection, run this in PowerShell from the extracte
 & ".\MCA Selector.exe" --world "WorldCopy" --selection "short.csv" --query "xPos < 32" --radius 2
 ```
 
+Both Windows executables accept `--mode open`. You can also launch the editor with `mca-selector-cli.exe -m open --region "WorldCopy/region"`. Add `--poi` or `--entities` for separate layer folders. For a custom terrain folder name, pass both `--world` and `--region`.
+
 The CSV loads after the world opens. Press **Esc** to cancel the load and keep the map open. The optional query and radius fill in the filter controls. Review them and choose **Run filter** when ready. To restrict the filter to the CSV, turn on **Search inside selection** first.
 
 Open the whole save and choose **Switch dimension** to include the other dimensions and level metadata in a copy. Opening a dimension folder or its `region` directory directly limits the copy to that dimension. If the enclosing save has `level.dat`, the editor recognizes `DIM-1`, `DIM1` and `dimensions/<namespace>/<path>` when translating dimension-specific references. A detached folder with no identifying save defaults to the Overworld.

@@ -93,23 +93,28 @@ def smoke_test(tested, version):
         for option in ("-v", "-V", "--version"):
             require(run(cli, option) == "MCA Selector " + version,
                     f"Wrong version for {option}")
-        # With no mode, the CLI forwards to the desktop. Use an invalid
+        # The CLI forwards editor requests to the desktop. Use an invalid
         # locale that only the desktop checks before opening a window.
-        def reject(executable, message):
-            result = subprocess.run([executable, "--locale", "invalid test locale 🌍"], cwd=root, env=env,
+        def reject(executable, message, *options):
+            result = subprocess.run([executable, *options, "--locale", "invalid test locale 🌍"], cwd=root, env=env,
                                     timeout=15, capture_output=True,
                                     creationflags=subprocess.CREATE_NO_WINDOW)
             require(result.returncode != 0 and message in result.stderr,
                     f"Unexpected launch result for {executable.name}: {result.stderr!r}")
 
-        reject(tested / cli, "Unknown locale invalid test locale 🌍".encode())
+        bad_locale = "Unknown locale invalid test locale 🌍".encode()
+        reject(tested / cli, bad_locale)
+        reject(tested / cli, bad_locale, "--mode", "open", "--world", world)
+        reject(tested / cli, bad_locale, "-m", "open", "--region", world / "region")
         isolated = root / "isolated"
         isolated.mkdir()
         copy = isolated / cli
         shutil.copyfile(tested / cli, copy)
         reject(copy, b"same ZIP")
+        reject(copy, b"same ZIP", "-m", "open", "--world", world)
         (isolated / "MCA Selector.exe").write_bytes(b"mismatched companion")
         reject(copy, b"same ZIP")
+        reject(copy, b"same ZIP", "-m", "open", "--region", world / "region")
         require(run(copy, "-m", "scan", "-w", world) == "1 region | 1024 chunks",
                 "Standalone CLI required an installed desktop")
         print("Paired launch, missing and mismatched companions and standalone CLI verified")

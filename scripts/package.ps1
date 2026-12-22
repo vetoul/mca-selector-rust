@@ -8,8 +8,8 @@ try {
     cargo build --release --locked --features windowed
     if ($LASTEXITCODE) { throw 'Desktop build failed' }
     Copy-Item -LiteralPath 'target/release/mca-selector.exe' -Destination (Join-Path $out 'MCA Selector.exe')
-    # Bind no-mode launches to the matching windowed executable. Explicit
-    # CLI commands don't load the GUI or open the companion executable.
+    # Bind editor launches to the matching windowed executable. Batch
+    # commands don't load the GUI or open the companion executable.
     $previous = $env:MCA_SELECTOR_GUI_SHA256
     try {
         $env:MCA_SELECTOR_GUI_SHA256 = (Get-FileHash -LiteralPath (Join-Path $out 'MCA Selector.exe') -Algorithm SHA256).Hash

@@ -28,6 +28,8 @@ use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, ValueEnum, PartialEq)]
 enum Mode {
+    /// Open the native editor with a world or region folder.
+    Open,
     /// Generate a disposable sample world in a new folder.
     Fixture,
     /// Print the catalog selected by --locale.
@@ -277,10 +279,60 @@ fn quantity(n: u64, unit: &str) -> String {
 #[cfg(all(windows, feature = "package-cli", not(feature = "desktop")))]
 mod launcher;
 
+impl Args {
+    fn opens_editor(&self) -> bool {
+        matches!(self.mode, None | Some(Mode::Open))
+    }
+
+    fn resolve_inputs(&mut self) -> Result<()> {
+        // The desktop loader accepts a standard region directory directly.
+        // Let its worker locate the world and dimension. In particular, don't
+        // use the parent of an arbitrary custom layer as the world to copy.
+        if self.opens_editor()
+            && self.world.is_none()
+            && let Some(region) = self.inputs.region.take()
+        {
+            anyhow::ensure!(
+                region.file_name().is_some_and(|name| name == "region"),
+                "Specify --world with --region for a custom terrain directory"
+            );
+            self.world = Some(region);
+        }
+        anyhow::ensure!(
+            self.world.is_some() || !self.inputs.paths().any(),
+            "Layer overrides require --world or a region folder to open"
+        );
+        anyhow::ensure!(
+            self.mode == Some(Mode::Import)
+                || (self.x_offset == 0
+                    && self.z_offset == 0
+                    && self.y_offset == 0
+                    && self.sections.is_none()
+                    && self.source_selection.is_none()
+                    && self.source_dimension.is_none()
+                    && self.source_world.is_none()
+                    && !self.overwrite),
+            "source, overwrite and offset options require import mode"
+        );
+        if self.opens_editor() {
+            anyhow::ensure!(
+                self.trusted_groovy_jar.is_none(),
+                "--trusted-groovy-jar requires a command-line script operation"
+            );
+            anyhow::ensure!(
+                self.output.is_none() && self.fields.is_none() && !self.force,
+                "Open mode cannot write an output or change a world"
+            );
+        }
+        Ok(())
+    }
+}
+
 fn main() -> Result<()> {
-    let args = Args::parse();
+    let mut args = Args::parse();
+    args.resolve_inputs()?;
     #[cfg(all(windows, feature = "package-cli", not(feature = "desktop")))]
-    if args.mode.is_none() {
+    if args.opens_editor() {
         return launcher::launch();
     }
     let log = trace::Trace::open(args.debug)?;
@@ -298,6 +350,10 @@ fn main() -> Result<()> {
 }
 
 fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
+    #[cfg(not(feature = "desktop"))]
+    if args.mode == Some(Mode::Open) {
+        bail!("Open mode requires the desktop build or the Windows ZIP");
+    }
     anyhow::ensure!(
         args.blocks_per_pixel.is_none() || args.mode == Some(Mode::Image),
         "--blocks-per-pixel requires image mode"
@@ -404,14 +460,14 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
     );
     let limits = args.threads;
     #[cfg(feature = "desktop")]
-    let limits = if args.mode.is_none() {
+    let limits = if args.opens_editor() {
         desktop::load_limits().override_with(limits)
     } else {
         limits
     };
     limits.initialize()?;
     #[cfg(feature = "desktop")]
-    if args.mode.is_none() {
+    if args.opens_editor() {
         let language = args.locale.as_deref().map(language::index).transpose()?;
         desktop::launch(
             desktop::Startup::from_args(args)?,
@@ -421,18 +477,6 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
         );
         return Ok(());
     }
-    anyhow::ensure!(
-        args.mode == Some(Mode::Import)
-            || (args.x_offset == 0
-                && args.z_offset == 0
-                && args.y_offset == 0
-                && args.sections.is_none()
-                && args.source_selection.is_none()
-                && args.source_dimension.is_none()
-                && args.source_world.is_none()
-                && !args.overwrite),
-        "source, overwrite and offset options require import mode"
-    );
     let sections = mca_selector::sections::Sections::parse(
         args.sections.as_deref().unwrap_or(":"),
         args.y_offset,
@@ -763,6 +807,66 @@ mod cli_options {
                 .err()
                 .unwrap();
             assert_eq!(reply.kind(), ErrorKind::DisplayHelp);
+        }
+    }
+
+    #[test]
+    fn open_mode_resolves_only_standard_terrain_without_a_world() {
+        let parse = |options: &[&str]| -> anyhow::Result<Args> {
+            let mut args = Args::try_parse_from(options)?;
+            args.resolve_inputs()?;
+            Ok(args)
+        };
+        for mode in [vec!["app"], vec!["app", "-m", "open"]] {
+            let mut args = mode;
+            args.extend([
+                "--region",
+                "My world/region",
+                "--poi",
+                "custom poi",
+                "--entities",
+                "other entities",
+            ]);
+            let open = parse(&args).unwrap();
+            assert!(open.opens_editor());
+            assert_eq!(open.world.as_deref(), Some(Path::new("My world/region")));
+            assert!(open.inputs.region.is_none());
+            assert_eq!(open.inputs.poi.as_deref(), Some(Path::new("custom poi")));
+            assert_eq!(
+                open.inputs.entities.as_deref(),
+                Some(Path::new("other entities"))
+            );
+        }
+        let explicit = parse(&[
+            "app",
+            "--mode",
+            "open",
+            "--world",
+            "My world",
+            "--region",
+            "other terrain",
+        ])
+        .unwrap();
+        assert!(explicit.opens_editor());
+        assert_eq!(explicit.world.as_deref(), Some(Path::new("My world")));
+        assert_eq!(
+            explicit.inputs.region.as_deref(),
+            Some(Path::new("other terrain"))
+        );
+        for args in [
+            &["app", "-m", "open", "--region", "custom"][..],
+            &["app", "-m", "open", "--poi", "custom"],
+            &["app", "-m", "open", "--entities", "custom"],
+            &["app", "-m", "scan", "--region", "My world/region"],
+            &["app", "-m", "delete", "--region", "My world/region"],
+            &["app", "-m", "open", "-w", "My world", "-o", "out"],
+            &["app", "-m", "open", "--source-world", "Source"],
+            &["app", "-m", "open", "--overwrite"],
+            &["app", "-m", "open", "--force"],
+            &["app", "-m", "open", "--fields", "InhabitedTime=0"],
+            &["app", "-m", "open", "--trusted-groovy-jar", "tools.jar"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
         }
     }
 
