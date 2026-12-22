@@ -159,6 +159,9 @@ impl Settings {
         })
     }
 }
+
+const JUMP_HINT: &str = "Enter block X, Z or use c X Z for a chunk and r X Z for a region.";
+
 fn location(text: &str) -> anyhow::Result<(f64, f64)> {
     let parts = text
         .split([',', ' ', ';'])
@@ -168,11 +171,15 @@ fn location(text: &str) -> anyhow::Result<(f64, f64)> {
         [x, z] | ["b", x, z] => (1. / 16., 0., x, z),
         ["c", x, z] => (1., 0.5, x, z),
         ["r", x, z] => (32., 16., x, z),
-        _ => anyhow::bail!("Enter X, Z or use c X Z for a chunk, r X Z for a region"),
+        _ => anyhow::bail!(JUMP_HINT),
     };
     let convert = |n: &str| -> anyhow::Result<f64> {
-        let p = n.parse::<i32>()? as f64 * factor + center;
-        anyhow::ensure!(p.abs() <= 1_875_000., "Outside the Minecraft world border");
+        let coordinate = n.parse::<i32>().map_err(|_| anyhow::anyhow!(JUMP_HINT))?;
+        let p = f64::from(coordinate) * factor + center;
+        anyhow::ensure!(
+            World::HORIZONTAL_CHUNKS.contains(&(p.floor() as i32)),
+            "Outside world limits"
+        );
         Ok(p)
     };
     Ok((convert(x)?, convert(z)?))
@@ -507,9 +514,7 @@ impl Studio {
                     .child(button(cx, "Save screenshot", Action::Screenshot, false))
                     .child(label("GO TO"))
                     .child(self.entry(cx, Field::Jump))
-                    .child(hint(
-                        "Enter block X, Z or use c X Z for a chunk and r X Z for a region.",
-                    ))
+                    .child(hint(JUMP_HINT))
                     .child(
                         row()
                             .child(button(cx, "Go", Action::Map(Control::Go), true))
@@ -780,8 +785,32 @@ mod tests {
         assert_eq!(location("-16, 4").unwrap(), (-1., 0.25));
         assert_eq!(location("c -1 3").unwrap(), (-0.5, 3.5));
         assert_eq!(location("r 0 -1").unwrap(), (16., -16.));
-        for bad in ["4,NaN", "0", "c 30000000 22", "r 9999999 0"] {
-            assert!(location(bad).is_err());
+        for bad in ["4,NaN", "0", "c 1", "x 0 0", "1 9223372036854775808"] {
+            assert_eq!(location(bad).unwrap_err().to_string(), super::JUMP_HINT);
+        }
+    }
+
+    #[test]
+    fn jump_and_placement_share_horizontal_limits() {
+        assert_eq!(
+            location("b -30000000 29999999").unwrap(),
+            (-1_875_000., 29_999_999. / 16.)
+        );
+        assert_eq!(
+            location("c 1874999 -1875000").unwrap(),
+            (1_874_999.5, -1_874_999.5)
+        );
+        for bad in [
+            "0,30000000",
+            "-30000001 0",
+            "c 1875000 0",
+            "c 0 -1875001",
+            "r 9999999 0",
+        ] {
+            assert_eq!(
+                location(bad).unwrap_err().to_string(),
+                "Outside world limits"
+            );
         }
     }
 }

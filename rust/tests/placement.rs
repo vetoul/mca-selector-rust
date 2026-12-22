@@ -158,19 +158,36 @@ fn translated_edges_validate_selected_chunks_only() {
     let src = square(1, Mask::FULL);
     let dst = square(0, Mask::FULL);
     for axis in [(0, 1), (1, 0), (1, 1)] {
-        for n in [-1_875_000, 1_875_000] {
+        for n in [-1_875_000, 1_874_999] {
             let delta = (axis.0 * n, axis.1 * n);
             let mut sel = Selection::default();
             sel.set(0, 0, true);
             let plan = Transfer::import(&dst, &src, &sel, delta, false).unwrap();
             assert!(plan.targets.contains(delta.0, delta.1));
+            let preview = ImportCounts::preview(&dst, &src, &sel, delta, None).unwrap();
+            assert_eq!(preview.empty, 1);
             sel.set(delta.0.signum(), delta.1.signum(), true);
             assert!(Transfer::import(&dst, &src, &sel, delta, false).is_err());
+            assert!(ImportCounts::preview(&dst, &src, &sel, delta, None).is_err());
         }
     }
     for delta in [(i32::MAX, 0), (i32::MIN, 0), (0, i32::MAX), (0, i32::MIN)] {
         assert!(Transfer::import(&dst, &src, &all(), delta, true).is_err());
     }
+}
+
+#[test]
+fn zero_offset_keeps_stored_chunks_beyond_the_placement_limits() {
+    let mut src = square(0, Mask::FULL);
+    let dst = square(0, Mask::FULL);
+    let mut selected = Selection::default();
+    selected.set(1_875_000, -1_875_001, true);
+    src.regions = selected.regions.clone();
+    src.count = 1;
+    let plan = Transfer::import(&dst, &src, &selected, (0, 0), false).unwrap();
+    assert_eq!(plan.targets, selected);
+    let preview = ImportCounts::preview(&dst, &src, &selected, (0, 0), None).unwrap();
+    assert_eq!(preview.empty, 1);
 }
 
 #[test]

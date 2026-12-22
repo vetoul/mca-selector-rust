@@ -138,7 +138,7 @@ fn visit_targets(
                 let a = x.checked_add(delta.0).context("X overflow")?;
                 let b = z.checked_add(delta.1).context("Z overflow")?;
                 ensure!(
-                    a.unsigned_abs() <= 1_875_000 && b.unsigned_abs() <= 1_875_000,
+                    World::HORIZONTAL_CHUNKS.contains(&a) && World::HORIZONTAL_CHUNKS.contains(&b),
                     "target outside Minecraft block range"
                 );
             }

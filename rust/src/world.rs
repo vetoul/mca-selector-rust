@@ -256,6 +256,10 @@ pub(crate) struct WorldFiles {
 }
 
 impl World {
+    /// Level.isInSpawnableBounds includes block −30,000,000 and excludes
+    /// +30,000,000 on X and Z. This limits placement, not reading region files.
+    pub const HORIZONTAL_CHUNKS: std::ops::Range<i32> = -1_875_000..1_875_000;
+
     pub fn open(path: &Path) -> Result<Self> {
         Self::open_dimension(path, None)
     }
