@@ -65,6 +65,12 @@ impl Header {
     }
 }
 
+#[derive(Default)]
+struct Inflate {
+    codec: Option<Decompressor>,
+    short_expanded: bool,
+}
+
 pub struct Reader {
     pub pos: Region,
     pub path: PathBuf,
@@ -73,7 +79,7 @@ pub struct Reader {
     order: Vec<u16>,
     file: std::io::BufReader<File>,
     cursor: u64,
-    decoder: Option<Decompressor>,
+    decoder: Inflate,
 }
 
 fn be(bytes: &[u8]) -> u32 {
@@ -123,7 +129,7 @@ impl Reader {
             order,
             file: std::io::BufReader::with_capacity(capacity, file),
             cursor: 8192,
-            decoder: None,
+            decoder: Inflate::default(),
         })
     }
 
@@ -458,7 +464,7 @@ impl Reader {
     }
 
     fn decode_body<'a>(
-        decoder: &mut Option<Decompressor>,
+        decoder: &mut Inflate,
         i: usize,
         method: u8,
         body: &[u8],
@@ -466,25 +472,45 @@ impl Reader {
     ) -> Result<(u8, &'a [u8])> {
         match method & 127 {
             1 | 2 => {
-                let decoder = decoder.get_or_insert_with(Decompressor::new);
+                let codec = decoder.codec.get_or_insert_with(Decompressor::new);
                 // The streaming renderer clears its buffer between chunks.
                 // Reuse the allocation to avoid repeated partial inflates, but
                 // bound zero-filling after an unusually large external record.
-                let mut size = out
+                let available = out
                     .len()
                     .max(out.capacity().min(128 * 1024))
                     .clamp(1024, LIMIT);
+                // A large chunk can leave a long scratch buffer behind. On
+                // short streams a smaller output slice lets libdeflate skip
+                // building compound tables. Keep the initialized tail and
+                // retry with all available space for highly compressed data.
+                // If the previous short stream expanded past a sector, use
+                // the full buffer until a short stream fits again.
+                let short = body.len() <= 512;
+                let mut size = if short && !decoder.short_expanded {
+                    available.min(SECTOR)
+                } else {
+                    available
+                };
                 loop {
-                    out.resize(size, 0);
+                    if out.len() < size {
+                        out.resize(size, 0);
+                    }
+                    let dest = &mut out[..size];
                     let result = if method & 127 == 1 {
-                        decoder.gzip_decompress(body, out)
+                        codec.gzip_decompress(body, dest)
                     } else {
-                        decoder.zlib_decompress(body, out)
+                        codec.zlib_decompress(body, dest)
                     };
                     match result {
-                        Ok(n) => return Ok((method, &out[..n])),
+                        Ok(n) => {
+                            if short {
+                                decoder.short_expanded = n > SECTOR;
+                            }
+                            return Ok((method, &out[..n]));
+                        }
                         Err(DecompressionError::InsufficientSpace) if size < LIMIT => {
-                            size = (size * 2).min(LIMIT)
+                            size = (size * 2).max(available).min(LIMIT)
                         }
                         Err(e) => bail!("decompression failed in slot {i}: {e:?}"),
                     }
@@ -719,20 +745,85 @@ mod tests {
     }
     #[test]
     fn cleared_decode_buffers_bound_reinitialization_after_large_chunks() -> Result<()> {
-        let mut decoder = None;
+        let mut decoder = Inflate::default();
         let mut out = Vec::new();
         for method in [1, 2] {
-            for len in [1024 * 1024, 13, 90_000, 180_000, 7] {
+            for (len, initialized) in [
+                (1024 * 1024, 1024 * 1024),
+                (13, SECTOR),
+                (90_000, 128 * 1024),
+                (180_000, 256 * 1024),
+                (7, 128 * 1024),
+                (5, SECTOR),
+            ] {
                 let expected = vec![len as u8; len];
                 let raw = encode_as(&expected, method)?;
                 out.clear();
                 let (_, decoded) =
                     Reader::decode_body(&mut decoder, 0, method, &raw[5..], &mut out)?;
                 assert_eq!(decoded, expected);
-                if len <= 128 * 1024 {
-                    assert_eq!(out.len(), 128 * 1024);
-                }
+                assert_eq!(out.len(), initialized);
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn short_streams_adapt_after_a_large_expansion() -> Result<()> {
+        for method in [1, 2] {
+            let mut decoder = Inflate::default();
+            let mut out = vec![0; 16 * SECTOR];
+            for (length, expanded) in [(7, false), (16384, true), (16384, true), (12, false)] {
+                let expected = vec![length as u8; length];
+                let raw = encode_as(&expected, method)?;
+                assert!(raw.len() - 5 <= 512);
+                let (_, bytes) = Reader::decode_body(&mut decoder, 0, method, &raw[5..], &mut out)?;
+                assert_eq!(bytes, expected);
+                assert_eq!(out.len(), 16 * SECTOR);
+                assert_eq!(decoder.short_expanded, expanded);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn inflate_retries_enforce_size_and_checksum_before_reuse() -> Result<()> {
+        let mut decoder = Inflate::default();
+        let mut out = Vec::new();
+        // Build the two streams without allocating another full output buffer.
+        for extra in [0, 1] {
+            let mut encoder =
+                flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+            std::io::copy(
+                &mut std::io::repeat(42).take((LIMIT + extra) as u64),
+                &mut encoder,
+            )?;
+            let compressed = encoder.finish()?;
+            let decoded = Reader::decode_body(&mut decoder, 0, 2, &compressed, &mut out);
+            if extra == 0 {
+                let (_, data) = decoded?;
+                assert_eq!(data.len(), LIMIT);
+                assert!(data.iter().all(|&byte| byte == 42));
+            } else {
+                assert!(decoded.is_err());
+            }
+        }
+
+        for method in [1, 2] {
+            let bytes = vec![5; 3 * SECTOR];
+            let mut record = encode_as(&bytes, method)?;
+            assert!(record.len() - 5 <= 512);
+            // Damage the GZIP CRC or ZLIB Adler-32. Both checks run after
+            // the output exceeds the initial short-stream window.
+            let checksum = record.len() - if method == 1 { 8 } else { 4 };
+            record[checksum] ^= 1;
+            assert!(Reader::decode_body(&mut decoder, 1, method, &record[5..], &mut out).is_err());
+            record[checksum] ^= 1;
+            let (_, data) = Reader::decode_body(&mut decoder, 2, method, &record[5..], &mut out)?;
+            assert_eq!(data, bytes);
+            let small = encode_as(b"next", method)?;
+            let (_, data) = Reader::decode_body(&mut decoder, 3, method, &small[5..], &mut out)?;
+            assert_eq!(data, b"next");
         }
         Ok(())
     }
