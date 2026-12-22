@@ -4,7 +4,7 @@
 
 ## Known limitations
 
-Independent checks include Java 2.9 CSV comparisons, cross-codec reads, renderer pixel comparisons, malformed regions, external records, staged outputs and cross-dimension preservation. The executable is a preview. Known gaps include reconstructing missing structure links, Groovy scripts tied to Java desktop state, some older block and biome mappings, complete localization and broad real-save testing. Do not use it as the only copy of a world.
+Independent checks include Java 2.9 CSV comparisons, cross-codec reads, renderer pixel comparisons, malformed regions, external records, staged outputs and cross-dimension preservation. The executable is a preview. Remaining compatibility work includes Groovy scripts tied to Java desktop state, some older block and biome mappings, complete localization and broader testing on copies of real saves. Do not use it as the only copy of a world.
 
 ## Desktop workflows
 
@@ -131,6 +131,8 @@ Run `python scripts/validate_structure_imports.py PATH_TO_CLI` for 32 pairs of g
 
 For a game upgrade and a second save of the edited FastAnvil chunks, use the [local client check](#block-edits-and-minecraft-compatibility) with `--fastanvil PATH_TO_1.19.4.mca`. This option runs the pinned region separately from the generated cases. The Python reader verifies all 676 records. Two more passes set alternate columns of full chunks to biome IDs 47 and 182. Minecraft upgrades the 225 full chunks and their controls, writes the edited chunks to a temporary region and reloads it. The verifier checks 22,118,400 block positions at each stage, plus chunk status and block entity data. It reads all 5,400 biome palettes from the second save, including the pending `noise_biomes` grids in 26.4 and later. It never gives the game a path to the original fixture.
 
+Run `python scripts/validate_references.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar` to compare `FixStructureReferences=true` on nine synthetic chunks. Both editors redirect existing links that exceed eight chunks on either axis. Neither infers missing links from structure starts. The check covers legacy and modern chunks, absent and empty tables, the eight- and nine-chunk boundaries, negative coordinates and an unselected control. It compares the complete typed records and checks that the input file stays byte-identical.
+
 For [deletion with link cleanup](cli.md#delete-chunks), the verifier deletes one start, a group of starts, then all nine starts with an inverted selection. It checks the complete set of surviving slots and timestamps, the order and type of the remaining reference arrays, the other tags in each changed neighbor and the compressed bytes of all untouched records.
 
 For [linked imports](cli.md#import-and-swap), the FastAnvil verifier pastes ten individual chunks, including a position without a start. It verifies 55 translated links, compares every unrelated tag in 88 changed neighbors and requires the 6,662 untouched records to match byte for byte.
@@ -220,11 +222,12 @@ With Pillow 10 or newer installed, use `python scripts/validate_overlays.py PATH
 
 Use `python scripts/validate_script_tags.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar` for five more filters and a change script on 512 selected chunks. The [upstream custom-filter tutorial](https://github.com/Querz/mcaselector/wiki/Custom-Filter-Tutorial) describes the palette lookup. The script verifies both versions against the expected selection and all 1,024 typed chunk trees.
 
-For the optional Java checks, set `MCA_SELECTOR_REFERENCE_JAR` to a trusted local 2.9 JAR and make Java available through `JAVA_HOME` or `PATH`. These tests use generated worlds. The first command checks cancellation in callbacks and at JVM shutdown. The second checks scope, radius, signed totals, selected changes and dimension-wide changes. The last checks all 19 desktop languages in a hidden Windows GPU window and needs no JAR.
+For the optional Java checks, set `MCA_SELECTOR_REFERENCE_JAR` to a trusted local 2.9 JAR and make Java available through `JAVA_HOME` or `PATH`. These tests use generated worlds. The first command checks cancellation in callbacks and at JVM shutdown, a blocked map reader, an exception at the start of a full batch, all 279,552 pixels at three rendering scales, signed sums and selected PNGs. The second checks scope, radius, signed totals, selected changes and dimension-wide changes. The third runs a live script in a hidden Windows GPU window and verifies hover readouts, restyling, session termination and recovery after a script exception. The last checks all 19 desktop languages and needs no JAR.
 
 ```powershell
 cargo test --release --locked --test groovy_jobs -- --include-ignored --nocapture
 cargo test --release --locked --bin mca-selector trusted_desktop_operations -- --ignored
+cargo test --release --locked --bin mca-selector live_groovy_map_on_a_real -- --ignored
 cargo test --release --locked --bin mca-selector compact_trusted_scripts -- --ignored
 ```
 
