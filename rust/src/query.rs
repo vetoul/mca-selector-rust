@@ -157,6 +157,7 @@ enum Phase {
 #[derive(Default)]
 struct Needs {
     positions: bool,
+    surrounded: Option<bool>,
     timestamps: bool,
     method: bool,
     layer_methods: bool,
@@ -790,6 +791,9 @@ impl Query {
         let expr = Rule::parse(s)?.compile(&mut players)?;
         let mut needs = Needs::default();
         expr.needs(&mut needs);
+        if needs.fields && !needs.script {
+            needs.surrounded = border::surrounded_result(&expr)?;
+        }
         Ok(Self { expr, needs })
     }
     pub fn run(&self, world: &World, limit: Option<&Selection>) -> Result<Selection> {
@@ -848,11 +852,32 @@ impl Query {
                     within.intersect(mask)
                 };
                 let n = &self.needs;
-                let (mut selected, undecided) = if n.positions && !within.is_empty() {
+                let (mut selected, mut undecided) = if n.positions && !within.is_empty() {
                     self.expr.positions(pos, mask, within)
                 } else {
                     (Mask::default(), within)
                 };
+                // A surrounded center is either complete (0) or unfinished (9).
+                // If both lead to the same result, avoid reading its payload.
+                let mut capture = capture;
+                if let Some(matches) = n.surrounded
+                    && !undecided.is_empty()
+                    && !mask.is_empty()
+                {
+                    let resolved =
+                        border::surrounded(&world.regions, pos, &mask).intersect(undecided);
+                    if !resolved.is_empty() {
+                        if matches {
+                            selected = selected.union(resolved);
+                        }
+                        undecided = undecided.intersect(resolved.inverted());
+                        // No generation status was read for these positions.
+                        // Never cache their result as a complete numeric column.
+                        if let Some(index) = capture.take() {
+                            index.discard();
+                        }
+                    }
+                }
                 if undecided.is_empty() {
                     return Ok((pos, selected));
                 }

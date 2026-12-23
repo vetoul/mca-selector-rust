@@ -331,6 +331,91 @@ fn mostly_zero_counts_and_ticks_match_direct_scans_inside_inverted_limits() -> R
 }
 
 #[test]
+fn border_scans_skip_only_conclusive_centers_and_never_cache_partial_values() -> Result<()> {
+    use fastnbt::nbt;
+    use mca_selector::region::{Writer, encode};
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().join("region");
+    fs::create_dir(&dir)?;
+    // Occupy a 3×3 square across four files. The center has an unreadable
+    // generation stage. One edge is unfinished but still counts as a neighbor.
+    let mut occupied = Selection::default();
+    let mut edges = Selection::default();
+    let mut perimeter = Selection::default();
+    for z in -2..=0 {
+        for x in -2..=0 {
+            occupied.set(x, z, true);
+            if (x, z) != (-1, -1) && (x, z) != (-2, -1) {
+                perimeter.set(x, z, true);
+                if x == -1 || z == -1 {
+                    edges.set(x, z, true);
+                }
+            }
+        }
+    }
+    for (&region, mask) in &occupied.regions {
+        let mut file = Writer::create(&dir.join(region.name()))?;
+        for i in 0..1024 {
+            if !mask.contains(i) {
+                continue;
+            }
+            let bytes = match region.chunk(i) {
+                (-1, -1) => b"unreadable center".to_vec(),
+                (-2, -1) => fastnbt::to_bytes(&nbt!({"Status":"empty"}))?,
+                _ => fastnbt::to_bytes(&nbt!({"Status":"full"}))?,
+            };
+            file.push(i, 42, &encode(&bytes)?)?;
+        }
+        file.finish()?;
+    }
+    let world = Arc::new(World::open(tmp.path())?);
+    let cache = FilterIndex::default();
+    let mut inverse = occupied.clone();
+    for (&region, mask) in &edges.regions {
+        inverse.set_mask(region, occupied.mask(region).intersect(mask.inverted()));
+    }
+    for (text, expected) in [
+        ("Border = 3", &edges),
+        ("Border != 3", &inverse),
+        ("Border > 0 AND Border < 9", &perimeter),
+        ("Status = full AND Border = 3", &edges),
+        ("Border = 3 AND Circle contains \"-1;-1;1\"", &edges),
+    ] {
+        let query = Query::parse(text)?;
+        assert_eq!(query.run(&world, None)?, *expected, "{text}");
+        assert_eq!(query.select(&world, Some(&occupied))?, *expected, "{text}");
+        let progress = Progress::default();
+        assert_eq!(
+            cache.select(&query, &world, None, &progress)?,
+            *expected,
+            "{text}"
+        );
+        assert_eq!(progress.completed(), 4);
+        assert_eq!(cache.bytes(), 0);
+    }
+    let mut only_center = Selection::default();
+    only_center.set(-1, -1, true);
+    assert!(
+        Query::parse("Border = 8")?
+            .run(&world, Some(&only_center))?
+            .regions
+            .is_empty()
+    );
+    for expr in ["Border = 0", "Border = 9", "Border > 0", "Status = full"] {
+        let query = Query::parse(expr)?;
+        assert!(query.run(&world, None).is_err(), "{expr}");
+        assert!(
+            cache
+                .select(&query, &world, None, &Progress::default())
+                .is_err(),
+            "{expr}"
+        );
+        assert_eq!(cache.bytes(), 0);
+    }
+    Ok(())
+}
+
+#[test]
 fn cold_mixed_filters_skip_unneeded_corrupt_records() -> Result<()> {
     use fastnbt::nbt;
     use mca_selector::region::{Writer, encode};

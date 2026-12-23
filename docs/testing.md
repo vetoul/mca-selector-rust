@@ -237,6 +237,8 @@ For a Windows clipboard format check, set `$env:MCA_SELECTOR_REFERENCE_JAR` to t
 
 ## Filters and versioned data
 
+Run `cargo test --locked --lib query::border` to compare the region masks with individual neighbor lookups, including negative coordinates and missing diagonals. Run `cargo test --locked --test filter_index border_scans` for an unreadable center surrounded by eight stored chunks. Edge searches can skip that center. Searches that need to distinguish `Border = 0` from `Border = 9` must report the read error. A partial scan must never populate a reusable filter column.
+
 The [status verifier](#block-edits-and-minecraft-compatibility) also checks that unrelated mod data under the inactive spelling of `Status` stays untouched. Add `--keep-list-worlds statuses-with-lists` to keep the 32-chunk `long` and `int` samples for [benchmarking](benchmarks.md#status-filters-after-preview-18). Use a new folder. Unit tests cover numeric values, arrays, lists and compounds in six chunk versions and reject non-string tags under the active spelling.
 
 Run `python scripts/validate_layer_filters.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar` with nbtlib. It checks 25 filters against explicit coordinates across two synthetic regions, including one with only entity and POI records. Eight filters run again inside an 18-position CSV to exercise short reads across all three layers.

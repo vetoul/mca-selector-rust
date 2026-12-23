@@ -484,6 +484,12 @@ impl Rows<'_> {
 }
 
 impl Capture<'_> {
+    /// A header-only decision anywhere in the world invalidates this batch.
+    /// Parallel scans can finish their private rows but cannot publish them.
+    pub(super) fn discard(&self) {
+        *self.data.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     pub(super) fn rows(&self) -> Rows<'_> {
         Rows(
             self.fields

@@ -25,6 +25,61 @@ pub(super) fn missing_neighbors(regions: &BTreeMap<Region, Mask>, x: i32, z: i32
     empty
 }
 
+// If both possible results for a surrounded chunk agree, that part of
+// the query can be answered from the headers alone. A completed center
+// has zero missing neighbors. Every other generation stage reports nine.
+// Resolve the whole expression for each case, so e.g. Border > 0 AND
+// Border < 9 can be ruled out even though neither test suffices alone.
+pub(super) fn surrounded_result(expr: &super::Expr) -> anyhow::Result<Option<bool>> {
+    let evaluate = |missing| {
+        expr.resolve(&|_, test| match test {
+            super::Test::Number(field, op, value) if field == "border" => {
+                Ok(Some(op.compare(missing, *value)))
+            }
+            _ => Ok(None),
+        })
+    };
+    let Some(complete) = evaluate(0)? else {
+        return Ok(None);
+    };
+    Ok(evaluate(9)?.filter(|&other| other == complete))
+}
+
+/// All centers with an occupied 3×3 neighborhood, including those that
+/// straddle region boundaries. The selection limit never hides a neighbor.
+pub(super) fn surrounded(
+    regions: &BTreeMap<Region, Mask>,
+    Region(x, z): Region,
+    terrain: &Mask,
+) -> Mask {
+    fn row(mask: &Mask, z: usize) -> u32 {
+        (mask.0[z / 2] >> (32 * (z % 2))) as u32
+    }
+    fn horizontal(west: &Mask, center: &Mask, east: &Mask, z: usize) -> u32 {
+        let bits = row(center, z);
+        let left = (bits << 1) | (row(west, z) >> 31);
+        let right = (bits >> 1) | (row(east, z) << 31);
+        left & bits & right
+    }
+
+    let empty = Mask::default();
+    let at = |dx, dz| regions.get(&Region(x + dx, z + dz)).unwrap_or(&empty);
+    let west = at(-1, 0);
+    let east = at(1, 0);
+    let mut rows = [0u32; 34];
+    rows[0] = horizontal(at(-1, -1), at(0, -1), at(1, -1), 31);
+    rows[33] = horizontal(at(-1, 1), at(0, 1), at(1, 1), 0);
+    for (z, bits) in rows[1..33].iter_mut().enumerate() {
+        *bits = horizontal(west, terrain, east, z);
+    }
+    let mut result = Mask::default();
+    for (z, triple) in rows.windows(3).enumerate() {
+        let centers = triple[0] & triple[1] & triple[2];
+        result.0[z / 2] |= u64::from(centers) << (32 * (z % 2));
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -40,6 +95,62 @@ mod tests {
             }
         }
         missing
+    }
+
+    #[test]
+    fn surrounded_rows_match_individual_slots_across_region_seams() {
+        for mut seed in [0, 0xb294_9001_u64] {
+            let mut regions = BTreeMap::new();
+            for x in -2..=1 {
+                for z in -2..=1 {
+                    if (x, z) == (0, -1) {
+                        continue;
+                    }
+                    let mut mask = Mask::FULL;
+                    if seed != 0 {
+                        for word in &mut mask.0 {
+                            seed ^= seed << 13;
+                            seed ^= seed >> 7;
+                            seed ^= seed << 17;
+                            *word = seed | seed.rotate_left(19) | seed.rotate_left(46);
+                        }
+                    }
+                    regions.insert(Region(x, z), mask);
+                }
+            }
+            for (&region, mask) in &regions {
+                let interior = surrounded(&regions, region, mask);
+                for i in 0..1024 {
+                    let (x, z) = region.chunk(i);
+                    assert_eq!(
+                        interior.contains(i),
+                        reference(&regions, x, z) == 0,
+                        "{x} {z}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_skip_payloads_when_both_possible_stages_agree() {
+        for (filter, result) in [
+            ("Border = 3", Some(false)),
+            ("Border != 3", Some(true)),
+            ("Border > 0 AND Border < 9", Some(false)),
+            ("!(Border > 0 AND Border < 9)", Some(true)),
+            ("Border = 0 OR Border = 9", Some(true)),
+            ("Status = full AND Border = 4", Some(false)),
+            ("Status = full OR Border != 4", Some(true)),
+            ("Status = full OR Border = 4", None),
+            ("Border > 0", None),
+            ("Border = 0", None),
+            ("Border = 9", None),
+            ("Status = full", None),
+        ] {
+            let query = super::super::Query::parse(filter).unwrap();
+            assert_eq!(query.needs.surrounded, result, "{filter}");
+        }
     }
 
     #[test]
