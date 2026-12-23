@@ -335,6 +335,7 @@ def generate_grids(root, exe, release):
         run(exe, "-m", "select", "-w", src, "-q", "Status=full AND Border=8", "-o", selected)
         assert selected.read_text().splitlines() == ["0;0;0;0"]
         run(exe, "-m", "change", "-w", src, "-o", folder / "edited", "--fields", "Biome=swamp")
+        run(exe, "-m", "change", "-w", src, "-o", folder / "cleared", "--fields", "DeleteSections=0")
         assert (src / REGION).read_bytes() == original
 
     if version >= 5116:
@@ -643,6 +644,9 @@ def verify(args):
     command = [str(Path(java).resolve()), "-Xmx2g", "-Djava.awt.headless=true", "-cp", cp, check]
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
+        if args.biome_grids:
+            generate_grids(root, args.exe.resolve(), args.version)
+            return run_client(root, [*command, "--biome-grids"])
         if args.fastanvil:
             return fastanvil(root, args.exe.resolve(), args.fastanvil, command)
         if args.rust_anvil:
@@ -682,6 +686,7 @@ if __name__ == "__main__":
     parser.add_argument("exe", type=Path)
     parser.add_argument("minecraft", type=Path, help="Game folder containing versions and libraries")
     fixture = parser.add_mutually_exclusive_group()
+    fixture.add_argument("--biome-grids", action="store_true", help="Check biome grids and section clearing on generated chunks")
     fixture.add_argument("--fastanvil", type=Path, help="Run the pinned 1.19.4 region check instead of generated cases")
     fixture.add_argument("--rust-anvil", type=Path, help="Use the pinned rust-anvil assets to check slabs, fences, leaves and anvils")
     parser.add_argument("--version", choices=CLIENT_SHA256, default="26.3")

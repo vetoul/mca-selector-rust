@@ -124,11 +124,18 @@ def verify_snapshots(root, rust, java):
     original = (source / REGION).read_bytes()
     edited = root / "edited"
     run(*rust, "-m", "change", "-w", source, "-o", edited, "--fields", "Biome=swamp")
-    for before, after in zip(records(source / REGION), records(edited / REGION), strict=True):
-        assert before[:2] == after[:2]
+    cleared = root / "cleared"
+    run(*rust, "-m", "change", "-w", source, "-o", cleared, "--fields", "DeleteSections=:")
+    for before, after, empty in zip(records(source / REGION), records(edited / REGION),
+                                    records(cleared / REGION), strict=True):
+        assert before[:2] == after[:2] == empty[:2]
         expected = parse(before[2])
         expected["Level"]["Sections"][0]["biomes"] = section(4, ["swamp"])["biomes"]
         assert canonical(parse(after[2])) == canonical(expected)
+        expected = parse(before[2])
+        expected["Level"]["Sections"][0]["block_states"] = n.Compound(
+            palette=n.List([n.Compound(Name=n.String("minecraft:air"))]))
+        assert canonical(parse(empty[2])) == canonical(expected)
     images = []
     for folder, biome in ((source, "plains"), (edited, "swamp")):
         control = world("control-" + biome, False, biome)
@@ -142,7 +149,7 @@ def verify_snapshots(root, rust, java):
         images.append(image)
     assert np.all(np.any(images[0] != images[1], axis=2))
     assert (source / REGION).read_bytes() == original
-    print("Verified all 1,024 snapshot pixels before and after changing the biome")
+    print("Verified all 1,024 snapshot pixels before and after the biome edit and four cleared sections")
 
 
 if __name__ == "__main__":

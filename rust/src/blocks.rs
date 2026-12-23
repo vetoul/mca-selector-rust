@@ -78,6 +78,7 @@ pub(crate) fn split(input: &str, sep: char) -> Result<Vec<&str>> {
 
 #[path = "air_sections.rs"]
 mod air_sections;
+pub(crate) use air_sections::clear_blocks;
 #[path = "block_change.rs"]
 mod block_change;
 use block_change::BlockChange;

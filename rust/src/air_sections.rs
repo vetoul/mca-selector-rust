@@ -14,6 +14,29 @@ enum Layout {
     Nested,
 }
 
+/// Clearing a modern section leaves its biome grid and any extension tags
+/// in place. Only the packed block indices and their palette are replaced.
+pub(crate) fn clear_blocks(section: &mut Tags, version: i64) -> Result<()> {
+    ensure!(
+        matches!(Layout::storage(section)?, None | Some(Layout::Nested)),
+        "cannot clear mixed block storage"
+    );
+    let states = section
+        .entry("block_states".into())
+        .or_insert_with(|| Value::Compound(Tags::new()));
+    let Value::Compound(states) = states else {
+        bail!("invalid block_states")
+    };
+    states.remove("data");
+    let palette = if version >= 5009 {
+        nbt!([{"":"minecraft:air"}])
+    } else {
+        nbt!([{"Name":"minecraft:air"}])
+    };
+    states.insert("palette".into(), palette);
+    Ok(())
+}
+
 impl Layout {
     fn storage(t: &Tags) -> Result<Option<Self>> {
         let numeric = t.contains_key("Blocks");
@@ -43,7 +66,7 @@ impl Layout {
         })
     }
 
-    fn insert(self, tags: &mut Tags, version: i64, pending: bool) {
+    fn insert(self, tags: &mut Tags, version: i64, pending: bool) -> Result<()> {
         match self {
             Self::Numeric => {
                 for (key, size) in [("Blocks", 4096), ("Data", 2048)] {
@@ -54,12 +77,7 @@ impl Layout {
                 tags.insert("Palette".into(), nbt!([{"Name":"minecraft:air"}]));
             }
             Self::Nested => {
-                let states = if version >= 5009 {
-                    nbt!({"palette":[{"":"minecraft:air"}]})
-                } else {
-                    nbt!({"palette":[{"Name":"minecraft:air"}]})
-                };
-                tags.insert("block_states".into(), states);
+                clear_blocks(tags, version)?;
                 // Retain either stored grid. Only supply a default when this
                 // section has no biome data for the active generation stage.
                 if !tags.contains_key("biomes") {
@@ -69,6 +87,7 @@ impl Layout {
                 }
             }
         }
+        Ok(())
     }
 }
 
@@ -162,11 +181,11 @@ impl Replacements {
                     let Value::Compound(tags) = &mut sections[i] else {
                         unreachable!()
                     };
-                    layout.insert(tags, version, pending);
+                    layout.insert(tags, version, pending)?;
                 }
                 None => {
                     let mut tags = Tags::from([("Y".into(), Value::Byte(y as i8))]);
-                    layout.insert(&mut tags, version, pending);
+                    layout.insert(&mut tags, version, pending)?;
                     sections.push(Value::Compound(tags));
                 }
             }

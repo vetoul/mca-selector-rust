@@ -277,9 +277,16 @@ impl Sections {
                 let keep = self.included(y, role);
                 if !keep {
                     changed = true;
-                }
-                if !keep && !(role == Role::Clear && name == "sections") {
-                    continue;
+                    // Per-section biomes predate the move from Level.Sections
+                    // to root sections. Only an explicit clear preserves them.
+                    let nested = name == "sections"
+                        || (name == "Sections"
+                            && matches!(&entry,
+                            Value::Compound(tags) if tags.contains_key("block_states")
+                                || tags.contains_key("biomes") || tags.contains_key("noise_biomes")));
+                    if role != Role::Clear || !nested {
+                        continue;
+                    }
                 }
                 if matches!(name, "sections" | "Sections") {
                     ensure!(
@@ -310,11 +317,7 @@ impl Sections {
                         );
                     }
                     if !keep {
-                        // Modern sections also store biomes. Keep these and clear only block states.
-                        section.insert(
-                            "block_states".into(),
-                            fastnbt::nbt!({"palette":[{"Name":"minecraft:air"}]}),
-                        );
+                        crate::blocks::clear_blocks(section, span.version)?;
                     }
                 }
                 moves[old] = Some(items.len() as u32);

@@ -266,6 +266,89 @@ fn section_biome_change_drops_old_indices_and_preserves_extension_tags() -> Resu
 }
 
 #[test]
+fn clearing_sections_retains_local_biomes_and_uses_the_stored_air_format() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let cases = [2834, 2841, 2844, 5008, 5009, 5141];
+    let chunk = |version, cleared| {
+        let mut states = if cleared {
+            if version >= 5009 {
+                nbt!({"palette":[{"":"minecraft:air"}], "extra": 42})
+            } else {
+                nbt!({"palette":[{"Name":"minecraft:air"}], "extra": 42})
+            }
+        } else if version >= 5009 {
+            nbt!({"palette":["minecraft:stone","minecraft:dirt"], "extra": 42})
+        } else {
+            nbt!({"palette":[{"Name":"minecraft:stone"},{"Name":"minecraft:dirt"}], "extra": 42})
+        };
+        if !cleared && let Value::Compound(s) = &mut states {
+            s.insert(
+                "data".into(),
+                Value::LongArray(fastnbt::LongArray::new(vec![17; 256])),
+            );
+        }
+        let mut row = nbt!({"Y":-4i8, "block_states":states, "custom":88i64,
+            "biomes":{"palette":["minecraft:swamp"],"marker":123}});
+        if version >= 5116
+            && let Value::Compound(tags) = &mut row
+        {
+            tags.insert(
+                "noise_biomes".into(),
+                nbt!({"palette":["minecraft:desert"]}),
+            );
+        }
+        if version < 2844 {
+            nbt!({"DataVersion":version, "Level":{"Sections":[row]}})
+        } else if version >= 5116 {
+            nbt!({"DataVersion":version,"status":"minecraft:noise_biomes","sections":[row]})
+        } else {
+            nbt!({"DataVersion":version,"sections":[row]})
+        }
+    };
+    let src = write(&dir.path().join("src"), &cases.map(|v| chunk(v, false)))?;
+    let out = dir.path().join("cleared");
+    let edit = Changes::parse("DeleteSections=-4", false)?;
+    apply(
+        &src,
+        &Selection {
+            inverted: true,
+            ..Default::default()
+        },
+        Edit::Change(&edit),
+        &out,
+    )?;
+    let copy = World::open(&out)?;
+    for (slot, version) in cases.into_iter().enumerate() {
+        assert_eq!(read(&copy, slot)?, chunk(version, true), "{version}");
+        assert_eq!(read(&src, slot)?, chunk(version, false));
+    }
+    Ok(())
+}
+
+#[test]
+fn mixed_storage_cannot_discard_biomes_when_clearing_a_section() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let input = nbt!({"DataVersion":2834,"Level":{"Sections":[{"Y":0i8,
+        "Palette":[{"Name":"minecraft:stone"}], "biomes":{"palette":["minecraft:desert"]}}]}});
+    let src = write(&dir.path().join("src"), std::slice::from_ref(&input))?;
+    let out = dir.path().join("rejected");
+    let edit = Changes::parse("DeleteSections=0", false)?;
+    let result = apply(
+        &src,
+        &Selection {
+            inverted: true,
+            ..Default::default()
+        },
+        Edit::Change(&edit),
+        &out,
+    );
+    assert!(format!("{:#}", result.unwrap_err()).contains("mixed block storage"));
+    assert!(!out.exists());
+    assert_eq!(read(&src, 0)?, input);
+    Ok(())
+}
+
+#[test]
 fn invalid_biome_sentinel_does_not_turn_unsigned_ids_negative() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut values = numeric(-1).to_vec();

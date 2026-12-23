@@ -5,7 +5,7 @@ A native Windows map editor for **Minecraft Java Edition**. Find chunks on a ter
 **[Download Preview 19 for Windows x64](https://github.com/vetoul/mca-selector-rust/releases/download/v0.1.0-preview.19/MCA-Selector-Windows-x64.zip)** · [Release notes](https://github.com/vetoul/mca-selector-rust/releases/tag/v0.1.0-preview.19) · [User guide](docs/desktop.md)
 
 > [!IMPORTANT]
-> Close Minecraft or the server, keep a backup and edit a copy. Some material changes in **Preview 19** can reset slab height, leaf persistence, facing or connections. [Affected conversions and recovery](docs/cli.md#field-changes-and-compaction).
+> Close Minecraft or the server and edit a copy. **Preview 19** can lose block properties and modded data during replacements. Avoid **DeleteSections** on early 1.18 snapshots and 26.3 or later. [Affected edits and recovery](docs/cli.md#field-changes-and-compaction).
 
 ## Try it
 

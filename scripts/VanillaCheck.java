@@ -379,12 +379,23 @@ class VanillaCheck {
         var names = List.of("plains", "badlands", "swamp", "jungle", "desert");
         int checked = 0;
         for (int size : List.of(2, 3, 5)) {
-            for (String folder : List.of("input", "edited")) {
+            for (String folder : List.of("input", "edited", "cleared", "resaved")) {
                 var path = Path.of("grid-" + size, folder, "region");
                 var chunk = read(path, false);
+                if (folder.equals("cleared")) {
+                    var resaved = Files.createDirectories(Path.of("grid-" + size, "resaved", "region"));
+                    try (var file = region(resaved); var output = file.getChunkDataOutputStream(origin)) {
+                        NbtIo.write(chunk.write(), output);
+                    }
+                }
                 check(chunk.chunkStatus() == net.minecraft.world.level.chunk.status.ChunkStatus.FULL, path);
                 var section = chunk.sectionData().stream().filter(s -> s.y() == 0).findFirst().orElseThrow();
                 var grid = section.chunkSection().getBiomes();
+                var block = folder.equals("cleared") || folder.equals("resaved") ? Blocks.AIR : Blocks.GRASS_BLOCK;
+                for (int i = 0; i < 4096; i++) {
+                    var state = section.chunkSection().getBlockState(i & 15, i >> 8, (i >> 4) & 15);
+                    check(state.getBlock() == block, state);
+                }
                 for (int y = 0; y < side; y++) {
                     for (int z = 0; z < side; z++) {
                         for (int x = 0; x < side; x++) {
@@ -397,7 +408,7 @@ class VanillaCheck {
                 }
             }
         }
-        System.out.println("Minecraft decoded " + checked + " biome cells across three palettes before and after editing");
+        System.out.println("Minecraft decoded " + checked + " biome cells across original, edited, cleared and resaved sections");
     }
 
     private void verifyRetrogen() throws IOException {
@@ -609,6 +620,10 @@ class VanillaCheck {
             SharedConstants.tryDetectVersion();
             Bootstrap.bootStrap();
             var test = new VanillaCheck();
+            if (args.length == 1 && args[0].equals("--biome-grids")) {
+                test.verifyBiomeGrids();
+                return;
+            }
             if (args.length == 1 && args[0].equals("--fastanvil")) {
                 test.verifyRegion("FastAnvil", 0, 0, 225, 1546603, Map.of(Blocks.STONE, Blocks.GOLD_BLOCK));
                 return;
