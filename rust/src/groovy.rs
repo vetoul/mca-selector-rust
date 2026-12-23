@@ -25,18 +25,51 @@ const END: u8 = 3;
 const SCAN: u8 = 4;
 const SCAN_BATCH: usize = 64;
 
+/// Configuration visible to a trusted script at startup. Render cache keys
+/// use Display alone, independently of these desktop-only preferences.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScriptView {
+    pub terrain: Display,
+    pub desktop: Option<DesktopSettings>,
+}
+
+impl From<Display> for ScriptView {
+    fn from(terrain: Display) -> Self {
+        Self {
+            terrain,
+            desktop: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DesktopSettings {
+    pub smooth: bool,
+    pub smooth_overlays: bool,
+    pub show_missing: bool,
+    pub icon_size: u8,
+    pub icon_border: u8,
+    pub header_level: u8,
+    pub background: &'static str,
+    pub locale: &'static str,
+    pub process_threads: u32,
+    pub write_threads: u32,
+    /// RGBA, in the order low detail terrain, chunks, regions, paste.
+    pub colors: [u32; 4],
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Hook {
     Filter {
         region_bound: usize,
-        display: Option<Display>,
+        display: Option<ScriptView>,
     },
-    Change(Option<Display>),
-    Overlay(Display),
+    Change(Option<ScriptView>),
+    Overlay(ScriptView),
 }
 
 impl Hook {
-    fn filter(regions: usize, limit: Option<&Selection>, display: Option<Display>) -> Self {
+    fn filter(regions: usize, limit: Option<&Selection>, display: Option<ScriptView>) -> Self {
         // Inverted selections can reach areas absent from their exception map.
         let region_bound = match limit {
             Some(mask) if !mask.inverted => regions.min(mask.regions.len()),
@@ -218,12 +251,13 @@ fn check_coordinates(layer: &str, old: &Value, new: &Value) -> Result<()> {
 
 // Java's script initializers can read ConfigProvider.WORLD before get()
 // is called. Send the view once, as data, before the script itself.
-fn write_view(tx: &mut impl Write, display: Option<Display>) -> std::io::Result<()> {
+fn write_view(tx: &mut impl Write, display: Option<ScriptView>) -> std::io::Result<()> {
     // CLI filters and changes retain the reference JAR's own defaults.
-    tx.write_all(&[u8::from(display.is_some())])?;
-    let Some(display) = display else {
-        return Ok(());
+    let Some(view) = display else {
+        return tx.write_all(&[0]);
     };
+    tx.write_all(&[if view.desktop.is_some() { 2 } else { 1 }])?;
+    let display = view.terrain;
     let (height, caves, layer) = match display.view {
         VerticalView::Surface => (319, false, false),
         VerticalView::Below(y) => (y, false, false),
@@ -240,7 +274,27 @@ fn write_view(tx: &mut impl Write, display: Option<Display>) -> std::io::Result<
             display.altitude,
         ]
         .map(u8::from),
-    )
+    )?;
+    if let Some(map) = view.desktop {
+        tx.write_all(&[
+            u8::from(map.smooth),
+            u8::from(map.smooth_overlays),
+            u8::from(map.show_missing),
+            map.icon_size,
+            map.icon_border,
+            map.header_level,
+        ])?;
+        for name in [map.background, map.locale] {
+            tx.write_all(&(name.len() as u32).to_be_bytes())?;
+            tx.write_all(name.as_bytes())?;
+        }
+        tx.write_all(&map.process_threads.to_be_bytes())?;
+        tx.write_all(&map.write_threads.to_be_bytes())?;
+        for color in map.colors {
+            tx.write_all(&color.to_be_bytes())?;
+        }
+    }
+    Ok(())
 }
 
 impl Worker {
@@ -638,7 +692,7 @@ pub fn filter_tracked(
 pub struct Script<'a> {
     pub jar: &'a Path,
     pub source: &'a str,
-    pub display: Option<Display>,
+    pub display: Option<ScriptView>,
 }
 
 pub fn filter_script(
@@ -721,12 +775,15 @@ mod tests {
             let mut data = Vec::new();
             write_view(
                 &mut data,
-                Some(Display {
-                    view,
-                    shading: false,
-                    water: true,
-                    altitude: false,
-                }),
+                Some(
+                    Display {
+                        view,
+                        shading: false,
+                        water: true,
+                        altitude: false,
+                    }
+                    .into(),
+                ),
             )
             .unwrap();
             assert_eq!(data[0], 1);
@@ -765,20 +822,20 @@ mod tests {
     fn only_bounded_filters_without_user_jvm_options_use_fast_startup() {
         let mut one_region = Selection::default();
         one_region.set(0, 0, true);
-        let limited = Hook::filter(1000, Some(&one_region), Some(Display::default()));
+        let limited = Hook::filter(1000, Some(&one_region), Some(Display::default().into()));
         one_region.inverted = true;
         for (hook, custom, expected) in [
             (limited, false, true),
             (limited, true, false),
             (
-                Hook::filter(1000, Some(&one_region), Some(Display::default())),
+                Hook::filter(1000, Some(&one_region), Some(Display::default().into())),
                 false,
                 false,
             ),
             (Hook::filter(16, None, None), false, true),
             (Hook::filter(17, None, None), false, false),
             (Hook::Change(None), false, false),
-            (Hook::Overlay(Display::default()), false, false),
+            (Hook::Overlay(Display::default().into()), false, false),
         ] {
             let mut cmd = Command::new("java");
             hook.configure(&mut cmd, custom);

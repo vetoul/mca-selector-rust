@@ -45,7 +45,7 @@ fn cancelled_or_stale_trust_prompts_cannot_start_a_job(cx: &mut TestAppContext) 
     let world = Arc::new(World::open(&path).unwrap());
     let (view, cx) = cx.add_window_view(|win, cx| Studio::empty(None, win, cx));
     let jar = dir.path().join("never-loaded.jar");
-    for case in 0..=15 {
+    for case in 0..=23 {
         view.update_in(cx, |s, win, cx| {
             s.accept_index(world.clone());
             s.camera.scale = viewport::TERRAIN_SCALE / 2.;
@@ -57,7 +57,7 @@ fn cancelled_or_stale_trust_prompts_cannot_start_a_job(cx: &mut TestAppContext) 
             let run = match case {
                 5 | 6 | 15 => Run::Change(ChangeScope::Dimension),
                 7 | 8 | 13 => Run::Sum,
-                9..=12 => Run::Map,
+                9..=12 | 16..=20 => Run::Map,
                 _ => Run::Filter,
             };
             let request = Request::capture(s, run).unwrap();
@@ -76,12 +76,20 @@ fn cancelled_or_stale_trust_prompts_cannot_start_a_job(cx: &mut TestAppContext) 
                 10 => s.map.data.push(' '),
                 11 => s.map.overlay = Overlay::preset(Metric::DataVersion),
                 12..=15 => s.display.altitude = !s.display.altitude,
+                16 => s.map.style.smooth = !s.map.style.smooth,
+                17 => s.map.style.show_missing = !s.map.style.show_missing,
+                18 => s.map.style.marker.size += 1,
+                19 => s.map.overlay.smooth = !s.map.overlay.smooth,
+                20 => s.map.style.level = 32,
+                21 => s.map.style.color = "#123456".into(),
+                22 => s.map.style.tints[1] = "#12345678".into(),
+                23 => s.processing.writers += 1,
                 _ => unreachable!(),
             }
         });
         cx.simulate_prompt_answer(match case {
             0 | 9 => "Cancel",
-            10..=12 => START,
+            10..=12 | 16..=20 => START,
             _ => ONCE,
         });
         cx.run_until_parked();
@@ -143,24 +151,33 @@ fn a_groovy_total_belongs_to_one_script_selection_and_world(cx: &mut TestAppCont
             min: -2,
             max: 6,
         };
-        let original = s.display;
+        let original = s.script_view();
         s.display.view = VerticalView::Caves(-15);
         s.accept_trusted_sum(old.clone(), SUM_PROGRAM.into(), original, stats);
         assert_eq!(s.trusted_sum(), None);
-        s.display = original;
+        s.display = original.terrain;
         s.accept_trusted_sum(old.clone(), SUM_PROGRAM.into(), original, stats);
         s.display.shading = !s.display.shading;
         assert_eq!(s.trusted_sum(), None);
-        s.display = original;
+        s.display = original.terrain;
+        assert_eq!(s.trusted_sum(), Some(stats));
+        s.map.style.marker.border += 1;
+        assert_eq!(s.trusted_sum(), None);
+        s.map.style.marker.border -= 1;
         assert_eq!(s.trusted_sum(), Some(stats));
         s.map.data.push(' ');
         assert_eq!(s.trusted_sum(), None);
         s.map.data.pop();
         s.apply(Arc::new(Selection::default()));
-        s.accept_trusted_sum(old, SUM_PROGRAM.into(), s.display, stats);
+        s.accept_trusted_sum(old, SUM_PROGRAM.into(), s.script_view(), stats);
         assert_eq!(s.trusted_sum(), None);
         s.apply(Arc::new(strip()));
-        s.accept_trusted_sum(s.selected.clone(), SUM_PROGRAM.into(), s.display, stats);
+        s.accept_trusted_sum(
+            s.selected.clone(),
+            SUM_PROGRAM.into(),
+            s.script_view(),
+            stats,
+        );
         assert_eq!(s.trusted_sum(), Some(stats));
         s.accept_index(world);
         assert_eq!(s.trusted_sum(), None);
@@ -192,12 +209,41 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
         assert view.renderHeight == -30
         assert view.renderLayerOnly && !view.renderCaves
         assert !view.shade && view.shadeWater && !view.shadeAltitude
+        assert view.smoothRendering && !view.smoothOverlays && !view.showNonexistentRegions
+        assert view.structureIconSize == 41 && view.structureIconBorderSize == 3
+        assert view.renderHeaderOnlyZoomLevel == 64
+        assert view.tileMapBackground == 'BLUE_CHECKERBOARD'
+        def global = net.querz.mcaselector.config.ConfigProvider.GLOBAL
+        assert global.processThreads == 6 && global.writeThreads == 3
+        if (ModuleLayer.boot().findModule('javafx.graphics').isPresent()) {
+            assert view.zoomLevelLODColor.toInt() == (int)0xff010203L
+            assert global.chunkSelectionColor.toInt() == 0x04112233
+            assert global.regionSelectionColor.toInt() == 0x55010203
+            assert global.pasteChunksColor.toInt() == (int)0x88112233L
+            assert global.locale.toString() == 'fr_FR'
+        }
     ";
-    let view = Display {
-        view: VerticalView::Layer(-30),
-        shading: false,
-        water: true,
-        altitude: false,
+    let style = map_style::Style {
+        smooth: true,
+        show_missing: false,
+        level: 0,
+        color: "#010203".into(),
+        background: viewport::Backdrop::Blue,
+        tints: ["#11223304".into(), "#01020355".into(), "#11223388".into()],
+        marker: markers::MarkerStyle {
+            size: 41,
+            border: 3,
+        },
+        ..Default::default()
+    };
+    let view = ScriptView {
+        desktop: Some(style.script_settings(false, "fr_FR", 6, 3)),
+        terrain: Display {
+            view: VerticalView::Layer(-30),
+            shading: false,
+            water: true,
+            altitude: false,
+        },
     };
     let program = format!("{FILTER_PROGRAM}\n{CHECK_VIEW}");
     let left = filter.trusted_select(
@@ -297,7 +343,7 @@ fn compact_trusted_scripts_in_every_language() -> Result<()> {
                         s.accept_trusted_sum(
                             s.selected.clone(),
                             SUM_PROGRAM.into(),
-                            s.display,
+                            s.script_view(),
                             Statistics {
                                 count: 4,
                                 sum: 3,
@@ -387,7 +433,7 @@ fn live_groovy_map_on_a_real_gpui_window() -> Result<()> {
             let world = Arc::new(World::open(&folder)?);
             let file = world.layers.region.join("r.0.0.mca");
             let original = std::fs::read(&file)?;
-            for scenario in ["stop", "edit", "reload", "view", "failure"] {
+            for scenario in ["stop", "edit", "reload", "view", "style", "failure"] {
                 let fail = scenario == "failure";
                 cx.update_window(handle, |root, win, cx| {
                     let studio = root.downcast::<Studio>().unwrap();
@@ -402,7 +448,13 @@ fn live_groovy_map_on_a_real_gpui_window() -> Result<()> {
                         s.map.section = Section::Overlay;
                         s.map.overlay = Overlay::preset(Metric::Script);
                         s.map.active = false;
-                        s.map.data = if scenario == "view" {
+                        s.map.data = if scenario == "style" {
+                            s.map.style.show_missing = false;
+                            SUM_PROGRAM.replace(
+                                "return c.location()",
+                                "assert !net.querz.mcaselector.config.ConfigProvider.WORLD.showNonexistentRegions; return c.location()",
+                            )
+                        } else if scenario == "view" {
                             s.display.view = VerticalView::Below(62);
                             SUM_PROGRAM.replace(
                                 "return c.location()",
@@ -478,6 +530,7 @@ fn live_groovy_map_on_a_real_gpui_window() -> Result<()> {
                         }
                         "reload" => s.accept_index(world.clone()),
                         "view" => s.act(Action::View(VerticalView::Surface), win, cx),
+                        "style" => s.act(Action::Map(Control::Missing), win, cx),
                         _ => unreachable!(),
                     });
                     win.draw(cx).clear(cx);

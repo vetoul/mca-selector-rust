@@ -67,6 +67,42 @@ impl Default for Style {
 }
 
 impl Style {
+    pub(super) fn script_settings(
+        &self,
+        smooth_overlays: bool,
+        locale: &'static str,
+        workers: usize,
+        writers: usize,
+    ) -> mca_selector::groovy::DesktopSettings {
+        let colors = self.highlights();
+        mca_selector::groovy::DesktopSettings {
+            smooth: self.smooth,
+            smooth_overlays,
+            show_missing: self.show_missing,
+            icon_size: self.marker.size,
+            icon_border: self.marker.border,
+            // Java's slider stops at 64, above its largest tile zoom (32).
+            header_level: if self.level == 0 { 64 } else { self.level },
+            background: match self.background {
+                Backdrop::Slate | Backdrop::Black => "BLACK",
+                Backdrop::Grey => "GREY",
+                Backdrop::White => "WHITE",
+                Backdrop::Checks => "GREY_CHECKERBOARD",
+                Backdrop::Purple => "PURPLE_CHECKERBOARD",
+                Backdrop::Blue => "BLUE_CHECKERBOARD",
+            },
+            locale,
+            process_threads: workers as u32,
+            write_threads: writers as u32,
+            colors: [
+                self.rgb().unwrap_or(DEFAULT_COLOR) << 8 | 0xff,
+                colors.chunk,
+                colors.region,
+                colors.paste,
+            ],
+        }
+    }
+
     pub fn validate(&self) -> anyhow::Result<()> {
         self.marker.validate()?;
         anyhow::ensure!(
@@ -294,6 +330,38 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::{DEFAULT_COLOR, LEVELS, Style};
+
+    #[test]
+    fn groovy_uses_java_background_names_and_the_rendered_colors() {
+        use super::Backdrop;
+        let mut style = Style {
+            tints: ["#010203".into(), "#04aB0612".into(), "#070809ff".into()],
+            color: "aBcD00".into(),
+            ..Style::default()
+        };
+        for (background, name) in [
+            (Backdrop::Slate, "BLACK"),
+            (Backdrop::Black, "BLACK"),
+            (Backdrop::Grey, "GREY"),
+            (Backdrop::White, "WHITE"),
+            (Backdrop::Checks, "GREY_CHECKERBOARD"),
+            (Backdrop::Blue, "BLUE_CHECKERBOARD"),
+            (Backdrop::Purple, "PURPLE_CHECKERBOARD"),
+        ] {
+            style.background = background;
+            let settings = style.script_settings(true, "pt_BR", 5, 2);
+            assert_eq!(settings.background, name);
+            assert_eq!(
+                settings.colors,
+                [0xabcd00ff, style.highlights().chunk, 0x04ab0612, 0x070809ff]
+            );
+        }
+        for level in LEVELS {
+            style.level = level;
+            let settings = style.script_settings(false, "en_GB", 1, 1);
+            assert_eq!(settings.header_level, if level == 0 { 64 } else { level });
+        }
+    }
 
     #[test]
     fn thresholds_cover_java_zoom_levels_and_an_explicit_off_setting() {

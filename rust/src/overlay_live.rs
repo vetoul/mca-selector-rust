@@ -2,7 +2,7 @@
 //! can retain their overlay settings without keeping that approval alive.
 use super::{Data, Metric, Overlay, Scope};
 use crate::{
-    groovy::{Groovy, Hook},
+    groovy::{Groovy, Hook, ScriptView},
     query::Progress,
     selection::{Mask, Region},
     tiles::Display,
@@ -32,7 +32,7 @@ pub struct MapSession(Arc<Client>);
 struct Client {
     layers: Layers,
     source: String,
-    display: Display,
+    display: ScriptView,
     stop: Arc<Progress>,
     requests: SyncSender<Request>,
     failure: Arc<OnceLock<String>>,
@@ -67,7 +67,7 @@ impl MapSession {
         jar: &Path,
         source: String,
         world: &World,
-        display: Display,
+        display: impl Into<ScriptView>,
         stop: Arc<Progress>,
     ) -> Result<Self> {
         let check = || {
@@ -75,6 +75,7 @@ impl MapSession {
             Ok(())
         };
         world.check_revision_while(check)?;
+        let display = display.into();
         let worker = Groovy::start(
             jar,
             &source,
@@ -129,7 +130,7 @@ impl MapSession {
     fn channel(
         layers: Layers,
         source: String,
-        display: Display,
+        display: ScriptView,
         stop: Arc<Progress>,
     ) -> (Self, Receiver<Request>) {
         // Each renderer can have at most one outstanding read. A queued
@@ -151,6 +152,10 @@ impl MapSession {
     }
 
     pub fn display(&self) -> Display {
+        self.0.display.terrain
+    }
+
+    pub fn script_view(&self) -> ScriptView {
         self.0.display
     }
 

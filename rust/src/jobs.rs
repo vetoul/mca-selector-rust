@@ -102,7 +102,7 @@ pub enum Update {
     TrustedSum(
         Arc<Selection>,
         String,
-        tiles::Display,
+        mca_selector::groovy::ScriptView,
         mca_selector::overlay::Statistics,
     ),
     GroovyMap(Arc<World>, mca_selector::overlay::MapSession),

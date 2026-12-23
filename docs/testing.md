@@ -270,6 +270,22 @@ cargo test --release --locked --bin mca-selector live_groovy_map_on_a_real -- --
 cargo test --release --locked --bin mca-selector compact_trusted_scripts -- --ignored
 ```
 
+The desktop operation test also checks the selected background, map smoothing, missing regions, low-detail threshold, structure icons and thread counts before the script runs. The live test changes overlay smoothing during a session and checks that a change to missing-region visibility stops the worker and invalidates readers.
+
+To include the Java 2.9 color and language APIs, repeat the desktop test with a trusted JavaFX module path. In a fresh PowerShell session with `$mods` and `MCA_SELECTOR_REFERENCE_JAR` set, run
+
+```powershell
+$previous = $env:JDK_JAVA_OPTIONS
+try {
+    $env:JDK_JAVA_OPTIONS = '--module-path="' + $mods + '" --add-modules=javafx.graphics'
+    cargo test --release --locked --bin mca-selector trusted_desktop_operations -- --ignored
+} finally {
+    $env:JDK_JAVA_OPTIONS = $previous
+}
+```
+
+This checks the French locale and four packed colors, including three different alpha values. The same Java options work when starting the desktop executable. They affect every JVM launched from the current shell while set.
+
 Use `python scripts/benchmark_scripts.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar trials.csv` for a single-threaded comparison of the native filter, Java 2.9 and the trusted Groovy adapter. Add `--previous OLD_CLI` to include an earlier adapter. The benchmark creates 16,384 chunks and checks all 1,634 expected matches and the source files after every run. It rotates execution order and excludes the first round from medians. Timings include process startup. Peak working sets cover only the two single-process paths.
 
 For the two public rust-anvil regions described below, add `--rust-anvil ASSETS_DIRECTORY` to the script benchmark. It verifies both file hashes and runs only on temporary copies. The filter selects chunks with at least 900 ticks in the older `Level` compound or 120,000 ticks in the newer root format. The independent NBT reader checks all 2,048 coordinates and expects 82 and 814 matches respectively.

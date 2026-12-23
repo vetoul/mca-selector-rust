@@ -346,7 +346,7 @@ impl Overlay {
             crate::groovy::Groovy::start(
                 jar,
                 source,
-                crate::groovy::Hook::Overlay(display),
+                crate::groovy::Hook::Overlay(display.into()),
                 layers,
                 None,
             )?,
@@ -395,7 +395,7 @@ impl Overlay {
         source: &str,
         world: &crate::world::World,
         selection: &Selection,
-        display: Display,
+        display: impl Into<crate::groovy::ScriptView>,
         progress: &crate::query::Progress,
     ) -> Result<Statistics> {
         let check = || {
@@ -408,7 +408,7 @@ impl Overlay {
         let program = crate::groovy::Groovy::start(
             jar,
             source,
-            crate::groovy::Hook::Overlay(display),
+            crate::groovy::Hook::Overlay(display.into()),
             &world.layers,
             Some(&progress.groovy),
         )?;

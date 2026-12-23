@@ -24,7 +24,7 @@ pub(crate) enum Standalone {
     Trusted {
         jar: std::path::PathBuf,
         source: String,
-        display: Option<crate::tiles::Display>,
+        display: Option<crate::groovy::ScriptView>,
         selected: bool,
     },
 }

@@ -101,7 +101,20 @@ Load a standalone script in the corresponding editor. Read the entire script bef
 
 You can cancel during processing. On Windows this stops the Java worker and discards any unfinished copy. A script can still make changes outside the copy. No trust decision or JAR path is saved.
 
-Desktop filters, edits, sums and live maps can read the active view from `net.querz.mcaselector.config.ConfigProvider.WORLD` as soon as the script starts. The editor supplies `renderHeight`, `renderCaves`, `renderLayerOnly`, `shade`, `shadeWater` and `shadeAltitude`. If the view changes while the approval prompt is open, the operation is cancelled. CLI filters and edits use the JAR’s defaults. For CLI image exports, cave and layer views disable slope and water shading in the script configuration, matching Java 2.9.
+### Settings visible to Groovy
+
+Desktop filters, edits, sums and live maps can read the current settings from `net.querz.mcaselector.config.ConfigProvider` during script initialization. Changing these settings while the file chooser or approval prompt is open cancels the request. Settings belong to this worker only.
+
+| Object | Available at startup |
+| --- | --- |
+| `WORLD` | `renderHeight`, `renderCaves`, `renderLayerOnly`, `shade`, `shadeWater`, `shadeAltitude` |
+| `WORLD` | `smoothRendering`, `smoothOverlays`, `showNonexistentRegions`, `structureIconSize`, `structureIconBorderSize`, `renderHeaderOnlyZoomLevel`, `tileMapBackground` |
+| `GLOBAL` | Active `processThreads` and `writeThreads` |
+| With JavaFX graphics loaded | `WORLD.zoomLevelLODColor` and the `GLOBAL` properties `chunkSelectionColor`, `regionSelectionColor`, `pasteChunksColor` and `locale` |
+
+The JAR uses JavaFX for its color and translation classes. The editor does not install or load extra modules automatically. [Testing and setup](testing.md#images-and-scripts) covers both configurations. The native Slate background maps to Java’s `BLACK`. Turning off low-detail terrain sets the Java threshold to 64, beyond Java 2.9’s largest tile zoom of 32.
+
+CLI filters and edits retain the JAR’s defaults. For CLI image exports, cave and layer views disable slope and water shading in the script configuration, matching Java 2.9.
 
 ### Live map sessions
 
@@ -114,7 +127,7 @@ int get(ChunkData chunk) {
 }
 ```
 
-Use **Stop Groovy**, **Turn off** or **H** to end the session. Changing the terrain view, height limit or shading ends the session because the script may have stored those settings when it started. Editing the script, changing metrics, inspecting chunk tags, reloading or changing worlds also ends it. A script error stops the map and shows the error. Cancelling a sum or export during a callback can end the session. Starting another live map requires a fresh approval.
+Use **Stop Groovy**, **Turn off** or **H** to end the session. The overlay gradient and smoothing can change while the script runs. The script still sees its original `smoothOverlays` value. Changing other settings in the table ends the session because the script may have stored their values when it started. Editing the script, changing metrics, inspecting chunk tags, reloading or changing worlds also ends it. A script error stops the map and shows the error. Cancelling a sum or export during a callback can end the session. Starting another live map requires a fresh approval.
 
 ### Command line
 

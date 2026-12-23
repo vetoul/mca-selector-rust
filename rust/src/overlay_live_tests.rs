@@ -5,7 +5,7 @@ fn setup() -> (MapSession, Receiver<Request>, Overlay) {
     let (session, requests) = MapSession::channel(
         Layers::default(),
         "first".into(),
-        Display::default(),
+        Display::default().into(),
         Arc::default(),
     );
     let overlay = session.style(Overlay::preset(Metric::Script)).unwrap();

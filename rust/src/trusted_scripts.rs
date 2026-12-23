@@ -2,7 +2,7 @@
 //! No JAR, runtime or permission survives a view or world change.
 use super::*;
 use mca_selector::{
-    groovy::Script,
+    groovy::{Script, ScriptView},
     operations::{Changes, Edit},
     overlay::{MapSession, Metric, Overlay, Statistics},
 };
@@ -67,7 +67,7 @@ struct Request {
     world: Arc<World>,
     selection: Arc<Selection>,
     filter: filter_panel::Filter,
-    display: Display,
+    display: ScriptView,
 }
 
 impl Request {
@@ -78,7 +78,7 @@ impl Request {
             world: studio.world.clone()?,
             selection: studio.selected.clone(),
             filter: studio.filter.clone(),
-            display: studio.display,
+            display: studio.script_view(),
         })
     }
 
@@ -92,7 +92,7 @@ impl Request {
                 .is_some_and(|w| Arc::ptr_eq(w, &self.world))
             && Arc::ptr_eq(&studio.selected, &self.selection)
             && self.run.source(studio) == Some(self.source.as_str())
-            && studio.display == self.display
+            && studio.script_view() == self.display
             && (!matches!(self.run, Run::Filter)
                 || (studio.filter.radius == self.filter.radius
                     && studio.filter.mode == self.filter.mode
@@ -220,6 +220,29 @@ fn change(
 }
 
 impl Studio {
+    fn script_view(&self) -> ScriptView {
+        let language = crate::language::LANGUAGES[ui_language::current()].code;
+        ScriptView {
+            terrain: self.display,
+            desktop: Some(self.map.style.script_settings(
+                self.map.overlay.smooth,
+                language,
+                rayon::current_num_threads(),
+                self.processing.writers,
+            )),
+        }
+    }
+
+    fn same_live_view(&self, session: &MapSession) -> bool {
+        let mut original = session.script_view();
+        // Smooth overlay colors are a presentation control while the map is
+        // running. get() keeps its startup value, even after a restyle.
+        if let Some(style) = &mut original.desktop {
+            style.smooth_overlays = self.map.overlay.smooth;
+        }
+        original == self.script_view()
+    }
+
     /// Opening the JVM may take seconds. Only install it if the same
     /// dimension and exact editor text are still current on completion.
     fn start_groovy_map(
@@ -227,7 +250,7 @@ impl Studio {
         jar: PathBuf,
         source: String,
         world: Arc<World>,
-        display: Display,
+        display: ScriptView,
     ) {
         if self.busy || self.scripts.map_session.is_some() {
             return;
@@ -249,7 +272,7 @@ impl Studio {
             .as_ref()
             .is_some_and(|current| Arc::ptr_eq(&world, current))
             || Run::Map.source(self) != Some(session.source())
-            || session.display() != self.display
+            || session.script_view() != self.script_view()
             || self.scripts.map_session.is_some()
         {
             self.status = "Overlay changed".into();
@@ -289,7 +312,7 @@ impl Studio {
         if !self.map.active || !session.owns(&self.map.overlay) || session.source() != self.map.data
         {
             self.stop_groovy_map();
-        } else if session.display() != self.display {
+        } else if !self.same_live_view(session) {
             // A script may capture the original view in @Field initializers.
             // Never mix those cached values with a different terrain view.
             self.stop_groovy_map();
@@ -345,7 +368,7 @@ impl Studio {
 
     pub(super) fn trusted_sum(&self) -> Option<Statistics> {
         let (source, display, stats) = self.scripts.total.as_ref()?;
-        (self.display == *display && Run::Sum.source(self) == Some(source.as_str()))
+        (self.script_view() == *display && Run::Sum.source(self) == Some(source.as_str()))
             .then_some(*stats)
     }
 
@@ -353,10 +376,10 @@ impl Studio {
         &mut self,
         selection: Arc<Selection>,
         source: String,
-        display: Display,
+        display: ScriptView,
         stats: Statistics,
     ) {
-        if self.display == display
+        if self.script_view() == display
             && Arc::ptr_eq(&selection, &self.selected)
             && Run::Sum.source(self) == Some(source.as_str())
         {

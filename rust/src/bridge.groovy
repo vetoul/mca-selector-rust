@@ -65,11 +65,53 @@ final class McaSelectorBridge {
         world.setShadeAltitude(input.readBoolean())
     }
 
+    // Groovy resolves all overloads of Color, including the JavaFX ones.
+    // Keep them off the headless path even when compiling the bridge itself.
+    @CompileDynamic
+    private Object color(int rgba) {
+        return new net.querz.mcaselector.ui.Color(
+                (rgba >>> 24) / 255.0d, ((rgba >>> 16) & 255) / 255.0d,
+                ((rgba >>> 8) & 255) / 255.0d, (rgba & 255) / 255.0d)
+    }
+
+    @CompileDynamic
+    private void readDesktop() {
+        def world = ConfigProvider.WORLD
+        def global = ConfigProvider.GLOBAL
+        world.setSmoothRendering(input.readBoolean())
+        world.setSmoothOverlays(input.readBoolean())
+        world.setShowNonexistentRegions(input.readBoolean())
+        world.setStructureIconSize(input.readUnsignedByte())
+        world.setStructureIconBorderSize(input.readUnsignedByte())
+        world.setRenderHeaderOnlyZoomLevel(input.readUnsignedByte())
+        world.setTileMapBackground(text())
+        String language = text()
+        global.setProcessThreads(input.readInt())
+        global.setWriteThreads(input.readInt())
+        int detail = input.readInt()
+        int chunk = input.readInt()
+        int region = input.readInt()
+        int paste = input.readInt()
+        try {
+            Class.forName('javafx.scene.paint.Color', false, getClass().getClassLoader())
+        } catch (ClassNotFoundException ignored) {
+            return
+        }
+        world.setZoomLevelLODColor(color(detail))
+        global.setChunkSelectionColor(color(chunk))
+        global.setRegionSelectionColor(color(region))
+        global.setPasteChunksColor(color(paste))
+        global.setLocale(Locale.forLanguageTag(language.replace('_', '-')))
+    }
+
     @CompileDynamic
     private void start(String name) {
         mode = name
         ConfigProvider.WORLD.setWorldDirs(new WorldDirectories(directory(), directory(), directory()))
-        if (input.readBoolean()) readView()
+        int config = input.readUnsignedByte()
+        if (config > 2) throw new IOException('Unknown view configuration')
+        if (config != 0) readView()
+        if (config == 2) readDesktop()
         script = new GroovyShell(getClass().getClassLoader()).parse(text())
         script.run()
         if (!script.metaClass.respondsTo(script, mode, ChunkData)) {

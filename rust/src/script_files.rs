@@ -15,7 +15,11 @@ pub(super) struct Snapshot {
 #[derive(Default)]
 pub(super) struct ScriptFiles {
     pub(super) recent: Option<(ScriptTarget, Vec<PathBuf>)>,
-    pub(super) total: Option<(String, Display, mca_selector::overlay::Statistics)>,
+    pub(super) total: Option<(
+        String,
+        mca_selector::groovy::ScriptView,
+        mca_selector::overlay::Statistics,
+    )>,
     pub(super) picking_jar: bool,
     pub(super) map_session: Option<mca_selector::overlay::MapSession>,
     pub(super) reveal: Rc<Cell<bool>>,
