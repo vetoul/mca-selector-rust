@@ -4,14 +4,14 @@ A native Windows map editor for **Minecraft Java Edition**. Find chunks on a ter
 
 **[Download Preview 19 for Windows x64](https://github.com/vetoul/mca-selector-rust/releases/download/v0.1.0-preview.19/MCA-Selector-Windows-x64.zip)** · [Release notes](https://github.com/vetoul/mca-selector-rust/releases/tag/v0.1.0-preview.19) · [User guide](docs/desktop.md)
 
+> [!IMPORTANT]
+> Close Minecraft or the server, keep a backup and edit a copy. In **Preview 19**, avoid changing materials on slabs, fences, walls, glass panes or bars. These edits can reset block properties. [Recovery guidance](docs/cli.md#field-changes-and-compaction).
+
 ## Try it
 
 1. Extract the ZIP and open **MCA Selector.exe**.
 2. Choose **Try sample world** to explore a locally generated map.
 3. Drag to select chunks, or run the default `InhabitedTime < 1200` filter to find less-visited chunks. Choose **Save PNG** to export a map.
-
-> [!IMPORTANT]
-> Close Minecraft or the server, keep a backup and edit a copy. If you converted chests or changed door materials in Preview 18, repeat those edits from a backup with Preview 19.
 
 ## Documentation
 
