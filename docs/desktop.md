@@ -8,7 +8,7 @@ This guide follows the source tree. If you downloaded a preview, use the guide t
 
 Open **MCA Selector.exe**, then choose **Open world** or **Try sample world**. The sample is generated locally. Choose a folder containing a Java save, a dimension directory or a standalone region directory.
 
-If the folder contains several dimensions, click one to open it. The list shows each dimension ID and its terrain folder. You can also use **↑**, **↓**, **Home** or **End**, then **Enter** to open or **Esc** to cancel. Only the chosen dimension’s region headers are read. Use **Switch dimension** to return to the list. A check mark identifies the current dimension.
+If the folder contains several dimensions, click one to open it. The list shows localized names for the Overworld, Nether and End. For other dimensions it shows the folder name or custom ID. The details show the selected terrain path. You can also use **↑**, **↓**, **Home** or **End**, then **Enter** to open or **Esc** to cancel. Only the chosen dimension’s region headers are read. Use **Switch dimension** to return to the list. A check mark identifies the current dimension.
 
 While a world opens, the status bar counts terrain regions as the editor reads their headers. Press **Esc** or click **Cancel** to keep your current map, selection and undo history. This also works when reloading with **F5**, switching dimensions, changing layer folders or reading a source world for import or paste.
 
@@ -28,7 +28,7 @@ The CSV loads after the world opens. Press **Esc** to cancel the load and keep t
 
 Open the whole save and choose **Switch dimension** to include the other dimensions and level metadata in a copy. Opening a dimension folder or its `region` directory directly limits the copy to that dimension. If the enclosing save has `level.dat`, the editor recognizes `DIM-1`, `DIM1`, numbered mod folders and `dimensions/<namespace>/<path>`. A detached folder with no identifying save defaults to the Overworld.
 
-If a save has both older and newer folders for the same dimension, the picker lists each separately. Check the terrain path before editing. For example, `minecraft:the_nether` opens `DIM-1` and `dimensions/minecraft/the_nether` opens the newer copy. Both use the same Minecraft dimension ID for player filters and item data.
+If a save has both layouts for the same dimension, look for **Old layout** and **New layout**. For example, the two Nether entries point to `DIM-1` and `dimensions/minecraft/the_nether`. Both use `minecraft:the_nether` for player filters and item data. Check the terrain path before editing.
 
 Older modded saves can have folders such as `DIM7` or `DIM-42`. Look for those names at the end of the dimension list. To find players in a numbered dimension, open the whole save, select that dimension and use `PlayerLocation contains "@world"`.
 

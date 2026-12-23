@@ -170,6 +170,14 @@ fn compact_dimensions_in_every_language() -> Result<()> {
                         s.inbox
                             .push_back(Message::Job(Ok(Update::Dimensions(list))));
                         s.poll(cx);
+                        let picker = s.dimension_picker.as_ref().unwrap();
+                        assert_eq!(picker.source.layout(0), None);
+                        assert_eq!(picker.source.layout(3), Some(tr("Old layout")));
+                        assert_eq!(picker.source.layout(4), Some(tr("New layout")));
+                        assert_eq!(title(&picker.source.entries()[3].0), tr("The Nether"));
+                        assert_eq!(title(&picker.source.entries()[4].0), tr("The Nether"));
+                        assert_eq!(title(&picker.source.entries()[1].0), "example:sky/islands");
+                        assert_eq!(title(&picker.source.entries()[45].0), "DIM-42");
                     });
                     for (label, keys, expected) in [
                         ("home", "home", 0),

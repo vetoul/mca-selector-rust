@@ -219,7 +219,9 @@ const VANILLA_FOLDERS: [(&str, &str); 3] = [
     ("minecraft:the_end", "dimensions/minecraft/the_end"),
 ];
 
-pub(crate) fn dimension_id(key: &str) -> &str {
+/// Return the Minecraft dimension ID for a picker key, including keys
+/// that disambiguate two physical folders for the same dimension.
+pub fn dimension_id(key: &str) -> &str {
     VANILLA_FOLDERS
         .iter()
         .find_map(|&(id, path)| (path == key).then_some(id))

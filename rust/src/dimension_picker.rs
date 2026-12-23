@@ -1,7 +1,7 @@
 //! Present the choices before the first region read. Hold the original
 //! selection weakly so a previous discard confirmation cannot cover new edits.
 use super::*;
-use mca_selector::world::DimensionList;
+use mca_selector::world::{DimensionList, dimension_id};
 use std::{path::Path, sync::Weak};
 
 #[cfg(test)]
@@ -28,11 +28,37 @@ impl Source {
         }
     }
 
+    // Mixed-layout pairs are adjacent in the list. Only mark a layout
+    // when the user actually has a choice between two copies.
+    fn layout(&self, index: usize) -> Option<&'static str> {
+        let entries = self.entries();
+        let key = &entries[index].0;
+        if dimension_id(key) != key {
+            Some(tr("New layout"))
+        } else if entries
+            .get(index + 1)
+            .is_some_and(|(next, _)| dimension_id(next) == key)
+        {
+            Some(tr("Old layout"))
+        } else {
+            None
+        }
+    }
+
     fn current(&self) -> Option<usize> {
         match self {
             Self::Opening(..) => None,
             Self::Switching(world) => Some(world.dimension),
         }
+    }
+}
+
+fn title(key: &str) -> &str {
+    match dimension_id(key) {
+        "minecraft:overworld" => tr("Overworld"),
+        "minecraft:the_nether" => tr("The Nether"),
+        "minecraft:the_end" => tr("The End"),
+        _ => key,
     }
 }
 
@@ -89,8 +115,24 @@ impl Picker {
                     .text_ellipsis_middle()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(26.))
-                    .child(id.clone()),
+                    .child(title(id).to_owned()),
             )
+            .when(title(id) != id, |summary| {
+                let name = dimension_id(id);
+                let label = self.source.layout(self.focus).map_or_else(
+                    || name.to_owned(),
+                    |layout| format!("{name}   ·   {layout}"),
+                );
+                summary.child(
+                    div()
+                        .max_w_full()
+                        .truncate()
+                        .text_ellipsis_middle()
+                        .text_size(px(14.))
+                        .text_color(rgb(0xb6c7d9))
+                        .child(label),
+                )
+            })
             .child(
                 div()
                     .max_w_full()
@@ -143,11 +185,27 @@ impl Picker {
                                     .flex_col()
                                     .gap_1()
                                     .child(
-                                        div()
-                                            .truncate()
-                                            .text_ellipsis_middle()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(id.clone()),
+                                        row()
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_ellipsis_middle()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child(title(id).to_owned()),
+                                            )
+                                            .when_some(source.layout(i), |line, layout| {
+                                                line.child(
+                                                    div()
+                                                        .flex_none()
+                                                        .px_1()
+                                                        .rounded_sm()
+                                                        .bg(rgb(0x314352))
+                                                        .text_color(rgb(0xcce0ed))
+                                                        .text_size(px(11.))
+                                                        .child(layout),
+                                                )
+                                            }),
                                     )
                                     .child(
                                         div()
