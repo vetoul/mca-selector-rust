@@ -89,6 +89,8 @@ To remove the rest of a structure as well, use **Include structure pieces** and 
 
 Preview 20 and earlier can also record incorrect column heights after a block edit or height repair in numeric chunks. For example, they count thin snow layers as blocking skylight and let light through nether bricks. The current source uses Minecraft 1.12.2’s light opacity for all 254 vanilla block IDs. To repair affected heights, run `FixHeightmaps=true` on a copy with the corrected build. Height repair cannot restore lost slab halves.
 
+**Minecraft 1.13 in Preview 20.** Avoid `ReplaceBlocks` and `FixHeightmaps` with this download. Preview 20 can put the light height above thin snow and dry fences. It can also put the motion height above a dry ladder. For a completed chunk, use `FixHeightmaps=true` on a copy with the corrected build. If an edit added heightmaps to an unfinished chunk, repeat the edit from your untouched backup. The original generation stage cannot always be inferred from the edited maps.
+
 **Recovering edits from Preview 19 or earlier.** Repeat affected edits on a fresh copy of an untouched backup. Preview 20 preserves the following data during new edits. It cannot restore data already lost.
 
 * `DeleteSections` could erase section biomes on early 1.18 snapshots that store them in `Level.Sections`. On 26.3 and later, Preview 19 wrote an obsolete air tag that caused a recoverable error in Minecraft 26.4.1.

@@ -54,7 +54,7 @@ def registry(jar, classpath):
         (states if kind == "STATE" else defaults).append((tag, flags))
     assert len(states) == 8599 and len({str(tag) for tag, _ in states}) == len(states)
     assert len(defaults) == 598 and len({tag["Name"] for tag, _ in defaults}) == len(defaults)
-    return states + defaults
+    return states, defaults
 
 
 def packed(values, bits):
@@ -89,6 +89,46 @@ def region(states):
     return raw
 
 
+def expected_maps(batch):
+    maps = nbt.Compound()
+    for bit, name in enumerate(NAMES):
+        tops = [96 if mask & (1 << bit) else 81 for _, mask in batch]
+        maps[name] = packed(tops + [81] * (256 - len(tops)), 9)
+    return maps
+
+
+def verify_replacements(exe, defaults):
+    """Give each target a unique source so all replacements share one pass."""
+    sources = [(nbt.Compound(Name=nbt.String(f"test:c{i}")), 0) for i in range(len(defaults))]
+    rules = ",".join(f'test:c{i}={tag["Name"]}' for i, (tag, _) in enumerate(defaults))
+    raw = region(sources)
+    with TemporaryDirectory() as tmp:
+        world, edited, fixed = [Path(tmp) / name for name in ("world", "edited", "fixed")]
+        (world / REGION).parent.mkdir(parents=True)
+        (world / REGION).write_bytes(raw)
+        run(exe, "-m", "change", "-w", world, "-o", edited, "--fields", f'ReplaceBlocks="{rules}"')
+        checked = 0
+        for old, new in zip(records(world / REGION), records(edited / REGION), strict=True):
+            assert old[:2] == new[:2] and new[0] * 256 == checked
+            level = parse(new[2])["Level"]
+            section, = level["Sections"]
+            assert section["Y"] == 5
+            palette = section["Palette"]
+            bits = max(4, (len(palette) - 1).bit_length())
+            data = np.asarray(section["BlockStates"], dtype="<i8").tobytes()
+            indices = int.from_bytes(data, "little") >> (15 * 256 * bits)
+            batch = defaults[checked:checked + 256]
+            for index, (expected, _) in enumerate(batch):
+                actual = palette[(indices >> (index * bits)) & ((1 << bits) - 1)]
+                assert actual == expected, (checked + index, actual, expected)
+            assert canonical(level["Heightmaps"]) == canonical(expected_maps(batch)), old[0]
+            checked += len(batch)
+        assert checked == len(defaults) and (world / REGION).read_bytes() == raw
+        run(exe, "-m", "change", "-w", edited, "-o", fixed, "--fields", "FixHeightmaps=true")
+        assert list(records(edited / REGION)) == list(records(fixed / REGION))
+    print(f"Verified all {checked} replacement defaults and automatic height repairs")
+
+
 def verify(exe, states):
     raw = region(states)
     with TemporaryDirectory() as tmp:
@@ -102,13 +142,8 @@ def verify(exe, states):
             assert old[:2] == new[:2] and old[0] * 256 == checked
             expected, actual = parse(old[2]), parse(new[2])
             batch = states[checked:checked + 256]
-            for bit, name in enumerate(NAMES):
-                tops = [96 if mask & (1 << bit) else 81 for _, mask in batch]
-                heights = packed(tops + [81] * (256 - len(tops)), 9)
-                expected["Level"]["Heightmaps"][name] = heights
-                got = actual["Level"]["Heightmaps"][name]
-                assert np.array_equal(heights, got), (old[0], name)
-            assert canonical(expected) == canonical(actual)
+            expected["Level"]["Heightmaps"] = expected_maps(batch)
+            assert canonical(expected) == canonical(actual), old[0]
             checked += len(batch)
         assert checked == len(states) and (world / REGION).read_bytes() == raw
         assert list(records(fixed / REGION)) == list(records(again / REGION))
@@ -116,9 +151,13 @@ def verify(exe, states):
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Run with assertions enabled")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=Path)
     parser.add_argument("client", type=Path)
     parser.add_argument("classpath", help="Absolute paths to trusted client dependencies")
     args = parser.parse_args()
-    verify(args.exe.resolve(), registry(args.client, args.classpath))
+    states, defaults = registry(args.client, args.classpath)
+    verify(args.exe.resolve(), states + defaults)
+    verify_replacements(args.exe.resolve(), defaults)
