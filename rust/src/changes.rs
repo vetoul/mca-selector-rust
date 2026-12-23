@@ -1,5 +1,6 @@
 use crate::blocks::{Affected, Replacements, split};
 use crate::chunk_status;
+pub use crate::chunk_status::PendingGeneration;
 pub use crate::heights::UnknownHeightBlock;
 use crate::lighting::LightFlag;
 use crate::nbt_wire::{CounterEdit, edit_counters};

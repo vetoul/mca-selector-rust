@@ -27,6 +27,12 @@ pub(super) fn job_error(error: &anyhow::Error) -> String {
         };
         return format!("{}\n{error:#}", tr(hint));
     }
+    if error.is::<mca_selector::changes::PendingGeneration>() {
+        return format!(
+            "{}\n{error:#}",
+            tr("Edit stopped. Check pending generation in this chunk.")
+        );
+    }
     if error.is::<mca_selector::changes::UnknownHeightBlock>() {
         return format!(
             "{}\n{error:#}",
@@ -174,6 +180,24 @@ mod tests {
             }
             let plain = anyhow::anyhow!("invalid SNBT");
             assert_eq!(job_error(&plain), plain.to_string());
+        }
+        ui_language::set(0);
+    }
+
+    #[test]
+    fn generation_hints_keep_the_chunk_and_stage_in_every_language() {
+        let error = anyhow::anyhow!("Unknown generation stage \"mod:terrain\"")
+            .context(mca_selector::changes::PendingGeneration)
+            .context("Editing chunk -2, 3");
+        let label = "Edit stopped. Check pending generation in this chunk.";
+        for (index, lang) in crate::language::LANGUAGES.iter().enumerate() {
+            ui_language::set(index);
+            let display = job_error(&error);
+            let (hint, details) = display.split_once('\n').unwrap();
+            assert_eq!(hint, tr(label));
+            assert_eq!(hint == label, index == 0, "{}", lang.code);
+            assert_eq!(details, format!("{error:#}"));
+            assert_eq!(job_error(&anyhow::anyhow!(details.to_owned())), details);
         }
         ui_language::set(0);
     }

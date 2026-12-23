@@ -1,6 +1,6 @@
 //! Minecraft's MoveNoiseBiomesFix (DataVersion 5116) renamed the generation
 //! status. During an upgrade the biome grid still needs to be expanded.
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use fastnbt::Value;
 use std::collections::HashMap;
 
@@ -176,6 +176,62 @@ pub(crate) fn pending(version: i64, status: Option<&str>) -> bool {
     version >= NOISE_BIOMES && matches!(status, Some("minecraft:noise_biomes" | "noise_biomes"))
 }
 
+/// The map shows a translated hint and retains the precise field in Details.
+#[derive(Debug)]
+pub struct PendingGeneration;
+
+impl std::fmt::Display for PendingGeneration {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Edit would discard pending generation. Check the chunk before editing")
+    }
+}
+
+impl std::error::Error for PendingGeneration {}
+
+fn generation_stage(value: &Value, version: i64) -> Result<&str> {
+    let id = value.as_str().context("Expected a generation stage name")?;
+    let stage = id.strip_prefix("minecraft:").unwrap_or(id);
+    ensure!(
+        valid_stage(stage, version),
+        "Unknown generation stage {id:?}"
+    );
+    Ok(stage)
+}
+
+/// Minecraft can schedule every stage through the target when regenerating
+/// below zero. A biome conversion alone is only allowed to retire `biomes`.
+/// Reject unknown jobs before removing fields or changing the stage list.
+fn check_job(job: &Tags, version: i64, below_zero: bool) -> Result<()> {
+    let target = job
+        .get("target_status")
+        .context("Missing retrogen target_status")?;
+    generation_stage(target, version).context("Invalid retrogen target_status")?;
+    let Some(Value::List(stages)) = job.get("statuses_to_rerun") else {
+        bail!("Expected a retrogen statuses_to_rerun list");
+    };
+    for stage in stages {
+        let name =
+            generation_stage(stage, version).context("Invalid retrogen statuses_to_rerun")?;
+        ensure!(
+            below_zero || name == "biomes",
+            "Scheduled generation stage {name:?}"
+        );
+    }
+    ensure!(
+        below_zero || stages.len() == 1,
+        "Expected only the biome conversion"
+    );
+    for (key, value) in job {
+        match key.as_str() {
+            "target_status" | "statuses_to_rerun" => {}
+            "has_below_zero_retrogen" if value == &Value::Byte(i8::from(below_zero)) => {}
+            "missing_bedrock" if below_zero && matches!(value, Value::LongArray(_)) => {}
+            _ => bail!("Unexpected retrogen field {key:?}"),
+        }
+    }
+    Ok(())
+}
+
 /// A status edit can switch the active grid. Preserve the saved cells and
 /// never silently discard another generation job when retiring the old grid.
 fn transition(tags: &mut Tags, version: i64, next: &str, prevent_below_zero: bool) -> Result<()> {
@@ -190,22 +246,8 @@ fn transition(tags: &mut Tags, version: i64, next: &str, prevent_below_zero: boo
         let Value::Compound(job) = job else {
             bail!("Invalid retrogen compound");
         };
-        let only_biomes = match job.get("statuses_to_rerun") {
-            Some(Value::List(items)) if items.len() == 1 => {
-                matches!(items[0].as_str(), Some("biomes" | "minecraft:biomes"))
-            }
-            _ => false,
-        };
-        ensure!(
-            expanding
-                && only_biomes
-                && job.iter().all(|(name, value)| match name.as_str() {
-                    "target_status" | "statuses_to_rerun" => true,
-                    "has_below_zero_retrogen" => matches!(value, Value::Byte(0)),
-                    _ => false,
-                }),
-            "Changing Status would discard pending generation. Finish the upgrade in Minecraft first"
-        );
+        ensure!(expanding, PendingGeneration);
+        check_job(job, version, false).context(PendingGeneration)?;
         tags.remove("retrogen");
     }
     crate::sections::convert_grids(tags, expanding)
@@ -230,14 +272,13 @@ pub(crate) fn prevent_retrogen(tags: &mut Tags, version: i64) -> Result<bool> {
         Some(Value::Byte(1)) => {}
         _ => bail!("Invalid below-zero retrogen flag"),
     }
+    check_job(job, version, true).context(PendingGeneration)?;
     if convert {
         // The 26.4 upgrade can put the required biome conversion and
         // below-zero terrain generation in the same job. Keep only the
         // conversion so a placeholder plains palette never becomes final.
         job.remove("has_below_zero_retrogen");
         job.remove("missing_bedrock");
-        job.entry("target_status".into())
-            .or_insert_with(|| Value::String("minecraft:full".into()));
         job.insert(
             "statuses_to_rerun".into(),
             Value::List(vec![Value::String("minecraft:biomes".into())]),
@@ -314,6 +355,71 @@ mod tests {
             }
             assert_eq!(actual, registry.split_whitespace().collect(), "{version}");
         }
+    }
+
+    #[test]
+    fn verify_generation_steps_before_retiring_a_job() {
+        use super::{PendingGeneration, Tags, prevent_retrogen, transition};
+        use fastnbt::{Value, nbt};
+
+        // A below-zero upgrade can schedule the entire remaining generation pipeline.
+        let Value::Compound(base) = nbt!({
+            "target_status":"minecraft:full",
+            "statuses_to_rerun":["minecraft:biomes","minecraft:terrain","minecraft:features",
+                "minecraft:initialize_light","minecraft:light","minecraft:spawn","minecraft:full"],
+            "has_below_zero_retrogen":1i8,
+            "missing_bedrock":[L;42]
+        }) else {
+            unreachable!()
+        };
+        let pending = |job| {
+            Tags::from([
+                ("status".into(), nbt!("minecraft:noise_biomes")),
+                ("retrogen".into(), Value::Compound(job)),
+            ])
+        };
+        let mut valid = pending(base.clone());
+        assert!(prevent_retrogen(&mut valid, 5141).unwrap());
+        assert_eq!(
+            valid["retrogen"],
+            nbt!({
+                "target_status":"minecraft:full", "statuses_to_rerun":["minecraft:biomes"]
+            })
+        );
+
+        for (key, value) in [
+            ("target_status", nbt!("mod:full")),
+            ("target_status", nbt!(1i8)),
+            ("statuses_to_rerun", nbt!("minecraft:terrain")),
+            (
+                "statuses_to_rerun",
+                nbt!(["minecraft:biomes", "mod:terrain"]),
+            ),
+            ("statuses_to_rerun", nbt!(["biomes", "future_stage"])),
+            ("statuses_to_rerun", nbt!([1, 2])),
+            ("missing_bedrock", nbt!({"work":1})),
+            ("mod:tasks", nbt!([42])),
+        ] {
+            let mut job = base.clone();
+            job.insert(key.into(), value);
+            let mut tags = pending(job);
+            let before = tags.clone();
+            let err = prevent_retrogen(&mut tags, 5141).unwrap_err();
+            assert!(err.is::<PendingGeneration>(), "{err:#}");
+            assert_eq!(tags, before, "{key}");
+        }
+
+        // A biome-only job is left alone by PreventRetrogen. It must still be
+        // checked if a direct Status change would discard the target.
+        let mut tags = pending(Tags::from([
+            ("target_status".into(), nbt!("mod:full")),
+            ("statuses_to_rerun".into(), nbt!(["biomes"])),
+        ]));
+        let before = tags.clone();
+        assert!(!prevent_retrogen(&mut tags, 5141).unwrap());
+        let err = transition(&mut tags, 5141, "minecraft:full", false).unwrap_err();
+        assert!(err.is::<PendingGeneration>());
+        assert_eq!(tags, before);
     }
 
     #[test]

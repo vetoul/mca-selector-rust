@@ -250,6 +250,49 @@ fn finishing_an_upgrade_keeps_saved_biomes_and_requires_explicit_retrogen_remova
 }
 
 #[test]
+fn unknown_generation_work_cancels_the_entire_edit() -> Result<()> {
+    for status in ["minecraft:noise_biomes", "minecraft:structure_starts"] {
+        let root = tempfile::tempdir()?;
+        let input = root.path().join("input");
+        let region = input.join("region/r.0.0.mca");
+        fs::create_dir_all(region.parent().unwrap())?;
+        let mut writer = Writer::create(&region)?;
+        for (x, stage) in [(0, "minecraft:terrain"), (1, "mod:terrain")] {
+            let tag = nbt!({
+                "DataVersion":5141, "xPos":x, "zPos":0, "status":status,
+                "retrogen":{"target_status":"minecraft:full","has_below_zero_retrogen":1i8,
+                    "statuses_to_rerun":["minecraft:biomes",stage],"missing_bedrock":[L;42]},
+                "sections":[{"Y":0i8,"noise_biomes":{"palette":["minecraft:desert"]}}]
+            });
+            writer.push(x as usize, 123, &encode(&fastnbt::to_bytes(&tag)?)?)?;
+        }
+        writer.finish()?;
+        let original = fs::read(&region)?;
+        let world = World::open(&input)?;
+        let mut both = one();
+        both.set(1, 0, true);
+        let output = root.path().join("output");
+        for fields in ["PreventRetrogen=true", "Status=full,PreventRetrogen=true"] {
+            for force in [false, true] {
+                let changes = Changes::parse(fields, force)?;
+                let err = apply(&world, &both, Edit::Change(&changes), &output).unwrap_err();
+                let text = format!("{err:#}");
+                assert!(
+                    text.contains("pending generation") && text.contains("mod:terrain"),
+                    "{text}"
+                );
+                assert!(!output.exists());
+                assert_eq!(fs::read(&region)?, original);
+            }
+        }
+        // A custom job in a chunk outside the selection must not block the edit.
+        change(&world, root.path(), "PreventRetrogen=true")?;
+        assert_eq!(fs::read(&region)?, original);
+    }
+    Ok(())
+}
+
+#[test]
 fn incompatible_stage_cancels_a_mixed_version_edit() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let input = temp.path().join("input");
