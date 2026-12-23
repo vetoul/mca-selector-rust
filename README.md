@@ -5,7 +5,7 @@ A native Windows map editor for **Minecraft Java Edition**. Find chunks on a ter
 **[Download Preview 20 for Windows x64](https://github.com/vetoul/mca-selector-rust/releases/download/v0.1.0-preview.20/MCA-Selector-Windows-x64.zip)** · [Release notes](https://github.com/vetoul/mca-selector-rust/releases/tag/v0.1.0-preview.20) · [User guide](docs/desktop.md)
 
 > [!IMPORTANT]
-> Close Minecraft or the server and edit a copy. Keep an untouched backup. If you used **ReplaceBlocks** or **DeleteSections** in an older preview, [check which edits to repeat](docs/cli.md#field-changes-and-compaction).
+> Close Minecraft or the server and edit a copy. Keep an untouched backup. **Avoid slab material swaps on pre-1.13 worlds in Preview 20.** [Check which edits to repeat from a backup](docs/cli.md#field-changes-and-compaction).
 
 ## Try it
 

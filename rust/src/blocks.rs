@@ -245,9 +245,10 @@ impl Replacements {
                 let mut states = vec![None; 4096];
                 let mut by_name = HashMap::new();
                 for (name, target) in &self.named {
+                    let targets = crate::legacy::variants(&target.name);
                     let rule = NumericRule {
                         target: target.clone(),
-                        state: crate::legacy::variants(&target.name).first().copied(),
+                        state: targets.first().copied(),
                         variant: Variant::target(&target.name),
                         same_block: target.change == BlockChange::Same
                             || numeric_aliases(name, &target.name),
@@ -262,9 +263,7 @@ impl Replacements {
                     }
                     for &source in crate::legacy::variants(name) {
                         let mut mapped = rule.clone();
-                        mapped.state = rule
-                            .state
-                            .map(|next| crate::legacy::material_state(source, next));
+                        mapped.state = crate::legacy::replacement_state(source, targets);
                         if states[source as usize].replace(mapped).is_some() {
                             return None;
                         }

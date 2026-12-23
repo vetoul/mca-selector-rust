@@ -116,7 +116,7 @@ fn legacy_replacements_distinguish_similar_materials_and_write_valid_targets() -
 }
 
 #[test]
-fn double_slabs_respect_seamless_variants_and_default_single_targets() -> Result<()> {
+fn double_slabs_keep_their_height_but_smooth_blocks_use_the_target_default() -> Result<()> {
     use fastnbt::ByteArray;
     use mca_selector::overlay::{Metric, Overlay};
 
@@ -128,6 +128,10 @@ fn double_slabs_respect_seamless_variants_and_default_single_targets() -> Result
     // Stone/smooth stone, quartz/smooth quartz, spruce/dark oak,
     // red/smooth red sandstone, purpur/stone top, petrified oak top/double.
     ids[..12].copy_from_slice(&[43, 43, 43, 43, 125, 125, -75, -75, -52, 44, 44, 43]);
+    // Pair seamless and ordinary brick doubles, then switch a seamless
+    // cobblestone double to quartz and a lower birch slab to an upper.
+    ids[12..16].copy_from_slice(&[43, 43, 43, 126]);
+    meta[6..8].copy_from_slice(&[0xc4u8 as i8, 0x2b]);
     meta[..6].copy_from_slice(&[
         0x80u8 as i8,
         0xf7u8 as i8,
@@ -163,7 +167,12 @@ fn double_slabs_respect_seamless_variants_and_default_single_targets() -> Result
     edit(
         &src,
         &dst,
-        r#"ReplaceBlocks="stone_slab=smooth_quartz,smooth_quartz=quartz_slab,spruce_slab=oak_slab,smooth_red_sandstone=purpur_slab,petrified_oak_slab=stone_slab""#,
+        concat!(
+            r#"ReplaceBlocks="stone_slab=smooth_quartz,smooth_quartz=quartz_slab,"#,
+            "spruce_slab=oak_slab,smooth_red_sandstone=purpur_slab,petrified_oak_slab=stone_slab,",
+            "brick_slab=stone_brick_slab,cobblestone_slab=quartz_slab,",
+            r#"birch_slab=purpur_slab_top""#
+        ),
     )?;
     let result = read(&dst, "region")?;
     let section = &list(get(&result, "Level").unwrap(), "Sections")[0];
@@ -175,9 +184,13 @@ fn double_slabs_respect_seamless_variants_and_default_single_targets() -> Result
     };
     assert_eq!(
         &ids[..12],
-        &[43, 43, 43, 44, 126, 125, -75, -51, -52, 44, 44, 44]
+        // Smooth quartz and smooth red sandstone use the single slab default.
+        // Spruce and petrified oak are doubles. Their replacements stay full.
+        &[43, 43, 43, 44, 125, 125, -75, -51, -52, 44, 44, 43]
     );
     assert_eq!(&meta[..6], &[0x8fu8 as i8, 0x77, 0x50, 0, 0x80u8 as i8, 10]);
+    assert_eq!(&ids[12..16], &[43, 43, 43, -51]);
+    assert_eq!(&meta[6..8], &[0xd5u8 as i8, 0x87u8 as i8]);
     assert_eq!(read(&src, "region")?, old);
     Ok(())
 }

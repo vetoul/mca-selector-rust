@@ -37,6 +37,14 @@ LOGS = family(WOODS, "log", (17, 17, 17, 17, 162, 162))
 LEAVES = family(WOODS, "leaves", (18, 18, 18, 18, 161, 161))
 GLAZED = family(COLORS, "glazed_terracotta", range(235, 251))
 ANVILS = dict.fromkeys(("anvil", "chipped_anvil", "damaged_anvil"), 145)
+# Each legacy slab has two physical IDs. Use ordinary doubles here so
+# reversing the edit is lossless even for targets without a seamless form.
+SLABS = {f"{name}_slab": (single, double, meta)
+         for single, double, group in (
+             (44, 43, ("stone", "sandstone", "petrified_oak", "cobblestone",
+                       "brick", "stone_brick", "nether_brick", "quartz")),
+             (126, 125, WOODS), (182, 181, ("red_sandstone",)), (205, 204, ("purpur",)))
+         for meta, name in enumerate(group)}
 IDS = DOORS | STAIRS | GATES | HATCHES | LOGS | LEAVES | GLAZED | ANVILS
 MATERIAL_BITS = {name: i % 4 for group in (LOGS, LEAVES) for i, name in enumerate(group)}
 MATERIAL_BITS.update({name: i * 4 for i, name in enumerate(ANVILS)})
@@ -140,6 +148,10 @@ def layout(version):
     if version == 1343:
         for i, (name, props, bits) in enumerate(placements(version)):
             yield (i % 16, 33, i // 16), name, props, bits
+        for i, name in enumerate(SLABS):
+            yield (i, 34, 0), name, {"type": "bottom"}, 0
+            yield (i, 34, 1), name, {"type": "double"}, 0
+            yield (i, 34, 2), name + "_top", {"type": "top"}, 8
         return
     # Distribute unique states so every section still has an eight-bit palette.
     states = list(connected_states(version))
@@ -161,8 +173,12 @@ def make_section(version, y, mapping, entries):
         name = mapping.get(source, source)
         i = (height % 16) * 256 + z * 16 + x
         if version == 1343:
-            indices[i] = IDS[name]
-            metadata[i // 2] |= (bits | MATERIAL_BITS.get(name, 0)) << (4 * (i % 2))
+            if name.removesuffix("_top") in SLABS:
+                single, double, meta = SLABS[name.removesuffix("_top")]
+                indices[i] = double if props["type"] == "double" else single
+            else:
+                indices[i], meta = IDS[name], MATERIAL_BITS.get(name, 0)
+            metadata[i // 2] |= (bits | meta) << (4 * (i % 2))
         else:
             block = n.String("minecraft:" + name)
             attrs = n.Compound({k: n.String(v) for k, v in props.items()})
@@ -187,6 +203,11 @@ def replacements(version):
     for group in (DOORS, STAIRS, GATES, HATCHES, LOGS, leaves(version), GLAZED, ANVILS, *named_families(version)):
         names = list(group)
         rules.update(zip(names, names[1:] + names[:1]))
+    if version == 1343:
+        names = list(SLABS)
+        for old, new in zip(names, names[1:] + names[:1], strict=True):
+            rules[old] = new
+            rules[old + "_top"] = new + "_top"
     return rules
 
 
@@ -204,14 +225,21 @@ def materials(version):
         body.update(sections=sections, block_entities=n.List[n.Compound](), yPos=n.Int(-4))
     buf = io.BytesIO()
     n.File(dict(body, DataVersion=n.Int(version))).write(buf)
+    def upgraded(name):
+        if version == 1343:
+            name = name.removesuffix("_top")
+            if name == "stone_slab":
+                name = "smooth_stone_slab"
+        return "minecraft:" + name
+
     before, after = {}, {}
     for pos, name, props, _ in entries:
         # Let the game's data fixer derive the full states from numeric metadata.
         if version < 2730 and name.endswith("_wall"):
             props = {k: ("low" if v == "true" else "none") if k in FACING else v for k, v in props.items()}
-        before[pos] = ("minecraft:" + name, props if version != 1343 else {})
-        after[pos] = ("minecraft:" + rules[name], before[pos][1])
-    expected = {1343: 806, 1631: 1800, 2230: 1800, 2730: 2348, 3465: 2516, 4189: 2544, 5141: 2916}
+        before[pos] = (upgraded(name), props if version != 1343 or "type" in props else {})
+        after[pos] = (upgraded(rules[name]), before[pos][1])
+    expected = {1343: 854, 1631: 1800, 2230: 1800, 2730: 2348, 3465: 2516, 4189: 2544, 5141: 2916}
     assert len(before) == len(entries) == expected[version], (version, len(before), len(entries))
     return bytes(fixture(buf.getvalue(), 0, 0)), rules, before, after
 

@@ -175,6 +175,51 @@ def make_region(states, *, pair_plants=False):
     return result
 
 
+def check_slab_materials(root, args):
+    registry = json.loads(args.mapping.read_text(encoding="utf8"))["blocks"]
+    # The same IDs also encode four smooth blocks and unused metadata.
+    # Keep those, the upper singles and the extended-ID copies as controls.
+    states = [block * 16 + meta for block in (43, 44, 125, 126, 181, 182, 204, 205)
+              for meta in range(16)]
+    by_state, by_material = {}, {}
+    for state in states:
+        value = registry.get(f"{state // 16}:{state % 16}", "")
+        name, _, shape = value.removeprefix("minecraft:").removesuffix("]").partition("[type=")
+        if name.endswith("_slab") and shape in ("double", "bottom"):
+            by_state[state] = name, shape
+            by_material.setdefault(name, {}).setdefault(shape, []).append(state)
+    assert len(by_material) == 16 and len(by_state) == 37
+    world = root / "slabs"
+    (world / REGION).parent.mkdir(parents=True)
+    source = make_region(states)
+    (world / REGION).write_bytes(source)
+    changes = 0
+    for target, shapes in by_material.items():
+        dest = root / target
+        rules = ",".join(f"{name}={target}" for name in by_material)
+        run(args.exe, "-w", world, "-m", "change", "--fields", f'ReplaceBlocks="{rules}"', "-o", dest)
+        for old, new in zip(records(world / REGION), records(dest / REGION), strict=True):
+            i = old[0]
+            assert old[:2] == new[:2]
+            if i >= len(states) or states[i] not in by_state or by_state[states[i]][0] == target:
+                assert old == new, (target, i)
+                continue
+            state = states[i]
+            name, shape = by_state[state]
+            # A seamless double has bit 3 set. Some materials only have
+            # one encoding. For others use the matching texture variant.
+            choices = shapes[shape]
+            expected = next((s for s in choices if (s & 8) == (state & 8)), min(choices))
+            block, meta = divmod(expected, 16)
+            section, = parse(new[2])["Level"]["Sections"]
+            assert bytes(section["Blocks"]) == bytes([block]) * 4096, (name, target, state)
+            assert bytes(section["Data"]) == bytes([meta * 17]) * 2048, (name, target, state)
+            changes += 1
+        assert source == (world / REGION).read_bytes()
+    assert changes == 37 * 15
+    print(f"Verified {changes} slab conversions across 16 materials and all unchanged records")
+
+
 def check_sandstone(root, args):
     # One chunk per variant plus the same low byte in a modded ID.
     states = [block * 16 + meta for block, meta in
@@ -219,6 +264,7 @@ def main():
         root = Path(tmp)
         check_sandstone(root, args)
         check_distinct(root, args)
+        check_slab_materials(root, args)
         world = root / "generated"
         (world / REGION).parent.mkdir(parents=True)
         source = make_region(states)

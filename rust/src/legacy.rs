@@ -61,9 +61,37 @@ pub fn variants(id: &str) -> &'static [u16] {
         .map_or(&[], Vec::as_slice)
 }
 
+// The same numeric ID stores ordinary doubles and smooth full blocks.
+// A smooth block has no slab placement to carry over to the target.
+fn double_slab(state: u16) -> bool {
+    matches!(
+        (state >> 4, state & 15),
+        (43, 0..=7 | 10..=14) | (125, 0..=5) | (181 | 204, 0)
+    )
+}
+
+pub(crate) fn replacement_state(source: u16, targets: &[u16]) -> Option<u16> {
+    let &default = targets.first()?;
+    if double_slab(source)
+        && matches!(default >> 4, 44 | 126 | 182 | 205)
+        && let Some(&double) = targets.iter().find(|&&state| double_slab(state))
+    {
+        // Preserve the seamless bit only if that encoding is also a
+        // registered double of the same material. Explicit _top targets
+        // and historical single-slab names have no double variant.
+        let seamless = double | 8;
+        return Some(if source & 8 != 0 && targets.contains(&seamless) {
+            seamless
+        } else {
+            double
+        });
+    }
+    Some(material_state(source, default))
+}
+
 // Compute the placement bits to retain once per rule and source state.
 // Log axis 3 represents bark on all faces, a separate target in named palettes.
-pub(crate) fn material_state(source: u16, target: u16) -> u16 {
+fn material_state(source: u16, target: u16) -> u16 {
     const STAIRS: [u16; 14] = [
         53, 67, 108, 109, 114, 128, 134, 135, 136, 156, 163, 164, 180, 203,
     ];
