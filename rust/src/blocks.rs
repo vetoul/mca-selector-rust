@@ -1,7 +1,7 @@
 //! Block-state changes act on the original indices. A replacement never becomes
 //! the source of a later rule, even when several states collapse to one.
 use crate::legacy::tiles::{self, Tiles, Variant};
-use crate::nbt_wire::{PaletteOrder, Records, same_tags};
+use crate::nbt_wire::{PaletteOrder, Records};
 use crate::{query::get, sections, tags};
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::{LongArray, Value};
@@ -10,6 +10,8 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+#[path = "block_palette.rs"]
+mod block_palette;
 #[path = "block_totals.rs"]
 mod totals;
 
@@ -26,16 +28,6 @@ pub(crate) fn name(entry: &Value) -> Option<&str> {
 
 pub(crate) fn properties(entry: &Value) -> Option<&Value> {
     get(entry, "Properties").or_else(|| get(entry, "properties"))
-}
-
-// Two identical-looking empty lists can have different element types on
-// disk. Keep such entries distinct until the wire encoder restores the types.
-fn contains_empty_list(value: &Value) -> bool {
-    match value {
-        Value::List(items) => items.is_empty() || items.iter().any(contains_empty_list),
-        Value::Compound(tags) => tags.values().any(contains_empty_list),
-        _ => false,
-    }
 }
 
 pub(crate) fn id(text: &str) -> Result<String> {
@@ -481,9 +473,7 @@ impl Replacements {
         let mut remove_sites = [0u64; 64];
         let mut indices = [0u16; 4096];
         let mut remap = vec![None; states.palette.len()];
-        let mut track_indices = false;
-        let mut palette = Vec::<Value>::new();
-        let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut output = block_palette::Palette::new(states.palette.len());
         // A single-state section with no stored indices (or the classic
         // all-zero array) needs one remap. Explicit tile templates still
         // need every coordinate, and nonzero words need full validation.
@@ -524,22 +514,7 @@ impl Replacements {
                 }
                 _ => states.palette[old].clone(),
             };
-            *dst = if contains_empty_list(&value) {
-                track_indices = true;
-                palette.push(value);
-                (palette.len() - 1) as u16
-            } else {
-                let ids = by_name
-                    .entry(name(&value).unwrap_or_default().to_owned())
-                    .or_default();
-                if let Some(&existing) = ids.iter().find(|&&j| same_tags(&palette[j], &value)) {
-                    existing as u16
-                } else {
-                    ids.push(palette.len());
-                    palette.push(value);
-                    (palette.len() - 1) as u16
-                }
-            };
+            *dst = output.insert(value);
             remap[old] = Some(*dst);
         }
         if uniform {
@@ -579,6 +554,7 @@ impl Replacements {
         } else {
             (t, "Palette", "BlockStates")
         };
+        let palette = output.values;
         if palette.len() == 1 && nested {
             states.remove(d);
         } else if uniform {
@@ -590,7 +566,7 @@ impl Replacements {
             );
         }
         states.insert(p.into(), Value::List(palette));
-        Ok(track_indices.then_some(remap))
+        Ok(output.track_indices.then_some(remap))
     }
 
     pub fn replace(
