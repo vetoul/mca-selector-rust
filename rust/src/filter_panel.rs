@@ -274,7 +274,11 @@ impl Studio {
                     )),
             );
         }
-        self.reveal_query(panel)
+        self.reveal_input(
+            panel,
+            Field::Query,
+            self.panel_scroll(ScrollPanel::Selection),
+        )
     }
 }
 

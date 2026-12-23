@@ -24,6 +24,8 @@ Run `cargo test --release --locked --bin mca-selector compact_status_in_every_la
 
 Run `cargo test --release --locked --bin mca-selector compact_change_status_in_every_language -- --ignored --nocapture` for the **Edit fields** version. The test checks the current value, cancellation and a saved copy of a generated chunk with a nonstandard spelling. Set `MCA_SELECTOR_CHANGE_FRAMES` to a new folder to keep its 38 frames.
 
+Run `cargo test --locked --bin mca-selector compact_invalid_change_in_every_language -- --ignored --nocapture` to check a malformed value on the second page of **Edit fields**. The test checks that the caret and **Use fields** stay visible at both ends of a multiline value and that cancellation preserves the original command. Set `MCA_SELECTOR_INVALID_FIELD_FRAMES` to an empty folder for the 38 frames. The standard tests correct the selected value in all 19 languages and verify that parser details remain available.
+
 To check **Run filter** in a hidden Windows window, use the [pan or zoom fixture setup](benchmarks.md#zooming-during-a-scan) with a 12 × 12 terrain world or a 64 × 64 single-state world. Run `cargo test --release --locked --bin mca-selector search_generation_status -- --ignored --nocapture`. The test alternates between all and no chunks selected, verifies index reuse, compares rendered map checksums and checks Undo and Redo. Set `MCA_SELECTOR_FILTER_FRAMES` to an empty directory to keep the frames.
 
 Use the same command with these test names. Each checks the selected chunks independently, compares the map after each search and verifies Undo and Redo.

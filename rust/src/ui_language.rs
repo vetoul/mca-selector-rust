@@ -598,6 +598,12 @@ mod tests {
             ("Set both hues from 0 to 1", &["0", "1"][..]),
             ("hues must range from 0 to 1", &["0", "1"][..]),
             ("Overlay data exceeds 4096 bytes", &["4096"][..]),
+            ("Field command exceeds 64 KiB", &["64 KiB"][..]),
+            ("Use the text editor for more than 128 fields", &["128"][..]),
+            (
+                "ForceBlend can change DataVersion. Apply these fields separately.",
+                &["ForceBlend", "DataVersion"][..],
+            ),
             ("VALUE IN SNBT", &["SNBT"][..]),
             ("expected a byte such as 1b", &["1b"][..]),
             ("expected a long such as 1L", &["1L"][..]),

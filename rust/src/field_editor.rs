@@ -1,7 +1,9 @@
 //! Staged field edits. Nothing here writes world data or creates output paths.
 use super::*;
 use anyhow::ensure;
-use mca_selector::changes::fields::{BLEND_NOTICE, CODECS, Current, FIELDS, Input, Row};
+use mca_selector::changes::fields::{
+    BLEND_NOTICE, CODECS, Current, FIELDS, Input, InvalidRow, Row,
+};
 use status_picker::{Choice, Target};
 
 const PAGE: usize = 5;
@@ -33,6 +35,7 @@ pub(super) struct Draft {
     rows: Vec<Row>,
     selected: usize,
     page: Page,
+    pub(super) scroll: ScrollHandle,
 }
 
 impl Draft {
@@ -46,6 +49,7 @@ impl Draft {
             },
             rows,
             selected: 0,
+            scroll: ScrollHandle::default(),
         })
     }
 
@@ -98,7 +102,10 @@ impl Draft {
                 self.selected = if let Some(old) = self.rows.iter().position(|r| r.field == field) {
                     old
                 } else {
-                    ensure!(self.rows.len() < 128, "Too many change fields");
+                    ensure!(
+                        self.rows.len() < 128,
+                        "Use the text editor for more than 128 fields"
+                    );
                     // Examples are hints. Require a deliberate value for each
                     // new field, including removal flags and compression.
                     self.rows.push(Row {
@@ -212,6 +219,63 @@ impl Draft {
             Input::Flag => &["1", "0"],
             Input::Compression => CODECS,
         };
+        let actions = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .when(selected.field.name == "Status", |d| {
+                d.child(Target::Change.controls(&selected.value, cx))
+            })
+            .when(!values.is_empty(), |d| {
+                d.child(
+                    row()
+                        .gap_1()
+                        .flex_wrap()
+                        .children(values.iter().map(|&value| {
+                            let on = value.eq_ignore_ascii_case(&selected.value)
+                                || (value == "1" && selected.value.eq_ignore_ascii_case("true"))
+                                || (value == "0" && selected.value.eq_ignore_ascii_case("false"));
+                            command(cx, value, Edit::Value(value), on)
+                        })),
+                )
+            })
+            .when(values.is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(MUTED))
+                        .child(format!(
+                            "{}   ·   {}",
+                            tr("Example"),
+                            if selected.field.name == "Status"
+                                && selected.value.trim().starts_with('\'')
+                            {
+                                "'minecraft:full'"
+                            } else {
+                                selected.field.example
+                            }
+                        )),
+                )
+            })
+            .child(command(cx, "Use fields", Edit::Use, true));
+        let value = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(row().flex_wrap().child(label("VALUE")).when(
+                selected.field.name == "Status",
+                |d| {
+                    d.child(div().flex_1()).child(command(
+                        cx,
+                        "Choose status",
+                        Edit::ChooseStatus,
+                        false,
+                    ))
+                },
+            ))
+            .child(studio.entry(cx, Field::ChangeValue))
+            .child(actions);
         div()
             .flex()
             .flex_col()
@@ -266,53 +330,7 @@ impl Draft {
                         .child(tr(BLEND_NOTICE)),
                 )
             })
-            .child(row().flex_wrap().child(label("VALUE")).when(
-                selected.field.name == "Status",
-                |d| {
-                    d.child(div().flex_1()).child(command(
-                        cx,
-                        "Choose status",
-                        Edit::ChooseStatus,
-                        false,
-                    ))
-                },
-            ))
-            .child(studio.entry(cx, Field::ChangeValue))
-            .when(selected.field.name == "Status", |d| {
-                d.child(Target::Change.controls(&selected.value, cx))
-            })
-            .when(!values.is_empty(), |d| {
-                d.child(
-                    row()
-                        .gap_1()
-                        .flex_wrap()
-                        .children(values.iter().map(|&value| {
-                            let on = value.eq_ignore_ascii_case(&selected.value)
-                                || (value == "1" && selected.value.eq_ignore_ascii_case("true"))
-                                || (value == "0" && selected.value.eq_ignore_ascii_case("false"));
-                            command(cx, value, Edit::Value(value), on)
-                        })),
-                )
-            })
-            .when(values.is_empty(), |d| {
-                d.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(rgb(MUTED))
-                        .child(format!(
-                            "{}   ·   {}",
-                            tr("Example"),
-                            if selected.field.name == "Status"
-                                && selected.value.trim().starts_with('\'')
-                            {
-                                "'minecraft:full'"
-                            } else {
-                                selected.field.example
-                            }
-                        )),
-                )
-            })
-            .child(command(cx, "Use fields", Edit::Use, true))
+            .child(studio.reveal_input(value, Field::ChangeValue, &self.scroll))
     }
 
     pub(super) fn panel(
@@ -327,6 +345,7 @@ impl Draft {
                 Page::Editor => "change-editor",
             })
             .overflow_y_scroll()
+            .when(self.page == Page::Editor, |d| d.track_scroll(&self.scroll))
             .h_full()
             .w(px(panel_width()))
             .flex_none()
@@ -361,7 +380,35 @@ impl Studio {
             }
             Err(error) => {
                 self.error = true;
-                self.status = error.to_string();
+                if let Some(&InvalidRow(index)) = error.downcast_ref::<InvalidRow>()
+                    && let Some(draft) = self.changes.as_mut()
+                    && let Some(row) = draft.rows.get(index)
+                {
+                    let field = row.field;
+                    draft.selected = index;
+                    draft.page = Page::Editor;
+                    self.edit(Field::ChangeValue);
+                    self.status = format!(
+                        "{}   ·   {}   ·   {}  {}\n{error:#}",
+                        field.name,
+                        tr("Invalid value"),
+                        tr("Example"),
+                        field.example
+                    );
+                } else {
+                    let raw = format!("{error:#}");
+                    let translated = tr(&raw);
+                    self.status = if translated != raw {
+                        format!("{translated}\n{raw}")
+                    } else if matches!(edit, Edit::Open) && ui_language::current() != 0 {
+                        format!(
+                            "{}\n{raw}",
+                            tr("Enter field=value pairs, separated by commas.")
+                        )
+                    } else {
+                        raw
+                    };
+                }
             }
             _ => {}
         }

@@ -178,13 +178,14 @@ impl Studio {
         }
     }
 
-    pub(super) fn reveal_query(&self, group: Div) -> Div {
-        let Some(edit) = self.editing.as_ref().filter(|e| e.field == Field::Query) else {
+    // Keep an active input together with its heading and primary actions.
+    pub(super) fn reveal_input(&self, group: Div, kind: Field, panel: &ScrollHandle) -> Div {
+        let Some(edit) = self.editing.as_ref().filter(|e| e.field == kind) else {
             return group;
         };
         let geometry = edit.geometry.clone();
         let caret = edit.buffer.caret;
-        let panel = self.panel_scroll(ScrollPanel::Selection).clone();
+        let panel = panel.clone();
         group.on_children_prepainted(move |rows, win, _| {
             if let [heading, field, actions, ..] = rows.as_slice() {
                 geometry.reveal(&panel, caret, *field, Some((*heading, *actions)), win);
@@ -226,12 +227,11 @@ impl Studio {
                     self.focus.clone(),
                     cx.entity(),
                     match kind {
-                        // The filter reveals its heading and Run button together.
-                        Field::Changes | Field::ChangeValue => Some(ScrollPanel::Tools),
-                        Field::OverlayData => Some(ScrollPanel::View),
+                        // Query and ChangeValue reveal their controls as a group.
+                        Field::Changes => Some(self.panel_scroll(ScrollPanel::Tools).clone()),
+                        Field::OverlayData => Some(self.panel_scroll(ScrollPanel::View).clone()),
                         _ => None,
-                    }
-                    .map(|panel| self.panel_scroll(panel).clone()),
+                    },
                 ));
         } else {
             let end = value
@@ -449,6 +449,134 @@ mod tests {
     use super::{Field, Studio};
     use gpui::{TestAppContext, VisualTestContext};
     use std::sync::Arc;
+
+    #[gpui::test]
+    fn invalid_field_returns_to_its_page_and_accepts_a_correction(cx: &mut TestAppContext) {
+        use super::super::{Action, field_editor::Edit, ui_language};
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(temp.path().join("region")).unwrap();
+        let world = super::World::open(temp.path()).unwrap();
+        let prefix =
+            "Status=full,LastUpdate=2,FixStatus=0,InhabitedTime=3,DeleteEntities=0,DataVersion=";
+        let saved = format!("{prefix}wrong");
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut studio = Studio::empty(None, window, cx);
+            studio.world = Some(Arc::new(world));
+            studio.tools_open = true;
+            studio
+        });
+        for locale in 0..crate::language::LANGUAGES.len() {
+            ui_language::set(locale);
+            view.update_in(cx, |s, win, cx| {
+                s.tools.fields.clone_from(&saved);
+                s.act(Action::Fields(Edit::Open), win, cx);
+                s.act(Action::Fields(Edit::Use), win, cx);
+                assert!(s.error);
+                assert_eq!(s.tools.fields, saved);
+                assert_eq!(s.changes.as_ref().unwrap().value(), "wrong");
+                let edit = s.editing.as_ref().unwrap();
+                assert!(edit.field == Field::ChangeValue);
+                assert_eq!(edit.buffer.caret.range(), 0..5);
+                let (summary, detail) = s.status.split_once('\n').unwrap();
+                assert!(summary.contains("DataVersion"));
+                assert!(summary.contains(ui_language::tr("Invalid value")));
+                assert!(summary.contains("3465"));
+                assert!(detail.contains("invalid digit"));
+                if locale != 0 {
+                    assert!(!summary.contains("Invalid value"));
+                }
+            });
+            cx.simulate_input("3465");
+            view.update_in(cx, |s, win, cx| {
+                assert_eq!(s.tools.fields, saved);
+                assert_eq!(s.changes.as_ref().unwrap().value(), "3465");
+                s.act(Action::Fields(Edit::Use), win, cx);
+                assert!(!s.error && s.changes.is_none(), "{}", s.status);
+                assert_eq!(s.tools.fields, format!("{prefix}3465"));
+            });
+        }
+        ui_language::set(0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires Windows and a GPU for native GPUI frame readback"]
+    fn compact_invalid_change_in_every_language() -> anyhow::Result<()> {
+        use super::super::{Action, compact_layout, field_editor::Edit, ui_language};
+        use anyhow::ensure;
+        use gpui::{AppContext, Keystroke, px};
+        compact_layout::compact_async(
+            "MCA_SELECTOR_INVALID_FIELD_FRAMES",
+            async |cx, handle, output| {
+                let temp = tempfile::tempdir()?;
+                std::fs::create_dir(temp.path().join("region"))?;
+                let world = Arc::new(super::World::open(temp.path())?);
+                let bad = "bad\nvalue\nwith\nseveral\nlines\nto\ncorrect";
+                let original = format!(
+                    "LastUpdate=0,Status=full,FixStatus=1,DeleteEntities=0,InhabitedTime=1,LightPopulated=1,Biome=plains,FixHeightmaps=1,Timestamp=123,DataVersion={bad}"
+                );
+                for (index, lang) in crate::language::LANGUAGES.iter().enumerate() {
+                    cx.update_window(handle, |root, win, cx| -> anyhow::Result<()> {
+                        let studio = root.downcast::<Studio>().unwrap();
+                        studio.update(cx, |s, cx| {
+                            ui_language::set(index);
+                            s.world = Some(world.clone());
+                            s.tools_open = true;
+                            s.tools.fields.clone_from(&original);
+                            s.act(Action::Fields(Edit::Open), win, cx);
+                            s.act(Action::Fields(Edit::Use), win, cx);
+                        });
+                        win.draw(cx).clear(cx);
+                        for (key, pos) in [("ctrl-home", 0), ("ctrl-end", bad.len())] {
+                            win.dispatch_keystroke(Keystroke::parse(key)?, cx);
+                            win.draw(cx).clear(cx);
+                            win.draw(cx).clear(cx);
+                            let s = studio.read(cx);
+                            ensure!(
+                                s.error && s.status.contains(ui_language::tr("Invalid value")),
+                                "{}",
+                                s.status
+                            );
+                            ensure!(s.tools.fields == original);
+                            let draft = s.changes.as_ref().unwrap();
+                            let edit = s.editing.as_ref().unwrap();
+                            ensure!(
+                                edit.field == Field::ChangeValue && edit.buffer.caret.head == pos
+                            );
+                            ensure!(draft.value() == bad);
+                            let caret = edit.geometry.bounds(pos..pos).unwrap();
+                            let panel = draft.scroll.bounds();
+                            ensure!(
+                                panel.size.height > px(0.) && draft.scroll.max_offset().x <= px(1.),
+                                "invalid change panel bounds in {}",
+                                lang.code
+                            );
+                            ensure!(
+                                caret.top() >= panel.top() && caret.bottom() <= panel.bottom(),
+                                "hidden {key} caret in {}: {caret:?} in {panel:?}",
+                                lang.code
+                            );
+                            // The last control is Use fields. Only its bottom
+                            // padding may remain below the viewport.
+                            ensure!(
+                                draft.scroll.max_offset().y + draft.scroll.offset().y <= px(16.),
+                                "Use fields is clipped in {}",
+                                lang.code
+                            );
+                            if let Some(dir) = &output {
+                                win.render_to_image()?
+                                    .save(dir.join(format!("{}-{key}.png", lang.code)))?;
+                            }
+                        }
+                        studio.update(cx, |s, cx| s.act(Action::Fields(Edit::Cancel), win, cx));
+                        ensure!(studio.read(cx).tools.fields == original);
+                        Ok(())
+                    })??;
+                }
+                Ok(())
+            },
+        )
+    }
 
     #[gpui::test]
     fn edit_highlight_and_restore_with_escape(cx: &mut TestAppContext) {

@@ -106,6 +106,16 @@ pub struct Row {
     pub value: String,
 }
 
+/// Zero-based index into the draft. Attached only to errors in a single row.
+#[derive(Debug)]
+pub struct InvalidRow(pub usize);
+
+impl std::fmt::Display for InvalidRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Field {}", self.0 + 1)
+    }
+}
+
 impl Row {
     pub fn parse(input: &str) -> Result<Vec<Row>> {
         if input.trim().is_empty() {
@@ -141,12 +151,19 @@ impl Row {
     pub fn command(rows: &[Self], force: bool) -> Result<String> {
         ensure!(!rows.is_empty(), "Add a field first");
         let mut out = String::new();
-        for row in rows {
+        ensure!(
+            rows.len() <= 128,
+            "Use the text editor for more than 128 fields"
+        );
+        for (index, row) in rows.iter().enumerate() {
             let name = row.field.name;
-            ensure!(!row.value.trim().is_empty(), "Enter a value for {name}");
+            if row.value.trim().is_empty() {
+                return Err(anyhow::anyhow!("Enter a value for {name}")).context(InvalidRow(index));
+            }
             if !out.is_empty() {
                 out.push(',');
             }
+            let start = out.len();
             out.push_str(name);
             out.push('=');
             // Quoting a complete value keeps embedded commas in a single
@@ -162,13 +179,24 @@ impl Row {
             } else {
                 out.push_str(&row.value);
             }
+            ensure!(out.len() <= 65536, "Field command exceeds 64 KiB");
+            // Require each row to round-trip in isolation. A missing quote in
+            // one value must never consume a comma from the next assignment.
+            let decoded = Self::parse(&out[start..]).context(InvalidRow(index))?;
+            if decoded != std::slice::from_ref(row) {
+                return Err(anyhow::anyhow!(
+                    "Cannot preserve the entered quoting. Use the text editor."
+                ))
+                .context(InvalidRow(index));
+            }
         }
-        ensure!(out.len() <= 65536, "Field command exceeds 64 KiB");
-        ensure!(
-            Self::parse(&out)? == rows,
-            "Cannot preserve the entered quoting. Use the text editor."
-        );
-        Changes::parse(&out, force)?;
+        let mut location = None;
+        if let Err(error) = Changes::parse_located(&out, force, &mut location) {
+            return Err(match location {
+                Some(index) => error.context(InvalidRow(index)),
+                None => error,
+            });
+        }
         Ok(out)
     }
 }
@@ -200,6 +228,46 @@ mod tests {
         assert_eq!(rows[3].value, r#"region.putString("key", "a=b,c");"#);
         let text = Row::command(&rows, true)?;
         assert_eq!(Row::parse(&text)?, rows);
+        Ok(())
+    }
+
+    #[test]
+    fn reports_only_the_failing_row_and_keeps_parser_details() -> Result<()> {
+        for (text, index) in [
+            ("Status=full,InhabitedTime=1,Timestamp=", 2),
+            ("LastUpdate=1,Compression=99,Status=full", 1),
+            ("FixStatus=2,FixStatus=1", 0),
+            (
+                "Status=empty,ReplaceBlocks=stone=dirt,ReplaceBlocks=sand=stone",
+                2,
+            ),
+            ("DataVersion=3465,DeleteSections=xyz", 1),
+            ("LastUpdate=2,CustomPOI=oops(", 1),
+        ] {
+            let rows = Row::parse(text)?;
+            let error = Row::command(&rows, false).unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<InvalidRow>().map(|r| r.0),
+                Some(index),
+                "{text}"
+            );
+            if !rows[index].value.is_empty() {
+                let direct = Changes::parse(text, false).err().unwrap();
+                assert_eq!(
+                    error.root_cause().to_string(),
+                    direct.root_cause().to_string()
+                );
+                assert!(direct.downcast_ref::<InvalidRow>().is_none());
+            }
+        }
+        let mut rows = Row::parse("FixStatus=1,Status=empty,InhabitedTime=1200")?;
+        rows[1].value = "'unclosed".into();
+        let error = Row::command(&rows, false).unwrap_err();
+        assert_eq!(error.downcast_ref::<InvalidRow>().unwrap().0, 1);
+        let rows = Row::parse("ForceBlend=1,DataVersion=4318")?;
+        let error = Row::command(&rows, false).unwrap_err();
+        assert!(error.downcast_ref::<InvalidRow>().is_none());
+        assert!(error.to_string().contains("ForceBlend"));
         Ok(())
     }
 

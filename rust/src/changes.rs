@@ -123,6 +123,12 @@ impl Changes {
     }
 
     pub fn parse(s: &str, force: bool) -> Result<Self> {
+        Self::parse_located(s, force, &mut None)
+    }
+
+    // Attribute a failed assignment without running a second parse or compiling
+    // scripts twice. Cross-field constraints belong to the whole command.
+    fn parse_located(s: &str, force: bool, row: &mut Option<usize>) -> Result<Self> {
         let mut changes = Self::default();
         if let Some(text) = s.trim_start().strip_prefix("Script:") {
             changes.standalone = Some(Standalone::Native(Box::new(
@@ -135,7 +141,8 @@ impl Changes {
             ..Default::default()
         };
         let mut has_replacements = false;
-        for clause in split(s, ',')? {
+        for (index, clause) in split(s, ',')?.into_iter().enumerate() {
+            *row = Some(index);
             let (field, v) = fields::assignment(clause)?;
             match field.to_ascii_lowercase().as_str() {
                 "inhabitedtime" => out
@@ -210,6 +217,7 @@ impl Changes {
                 name => bail!("unsupported field or value for {name}"),
             }
         }
+        *row = None;
         out.simplify();
         changes.batch = out;
         let version_change =
