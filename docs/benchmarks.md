@@ -6,6 +6,21 @@ On Windows, the PowerShell benchmarks now read [peak working set](https://learn.
 
 The current `benchmark.ps1` passes both `-Threads` and `-WriteThreads` to each program in every mode. Earlier versions set the writer count for field edits and chunk exports. Selection and image tests used the applications’ defaults, both four writers on this PC.
 
+## Finding dimensions after Preview 20
+
+These Windows medians cover only the time to list dimensions. The [optimized Rust build](https://github.com/vetoul/mca-selector-rust/commit/9908bcf), Java 2.9 and [patched Java](https://github.com/Querz/mcaselector/pull/649) returned the same folder names on every run.
+
+| Overworld region files | Dimensions | Rust | Java 2.9 | Patched Java |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 3 | 0.47 ms | 0.78 ms | 0.78 ms |
+| 1,024 | 3 | 0.42 ms | 2.65 ms | 2.66 ms |
+| 1,024 | 35 | 2.01 ms | 66.53 ms | 6.99 ms |
+| 4,096 | 35 | 4.30 ms | 723.66 ms | 41.05 ms |
+
+Each temporary save had an Overworld, `DIM-1`, `DIM1` and optionally `DIM2` through `DIM33`. Each extra dimension held one region file. Every file contained an empty 8 KiB header. Three long-lived processes took turns on the same tree in all six orders, with six warmups and 18 timed calls per implementation. The largest case varied widely. Rust ranged from 3.5 to 28.9 ms and Java 2.9 from 422 to 1,914 ms.
+
+Rust’s `DimensionList::discover` looks for region directories and defers reading filenames until a dimension opens. Java’s `FileHelper.detectDimensionDirectories` checks for matching filenames. Java 2.9 repeats the Overworld scan for each numbered folder. The patch checks the candidate folder instead. An empty region directory can appear in Rust even when Java omits it. These figures exclude process startup, chunk indexing and drawing.
+
 ## Windows Preview 20
 
 The [public Windows ZIP](https://github.com/vetoul/mca-selector-rust/releases/tag/v0.1.0-preview.20) matched the tested package. These measurements used one Windows PC with a Core i9-14900K, an RTX 4090 and Java 24.0.2. The CLI tests used the extracted binaries. The desktop tests used an optimized test build from the same [source revision](https://github.com/vetoul/mca-selector-rust/tree/v0.1.0-preview.20).
