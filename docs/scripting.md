@@ -118,7 +118,7 @@ Desktop filters, edits, sums and live maps can read the current settings from `n
 | `GLOBAL` | `showChunkGrid()`, `showRegionGrid()`, `showCoordinates()` and `getCoordinateStyle()` |
 | With JavaFX graphics loaded | `WORLD.zoomLevelLODColor` and the `GLOBAL` properties `chunkSelectionColor`, `regionSelectionColor` and `pasteChunksColor` |
 
-The list follows Java 2.9’s grouping. Modern Overworld, Nether and End folders come first, then custom dimensions in the editor’s order, then the legacy world root, `DIM-1` and `DIM1`. Use `WORLD.getWorldDirs()` for the active dimension’s resolved layers. Opening a dimension by itself keeps the list scoped to that folder. CLI scripts see `null` for the list.
+The list follows Java 2.9’s grouping. Modern Overworld, Nether and End folders come first, then custom dimensions in the editor’s order, then the legacy world root, `DIM-1`, `DIM1` and numbered mod folders such as `DIM7`. Use `WORLD.getWorldDirs()` for the active dimension’s resolved layers. Opening a dimension by itself keeps the list scoped to that folder. CLI scripts see `null` for the list.
 
 The grid methods report the two switches in **View → Map** even when zoomed out too far to draw the lines. Coordinate styles are `DYNAMIC`, `EDGE` and `GRID`. With labels off, `showCoordinates()` returns false and the style keeps Java’s default of `DYNAMIC`.
 

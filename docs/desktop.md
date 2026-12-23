@@ -26,7 +26,9 @@ Both Windows executables accept `--mode open`. You can also launch the editor wi
 
 The CSV loads after the world opens. Press **Esc** to cancel the load and keep the map open. The optional query and radius fill in the filter controls. Review them and choose **Run filter** when ready. To restrict the filter to the CSV, turn on **Search inside selection** first.
 
-Open the whole save and choose **Switch dimension** to include the other dimensions and level metadata in a copy. Opening a dimension folder or its `region` directory directly limits the copy to that dimension. If the enclosing save has `level.dat`, the editor recognizes `DIM-1`, `DIM1` and `dimensions/<namespace>/<path>` when translating dimension-specific references. A detached folder with no identifying save defaults to the Overworld.
+Open the whole save and choose **Switch dimension** to include the other dimensions and level metadata in a copy. Opening a dimension folder or its `region` directory directly limits the copy to that dimension. If the enclosing save has `level.dat`, the editor recognizes `DIM-1`, `DIM1`, numbered mod folders and `dimensions/<namespace>/<path>`. A detached folder with no identifying save defaults to the Overworld.
+
+Older modded saves can have folders such as `DIM7` or `DIM-42`. Look for those names at the end of the dimension list. To find players in a numbered dimension, open the whole save, select that dimension and use `PlayerLocation contains "@world"`.
 
 **Saves folder** on the welcome screen or under **View → World** sets the starting folder for opening worlds, importing chunks and locating the source of a Java clipboard selection. Choose **Reset** for automatic detection. If your folder is unavailable, the dialog tries `%APPDATA%\.minecraft\saves` and then the Windows default. This preference only changes where input dialogs start. It never opens a save or sets an output folder.
 

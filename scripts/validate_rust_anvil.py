@@ -92,7 +92,32 @@ def check_writes(root, src, relative, rust, slots):
         assert canonical(parse(after[2])) == canonical(expected), i
 
 
-def verify(args, root, rust, java, rx, rz, threshold, count, digest):
+def check_dimension(root, rust, src, relative, slots, dim, threshold):
+    """Restore deleted chunks from the same numbered dimension in a separate save."""
+    world, edited, restored = root / "world", root / "trimmed", root / "restored"
+    run(*rust, "-m", "fixture", "--side", "1", "-o", world)
+    siblings = {p.relative_to(world): p.read_bytes() for p in world.rglob("*") if p.is_file()}
+    path = Path(dim) / relative
+    (world / path).parent.mkdir(parents=True)
+    (world / path).write_bytes((src / relative).read_bytes())
+    old = list(records(src / relative))
+    selection = root / "numbered.csv"
+    run(*rust, "-m", "select", "-w", world, "--dimension", dim, "-q", f"InhabitedTime >= {threshold}",
+        "-o", selection)
+    assert selection.read_bytes() == (root / "rust.csv").read_bytes()
+    run(*rust, "-m", "delete", "-w", world, "--dimension", dim, "-s", selection, "-o", edited)
+    assert list(records(edited / path)) == [r for r in old if r[0] not in slots]
+    run(*rust, "-m", "import", "-w", edited, "--dimension", dim, "--source-world", world,
+        "--source-dimension", dim, "--source-selection", selection, "-o", restored)
+    assert list(records(restored / path)) == old
+    assert (world / path).read_bytes() == (src / relative).read_bytes()
+    for folder in (world, edited, restored):
+        for name, data in siblings.items():
+            assert (folder / name).read_bytes() == data, (folder, name)
+    print(dim, len(slots), "chunks deleted and restored, all records and sibling files verified")
+
+
+def verify(args, root, rust, java, dim, rx, rz, threshold, count, digest):
     src = root / "input"
     relative, coords = stage_sample(args.assets, src, rx, rz, threshold, count, digest)
     scope = root / "all.csv"
@@ -104,6 +129,7 @@ def verify(args, root, rust, java, rx, rz, threshold, count, digest):
         reference = check_map(root, src, scope, java, "java", threshold, expected)
         assert reference == pixels, f"{relative} differs from Java"
     check_writes(root, src, relative, rust, slots)
+    check_dimension(root, rust, src, relative, slots, dim, threshold)
     data = (src / relative).read_bytes()
     assert (args.assets / relative.name).read_bytes() == data and hashlib.sha256(data).hexdigest() == digest
     print(relative.name, count, "edits,", 1024 - count, "untouched, 1024 verified after compaction and repair,",
@@ -125,9 +151,9 @@ def main():
         if args.javafx:
             java.extend(["--module-path", args.javafx, "--add-modules", "javafx.controls,javafx.swing"])
         java.extend(["-jar", args.jar.resolve()])
-    for sample in SAMPLES:
+    for dim, sample in zip(("DIM-42", "DIM7"), SAMPLES, strict=True):
         with tempfile.TemporaryDirectory() as tmp:
-            verify(args, Path(tmp), [args.exe.resolve()], java, *sample)
+            verify(args, Path(tmp), [args.exe.resolve()], java, dim, *sample)
 
 
 if __name__ == "__main__":

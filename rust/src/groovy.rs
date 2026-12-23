@@ -354,6 +354,7 @@ fn dimension_directories(dimensions: &[(String, PathBuf)]) -> impl Iterator<Item
         "minecraft:overworld" => 4,
         "minecraft:the_nether" => 5,
         "minecraft:the_end" => 6,
+        _ if crate::world::legacy_number(id).is_some() => 7,
         _ => 3,
     });
     entries.into_iter().map(|(_, path)| path.as_path())

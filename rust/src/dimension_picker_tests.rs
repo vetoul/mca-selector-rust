@@ -148,6 +148,8 @@ fn compact_dimensions_in_every_language() -> Result<()> {
             let temp = tempfile::tempdir()?;
             let path = temp.path().join("Windward Isles");
             make_world(&path)?;
+            fs::create_dir_all(path.join("DIM-42/region"))?;
+            fs::write(path.join("DIM-42/region/r.0.0.mca"), [0; 8192])?;
             fs::write(path.join("region/r.0.0.mca"), b"corrupt")?;
             for i in 0..40 {
                 fs::create_dir_all(
@@ -173,7 +175,7 @@ fn compact_dimensions_in_every_language() -> Result<()> {
                         let picker = studio.read(cx).dimension_picker.as_ref().unwrap();
                         ensure!(picker.scroll.is_scrollable());
                         ensure!(picker.scroll.is_scrolled_to_end() == Some(key == "end"));
-                        ensure!(picker.focus == if key == "end" { 43 } else { 0 });
+                        ensure!(picker.focus == if key == "end" { 44 } else { 0 });
                         let frame = window.render_to_image()?;
                         if let Some(dir) = &output {
                             frame.save(dir.join(format!("{}-{key}.png", lang.code)))?;
@@ -183,9 +185,10 @@ fn compact_dimensions_in_every_language() -> Result<()> {
                 })??;
             }
             ensure!(crate::recent::list()?.is_empty());
-            for (i, (key, id)) in [
-                ("end", "sky:archipelago/island_39"),
-                ("home", "minecraft:the_nether"),
+            for (i, (keys, id)) in [
+                ("end up", "sky:archipelago/island_39"),
+                ("end", "DIM-42"),
+                ("home down down down", "minecraft:the_nether"),
             ]
             .into_iter()
             .enumerate()
@@ -196,13 +199,12 @@ fn compact_dimensions_in_every_language() -> Result<()> {
                         if i > 0 {
                             s.act(Action::Dimensions, window, cx);
                         }
-                        s.dimension_key(&Keystroke::parse(key).unwrap(), window, cx);
+                        for key in keys.split_whitespace() {
+                            s.dimension_key(&Keystroke::parse(key).unwrap(), window, cx);
+                        }
                         if i == 0 {
                             s.act(Action::OpenDimension, window, cx);
                         } else {
-                            for _ in 0..3 {
-                                s.dimension_key(&Keystroke::parse("down").unwrap(), window, cx);
-                            }
                             s.dimension_key(&Keystroke::parse("enter").unwrap(), window, cx);
                         }
                     });

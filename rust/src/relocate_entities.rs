@@ -71,7 +71,9 @@ impl Offset<'_> {
             let (Some((from, to)), Value::String(name)) = (self.dimensions, value) else {
                 return Ok(());
             };
-            if name != from {
+            // A numeric folder name cannot identify a modern registry key.
+            // Leave a qualified target at its original address in that case.
+            if name != from || crate::world::legacy_number(to).is_some() {
                 return Ok(());
             }
             if from != to {

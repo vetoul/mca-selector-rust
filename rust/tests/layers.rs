@@ -268,6 +268,8 @@ fn split_inputs_cannot_consume_a_world_or_another_dimension() -> Result<()> {
     fs::create_dir_all(nether.join("region"))?;
     fs::create_dir_all(nether.join("poi"))?;
     fs::create_dir_all(base.join("custom/places"))?;
+    fs::create_dir_all(base.join("DIM-42/region"))?;
+    fs::create_dir_all(base.join("DIM-42/poi"))?;
     let check = |poi: &Path| {
         World::open_layers(
             &base,
@@ -284,6 +286,8 @@ fn split_inputs_cannot_consume_a_world_or_another_dimension() -> Result<()> {
         &base,
         &nether,
         &nether.join("poi"),
+        &base.join("DIM-42"),
+        &base.join("DIM-42/poi"),
         &path.join("terrain"),
         &path.join("mobs"),
     ] {

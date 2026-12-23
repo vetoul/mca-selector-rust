@@ -54,6 +54,13 @@ fn matches_dimension(tag: &Value, dimension: &str) -> bool {
     match tag {
         Value::String(s) => s == dimension,
         Value::Int(i) => {
+            if let Some(number) = crate::world::legacy_number(dimension) {
+                // Reserve vanilla IDs and avoid matching a second folder
+                // with a zero-padded spelling of the same number.
+                return !(-1..=1).contains(i)
+                    && !number.trim_start_matches('-').starts_with('0')
+                    && number.parse::<i32>().ok() == Some(*i);
+            }
             dimension.parse::<i32>().ok() == Some(*i)
                 || matches!(
                     (*i, dimension),

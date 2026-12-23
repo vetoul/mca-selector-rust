@@ -241,6 +241,41 @@ fn standalone_dimension_inputs_translate_only_matching_references() -> Result<()
 }
 
 #[test]
+fn numeric_folders_never_become_modern_lodestone_registry_keys() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let base = temp.path().join("world");
+    let out = temp.path().join("copy");
+    fs::create_dir_all(base.join("DIM7/region"))?;
+    let chest = |x, z| {
+        nbt!({
+            "id":"minecraft:chest", "x":x, "y":10, "z":z,
+            "Items":[stack(3,10,8,"minecraft:overworld")]
+        })
+    };
+    let terrain = nbt!({"DataVersion":4440,"xPos":0,"zPos":0,
+        "block_entities":[chest(3,8)]});
+    write(&base, "region", terrain.clone())?;
+    apply(
+        &World::open_dimension(&base, Some("DIM7"))?,
+        &one(),
+        Edit::Paste {
+            structure_links: None,
+            source: &World::open(&base)?,
+            overwrite: false,
+            offset: (1, -1),
+            destination: None,
+            sections: None,
+        },
+        &out,
+    )?;
+    let moved = read(&out.join("DIM7"), "region", 1, -1)?;
+    assert_eq!(get(&moved, "block_entities"), Some(&nbt!([chest(19, -8)])));
+    assert_eq!(read(&out, "region", 0, 0)?, terrain);
+    assert_eq!(read(&base, "region", 0, 0)?, terrain);
+    Ok(())
+}
+
+#[test]
 fn anchor_positions_are_specific_to_phantoms_and_reject_damaged_data() -> Result<()> {
     let payload = |x: i32, z: i32| {
         nbt!({"DataVersion":4325,"Position":[I;x>>4,z>>4],"Entities":[

@@ -211,6 +211,22 @@ fn collect_dimensions(
     Ok(())
 }
 
+/// Pre-datapack mod dimensions have signed decimal folder names. Keep the
+/// spelling as the picker ID so e.g. DIM07 and DIM7 never alias on disk.
+pub(crate) fn legacy_number(name: &str) -> Option<&str> {
+    let number = name.strip_prefix("DIM")?;
+    let digits = number.strip_prefix('-').unwrap_or(number);
+    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some(number)
+}
+
+fn legacy_id(name: &str) -> Option<&str> {
+    match name {
+        "DIM-1" => Some("minecraft:the_nether"),
+        "DIM1" => Some("minecraft:the_end"),
+        _ => legacy_number(name).map(|_| name),
+    }
+}
+
 /// A dimension opened by itself is still the root of the requested copy.
 /// Infer its ID only from an enclosing save, without indexing any siblings.
 /// This matters when relocating dimension-qualified positions during paste.
@@ -219,12 +235,7 @@ fn standalone_id(root: &Path) -> Option<String> {
         return None;
     }
     let parent = root.parent()?;
-    let vanilla = match root.file_name()?.to_str()? {
-        "DIM-1" => Some("minecraft:the_nether"),
-        "DIM1" => Some("minecraft:the_end"),
-        _ => None,
-    };
-    if let Some(id) = vanilla
+    if let Some(id) = legacy_id(root.file_name()?.to_str()?)
         && parent.join("level.dat").is_file()
     {
         return Some(id.into());
@@ -394,15 +405,24 @@ impl DimensionList {
             path
         };
         let mut dimensions = Vec::new();
-        let direct = standalone_id(&base);
-        for (id, dir) in [
-            (direct.as_deref().unwrap_or("minecraft:overworld"), ""),
-            ("minecraft:the_nether", "DIM-1"),
-            ("minecraft:the_end", "DIM1"),
-        ] {
-            let dim = base.join(dir);
-            if dim.join("region").is_dir() || (explicit && dir.is_empty()) {
-                dimensions.push((id.to_string(), dim));
+        if explicit || base.join("region").is_dir() {
+            let id = standalone_id(&base).unwrap_or_else(|| "minecraft:overworld".into());
+            dimensions.push((id, base.clone()));
+        }
+        // Only inspect candidate folders. Inventory their Anvil files after
+        // the user picks a dimension, even if another one is unreadable.
+        for entry in fs::read_dir(&base)? {
+            check()?;
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(id) = name.to_str().and_then(legacy_id) else {
+                continue;
+            };
+            if entry.file_type()?.is_dir() {
+                let dir = entry.path();
+                if fs::symlink_metadata(dir.join("region")).is_ok_and(|m| m.is_dir()) {
+                    dimensions.push((id.to_owned(), dir));
+                }
             }
         }
         let custom = base.join("dimensions");
@@ -421,7 +441,13 @@ impl DimensionList {
                 }
             }
         }
-        dimensions.sort_by_key(|(id, _)| (id != "minecraft:overworld", id.clone()));
+        // Preserve the previous default in saves with no Overworld.
+        let group = |id: &str| match id {
+            "minecraft:overworld" => 0,
+            _ if legacy_number(id).is_some() => 2,
+            _ => 1,
+        };
+        dimensions.sort_by(|(a, _), (b, _)| group(a).cmp(&group(b)).then_with(|| a.cmp(b)));
         dimensions.dedup_by(|a, b| a.0 == b.0);
         ensure!(!dimensions.is_empty(), WorldPathError::NoRegions(base));
         Ok(Self {

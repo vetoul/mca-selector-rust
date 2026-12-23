@@ -68,6 +68,33 @@ fn upgraded_positions_are_scoped_to_the_open_dimension() -> Result<()> {
 }
 
 #[test]
+fn player_and_spawn_follow_signed_mod_dimensions() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    for folder in ["region", "DIM-42/region", "DIM7/region", "playerdata"] {
+        fs::create_dir_all(root.join(folder))?;
+    }
+    save(
+        &root.join("playerdata").join(ID),
+        nbt!({"Dimension": -42, "Pos": [-0.5,65.0,64.1],
+              "SpawnDimension": 7, "SpawnX": 32, "SpawnZ": 44}),
+    )?;
+    let at = |dim| -> Result<Positions> {
+        Positions::world(&World::open_dimension(root, Some(dim))?, None)
+    };
+    let overworld = at("overworld")?;
+    assert!(overworld.locations.regions.is_empty());
+    assert!(overworld.spawns.regions.is_empty());
+    let first = at("DIM-42")?;
+    assert!(first.locations.contains(-1, 4));
+    assert!(first.spawns.regions.is_empty());
+    let second = at("DIM7")?;
+    assert!(second.locations.regions.is_empty());
+    assert!(second.spawns.contains(2, 2));
+    Ok(())
+}
+
+#[test]
 fn old_player_overrides_matching_file_without_overriding_other_players() -> Result<()> {
     for identity in [
         nbt!({"UUIDMost": 2i64, "UUIDLeast": 3i64}),

@@ -207,7 +207,13 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
     fixture::generate(&root, 1, false)?;
     let region = root.join("region/r.0.0.mca");
     let original = std::fs::read(&region)?;
-    for name in ["DIM-1", "DIM1", "dimensions/example/雪 山"] {
+    for name in [
+        "DIM-1",
+        "DIM1",
+        "DIM-42",
+        "DIM7",
+        "dimensions/example/雪 山",
+    ] {
         let other = root.join(name).join("region");
         std::fs::create_dir_all(&other)?;
         std::fs::copy(&region, other.join("r.0.0.mca"))?;
@@ -224,7 +230,7 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
     const CHECK_VIEW: &str = "
         def view = net.querz.mcaselector.config.ConfigProvider.WORLD
         def dimensions = view.getDimensionDirectories()
-        assert dimensions*.name == ['雪 山', 'Generated', 'DIM-1', 'DIM1']
+        assert dimensions*.name == ['雪 山', 'Generated', 'DIM-1', 'DIM1', 'DIM-42', 'DIM7']
         assert dimensions[1] == view.worldDirs.region.parentFile
         assert dimensions.every { it instanceof File && it.isDirectory() }
         assert view.renderHeight == -30
