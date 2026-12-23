@@ -153,15 +153,11 @@ pub fn launch(
     trace: Option<crate::trace::Trace>,
 ) -> anyhow::Result<()> {
     // Finish reading the two local databases before creating the event loop.
-    let preferences = preferences::Snapshot::load();
-    let saved = preferences.as_ref().ok();
-    let limits = saved
-        .map(|values| {
-            values.limits().unwrap_or_else(|err| {
-                eprintln!("Ignoring invalid thread preferences: {err:#}");
-                Limits::default()
-            })
-        })
+    let mut preferences = preferences::Snapshot::load();
+    let limits = preferences
+        .as_mut()
+        .ok()
+        .map(preferences::Snapshot::startup_limits)
         .unwrap_or_default()
         .override_with(limits);
     limits.initialize()?;
@@ -416,7 +412,7 @@ impl Studio {
         }
         if let Err(err) = preferences {
             studio.error = true;
-            studio.status = format!("{}   ·   {err}", tr("Using factory defaults"));
+            studio.status = format!("{}\n{err:#}", tr("Could not load some settings."));
         }
         if let Some(startup) = launch.startup {
             studio.open_startup(startup);

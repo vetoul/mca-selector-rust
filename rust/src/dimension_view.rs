@@ -145,12 +145,13 @@ impl Studio {
                 }
             };
             self.start("Dimension view", move || {
-                DimensionView::write(&Defaults::path()?, &terrain, defaults)?;
+                DimensionView::write(&Defaults::save_path()?, &terrain, defaults)?;
                 Ok(Update::DimensionView(true))
             });
         } else if self.views.saved {
             self.start("Dimension view", move || {
-                DimensionView::forget(&Defaults::path()?, &terrain)?;
+                DimensionView::forget(&Defaults::save_path()?, &terrain)
+                    .map_err(|err| err.context(super::SaveFailure::Database))?;
                 Ok(Update::DimensionView(false))
             });
         }

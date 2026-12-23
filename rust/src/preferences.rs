@@ -3,7 +3,7 @@
 //! The optional starting directory is an independent preference.
 use super::{Grid, Settings, Studio, VerticalView, coordinates::Coordinates};
 use crate::threads::Limits;
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use mca_selector::{
     overlay::Metric,
     tiles::{Display, cache_path},
@@ -21,6 +21,23 @@ pub(crate) mod placement;
 #[path = "dimension_view.rs"]
 mod dimension_view;
 pub(crate) use dimension_view::{DimensionView, Views};
+
+#[derive(Debug)]
+pub(super) enum SaveFailure {
+    Database,
+    Folder,
+}
+
+impl std::fmt::Display for SaveFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Database => "Writing settings.sqlite",
+            Self::Folder => "The selected saves folder is missing or inaccessible",
+        })
+    }
+}
+
+impl std::error::Error for SaveFailure {}
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Defaults {
@@ -82,6 +99,7 @@ pub(super) struct Snapshot {
     folder: Option<PathBuf>,
     timing: bool,
     map: Option<String>,
+    issues: Vec<String>,
 }
 
 impl Snapshot {
@@ -95,10 +113,24 @@ impl Snapshot {
         };
         let tx = db.transaction()?;
         let mut statement = tx.prepare(READ_BODY)?;
+        let mut issues = Vec::new();
         let mut read = |key: &str, max_bytes: i64| {
-            statement
+            use rusqlite::Error::{FromSqlConversionFailure, InvalidColumnType, Utf8Error};
+            // Isolate malformed values, but propagate database and I/O errors.
+            match statement
                 .query_row((key, max_bytes), |row| row.get::<_, String>(0))
                 .optional()
+            {
+                Err(
+                    err @ (FromSqlConversionFailure(0, ..)
+                    | InvalidColumnType(0, ..)
+                    | Utf8Error(0, _)),
+                ) => {
+                    issues.push(format!("{key}: {err}"));
+                    Ok(None)
+                }
+                result => result,
+            }
         };
         Ok(Self {
             threads: read("threads-v1", 128)?,
@@ -110,6 +142,7 @@ impl Snapshot {
                 .map(PathBuf::from),
             timing: read("desktop-timing", 1)?.as_deref() == Some("1"),
             map: read("map-v1", 65536)?,
+            issues,
         })
     }
 
@@ -133,18 +166,45 @@ impl Snapshot {
         Ok(self.map.as_deref().map(serde_json::from_str).transpose()?)
     }
 
+    pub fn startup_limits(&mut self) -> Limits {
+        self.limits().unwrap_or_else(|err| {
+            self.issues.push(format!("threads-v1: {err:#}"));
+            Limits::default()
+        })
+    }
+
     pub fn apply(self, studio: &mut Studio) -> Result<()> {
-        if let Some(index) = self.language()? {
-            super::ui_language::set(index);
+        self.apply_with(studio, || crate::trace::Trace::open(true))
+    }
+
+    // These records are saved independently. A bad record should never
+    // mask another, and restoring a view must succeed as a whole.
+    fn apply_with(
+        mut self,
+        studio: &mut Studio,
+        open_log: impl FnOnce() -> Result<crate::trace::Trace>,
+    ) -> Result<()> {
+        match self.language() {
+            Ok(Some(index)) => super::ui_language::set(index),
+            Ok(None) => {}
+            Err(err) => self.issues.push(format!("language: {err:#}")),
         }
-        let view = self.view();
+        match self
+            .view()
+            .and_then(|view| view.map(Defaults::restore).transpose())
+        {
+            Ok(Some(view)) => (studio.map, studio.display, studio.height, studio.grid) = view,
+            Ok(None) => {}
+            Err(err) => self.issues.push(format!("map-v1: {err:#}")),
+        }
         studio.tools.saves_folder = self.folder.map(Into::into);
         if studio.timing.is_none() && self.timing {
-            studio.set_timing(Some(crate::trace::Trace::open(true)?));
+            match open_log() {
+                Ok(log) => studio.set_timing(Some(log)),
+                Err(err) => self.issues.push(format!("cli.log: {err:#}")),
+            }
         }
-        if let Some(saved) = view? {
-            (studio.map, studio.display, studio.height, studio.grid) = saved.restore()?;
-        }
+        ensure!(self.issues.is_empty(), "{}", self.issues.join("\n"));
         Ok(())
     }
 }
@@ -244,6 +304,9 @@ impl Defaults {
     fn path() -> Result<PathBuf> {
         Ok(cache_path()?.with_file_name("settings.sqlite"))
     }
+    fn save_path() -> Result<PathBuf> {
+        Self::path().context(SaveFailure::Database)
+    }
     fn read_body(path: &Path, key: &str, max_bytes: i64) -> Result<Option<String>> {
         let Some(db) = read_only(path)? else {
             return Ok(None);
@@ -254,7 +317,7 @@ impl Defaults {
     }
     pub fn save_limits(limits: Limits) -> Result<()> {
         Self::store(
-            &Self::path()?,
+            &Self::save_path()?,
             "threads-v1",
             &serde_json::to_string(&limits.validate()?)?,
         )
@@ -265,6 +328,9 @@ impl Defaults {
         Self::store(path, "map-v1", &body)
     }
     fn store(path: &Path, key: &str, body: &str) -> Result<()> {
+        Self::upsert(path, key, body).context(SaveFailure::Database)
+    }
+    fn upsert(path: &Path, key: &str, body: &str) -> Result<()> {
         let mut db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(2))?;
         let txn = db.transaction()?;
@@ -278,11 +344,11 @@ impl Defaults {
         Ok(())
     }
     pub fn set_saves_folder(folder: Option<&Path>) -> Result<()> {
-        Self::write_folder(&Self::path()?, folder)
+        Self::write_folder(&Self::save_path()?, folder)
     }
     pub fn save_timing(enabled: bool) -> Result<()> {
         Self::store(
-            &Self::path()?,
+            &Self::save_path()?,
             "desktop-timing",
             if enabled { "1" } else { "0" },
         )
@@ -290,10 +356,7 @@ impl Defaults {
     fn write_folder(db: &Path, folder: Option<&Path>) -> Result<()> {
         let text = match folder {
             Some(dir) => {
-                ensure!(
-                    dir.is_absolute() && dir.is_dir(),
-                    "Choose an existing saves folder"
-                );
+                ensure!(dir.is_absolute() && dir.is_dir(), SaveFailure::Folder);
                 dir.to_str()
                     .ok_or_else(|| anyhow::anyhow!("Saves folder is not valid Unicode"))?
             }
@@ -303,10 +366,10 @@ impl Defaults {
         Self::store(db, "saves-folder", text)
     }
     pub fn save_language(code: &str) -> Result<()> {
-        Self::store(&Self::path()?, "language", code)
+        Self::store(&Self::save_path()?, "language", code)
     }
     pub fn save(&self) -> Result<()> {
-        self.write(&Self::path()?)
+        self.write(&Self::save_path()?)
     }
 }
 
@@ -366,6 +429,170 @@ mod tests {
             assert_eq!(ui_language::current(), language);
         });
         ui_language::set(previous);
+    }
+
+    #[gpui::test]
+    fn broken_locale_keeps_the_view_and_folder_and_respects_launch_language(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::{Launch, ui_language};
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("settings.sqlite");
+        Defaults::capture(
+            &Settings::default(),
+            Display::default(),
+            117,
+            Grid::both(false),
+        )
+        .unwrap()
+        .write(&db)
+        .unwrap();
+        Defaults::write_folder(&db, Some(dir.path())).unwrap();
+        Defaults::store(&db, "language", "xx_YY").unwrap();
+        let bytes = std::fs::read(&db).unwrap();
+        let previous = ui_language::current();
+        let language = crate::language::index("de_DE").unwrap();
+        let launch = Launch {
+            startup: None,
+            language: Some(language),
+            limits: Limits::default(),
+            trace: None,
+            preferences: Snapshot::read(&db),
+            recent: Vec::new(),
+        };
+        let (view, cx) = cx.add_window_view(move |win, cx| Studio::new(launch, win, cx));
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.height, 117);
+            assert!(s.grid == Grid::both(false));
+            assert_eq!(s.tools.saves_folder.as_deref(), Some(dir.path()));
+            assert_eq!(ui_language::current(), language);
+            assert!(s.error && s.status.contains("xx_YY"));
+            assert!(
+                s.status
+                    .starts_with(ui_language::tr("Could not load some settings."))
+            );
+        });
+        ui_language::set(previous);
+        assert!(std::fs::read(&db).unwrap() == bytes);
+    }
+
+    #[gpui::test]
+    fn timing_failure_keeps_the_view_and_reports_other_invalid_settings(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("settings.sqlite");
+        Defaults::capture(
+            &Settings::default(),
+            Display::default(),
+            117,
+            Grid::both(false),
+        )
+        .unwrap()
+        .write(&db)
+        .unwrap();
+        Defaults::store(&db, "threads-v1", "{").unwrap();
+        Defaults::store(&db, "desktop-timing", "1").unwrap();
+        // A TEXT column can hold invalid UTF-8 even in a STRICT table.
+        Connection::open(&db)
+            .unwrap()
+            .execute(
+                "INSERT INTO preferences VALUES('language',CAST(x'FF' AS TEXT))",
+                [],
+            )
+            .unwrap();
+        let mut data = Snapshot::read(&db).unwrap();
+        assert_eq!(data.startup_limits(), Limits::default());
+        let (view, cx) = cx.add_window_view(|win, cx| Studio::empty(None, win, cx));
+        view.update(cx, |s, _| {
+            let err = data
+                .apply_with(s, || anyhow::bail!("log access denied"))
+                .unwrap_err();
+            assert_eq!(s.height, 117);
+            assert!(s.grid == Grid::both(false));
+            assert!(s.timing.is_none());
+            let details = err.to_string();
+            for key in ["language", "threads-v1", "cli.log: log access denied"] {
+                assert!(details.contains(key), "{details}");
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn invalid_view_is_atomic_and_does_not_skip_other_defaults(cx: &mut gpui::TestAppContext) {
+        use super::super::ui_language;
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("settings.sqlite");
+        let mut map = Defaults::capture(
+            &Settings::default(),
+            Display::default(),
+            117,
+            Grid::both(false),
+        )
+        .unwrap();
+        map.metric = "unsupported".into();
+        map.write(&db).unwrap();
+        Defaults::store(&db, "language", "fr_FR").unwrap();
+        Defaults::write_folder(&db, Some(dir.path())).unwrap();
+        let data = Snapshot::read(&db).unwrap();
+        let previous = ui_language::current();
+        let (view, cx) = cx.add_window_view(|win, cx| Studio::empty(None, win, cx));
+        view.update(cx, |s, _| {
+            let height = s.height;
+            let grid = s.grid;
+            let err = data
+                .apply_with(s, || panic!("timing is disabled"))
+                .unwrap_err();
+            assert!(err.to_string().contains("map-v1"));
+            assert_eq!(s.height, height);
+            assert!(s.grid == grid);
+            assert_eq!(s.tools.saves_folder.as_deref(), Some(dir.path()));
+            assert_eq!(
+                ui_language::current(),
+                crate::language::index("fr_FR").unwrap()
+            );
+        });
+        ui_language::set(previous);
+    }
+
+    #[test]
+    fn failed_writes_leave_previous_settings_intact_and_localize_the_hint() -> Result<()> {
+        use super::super::{error_details::job_error, ui_language};
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join("settings.sqlite");
+        Defaults::store(&db, "language", "fr_FR")?;
+        Defaults::write_folder(&db, Some(dir.path()))?;
+        Connection::open(&db)?.execute_batch(
+            "CREATE TRIGGER fail_save BEFORE UPDATE ON preferences
+             BEGIN SELECT RAISE(ABORT, '設定 · Save CSV'); END;",
+        )?;
+        let rejected = Defaults::store(&db, "language", "en_GB").unwrap_err();
+        assert!(
+            rejected.is::<rusqlite::Error>() && rejected.to_string().contains("settings.sqlite")
+        );
+        assert!(format!("{rejected:#}").contains("設定 · Save CSV"));
+        let missing = Defaults::write_folder(&db, Some(&dir.path().join("gone"))).unwrap_err();
+        let saved = Snapshot::read(&db)?;
+        assert_eq!(saved.language.as_deref(), Some("fr_FR"));
+        assert_eq!(saved.folder.as_deref(), Some(dir.path()));
+        let previous = ui_language::current();
+        for (index, lang) in crate::language::LANGUAGES.iter().enumerate() {
+            ui_language::set(index);
+            for (err, key) in [
+                (&rejected, "Could not save settings."),
+                (&missing, "Choose an existing saves folder."),
+            ] {
+                let text = job_error(err);
+                let (hint, details) = text.split_once('\n').unwrap();
+                assert_eq!(hint, ui_language::tr(key));
+                assert_eq!(hint == key, index == 0, "{}", lang.code);
+                assert_eq!(details, format!("{err:#}"));
+                let raw = anyhow::Error::msg(details.to_owned());
+                assert_eq!(job_error(&raw), details);
+            }
+        }
+        ui_language::set(previous);
+        Ok(())
     }
 
     #[test]

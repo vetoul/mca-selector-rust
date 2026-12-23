@@ -7,6 +7,13 @@ use std::borrow::Cow;
 /// Only decorate known validation failures. Raw paths, scripts and nested OS
 /// messages must reach the Details dialog without substring substitution.
 pub(super) fn job_error(error: &anyhow::Error) -> String {
+    if let Some(problem) = error.downcast_ref::<preferences::SaveFailure>() {
+        let hint = match problem {
+            preferences::SaveFailure::Database => "Could not save settings.",
+            preferences::SaveFailure::Folder => "Choose an existing saves folder.",
+        };
+        return format!("{}\n{error:#}", tr(hint));
+    }
     if let Some(input) = error.downcast_ref::<mca_selector::tags::TagInputError>() {
         use mca_selector::tags::TagInputError::*;
         let hint = match input {

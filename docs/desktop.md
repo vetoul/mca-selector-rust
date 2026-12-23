@@ -14,6 +14,8 @@ While a world opens, the status bar counts terrain regions as the editor reads t
 
 The desktop remembers the monitor, normal window size, position and maximized state when you close it. If that monitor is disconnected, the window opens on the primary display. This setting is independent of saved map views. Windows manages snap groups.
 
+If a saved setting fails to load, open **Details** in the status bar to see which setting was affected. Other valid settings still apply. For example, an unreadable timing log won’t reset the map view or saves folder.
+
 You can drag a save folder, `level.dat`, a dimension folder or its `region` directory from Explorer onto the editor. Dropping one or more `r.x.z.mca` files from the same `region` directory opens the containing map. With a world open, drop a single CSV to apply the current [selection mode](#select-and-filter-chunks).
 
 To open a world with a saved selection, run this in PowerShell from the extracted folder.
