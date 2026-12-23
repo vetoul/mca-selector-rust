@@ -213,6 +213,9 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
         "DIM-42",
         "DIM7",
         "dimensions/example/雪 山",
+        "dimensions/minecraft/overworld",
+        "dimensions/minecraft/the_nether",
+        "dimensions/minecraft/the_end",
     ] {
         let other = root.join(name).join("region");
         std::fs::create_dir_all(&other)?;
@@ -230,8 +233,9 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
     const CHECK_VIEW: &str = "
         def view = net.querz.mcaselector.config.ConfigProvider.WORLD
         def dimensions = view.getDimensionDirectories()
-        assert dimensions*.name == ['雪 山', 'Generated', 'DIM-1', 'DIM1', 'DIM-42', 'DIM7']
-        assert dimensions[1] == view.worldDirs.region.parentFile
+        assert dimensions*.name == ['overworld', 'the_nether', 'the_end', '雪 山',
+                                     'Generated', 'DIM-1', 'DIM1', 'DIM-42', 'DIM7']
+        assert dimensions[4] == view.worldDirs.region.parentFile
         assert dimensions.every { it instanceof File && it.isDirectory() }
         assert view.renderHeight == -30
         assert view.renderLayerOnly && !view.renderCaves

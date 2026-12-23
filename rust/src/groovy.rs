@@ -347,7 +347,7 @@ fn write_view(tx: &mut impl Write, display: Option<ScriptView>) -> std::io::Resu
 // Keep the editor's stable order within each group, without walking the disk.
 fn dimension_directories(dimensions: &[(String, PathBuf)]) -> impl Iterator<Item = &Path> {
     let mut entries: Vec<_> = dimensions.iter().collect();
-    entries.sort_by_key(|(id, path)| match id.as_str() {
+    entries.sort_by_key(|(id, path)| match crate::world::dimension_id(id) {
         "minecraft:overworld" if path.ends_with("dimensions/minecraft/overworld") => 0,
         "minecraft:the_nether" if path.ends_with("dimensions/minecraft/the_nether") => 1,
         "minecraft:the_end" if path.ends_with("dimensions/minecraft/the_end") => 2,

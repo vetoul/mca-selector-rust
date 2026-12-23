@@ -156,7 +156,7 @@ impl Positions {
     }
 
     fn world(world: &World, progress: Option<&Progress>) -> Result<Self> {
-        let dim = &world.dimensions[world.dimension].0;
+        let dim = crate::world::dimension_id(&world.dimensions[world.dimension].0);
         let base = &world.base;
         let level = base.join("level.dat");
         let modern = base.join("players/data");

@@ -211,6 +211,21 @@ fn collect_dimensions(
     Ok(())
 }
 
+// A partially migrated save can contain both layouts. The picker and
+// history need distinct keys, but NBT always uses the logical registry ID.
+const VANILLA_FOLDERS: [(&str, &str); 3] = [
+    ("minecraft:overworld", "dimensions/minecraft/overworld"),
+    ("minecraft:the_nether", "dimensions/minecraft/the_nether"),
+    ("minecraft:the_end", "dimensions/minecraft/the_end"),
+];
+
+pub(crate) fn dimension_id(key: &str) -> &str {
+    VANILLA_FOLDERS
+        .iter()
+        .find_map(|&(id, path)| (path == key).then_some(id))
+        .unwrap_or(key)
+}
+
 /// Pre-datapack mod dimensions have signed decimal folder names. Keep the
 /// spelling as the picker ID so e.g. DIM07 and DIM7 never alias on disk.
 pub(crate) fn legacy_number(name: &str) -> Option<&str> {
@@ -448,7 +463,22 @@ impl DimensionList {
             _ => 1,
         };
         dimensions.sort_by(|(a, _), (b, _)| group(a).cmp(&group(b)).then_with(|| a.cmp(b)));
-        dimensions.dedup_by(|a, b| a.0 == b.0);
+        // The stable sort keeps the old folder first, as in earlier builds.
+        // Give its modern counterpart a distinct, portable selection key.
+        for group in dimensions.chunk_by_mut(|a, b| a.0 == b.0) {
+            if group.len() == 1 {
+                continue;
+            }
+            let id = &group[0].0;
+            let Some((_, key)) = VANILLA_FOLDERS.iter().find(|(name, _)| name == id) else {
+                anyhow::bail!("Ambiguous dimension {id}");
+            };
+            ensure!(
+                group.len() == 2 && group[1].1 == base.join(key),
+                "Ambiguous dimension {id}"
+            );
+            group[1].0 = (*key).to_owned();
+        }
         ensure!(!dimensions.is_empty(), WorldPathError::NoRegions(base));
         Ok(Self {
             base,
@@ -467,9 +497,17 @@ impl DimensionList {
             entries: dimensions,
         } = self;
         let dimension = if let Some(id) = requested {
+            // An explicit folder key stays bound to its own folder even if
+            // the older copy disappears between opening and reloading.
+            let folder = VANILLA_FOLDERS
+                .iter()
+                .find_map(|&(_, key)| (id == key).then(|| base.join(key)));
             dimensions
                 .iter()
-                .position(|(name, _)| name == id || name.strip_prefix("minecraft:") == Some(id))
+                .position(|(name, path)| match &folder {
+                    Some(folder) => path == folder,
+                    None => name == id || name.strip_prefix("minecraft:") == Some(id),
+                })
                 .ok_or_else(|| anyhow::anyhow!("unknown dimension {id}"))?
         } else {
             0

@@ -58,6 +58,14 @@ fn upgraded_positions_are_scoped_to_the_open_dimension() -> Result<()> {
     let overworld = at("overworld")?;
     assert!(overworld.locations.regions.is_empty());
     assert!(overworld.spawns.contains(2, 2));
+    fs::create_dir_all(root.join("region"))?;
+    fs::create_dir_all(root.join("DIM-1/region"))?;
+    assert!(at("dimensions/minecraft/overworld")?.spawns.contains(2, 2));
+    assert!(
+        at("dimensions/minecraft/the_nether")?
+            .locations
+            .contains(-1, 4)
+    );
     let nether = at("the_nether")?;
     assert!(nether.locations.contains(-1, 4));
     assert!(nether.spawns.regions.is_empty());

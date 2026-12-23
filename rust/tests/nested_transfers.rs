@@ -241,6 +241,51 @@ fn standalone_dimension_inputs_translate_only_matching_references() -> Result<()
 }
 
 #[test]
+fn mixed_layout_relocates_named_targets_using_registry_ids_in_both_directions() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let base = temp.path().join("world");
+    let out = temp.path().join("copy");
+    let from = "dimensions/minecraft/the_nether";
+    let to = "dimensions/minecraft/overworld";
+    for folder in [
+        "region",
+        "DIM-1/region",
+        "dimensions/minecraft/overworld/region",
+    ] {
+        fs::create_dir_all(base.join(folder))?;
+    }
+    write(
+        &base.join(from),
+        "region",
+        nbt!({
+            "DataVersion":4440,"xPos":0,"zPos":0,
+            "block_entities":tiles(3,10,8,"minecraft:the_nether")
+        }),
+    )?;
+    apply(
+        &World::open_dimension(&base, Some(to))?,
+        &one(),
+        Edit::Paste {
+            structure_links: None,
+            source: &World::open_dimension(&base, Some(from))?,
+            overwrite: false,
+            offset: (1, -1),
+            destination: None,
+            sections: None,
+        },
+        &out,
+    )?;
+    let moved = read(&out.join(to), "region", 1, -1)?;
+    assert_eq!(
+        get(&moved, "block_entities"),
+        Some(&tiles(19, 10, -8, "minecraft:overworld"))
+    );
+    assert_eq!(World::open_dimension(&out, Some("overworld"))?.count, 0);
+    assert_eq!(World::open_dimension(&out, Some("the_nether"))?.count, 0);
+    Ok(())
+}
+
+#[test]
 fn numeric_folders_never_become_modern_lodestone_registry_keys() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let base = temp.path().join("world");

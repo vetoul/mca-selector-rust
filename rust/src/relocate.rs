@@ -67,8 +67,8 @@ fn merge(selection: &mut Selection, r: Region, mask: Mask) {
 
 fn dimensions(src: &World, dst: &World) -> Option<(String, String)> {
     Some((
-        src.dimensions.get(src.dimension)?.0.clone(),
-        dst.dimensions.get(dst.dimension)?.0.clone(),
+        crate::world::dimension_id(&src.dimensions.get(src.dimension)?.0).to_owned(),
+        crate::world::dimension_id(&dst.dimensions.get(dst.dimension)?.0).to_owned(),
     ))
 }
 /// Counts for a horizontal placement. The two sets are disjoint, so changing

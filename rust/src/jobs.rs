@@ -159,6 +159,19 @@ pub fn open_layers(
     finish_open(world, selection, progress)
 }
 
+/// A directory can disappear while the picker is open. Resolve the exact
+/// displayed folder again before reading headers or recording a recent world.
+pub fn open_picked(base: &Path, folder: &Path, progress: &Progress) -> Result<Update> {
+    let list = DimensionList::discover(base, progress)?;
+    let id = list
+        .entries()
+        .iter()
+        .find(|(_, path)| path == folder)
+        .map(|(id, _)| id.clone())
+        .context("The world paths changed. Reopen this world.")?;
+    finish_open(list.open(Some(&id), progress)?, None, progress)
+}
+
 fn finish_open(world: World, selection: Option<PathBuf>, progress: &Progress) -> Result<Update> {
     anyhow::ensure!(progress.commit(), "World load cancelled");
     let world = Arc::new(world);

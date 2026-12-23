@@ -59,6 +59,10 @@ fn discovery_skips_damaged_siblings_and_rechecks_the_requested_id() -> Result<()
         )
         .is_err()
     );
+    // A different layout may now have the exact same registry ID.
+    fs::create_dir_all(root.join("dimensions/minecraft/the_nether/region"))?;
+    assert!(World::open_dimension(root, Some("minecraft:the_nether")).is_ok());
+    assert!(jobs::open_picked(root, &nether.root, &Progress::default()).is_err());
     assert_eq!(fs::read(root.join("region/r.0.0.mca"))?, b"corrupt");
     Ok(())
 }
@@ -148,6 +152,7 @@ fn compact_dimensions_in_every_language() -> Result<()> {
             let temp = tempfile::tempdir()?;
             let path = temp.path().join("Windward Isles");
             make_world(&path)?;
+            fs::create_dir_all(path.join("dimensions/minecraft/the_nether/region"))?;
             fs::create_dir_all(path.join("DIM-42/region"))?;
             fs::write(path.join("DIM-42/region/r.0.0.mca"), [0; 8192])?;
             fs::write(path.join("region/r.0.0.mca"), b"corrupt")?;
@@ -166,19 +171,25 @@ fn compact_dimensions_in_every_language() -> Result<()> {
                             .push_back(Message::Job(Ok(Update::Dimensions(list))));
                         s.poll(cx);
                     });
-                    for key in ["home", "end"] {
+                    for (label, keys, expected) in [
+                        ("home", "home", 0),
+                        ("mixed", "down down down down", 4),
+                        ("end", "end", 45),
+                    ] {
                         studio.update(cx, |s, cx| {
-                            s.dimension_key(&Keystroke::parse(key).unwrap(), window, cx)
+                            for key in keys.split_whitespace() {
+                                s.dimension_key(&Keystroke::parse(key).unwrap(), window, cx);
+                            }
                         });
                         window.draw(cx).clear(cx);
                         window.draw(cx).clear(cx);
                         let picker = studio.read(cx).dimension_picker.as_ref().unwrap();
                         ensure!(picker.scroll.is_scrollable());
-                        ensure!(picker.scroll.is_scrolled_to_end() == Some(key == "end"));
-                        ensure!(picker.focus == if key == "end" { 44 } else { 0 });
+                        ensure!(picker.scroll.is_scrolled_to_end() == Some(label == "end"));
+                        ensure!(picker.focus == expected);
                         let frame = window.render_to_image()?;
                         if let Some(dir) = &output {
-                            frame.save(dir.join(format!("{}-{key}.png", lang.code)))?;
+                            frame.save(dir.join(format!("{}-{label}.png", lang.code)))?;
                         }
                     }
                     Ok(())
@@ -189,6 +200,7 @@ fn compact_dimensions_in_every_language() -> Result<()> {
                 ("end up", "sky:archipelago/island_39"),
                 ("end", "DIM-42"),
                 ("home down down down", "minecraft:the_nether"),
+                ("down", "dimensions/minecraft/the_nether"),
             ]
             .into_iter()
             .enumerate()

@@ -256,14 +256,12 @@ impl Studio {
             {
                 return;
             }
-            // Re-resolve the exact ID on the worker. If a dimension disappeared
-            // while the list was open, never substitute a different one.
             let path = source.base().to_owned();
-            let id = source.entries()[index].0.clone();
+            let folder = source.entries()[index].1.clone();
             s.dimension_picker = None;
             s.opening_from = Some(Arc::downgrade(&s.selected));
             s.start_scan(ScanKind::SWITCH, move |progress| {
-                jobs::open_layers(&path, Some(&id), &Default::default(), None, progress)
+                jobs::open_picked(&path, &folder, progress)
             });
             cx.notify();
         };

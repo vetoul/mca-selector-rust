@@ -28,6 +28,8 @@ The CSV loads after the world opens. Press **Esc** to cancel the load and keep t
 
 Open the whole save and choose **Switch dimension** to include the other dimensions and level metadata in a copy. Opening a dimension folder or its `region` directory directly limits the copy to that dimension. If the enclosing save has `level.dat`, the editor recognizes `DIM-1`, `DIM1`, numbered mod folders and `dimensions/<namespace>/<path>`. A detached folder with no identifying save defaults to the Overworld.
 
+If a save has both older and newer folders for the same dimension, the picker lists each separately. Check the terrain path before editing. For example, `minecraft:the_nether` opens `DIM-1` and `dimensions/minecraft/the_nether` opens the newer copy. Both use the same Minecraft dimension ID for player filters and item data.
+
 Older modded saves can have folders such as `DIM7` or `DIM-42`. Look for those names at the end of the dimension list. To find players in a numbered dimension, open the whole save, select that dimension and use `PlayerLocation contains "@world"`.
 
 **Saves folder** on the welcome screen or under **View → World** sets the starting folder for opening worlds, importing chunks and locating the source of a Java clipboard selection. Choose **Reset** for automatic detection. If your folder is unavailable, the dialog tries `%APPDATA%\.minecraft\saves` and then the Windows default. This preference only changes where input dialogs start. It never opens a save or sets an output folder.

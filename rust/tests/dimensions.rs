@@ -120,6 +120,68 @@ fn a_save_with_only_a_numeric_dimension_can_open() -> Result<()> {
 }
 
 #[test]
+fn mixed_layout_keeps_both_copies_and_never_redirects_a_modern_path() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let base = temp.path().join("mixed");
+    fixture::generate(&base, 1, false)?;
+    let file = "region/r.0.0.mca";
+    let sample = fs::read(base.join(file))?;
+    for (name, legacy) in [
+        ("overworld", ""),
+        ("the_end", "DIM1"),
+        ("the_nether", "DIM-1"),
+    ] {
+        let old = base.join(legacy);
+        let modern = base.join("dimensions/minecraft").join(name);
+        fs::create_dir_all(old.join("region"))?;
+        fs::create_dir_all(modern.join("region"))?;
+        if !legacy.is_empty() {
+            fs::write(old.join(file), [0; 8192])?;
+        }
+        fs::write(modern.join(file), &sample)?;
+    }
+    let first = World::open(&base)?;
+    assert_eq!(first.dimensions.len(), 6);
+    assert_eq!(first.root, base.canonicalize()?);
+    assert_eq!(World::open(&base.join("region"))?.root, first.root);
+    for (name, legacy) in [
+        ("overworld", ""),
+        ("the_end", "DIM1"),
+        ("the_nether", "DIM-1"),
+    ] {
+        let key = format!("dimensions/minecraft/{name}");
+        let old = World::open_dimension(&base, Some(name))?;
+        assert_eq!(old.root, base.join(legacy).canonicalize()?);
+        let modern = World::open_dimension(&base, Some(&key))?;
+        assert_eq!(modern.root, base.join(&key).canonicalize()?);
+        assert_eq!(modern.dimensions[modern.dimension].0, key);
+    }
+    let target = "dimensions/minecraft/the_nether";
+    let world = World::open_dimension(&base, Some(target))?;
+    let dst = temp.path().join("copy");
+    let mut selection = Selection::default();
+    selection.set(4, 4, true);
+    apply(&world, &selection, Edit::Delete, &dst)?;
+    assert_eq!(World::open_dimension(&dst, Some(target))?.count, 1023);
+    for (_, path) in &first.dimensions {
+        let rel = path.strip_prefix(&first.base)?;
+        if rel != std::path::Path::new(target) {
+            assert_eq!(
+                fs::read(dst.join(rel).join(file))?,
+                fs::read(path.join(file))?
+            );
+        }
+    }
+    assert_eq!(fs::read(world.root.join(file))?, sample);
+    fs::rename(base.join("DIM-1"), base.join("retired"))?;
+    assert_eq!(World::open_dimension(&base, Some(target))?.root, world.root);
+    fs::rename(dst.join(target), dst.join("retired"))?;
+    assert!(World::open_dimension(&dst, Some(target)).is_err());
+    assert!(World::open_dimension(&dst, Some("dimensions/minecraft/../../DIM-1")).is_err());
+    Ok(())
+}
+
+#[test]
 fn modern_layout_opens_overworld_by_default() -> Result<()> {
     let work = tempfile::tempdir()?;
     let path = work.path().join("save");
