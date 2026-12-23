@@ -1880,7 +1880,7 @@ fn door_material_keeps_both_halves_without_inheriting_unrelated_records() -> Res
 }
 
 #[test]
-fn named_materials_keep_distinct_slab_heights_and_connected_sides() -> Result<()> {
+fn named_materials_keep_distinct_placements_and_respect_explicit_states() -> Result<()> {
     let temp = tempfile::tempdir()?;
     for modern in [false, true] {
         let root = temp.path().join(if modern { "compact" } else { "classic" });
@@ -1903,7 +1903,9 @@ fn named_materials_keep_distinct_slab_heights_and_connected_sides() -> Result<()
             nbt!({"Name":"minecraft:air"})
         };
         let mut data = vec![0_i64; 256];
-        data[0] = 0x7654321;
+        let leaves = nbt!({"distance":"5","persistent":"true","waterlogged":"true"});
+        let facing = nbt!({"facing":"west"});
+        data[0] = 0x0ba9_8765_4321;
         let original = nbt!({"DataVersion":if modern {5141} else {3465},"xPos":-1,"zPos":0,"yPos":-4,
             "sections":[{"Y":-4i8,"block_states":{"palette":[air.clone(),
                 slab("minecraft:oak_slab","double","false"),
@@ -1912,7 +1914,11 @@ fn named_materials_keep_distinct_slab_heights_and_connected_sides() -> Result<()
                 state("minecraft:oak_fence",sides.clone()),
                 state("minecraft:glass_pane",sides.clone()),
                 state("minecraft:brick_wall",wall.clone()),
-                state("mod:oak_fence",sides.clone())],
+                state("mod:oak_fence",sides.clone()),
+                state("minecraft:oak_leaves",leaves.clone()),
+                state("minecraft:birch_leaves",leaves.clone()),
+                state("minecraft:chipped_anvil",facing.clone()),
+                state("minecraft:red_glazed_terracotta",facing.clone())],
                 "data":LongArray::new(data)}}],
             "block_entities":[{"x":-16,"y":-64,"z":0,"id":"minecraft:chest"}],
             "block_ticks":[{"x":-15,"y":-64,"z":0,"i":"minecraft:oak_slab"}]});
@@ -1922,7 +1928,9 @@ fn named_materials_keep_distinct_slab_heights_and_connected_sides() -> Result<()
             &dst,
             concat!(
                 r#"ReplaceBlocks="oak_slab=quartz_slab,birch_slab={Name:spruce_slab,Properties:{type:bottom,waterlogged:'false'}},"#,
-                r#"oak_fence=birch_fence,glass_pane=blue_stained_glass_pane,brick_wall=cobblestone_wall,mod:oak_fence=oak_fence""#
+                r#"oak_fence=birch_fence,glass_pane=blue_stained_glass_pane,brick_wall=cobblestone_wall,mod:oak_fence=oak_fence,"#,
+                r#"oak_leaves=acacia_leaves,birch_leaves={Name:dark_oak_leaves,Properties:{persistent:'false'}},"#,
+                r#"chipped_anvil=anvil,red_glazed_terracotta=black_glazed_terracotta""#
             ),
         )?;
         let result = read(&dst, "region")?;
@@ -1943,6 +1951,10 @@ fn named_materials_keep_distinct_slab_heights_and_connected_sides() -> Result<()
             } else {
                 nbt!({"Name":"minecraft:oak_fence"})
             },
+            state("minecraft:acacia_leaves", leaves),
+            state("minecraft:dark_oak_leaves", nbt!({"persistent":"false"})),
+            state("minecraft:anvil", facing.clone()),
+            state("minecraft:black_glazed_terracotta", facing),
         ];
         assert_eq!(palette.len(), expected.len() + 1);
         assert_eq!(packed.len(), 256);
@@ -1970,12 +1982,16 @@ fn numeric_materials_keep_orientation_without_touching_extended_ids() -> Result<
     let dst = temp.path().join("result");
     let mut ids = vec![0_i8; 4096];
     ids[..8].copy_from_slice(&[64, 64, 107, 96, 67, 17, 17, 64]);
-    // Height repair can skip the extended ID under opaque stone.
+    ids[8..14].copy_from_slice(&[18, -95, -21, -111, 18, -111]);
+    // Height repair can skip the extended IDs under opaque stone.
     ids[256 + 7] = 1;
+    ids[256 + 12..256 + 14].fill(1);
     let mut data = vec![0_i8; 2048];
     data[..4].copy_from_slice(&[0xb7u8 as i8, 0xdeu8 as i8, 0x87u8 as i8, 0xa4u8 as i8]);
     let mut add = vec![0_i8; 2048];
     add[3] = 0x10;
+    add[6] = 0x11;
+    data[4..7].copy_from_slice(&[0x5c, 0xb2u8 as i8, 0xbcu8 as i8]);
     let old = nbt!({"DataVersion":1343,"Level":{"xPos":-1,"zPos":0,
         "Sections":[{"Y":0i8,"Blocks":ByteArray::new(ids),"Data":ByteArray::new(data),
             "Add":ByteArray::new(add.clone())}]}});
@@ -1983,7 +1999,12 @@ fn numeric_materials_keep_orientation_without_touching_extended_ids() -> Result<
     edit(
         &src,
         &dst,
-        r#"ReplaceBlocks="wooden_door=iron_door,oak_fence_gate=spruce_fence_gate,oak_trapdoor=iron_trapdoor,stone_stairs=oak_stairs,oak_log=dark_oak_log""#,
+        concat!(
+            r#"ReplaceBlocks="wooden_door=iron_door,oak_fence_gate=spruce_fence_gate,"#,
+            "oak_trapdoor=iron_trapdoor,stone_stairs=oak_stairs,oak_log=dark_oak_log,",
+            "oak_leaves=dark_oak_leaves,dark_oak_leaves=birch_leaves,",
+            r#"white_glazed_terracotta=black_glazed_terracotta,damaged_anvil=anvil""#
+        ),
     )?;
     let new = read(&dst, "region")?;
     let section = &list(get(&new, "Level").unwrap(), "Sections")[0];
@@ -1994,6 +2015,9 @@ fn numeric_materials_keep_orientation_without_touching_extended_ids() -> Result<
         panic!()
     };
     assert_eq!(&ids[..8], &[71, 71, -73, -89, 53, -94, -94, 64]);
+    assert_eq!(&ids[8..14], &[-95, 18, -6, -111, 18, -111]);
+    // Both decay flags on dark oak (12 | 1), persistent birch (4 | 2).
+    assert_eq!(&data[4..7], &[0x6d, 0x32, 0xbcu8 as i8]);
     assert_eq!(
         &data[..4],
         &[0xb7u8 as i8, 0xdeu8 as i8, 0x97u8 as i8, 0xa5u8 as i8]

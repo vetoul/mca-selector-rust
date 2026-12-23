@@ -622,12 +622,14 @@ def rust_anvil(root, exe, assets, command):
     slots = [i for i, _, raw in records(source / relative) if parse(raw)["Status"] == "minecraft:full"]
     assert slots == list(range(1024))
     (root / "full.txt").write_text("".join(f"{i}\n" for i in slots), encoding="ascii")
-    fields = 'ReplaceBlocks="smooth_stone_slab=quartz_slab,prismarine_brick_slab=quartz_slab,oak_fence=spruce_fence"'
+    fields = ('ReplaceBlocks="smooth_stone_slab=quartz_slab,prismarine_brick_slab=quartz_slab,'
+              'oak_fence=spruce_fence,oak_leaves=dark_oak_leaves,acacia_leaves=dark_oak_leaves,'
+              'chipped_anvil=anvil,damaged_anvil=anvil"')
     run(exe, "-m", "change", "-w", source, "--fields", fields, "-o", root / "edited")
     edited = root / "edited" / relative
     before = edited.read_bytes()
     log = run_client(root, [*command, "--rust-anvil"])
-    assert "rust-anvil verified 1024 chunks, 13816 replacements" in log
+    assert "rust-anvil verified 1024 chunks, 69495 replacements" in log
     assert (source / relative).read_bytes() == original == (assets / relative.name).read_bytes()
     assert edited.read_bytes() == before
 
@@ -681,7 +683,7 @@ if __name__ == "__main__":
     parser.add_argument("minecraft", type=Path, help="Game folder containing versions and libraries")
     fixture = parser.add_mutually_exclusive_group()
     fixture.add_argument("--fastanvil", type=Path, help="Run the pinned 1.19.4 region check instead of generated cases")
-    fixture.add_argument("--rust-anvil", type=Path, help="Use the pinned rust-anvil assets to check slab and fence edits")
+    fixture.add_argument("--rust-anvil", type=Path, help="Use the pinned rust-anvil assets to check slabs, fences, leaves and anvils")
     parser.add_argument("--version", choices=CLIENT_SHA256, default="26.3")
     parser.add_argument("--java", default="java", help="Path to java from a JDK 25 installation")
     verify(parser.parse_args())

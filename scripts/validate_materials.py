@@ -34,12 +34,47 @@ STAIRS = family(WOODS + STONE, "stairs", (53, 134, 135, 136, 163, 164, 67, 108, 
 GATES = family(WOODS, "fence_gate", (107, 183, 184, 185, 187, 186))
 HATCHES = family(["oak", "iron"], "trapdoor", (96, 167))
 LOGS = family(WOODS, "log", (17, 17, 17, 17, 162, 162))
-IDS = DOORS | STAIRS | GATES | HATCHES | LOGS
-SPECIES = {name: i % 4 for i, name in enumerate(LOGS)}
+LEAVES = family(WOODS, "leaves", (18, 18, 18, 18, 161, 161))
+GLAZED = family(COLORS, "glazed_terracotta", range(235, 251))
+ANVILS = dict.fromkeys(("anvil", "chipped_anvil", "damaged_anvil"), 145)
+IDS = DOORS | STAIRS | GATES | HATCHES | LOGS | LEAVES | GLAZED | ANVILS
+MATERIAL_BITS = {name: i % 4 for group in (LOGS, LEAVES) for i, name in enumerate(group)}
+MATERIAL_BITS.update({name: i * 4 for i, name in enumerate(ANVILS)})
 
 
 def flag(value):
     return "true" if value else "false"
+
+
+def leaves(version):
+    names = list(LEAVES)
+    if version >= 2730:
+        names.extend(("azalea_leaves", "flowering_azalea_leaves"))
+    if version >= 3465:
+        names.extend(("mangrove_leaves", "cherry_leaves"))
+    if version >= 4189:
+        names.append("pale_oak_leaves")
+    if version >= 5141:
+        names.extend(f"{color}_poplar_leaves" for color in ("orange", "red", "yellow"))
+    return names
+
+
+def placements(version):
+    # Use every combination of persistence and pending decay in numeric sections.
+    for name in leaves(version):
+        if version == 1343:
+            for flags in (0, 4, 8, 12):
+                yield name, {}, flags
+        else:
+            wet = (False, True) if version >= 3465 else (None,)
+            for distance, persistent, water in product(range(1, 8), (False, True), wet):
+                props = dict(distance=str(distance), persistent=flag(persistent))
+                if water is not None:
+                    props["waterlogged"] = flag(water)
+                yield name, props, 0
+    for name in (*GLAZED, *ANVILS):
+        for facing, direction in enumerate(("south", "west", "north", "east")):
+            yield name, dict(facing=direction), facing
 
 
 def named_families(version):
@@ -102,8 +137,13 @@ def layout(version):
                 yield (slot % 16, 32, slot // 16), name, props, meta
                 slot += 1
 
+    if version == 1343:
+        for i, (name, props, bits) in enumerate(placements(version)):
+            yield (i % 16, 33, i // 16), name, props, bits
+        return
     # Distribute unique states so every section still has an eight-bit palette.
     states = list(connected_states(version))
+    states.extend((name, props) for name, props, _ in placements(version))
     count = (len(states) + 254) // 255
     for index, (name, props) in enumerate(states):
         slot, section = divmod(index, count)
@@ -122,7 +162,7 @@ def make_section(version, y, mapping, entries):
         i = (height % 16) * 256 + z * 16 + x
         if version == 1343:
             indices[i] = IDS[name]
-            metadata[i // 2] |= (bits | SPECIES.get(name, 0)) << (4 * (i % 2))
+            metadata[i // 2] |= (bits | MATERIAL_BITS.get(name, 0)) << (4 * (i % 2))
         else:
             block = n.String("minecraft:" + name)
             attrs = n.Compound({k: n.String(v) for k, v in props.items()})
@@ -144,7 +184,7 @@ def make_section(version, y, mapping, entries):
 
 def replacements(version):
     rules = {}
-    for group in (DOORS, STAIRS, GATES, HATCHES, LOGS, *named_families(version)):
+    for group in (DOORS, STAIRS, GATES, HATCHES, LOGS, leaves(version), GLAZED, ANVILS, *named_families(version)):
         names = list(group)
         rules.update(zip(names, names[1:] + names[:1]))
     return rules
@@ -171,7 +211,7 @@ def materials(version):
             props = {k: ("low" if v == "true" else "none") if k in FACING else v for k, v in props.items()}
         before[pos] = ("minecraft:" + name, props if version != 1343 else {})
         after[pos] = ("minecraft:" + rules[name], before[pos][1])
-    expected = {1343: 706, 1631: 1640, 2230: 1640, 2730: 2160, 3465: 2160, 4189: 2160, 5141: 2448}
+    expected = {1343: 806, 1631: 1800, 2230: 1800, 2730: 2348, 3465: 2516, 4189: 2544, 5141: 2916}
     assert len(before) == len(entries) == expected[version], (version, len(before), len(entries))
     return bytes(fixture(buf.getvalue(), 0, 0)), rules, before, after
 
@@ -234,10 +274,10 @@ def public_region(exe, root, fixture_path, digest, region):
     assert (src / region).read_bytes() == data
     names = {"minecraft:" + old: "minecraft:" + new for old, new in rules.items()}
     expected = {
-        "r.0.0.mca": (40, dict(log=405, stairs=132, door=2, trapdoor=11, fence=202, wall=19,
-                              slab_bottom=19, slab_top=3)),
-        "r.8.-9.mca": (484, dict(log=2849, stairs=402, gate=18, trapdoor=64, fence=4225,
-                                 slab_bottom=8573, slab_top=40, slab_double=978)),
+        "r.0.0.mca": (43, dict(log=405, stairs=132, door=2, trapdoor=11, fence=202, wall=19,
+                              slab_bottom=19, slab_top=3, leaves=3912)),
+        "r.8.-9.mca": (560, dict(log=2849, stairs=402, gate=18, trapdoor=64, fence=4225,
+                                 slab_bottom=8573, slab_top=40, slab_double=978, leaves=55677, anvil=2)),
         "r.11.-5.mca": (176, dict(fence=3535)),
     }
     counts = Counter()
@@ -280,7 +320,8 @@ def public_region(exe, root, fixture_path, digest, region):
 def compare_materials(exe, root, jar, version):
     """Run identical rules on two disposable copies. Java edits its input in place."""
     original, _, before, _ = materials(version)
-    rules = {"oak_door": "birch_door"}
+    rules = {"oak_door": "birch_door", "oak_leaves": "acacia_leaves",
+             "white_glazed_terracotta": "red_glazed_terracotta", "damaged_anvil": "anvil"}
     if version == 3465:
         rules.update(oak_slab="birch_slab", oak_fence="spruce_fence",
                      glass_pane="blue_stained_glass_pane", cobblestone_wall="mossy_cobblestone_wall")
@@ -312,7 +353,7 @@ def compare_materials(exe, root, jar, version):
             section = sections[y // 16]
             i = (y % 16) * 256 + z * 16 + x
             if version == 1343:
-                assert int(section["Blocks"][i]) & 255 == DOORS[rules[name]]
+                assert int(section["Blocks"][i]) & 255 == IDS[rules[name]]
                 matches = (int(section["Data"][i // 2]) >> (4 * (i % 2))) & 15 == meta
             else:
                 state = json.loads(section[i])
@@ -321,7 +362,7 @@ def compare_materials(exe, root, jar, version):
             counts[name] += 1
             kept[name] += int(matches)
         assert counts["oak_door"] == 64
-        assert sum(counts.values()) == (64 if version == 1343 else 457)
+        assert sum(counts.values()) == (76 if version == 1343 else 493)
         print(f"{app} {version} retained properties: " +
               ", ".join(f"{name} {kept[name]}/{count}" for name, count in counts.items()))
         if app == "Rust":

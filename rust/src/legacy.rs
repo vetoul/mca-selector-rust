@@ -61,9 +61,8 @@ pub fn variants(id: &str) -> &'static [u16] {
         .map_or(&[], Vec::as_slice)
 }
 
-// The low four bits describe placement for these families. Logs split
-// them between the species (low two) and the axis (high two). Axis 3
-// represents bark on all faces, a separate target in named palettes.
+// Compute the placement bits to retain once per rule and source state.
+// Log axis 3 represents bark on all faces, a separate target in named palettes.
 pub(crate) fn material_state(source: u16, target: u16) -> u16 {
     const STAIRS: [u16; 14] = [
         53, 67, 108, 109, 114, 128, 134, 135, 136, 156, 163, 164, 180, 203,
@@ -74,6 +73,11 @@ pub(crate) fn material_state(source: u16, target: u16) -> u16 {
         | (107 | 183..=187, 107 | 183..=187) => 15,
         (a, b) if STAIRS.contains(&a) && STAIRS.contains(&b) => 15,
         (17 | 162, 17 | 162) if source & 12 != 12 && target & 12 != 12 => 12,
+        // Both leaf IDs encode species in bits 0–1 and decay flags in bits 2–3.
+        (18 | 161, 18 | 161) => 12,
+        // Glazed terracotta stores color in the ID. Anvils store damage
+        // in bits 2–3. Both use the low two bits for facing.
+        (235..=250, 235..=250) | (145, 145) => 3,
         _ => 0,
     };
     (target & !mask) | (source & mask)
@@ -613,6 +617,27 @@ pub(crate) fn store_heights(body: &mut Tags, values: [i32; 256]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn material_rules_separate_placement_from_species_color_and_damage() {
+        for flags in [0, 4, 8, 12] {
+            let oak = 18 * 16 + flags;
+            let dark_oak = 161 * 16 + 1 + flags;
+            assert_eq!(material_state(oak, 161 * 16 + 1), dark_oak);
+            assert_eq!(material_state(dark_oak, 18 * 16 + 8), oak);
+            assert_eq!(material_state(oak, 18 * 16 + 2), oak + 2);
+        }
+        for facing in 0..4 {
+            let white = 235 * 16 + facing;
+            let anvil = 145 * 16 + facing;
+            assert_eq!(material_state(white, 250 * 16), 250 * 16 + facing);
+            assert_eq!(material_state(anvil, 145 * 16 + 8), anvil + 8);
+            assert_eq!(material_state(anvil + 8, 145 * 16), anvil);
+            assert_eq!(material_state(white, 145 * 16), 145 * 16);
+        }
+        assert_eq!(material_state(17 * 16 + 4, 18 * 16), 18 * 16);
+        assert_eq!(material_state(18 * 16 + 12, 17 * 16), 17 * 16);
+    }
 
     #[test]
     fn original_block_names_are_distinct_and_use_valid_metadata() {

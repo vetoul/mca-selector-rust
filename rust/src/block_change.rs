@@ -61,6 +61,15 @@ impl BlockChange {
             }
             _ => {}
         }
+        let anvil = |id: &str| {
+            matches!(
+                id,
+                "minecraft:anvil" | "minecraft:chipped_anvil" | "minecraft:damaged_anvil"
+            )
+        };
+        if anvil(from) && anvil(to) {
+            return Self::Material;
+        }
         if [
             "_door",
             "_trapdoor",
@@ -73,6 +82,8 @@ impl BlockChange {
             "_bars",
             "_log",
             "_wood",
+            "_leaves",
+            "_glazed_terracotta",
         ]
         .iter()
         .any(|suffix| from.ends_with(suffix) && to.ends_with(suffix))
@@ -223,6 +234,15 @@ mod tests {
             ("minecraft:unknown_stairs", "minecraft:brick_stairs"),
             ("minecraft:iron_door", "minecraft:iron_trapdoor"),
             ("minecraft:oak_log", "minecraft:oak_stairs"),
+            ("minecraft:oak_leaves", "mod:birch_leaves"),
+            ("minecraft:oak_leaves", "minecraft:oak_log"),
+            ("minecraft:fake_leaves", "minecraft:oak_leaves"),
+            ("minecraft:anvil", "minecraft:custom_anvil"),
+            ("minecraft:chipped_anvil", "mod:damaged_anvil"),
+            (
+                "minecraft:white_glazed_terracotta",
+                "minecraft:white_terracotta",
+            ),
             ("minecraft:chest", "mod:trapped_chest"),
             ("minecraft:trapped_chest", "minecraft:ender_chest"),
             ("minecraft:barrel", "minecraft:chest"),
@@ -270,6 +290,11 @@ mod tests {
             ("glass_pane", "red_stained_glass_pane"),
             ("white_stained_glass_pane", "green_stained_glass_pane"),
             ("iron_bars", "oxidized_copper_bars"),
+            ("oak_leaves", "azalea_leaves"),
+            ("mangrove_leaves", "red_poplar_leaves"),
+            ("anvil", "damaged_anvil"),
+            ("chipped_anvil", "damaged_anvil"),
+            ("white_glazed_terracotta", "red_glazed_terracotta"),
         ] {
             for (from, to) in [(a, b), (b, a)] {
                 assert_eq!(

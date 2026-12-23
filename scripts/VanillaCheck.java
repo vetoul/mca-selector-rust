@@ -614,10 +614,14 @@ class VanillaCheck {
                 return;
             }
             if (args.length == 1 && args[0].equals("--rust-anvil")) {
-                test.verifyRegion("rust-anvil", 8, -9, 1024, 13816, Map.of(
+                test.verifyRegion("rust-anvil", 8, -9, 1024, 69495, Map.of(
                         Blocks.SMOOTH_STONE_SLAB, Blocks.QUARTZ_SLAB,
                         Blocks.PRISMARINE_BRICK_SLAB, Blocks.QUARTZ_SLAB,
-                        Blocks.OAK_FENCE, Blocks.SPRUCE_FENCE));
+                        Blocks.OAK_FENCE, Blocks.SPRUCE_FENCE,
+                        Blocks.OAK_LEAVES, Blocks.DARK_OAK_LEAVES,
+                        Blocks.ACACIA_LEAVES, Blocks.DARK_OAK_LEAVES,
+                        Blocks.CHIPPED_ANVIL, Blocks.ANVIL,
+                        Blocks.DAMAGED_ANVIL, Blocks.ANVIL));
                 return;
             }
             String player = "00000000-0000-0002-0000-000000000003.dat";
