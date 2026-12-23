@@ -42,6 +42,8 @@ fn family(id: &str) -> Option<(Family<'_>, bool)> {
 pub(super) enum BlockChange {
     Same,
     Compatible,
+    // Keep the shape and placement, never an unrelated block entity.
+    Material,
     Chest { trapped: bool },
     Mount { wall: bool, hanging: bool },
     Replace,
@@ -58,6 +60,21 @@ impl BlockChange {
                 return Self::Chest { trapped: false };
             }
             _ => {}
+        }
+        if [
+            "_door",
+            "_trapdoor",
+            "_fence_gate",
+            "_stairs",
+            "_log",
+            "_wood",
+        ]
+        .iter()
+        .any(|suffix| from.ends_with(suffix) && to.ends_with(suffix))
+            && crate::heights::known_block(from)
+            && crate::heights::known_block(to)
+        {
+            return Self::Material;
         }
         if let Some((kind, was_wall)) = family(from)
             && let Some((target, wall)) = family(to)
@@ -77,7 +94,9 @@ impl BlockChange {
     pub(super) fn inherited(self, original: &Value) -> Result<Option<Value>> {
         let Self::Mount { wall, hanging } = self else {
             return Ok(match self {
-                Self::Compatible | Self::Chest { .. } => properties(original).cloned(),
+                Self::Compatible | Self::Material | Self::Chest { .. } => {
+                    properties(original).cloned()
+                }
                 _ => None,
             });
         };
@@ -189,6 +208,10 @@ mod tests {
     #[test]
     fn only_matching_vanilla_families_share_data() {
         for (a, b) in [
+            ("minecraft:oak_door", "mod:oak_door"),
+            ("minecraft:unknown_stairs", "minecraft:brick_stairs"),
+            ("minecraft:iron_door", "minecraft:iron_trapdoor"),
+            ("minecraft:oak_log", "minecraft:oak_stairs"),
             ("minecraft:chest", "mod:trapped_chest"),
             ("minecraft:trapped_chest", "minecraft:ender_chest"),
             ("minecraft:barrel", "minecraft:chest"),

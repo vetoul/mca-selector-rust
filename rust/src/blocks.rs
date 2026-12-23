@@ -258,7 +258,11 @@ impl Replacements {
                         return None;
                     }
                     for &source in crate::legacy::variants(name) {
-                        if states[source as usize].replace(rule.clone()).is_some() {
+                        let mut mapped = rule.clone();
+                        mapped.state = rule
+                            .state
+                            .map(|next| crate::legacy::material_state(source, next));
+                        if states[source as usize].replace(mapped).is_some() {
                             return None;
                         }
                     }
@@ -485,7 +489,7 @@ impl Replacements {
                 }
                 if let Some(tile) = &rule.tile {
                     work.insert(tile, chunk, y, i)?;
-                } else if rule.change != BlockChange::Replace {
+                } else if !matches!(rule.change, BlockChange::Replace | BlockChange::Material) {
                     preserve_entities[i / 64] |= bit;
                     if version >= 1624
                         && let BlockChange::Chest { trapped } = rule.change

@@ -61,6 +61,24 @@ pub fn variants(id: &str) -> &'static [u16] {
         .map_or(&[], Vec::as_slice)
 }
 
+// The low four bits describe placement for these families. Logs split
+// them between the species (low two) and the axis (high two). Axis 3
+// represents bark on all faces, a separate target in named palettes.
+pub(crate) fn material_state(source: u16, target: u16) -> u16 {
+    const STAIRS: [u16; 14] = [
+        53, 67, 108, 109, 114, 128, 134, 135, 136, 156, 163, 164, 180, 203,
+    ];
+    let mask = match (source >> 4, target >> 4) {
+        (64 | 71 | 193..=197, 64 | 71 | 193..=197)
+        | (96 | 167, 96 | 167)
+        | (107 | 183..=187, 107 | 183..=187) => 15,
+        (a, b) if STAIRS.contains(&a) && STAIRS.contains(&b) => 15,
+        (17 | 162, 17 | 162) if source & 12 != 12 && target & 12 != 12 => 12,
+        _ => 0,
+    };
+    (target & !mask) | (source & mask)
+}
+
 // Additional 1.12.2 spellings for numeric arrays only. Keep them out of
 // the reverse map: a numeric ID written to a palette needs a newer name.
 const PRE_FLATTENING_NAMES: &[(&str, i32)] = &[

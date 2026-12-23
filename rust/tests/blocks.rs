@@ -1837,6 +1837,93 @@ fn remount_signs_keeps_the_text_and_rotates_only_valid_vanilla_states() -> Resul
 }
 
 #[test]
+fn door_material_keeps_both_halves_without_inheriting_unrelated_records() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let src = temp.path().join("source");
+    let dst = temp.path().join("result");
+    let door = |name: &str, half: &str| nbt!({"Name":name,"Properties":{"half":half,"hinge":"right","facing":"east","open":"true","powered":"false"}});
+    let air = nbt!({"Name":"minecraft:air"});
+    let mut lower = vec![0_i64; 256];
+    lower[240] = 0x321;
+    let mut upper = vec![0_i64; 256];
+    upper[0] = 1;
+    let old = nbt!({"DataVersion":3465,"xPos":-1,"zPos":0,"yPos":-4,
+        "sections":[
+            {"Y":-1i8,"block_states":{"palette":[air.clone(),door("minecraft:oak_door","lower"),
+                {"Name":"minecraft:oak_log","Properties":{"axis":"x"}},
+                door("mod:oak_door","upper")],"data":LongArray::new(lower)}},
+            {"Y":0i8,"block_states":{"palette":[air,door("minecraft:oak_door","upper")],
+                "data":LongArray::new(upper)}}],
+        "block_entities":[{"x":-16,"y":-1,"z":0,"id":"minecraft:chest"}],
+        "block_ticks":[{"x":-16,"y":0,"z":0,"i":"minecraft:oak_door"}]});
+    store(&src, "region", old.clone())?;
+    edit(
+        &src,
+        &dst,
+        r#"ReplaceBlocks="oak_door=waxed_copper_door,oak_log={Name:birch_log,Properties:{axis:z}},mod:oak_door=birch_door""#,
+    )?;
+    let new = read(&dst, "region")?;
+    let sections = list(&new, "sections");
+    let bottom = list(get(&sections[0], "block_states").unwrap(), "palette");
+    let top = list(get(&sections[1], "block_states").unwrap(), "palette");
+    assert_eq!(bottom[1], door("minecraft:waxed_copper_door", "lower"));
+    assert_eq!(top[0], door("minecraft:waxed_copper_door", "upper"));
+    assert_eq!(
+        bottom[2],
+        nbt!({"Name":"minecraft:birch_log","Properties":{"axis":"z"}})
+    );
+    assert_eq!(bottom[3], nbt!({"Name":"minecraft:birch_door"}));
+    assert!(list(&new, "block_entities").is_empty());
+    assert!(list(&new, "block_ticks").is_empty());
+    assert_eq!(read(&src, "region")?, old);
+    Ok(())
+}
+
+#[test]
+fn numeric_materials_keep_orientation_without_touching_extended_ids() -> Result<()> {
+    use fastnbt::ByteArray;
+    let temp = tempfile::tempdir()?;
+    let src = temp.path().join("source");
+    let dst = temp.path().join("result");
+    let mut ids = vec![0_i8; 4096];
+    ids[..8].copy_from_slice(&[64, 64, 107, 96, 67, 17, 17, 64]);
+    // Height repair can skip the extended ID under opaque stone.
+    ids[256 + 7] = 1;
+    let mut data = vec![0_i8; 2048];
+    data[..4].copy_from_slice(&[0xb7u8 as i8, 0xdeu8 as i8, 0x87u8 as i8, 0xa4u8 as i8]);
+    let mut add = vec![0_i8; 2048];
+    add[3] = 0x10;
+    let old = nbt!({"DataVersion":1343,"Level":{"xPos":-1,"zPos":0,
+        "Sections":[{"Y":0i8,"Blocks":ByteArray::new(ids),"Data":ByteArray::new(data),
+            "Add":ByteArray::new(add.clone())}]}});
+    store(&src, "region", old.clone())?;
+    edit(
+        &src,
+        &dst,
+        r#"ReplaceBlocks="wooden_door=iron_door,oak_fence_gate=spruce_fence_gate,oak_trapdoor=iron_trapdoor,stone_stairs=oak_stairs,oak_log=dark_oak_log""#,
+    )?;
+    let new = read(&dst, "region")?;
+    let section = &list(get(&new, "Level").unwrap(), "Sections")[0];
+    let Some(Value::ByteArray(ids)) = get(section, "Blocks") else {
+        panic!()
+    };
+    let Some(Value::ByteArray(data)) = get(section, "Data") else {
+        panic!()
+    };
+    assert_eq!(&ids[..8], &[71, 71, -73, -89, 53, -94, -94, 64]);
+    assert_eq!(
+        &data[..4],
+        &[0xb7u8 as i8, 0xdeu8 as i8, 0x97u8 as i8, 0xa5u8 as i8]
+    );
+    assert_eq!(
+        get(section, "Add"),
+        Some(&Value::ByteArray(ByteArray::new(add)))
+    );
+    assert_eq!(read(&src, "region")?, old);
+    Ok(())
+}
+
+#[test]
 fn shulker_recolors_keep_inventories_but_respect_explicit_templates() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let entity = |x| {

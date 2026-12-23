@@ -11,7 +11,7 @@ A native Windows map editor for **Minecraft Java Edition**. Find chunks on a ter
 3. Drag to select chunks, or run the default `InhabitedTime < 1200` filter to find less-visited chunks. Choose **Save PNG** to export a map.
 
 > [!IMPORTANT]
-> Preview 18 empties chests when converting between regular and trapped chests. Avoid these conversions. Close Minecraft or the server, keep a backup and edit a copy.
+> Preview 18 can break doors when changing materials and empties chests when converting between regular and trapped chests. Avoid these edits. Close Minecraft or the server, keep a backup and edit a copy.
 
 ## Documentation
 
