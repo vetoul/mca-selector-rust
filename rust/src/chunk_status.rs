@@ -77,6 +77,16 @@ fn valid_stage(stage: &str, version: i64) -> bool {
     }
 }
 
+/// Level chunks used two completion tags before the generation stages
+/// were renamed. Keep Status queries literal, but count neighbors for both.
+pub(crate) fn finished(stage: &str, version: i64) -> bool {
+    match stage {
+        "full" => true,
+        "fullchunk" | "postprocessed" => version >= FIRST_STATUS && valid_stage(stage, version),
+        _ => false,
+    }
+}
+
 pub(crate) fn full(version: i64) -> &'static str {
     match version {
         FIRST_STATUS..NEW_STAGES => "fullchunk",

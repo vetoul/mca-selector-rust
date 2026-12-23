@@ -80,6 +80,8 @@ impl Progress {
 
 #[path = "query_biomes.rs"]
 mod biomes;
+#[path = "query_border.rs"]
+mod border;
 #[path = "query_palettes.rs"]
 mod palettes;
 #[path = "query_positions.rs"]
@@ -499,19 +501,12 @@ impl<'a> Record<'a> {
             "#protoentities" => list(self.body().and_then(|r| get(r, "entities"))).len() as i64,
             "status" => self.status_code(),
             "border" => {
-                if !self.fields.status().is_some_and(|s| short(s) == "full") {
+                if !self.fields.status().is_some_and(|s| {
+                    crate::chunk_status::finished(short(s), self.fields.layout_version().into())
+                }) {
                     return Some(9);
                 }
-                let mut empty = 0;
-                for z in self.z - 1..=self.z + 1 {
-                    for x in self.x - 1..=self.x + 1 {
-                        let (r, i) = Region::at(x, z);
-                        if !self.world.regions.get(&r).is_some_and(|m| m.contains(i)) {
-                            empty += 1;
-                        }
-                    }
-                }
-                empty
+                border::missing_neighbors(&self.world.regions, self.x, self.z)
             }
             _ => unreachable!(),
         })

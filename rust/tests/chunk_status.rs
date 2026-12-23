@@ -90,6 +90,72 @@ fn status_filters_border_and_edits_follow_the_chunk_version() -> Result<()> {
 }
 
 #[test]
+fn border_counts_finished_chunks_in_each_generation_format() -> Result<()> {
+    use mca_selector::query::{FilterIndex, Progress};
+    use std::sync::Arc;
+    let root = tempfile::tempdir()?;
+    let region = root.path().join("region");
+    fs::create_dir(&region)?;
+    let mut writer = Writer::create(&region.join("r.0.0.mca"))?;
+    let mut finished = Selection::default();
+    let mut occupied = Selection::default();
+    // Separate test chunks by one vacant slot so each finished chunk sees eight holes.
+    for (i, (version, name, complete)) in [
+        (1465, "fullchunk", false),
+        (1466, "fullchunk", true),
+        (1631, "postprocessed", true),
+        (1631, "finalized", false),
+        (1901, "postprocessed", false),
+        (1910, "fullchunk", true),
+        (1911, "fullchunk", false),
+        (1911, "full", true),
+        (3465, "minecraft:full", true),
+        (3465, "mod:full", false),
+        (5141, "minecraft:postprocessed", false),
+        (5141, "minecraft:full", true),
+        (5141, "minecraft:noise_biomes", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let x = (2 * i) as i32;
+        let tag = match version {
+            ..2844 => nbt!({"DataVersion":version,"Level":{"xPos":x,"zPos":0,"Status":name}}),
+            2844..5116 => nbt!({"DataVersion":version,"xPos":x,"zPos":0,"Status":name}),
+            _ => nbt!({"DataVersion":version,"xPos":x,"zPos":0,"status":name}),
+        };
+        writer.push(2 * i, 42, &encode(&fastnbt::to_bytes(&tag)?)?)?;
+        occupied.set(x, 0, true);
+        if complete {
+            finished.set(x, 0, true);
+        }
+    }
+    writer.finish()?;
+    let world = Arc::new(World::open(root.path())?);
+    let cache = FilterIndex::default();
+    for (i, filter) in ["Border=8", "Border < 9"].into_iter().enumerate() {
+        let query = Query::parse(filter)?;
+        assert_eq!(query.run(&world, None)?, finished);
+        let progress = Progress::default();
+        assert_eq!(cache.select(&query, &world, None, &progress)?, finished);
+        assert_eq!(progress.used_index(), i != 0);
+    }
+    let incomplete = Query::parse("Border=9")?.run(&world, Some(&occupied))?;
+    for x in (0..26).step_by(2) {
+        assert_ne!(finished.contains(x, 0), incomplete.contains(x, 0));
+    }
+    // Raw names remain independently searchable, even in a mismatched chunk.
+    let old = Query::parse("Status=postprocessed")?.run(&world, None)?;
+    assert!(old.contains(4, 0) && old.contains(8, 0));
+    assert!(
+        !Query::parse("Status=full")?
+            .run(&world, None)?
+            .contains(4, 0)
+    );
+    Ok(())
+}
+
+#[test]
 fn pending_biomes_override_placeholder_only_until_upscaled() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path();

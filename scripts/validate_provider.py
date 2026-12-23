@@ -120,6 +120,7 @@ def check_generation(rust, java, world, region, raw):
     result = {i: (stamp, record) for i, stamp, record in records(fixed / region)}
     assert raw.keys() == result.keys()
     assert result == {i: (stamp, record) for i, stamp, record in records(again / region)}
+    completed = {}
     empty, forest, changed, columns = set(), set(), 0, 0
     for i, (stamp, record) in raw.items():
         assert result[i][0] == stamp
@@ -127,6 +128,8 @@ def check_generation(rust, java, world, region, raw):
         level = expected["Level"]
         if 4 in np.asarray(level["Biomes"]):
             forest.add(i)
+        if level["Status"] in ("fullchunk", "postprocessed"):
+            completed[i % 32 - 32, i // 32 - 32] = str(level["Status"])
         if level["Status"] == "empty":
             assert not level["Sections"] and len(level["Biomes"]) == 0
             empty.add(i)
@@ -156,6 +159,33 @@ def check_generation(rust, java, world, region, raw):
         maps["LIGHT_BLOCKING"] = packed(tops, 9)
         assert canonical(expected) == canonical(parse(result[i][1])), i
     assert (len(empty), changed, columns) == (3, 22, 229)
+
+    # Use occupied slots from the unmodified header, including unfinished
+    # neighbors. Only completed chunks qualify as centers of a neighborhood.
+    occupied = {(i % 32 - 32, i // 32 - 32) for i in raw}
+    border = {
+        (x, z): sum((x + dx, z + dz) not in occupied
+                    for dx in (-1, 0, 1) for dz in (-1, 0, 1))
+        for x, z in completed
+    }
+    assert len(border) == 75
+    for missing, count in [(0, 50), (3, 25)]:
+        expected = {f"-1;-1;{x};{z}" for (x, z), value in border.items() if value == missing}
+        assert len(expected) == count
+        out = world.parent / f"border-{missing}.csv"
+        run(*rust, "-m", "select", "-w", world, "-q", f"Border = {missing}", "-o", out)
+        assert sorted(out.read_text().splitlines()) == sorted(expected)
+    for stage, count in [("postprocessed", 46), ("fullchunk", 29)]:
+        expected = {f"-1;-1;{x};{z}" for (x, z), value in completed.items() if value == stage}
+        assert len(expected) == count
+        for label, cmd in (("rust", rust), ("java", java)):
+            if not cmd:
+                continue
+            out = world.parent / f"{label}-{stage}.csv"
+            run(*cmd, "-m", "select", "-w", world, "-q", f"Status = {stage}", "-o", out,
+                "--process-threads", "1")
+            assert sorted(out.read_text().splitlines()) == sorted(expected)
+    print(f"Verified border counts on {len(border)} completed chunks")
 
     assert len(forest) == 135
     for label, cmd in (("rust", rust), ("java", java)):
