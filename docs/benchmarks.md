@@ -6,6 +6,34 @@ On Windows, the PowerShell benchmarks now read [peak working set](https://learn.
 
 The current `benchmark.ps1` passes both `-Threads` and `-WriteThreads` to each program in every mode. Earlier versions set the writer count for field edits and chunk exports. Selection and image tests used the applications’ defaults, both four writers on this PC.
 
+## Windows Preview 19
+
+We compared the Windows x64 build with Java MCA Selector 2.9 on the same Core i9-14900K and RTX 4090 PC. Each comparison used the same source data and worker counts. The tables report medians except for the 95th percentile (p95). All world edits used temporary copies.
+
+### Map responsiveness
+
+| Application | First trip | Repeat trip | Repeat p95 | Peak working set |
+| --- | ---: | ---: | ---: | ---: |
+| Preview 19 | 976.3 ms | 10.8 ms | 11.8 ms | 216.5 MiB |
+| Java 2.9 | 9,022.1 ms | 651.9 ms | 802.1 ms | 645.8 MiB |
+
+The [13-stop panning test](#java-29-and-gpui-on-the-same-route) used 147,456 generated chunks, 12 workers and fresh caches. We alternated launch order across six pairs and measured six first trips and 42 repeats per application. Times sum the waits for each map draw and exclude monitor presentation. Both hidden views used six logical pixels per chunk. At that zoom Rust renders 512 × 512 terrain tiles and Java renders 256 × 256. Frame checks compared repeated draws within each app. Two Java draws needed a retry after their tiles reported that they were ready.
+
+### Command line
+
+| Task | Preview 19 time / memory | Java 2.9 time / memory |
+| --- | ---: | ---: |
+| 16 circles over 4,194,304 chunks | 64.0 ms / 6.2 MiB | 2,823.1 ms / 566.5 MiB |
+| Filter script on 16,384 generated chunks | 322.8 ms / 7.8 MiB | 3,841.4 ms / 270.1 MiB |
+| Filter script on 2,048 chunks from public saves | 391.2 ms / 11.9 MiB | 4,597.6 ms / 357.3 MiB |
+| Edit terrain, entities and points of interest in 4,096 chunks | 603.2 ms / 11.0 MiB | 6,311.3 ms / 289.2 MiB |
+
+The table gives median launch-to-exit time and median peak working set. Each tool had one warmup. The [circle query](#position-filters-after-preview-17) used one worker, four writers and six timed runs per program. It matched 27,216 positions without needing to decode terrain. In the same run Preview 18 took 314.4 ms and used 14.6 MiB.
+
+The [script filters](https://github.com/vetoul/mca-selector-rust/blob/v0.1.0-preview.19/scripts/benchmark_scripts.py) and [three-layer edit](https://github.com/vetoul/mca-selector-rust/blob/v0.1.0-preview.19/scripts/benchmark_layer_edits.py) used one worker, one writer and four timed runs per program with rotated launch order. Rust used the native script engine. The filters matched 1,634 and 896 chunks respectively. With the optional external Groovy runtime, Preview 19 took 2,571 ms and 2,538 ms on those same filters. These times include starting the JVM.
+
+For the edit, Java changed its temporary input in place and Rust wrote a separate copy. The verifier compared all 12,288 edited records with independently computed values.
+
 ## Windows preview 18
 
 Preview 18 selected chunks in 16 circles across a **4,194,304-chunk world in 207 ms**. Preview 17 took 407 ms and Java 2.9 took 1,202 ms. All three returned the same 27,216 CSV rows. On the [MCWorldLib sample](testing.md#imports-and-split-worlds), filtering for diamond ore and at least one entity returned the same 100 rows.
