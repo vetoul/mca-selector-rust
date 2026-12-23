@@ -150,16 +150,15 @@ pub(super) fn parse(text: &str, purpose: Option<Purpose>) -> Result<Template<'_>
     })
 }
 
-/// Recognize a deliberately small set of Groovy tokens outside strings and
-/// comments. The compiler still rejects unsupported classes and declarations.
-pub(super) fn native_body(body: &str) -> Result<std::borrow::Cow<'_, str>> {
-    use std::borrow::Cow;
-    if !["var", "def", "new", "null", ".valueOf"]
-        .iter()
-        .any(|s| body.contains(s))
-    {
-        return Ok(Cow::Borrowed(body));
-    }
+pub(super) struct NativeBody {
+    pub text: String,
+    pub layers: [bool; 3],
+}
+
+/// Record layer references while translating tokens. A key such as
+/// "block_entities" or a commented-out expression is not a sidecar read.
+pub(super) fn native_body(body: &str) -> Result<NativeBody> {
+    let mut layers = [false; 3];
     fn word(input: &str) -> &str {
         let n = input
             .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
@@ -184,6 +183,10 @@ pub(super) fn native_body(body: &str) -> Result<std::borrow::Cow<'_, str>> {
                     break;
                 }
             }
+            // Rhai backticks can interpolate arbitrary expressions.
+            if c == '\x60' && rest[..end].contains("${") {
+                layers.fill(true);
+            }
             output.push_str(&rest[..end]);
             rest = &rest[end..];
             continue;
@@ -193,6 +196,12 @@ pub(super) fn native_body(body: &str) -> Result<std::borrow::Cow<'_, str>> {
             output.push(c);
             rest = &rest[c.len_utf8()..];
             continue;
+        }
+        if let Some(i) = super::LAYERS.iter().position(|&layer| layer == name) {
+            layers[i] = true;
+        } else if matches!(name, "Fn" | "call" | "curry") {
+            // A dynamically chosen method may access any layer of data.
+            layers.fill(true);
         }
         rest = &rest[name.len()..];
         let next = rest.trim_start();
@@ -228,12 +237,35 @@ pub(super) fn native_body(body: &str) -> Result<std::borrow::Cow<'_, str>> {
             _ => output.push_str(name),
         }
     }
-    Ok(Cow::Owned(output))
+    Ok(NativeBody {
+        text: output,
+        layers,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layer_access_uses_tokens_and_handles_indirect_calls() -> Result<()> {
+        for (body, layers) in [
+            (
+                r#"region.getList("block_entities") // poi"#,
+                [true, false, false],
+            ),
+            (
+                "let points = 1; /* region */ data.entities()",
+                [false, true, false],
+            ),
+            ("poi?.getData()?.size()", [false, false, true]),
+            (r#"Fn("poi").call(data)"#, [true; 3]),
+            ("`${poi?.size()}`", [true; 3]),
+        ] {
+            assert_eq!(native_body(body)?.layers, layers, "{body}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn groovy_bindings_and_constructors_never_change_literals_or_comments() -> Result<()> {
@@ -243,15 +275,18 @@ def café = new StringTag(a); /* def text = null */
 let default_tag = StringTag.valueOf(a);
 return café != null;"#;
         assert_eq!(
-            native_body(src)?,
+            native_body(src)?.text,
             r#"// new StringTag("null")
 let a = "var a = null; \"def b = new LongTag(1)\"";
 let café =  StringTag(a); /* def text = null */
 let default_tag = StringTag(a);
 return café != ();"#
         );
-        assert_eq!(native_body("let var=1; var == 1")?, "let var=1; var == 1");
-        assert_eq!(native_body("new File(name)")?, "new File(name)");
+        assert_eq!(
+            native_body("let var=1; var == 1")?.text,
+            "let var=1; var == 1"
+        );
+        assert_eq!(native_body("new File(name)")?.text, "new File(name)");
         Ok(())
     }
 }

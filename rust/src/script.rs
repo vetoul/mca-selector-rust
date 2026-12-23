@@ -257,6 +257,7 @@ pub(crate) struct Program {
     ast: AST,
     tag_types: bool,
     region: Option<AST>,
+    layers: [bool; 3],
 }
 impl PartialEq for Program {
     fn eq(&self, other: &Self) -> bool {
@@ -280,17 +281,21 @@ impl Program {
         );
         let template = template::parse(text, purpose)?;
         let compile = |body: &str| {
-            ENGINE
-                .compile(template::native_body(body)?.as_ref())
-                .map_err(|err| anyhow::anyhow!("Invalid script: {err}"))
+            let native = template::native_body(body)?;
+            let ast = ENGINE
+                .compile(&native.text)
+                .map_err(|err| anyhow::anyhow!("Invalid script: {err}"))?;
+            Ok::<_, anyhow::Error>((ast, native.layers))
         };
+        let (ast, layers) = compile(template.body)?;
         Ok(Self {
             source: text.to_owned(),
-            ast: compile(template.body)?,
+            ast,
+            layers,
             tag_types: template.body.contains("Tag"),
             region: template
                 .region
-                .map(compile)
+                .map(|text| compile(text).map(|(ast, _)| ast))
                 .transpose()
                 .context("matchesRegion")?,
         })
@@ -307,8 +312,21 @@ impl Program {
             .map_err(|err| anyhow::anyhow!("matchesRegion({x}, {z}): {err}"))
     }
     pub fn mentions(&self, layer: &str) -> bool {
-        self.source.contains(layer)
+        LAYERS
+            .iter()
+            .position(|&name| name == layer)
+            .is_some_and(|i| self.layers[i])
     }
+    pub(crate) fn edit_layers(&self) -> [bool; 3] {
+        // Keep the existing per-coordinate behavior for scripts with no NBT
+        // references, e.g. a guard that rejects an invalid coordinate.
+        if self.layers.contains(&true) {
+            self.layers
+        } else {
+            [true; 3]
+        }
+    }
+
     fn evaluate(&self, roots: [Option<Root>; 3], pos: (i32, i32)) -> Result<Dynamic> {
         let mut scope = Scope::new();
         if self.tag_types {
