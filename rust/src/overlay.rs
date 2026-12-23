@@ -348,6 +348,7 @@ impl Overlay {
                 source,
                 crate::groovy::Hook::Overlay(display.into()),
                 layers,
+                &[],
                 None,
             )?,
         ))));
@@ -410,6 +411,7 @@ impl Overlay {
             source,
             crate::groovy::Hook::Overlay(display.into()),
             &world.layers,
+            &world.dimensions,
             Some(&progress.groovy),
         )?;
         overlay.data = Some(Arc::new(Data::Trusted(Box::new(program))));

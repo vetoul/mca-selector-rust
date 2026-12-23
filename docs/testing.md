@@ -271,7 +271,7 @@ With Pillow 10 or newer installed, use `python scripts/validate_overlays.py PATH
 
 Use `python scripts/validate_script_tags.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar` for five more filters and a change script on 512 selected chunks. The [upstream custom-filter tutorial](https://github.com/Querz/mcaselector/wiki/Custom-Filter-Tutorial) describes the palette lookup. The script verifies both versions against the expected selection and all 1,024 typed chunk trees.
 
-For the optional Java checks, set `MCA_SELECTOR_REFERENCE_JAR` to a trusted local 2.9 JAR and make Java available through `JAVA_HOME` or `PATH`. These tests use generated worlds. The first command checks cancellation in callbacks and at JVM shutdown, a blocked map reader, an exception at the start of a full batch, all 279,552 pixels at three rendering scales, signed sums and selected PNGs. The second checks scope, radius, signed totals, selected changes and dimension-wide changes. It also checks that filters, sums and both edit scopes see layer −30 and the five view flags during script initialization. The third runs a live script in a hidden Windows GPU window and verifies hover readouts, restyling, session termination and recovery after a script exception. The last checks all 19 desktop languages and needs no JAR.
+For the optional Java checks, set `MCA_SELECTOR_REFERENCE_JAR` to a trusted local 2.9 JAR and make Java available through `JAVA_HOME` or `PATH`. These tests use generated worlds.
 
 ```powershell
 cargo test --release --locked --test groovy_jobs -- --include-ignored --nocapture
@@ -280,9 +280,12 @@ cargo test --release --locked --bin mca-selector live_groovy_map_on_a_real -- --
 cargo test --release --locked --bin mca-selector compact_trusted_scripts -- --ignored
 ```
 
-The desktop operation test also checks the selected background, map smoothing, missing regions, low-detail threshold, structure icons, grid switches, coordinate style and thread counts before the script runs. The live test changes overlay smoothing during a session and checks that changing missing-region visibility, the region grid or coordinate labels stops the worker and invalidates readers.
+* **Jobs** cover cancellation during callbacks and JVM shutdown, a blocked reader, an exception at the start of a batch, signed sums, selected PNGs and 279,552 pixels at three scales.
+* **Desktop operations** check search radius, signed totals and edits to a selection or a whole dimension. At startup, each script checks the legacy folder order, a Unicode path, the French locale, layer −30, five view flags, map settings, grid switches, coordinate style and thread counts.
+* **Live map** opens the Nether in the newer folder layout in a hidden Windows GPU window. It checks the active folder, hover values, restyling and recovery after a script exception. Smoothing keeps the worker running. Changes to missing-region visibility, the region grid or coordinate labels stop it and invalidate readers.
+* **Compact layout** checks all 19 desktop languages without a JAR.
 
-To include the Java 2.9 color and language APIs, repeat the desktop test with a trusted JavaFX module path. In a fresh PowerShell session with `$mods` and `MCA_SELECTOR_REFERENCE_JAR` set, run
+To include the Java 2.9 color and translation APIs, repeat the desktop test with a trusted JavaFX module path. In a fresh PowerShell session with `$mods` and `MCA_SELECTOR_REFERENCE_JAR` set, run
 
 ```powershell
 $previous = $env:JDK_JAVA_OPTIONS
@@ -294,7 +297,7 @@ try {
 }
 ```
 
-This checks the French locale and four packed colors, including three different alpha values. The same Java options work when starting the desktop executable. They affect every JVM launched from the current shell while set.
+This repeats the locale check with JavaFX loaded and checks four packed colors, including three different alpha values. The same Java options work when starting the desktop executable. They affect every JVM launched from the current shell while set.
 
 Use `python scripts/benchmark_scripts.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar trials.csv` for a single-threaded comparison of the native filter, Java 2.9 and the trusted Groovy adapter. Add `--previous OLD_CLI` to include an earlier adapter. The benchmark creates 16,384 chunks and checks all 1,634 expected matches and the source files after every run. It rotates execution order and excludes the first round from medians. Timings include process startup. Peak working sets cover only the two single-process paths.
 

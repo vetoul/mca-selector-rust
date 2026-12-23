@@ -205,9 +205,14 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("Generated");
     fixture::generate(&root, 1, false)?;
-    let world = Arc::new(World::open(&root)?);
     let region = root.join("region/r.0.0.mca");
     let original = std::fs::read(&region)?;
+    for name in ["DIM-1", "DIM1", "dimensions/example/雪 山"] {
+        let other = root.join(name).join("region");
+        std::fs::create_dir_all(&other)?;
+        std::fs::copy(&region, other.join("r.0.0.mca"))?;
+    }
+    let world = Arc::new(World::open(&root)?);
     let selected = Arc::new(strip());
     let filter = filter_panel::Filter {
         within: true,
@@ -218,6 +223,10 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
     // Top-level code runs before before(), region gates and chunk callbacks.
     const CHECK_VIEW: &str = "
         def view = net.querz.mcaselector.config.ConfigProvider.WORLD
+        def dimensions = view.getDimensionDirectories()
+        assert dimensions*.name == ['雪 山', 'Generated', 'DIM-1', 'DIM1']
+        assert dimensions[1] == view.worldDirs.region.parentFile
+        assert dimensions.every { it instanceof File && it.isDirectory() }
         assert view.renderHeight == -30
         assert view.renderLayerOnly && !view.renderCaves
         assert !view.shade && view.shadeWater && !view.shadeAltitude
@@ -234,8 +243,8 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
             assert global.chunkSelectionColor.toInt() == 0x04112233
             assert global.regionSelectionColor.toInt() == 0x55010203
             assert global.pasteChunksColor.toInt() == (int)0x88112233L
-            assert global.locale.toString() == 'fr_FR'
         }
+        assert global.locale.toString() == 'fr_FR'
     ";
     let style = map_style::Style {
         smooth: true,
@@ -453,8 +462,20 @@ fn live_groovy_map_on_a_real_gpui_window() -> Result<()> {
         async move |cx, handle, output| {
             let dir = tempfile::tempdir()?;
             let folder = dir.path().join("Generated terrain");
+            let dimensions = folder.join("dimensions");
+            let nether = dimensions.join("minecraft/the_nether");
             fixture::generate(&folder, 1, true)?;
-            let world = Arc::new(World::open(&folder)?);
+            std::fs::create_dir_all(&nether)?;
+            std::fs::rename(folder.join("region"), nether.join("region"))?;
+            for name in ["minecraft/overworld", "minecraft/the_end", "example/island"] {
+                let other = dimensions.join(name).join("region");
+                std::fs::create_dir_all(&other)?;
+                std::fs::copy(nether.join("region/r.0.0.mca"), other.join("r.0.0.mca"))?;
+            }
+            let world = Arc::new(World::open_dimension(
+                &folder,
+                Some("minecraft:the_nether"),
+            )?);
             let file = world.layers.region.join("r.0.0.mca");
             let original = std::fs::read(&file)?;
             for scenario in [
@@ -507,6 +528,12 @@ fn live_groovy_map_on_a_real_gpui_window() -> Result<()> {
                         } else {
                             SUM_PROGRAM.into()
                         };
+                        s.map.data.push_str("
+                            def view = net.querz.mcaselector.config.ConfigProvider.WORLD
+                            def directories = view.dimensionDirectories
+                            assert directories*.name == ['overworld', 'the_nether', 'the_end', 'island']
+                            assert directories[1] == view.worldDirs.region.parentFile
+                        ");
                         s.map.low = "-2".into();
                         s.map.high = "29".into();
                         let request = Request::capture(s, Run::Map).unwrap();
@@ -582,7 +609,7 @@ fn live_groovy_map_on_a_real_gpui_window() -> Result<()> {
                     Ok(())
                 })??;
                 ensure!(
-                    first.read(&folder, Region(0, 0)).is_err(),
+                    first.read(&world.root, Region(0, 0)).is_err(),
                     "reader survived {scenario}"
                 );
                 assert_eq!(std::fs::read(&file)?, original);

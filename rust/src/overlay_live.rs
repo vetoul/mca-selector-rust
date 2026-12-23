@@ -81,6 +81,7 @@ impl MapSession {
             &source,
             Hook::Overlay(display),
             &world.layers,
+            &world.dimensions,
             Some(&stop.groovy),
         )?;
         world.check_revision_while(check)?;

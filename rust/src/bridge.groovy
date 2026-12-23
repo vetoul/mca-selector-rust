@@ -86,7 +86,7 @@ final class McaSelectorBridge {
         world.setStructureIconBorderSize(input.readUnsignedByte())
         world.setRenderHeaderOnlyZoomLevel(input.readUnsignedByte())
         world.setTileMapBackground(text())
-        String language = text()
+        Locale locale = Locale.forLanguageTag(text().replace('_', '-'))
         String coordinates = text()
         global.setShowCoordinates(!coordinates.isEmpty())
         if (!coordinates.isEmpty()) global.setCoordinateStyle(coordinates)
@@ -96,16 +96,25 @@ final class McaSelectorBridge {
         int chunk = input.readInt()
         int region = input.readInt()
         int paste = input.readInt()
+
+        // WorldConfig has no setter for this transient list. Its load() would
+        // also read unrelated Java preferences from the user's cache.
+        int count = input.readInt()
+        List<File> dimensions = new ArrayList<>(count)
+        for (int i = 0; i < count; i++) dimensions.add(directory())
+        world.@dimensionDirectories = dimensions
         try {
             Class.forName('javafx.scene.paint.Color', false, getClass().getClassLoader())
         } catch (ClassNotFoundException ignored) {
+            // setLocale also loads the JavaFX translation classes.
+            global.@locale = locale
             return
         }
         world.setZoomLevelLODColor(color(detail))
         global.setChunkSelectionColor(color(chunk))
         global.setRegionSelectionColor(color(region))
         global.setPasteChunksColor(color(paste))
-        global.setLocale(Locale.forLanguageTag(language.replace('_', '-')))
+        global.setLocale(locale)
     }
 
     @CompileDynamic

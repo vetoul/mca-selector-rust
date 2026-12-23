@@ -343,12 +343,29 @@ fn write_view(tx: &mut impl Write, display: Option<ScriptView>) -> std::io::Resu
     Ok(())
 }
 
+// Java 2.9 lists the modern vanilla folders, datapacks, then legacy folders.
+// Keep the editor's stable order within each group, without walking the disk.
+fn dimension_directories(dimensions: &[(String, PathBuf)]) -> impl Iterator<Item = &Path> {
+    let mut entries: Vec<_> = dimensions.iter().collect();
+    entries.sort_by_key(|(id, path)| match id.as_str() {
+        "minecraft:overworld" if path.ends_with("dimensions/minecraft/overworld") => 0,
+        "minecraft:the_nether" if path.ends_with("dimensions/minecraft/the_nether") => 1,
+        "minecraft:the_end" if path.ends_with("dimensions/minecraft/the_end") => 2,
+        "minecraft:overworld" => 4,
+        "minecraft:the_nether" => 5,
+        "minecraft:the_end" => 6,
+        _ => 3,
+    });
+    entries.into_iter().map(|(_, path)| path.as_path())
+}
+
 impl Worker {
     fn start(
         jar: &Path,
         source: &str,
         hook: Hook,
         layers: &Layers,
+        dimensions: &[(String, PathBuf)],
         interrupt: Option<&Interrupt>,
     ) -> Result<Self> {
         let path = std::path::absolute(jar)?;
@@ -428,6 +445,13 @@ impl Worker {
             Hook::Overlay(view) => Some(view),
         };
         write_view(&mut worker.tx, display)?;
+        if display.is_some_and(|view| view.desktop.is_some()) {
+            let count = i32::try_from(dimensions.len()).context("Too many Groovy dimensions")?;
+            worker.tx.write_all(&count.to_be_bytes())?;
+            for path in dimension_directories(dimensions) {
+                worker.directory(path)?;
+            }
+        }
         worker.text(source)?;
         worker.ack().context("Groovy startup or before() failed")?;
         Ok(worker)
@@ -576,9 +600,10 @@ impl Groovy {
         source: &str,
         hook: Hook,
         layers: &Layers,
+        dimensions: &[(String, PathBuf)],
         interrupt: Option<&Interrupt>,
     ) -> Result<Self> {
-        let worker = Worker::start(jar, source, hook, layers, interrupt)?;
+        let worker = Worker::start(jar, source, hook, layers, dimensions, interrupt)?;
         Ok(Self(Mutex::new(Some(worker))))
     }
 
@@ -762,6 +787,7 @@ pub fn filter_script(
         source,
         Hook::filter(world.regions.len(), limit, display),
         &world.layers,
+        &world.dimensions,
         Some(&progress.groovy),
     )?;
     let mut result = Selection::default();
@@ -826,6 +852,30 @@ mod tests {
         let mut replaced = Value::Double(0.5);
         assert!(reconcile(&Value::Double(-0.0), &mut replaced));
         assert_eq!(replaced, Value::Double(0.5));
+    }
+
+    #[test]
+    fn desktop_dimensions_group_modern_custom_and_legacy_paths_without_rescanning() {
+        let dimensions = [
+            ("minecraft:overworld", "save"),
+            ("example:ice", "save/dimensions/example/ice"),
+            ("minecraft:the_end", "save/DIM1"),
+            (
+                "minecraft:the_nether",
+                "save/dimensions/minecraft/the_nether",
+            ),
+            ("pack:deep/cave", "save/dimensions/pack/deep/cave"),
+        ]
+        .map(|(id, folder)| (id.to_owned(), PathBuf::from(folder)));
+        let ordered: Vec<_> = dimension_directories(&dimensions).collect();
+        assert_eq!(
+            ordered,
+            [3, 1, 4, 0, 2].map(|i: usize| dimensions[i].1.as_path())
+        );
+        assert_eq!(
+            dimension_directories(&dimensions[..1]).next(),
+            Some(Path::new("save"))
+        );
     }
 
     #[test]
@@ -946,8 +996,15 @@ mod tests {
         let path = tmp.path().join("unrelated.txt");
         std::fs::write(&path, b"not a jar")?;
         let layers = Layers::standard(tmp.path());
-        let error =
-            Worker::start(&path, "true", Hook::filter(1, None, None), &layers, None).unwrap_err();
+        let error = Worker::start(
+            &path,
+            "true",
+            Hook::filter(1, None, None),
+            &layers,
+            &[],
+            None,
+        )
+        .unwrap_err();
         assert!(
             error
                 .to_string()

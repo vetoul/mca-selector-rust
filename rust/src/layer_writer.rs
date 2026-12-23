@@ -56,6 +56,7 @@ pub(super) fn apply(
                     source,
                     Hook::Change(*display),
                     &world.layers,
+                    &world.dimensions,
                     Some(&progress.groovy),
                 )?,
                 selected: *selected,
