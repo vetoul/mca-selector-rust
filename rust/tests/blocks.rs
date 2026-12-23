@@ -1880,6 +1880,89 @@ fn door_material_keeps_both_halves_without_inheriting_unrelated_records() -> Res
 }
 
 #[test]
+fn named_materials_keep_distinct_slab_heights_and_connected_sides() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    for modern in [false, true] {
+        let root = temp.path().join(if modern { "compact" } else { "classic" });
+        let src = root.join("source");
+        let dst = root.join("edited");
+        let state = |name: &str, props: Value| {
+            if modern {
+                nbt!({"id":name,"properties":props})
+            } else {
+                nbt!({"Name":name,"Properties":props})
+            }
+        };
+        let slab =
+            |name: &str, half: &str, wet: &str| state(name, nbt!({"type":half,"waterlogged":wet}));
+        let sides = nbt!({"north":"true","west":"false","south":"false","east":"true","waterlogged":"true"});
+        let wall = nbt!({"up":"false","north":"low","west":"none","south":"tall","east":"none","waterlogged":"false"});
+        let air = if modern {
+            nbt!({"":"minecraft:air"})
+        } else {
+            nbt!({"Name":"minecraft:air"})
+        };
+        let mut data = vec![0_i64; 256];
+        data[0] = 0x7654321;
+        let original = nbt!({"DataVersion":if modern {5141} else {3465},"xPos":-1,"zPos":0,"yPos":-4,
+            "sections":[{"Y":-4i8,"block_states":{"palette":[air.clone(),
+                slab("minecraft:oak_slab","double","false"),
+                slab("minecraft:oak_slab","top","true"),
+                slab("minecraft:birch_slab","top","false"),
+                state("minecraft:oak_fence",sides.clone()),
+                state("minecraft:glass_pane",sides.clone()),
+                state("minecraft:brick_wall",wall.clone()),
+                state("mod:oak_fence",sides.clone())],
+                "data":LongArray::new(data)}}],
+            "block_entities":[{"x":-16,"y":-64,"z":0,"id":"minecraft:chest"}],
+            "block_ticks":[{"x":-15,"y":-64,"z":0,"i":"minecraft:oak_slab"}]});
+        store(&src, "region", original.clone())?;
+        edit(
+            &src,
+            &dst,
+            concat!(
+                r#"ReplaceBlocks="oak_slab=quartz_slab,birch_slab={Name:spruce_slab,Properties:{type:bottom,waterlogged:'false'}},"#,
+                r#"oak_fence=birch_fence,glass_pane=blue_stained_glass_pane,brick_wall=cobblestone_wall,mod:oak_fence=oak_fence""#
+            ),
+        )?;
+        let result = read(&dst, "region")?;
+        let states = get(&list(&result, "sections")[0], "block_states").unwrap();
+        let palette = list(states, "palette");
+        let Some(Value::LongArray(packed)) = get(states, "data") else {
+            panic!("missing block indices")
+        };
+        let expected = [
+            slab("minecraft:quartz_slab", "double", "false"),
+            slab("minecraft:quartz_slab", "top", "true"),
+            slab("minecraft:spruce_slab", "bottom", "false"),
+            state("minecraft:birch_fence", sides.clone()),
+            state("minecraft:blue_stained_glass_pane", sides),
+            state("minecraft:cobblestone_wall", wall),
+            if modern {
+                nbt!({"":"minecraft:oak_fence"})
+            } else {
+                nbt!({"Name":"minecraft:oak_fence"})
+            },
+        ];
+        assert_eq!(palette.len(), expected.len() + 1);
+        assert_eq!(packed.len(), 256);
+        // A writer can renumber palette entries in first-use order.
+        for i in 0..4096 {
+            let index = (packed[i / 16] >> (4 * (i % 16))) & 15;
+            assert_eq!(
+                &palette[index as usize],
+                expected.get(i).unwrap_or(&air),
+                "block {i}"
+            );
+        }
+        assert!(list(&result, "block_entities").is_empty());
+        assert!(list(&result, "block_ticks").is_empty());
+        assert_eq!(read(&src, "region")?, original);
+    }
+    Ok(())
+}
+
+#[test]
 fn numeric_materials_keep_orientation_without_touching_extended_ids() -> Result<()> {
     use fastnbt::ByteArray;
     let temp = tempfile::tempdir()?;

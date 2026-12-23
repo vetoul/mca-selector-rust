@@ -66,6 +66,11 @@ impl BlockChange {
             "_trapdoor",
             "_fence_gate",
             "_stairs",
+            "_slab",
+            "_fence",
+            "_wall",
+            "_pane",
+            "_bars",
             "_log",
             "_wood",
         ]
@@ -208,6 +213,12 @@ mod tests {
     #[test]
     fn only_matching_vanilla_families_share_data() {
         for (a, b) in [
+            ("minecraft:glass_pane", "mod:glass_pane"),
+            ("minecraft:oak_slab", "minecraft:fake_slab"),
+            ("minecraft:oak_slab", "minecraft:oak_stairs"),
+            ("minecraft:oak_fence", "minecraft:oak_fence_gate"),
+            ("minecraft:oak_fence", "minecraft:brick_wall"),
+            ("minecraft:glass_pane", "minecraft:iron_bars"),
             ("minecraft:oak_door", "mod:oak_door"),
             ("minecraft:unknown_stairs", "minecraft:brick_stairs"),
             ("minecraft:iron_door", "minecraft:iron_trapdoor"),
@@ -246,6 +257,27 @@ mod tests {
                     hanging: false
                 }
             );
+        }
+    }
+
+    #[test]
+    fn material_only_changes_keep_the_state_without_preserving_block_entities() {
+        for (a, b) in [
+            ("oak_slab", "petrified_oak_slab"),
+            ("quartz_slab", "waxed_oxidized_cut_copper_slab"),
+            ("oak_fence", "spruce_fence"),
+            ("cobblestone_wall", "mossy_stone_brick_wall"),
+            ("glass_pane", "red_stained_glass_pane"),
+            ("white_stained_glass_pane", "green_stained_glass_pane"),
+            ("iron_bars", "oxidized_copper_bars"),
+        ] {
+            for (from, to) in [(a, b), (b, a)] {
+                assert_eq!(
+                    BlockChange::between(&format!("minecraft:{from}"), &format!("minecraft:{to}")),
+                    BlockChange::Material,
+                    "{from} to {to}"
+                );
+            }
         }
     }
 

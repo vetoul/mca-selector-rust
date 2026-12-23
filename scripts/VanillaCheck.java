@@ -51,6 +51,7 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BannerBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -93,7 +94,11 @@ class VanillaCheck {
     }
 
     private RegionFile region(Path folder) throws IOException {
-        return new RegionFile(info, folder.resolve("r.0.0.mca"), folder, false);
+        return region(folder, "r.0.0.mca");
+    }
+
+    private RegionFile region(Path folder, String name) throws IOException {
+        return new RegionFile(info, folder.resolve(name), folder, false);
     }
 
     private SerializableChunkData read(Path folder, boolean upgrade) throws IOException {
@@ -123,7 +128,7 @@ class VanillaCheck {
         }
     }
 
-    // The pinned 1.19.4 fixture has 24 block sections per full chunk.
+    // Both pinned regions have 24 block sections per full chunk.
     // Light-only sections can extend one section beyond the build limits.
     private static LevelChunkSection[] fullSections(SerializableChunkData chunk) {
         var sections = new LevelChunkSection[24];
@@ -137,16 +142,19 @@ class VanillaCheck {
         return sections;
     }
 
-    private void verifyFastAnvil() throws IOException {
+    private void verifyRegion(String title, int rx, int rz, int chunks, int changes,
+                              Map<Block, Block> rules) throws IOException {
         int changed = 0, entities = 0;
         var slots = Files.readAllLines(Path.of("full.txt"));
-        check(slots.size() == 225, slots.size());
-        try (var source = region(Path.of("input/region"));
-             var edited = region(Path.of("biomes/region"));
-             var saved = region(Files.createDirectory(Path.of("resaved")))) {
+        check(slots.size() == chunks && Set.copyOf(slots).size() == chunks, slots.size());
+        var name = "r." + rx + "." + rz + ".mca";
+        try (var source = region(Path.of("input/region"), name);
+             var edited = region(Path.of("edited/region"), name);
+             var saved = region(Files.createDirectory(Path.of("resaved")), name)) {
             for (String slot : slots) {
                 int i = Integer.parseInt(slot);
-                var pos = new ChunkPos(i % 32, i / 32);
+                check(i >= 0 && i < 1024, i);
+                var pos = new ChunkPos(rx * 32 + i % 32, rz * 32 + i / 32);
                 var before = read(source, pos, true);
                 var after = read(edited, pos, true);
                 try (var output = saved.getChunkDataOutputStream(pos)) {
@@ -159,17 +167,18 @@ class VanillaCheck {
                 }
                 entities += before.blockEntities().size();
                 var old = fullSections(before);
-                var gold = fullSections(after);
+                var actual = fullSections(after);
                 var again = fullSections(reloaded);
                 for (int s = 0; s < old.length; s++) {
                     for (int b = 0; b < 4096; b++) {
                         int x = b & 15, y = b >> 8, z = (b >> 4) & 15;
                         var expected = old[s].getBlockState(x, y, z);
-                        if (expected.getBlock() == Blocks.STONE) {
-                            expected = Blocks.GOLD_BLOCK.defaultBlockState();
+                        var target = rules.get(expected.getBlock());
+                        if (target != null) {
+                            expected = target.withPropertiesOf(expected);
                             changed++;
                         }
-                        if (gold[s].getBlockState(x, y, z) != expected
+                        if (actual[s].getBlockState(x, y, z) != expected
                                 || again[s].getBlockState(x, y, z) != expected) {
                             throw new AssertionError(pos + " section " + (s - 4) + " index " + b);
                         }
@@ -177,8 +186,8 @@ class VanillaCheck {
                 }
             }
         }
-        check(changed == 1546603, changed);
-        System.out.println("FastAnvil verified " + slots.size() + " chunks, " + changed
+        check(changed == changes, changed);
+        System.out.println(title + " verified " + slots.size() + " chunks, " + changed
                 + " replacements and " + entities + " block entities through upgrade and second save");
     }
 
@@ -601,7 +610,14 @@ class VanillaCheck {
             Bootstrap.bootStrap();
             var test = new VanillaCheck();
             if (args.length == 1 && args[0].equals("--fastanvil")) {
-                test.verifyFastAnvil();
+                test.verifyRegion("FastAnvil", 0, 0, 225, 1546603, Map.of(Blocks.STONE, Blocks.GOLD_BLOCK));
+                return;
+            }
+            if (args.length == 1 && args[0].equals("--rust-anvil")) {
+                test.verifyRegion("rust-anvil", 8, -9, 1024, 13816, Map.of(
+                        Blocks.SMOOTH_STONE_SLAB, Blocks.QUARTZ_SLAB,
+                        Blocks.PRISMARINE_BRICK_SLAB, Blocks.QUARTZ_SLAB,
+                        Blocks.OAK_FENCE, Blocks.SPRUCE_FENCE));
                 return;
             }
             String player = "00000000-0000-0002-0000-000000000003.dat";

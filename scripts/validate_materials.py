@@ -4,6 +4,7 @@ import argparse
 from collections import Counter
 import hashlib
 import io
+from itertools import product
 import json
 from pathlib import Path
 import tempfile
@@ -19,6 +20,7 @@ from validate_versions import fixture
 VERSIONS = (1343, 1631, 2230, 2730, 3465, 4189, 5141)
 WOODS = "oak spruce birch jungle acacia dark_oak".split()
 STONE = "cobblestone brick stone_brick nether_brick sandstone quartz red_sandstone purpur".split()
+COLORS = "white orange magenta light_blue yellow lime pink gray light_gray cyan purple blue brown green red black".split()
 FACING = ("east", "south", "west", "north")
 SHAPES = ("straight", "inner_left", "outer_right", "inner_right", "outer_left")
 
@@ -40,7 +42,38 @@ def flag(value):
     return "true" if value else "false"
 
 
-def layout():
+def named_families(version):
+    if version != 1343:
+        yield [f"{name}_slab" for name in WOODS + STONE]
+        yield [f"{name}_fence" for name in WOODS]
+        yield ["glass_pane"] + [f"{name}_stained_glass_pane" for name in COLORS]
+        yield ["cobblestone_wall", "mossy_cobblestone_wall"]
+    if version >= 5141:
+        yield ["iron_bars"] + [wax + age + "copper_bars" for wax in ("", "waxed_")
+                              for age in ("", "exposed_", "weathered_", "oxidized_")]
+
+
+def connected_states(version):
+    # Before 1.16 a wall side was a boolean. Minecraft upgrades true to low.
+    boolean = ("false", "true")
+    for group in named_families(version):
+        for name in group:
+            if name.endswith("_slab"):
+                for half, wet in product(("bottom", "top", "double"), boolean):
+                    if half != "double" or wet == "false":
+                        yield name, dict(type=half, waterlogged=wet)
+                continue
+            wall = name.endswith("_wall")
+            sides = ("none", "low", "tall") if wall and version >= 2730 else boolean
+            for values in product(sides, repeat=4):
+                for waterlogged, up in product(boolean, boolean if wall else (None,)):
+                    props = dict(zip(FACING, values, strict=True), waterlogged=waterlogged)
+                    if wall:
+                        props["up"] = up
+                    yield name, props
+
+
+def layout(version):
     # All legal lower/upper combinations. The halves are stored independently.
     for i, name in enumerate(DOORS):
         for pair in range(32):
@@ -69,13 +102,20 @@ def layout():
                 yield (slot % 16, 32, slot // 16), name, props, meta
                 slot += 1
 
+    # Distribute unique states so every section still has an eight-bit palette.
+    states = list(connected_states(version))
+    count = (len(states) + 254) // 255
+    for index, (name, props) in enumerate(states):
+        slot, section = divmod(index, count)
+        yield (slot % 16, (3 + section) * 16, slot // 16), name, props, 0
 
-def make_section(version, y, mapping):
+
+def make_section(version, y, mapping, entries):
     indices, metadata = bytearray(4096), bytearray(2048)
     modern = version >= 5141
     air = n.Compound({"": n.String("minecraft:air")}) if modern else n.Compound(Name=n.String("minecraft:air"))
     palette = n.List[n.Compound]([air])
-    for (x, height, z), source, props, bits in layout():
+    for (x, height, z), source, props, bits in entries:
         if height // 16 != y:
             continue
         name = mapping.get(source, source)
@@ -102,17 +142,19 @@ def make_section(version, y, mapping):
     return section
 
 
-def replacements():
+def replacements(version):
     rules = {}
-    for group in (DOORS, STAIRS, GATES, HATCHES, LOGS):
+    for group in (DOORS, STAIRS, GATES, HATCHES, LOGS, *named_families(version)):
         names = list(group)
         rules.update(zip(names, names[1:] + names[:1]))
     return rules
 
 
 def materials(version):
-    rules = replacements()
-    sections = n.List([make_section(version, y, {}) for y in range(3)])
+    rules = replacements(version)
+    entries = list(layout(version))
+    ys = sorted({pos[1] // 16 for pos, *_ in entries})
+    sections = n.List([make_section(version, y, {}, entries) for y in ys])
     body = n.Compound(xPos=n.Int(0), zPos=n.Int(0))
     body["status" if version >= 5116 else "Status"] = n.String("minecraft:full" if version >= 2800 else "full")
     if version < 2800:
@@ -123,16 +165,20 @@ def materials(version):
     buf = io.BytesIO()
     n.File(dict(body, DataVersion=n.Int(version))).write(buf)
     before, after = {}, {}
-    for pos, name, props, _ in layout():
+    for pos, name, props, _ in entries:
         # Let the game's data fixer derive the full states from numeric metadata.
+        if version < 2730 and name.endswith("_wall"):
+            props = {k: ("low" if v == "true" else "none") if k in FACING else v for k, v in props.items()}
         before[pos] = ("minecraft:" + name, props if version != 1343 else {})
         after[pos] = ("minecraft:" + rules[name], before[pos][1])
-    assert len(before) == 706
+    expected = {1343: 706, 1631: 1640, 2230: 1640, 2730: 2160, 3465: 2160, 4189: 2160, 5141: 2448}
+    assert len(before) == len(entries) == expected[version], (version, len(before), len(entries))
     return bytes(fixture(buf.getvalue(), 0, 0)), rules, before, after
 
 
 def verify(exe, root, version):
     source, rules, before, _ = materials(version)
+    entries = list(layout(version))
     world = root / "source"
     (world / REGION).parent.mkdir(parents=True)
     (world / REGION).write_bytes(source)
@@ -146,9 +192,9 @@ def verify(exe, root, version):
         chunk = parse(updated[2])
         body = chunk.get("Level", chunk)
         sections = {int(s["Y"]): s for s in body.get("Sections", body.get("sections"))}
-        assert set(sections) == {0, 1, 2}
+        assert set(sections) == {pos[1] // 16 for pos in before}
         for y, actual in sections.items():
-            wanted = make_section(version, y, expected)
+            wanted = make_section(version, y, expected, entries)
             if version == 1343:
                 for key in ("Blocks", "Data"):
                     assert actual[key].tobytes() == wanted[key].tobytes(), (version, label, y, key)
@@ -160,7 +206,7 @@ def verify(exe, root, version):
                     raise AssertionError((version, label, y, i, got[i], want[i]))
         world = dst
     assert (root / "source" / REGION).read_bytes() == source
-    print(f"DataVersion {version} changed and restored {len(before)} blocks across three sections")
+    print(f"DataVersion {version} changed and restored {len(before)} blocks across {len(sections)} sections")
 
 
 def public_region(exe, root, fixture_path, digest, region):
@@ -171,19 +217,28 @@ def public_region(exe, root, fixture_path, digest, region):
     src, dst = root / "source", root / "edited"
     (src / region).parent.mkdir(parents=True)
     (src / region).write_bytes(data)
-    rules = replacements()
+    rules = replacements(3465)
+    rules.update(smooth_stone_slab="quartz_slab", prismarine_brick_slab="quartz_slab",
+                 mossy_stone_brick_slab="stone_brick_slab", mossy_stone_brick_wall="cobblestone_wall")
     for old, new in list(rules.items()):
         if old in LOGS:
             rules[old.replace("_log", "_wood")] = new.replace("_log", "_wood")
+    if region.name == "r.11.-5.mca":
+        # Preserve the whole-region negative control before editing the oak fences.
+        control = root / "unmatched"
+        other = ",".join(f"{k}={v}" for k, v in rules.items() if k != "oak_fence")
+        run(exe, "-m", "change", "-w", src, "-o", control, "--fields", f'ReplaceBlocks="{other}"')
+        assert list(records(control / region)) == list(records(src / region))
     fields = ",".join(f"{old}={new}" for old, new in rules.items())
     run(exe, "-m", "change", "-w", src, "-o", dst, "--fields", f'ReplaceBlocks="{fields}"')
     assert (src / region).read_bytes() == data
     names = {"minecraft:" + old: "minecraft:" + new for old, new in rules.items()}
     expected = {
-        "r.0.0.mca": (27, dict(log=405, stairs=132, door=2, trapdoor=11)),
-        "r.8.-9.mca": (310, dict(log=2849, stairs=402, gate=18, trapdoor=64)),
-        # No matching materials, so every compressed chunk is a control.
-        "r.11.-5.mca": (0, {}),
+        "r.0.0.mca": (40, dict(log=405, stairs=132, door=2, trapdoor=11, fence=202, wall=19,
+                              slab_bottom=19, slab_top=3)),
+        "r.8.-9.mca": (484, dict(log=2849, stairs=402, gate=18, trapdoor=64, fence=4225,
+                                 slab_bottom=8573, slab_top=40, slab_double=978)),
+        "r.11.-5.mca": (176, dict(fence=3535)),
     }
     counts = Counter()
     changed = 0
@@ -201,10 +256,14 @@ def public_region(exe, root, fixture_path, digest, region):
             if any(state["Name"] in names for state in palette):
                 values, amounts = np.unique(palette_values(a), return_counts=True)
                 for value, amount in zip(values, amounts):
-                    name = json.loads(value)["Name"]
+                    state = json.loads(value)
+                    name = state["Name"]
                     if name in names:
                         touched = True
-                        counts[name.split("_")[-1]] += int(amount)
+                        kind = name.rsplit("_", 1)[-1]
+                        if kind == "slab":
+                            kind += "_" + state["Properties"]["type"]
+                        counts[kind] += int(amount)
                 for state in palette:
                     if state["Name"] in names:
                         state["Name"] = n.String(names[state["Name"]])
@@ -218,35 +277,55 @@ def public_region(exe, root, fixture_path, digest, region):
     print(f"{region.name} verified {sum(counts.values())} replacements across {changed} chunks {dict(counts)}")
 
 
-def compare_doors(root, jar, version):
-    """Measure preservation for one rule on a separate, disposable Java input."""
+def compare_materials(exe, root, jar, version):
+    """Run identical rules on two disposable copies. Java edits its input in place."""
     original, _, before, _ = materials(version)
-    path = root / REGION
-    path.parent.mkdir(parents=True)
-    path.write_bytes(original)
-    run("java", "-jar", jar, "-m", "change", "-w", root, "--fields", 'ReplaceBlocks="oak_door=birch_door"')
-    record, = records(path)
-    doc = parse(record[2])
-    body = doc.get("Level", doc)
-    sections = {int(s["Y"]): s for s in body.get("Sections", body.get("sections"))}
-    if version != 1343:
-        sections = {y: palette_values(s) for y, s in sections.items() if y in (0, 1)}
-    changed, kept = 0, 0
-    for pos, name, _, meta in layout():
-        if name != "oak_door":
-            continue
-        x, y, z = pos
-        section = sections[y // 16]
-        i = (y % 16) * 256 + z * 16 + x
-        if version == 1343:
-            changed += (int(section["Blocks"][i]) & 255) == DOORS["birch_door"]
-            kept += ((int(section["Data"][i // 2]) >> (4 * (i % 2))) & 15) == meta
+    rules = {"oak_door": "birch_door"}
+    if version == 3465:
+        rules.update(oak_slab="birch_slab", oak_fence="spruce_fence",
+                     glass_pane="blue_stained_glass_pane", cobblestone_wall="mossy_cobblestone_wall")
+    changes = ",".join(f"{a}={b}" for a, b in rules.items())
+    fields = f'ReplaceBlocks="{changes}"'
+    for app in ("Java", "Rust"):
+        src = root / app
+        path = src / REGION
+        path.parent.mkdir(parents=True)
+        path.write_bytes(original)
+        if app == "Java":
+            run("java", "-jar", jar, "-m", "change", "-w", src, "--fields", fields)
         else:
-            state = json.loads(section[i])
-            changed += state["Name"] == "minecraft:birch_door"
-            kept += state.get("Properties") == before[pos][1]
-    assert changed == 64, (version, changed)
-    print(f"Java {version} converted {changed} door halves and retained {kept} matching states")
+            dst = root / "output"
+            run(exe, "-m", "change", "-w", src, "-o", dst, "--fields", fields)
+            assert path.read_bytes() == original
+            path = dst / REGION
+        record, = records(path)
+        doc = parse(record[2])
+        body = doc.get("Level", doc)
+        sections = {int(s["Y"]): s for s in body.get("Sections", body.get("sections"))}
+        if version != 1343:
+            sections = {y: palette_values(s) for y, s in sections.items()}
+        counts, kept = Counter(), Counter()
+        for pos, name, _, meta in layout(version):
+            if name not in rules:
+                continue
+            x, y, z = pos
+            section = sections[y // 16]
+            i = (y % 16) * 256 + z * 16 + x
+            if version == 1343:
+                assert int(section["Blocks"][i]) & 255 == DOORS[rules[name]]
+                matches = (int(section["Data"][i // 2]) >> (4 * (i % 2))) & 15 == meta
+            else:
+                state = json.loads(section[i])
+                assert state["Name"] == "minecraft:" + rules[name], (app, version, pos, state)
+                matches = state.get("Properties") == before[pos][1]
+            counts[name] += 1
+            kept[name] += int(matches)
+        assert counts["oak_door"] == 64
+        assert sum(counts.values()) == (64 if version == 1343 else 457)
+        print(f"{app} {version} retained properties: " +
+              ", ".join(f"{name} {kept[name]}/{count}" for name, count in counts.items()))
+        if app == "Rust":
+            assert counts == kept, (counts, kept)
 
 
 if __name__ == "__main__":
@@ -254,7 +333,7 @@ if __name__ == "__main__":
         raise RuntimeError("Run with assertions enabled")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=Path)
-    parser.add_argument("--jar", type=Path, help="Compare an oak door conversion with MCA Selector 2.9")
+    parser.add_argument("--jar", type=Path, help="Compare the same material changes with MCA Selector 2.9")
     parser.add_argument("--fastanvil", type=Path, help="Pinned FastAnvil 1.19.4 region")
     parser.add_argument("--rust-anvil", type=Path, help="Pinned rust-anvil assets directory")
     args = parser.parse_args()
@@ -263,7 +342,7 @@ if __name__ == "__main__":
             verify(args.exe.resolve(), Path(tmp) / str(version), version)
         if args.jar:
             for version in (1343, 3465):
-                compare_doors(Path(tmp) / f"java-{version}", args.jar.resolve(), version)
+                compare_materials(args.exe.resolve(), Path(tmp) / f"paired-{version}", args.jar.resolve(), version)
         if args.fastanvil:
             public_region(args.exe.resolve(), Path(tmp) / "fastanvil", args.fastanvil, SHA256, REGION)
         if args.rust_anvil:

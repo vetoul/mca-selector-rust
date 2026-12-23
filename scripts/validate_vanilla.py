@@ -594,7 +594,7 @@ def fastanvil(root, exe, fixture, command):
 
     # Use disjoint selections so both numeric identifiers survive the second edit.
     current = root / "gold"
-    for parity, number, target in [(0, 47, "ocean"), (1, 182, "biomes")]:
+    for parity, number, target in [(0, 47, "ocean"), (1, 182, "edited")]:
         scope = root / f"{number}.csv"
         chosen = [i for i in slots if i % 2 == parity]
         assert chosen
@@ -611,6 +611,27 @@ def fastanvil(root, exe, fixture, command):
     assert edited.read_bytes() == before
 
 
+def rust_anvil(root, exe, assets, command):
+    """Compare actual building materials on the complete, modern rust-anvil region."""
+    from validate_rust_anvil import SAMPLES, stage_sample
+
+    sample = next(row for row in SAMPLES if row[:2] == (8, -9))
+    source = root / "input"
+    relative, _ = stage_sample(assets, source, *sample)
+    original = (source / relative).read_bytes()
+    slots = [i for i, _, raw in records(source / relative) if parse(raw)["Status"] == "minecraft:full"]
+    assert slots == list(range(1024))
+    (root / "full.txt").write_text("".join(f"{i}\n" for i in slots), encoding="ascii")
+    fields = 'ReplaceBlocks="smooth_stone_slab=quartz_slab,prismarine_brick_slab=quartz_slab,oak_fence=spruce_fence"'
+    run(exe, "-m", "change", "-w", source, "--fields", fields, "-o", root / "edited")
+    edited = root / "edited" / relative
+    before = edited.read_bytes()
+    log = run_client(root, [*command, "--rust-anvil"])
+    assert "rust-anvil verified 1024 chunks, 13816 replacements" in log
+    assert (source / relative).read_bytes() == original == (assets / relative.name).read_bytes()
+    assert edited.read_bytes() == before
+
+
 def verify(args):
     cp = classpath(args.minecraft, args.version)
     java = shutil.which(args.java)
@@ -622,6 +643,8 @@ def verify(args):
         root = Path(tmp)
         if args.fastanvil:
             return fastanvil(root, args.exe.resolve(), args.fastanvil, command)
+        if args.rust_anvil:
+            return rust_anvil(root, args.exe.resolve(), args.rust_anvil, command)
         player = generate_player(root)
         generate_entities(root, args.exe.resolve())
         generate_listeners(root, args.exe.resolve())
@@ -656,7 +679,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=Path)
     parser.add_argument("minecraft", type=Path, help="Game folder containing versions and libraries")
-    parser.add_argument("--fastanvil", type=Path, help="Run the pinned 1.19.4 region check instead of generated cases")
+    fixture = parser.add_mutually_exclusive_group()
+    fixture.add_argument("--fastanvil", type=Path, help="Run the pinned 1.19.4 region check instead of generated cases")
+    fixture.add_argument("--rust-anvil", type=Path, help="Use the pinned rust-anvil assets to check slab and fence edits")
     parser.add_argument("--version", choices=CLIENT_SHA256, default="26.3")
     parser.add_argument("--java", default="java", help="Path to java from a JDK 25 installation")
     verify(parser.parse_args())
