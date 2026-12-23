@@ -310,6 +310,61 @@ impl Span {
     }
 }
 
+// The 1.13 table includes a block if *any* state stops light. In the
+// game a thin snow layer does not, and most waterloggable blocks need
+// water to do so. Slabs and stairs stop light even when dry.
+fn light_113(id: &str, state: &Value, mut flags: u8) -> u8 {
+    const LIGHT: u8 = 1 << 4;
+    if flags & LIGHT == 0 || id.ends_with("_slab") || id.ends_with("_stairs") {
+        return flags;
+    }
+    let property = |key| {
+        properties(state)
+            .and_then(|p| get(p, key))
+            .and_then(Value::as_str)
+    };
+    if id == "minecraft:snow" {
+        return if property("layers") == Some("8") {
+            flags
+        } else {
+            flags & !LIGHT
+        };
+    }
+    // Replacements may specify only a block name. Corals and conduits
+    // default to wet. The ladder also needs water for its motion heights.
+    let dry = match property("waterlogged") {
+        Some("false") => true,
+        Some("true") => false,
+        _ => {
+            id.ends_with("_fence")
+                || id.ends_with("_trapdoor")
+                || id.ends_with("_glass_pane")
+                || matches!(
+                    id,
+                    "minecraft:chest"
+                        | "minecraft:trapped_chest"
+                        | "minecraft:ender_chest"
+                        | "minecraft:sign"
+                        | "minecraft:wall_sign"
+                        | "minecraft:ladder"
+                        | "minecraft:glass_pane"
+                        | "minecraft:iron_bars"
+                        | "minecraft:cobblestone_wall"
+                        | "minecraft:mossy_cobblestone_wall"
+                )
+        }
+    };
+    if dry {
+        flags &= !LIGHT;
+        if id == "minecraft:ladder" {
+            flags &= !MOTION;
+        }
+    }
+    flags
+}
+
+const MOTION: u8 = (1 << 2) | (1 << 3);
+
 fn classify(state: &Value, column: usize) -> Result<u8> {
     let id = name(state).context("missing block ID")?;
     // The source lists only blocks that affect at least one heightmap.
@@ -329,7 +384,9 @@ fn classify(state: &Value, column: usize) -> Result<u8> {
     // the no-leaves predicate also counts the water in waterlogged leaves.
     const SURFACE: u8 = 1;
     const FLOOR: u8 = 1 << 1;
-    const MOTION: u8 = (1 << 2) | (1 << 3);
+    if TABLE.versions[column] == 1484 {
+        flags = light_113(id, state, flags);
+    }
     let non_solid = flags & (SURFACE | FLOOR) == SURFACE;
     let leaves = flags == 0b0111;
     if non_solid || (leaves && TABLE.versions[column] >= 4998) {
@@ -477,6 +534,40 @@ mod tests {
             let state = nbt!({"":name});
             let column = TABLE.versions.binary_search(&5009).unwrap();
             assert_eq!(classify(&state, column)?, mask, "{id}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn light_blocking_depends_on_the_saved_113_state() -> Result<()> {
+        let column = TABLE.versions.binary_search(&1484).unwrap();
+        for layers in 1..=8 {
+            let snow = nbt!({"Name":"minecraft:snow","Properties":{"layers":layers.to_string()}});
+            assert_eq!(classify(&snow, column)?, if layers == 8 { 17 } else { 1 });
+        }
+        for (name, default, dry, wet) in [
+            ("ladder", 1, 1, 29),
+            ("oak_fence", 15, 15, 31),
+            ("glass_pane", 15, 15, 31),
+            ("trapped_chest", 15, 15, 31),
+            ("iron_trapdoor", 15, 15, 31),
+            ("oak_slab", 31, 31, 31),
+            ("quartz_stairs", 31, 31, 31),
+            ("tube_coral", 29, 1, 29),
+            ("dead_tube_coral", 31, 15, 31),
+            ("conduit", 31, 15, 31),
+            ("sea_pickle", 13, 1, 13),
+        ] {
+            let id = format!("minecraft:{name}");
+            assert_eq!(
+                classify(&nbt!({"Name":id.clone()}), column)?,
+                default,
+                "{name}"
+            );
+            for (value, mask) in [("false", dry), ("true", wet)] {
+                let state = nbt!({"Name":id.clone(), "Properties":{"waterlogged":value}});
+                assert_eq!(classify(&state, column)?, mask, "{name} {value}");
+            }
         }
         Ok(())
     }

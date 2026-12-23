@@ -97,6 +97,8 @@ Run `cargo test --release --locked --test tags` to exercise the single-chunk edi
 
 ## Block edits and Minecraft compatibility
 
+Run `python scripts/validate_heights_113.py PATH_TO_CLI PATH_TO_1.13.2_CLIENT_JAR CLASSPATH` for Minecraft 1.13.2. Use a JDK with source-file launching, NumPy, nbtlib and an absolute classpath with the dependencies listed for the 1.12.2 registry check, plus DataFixerUpper 1.0.19 and Brigadier 1.0.14. The helper checks the client digest and evaluates its five height predicates in a temporary folder. The verifier reads the vanilla leaves tag from that client because registry startup alone skips data packs. It places each of 8,599 states and 598 name-only defaults above a stone floor and checks the resulting packed heights, remaining NBT, timestamps and second repair.
+
 For an optional game-format check, install an unmodified Minecraft Java Edition client locally. The verifier defaults to 26.3. Append `--version 26.4` or `--version 26.4.1` to test either newer client. Use JDK 25, Python 3.11 or newer, nbtlib, NumPy and Pillow. Point the command at the installation directory containing `versions` and `libraries`. The game files stay local.
 
 ```powershell
