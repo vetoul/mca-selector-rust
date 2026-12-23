@@ -6,6 +6,30 @@ On Windows, the PowerShell benchmarks now read [peak working set](https://learn.
 
 The current `benchmark.ps1` passes both `-Threads` and `-WriteThreads` to each program in every mode. Earlier versions set the writer count for field edits and chunk exports. Selection and image tests used the applications’ defaults, both four writers on this PC.
 
+## Replacing blocks in large palettes after Preview 19
+
+A single block ID can have many states, such as redstone wire with different connections and power levels. The editor now looks up complete states and compares their NBT before merging them. States that contain empty lists keep separate entries so the saved element types survive.
+
+The table shows median elapsed time for a `stone=dirt` edit in one generated 4,096-block section. Both Rust builds used `cargo build --release --locked --no-default-features`. Every launch included startup and writing the result. Each process used one worker and one writer on the same Windows PC. Java 2.9 used JDK 24.0.2 with a 512 MiB heap limit and edited a fresh copy in place. Rust read the same input bytes and saved a new copy.
+
+| States in the input | [Rust fa148e8](https://github.com/vetoul/mca-selector-rust/commit/fa148e82d459850f5a11fc2922ac1333173cd631) | [Rust 7efbb34](https://github.com/vetoul/mca-selector-rust/commit/7efbb34a313559f8297c3fc911ece50c403705d6) | Java 2.9 |
+| --- | ---: | ---: | ---: |
+| 16, synthetic sensors and stone | 45.74 ms | 46.32 ms | 1,560.77 ms |
+| 973, redstone wire and stone | 141.06 ms | 63.05 ms | 1,629.34 ms |
+| 4,094, synthetic sensors and stone | 1,201.82 ms | 100.39 ms | 1,701.15 ms |
+
+Each row includes 12 timed runs per build across two sessions. Each session began with a warmup per program and used all six launch orders. An independent reader checked every position and property after each run. For the largest palette, median peak working sets were 14.24 MiB, 14.19 MiB and 173.84 MiB respectively. The small sample showed no clear speed change. The new Rust build was about 2.2× faster than the previous build for the wire sample and 12× faster for the largest palette.
+
+These are single-section CLI timings on a shared PC. Startup can dominate a short edit. All samples were retained, including a 2,462 ms run in the new build on the largest palette (range 64–2,462 ms) and an 8,535 ms Java wire edit. The median does not predict worst-case latency or full-world throughput.
+
+Two additional cases checked correctness only. Both Rust builds passed on both attempts. Java 2.9 left four stone positions unchanged with a 1,297-state, 11-bit palette. With all 4,096 slots occupied, its output contained a block index outside the palette. Neither case contributes to the timing table.
+
+Run the following twice with distinct CSV paths to repeat the comparison. It needs Python 3.10+, NumPy and nbtlib. All world files are temporary.
+
+```powershell
+python scripts/benchmark_palettes.py PREVIOUS_CLI CURRENT_CLI MCA_SELECTOR_2.9.jar results.csv
+```
+
 ## Large selection files after Preview 19
 
 The editor now reads numeric coordinates directly from the CSV file buffer. Rows split across buffers and rows with extra whitespace use the existing text parser. Both paths check the coordinates against the named region.
