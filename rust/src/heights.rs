@@ -171,6 +171,7 @@ enum StoredMaps {
     #[default]
     Uninitialized,
     Runtime,
+    BeforeLight,
     LegacyArray,
 }
 
@@ -182,7 +183,19 @@ impl StoredMaps {
             Some(Value::Compound(maps))
                 if maps.keys().any(|name| NAMES.contains(&name.as_str())) =>
             {
-                Self::Runtime
+                // In 1.13 the four terrain maps may be present before
+                // lighting starts, even within the same saved status.
+                if version < 1901
+                    && !maps.contains_key("LIGHT_BLOCKING")
+                    && matches!(
+                        Self::status(tags, version),
+                        Some("base" | "carved" | "liquid_carved" | "decorated")
+                    )
+                {
+                    Self::BeforeLight
+                } else {
+                    Self::Runtime
+                }
             }
             None if (1484..2834).contains(&version)
                 && matches!(tags.get("HeightMap"), Some(Value::IntArray(_)))
@@ -194,20 +207,25 @@ impl StoredMaps {
         }
     }
 
+    fn status(tags: &Tags, version: i64) -> Option<&str> {
+        let status = tags.get(crate::chunk_status::key(version))?.as_str()?;
+        Some(status.strip_prefix("minecraft:").unwrap_or(status))
+    }
+
     // Status alone is insufficient across versions. Some early chunks
     // have live heights, others only have the original generation snapshots.
     fn awaiting_generation(self, tags: &Tags, version: i64) -> bool {
         if self != Self::Uninitialized {
             return false;
         }
-        let Some(status) = tags
-            .get(crate::chunk_status::key(version))
-            .and_then(Value::as_str)
-        else {
+        let Some(status) = Self::status(tags, version) else {
             return false;
         };
+        if version < 1901 && matches!(status, "base" | "carved" | "liquid_carved") {
+            return true;
+        }
         matches!(
-            status.strip_prefix("minecraft:").unwrap_or(status),
+            status,
             "empty"
                 | "structure_starts"
                 | "structure_references"
@@ -246,6 +264,11 @@ impl Span {
             None => None,
             Some(Value::ByteArray(b)) if b.len() == 256 => None,
             Some(Value::IntArray(b)) if b.len() == 256 && version < 2203 => None,
+            Some(Value::IntArray(b))
+                if b.is_empty() && crate::legacy::biome_placeholder(tags, version) =>
+            {
+                None
+            }
             Some(Value::IntArray(b))
                 if (64..=64 * 256).contains(&b.len()) && b.len().is_multiple_of(64) =>
             {
@@ -482,7 +505,7 @@ fn rebuild(tags: &mut Tags, span: Span, explicit: bool) -> Result<bool> {
     }
     let bits = (i32::BITS - height.leading_zeros()) as usize;
     let mut enabled = 0b01110;
-    if version < 1901 {
+    if version < 1901 && span.stored != StoredMaps::BeforeLight {
         enabled |= 1 << 4;
     }
     if version >= 1503 {

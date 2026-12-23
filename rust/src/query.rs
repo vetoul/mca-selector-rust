@@ -437,10 +437,21 @@ impl<'a> Record<'a> {
     }
     fn grid(&self) -> Option<&Value> {
         if let Some(p) = &self.palettes {
-            p.grid.as_ref()
-        } else {
-            self.body().and_then(|v| get(v, "Biomes"))
+            return p.grid.as_ref();
         }
+        let Value::Compound(body) = self.body()? else {
+            return None;
+        };
+        let grid = body.get("Biomes")?;
+        if matches!(grid, Value::IntArray(ids) if ids.is_empty()) {
+            let version = get(self.root.as_deref()?, "DataVersion")
+                .and_then(Value::as_i64)
+                .unwrap_or_default();
+            if crate::legacy::biome_placeholder(body, version) {
+                return None;
+            }
+        }
+        Some(grid)
     }
     fn entries(&self) -> &[Value] {
         list(

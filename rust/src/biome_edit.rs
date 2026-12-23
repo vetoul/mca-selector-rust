@@ -46,7 +46,8 @@ fn byte_id(id: i32) -> Result<i8> {
 }
 
 fn numeric(body: &mut Tags, version: i64, name: &str, force: bool) -> Result<bool> {
-    if !force && !body.contains_key("Biomes") {
+    let placeholder = legacy::biome_placeholder(body, version);
+    if !force && (placeholder || !body.contains_key("Biomes")) {
         return Ok(false);
     }
     let id = legacy::biome_id(name).context("Unknown numeric biome ID")?;
@@ -65,6 +66,9 @@ fn numeric(body: &mut Tags, version: i64, name: &str, force: bool) -> Result<boo
                 return Ok(false);
             }
             ids.fill(value);
+        }
+        Some(Value::IntArray(ids)) if placeholder => {
+            *ids = IntArray::new(vec![id; 256]);
         }
         None => {
             let array = if version < 1466 {

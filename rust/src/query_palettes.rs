@@ -232,6 +232,11 @@ impl<'a> Palettes<'a> {
         };
         self.pending =
             crate::chunk_status::pending(self.version, body.status.as_ref().map(Name::as_str));
+        // Empty legacy columns require the exact Level.Status and Sections
+        // tags. Decode that rare layout in full without expanding this projection.
+        if matches!(&body.grid, Some(Value::IntArray(ids)) if ids.is_empty()) {
+            return None;
+        }
         self.grid = body.grid;
         self.lists = collect(body.entities, body.blocks, body.proto);
         Some(body.sections.unwrap_or_default())

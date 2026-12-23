@@ -104,6 +104,87 @@ def check_trees(rust, world, region, raw):
     return total
 
 
+def check_generation(rust, java, world, region, raw):
+    """In 1.13.2 neighboring chunks can be at different generation stages."""
+    from validate_heights_113 import packed
+
+    def unpack(words, bits, count):
+        # Pre-1.16 values may straddle a word boundary.
+        data = np.frombuffer(np.asarray(words, dtype="<i8").tobytes(), dtype=np.uint8)
+        bits_le = np.unpackbits(data, bitorder="little")[:count * bits].reshape(count, bits)
+        return bits_le @ (1 << np.arange(bits))
+
+    fixed, again = world.parent / "fixed", world.parent / "again"
+    for src, dst in ((world, fixed), (fixed, again)):
+        run(*rust, "-m", "change", "-w", src, "-o", dst, "--fields", "FixHeightmaps=true")
+    result = {i: (stamp, record) for i, stamp, record in records(fixed / region)}
+    assert raw.keys() == result.keys()
+    assert result == {i: (stamp, record) for i, stamp, record in records(again / region)}
+    empty, forest, changed, columns = set(), set(), 0, 0
+    for i, (stamp, record) in raw.items():
+        assert result[i][0] == stamp
+        expected = parse(record)
+        level = expected["Level"]
+        if 4 in np.asarray(level["Biomes"]):
+            forest.add(i)
+        if level["Status"] == "empty":
+            assert not level["Sections"] and len(level["Biomes"]) == 0
+            empty.add(i)
+        if level["Status"] != "postprocessed":
+            # Includes generation-only maps, four live maps before lighting,
+            # complete maps and the three empty structure placeholders.
+            assert raw[i] == result[i], i
+            continue
+        # This fixture has trees extending above the stored light heights.
+        # Derive the missing canopy from the untouched palette and indices.
+        maps = level["Heightmaps"]
+        old = unpack(maps["LIGHT_BLOCKING"], 9, 256)
+        tops = old.copy()
+        for section in level["Sections"]:
+            palette = section.get("Palette", [])
+            leaves = [n for n, state in enumerate(palette) if state["Name"].endswith("_leaves")]
+            if not leaves:
+                continue
+            indices = unpack(section["BlockStates"], max(4, (len(palette) - 1).bit_length()), 4096)
+            pos, = np.nonzero(np.isin(indices, leaves))
+            np.maximum.at(tops, pos % 256, int(section["Y"]) * 16 + pos // 256 + 1)
+        if np.array_equal(old, tops):
+            assert raw[i] == result[i], i
+            continue
+        columns += np.count_nonzero(old != tops)
+        changed += 1
+        maps["LIGHT_BLOCKING"] = packed(tops, 9)
+        assert canonical(expected) == canonical(parse(result[i][1])), i
+    assert (len(empty), changed, columns) == (3, 22, 229)
+
+    assert len(forest) == 135
+    for label, cmd in (("rust", rust), ("java", java)):
+        if not cmd:
+            continue
+        # A negated membership filter also includes unoccupied region slots.
+        for op, wanted in (("contains", forest), ("!contains", set(range(1024)) - forest)):
+            out = world.parent / f"{label}-{op}.csv"
+            run(*cmd, "-m", "select", "-w", world, "-q", f"Biome {op} forest", "-o", out,
+                "--process-threads", "1")
+            expected = {f"-1;-1;{i % 32 - 32};{i // 32 - 32}" for i in wanted}
+            assert sorted(out.read_text().splitlines()) == sorted(expected), (label, op)
+
+    for force in (False, True):
+        out = world.parent / ("forced" if force else "biomes")
+        run(*rust, "-m", "change", "-w", world, "-o", out, "--fields", "Biome=desert",
+            *(["--force"] if force else []))
+        edited = {i: (stamp, record) for i, stamp, record in records(out / region)}
+        assert raw.keys() == edited.keys()
+        for i, (stamp, record) in raw.items():
+            if i in empty and not force:
+                assert raw[i] == edited[i]
+                continue
+            expected = parse(record)
+            expected["Level"]["Biomes"] = nbt.IntArray([2] * 256)
+            assert edited[i][0] == stamp and canonical(expected) == canonical(parse(edited[i][1])), i
+    print(f"Verified {len(empty)} empty chunks, {columns} canopy heights and both biome edits")
+
+
 def check(folder, sample, rust, java):
     original = sample.read_bytes()
     blob = hashlib.sha1(f"blob {len(original)}\0".encode() + original).hexdigest()
@@ -143,6 +224,8 @@ def check(folder, sample, rust, java):
         image = render(cmd, folder, name, scope, world)
         assert hashlib.sha256(image).hexdigest() == digest, (sample, name, "different pixels")
     tree_counts = {"1.8.9": 56_742, "1.9": 7_545, "1.11.2": 3_099, "1.12.2": 26_465}
+    if sample.parent.name == "1.13.2":
+        check_generation(rust, java, world, region, raw)
     if sample.parent.name in tree_counts:
         # These numeric chunks already contain the original light heights.
         # A repair must be a no-op, including snowy columns in 1.11.2.

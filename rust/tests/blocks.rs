@@ -806,6 +806,78 @@ fn heightmaps_pack_all_columns_and_distinguish_fluids_and_leaves() -> Result<()>
 }
 
 #[test]
+fn early_113_heights_follow_the_maps_already_started_by_generation() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    for (i, (status, live, light, want_live, want_light)) in [
+        ("base", false, false, false, false),
+        ("carved", false, false, false, false),
+        ("liquid_carved", false, false, false, false),
+        ("liquid_carved", true, false, true, false),
+        ("decorated", true, false, true, false),
+        ("decorated", true, true, true, true),
+        ("postprocessed", true, false, true, true),
+        ("fullchunk", false, false, true, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let src = temp.path().join(format!("source-{i}"));
+        let mut maps = nbt!({"WORLD_SURFACE_WG":[L;8],"OCEAN_FLOOR_WG":[L;32]});
+        let Value::Compound(ref mut saved) = maps else {
+            unreachable!()
+        };
+        if live {
+            saved.insert("WORLD_SURFACE".into(), nbt!([L; 0]));
+        }
+        if light {
+            saved.insert("LIGHT_BLOCKING".into(), nbt!([L; 0]));
+        }
+        let terrain = nbt!({"DataVersion":1631,"Level":{"xPos":-1,"zPos":0,"Status":status,
+            "Sections":[{"Y":3i8,"Palette":[{"Name":"minecraft:stone"}],
+                "BlockStates":LongArray::new(vec![0;256])}],"Heightmaps":maps}});
+        store(&src, "region", terrain)?;
+        for (j, (fields, floor)) in [("FixHeightmaps=1", 64), ("ReplaceBlocks=stone=water", 0)]
+            .into_iter()
+            .enumerate()
+        {
+            let dst = temp.path().join(format!("out-{i}-{j}"));
+            edit(&src, &dst, fields)?;
+            let result = read(&dst, "region")?;
+            let maps = get(get(&result, "Level").unwrap(), "Heightmaps").unwrap();
+            assert_eq!(get(maps, "WORLD_SURFACE_WG"), Some(&nbt!([L; 8])));
+            assert_eq!(get(maps, "OCEAN_FLOOR_WG"), Some(&nbt!([L; 32])));
+            for key in [
+                "WORLD_SURFACE",
+                "OCEAN_FLOOR",
+                "MOTION_BLOCKING",
+                "MOTION_BLOCKING_NO_LEAVES",
+            ] {
+                assert_eq!(
+                    get(maps, key).is_some(),
+                    want_live,
+                    "{status} {fields} {key}"
+                );
+                if want_live {
+                    assert_eq!(
+                        column(maps, key, 7, false),
+                        if key == "OCEAN_FLOOR" { floor } else { 64 }
+                    );
+                }
+            }
+            assert_eq!(
+                get(maps, "LIGHT_BLOCKING").is_some(),
+                want_light,
+                "{status} {fields}"
+            );
+            if want_light {
+                assert_eq!(column(maps, "LIGHT_BLOCKING", 255, false), 64);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn repair_skips_early_chunks_until_they_have_runtime_maps() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     for (i, status) in [

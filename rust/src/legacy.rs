@@ -180,6 +180,20 @@ const RENAMED_BIOMES: &[(&str, &[i32])] = &[
     ("jagged_peaks", &[181]),
 ];
 
+/// During 2D integer biome generation Minecraft can save a structure
+/// reference before it has generated any sections or biome columns.
+/// Keep rejecting zero-length arrays in populated or unrelated layouts.
+pub(crate) fn biome_placeholder(tags: &Tags, version: i64) -> bool {
+    (1466..2203).contains(&version)
+        && matches!(tags.get("Biomes"), Some(Value::IntArray(ids)) if ids.is_empty())
+        && matches!(
+            tags.get("Status").and_then(Value::as_str),
+            Some("empty" | "minecraft:empty")
+        )
+        && matches!(tags.get("Sections"), Some(Value::List(rows)) if rows.is_empty())
+        && !tags.contains_key("sections")
+}
+
 pub fn biome_id(name: &str) -> Option<i32> {
     let name = name.strip_prefix("minecraft:").unwrap_or(name);
     name.parse()

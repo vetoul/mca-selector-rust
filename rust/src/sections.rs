@@ -386,6 +386,16 @@ impl Sections {
         ensure!(span.min == other.min, "different dimension minimum heights");
         ensure!(span.grid == other.grid, "incompatible legacy biome grids");
         let (s, d) = (body(source)?, body(dest)?);
+        // A partial import retains destination columns and generation status.
+        // The game has supplied neither terrain nor columns for this placeholder.
+        if layer == "region" && crate::legacy::biome_placeholder(d, other.version) {
+            ensure!(
+                !["Sections", "sections"]
+                    .iter()
+                    .any(|key| matches!(s.get(*key), Some(Value::List(rows)) if !rows.is_empty())),
+                "destination has no biome columns yet. Import the whole chunk instead"
+            );
+        }
         if layer == "region" && span.version >= crate::chunk_status::NOISE_BIOMES {
             section_biomes::align(s, d, span.version)?;
         }

@@ -97,6 +97,7 @@ impl Replacements {
             .named
             .get("minecraft:air")
             .is_none_or(|rule| rule.identity())
+            || crate::legacy::biome_placeholder(body, version)
         {
             return Ok(());
         }

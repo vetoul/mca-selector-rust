@@ -601,6 +601,187 @@ fn biome_lists_use_all_layers_and_preserve_custom_ids() -> Result<()> {
     Ok(())
 }
 
+// The public PrismarineJS 1.13.2 region contains three such chunks, with
+// structures already present but no populated biome grid or terrain.
+fn placeholder(version: i32, status: &str, sections: Vec<Value>, ids: Vec<i32>) -> Value {
+    nbt!({"DataVersion":version, "Level":{"Status":status,"Sections":Value::List(sections),
+        "Biomes":IntArray::new(ids), "Heightmaps":{}, "Structures":{"References":{"Village":[L;3]}}}})
+}
+
+#[test]
+fn unfinished_biome_columns_stay_empty_unless_forced() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let empty = placeholder(1631, "empty", vec![], vec![]);
+    let populated = placeholder(1631, "fullchunk", vec![], vec![1; 256]);
+    let world = write(&tmp.path().join("src"), &[empty.clone(), populated])?;
+    for (predicate, first, second) in [
+        ("contains plains", false, true),
+        ("intersects plains", false, true),
+        ("!contains plains", true, false),
+        ("= plains", false, true),
+        ("!= plains", true, false),
+    ] {
+        for tail in ["", " AND Custom = \"return true\""] {
+            let expr = format!("Biome {predicate}{tail}");
+            let selected = Query::parse(&expr)?.run(&world, None)?;
+            assert_eq!(selected.contains(0, 0), first, "{expr}");
+            assert_eq!(selected.contains(1, 0), second, "{expr}");
+        }
+    }
+    let mut first = Selection::default();
+    first.set(0, 0, true);
+    let original = std::fs::read(world.layers.region.join("r.0.0.mca"))?;
+    for (i, (fields, force)) in [
+        ("Biome=desert", false),
+        ("FixHeightmaps=1", false),
+        ("ReplaceBlocks=stone=dirt", false),
+        ("ReplaceBlocks=air=stone", false),
+        ("Biome=desert", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dst = tmp.path().join(format!("edit-{i}"));
+        apply(
+            &world,
+            &first,
+            Edit::Change(&Changes::parse(fields, force)?),
+            &dst,
+        )?;
+        let edited = World::open(&dst)?;
+        if force {
+            assert_eq!(
+                read(&edited, 0)?,
+                placeholder(1631, "empty", vec![], vec![2; 256])
+            );
+        } else {
+            assert_eq!(read(&edited, 0)?, empty, "{fields}");
+            assert!(
+                std::fs::read(edited.layers.region.join("r.0.0.mca"))? == original,
+                "{fields}"
+            );
+        }
+    }
+    assert!(std::fs::read(world.layers.region.join("r.0.0.mca"))? == original);
+    Ok(())
+}
+
+#[test]
+fn leaving_empty_status_requires_explicit_biome_columns() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let empty = placeholder(1631, "empty", vec![], vec![]);
+    let world = write(&tmp.path().join("src"), std::slice::from_ref(&empty))?;
+    let mut selection = Selection::default();
+    selection.set(0, 0, true);
+    let out = tmp.path().join("out");
+    for (fields, force) in [
+        ("Status=fullchunk", false),
+        ("Status=fullchunk", true),
+        ("Status=fullchunk,Biome=forest", false),
+    ] {
+        let edit = Changes::parse(fields, force)?;
+        let err = apply(&world, &selection, Edit::Change(&edit), &out).unwrap_err();
+        assert!(format!("{err:#}").contains("biome columns"), "{err:#}");
+        assert!(!out.exists());
+    }
+    let edit = Changes::parse("Status=fullchunk,Biome=forest", true)?;
+    apply(&world, &selection, Edit::Change(&edit), &out)?;
+    let result = World::open(&out)?;
+    assert_eq!(
+        read(&result, 0)?,
+        placeholder(1631, "fullchunk", vec![], vec![4; 256])
+    );
+    assert_eq!(read(&world, 0)?, empty);
+    Ok(())
+}
+
+#[test]
+fn partial_import_cannot_add_terrain_to_a_biome_placeholder() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let stone = nbt!({"Y":2i8, "Palette":[{"Name":"minecraft:stone"}],
+        "BlockStates":fastnbt::LongArray::new(vec![0;256])});
+    let chunk = |status: &str, sections: Vec<Value>, ids: Vec<i32>| {
+        nbt!({"DataVersion":1631,"Level":{"xPos":0,"zPos":0,"Status":status,
+            "Sections":Value::List(sections), "Biomes":IntArray::new(ids)}})
+    };
+    let source = write(
+        &tmp.path().join("src"),
+        &[chunk("fullchunk", vec![stone], vec![4; 256])],
+    )?;
+    let dest = write(&tmp.path().join("dst"), &[chunk("empty", vec![], vec![])])?;
+    let file = "r.0.0.mca";
+    let before = std::fs::read(dest.layers.region.join(file))?;
+    let mut selected = Selection::default();
+    selected.set(0, 0, true);
+    let range = mca_selector::sections::Sections::parse("2", 0)?;
+    let paste = |sections| Edit::Paste {
+        structure_links: None,
+        source: &source,
+        offset: (0, 0),
+        destination: None,
+        overwrite: true,
+        sections,
+    };
+    let out = tmp.path().join("result");
+    let err = apply(&dest, &selected, paste(Some(&range)), &out).unwrap_err();
+    assert!(format!("{err:#}").contains("biome columns"), "{err:#}");
+    assert!(!out.exists());
+    apply(&dest, &selected, paste(None), &out)?;
+    let result = World::open(&out)?;
+    assert_eq!(read(&result, 0)?, read(&source, 0)?);
+    assert!(
+        Query::parse("Biome contains forest")?
+            .run(&result, None)?
+            .contains(0, 0)
+    );
+    assert!(std::fs::read(dest.layers.region.join(file))? == before);
+    Ok(())
+}
+
+#[test]
+fn an_empty_integer_array_is_invalid_outside_an_unpopulated_column_chunk() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    for (i, invalid) in [
+        placeholder(1465, "empty", vec![], vec![]),
+        placeholder(2203, "empty", vec![], vec![]),
+        placeholder(1631, "fullchunk", vec![], vec![]),
+        placeholder(1631, "empty", vec![nbt!({"Y":0i8})], vec![]),
+        placeholder(1631, "empty", vec![], vec![0]),
+        nbt!({"DataVersion":1631,"Level":{"Status":"empty","Biomes":IntArray::new(vec![])}}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let bad = write(&tmp.path().join(format!("src-{i}")), &[invalid])?;
+        let mut all = Selection::default();
+        all.set(0, 0, true);
+        for query in [
+            "Biome contains plains",
+            "Biome contains plains AND Custom = \"return true\"",
+        ] {
+            let err = Query::parse(query)?.run(&bad, None).unwrap_err();
+            assert!(
+                format!("{err:#}").contains("invalid numeric biome array"),
+                "{err:#}"
+            );
+        }
+        for (fields, force) in [
+            ("Biome=desert", false),
+            ("Biome=desert", true),
+            ("FixHeightmaps=1", false),
+        ] {
+            let out = tmp.path().join("invalid");
+            let edit = Changes::parse(fields, force)?;
+            assert!(
+                apply(&bad, &all, Edit::Change(&edit), &out).is_err(),
+                "{i} {fields}"
+            );
+            assert!(!out.exists());
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn direct_biome_search_agrees_with_set_evaluation_and_rejects_malformed_arrays() -> Result<()> {
     let tmp = tempfile::tempdir()?;

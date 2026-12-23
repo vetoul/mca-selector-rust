@@ -419,7 +419,16 @@ impl Batch {
         if layer == "region" {
             let supports_status = chunk_status::supported(version, legacy);
             if supports_status && let Some(status) = &self.status {
+                let placeholder = crate::legacy::biome_placeholder(body, version);
                 changed |= status.apply(body, version, self.force, self.retrogen)?;
+                if placeholder && !crate::legacy::biome_placeholder(body, version) {
+                    ensure!(
+                        self.force && self.biome.is_some(),
+                        "chunk {chunk:?} has no biome columns. Supply Biome and --force when changing its status"
+                    );
+                    // The forced biome edit below initializes missing columns.
+                    body.remove("Biomes");
+                }
             }
             if self.fix_status
                 && supports_status
