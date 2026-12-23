@@ -62,6 +62,10 @@ var palette = sections?.get(0)?.getCompoundTag("biomes")?.getListTag("palette");
 return palette != null && palette.contains(StringTag.valueOf("minecraft:plains"));
 ```
 
+Use native `putFloat` or `putDouble` to change the sign of a zero explicitly. The Java 2.9 API gives Groovy the same value for both signs. When a Groovy edit leaves a zero at the same compound key or list index, the editor keeps the original sign. Moving a value to a different path can lose that sign.
+
+These fixes are in source builds after Preview 19. In earlier builds, a Groovy edit can also change the bit pattern of an unrelated NaN. Keep the original save if you work with custom numeric tags.
+
 ## Compatibility with Java scripts
 
 For Java command lines, `--script` aliases the change script in change mode and the filter script elsewhere. The loader accepts the original editor's imports, empty before/after hooks and a single `boolean filter(ChunkData data)`, `void apply(ChunkData data)` or `int get(ChunkData data)` wrapper around a compatible expression. For example, `return data.region().getData().getInt("DataVersion") > 3000;` works in a filter. For scripts using Groovy libraries, shared state or nonempty lifecycle hooks, see [Trusted Groovy scripts](#trusted-groovy-scripts). Native scripts are limited to 64 KiB of UTF-8, 50,000 engine operations per chunk and 1 MiB of edits per script invocation across all layers of a chunk.

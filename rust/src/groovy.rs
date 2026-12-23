@@ -234,6 +234,42 @@ pub(crate) struct Header {
     pub codec: u8,
 }
 
+// Java 2.9 interns float and double zeros, so a negative zero comes back
+// positive even when the script changes an unrelated tag. Keep the source
+// sign for zero at the same path. Visit *all* matching children even when a
+// sibling was added or changed. A no-op keeps the original compressed bytes.
+fn reconcile(old: &Value, new: &mut Value) -> bool {
+    match (old, new) {
+        (Value::Float(a), Value::Float(b)) => {
+            if *a == 0.0 && b.to_bits() == 0 {
+                *b = *a;
+            }
+            a.to_bits() != b.to_bits()
+        }
+        (Value::Double(a), Value::Double(b)) => {
+            if *a == 0.0 && b.to_bits() == 0 {
+                *b = *a;
+            }
+            a.to_bits() != b.to_bits()
+        }
+        (Value::List(a), Value::List(b)) => {
+            let mut changed = a.len() != b.len();
+            for (left, right) in a.iter().zip(b) {
+                changed |= reconcile(left, right);
+            }
+            changed
+        }
+        (Value::Compound(a), Value::Compound(b)) => {
+            let mut changed = a.len() != b.len();
+            for (key, right) in b {
+                changed |= a.get(key).is_none_or(|left| reconcile(left, right));
+            }
+            changed
+        }
+        (a, b) => a != b,
+    }
+}
+
 fn check_coordinates(layer: &str, old: &Value, new: &Value) -> Result<()> {
     use crate::query::get;
     let unchanged = match layer {
@@ -499,13 +535,13 @@ impl Worker {
             );
             let mut bytes = vec![0; len];
             self.rx.read_exact(&mut bytes)?;
-            let new: Value = fastnbt::from_bytes(&bytes)?;
+            let mut new: Value = fastnbt::from_bytes(&bytes)?;
             ensure!(
                 matches!(new, Value::Compound(_)),
                 "Invalid script output root"
             );
             check_coordinates(layer, &old, &new)?;
-            let dirty = old != new || header.codec != codec[0];
+            let dirty = reconcile(&old, &mut new) || header.codec != codec[0];
             header.codec = codec[0];
             *out = Some((new, dirty));
         }
@@ -760,6 +796,27 @@ pub fn filter_script(
 mod tests {
     use super::*;
     use fastnbt::{IntArray, nbt};
+
+    #[test]
+    fn preserve_zero_signs_after_edits_and_compare_nan_payloads() {
+        let f = f32::from_bits(0x7fc12345);
+        let d = f64::from_bits(0xfff80000000abcde);
+        let original = nbt!({"list":[f, -0.0f32],"nested":{"values":[d,-0.0f64]}});
+        let mut copy = nbt!({"list":[f, 0.0f32],"nested":{"values":[d,0.0f64]}});
+        assert!(!reconcile(&original, &mut copy));
+        let mut changed = nbt!({"list":[f, 0.0f32, 2.0f32],
+            "nested":{"values":[d,0.0f64]}, "extra":1});
+        assert!(reconcile(&original, &mut changed));
+        assert!(crate::nbt_wire::same_tags(&original, &copy));
+        let expected = nbt!({"list":[f, -0.0f32, 2.0f32],
+            "nested":{"values":[d,-0.0f64]}, "extra":1});
+        assert!(crate::nbt_wire::same_tags(&expected, &changed));
+        assert!(reconcile(&Value::Float(f), &mut Value::Float(f32::NAN)));
+        assert!(reconcile(&Value::Double(d), &mut Value::Double(f64::NAN)));
+        let mut replaced = Value::Double(0.5);
+        assert!(reconcile(&Value::Double(-0.0), &mut replaced));
+        assert_eq!(replaced, Value::Double(0.5));
+    }
 
     #[test]
     fn optional_view_precedes_the_script_in_java_data_stream_order() {

@@ -148,7 +148,10 @@ impl Node {
             return Err("Changes require a compound".into());
         };
         let changed = if let Some(value) = value {
-            if tags.get(key) == Some(&value) {
+            if tags
+                .get(key)
+                .is_some_and(|old| crate::nbt_wire::same_tags(old, &value))
+            {
                 false
             } else {
                 tags.insert(key.into(), value);

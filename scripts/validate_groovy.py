@@ -96,6 +96,72 @@ def generate(world):
         (world / layer / REGION.name).write_bytes(body)
 
 
+def check_float_bits(root, trusted):
+    """Compare IEEE bits on each layer, including a list of compounds."""
+    negative_zero = bytes.fromhex("80000000 8000000000000000")
+    nan = bytes.fromhex("7fc12345 fff80000000abcde")
+    other_nan = bytes.fromhex("7fc24680 7ff8000000012345")
+    cases = [negative_zero, nan, nan, nan, negative_zero, negative_zero]
+    src, out = root / "numbers", root / "edited numbers"
+    raw = bytearray(8192)
+    for x, bits in enumerate(cases):
+        f, d = struct.unpack(">fd", bits)
+        fields = dict(f=nbt.Float(f), d=nbt.Double(d))
+        doc = nbt.File(dict(DataVersion=nbt.Int(3465), xPos=nbt.Int(x), zPos=nbt.Int(0),
+                            Position=nbt.IntArray([x, 0]), Status=nbt.String("minecraft:full"),
+                            nested=nbt.List([nbt.Compound(fields)]), **fields))
+        buf = io.BytesIO()
+        doc.write(buf)
+        record = fixture(buf.getvalue(), x, 0)
+        assert len(record) == 12288
+        struct.pack_into(">I", raw, 4 * x, (x + 2) * 256 + 1)
+        struct.pack_into(">I", raw, 4096 + 4 * x, 1700000000 + x)
+        raw.extend(record[8192:])
+
+    paths = [Path(layer) / REGION.name for layer in ("region", "entities", "poi")]
+    for path in paths:
+        (src / path).parent.mkdir(parents=True)
+        (src / path).write_bytes(raw)
+    script = root / "edit numbers.groovy"
+    script.write_text("""import net.querz.mcaselector.io.mca.ChunkData
+void apply(ChunkData data) {
+    if (data.region() == null) return
+    int x = data.location().getX()
+    for (layer in [data.region(), data.entities(), data.poi()]) {
+        def tag = layer.getData()
+        // At x=3 only the NaN payloads change. No other write can mark it dirty.
+        if (x == 2 || x == 4) tag.putInt('extra', 42)
+        if (x == 3) {
+            tag.putFloat('f', Float.intBitsToFloat(0x7fc24680))
+            tag.putDouble('d', Double.longBitsToDouble(0x7ff8000000012345L))
+        }
+        if (x == 5) {
+            tag.putFloat('f', 0.5f)
+            tag.putDouble('d', -1.25d)
+        }
+    }
+}""", encoding="utf-8")
+    run(*trusted, "-m", "change", "-w", src, "-o", out, "--change-script", script)
+
+    def packed(tag):
+        assert isinstance(tag["f"], nbt.Float) and isinstance(tag["d"], nbt.Double)
+        return struct.pack(">fd", tag["f"], tag["d"])
+
+    for path in paths:
+        assert (src / path).read_bytes() == raw
+        for x, (original, before, after) in enumerate(zip(
+                cases, records(src / path), records(out / path), strict=True)):
+            assert before[:2] == after[:2]
+            assert packed(parse(before[2])) == original
+            if x < 2:
+                assert before == after, (path, x, "no-op changed the compressed record")
+            edited = parse(after[2])
+            expected = {3: other_nan, 5: struct.pack(">fd", 0.5, -1.25)}.get(x, original)
+            assert packed(edited) == expected and packed(edited["nested"][0]) == original, (path, x)
+            assert edited.get("extra") == (42 if x in (2, 4) else None)
+    print("Verified NaN payloads, signed zeros and no-op bytes on 18 records", flush=True)
+
+
 def check_changes(world, edited, native):
     for layer in ("region", "entities", "poi"):
         path = Path(layer) / REGION.name
@@ -189,6 +255,7 @@ void after() { assert calls.get() == 1024 }
         change = write("change three layers", CHANGE)
         overlay = write("visitor score", OVERLAY)
         trusted = [exe, "--trusted-groovy-jar", jar]
+        check_float_bits(root, trusted)
         if args.adapter:
             check_adapter(root, world, trusted, root / "adapter.groovy", args.adapter == "precompiled")
         out = root / "must not exist"

@@ -46,6 +46,35 @@ fn filter(w: &World, script: &str) -> Result<bool> {
     Ok(Query::parse(&q)?.run(w, None)?.contains(0, 0))
 }
 #[test]
+fn explicit_float_and_double_writes_keep_the_requested_zero_sign() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut source = create(&temp.path().join("input"))?;
+    let all = Selection {
+        inverted: true,
+        ..Default::default()
+    };
+    for (round, literal, negative) in [(0, "0.0", false), (1, "-0.0", true), (2, "0.0", false)] {
+        let out = temp.path().join(format!("edit-{round}"));
+        let changes = Changes::parse(
+            &format!(
+                r#"Script: region.putFloat("f", {literal}); region.putDouble("d", {literal})"#
+            ),
+            false,
+        )?;
+        apply(&source, &all, Edit::Change(&changes), &out)?;
+        let value = load(&out, "region")?;
+        assert!(
+            matches!(get(&value, "f"), Some(Value::Float(x)) if *x == 0.0 && x.is_sign_negative() == negative)
+        );
+        assert!(
+            matches!(get(&value, "d"), Some(Value::Double(x)) if *x == 0.0 && x.is_sign_negative() == negative)
+        );
+        source = World::open(&out)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn getters_and_custom_overlay_cover_three_layers() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let w = create(&tmp.path().join("src"))?;

@@ -8,7 +8,6 @@ import net.querz.mcaselector.io.mca.*
 import net.querz.mcaselector.util.point.Point2i
 import net.querz.nbt.CompoundTag
 import net.querz.nbt.io.NBTReader
-import net.querz.nbt.io.NBTWriter
 
 @CompileStatic
 final class McaSelectorBridge {
@@ -150,6 +149,19 @@ final class McaSelectorBridge {
         return new ChunkData(pos, terrain, poi, entities, selected)
     }
 
+    // DataOutputStream canonicalizes every NaN. Use the same big-endian
+    // framing as NBTWriter, preserving the actual floating-point payload.
+    @Delegate
+    private DataOutput nbt
+
+    void writeFloat(float value) {
+        nbt.writeInt(Float.floatToRawIntBits(value))
+    }
+
+    void writeDouble(double value) {
+        nbt.writeLong(Double.doubleToRawLongBits(value))
+    }
+
     private void save(Chunk chunk) {
         if (chunk == null) {
             output.writeInt(0)
@@ -157,7 +169,14 @@ final class McaSelectorBridge {
         }
         if (chunk.getData() == null) throw new IOException('Cannot remove a chunk in apply')
         def bytes = new ByteArrayOutputStream()
-        new NBTWriter().write(bytes, chunk.getData())
+        nbt = new DataOutputStream(bytes)
+        try {
+            nbt.writeByte(chunk.getData().getType().id)
+            nbt.writeUTF('')
+            chunk.getData().write(this)
+        } finally {
+            nbt = null
+        }
         output.writeInt(bytes.size())
         output.writeInt(chunk.getTimestamp())
         output.writeByte(chunk.getCompressionType().getByte())

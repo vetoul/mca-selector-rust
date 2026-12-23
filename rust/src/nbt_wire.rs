@@ -289,7 +289,7 @@ pub(crate) fn encode_inputs<'a>(
 
 // IEEE equality rejects identical NaNs and equates positive and negative zero.
 // On disk both the NaN payload and the sign of zero are significant.
-fn same_tags(left: &Value, right: &Value) -> bool {
+pub(crate) fn same_tags(left: &Value, right: &Value) -> bool {
     match (left, right) {
         (Value::Float(a), Value::Float(b)) => a.to_bits() == b.to_bits(),
         (Value::Double(a), Value::Double(b)) => a.to_bits() == b.to_bits(),
