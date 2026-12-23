@@ -5,6 +5,7 @@ Only the optional client cross-check needs a local Minecraft jar and JDK.
 """
 import argparse
 import hashlib
+import io
 import json
 import os
 from itertools import permutations
@@ -12,9 +13,12 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 
+import nbtlib as nbt
+
 from validate_anvil import REGION, parse, records
 from validate_legacy_states import checked, distinct_name, make_region
-from validate_scripts import rows, run
+from validate_scripts import canonical, rows, run
+from validate_versions import fixture
 
 
 # An old ID can distinguish states that flatten to the same modern key.
@@ -104,15 +108,57 @@ def client_registry(jar, classpath):
         text = subprocess.check_output(
             ["java", "-Djava.awt.headless=true", f"-Dlog4j2.configurationFile={config.as_uri()}",
              "-cp", cp, helper], cwd=tmp, timeout=60, encoding="utf8")
-    names, defaults = {}, {}
+    names, defaults, opacity = {}, {}, {}
+    states = 0
     for line in text.splitlines():
         if line.startswith("BLOCK "):
-            _, number, key, meta = line.split()
+            _, number, key, meta, light, count = line.split()
             assert key.startswith("minecraft:") and int(number) not in names
             names[int(number)] = key.removeprefix("minecraft:")
             defaults[int(number)] = int(meta)
+            opacity[int(number)] = int(light)
+            states += int(count)
     assert len(names) == len(set(names.values())) == 254
-    return names, defaults
+    assert states == 5485
+    return names, defaults, opacity
+
+
+def check_light_heights(exe, defaults, opacity):
+    """One column per block ID above a stone floor. Corrupt every old height."""
+    blocks, data = bytearray(4096), bytearray(2048)
+    blocks[256:512] = bytes([1]) * 256
+    heights = [82] * 256
+    for number, meta in defaults.items():
+        i = 5 * 256 + number
+        blocks[i] = number
+        data[i // 2] |= meta << (4 * (i % 2))
+        if opacity[number]:
+            heights[number] = 86
+    section = nbt.Compound(Y=nbt.Byte(5), Blocks=nbt.ByteArray(memoryview(blocks).cast("b")),
+                           Data=nbt.ByteArray(memoryview(data).cast("b")))
+    level = nbt.Compound(xPos=nbt.Int(0), zPos=nbt.Int(0), Sections=nbt.List([section]),
+                         HeightMap=nbt.IntArray([3] * 256))
+    chunk = nbt.File({"Level": level, "DataVersion": nbt.Int(1343)})
+    encoded = io.BytesIO()
+    chunk.write(encoded)
+    with TemporaryDirectory() as tmp:
+        world, fixed, again = [Path(tmp) / label for label in ("world", "fixed", "again")]
+        (world / REGION).parent.mkdir(parents=True)
+        raw = fixture(encoded.getvalue(), 0, 0)
+        (world / REGION).write_bytes(raw)
+        for src, dst in ((world, fixed), (fixed, again)):
+            run(exe, "-m", "change", "-w", src, "-o", dst, "--fields", "FixHeightmaps=true")
+        original, = records(world / REGION)
+        result, = records(fixed / REGION)
+        assert original[:2] == result[:2]
+        expected, actual = parse(original[2]), parse(result[2])
+        expected["Level"]["HeightMap"] = nbt.IntArray(heights)
+        found = actual["Level"]["HeightMap"]
+        assert list(found) == heights, [i for i in range(256) if found[i] != heights[i]]
+        assert canonical(actual) == canonical(expected)
+        assert list(records(again / REGION)) == [result]
+        assert (world / REGION).read_bytes() == raw
+    print(f"Matched Minecraft light heights for {len(defaults)} default states and preserved every other tag")
 
 
 def check_targets(exe, targets, defaults):
@@ -179,9 +225,10 @@ def check_original(exe, mapping, blocks, client, classpath):
     names = {b["id"]: b["name"] for b in original}
     names.update({227: "silver_shulker_box", 243: "silver_glazed_terracotta"})
     if client:
-        game, defaults = client_registry(client, classpath)
+        game, defaults, opacity = client_registry(client, classpath)
         assert game == names, game.items() ^ names.items()
         print("Matched 254 block names against the 1.12.2 client")
+        check_light_heights(exe, defaults, opacity)
     else:
         defaults = {18: 8, 36: 2, 64: 3, 67: 3, 75: 5, 91: 2, 93: 2, 94: 2,
                     107: 2, 143: 4, 149: 2, 150: 2, 161: 8, 227: 1, 243: 2}

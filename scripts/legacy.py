@@ -138,8 +138,13 @@ def generate(source):
     biomes = json.loads((mappings / "registry/biome_name_to_id.json").read_text(encoding="utf8"))
     # Minecraft's chunk converter includes this peak alongside 180 and 181.
     biomes["minecraft:stony_peaks"] = 182
-    transparent = json.loads((old / "heightmaps_legacy.json").read_text(encoding="utf8"))
-    rows = [" ".join(map(str, sorted(set(transparent))))]
+    transparent = set(json.loads((old / "heightmaps_legacy.json").read_text(encoding="utf8")))
+    # HeightMap stops at nonzero light opacity. The 1.12.2 client check
+    # covers all registered states, including cobwebs (1) and snow layers (0).
+    transparent.difference_update({30, 112})  # web, nether bricks
+    transparent.update({10, 11, 36, 78, 90, 118, 122, 165})
+    transparent.update(range(219, 235))  # dyed shulker boxes
+    rows = [" ".join(map(str, sorted(transparent)))]
     rows.extend(f"B {name} " + " ".join(map(str, dict.fromkeys(values)))
                 for name, values in sorted(blocks.items()))
     rows.extend(f"M {name.removeprefix('minecraft:')} {num}"

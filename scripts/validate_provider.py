@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import nbtlib as nbt
+import numpy as np
 from PIL import Image
 
 from validate_anvil import parse, records
@@ -52,6 +53,57 @@ def render(cmd, folder, name, scope, world):
         return image.convert("RGBA").tobytes()
 
 
+def check_trees(rust, world, region, raw):
+    """Swap tree species twice. Log axes, leaf flags and light heights must survive."""
+    species = "oak spruce birch jungle acacia dark_oak".split()
+    swap = [4, 5, 3, 2, 0, 1]
+    rules = ",".join(f"{name}_{part}={species[swap[i]]}_{part}"
+                     for part in ("log", "wood", "leaves") for i, name in enumerate(species))
+    edited, restored = world.parent / "trees", world.parent / "restored"
+    for src, dst in ((world, edited), (edited, restored)):
+        run(*rust, "-m", "change", "-w", src, "-o", dst, "--fields", f'ReplaceBlocks="{rules}"')
+    changed = {i: (stamp, record) for i, stamp, record in records(edited / region)}
+    reverted = {i: (stamp, record) for i, stamp, record in records(restored / region)}
+    assert changed.keys() == reverted.keys() == raw.keys()
+    total = 0
+    for i, (stamp, record) in raw.items():
+        assert stamp == changed[i][0] == reverted[i][0]
+        expected = parse(record)
+        level = expected["Level"]
+        # Edits invalidate cached lighting, but these species block the same light.
+        level.pop("LightPopulated", None)
+        for section in level.get("Sections", []):
+            section.pop("BlockLight", None)
+            section.pop("SkyLight", None)
+        original = canonical(expected)
+        count = 0
+        for section in level.get("Sections", []):
+            # The pinned originals contain only the first four species.
+            ids = np.asarray(section["Blocks"]).view(np.uint8)
+            assert "Add" not in section and not np.isin(ids, [161, 162]).any()
+            positions, = np.nonzero((ids == 17) | (ids == 18))
+            if not len(positions):
+                continue
+            count += len(positions)
+            blocks = bytearray(ids)
+            data = bytearray(section["Data"])
+            for pos in positions.tolist():
+                shift = (pos & 1) * 4
+                target = swap[(data[pos // 2] >> shift) & 3]
+                if target >= 4:
+                    blocks[pos] = 162 if blocks[pos] == 17 else 161
+                data[pos // 2] = (data[pos // 2] & ~(3 << shift)) | ((target & 3) << shift)
+            section["Blocks"] = nbt.ByteArray(memoryview(blocks).cast("b"))
+            section["Data"] = nbt.ByteArray(memoryview(data).cast("b"))
+        if count:
+            assert canonical(parse(changed[i][1])) == canonical(expected), i
+            assert canonical(parse(reverted[i][1])) == original, i
+            total += count
+        else:
+            assert raw[i] == changed[i] == reverted[i], i
+    return total
+
+
 def check(folder, sample, rust, java):
     original = sample.read_bytes()
     blob = hashlib.sha1(f"blob {len(original)}\0".encode() + original).hexdigest()
@@ -90,6 +142,14 @@ def check(folder, sample, rust, java):
         assert sorted(rows) == sorted(wanted), (name, expr, len(rows), len(wanted))
         image = render(cmd, folder, name, scope, world)
         assert hashlib.sha256(image).hexdigest() == digest, (sample, name, "different pixels")
+    tree_counts = {"1.8.9": 56_742, "1.9": 7_545, "1.11.2": 3_099, "1.12.2": 26_465}
+    if sample.parent.name in tree_counts:
+        # These numeric chunks already contain the original light heights.
+        # A repair must be a no-op, including snowy columns in 1.11.2.
+        repaired = folder / "repaired"
+        run(*rust, "-m", "change", "-w", world, "-o", repaired, "--fields", "FixHeightmaps=true")
+        assert raw == {i: (stamp, record) for i, stamp, record in records(repaired / region)}, sample
+        assert check_trees(rust, world, region, raw) == tree_counts[sample.parent.name], sample
     changed = folder / "changed"
     run(*rust, "-m", "change", "-s", folder / "rust.csv", "-w", world,
         "-o", changed, "--fields", "InhabitedTime=424242")

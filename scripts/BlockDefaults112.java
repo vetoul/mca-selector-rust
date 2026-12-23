@@ -8,7 +8,16 @@ public final class BlockDefaults112 {
         for (aow block : aow.h) {
             int id = aow.h.a(block);
             int metadata = block.e(block.t());
-            output.println("BLOCK " + id + " " + aow.h.b(block) + " " + metadata);
+            // Chunk's height scan stops at the first state with nonzero
+            // light opacity. Check that an ID-only lookup works for every state.
+            int opacity = block.t().c();
+            for (awt state : block.s().a()) {
+                if ((state.c() == 0) != (opacity == 0)) {
+                    throw new AssertionError("State-dependent light opacity for " + state);
+                }
+            }
+            output.println("BLOCK " + id + " " + aow.h.b(block) + " " + metadata
+                    + " " + opacity + " " + block.s().a().size());
         }
     }
 }

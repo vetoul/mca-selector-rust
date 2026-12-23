@@ -116,6 +116,43 @@ fn legacy_replacements_distinguish_similar_materials_and_write_valid_targets() -
 }
 
 #[test]
+fn numeric_light_heights_use_opacity_for_snow_webs_and_translucent_blocks() -> Result<()> {
+    use fastnbt::{ByteArray, IntArray};
+
+    let root = tempfile::tempdir()?;
+    let src = root.path().join("input");
+    let mut blocks = vec![0i8; 4096];
+    blocks[..256].fill(1);
+    blocks[255] = 3; // Dirt for an unrelated replacement at the same height.
+    for id in [10u8, 11, 30, 36, 78, 90, 112, 118, 122, 165, 166, 219, 234] {
+        blocks[3840 + usize::from(id)] = id as i8;
+    }
+    let original = nbt!({"DataVersion":1343, "Level":{"xPos":-1, "zPos":0,
+        "HeightMap":IntArray::new(vec![7; 256]),
+        "Sections":[{"Y":4i8, "Blocks":ByteArray::new(blocks), "Data":ByteArray::new(vec![0; 2048])}]}});
+    store(&src, "region", original.clone())?;
+    let mut expected = vec![65; 256];
+    expected[30] = 80; // Cobwebs attenuate light.
+    expected[112] = 80; // Nether bricks are opaque.
+    for (name, field) in [
+        ("repair", "FixHeightmaps=true"),
+        ("change", "ReplaceBlocks=dirt=stone"),
+    ] {
+        let dst = root.path().join(name);
+        edit(&src, &dst, field)?;
+        let result = read(&dst, "region")?;
+        let level = get(&result, "Level").unwrap();
+        assert_eq!(
+            get(level, "HeightMap"),
+            Some(&Value::IntArray(IntArray::new(expected.clone()))),
+            "{name}"
+        );
+    }
+    assert_eq!(read(&src, "region")?, original);
+    Ok(())
+}
+
+#[test]
 fn double_slabs_keep_their_height_but_smooth_blocks_use_the_target_default() -> Result<()> {
     use fastnbt::ByteArray;
     use mca_selector::overlay::{Metric, Overlay};
