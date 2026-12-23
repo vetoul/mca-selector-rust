@@ -45,7 +45,7 @@ fn cancelled_or_stale_trust_prompts_cannot_start_a_job(cx: &mut TestAppContext) 
     let world = Arc::new(World::open(&path).unwrap());
     let (view, cx) = cx.add_window_view(|win, cx| Studio::empty(None, win, cx));
     let jar = dir.path().join("never-loaded.jar");
-    for case in 0..=27 {
+    for case in 0..=28 {
         view.update_in(cx, |s, win, cx| {
             s.accept_index(world.clone());
             s.camera.scale = viewport::TERRAIN_SCALE / 2.;
@@ -88,6 +88,7 @@ fn cancelled_or_stale_trust_prompts_cannot_start_a_job(cx: &mut TestAppContext) 
                 25 => s.grid.regions = !s.grid.regions,
                 26 => s.map.coordinates = s.map.coordinates.next(),
                 27 => s.tools.saves_folder = Some(Arc::from(dir.path())),
+                28 => s.set_timing(Some(crate::trace::Trace::open(false).unwrap())),
                 _ => unreachable!(),
             }
         });
@@ -255,6 +256,7 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
         assert view.tileMapBackground == 'BLUE_CHECKERBOARD'
         def global = net.querz.mcaselector.config.ConfigProvider.GLOBAL
         assert global.processThreads == 6 && global.writeThreads == 3
+        assert global.getDebug()
         assert global.getMcSavesDir() == new File(dimensions[4].parentFile, '雪 山 $saves').path
         def icons = global.getStructureIcons()
         assert icons.size() == 26
@@ -300,7 +302,14 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
     // without resolving, creating or probing it during script startup.
     let saves = dir.path().join("雪 山 $saves");
     let view = ScriptView {
-        desktop: Some(map.script_settings(grid, "fr_FR", Some(Arc::from(saves.as_path())), 6, 3)),
+        desktop: Some(map.script_settings(
+            grid,
+            "fr_FR",
+            Some(Arc::from(saves.as_path())),
+            6,
+            3,
+            true,
+        )),
         terrain: Display {
             view: VerticalView::Layer(-30),
             shading: false,
@@ -316,7 +325,7 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
         Script {
             jar: &jar,
             source: &program,
-            display: Some(view.clone()),
+            config: ScriptConfig::View(view.clone()),
         },
     )?;
     let mut expected = Selection::default();
@@ -357,7 +366,7 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
             Script {
                 jar: &jar,
                 source: &format!("{CHANGE_PROGRAM}\n{CHECK_VIEW}"),
-                display: Some(view.clone()),
+                config: ScriptConfig::View(view.clone()),
             },
             &output,
         )?;
@@ -524,6 +533,7 @@ fn live_groovy_map_on_a_real_gpui_window() -> Result<()> {
                 "grid",
                 "coordinates",
                 "saves",
+                "timing",
                 "failure",
             ] {
                 let fail = scenario == "failure";
@@ -541,7 +551,10 @@ fn live_groovy_map_on_a_real_gpui_window() -> Result<()> {
                         s.map.overlay = Overlay::preset(Metric::Script);
                         s.map.active = false;
                         s.tools.saves_folder = (scenario == "saves").then(|| Arc::from(folder.as_path()));
-                        s.map.data = if scenario == "saves" {
+                        s.map.data = if scenario == "timing" {
+                            s.set_timing(Some(crate::trace::Trace::open(false).unwrap()));
+                            format!("{SUM_PROGRAM}\nassert net.querz.mcaselector.config.ConfigProvider.GLOBAL.getDebug()")
+                        } else if scenario == "saves" {
                             format!("{SUM_PROGRAM}\ndef g = net.querz.mcaselector.config.ConfigProvider.GLOBAL\nassert new File(g.mcSavesDir).name == 'Generated terrain'")
                         } else if scenario == "style" {
                             s.map.style.show_missing = false;
@@ -640,6 +653,10 @@ fn live_groovy_map_on_a_real_gpui_window() -> Result<()> {
                         "style" => s.act(Action::Map(Control::Missing), win, cx),
                         "grid" => s.act(Action::RegionGrid, win, cx),
                         "coordinates" => s.act(Action::Map(Control::Coordinates), win, cx),
+                        "timing" => {
+                            s.set_timing(None);
+                            cx.notify();
+                        }
                         "saves" => {
                             s.tools.saves_folder = None;
                             cx.notify();

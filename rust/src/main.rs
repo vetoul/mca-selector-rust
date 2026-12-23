@@ -479,6 +479,13 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
         );
     }
     limits.initialize()?;
+    use mca_selector::groovy::{Script, ScriptConfig};
+    let script_config = |terrain| ScriptConfig::Command {
+        process: limits.process,
+        write: limits.write,
+        debug: args.debug,
+        terrain,
+    };
     let sections = mca_selector::sections::Sections::parse(
         args.sections.as_deref().unwrap_or(":"),
         args.y_offset,
@@ -602,7 +609,12 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
                 script_view.shading = false;
                 script_view.water = false;
             }
-            Some(overlay.with_trusted_groovy(jar, source, &world.layers, script_view)?)
+            Some(overlay.with_trusted_groovy(
+                jar,
+                source,
+                &world.layers,
+                script_config(Some(script_view)),
+            )?)
         }
         Some((overlay, None)) => Some(overlay),
         None => None,
@@ -642,7 +654,16 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
     let restricted = args.query.is_some() || limit.is_some();
     let mut selected = match (args.query.as_deref(), trusted) {
         (Some(q), Some(jar)) if args.filter_script.is_some() => {
-            mca_selector::groovy::filter(jar, q, filter_world, limit.as_ref())?
+            mca_selector::groovy::filter_script(
+                Script {
+                    jar,
+                    source: q,
+                    config: script_config(None),
+                },
+                filter_world,
+                limit.as_ref(),
+                &Default::default(),
+            )?
         }
         (Some(q), _) if args.mode == Some(Mode::Select) => {
             Query::parse_for_world(q, filter_world, None)?.select(filter_world, limit.as_ref())?
@@ -780,9 +801,14 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
             let target = output()?;
             let fields = args.fields.as_deref().context("--fields required")?;
             let changes = match trusted {
-                Some(jar) if args.change_script.is_some() => {
-                    Changes::trusted_groovy(jar, fields, restricted)?
-                }
+                Some(jar) if args.change_script.is_some() => Changes::trusted_script(
+                    Script {
+                        jar,
+                        source: fields,
+                        config: script_config(None),
+                    },
+                    restricted,
+                )?,
                 _ => Changes::parse(fields, args.force)?,
             };
             if changes.forces_blending() {

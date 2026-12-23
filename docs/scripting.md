@@ -114,7 +114,7 @@ Desktop filters, edits, sums and live maps can read the current settings from `n
 | `WORLD` | `renderHeight`, `renderCaves`, `renderLayerOnly`, `shade`, `shadeWater`, `shadeAltitude` |
 | `WORLD` | `smoothRendering`, `smoothOverlays`, `showNonexistentRegions`, `structureIconSize`, `structureIconBorderSize`, `renderHeaderOnlyZoomLevel`, `tileMapBackground` |
 | `WORLD` | `getDimensionDirectories()` returns the open world’s indexed dimension folders as a list of Java `File` objects. |
-| `GLOBAL` | `locale`, `processThreads` and `writeThreads` |
+| `GLOBAL` | `locale`, `processThreads`, `writeThreads` and `getDebug()` (the **Record timings** switch) |
 | `GLOBAL` | `getMcSavesDir()` returns the custom **Saves folder** path. **Auto** and command-line scripts keep the JAR’s default. |
 | `GLOBAL` | `showChunkGrid()`, `showRegionGrid()`, `showCoordinates()` and `getCoordinateStyle()` |
 | `GLOBAL` | `getStructureIcons()` returns the 26 **Select structures** switches, keyed by names such as `minecraft:shipwreck`. The master switch and individual variant filters are separate. |
@@ -128,7 +128,7 @@ The grid methods report the two switches in **View → Map** even when zoomed ou
 
 The JAR uses JavaFX for its color and translation classes. The editor does not install or load extra modules automatically. [Testing and setup](testing.md#images-and-scripts) covers both configurations. The native Slate background maps to Java’s `BLACK`. Turning off low-detail terrain sets the Java threshold to 64, beyond Java 2.9’s largest tile zoom of 32.
 
-CLI filters and edits retain the JAR’s defaults. For CLI image exports, cave and layer views disable slope and water shading in the script configuration, matching Java 2.9.
+CLI scripts see `--debug`, `--process-threads` and `--write-threads` through `GLOBAL` before the script initializes. Omitted thread counts keep the JAR’s defaults. The debug flag reports whether native timing is enabled and leaves Java’s logger unchanged. CLI filters and edits keep the JAR’s render defaults. For image exports, cave and layer views disable slope and water shading in the script configuration, matching Java 2.9.
 
 ### Live map sessions
 

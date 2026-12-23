@@ -42,8 +42,30 @@ impl From<Display> for ScriptView {
     }
 }
 
+/// The CLI transmits only explicit job options. The desktop transmits the
+/// approved view, which already includes the active thread limits.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ScriptConfig {
+    #[default]
+    Defaults,
+    Command {
+        process: Option<usize>,
+        write: Option<usize>,
+        debug: bool,
+        terrain: Option<Display>,
+    },
+    View(ScriptView),
+}
+
+impl From<Display> for ScriptConfig {
+    fn from(display: Display) -> Self {
+        Self::View(display.into())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DesktopSettings {
+    pub debug: bool,
     pub smooth: bool,
     pub smooth_overlays: bool,
     pub show_missing: bool,
@@ -69,14 +91,14 @@ pub struct DesktopSettings {
 pub(crate) enum Hook {
     Filter {
         region_bound: usize,
-        display: Option<ScriptView>,
+        config: ScriptConfig,
     },
-    Change(Option<ScriptView>),
-    Overlay(ScriptView),
+    Change(ScriptConfig),
+    Overlay(ScriptConfig),
 }
 
 impl Hook {
-    fn filter(regions: usize, limit: Option<&Selection>, display: Option<ScriptView>) -> Self {
+    fn filter(regions: usize, limit: Option<&Selection>, config: ScriptConfig) -> Self {
         // Inverted selections can reach areas absent from their exception map.
         let region_bound = match limit {
             Some(mask) if !mask.inverted => regions.min(mask.regions.len()),
@@ -84,7 +106,7 @@ impl Hook {
         };
         Self::Filter {
             region_bound,
-            display,
+            config,
         }
     }
 
@@ -294,11 +316,45 @@ fn check_coordinates(layer: &str, old: &Value, new: &Value) -> Result<()> {
 
 // Java's script initializers can read ConfigProvider.WORLD before get()
 // is called. Send the view once, as data, before the script itself.
-fn write_view(tx: &mut impl Write, display: Option<&ScriptView>) -> std::io::Result<()> {
-    // CLI filters and changes retain the reference JAR's own defaults.
-    let Some(view) = display else {
-        return tx.write_all(&[0]);
-    };
+fn write_config<'a>(
+    tx: &mut impl Write,
+    config: &'a ScriptConfig,
+) -> Result<Option<&'a DesktopSettings>> {
+    match config {
+        ScriptConfig::Defaults => {
+            tx.write_all(&[0])?;
+            Ok(None)
+        }
+        ScriptConfig::View(view) => {
+            write_view(tx, view)?;
+            Ok(view.desktop.as_ref())
+        }
+        ScriptConfig::Command {
+            process,
+            write,
+            debug,
+            terrain,
+        } => {
+            // Valid thread counts are 1..=128. Zero keeps the JAR default.
+            let threads = |value: Option<usize>| -> Result<u8> {
+                ensure!(
+                    value.is_none_or(|n| (1..=128).contains(&n)),
+                    "Invalid Groovy thread count"
+                );
+                Ok(value.unwrap_or(0) as u8)
+            };
+            tx.write_all(&[3, threads(*process)?, threads(*write)?, u8::from(*debug)])?;
+            if let Some(display) = terrain {
+                write_view(tx, &(*display).into())?;
+            } else {
+                tx.write_all(&[0])?;
+            }
+            Ok(None)
+        }
+    }
+}
+
+fn write_view(tx: &mut impl Write, view: &ScriptView) -> std::io::Result<()> {
     tx.write_all(&[if view.desktop.is_some() { 2 } else { 1 }])?;
     let display = view.terrain;
     let (height, caves, layer) = match display.view {
@@ -339,6 +395,7 @@ fn write_view(tx: &mut impl Write, display: Option<&ScriptView>) -> std::io::Res
         }
         tx.write_all(&map.process_threads.to_be_bytes())?;
         tx.write_all(&map.write_threads.to_be_bytes())?;
+        tx.write_all(&[u8::from(map.debug)])?;
         for color in map.colors {
             tx.write_all(&color.to_be_bytes())?;
         }
@@ -451,19 +508,17 @@ impl Worker {
                 worker.text("")?;
             }
         }
-        let display = match hook {
-            Hook::Filter { display, .. } | Hook::Change(display) => display,
-            Hook::Overlay(view) => Some(view),
+        let config = match hook {
+            Hook::Filter { config, .. } | Hook::Change(config) | Hook::Overlay(config) => config,
         };
-        write_view(&mut worker.tx, display.as_ref())?;
-        if let Some(settings) = display.and_then(|view| view.desktop) {
+        if let Some(settings) = write_config(&mut worker.tx, &config)? {
             let count = i32::try_from(dimensions.len()).context("Too many Groovy dimensions")?;
             worker.tx.write_all(&count.to_be_bytes())?;
             for path in dimension_directories(dimensions) {
                 worker.directory(path)?;
             }
-            if let Some(folder) = settings.saves_folder {
-                worker.directory(&folder)?;
+            if let Some(folder) = settings.saves_folder.as_deref() {
+                worker.directory(folder)?;
             } else {
                 worker.text("")?;
             }
@@ -765,7 +820,7 @@ pub fn filter_tracked(
         Script {
             jar,
             source,
-            display: None,
+            config: ScriptConfig::Defaults,
         },
         world,
         limit,
@@ -779,14 +834,14 @@ pub fn filter_tracked(
 pub struct Script<'a> {
     pub jar: &'a Path,
     pub source: &'a str,
-    pub display: Option<ScriptView>,
+    pub config: ScriptConfig,
 }
 
 pub fn filter_script(
     Script {
         jar,
         source,
-        display,
+        config,
     }: Script<'_>,
     world: &World,
     limit: Option<&Selection>,
@@ -801,7 +856,7 @@ pub fn filter_script(
     let program = Groovy::start(
         jar,
         source,
-        Hook::filter(world.regions.len(), limit, display),
+        Hook::filter(world.regions.len(), limit, config),
         &world.layers,
         &world.dimensions,
         Some(&progress.groovy),
@@ -897,8 +952,22 @@ mod tests {
     #[test]
     fn optional_view_precedes_the_script_in_java_data_stream_order() {
         let mut omitted = Vec::new();
-        write_view(&mut omitted, None).unwrap();
+        write_config(&mut omitted, &ScriptConfig::Defaults).unwrap();
         assert_eq!(omitted, [0]);
+        for (process, write, debug, expected) in [
+            (None, Some(1), true, [3, 0, 1, 1, 0]),
+            (Some(128), None, false, [3, 128, 0, 0, 0]),
+        ] {
+            let command = ScriptConfig::Command {
+                process,
+                write,
+                debug,
+                terrain: None,
+            };
+            let mut bytes = Vec::new();
+            assert!(write_config(&mut bytes, &command).unwrap().is_none());
+            assert_eq!(bytes, expected);
+        }
         for (view, y, flags) in [
             (VerticalView::Surface, 319_i32, [0, 0]),
             (VerticalView::Below(58), 58, [0, 0]),
@@ -906,19 +975,23 @@ mod tests {
             (VerticalView::Caves(-17), -17, [1, 0]),
         ] {
             let mut data = Vec::new();
-            write_view(
-                &mut data,
-                Some(
-                    &Display {
-                        view,
-                        shading: false,
-                        water: true,
-                        altitude: false,
-                    }
-                    .into(),
-                ),
-            )
-            .unwrap();
+            let display = Display {
+                view,
+                shading: false,
+                water: true,
+                altitude: false,
+            };
+            write_config(&mut data, &display.into()).unwrap();
+            let command = ScriptConfig::Command {
+                process: Some(3),
+                write: Some(2),
+                debug: true,
+                terrain: Some(display),
+            };
+            let mut with_flags = Vec::new();
+            write_config(&mut with_flags, &command).unwrap();
+            assert_eq!(with_flags[..4], [3, 3, 2, 1]);
+            assert_eq!(with_flags[4..], data);
             assert_eq!(data[0], 1);
             assert_eq!(data[1..5], y.to_be_bytes());
             assert_eq!(data[5..7], flags);
@@ -955,19 +1028,19 @@ mod tests {
     fn only_bounded_filters_without_user_jvm_options_use_fast_startup() {
         let mut one_region = Selection::default();
         one_region.set(0, 0, true);
-        let limited = Hook::filter(1000, Some(&one_region), Some(Display::default().into()));
+        let limited = Hook::filter(1000, Some(&one_region), Display::default().into());
         one_region.inverted = true;
         for (hook, custom, expected) in [
             (limited.clone(), false, true),
             (limited, true, false),
             (
-                Hook::filter(1000, Some(&one_region), Some(Display::default().into())),
+                Hook::filter(1000, Some(&one_region), Display::default().into()),
                 false,
                 false,
             ),
-            (Hook::filter(16, None, None), false, true),
-            (Hook::filter(17, None, None), false, false),
-            (Hook::Change(None), false, false),
+            (Hook::filter(16, None, ScriptConfig::Defaults), false, true),
+            (Hook::filter(17, None, ScriptConfig::Defaults), false, false),
+            (Hook::Change(ScriptConfig::Defaults), false, false),
             (Hook::Overlay(Display::default().into()), false, false),
         ] {
             let mut cmd = Command::new("java");
@@ -1015,7 +1088,7 @@ mod tests {
         let error = Worker::start(
             &path,
             "true",
-            Hook::filter(1, None, None),
+            Hook::filter(1, None, ScriptConfig::Defaults),
             &layers,
             &[],
             None,

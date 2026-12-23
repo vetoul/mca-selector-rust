@@ -241,7 +241,10 @@ def main():
 
         pick = write("filter by visits", FILTER)
         mixed = write("boolean results", IMPORTS + """
+@Field def startup = [ConfigProvider.GLOBAL.getDebug(), ConfigProvider.GLOBAL.processThreads,
+                      ConfigProvider.GLOBAL.writeThreads]
 def filter(ChunkData data) {
+    assert startup == [true, 3, 2]
     calls.incrementAndGet()
     if (data.region() == null) return null
     switch (data.location().getX()) {
@@ -253,8 +256,16 @@ def filter(ChunkData data) {
 }
 void after() { assert calls.get() == 1024 }
 """)
-        change = write("change three layers", CHANGE)
-        overlay = write("visitor score", OVERLAY)
+        change = write("change three layers", CHANGE.replace(
+            "assert data.selected()", """assert data.selected()
+    assert !ConfigProvider.GLOBAL.getDebug()
+    assert ConfigProvider.GLOBAL.getProcessThreads() == 1
+    assert ConfigProvider.GLOBAL.getWriteThreads() == 1"""))
+        overlay = write("visitor score", OVERLAY.replace(
+            "def root =", """assert ConfigProvider.GLOBAL.getProcessThreads() == 2
+    assert ConfigProvider.GLOBAL.getWriteThreads() == 3
+    assert !ConfigProvider.GLOBAL.getDebug()
+    def root ="""))
         trusted = [exe, "--trusted-groovy-jar", jar]
         check_float_bits(root, trusted)
         if args.adapter:
@@ -275,7 +286,12 @@ void after() { assert calls.get() == 1024 }
             # Java selects only the Boolean true. A string, a number
             # or a missing result must never become a positive match.
             strict = root / (label + "-booleans.csv")
-            run(*program, "-m", "select", "-w", world, "-o", strict, "--script", mixed, *opts)
+            # A script field initializer sees the flags before before() or
+            # any callbacks. Keep the optional debug logs in this test tree.
+            env = dict(os.environ, LOCALAPPDATA=str(root), APPDATA=str(root))
+            subprocess.run([*program, "-m", "select", "-w", world, "-o", strict, "--script", mixed,
+                            "--process-threads", "3", "--write-threads", "2", "--debug"],
+                           cwd=root, env=env, capture_output=True, timeout=90, check=True)
             assert strict.read_text().splitlines() == ["0;0;3;7"], label
             print(f"{label} matched only Boolean true across 1024 callbacks", flush=True)
             edited = root / (label + " edited")
@@ -288,7 +304,8 @@ void after() { assert calls.get() == 1024 }
             print(f"{label} matched both selected slots and all nine typed records", flush=True)
 
         result = subprocess.run([*trusted, "-m", "sum", "-w", world, "--overlay-type", "Script",
-                                 "--overlay-script", overlay], capture_output=True, timeout=60)
+                                 "--overlay-script", overlay, "--process-threads", "2",
+                                 "--write-threads", "3"], capture_output=True, timeout=60)
         assert result.returncode == 0 and result.stdout.strip() == b"609", result
 
         # The JVM should see the resolved inputs before field initialization.
@@ -371,6 +388,8 @@ void apply(ChunkData data) {
 import net.querz.mcaselector.config.ConfigProvider
 int get(ChunkData data) {
     def dirs = ConfigProvider.WORLD.worldDirs
+    assert ConfigProvider.GLOBAL.getProcessThreads() == 3
+    assert ConfigProvider.GLOBAL.getWriteThreads() == 1
     assert dirs.region.parentFile.name == 'hills 世界'
     assert dirs.entities == null && dirs.poi == null
     assert data.region() != null && data.entities() == null && data.poi() == null
@@ -379,7 +398,8 @@ int get(ChunkData data) {
 """)
         image = ["-m", "image", "-w", terrain, "--overlay-min-value", "0", "--overlay-max-value", "5000"]
         actual, expected = root / "actual.png", root / "expected.png"
-        run(*trusted, *image, "--overlay-type", "Script", "--overlay-script", version, "-o", actual)
+        run(*trusted, *image, "--overlay-type", "Script", "--overlay-script", version, "-o", actual,
+            "--process-threads", "3", "--write-threads", "1")
         run(exe, *image, "--overlay-type", "DataVersion", "-o", expected)
         assert actual.read_bytes() == expected.read_bytes()
         assert (terrain / REGION).read_bytes() == original

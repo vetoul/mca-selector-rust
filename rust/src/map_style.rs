@@ -74,11 +74,13 @@ impl Settings {
         saves_folder: Option<Arc<std::path::Path>>,
         workers: usize,
         writers: usize,
+        debug: bool,
     ) -> mca_selector::groovy::DesktopSettings {
         use coordinates::Coordinates;
         let style = &self.style;
         let colors = style.highlights();
         mca_selector::groovy::DesktopSettings {
+            debug,
             smooth: style.smooth,
             smooth_overlays: self.overlay.smooth,
             chunk_grid: grid.chunks,
@@ -362,7 +364,7 @@ mod tests {
             for chunks in [false, true] {
                 for regions in [false, true] {
                     let grid = Grid { chunks, regions };
-                    let settings = map.script_settings(grid, "en_GB", None, 1, 1);
+                    let settings = map.script_settings(grid, "en_GB", None, 1, 1, false);
                     assert_eq!(settings.coordinates, expected);
                     assert_eq!(
                         (settings.chunk_grid, settings.region_grid),
@@ -394,7 +396,7 @@ mod tests {
             (Backdrop::Purple, "PURPLE_CHECKERBOARD"),
         ] {
             map.style.background = background;
-            let settings = map.script_settings(Grid::both(true), "pt_BR", None, 5, 2);
+            let settings = map.script_settings(Grid::both(true), "pt_BR", None, 5, 2, false);
             assert_eq!(settings.background, name);
             assert_eq!(
                 settings.colors,
@@ -408,7 +410,7 @@ mod tests {
         }
         for level in LEVELS {
             map.style.level = level;
-            let settings = map.script_settings(Grid::both(false), "en_GB", None, 1, 1);
+            let settings = map.script_settings(Grid::both(false), "en_GB", None, 1, 1, false);
             assert_eq!(settings.header_level, if level == 0 { 64 } else { level });
         }
     }

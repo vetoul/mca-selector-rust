@@ -25,7 +25,7 @@ pub(crate) enum Standalone {
     Trusted {
         jar: std::path::PathBuf,
         source: String,
-        display: Option<crate::groovy::ScriptView>,
+        config: crate::groovy::ScriptConfig,
         selected: bool,
     },
 }
@@ -92,7 +92,7 @@ impl Changes {
             crate::groovy::Script {
                 jar,
                 source,
-                display: None,
+                config: Default::default(),
             },
             selected,
         )
@@ -102,7 +102,7 @@ impl Changes {
         let crate::groovy::Script {
             jar,
             source,
-            display,
+            config,
         } = script;
         ensure!(
             !source.trim().is_empty() && source.len() <= 65536,
@@ -113,7 +113,7 @@ impl Changes {
             standalone: Some(Standalone::Trusted {
                 jar: jar.to_owned(),
                 source: source.to_owned(),
-                display,
+                config,
                 selected,
             }),
             ..Default::default()

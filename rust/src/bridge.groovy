@@ -92,6 +92,8 @@ final class McaSelectorBridge {
         if (!coordinates.isEmpty()) global.setCoordinateStyle(coordinates)
         global.setProcessThreads(input.readInt())
         global.setWriteThreads(input.readInt())
+        // Match the flag without enabling another logger in the JVM.
+        global.@debug = input.readBoolean()
         int detail = input.readInt()
         int chunk = input.readInt()
         int region = input.readInt()
@@ -133,6 +135,16 @@ final class McaSelectorBridge {
         mode = name
         ConfigProvider.WORLD.setWorldDirs(new WorldDirectories(directory(), directory(), directory()))
         int config = input.readUnsignedByte()
+        if (config == 3) {
+            def global = ConfigProvider.GLOBAL
+            int process = input.readUnsignedByte()
+            int write = input.readUnsignedByte()
+            if (process != 0) global.setProcessThreads(process)
+            if (write != 0) global.setWriteThreads(write)
+            global.@debug = input.readBoolean()
+            config = input.readUnsignedByte()
+            if (config > 1) throw new IOException('Invalid CLI view')
+        }
         if (config > 2) throw new IOException('Unknown view configuration')
         if (config != 0) readView()
         if (config == 2) readDesktop()

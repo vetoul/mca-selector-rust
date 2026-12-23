@@ -2,7 +2,7 @@
 //! can retain their overlay settings without keeping that approval alive.
 use super::{Data, Metric, Overlay, Scope};
 use crate::{
-    groovy::{Groovy, Hook, ScriptView},
+    groovy::{Groovy, Hook, ScriptConfig, ScriptView},
     query::Progress,
     selection::{Mask, Region},
     tiles::Display,
@@ -79,7 +79,7 @@ impl MapSession {
         let worker = Groovy::start(
             jar,
             &source,
-            Hook::Overlay(display.clone()),
+            Hook::Overlay(ScriptConfig::View(display.clone())),
             &world.layers,
             &world.dimensions,
             Some(&stop.groovy),

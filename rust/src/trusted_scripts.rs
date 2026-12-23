@@ -2,7 +2,7 @@
 //! No JAR, runtime or permission survives a view or world change.
 use super::*;
 use mca_selector::{
-    groovy::{Script, ScriptView},
+    groovy::{Script, ScriptConfig, ScriptView},
     operations::{Changes, Edit},
     overlay::{MapSession, Metric, Overlay, Statistics},
 };
@@ -170,7 +170,7 @@ impl Request {
                     Script {
                         jar: &jar,
                         source: &source,
-                        display: Some(display),
+                        config: ScriptConfig::View(display),
                     },
                 )?;
                 Ok(Update::Selection(selection, selected))
@@ -204,7 +204,7 @@ impl Request {
                         Script {
                             jar: &jar,
                             source: &source,
-                            display: Some(display),
+                            config: ScriptConfig::View(display),
                         },
                         &path,
                     )
@@ -243,6 +243,7 @@ impl Studio {
                 self.tools.saves_folder.clone(),
                 rayon::current_num_threads(),
                 self.processing.writers,
+                self.timing.is_some(),
             )),
         }
     }
