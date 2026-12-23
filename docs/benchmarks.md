@@ -6,6 +6,31 @@ On Windows, the PowerShell benchmarks now read [peak working set](https://learn.
 
 The current `benchmark.ps1` passes both `-Threads` and `-WriteThreads` to each program in every mode. Earlier versions set the writer count for field edits and chunk exports. Selection and image tests used the applications’ defaults, both four writers on this PC.
 
+## Windows Preview 20
+
+The [public Windows ZIP](https://github.com/vetoul/mca-selector-rust/releases/tag/v0.1.0-preview.20) matched the tested package. These measurements used one Windows PC with a Core i9-14900K, an RTX 4090 and Java 24.0.2. The CLI tests used the extracted binaries. The desktop tests used an optimized test build from the same [source revision](https://github.com/vetoul/mca-selector-rust/tree/v0.1.0-preview.20).
+
+| Workload | Preview 20 | Preview 19 | Java 2.9 |
+| --- | ---: | ---: | ---: |
+| [Circle query in a 2,097,152-row CSV](#large-selection-files-after-preview-19) | 129.79 ms / 7.07 MiB | 309.45 ms / 7.04 MiB | 4,511.69 ms / 426.22 MiB |
+| [Edit with 973 block states](#replacing-blocks-in-large-palettes-after-preview-19) | 62.54 ms / 9.62 MiB | 140.33 ms / 9.49 MiB | 1,649.51 ms / 168.90 MiB |
+| Edit with 4,094 block states | 80.62 ms / 14.27 MiB | 1,191.15 ms / 14.17 MiB | 1,678.10 ms / 175.13 MiB |
+
+Each cell gives median launch-to-exit time and median peak working set. We ran a warmup and all six launch orders with one processing worker and one writer. All three selected the same 25,453 positions on the 4,194,304-chunk world. The palette checks compared all 4,096 positions per edit. These are small edits where startup can dominate.
+
+A separate [slab and fence edit](#slab-and-fence-edits-after-preview-19) took 574 ms in Preview 20, 541 ms in Preview 19 and 526 seconds in Java. Each program changed the names at 13,816 positions. Only Preview 20 retained the original properties at all 13,816. Each program had one warmup and six timed runs with rotated launch order on disposable copies.
+
+### Moving around the map
+
+We used the [same 13 stops](#java-29-and-gpui-on-the-same-route) on 147,456 generated chunks, six alternating launch pairs and 12 workers. Times cover the waits for hidden windows to draw and exclude monitor presentation. At six logical pixels per chunk, Rust used 512-pixel tiles and Java used 256-pixel tiles. One Java draw required a retry.
+
+| Application | Median first trip | Median of 42 repeats | Repeat p95 | Median peak working set |
+| --- | ---: | ---: | ---: | ---: |
+| Preview 20 | 1,005 ms | 11.77 ms | 22.20 ms | 214 MiB |
+| Java 2.9 | 12,923 ms | 669.84 ms | 2,202.80 ms | 652 MiB |
+
+The separate one-region comparison matched all 175 tile pairs pixel for pixel across five zoom levels. Each of five sessions used two warmups and five timed pairs per level. Rust had a lower median in 24 of 25 session and zoom combinations. At eight blocks per pixel one session took 151 ms in Rust and 102 ms in Java. Including that session, the medians across the five session results were 29 ms and 67 ms respectively. Timings vary with system load.
+
 ## Replacing blocks in large palettes after Preview 19
 
 A single block ID can have many states, such as redstone wire with different connections and power levels. The editor now looks up complete states and compares their NBT before merging them. States that contain empty lists keep separate entries so the saved element types survive.
