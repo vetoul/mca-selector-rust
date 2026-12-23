@@ -6,6 +6,26 @@
 
 Independent checks include Java 2.9 CSV comparisons, cross-codec reads, renderer pixel comparisons, malformed regions, external records, staged outputs and cross-dimension preservation. The executable is a preview. Remaining compatibility work includes Groovy scripts tied to Java desktop state, some older block and biome mappings, complete localization and broader testing on copies of real saves. Do not use it as the only copy of a world.
 
+## Run the optional Windows tests
+
+Run `cargo test --workspace --release --locked --no-fail-fast` first. Cargo normally skips tests that need a desktop, a GPU, large fixtures, Java or extra time for benchmarks. The following commands run those tests separately on Windows. Use a Direct3D 11 and 12 desktop, Python 3.10+ with nbtlib and NumPy, a JDK 21+ on PATH and matching JavaFX modules. Allow about 17 GiB for two generated worlds, plus space for build products and temporary files.
+
+In PowerShell, set `$entities` to the [pinned MCWorldLib sample](https://github.com/MestreLion/mcworldlib/tree/f9d8970049e4894487d5711a94c29e63eabefbbc/data/New%20World), `$jar` to the original [2.9 JAR](https://github.com/Querz/mcaselector/releases/tag/2.9) and `$mods` to the JavaFX module path. Use trusted local files. Generate the two fixtures once, in fresh folders. Never pass a personal save.
+
+```powershell
+cargo build --locked --release
+$exe = '.\target\release\mca-selector.exe'
+& $exe -m fixture --side 64 -o target/scale64
+& $exe -m fixture --side 12 --terrain -o target/terrain12
+python scripts/verify_optional.py target/optional-results `
+    --scale target/scale64 --terrain target/terrain12 `
+    --entities $entities --jar $jar --javafx $mods
+```
+
+The runner checks the JAR digest and the twelve sample files, copies the sample to a temporary folder and checks the generated region grids. It discovers ignored tests in the current release build and runs each in its own process with temporary application settings. It checks the generated inputs’ sizes and modification times again at the end. Each new results directory contains one log per executed test and a `results.csv` with the test name, outcome and elapsed time.
+
+Add `--live` to include the anonymous GitHub update check. Without it the report marks this test skipped. To repeat a subset in a **new** results directory, add one or more name fragments such as `--only compact_imports --only search_radius`. Every fragment must match. Use `--threads` to adjust the Rayon worker count from its default of 12.
+
 ## Desktop workflows
 
 To check the editor’s recovery messages, run `cargo test --release --locked --bin mca-selector world_errors_keep_paths`. It triggers world and destination errors on temporary folders, including an import where only the source changed. The test checks the hints in all 19 languages and compares the technical details with the original messages. Run `cargo test --release --locked --test source_changes` for stale files. The reported path must identify the affected region, external chunk or `level.dat`. No output or staging folder may remain.
