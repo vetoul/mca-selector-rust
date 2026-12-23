@@ -49,6 +49,7 @@ pub const FIELDS: &[FieldSpec] = &[
     field("yPos", NUMBER, "-4"),
     field("zPos", NUMBER, "0"),
     field("Circle", SET, "0;0;16"),
+    field("Rectangle", SET, "0;0;31;31"),
     field("Border", NUMBER, "1"),
     field("Biome", NAMES, "plains"),
     field("Palette", NAMES, "stone"),
@@ -287,6 +288,7 @@ mod tests {
             "xPos=1 OR zPos=-5 AND NOT (DataVersion >= 2000 OR #Entities ≠ 0)",
             "(xPos >= 0 OR InhabitedTime < \"1 hour\") AND !(Biome ∩ \"plains,forest\")",
             "xPos=1 AND (xPos=2 AND xPos=3)",
+            r#"Rectangle !contains "-53;-51;46;48, 128;128;96;96" OR Status = full"#,
             r#"Selection contains "D:\missing files\my.csv" OR PlayerSpawn !contains "path;1""#,
             r#"Custom = "return region.getInt(\"DataVersion\") >= 0""#,
             "Circle contains \"0;1;2\" AND ! (Palette !contains \"stone\")",
@@ -311,6 +313,7 @@ mod tests {
         for invalid in [
             "xPos contains 0",
             "Circle = 1",
+            "Rectangle = 0;0;1;1",
             "Palette >= stone",
             "foo = 1",
             "xPos = 1 OR",

@@ -106,7 +106,9 @@ impl super::Expr {
                     | "#protoentities" => op.compare(0, *value),
                     _ => false,
                 }),
-                Test::Circle(..) | Test::Selection(..) => Some(test.position(x, z)),
+                Test::Circle(..) | Test::Rectangle(..) | Test::Selection(..) => {
+                    Some(test.position(x, z))
+                }
             })
         })
     }

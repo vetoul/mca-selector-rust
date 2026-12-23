@@ -1,6 +1,6 @@
 use gpui::{Bounds, Pixels, Point, RenderImage, Window, fill, point, px, rgba, size};
 use mca_selector::{
-    selection::{Mask, Region, Selection},
+    selection::{ChunkRect, Mask, Region, Selection},
     world::World,
 };
 use std::sync::Arc;
@@ -266,6 +266,7 @@ impl Rect {
     }
     pub fn finish(self, base: &Selection, world: &World) -> Option<SelectionEdit> {
         let (x0, z0, x1, z1) = self.bounds();
+        let rect = ChunkRect::new(x0, z0, x1, z1);
         let regions = world
             .regions
             .range(Region(x0 >> 5, z0 >> 5)..=Region(x1 >> 5, z1 >> 5))
@@ -278,17 +279,7 @@ impl Rect {
                 let paint = if self.whole {
                     Mask::FULL
                 } else {
-                    let (x, z) = r.chunk(0);
-                    let left = x0.saturating_sub(x).max(0);
-                    let right = x1.saturating_sub(x).min(31);
-                    let top = z0.saturating_sub(z).max(0) as usize;
-                    let bottom = z1.saturating_sub(z).min(31) as usize;
-                    let columns = (u32::MAX << left) & (u32::MAX >> (31 - right));
-                    let mut rows = [0u32; 32];
-                    rows[top..=bottom].fill(columns);
-                    present.intersect(Mask(std::array::from_fn(|i| {
-                        u64::from(rows[2 * i]) | (u64::from(rows[2 * i + 1]) << 32)
-                    })))
+                    present.intersect(rect.mask(r))
                 };
                 Some((r, paint))
             });

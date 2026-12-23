@@ -5,7 +5,7 @@ use crate::players::Sources;
 use crate::script::{self, Program};
 use crate::{
     region::Reader,
-    selection::{Mask, Region, Selection},
+    selection::{ChunkRect, Mask, Region, Selection},
     world::World,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -134,6 +134,7 @@ enum Test {
     ExactStatus(bool, String),
     Custom(bool, Box<Program>),
     Circle(bool, Vec<(i32, i32, i32)>),
+    Rectangle(bool, Vec<ChunkRect>),
     Selection(bool, Selection),
     Player(bool, Arc<Selection>),
 }
@@ -226,6 +227,22 @@ impl Rule {
         })
     }
 }
+
+fn coordinates<const N: usize>(spec: &str, expected: &'static str) -> Result<[i32; N]> {
+    let mut parts = spec.split(';');
+    let mut numbers = [0; N];
+    for number in &mut numbers {
+        *number = parts
+            .next()
+            .context(expected)?
+            .trim()
+            .parse()
+            .context(expected)?;
+    }
+    ensure!(parts.next().is_none(), expected);
+    Ok(numbers)
+}
+
 impl Test {
     fn compile(field: String, op: Op, value: String, players: &mut Sources<'_>) -> Result<Self> {
         match field.as_str() {
@@ -236,14 +253,19 @@ impl Test {
             "circle" => {
                 let mut circles = Vec::new();
                 for spec in value.split(',') {
-                    let v = spec
-                        .split(';')
-                        .map(|n| n.trim().parse::<i32>())
-                        .collect::<Result<Vec<_>, _>>()?;
-                    ensure!(v.len() == 3 && v[2] >= 0, "expected x;z;radius");
-                    circles.push((v[0], v[1], v[2]));
+                    let [x, z, radius] = coordinates(spec, "expected x;z;radius")?;
+                    ensure!(radius >= 0, "expected x;z;radius");
+                    circles.push((x, z, radius));
                 }
                 Ok(Test::Circle(op == Op::All, circles))
+            }
+            "rectangle" => {
+                let mut rectangles = Vec::new();
+                for spec in value.split(',') {
+                    let [x0, z0, x1, z1] = coordinates(spec, "expected x1;z1;x2;z2")?;
+                    rectangles.push(ChunkRect::new(x0, z0, x1, z1));
+                }
+                Ok(Test::Rectangle(op == Op::All, rectangles))
             }
             "playerlocation" | "playerspawn" => Ok(Test::Player(
                 op == Op::All,
@@ -577,7 +599,9 @@ impl<'a> Record<'a> {
 impl Test {
     fn phase(&self) -> Phase {
         match self {
-            Self::Player(..) | Self::Selection(..) | Self::Circle(..) => Phase::Position,
+            Self::Player(..) | Self::Selection(..) | Self::Circle(..) | Self::Rectangle(..) => {
+                Phase::Position
+            }
             Self::Number(s, ..) if s == "timestamp" => Phase::Header,
             Self::Number(s, ..) if s == "compression" => Phase::Compression,
             Self::Custom(..) | Self::Biomes(..) => Phase::Full,
@@ -597,6 +621,7 @@ impl Test {
                         <= positions::radius_squared(d)
                 })
             }
+            Test::Rectangle(on, rectangles) => *on == rectangles.iter().any(|r| r.contains(x, z)),
             Test::Selection(on, sel) => *on == sel.contains(x, z),
             Test::Player(on, sel) => *on == sel.contains(x, z),
             _ => unreachable!("not a positional filter"),
@@ -611,7 +636,9 @@ impl Test {
                 op.compare(r.method as i8 as i64, *v)
             }
             Test::Number(field, op, v) => r.number(field).is_some_and(|n| op.compare(n, *v)),
-            Test::Circle(..) | Test::Selection(..) | Test::Player(..) => self.position(r.x, r.z),
+            Test::Circle(..) | Test::Rectangle(..) | Test::Selection(..) | Test::Player(..) => {
+                self.position(r.x, r.z)
+            }
             Test::Stages(stages) => stages.matches(r.status_code()),
             Test::ExactStatus(equal, value) => {
                 *equal == (r.fields.status() == Some(value.as_str()))

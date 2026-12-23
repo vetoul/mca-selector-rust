@@ -294,7 +294,7 @@ impl Builder {
         div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_1()
             .child(
                 row()
                     .child(label("Choose field"))
@@ -424,17 +424,22 @@ impl Builder {
                                     }))
                             })),
                     )
-                    .child(row().flex_wrap().child(label("VALUE")).when(
-                        self.status_value().is_some(),
-                        |d| {
-                            d.child(div().flex_1()).child(command(
-                                cx,
-                                "Choose status",
-                                Edit::Pick(Pick::Stage),
-                                false,
-                            ))
-                        },
-                    ))
+                    .child(
+                        row()
+                            .flex_wrap()
+                            .child(label("VALUE"))
+                            .when(field.name == "Rectangle", |d| {
+                                d.child(div().flex_1()).child(label("X1;Z1;X2;Z2"))
+                            })
+                            .when(self.status_value().is_some(), |d| {
+                                d.child(div().flex_1()).child(command(
+                                    cx,
+                                    "Choose status",
+                                    Edit::Pick(Pick::Stage),
+                                    false,
+                                ))
+                            }),
+                    )
                     .child(studio.entry(cx, Field::RuleValue));
                 if let Some(value) = self.status_value() {
                     controls = controls.child(Target::Filter.controls(value, cx));
@@ -597,6 +602,22 @@ mod tests {
         let mut saved = Builder::open(r#"Status contains "full,empty""#)?;
         assert!(saved.edit(Edit::Status(Choice::Exact)).is_err());
         assert_eq!(saved.root.source()?, r#"Status contains "full,empty""#);
+        Ok(())
+    }
+
+    #[test]
+    fn rectangle_rule_keeps_multiple_areas_when_reopened() -> Result<()> {
+        let mut builder = Builder::open("")?;
+        builder.edit(Edit::Pick(Pick::Replace))?;
+        builder.edit(field("Rectangle"))?;
+        assert_eq!(builder.root.source()?, r#"Rectangle contains "0;0;31;31""#);
+        builder.edit(Edit::Compare(Op::None))?;
+        *builder.value_mut() = "-53;-51;46;48, 64;32;36;31".into();
+        let saved = builder.root.source()?;
+        assert_eq!(saved, r#"Rectangle !contains "-53;-51;46;48, 64;32;36;31""#);
+        let reopened = Builder::open(&saved)?;
+        assert_eq!(reopened.root, builder.root);
+        Query::parse(&saved)?;
         Ok(())
     }
 

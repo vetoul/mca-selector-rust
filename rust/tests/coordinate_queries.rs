@@ -61,6 +61,9 @@ fn csv_position_filters_agree_with_a_complete_world_index() -> Result<()> {
     for expr in [
         "Circle contains -1;0;4".to_string(),
         "Circle !contains -1;0;4".to_string(),
+        "Rectangle contains -61;0;68;34".to_string(),
+        r#"Rectangle !contains "-61;0;-33;31,-3;1;0;5" AND Circle contains 0;0;90"#.to_string(),
+        format!(r#"Selection = "{file}" OR Rectangle contains 67;35;64;32"#),
         r#"Circle contains "-63;0;3,65;33;2" OR Circle contains 0;0;0"#.to_string(),
         r#"!(Circle !contains -50;2;120 OR Circle contains 0;0;1)"#.to_string(),
         format!(r#"Selection = "{file}""#),
@@ -93,6 +96,68 @@ fn csv_position_filters_agree_with_a_complete_world_index() -> Result<()> {
 }
 
 #[test]
+fn rectangle_filter_uses_physical_slots_even_if_stored_coordinates_are_wrong() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let terrain = root.join("region");
+    fs::create_dir(&terrain)?;
+    let mut file = Writer::create(&terrain.join("r.-1.0.mca"))?;
+    let misplaced = nbt!({"DataVersion":3465, "xPos":508, "zPos":-100, "Status":"full"});
+    file.push(31, 42, &encode(&fastnbt::to_bytes(&misplaced)?)?)?;
+    file.finish()?;
+    let world = World::open(root)?;
+    let query = "Rectangle contains -2;0;-1;0";
+    let mut occupied = Selection::default();
+    occupied.set(-1, 0, true);
+    let mut positions = occupied.clone();
+    positions.set(-2, 0, true);
+    let parsed = Query::parse(query)?;
+    assert_eq!(parsed.run(&world, None)?, occupied);
+    assert_eq!(parsed.select(&world, None)?, positions);
+    let fast = CoordinateQuery::parse(query)?.unwrap();
+    assert_eq!(
+        fast.select(root, None, Overrides::default(), None, 0)?,
+        (positions, 1)
+    );
+    for (suffix, expected) in [
+        ("xPos = 508 AND zPos = -100", occupied),
+        ("xPos < 0", Selection::default()),
+    ] {
+        let mixed = format!("{query} AND {suffix}");
+        assert!(CoordinateQuery::parse(&mixed)?.is_none());
+        assert_eq!(Query::parse(&mixed)?.select(&world, None)?, expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn rectangle_includes_both_edges_of_negative_partial_regions() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path();
+    for rx in -2..=1 {
+        for rz in -2..=1 {
+            region(&dir.join("region"), Region(rx, rz), &[0, 1023])?;
+        }
+    }
+    let mut expected = Selection::default();
+    for x in -53..=46 {
+        for z in -51..=48 {
+            expected.set(x, z, true);
+        }
+    }
+    let world = World::open(dir)?;
+    for spec in ["-53;-51;46;48", "46;48;-53;-51", "-53;48;46;-51"] {
+        let query = format!("Rectangle contains {spec}");
+        let fast = CoordinateQuery::parse(&query)?.unwrap();
+        let (result, count) = fast.select(dir, None, Overrides::default(), None, 0)?;
+        assert_eq!(result, expected);
+        assert_eq!(count, 18);
+        assert_eq!(Query::parse(&query)?.select(&world, None)?, expected);
+    }
+    Ok(())
+}
+
+#[test]
 fn csv_reads_the_header_for_selected_terrain_only() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let dir = temp.path();
@@ -109,6 +174,10 @@ fn csv_reads_the_header_for_selected_terrain_only() -> Result<()> {
             .arg(&output)
             .output()
     };
+    let rect = run("Rectangle contains 0;0;1;1")?;
+    assert!(rect.status.success());
+    assert!(String::from_utf8(rect.stdout)?.contains("4 positions (1 generated chunk)"));
+    fs::remove_file(&output)?;
     let ok = run("Circle contains 1;0;1")?;
     assert!(
         ok.status.success(),
@@ -123,6 +192,7 @@ fn csv_reads_the_header_for_selected_terrain_only() -> Result<()> {
     assert_eq!(Selection::load(&output)?, expected);
     fs::remove_file(&output)?;
     for expr in [
+        "Rectangle contains -1;0;1;1",
         "Circle contains -1;0;1",
         "Circle !contains 1;0;1",
         "Circle contains 1;0;1 AND Status = full",

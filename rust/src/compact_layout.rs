@@ -1093,6 +1093,51 @@ fn compact_overlay_scale_in_every_language() -> Result<()> {
 
 #[test]
 #[ignore = "requires Windows and a GPU for native GPUI frame readback"]
+fn compact_rectangle_filter_in_every_language() -> Result<()> {
+    use mca_selector::query::{Query, syntax::FIELDS};
+    use rule_builder::{Edit, Pick};
+    compact_window("MCA_SELECTOR_RECTANGLE_FRAMES", |cx, handle, output| {
+        let temp = tempfile::tempdir()?;
+        let folder = temp.path().join("Isles");
+        mca_selector::fixture::generate(&folder, 2, false)?;
+        let world = Arc::new(World::open(&folder)?);
+        let index = FIELDS.iter().position(|f| f.name == "Rectangle").unwrap();
+        for (locale, lang) in crate::language::LANGUAGES.iter().enumerate() {
+            cx.update_window(handle, |root, window, cx| -> Result<()> {
+                let studio = root.downcast::<Studio>().unwrap();
+                let source = "xPos = 1";
+                studio.update(cx, |s, cx| {
+                    ui_language::set(locale);
+                    s.accept_index(world.clone());
+                    s.filter.query = source.into();
+                    s.act(Action::Rules(Edit::Open), window, cx);
+                    s.act(Action::Rules(Edit::Pick(Pick::Replace)), window, cx);
+                });
+                for (view, edit) in [("fields", Edit::Field(index)), ("rectangle", Edit::Use)] {
+                    window.draw(cx).clear(cx);
+                    window.draw(cx).clear(cx);
+                    let frame = window.render_to_image()?;
+                    ensure!(frame.width() >= 880 && frame.height() >= 680);
+                    if let Some(dir) = &output {
+                        frame.save(dir.join(format!("{view}-{}.png", lang.code)))?;
+                    }
+                    ensure!(studio.read(cx).filter.query == source);
+                    studio.update(cx, |s, cx| s.act(Action::Rules(edit), window, cx));
+                }
+                let s = studio.read(cx);
+                ensure!(!s.error && s.builder.is_none(), "{}", s.status);
+                ensure!(s.filter.query == r#"Rectangle contains "0;0;31;31""#);
+                let selected = Query::parse(&s.filter.query)?.run(&world, None)?;
+                ensure!(world.count_selected(&selected) == 1024);
+                Ok(())
+            })??;
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires Windows and a GPU for native GPUI frame readback"]
 fn compact_status_in_every_language() -> Result<()> {
     use mca_selector::query::syntax::STATUS_NAMES;
     use rule_builder::{Edit, Pick};

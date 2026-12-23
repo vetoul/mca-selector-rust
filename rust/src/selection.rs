@@ -40,6 +40,54 @@ impl Region {
     }
 }
 
+/// Inclusive chunk coordinates shared by map drags and position filters.
+/// Keep the corners ordered so reversed drags and negative coordinates work
+/// the same way as a query typed from either corner.
+#[derive(Clone, Copy, Debug)]
+pub struct ChunkRect {
+    min_x: i32,
+    min_z: i32,
+    max_x: i32,
+    max_z: i32,
+}
+
+impl ChunkRect {
+    pub fn new(x0: i32, z0: i32, x1: i32, z1: i32) -> Self {
+        Self {
+            min_x: x0.min(x1),
+            min_z: z0.min(z1),
+            max_x: x0.max(x1),
+            max_z: z0.max(z1),
+        }
+    }
+
+    pub fn contains(self, x: i32, z: i32) -> bool {
+        (self.min_x..=self.max_x).contains(&x) && (self.min_z..=self.max_z).contains(&z)
+    }
+
+    /// Includes empty slots. Intersect with terrain occupancy when painting chunks.
+    pub fn mask(self, region: Region) -> Mask {
+        let (x, z) = region.chunk(0);
+        let (end_x, end_z) = region.chunk(1023);
+        if self.max_x < x || self.min_x > end_x || self.max_z < z || self.min_z > end_z {
+            return Mask::default();
+        }
+        if self.contains(x, z) && self.contains(end_x, end_z) {
+            return Mask::FULL;
+        }
+        // Clip before subtracting. Either corner can be at an i32 limit.
+        let left = self.min_x.max(x) - x;
+        let right = end_x - self.max_x.min(end_x);
+        let top = (self.min_z.max(z) - z) as usize;
+        let bottom = (self.max_z.min(end_z) - z) as usize;
+        let mut rows = [0u32; 32];
+        rows[top..=bottom].fill((u32::MAX << left) & (u32::MAX >> right));
+        Mask(std::array::from_fn(|i| {
+            u64::from(rows[2 * i]) | (u64::from(rows[2 * i + 1]) << 32)
+        }))
+    }
+}
+
 #[derive(Debug, Copy, Clone, Default, Eq, PartialEq, Hash)]
 pub struct Mask(pub [u64; 16]);
 

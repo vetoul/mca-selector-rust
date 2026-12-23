@@ -13,7 +13,9 @@ impl CoordinateQuery {
         use super::Rule;
         fn coordinate_only(rule: &Rule) -> bool {
             match rule {
-                Rule::Check(field, ..) => matches!(field.name, "Circle" | "Selection"),
+                Rule::Check(field, ..) => {
+                    matches!(field.name, "Circle" | "Rectangle" | "Selection")
+                }
                 Rule::Not(child) => coordinate_only(child),
                 Rule::And(a, b) | Rule::Or(a, b) => coordinate_only(a) && coordinate_only(b),
             }
@@ -110,6 +112,16 @@ impl Expr {
             Self::Test(_, Test::Circle(on, circles)) => {
                 Bounds::exact(*on, rasterize(region, circles))
             }
+            Self::Test(_, Test::Rectangle(on, rectangles)) => {
+                let mut hits = Mask::default();
+                for rect in rectangles {
+                    hits = hits.union(rect.mask(region));
+                    if hits == Mask::FULL {
+                        break;
+                    }
+                }
+                Bounds::exact(*on, hits)
+            }
             Self::Test(Phase::Position, _) => unreachable!("unknown positional filter"),
             Self::Test(..) => Bounds {
                 definite: Mask::default(),
@@ -197,6 +209,54 @@ mod tests {
     };
 
     #[test]
+    fn rectangle_masks_match_points_including_reversed_and_extreme_corners() {
+        for input in [
+            "Rectangle contains -53;-51;46;48",
+            "Rectangle !contains 46;-51;-53;48",
+            r#"Rectangle contains "-32;-1;-32;-1,32;32;-1;0,0;0;1;1""#,
+            "Rectangle contains 2147483647;-2147483648;-2147483648;2147483647",
+            "Rectangle contains -2147483648;-2147483648;-1;0",
+            "Rectangle contains 31;31;2147483647;2147483647",
+        ] {
+            let expr = Query::parse(input).unwrap().expr;
+            let Expr::Test(Phase::Position, test) = &expr else {
+                panic!("expected a position test");
+            };
+            for rx in -3..=3 {
+                for rz in -3..=3 {
+                    let region = Region(rx, rz);
+                    let (hits, pending) = expr.positions(region, Mask::default(), Mask::FULL);
+                    assert!(pending.is_empty());
+                    for index in 0..1024 {
+                        let (x, z) = region.chunk(index);
+                        assert_eq!(
+                            hits.contains(index),
+                            test.position(x, z),
+                            "{input} at {x},{z}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_shape_specs_do_not_select_partial_results() {
+        for spec in [
+            "Rectangle contains 0;0;1",
+            "Rectangle contains 0;0;1;1;1",
+            "Rectangle contains 0;0;1;1,",
+            "Rectangle contains 0;0;1;1,0;0;0;2147483648",
+            "Rectangle contains 1;;0;3",
+            "Circle contains 1;2;-1",
+            "Circle contains 1;2;3;4",
+        ] {
+            assert!(Query::parse(spec).is_err(), "{spec}");
+            assert!(CoordinateQuery::parse(spec).is_err(), "{spec}");
+        }
+    }
+
+    #[test]
     fn circle_rows_agree_with_individual_points_on_both_sides_of_zero() {
         for circles in [
             vec![(0, 0, 0)],
@@ -261,6 +321,18 @@ mod tests {
             unknown(),
             and(omit(), unknown()),
             or(unknown(), circle()),
+            and(
+                Query::parse("Rectangle !contains -25;18;-20;26")
+                    .unwrap()
+                    .expr,
+                unknown(),
+            ),
+            or(
+                omit(),
+                Query::parse("Rectangle contains -31;25;-16;11")
+                    .unwrap()
+                    .expr,
+            ),
             not(or(and(unknown(), player()), and(omit(), circle()))),
             and(or(not(player()), unknown()), not(and(omit(), unknown()))),
         ] {
