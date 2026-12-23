@@ -224,8 +224,8 @@ impl Studio {
         let language = crate::language::LANGUAGES[ui_language::current()].code;
         ScriptView {
             terrain: self.display,
-            desktop: Some(self.map.style.script_settings(
-                self.map.overlay.smooth,
+            desktop: Some(self.map.script_settings(
+                self.grid,
                 language,
                 rayon::current_num_threads(),
                 self.processing.writers,

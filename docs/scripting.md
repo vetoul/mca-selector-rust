@@ -114,7 +114,10 @@ Desktop filters, edits, sums and live maps can read the current settings from `n
 | `WORLD` | `renderHeight`, `renderCaves`, `renderLayerOnly`, `shade`, `shadeWater`, `shadeAltitude` |
 | `WORLD` | `smoothRendering`, `smoothOverlays`, `showNonexistentRegions`, `structureIconSize`, `structureIconBorderSize`, `renderHeaderOnlyZoomLevel`, `tileMapBackground` |
 | `GLOBAL` | Active `processThreads` and `writeThreads` |
+| `GLOBAL` | `showChunkGrid()`, `showRegionGrid()`, `showCoordinates()` and `getCoordinateStyle()` |
 | With JavaFX graphics loaded | `WORLD.zoomLevelLODColor` and the `GLOBAL` properties `chunkSelectionColor`, `regionSelectionColor`, `pasteChunksColor` and `locale` |
+
+The grid methods report the two switches in **View → Map** even when zoomed out too far to draw the lines. Coordinate styles are `DYNAMIC`, `EDGE` and `GRID`. With labels off, `showCoordinates()` returns false and the style keeps Java’s default of `DYNAMIC`.
 
 The JAR uses JavaFX for its color and translation classes. The editor does not install or load extra modules automatically. [Testing and setup](testing.md#images-and-scripts) covers both configurations. The native Slate background maps to Java’s `BLACK`. Turning off low-detail terrain sets the Java threshold to 64, beyond Java 2.9’s largest tile zoom of 32.
 

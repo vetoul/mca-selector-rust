@@ -274,7 +274,7 @@ cargo test --release --locked --bin mca-selector live_groovy_map_on_a_real -- --
 cargo test --release --locked --bin mca-selector compact_trusted_scripts -- --ignored
 ```
 
-The desktop operation test also checks the selected background, map smoothing, missing regions, low-detail threshold, structure icons and thread counts before the script runs. The live test changes overlay smoothing during a session and checks that a change to missing-region visibility stops the worker and invalidates readers.
+The desktop operation test also checks the selected background, map smoothing, missing regions, low-detail threshold, structure icons, grid switches, coordinate style and thread counts before the script runs. The live test changes overlay smoothing during a session and checks that changing missing-region visibility, the region grid or coordinate labels stops the worker and invalidates readers.
 
 To include the Java 2.9 color and language APIs, repeat the desktop test with a trusted JavaFX module path. In a fresh PowerShell session with `$mods` and `MCA_SELECTOR_REFERENCE_JAR` set, run
 

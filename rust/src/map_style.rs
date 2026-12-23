@@ -66,24 +66,34 @@ impl Default for Style {
     }
 }
 
-impl Style {
+impl Settings {
     pub(super) fn script_settings(
         &self,
-        smooth_overlays: bool,
+        grid: Grid,
         locale: &'static str,
         workers: usize,
         writers: usize,
     ) -> mca_selector::groovy::DesktopSettings {
-        let colors = self.highlights();
+        use coordinates::Coordinates;
+        let style = &self.style;
+        let colors = style.highlights();
         mca_selector::groovy::DesktopSettings {
-            smooth: self.smooth,
-            smooth_overlays,
-            show_missing: self.show_missing,
-            icon_size: self.marker.size,
-            icon_border: self.marker.border,
+            smooth: style.smooth,
+            smooth_overlays: self.overlay.smooth,
+            chunk_grid: grid.chunks,
+            region_grid: grid.regions,
+            coordinates: match self.coordinates {
+                Coordinates::Off => None,
+                Coordinates::Dynamic => Some("DYNAMIC"),
+                Coordinates::Edge => Some("EDGE"),
+                Coordinates::Grid => Some("GRID"),
+            },
+            show_missing: style.show_missing,
+            icon_size: style.marker.size,
+            icon_border: style.marker.border,
             // Java's slider stops at 64, above its largest tile zoom (32).
-            header_level: if self.level == 0 { 64 } else { self.level },
-            background: match self.background {
+            header_level: if style.level == 0 { 64 } else { style.level },
+            background: match style.background {
                 Backdrop::Slate | Backdrop::Black => "BLACK",
                 Backdrop::Grey => "GREY",
                 Backdrop::White => "WHITE",
@@ -95,14 +105,16 @@ impl Style {
             process_threads: workers as u32,
             write_threads: writers as u32,
             colors: [
-                self.rgb().unwrap_or(DEFAULT_COLOR) << 8 | 0xff,
+                style.rgb().unwrap_or(DEFAULT_COLOR) << 8 | 0xff,
                 colors.chunk,
                 colors.region,
                 colors.paste,
             ],
         }
     }
+}
 
+impl Style {
     pub fn validate(&self) -> anyhow::Result<()> {
         self.marker.validate()?;
         anyhow::ensure!(
@@ -329,15 +341,45 @@ impl Studio {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_COLOR, LEVELS, Style};
+    use super::{DEFAULT_COLOR, Grid, LEVELS, Settings, Style};
+
+    #[test]
+    fn groovy_coordinate_styles_are_independent_of_grid_visibility() {
+        use super::coordinates::Coordinates;
+        for (coordinates, expected) in [
+            (Coordinates::Off, None),
+            (Coordinates::Dynamic, Some("DYNAMIC")),
+            (Coordinates::Edge, Some("EDGE")),
+            (Coordinates::Grid, Some("GRID")),
+        ] {
+            let map = Settings {
+                coordinates,
+                ..Settings::default()
+            };
+            for chunks in [false, true] {
+                for regions in [false, true] {
+                    let grid = Grid { chunks, regions };
+                    let settings = map.script_settings(grid, "en_GB", 1, 1);
+                    assert_eq!(settings.coordinates, expected);
+                    assert_eq!(
+                        (settings.chunk_grid, settings.region_grid),
+                        (chunks, regions)
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn groovy_uses_java_background_names_and_the_rendered_colors() {
         use super::Backdrop;
-        let mut style = Style {
-            tints: ["#010203".into(), "#04aB0612".into(), "#070809ff".into()],
-            color: "aBcD00".into(),
-            ..Style::default()
+        let mut map = Settings {
+            style: Style {
+                tints: ["#010203".into(), "#04aB0612".into(), "#070809ff".into()],
+                color: "aBcD00".into(),
+                ..Style::default()
+            },
+            ..Settings::default()
         };
         for (background, name) in [
             (Backdrop::Slate, "BLACK"),
@@ -348,17 +390,22 @@ mod tests {
             (Backdrop::Blue, "BLUE_CHECKERBOARD"),
             (Backdrop::Purple, "PURPLE_CHECKERBOARD"),
         ] {
-            style.background = background;
-            let settings = style.script_settings(true, "pt_BR", 5, 2);
+            map.style.background = background;
+            let settings = map.script_settings(Grid::both(true), "pt_BR", 5, 2);
             assert_eq!(settings.background, name);
             assert_eq!(
                 settings.colors,
-                [0xabcd00ff, style.highlights().chunk, 0x04ab0612, 0x070809ff]
+                [
+                    0xabcd00ff,
+                    map.style.highlights().chunk,
+                    0x04ab0612,
+                    0x070809ff
+                ]
             );
         }
         for level in LEVELS {
-            style.level = level;
-            let settings = style.script_settings(false, "en_GB", 1, 1);
+            map.style.level = level;
+            let settings = map.script_settings(Grid::both(false), "en_GB", 1, 1);
             assert_eq!(settings.header_level, if level == 0 { 64 } else { level });
         }
     }

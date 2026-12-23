@@ -45,7 +45,7 @@ fn cancelled_or_stale_trust_prompts_cannot_start_a_job(cx: &mut TestAppContext) 
     let world = Arc::new(World::open(&path).unwrap());
     let (view, cx) = cx.add_window_view(|win, cx| Studio::empty(None, win, cx));
     let jar = dir.path().join("never-loaded.jar");
-    for case in 0..=23 {
+    for case in 0..=26 {
         view.update_in(cx, |s, win, cx| {
             s.accept_index(world.clone());
             s.camera.scale = viewport::TERRAIN_SCALE / 2.;
@@ -84,6 +84,9 @@ fn cancelled_or_stale_trust_prompts_cannot_start_a_job(cx: &mut TestAppContext) 
                 21 => s.map.style.color = "#123456".into(),
                 22 => s.map.style.tints[1] = "#12345678".into(),
                 23 => s.processing.writers += 1,
+                24 => s.grid.chunks = !s.grid.chunks,
+                25 => s.grid.regions = !s.grid.regions,
+                26 => s.map.coordinates = s.map.coordinates.next(),
                 _ => unreachable!(),
             }
         });
@@ -161,6 +164,15 @@ fn a_groovy_total_belongs_to_one_script_selection_and_world(cx: &mut TestAppCont
         assert_eq!(s.trusted_sum(), None);
         s.display = original.terrain;
         assert_eq!(s.trusted_sum(), Some(stats));
+        let grid = s.grid;
+        let coordinates = s.map.coordinates;
+        s.grid.chunks = !s.grid.chunks;
+        assert_eq!(s.trusted_sum(), None);
+        s.grid = grid;
+        s.map.coordinates = coordinates.next();
+        assert_eq!(s.trusted_sum(), None);
+        s.map.coordinates = coordinates;
+        assert_eq!(s.trusted_sum(), Some(stats));
         s.map.style.marker.border += 1;
         assert_eq!(s.trusted_sum(), None);
         s.map.style.marker.border -= 1;
@@ -215,6 +227,8 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
         assert view.tileMapBackground == 'BLUE_CHECKERBOARD'
         def global = net.querz.mcaselector.config.ConfigProvider.GLOBAL
         assert global.processThreads == 6 && global.writeThreads == 3
+        assert !global.showChunkGrid() && global.showRegionGrid()
+        assert global.showCoordinates() && global.getCoordinateStyle() == 'EDGE'
         if (ModuleLayer.boot().findModule('javafx.graphics').isPresent()) {
             assert view.zoomLevelLODColor.toInt() == (int)0xff010203L
             assert global.chunkSelectionColor.toInt() == 0x04112233
@@ -236,8 +250,18 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
         },
         ..Default::default()
     };
+    let mut map = Settings {
+        style,
+        coordinates: coordinates::Coordinates::Edge,
+        ..Settings::default()
+    };
+    map.overlay.smooth = false;
+    let grid = Grid {
+        chunks: false,
+        regions: true,
+    };
     let view = ScriptView {
-        desktop: Some(style.script_settings(false, "fr_FR", 6, 3)),
+        desktop: Some(map.script_settings(grid, "fr_FR", 6, 3)),
         terrain: Display {
             view: VerticalView::Layer(-30),
             shading: false,
@@ -433,7 +457,16 @@ fn live_groovy_map_on_a_real_gpui_window() -> Result<()> {
             let world = Arc::new(World::open(&folder)?);
             let file = world.layers.region.join("r.0.0.mca");
             let original = std::fs::read(&file)?;
-            for scenario in ["stop", "edit", "reload", "view", "style", "failure"] {
+            for scenario in [
+                "stop",
+                "edit",
+                "reload",
+                "view",
+                "style",
+                "grid",
+                "coordinates",
+                "failure",
+            ] {
                 let fail = scenario == "failure";
                 cx.update_window(handle, |root, win, cx| {
                     let studio = root.downcast::<Studio>().unwrap();
@@ -454,6 +487,12 @@ fn live_groovy_map_on_a_real_gpui_window() -> Result<()> {
                                 "return c.location()",
                                 "assert !net.querz.mcaselector.config.ConfigProvider.WORLD.showNonexistentRegions; return c.location()",
                             )
+                        } else if scenario == "grid" {
+                            s.grid = Grid { chunks: true, regions: false };
+                            format!("{SUM_PROGRAM}\ndef g = net.querz.mcaselector.config.ConfigProvider.GLOBAL\nassert g.showChunkGrid() && !g.showRegionGrid()")
+                        } else if scenario == "coordinates" {
+                            s.map.coordinates = coordinates::Coordinates::Off;
+                            format!("{SUM_PROGRAM}\ndef g = net.querz.mcaselector.config.ConfigProvider.GLOBAL\nassert !g.showCoordinates() && g.getCoordinateStyle() == 'DYNAMIC'")
                         } else if scenario == "view" {
                             s.display.view = VerticalView::Below(62);
                             SUM_PROGRAM.replace(
@@ -531,6 +570,8 @@ fn live_groovy_map_on_a_real_gpui_window() -> Result<()> {
                         "reload" => s.accept_index(world.clone()),
                         "view" => s.act(Action::View(VerticalView::Surface), win, cx),
                         "style" => s.act(Action::Map(Control::Missing), win, cx),
+                        "grid" => s.act(Action::RegionGrid, win, cx),
+                        "coordinates" => s.act(Action::Map(Control::Coordinates), win, cx),
                         _ => unreachable!(),
                     });
                     win.draw(cx).clear(cx);

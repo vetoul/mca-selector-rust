@@ -47,6 +47,10 @@ pub struct DesktopSettings {
     pub smooth: bool,
     pub smooth_overlays: bool,
     pub show_missing: bool,
+    pub chunk_grid: bool,
+    pub region_grid: bool,
+    /// Java style name when coordinate labels are enabled.
+    pub coordinates: Option<&'static str>,
     pub icon_size: u8,
     pub icon_border: u8,
     pub header_level: u8,
@@ -316,11 +320,17 @@ fn write_view(tx: &mut impl Write, display: Option<ScriptView>) -> std::io::Resu
             u8::from(map.smooth),
             u8::from(map.smooth_overlays),
             u8::from(map.show_missing),
+            u8::from(map.chunk_grid),
+            u8::from(map.region_grid),
             map.icon_size,
             map.icon_border,
             map.header_level,
         ])?;
-        for name in [map.background, map.locale] {
+        for name in [
+            map.background,
+            map.locale,
+            map.coordinates.unwrap_or_default(),
+        ] {
             tx.write_all(&(name.len() as u32).to_be_bytes())?;
             tx.write_all(name.as_bytes())?;
         }
