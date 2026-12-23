@@ -303,20 +303,30 @@ impl Selection {
         let mut previous = None;
         let mut mask = &mut Mask::default();
         loop {
-            line.clear();
-            if reader.read_line(&mut line)? == 0 {
+            let bytes = match reader.fill_buf() {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                other => other?,
+            };
+            if bytes.is_empty() {
                 break;
             }
             line_no += 1;
-            let s = line.trim_start_matches('\u{feff}').trim();
-            if s.is_empty() {
-                continue;
-            }
-            if line_no == 1 && s == "inverted" {
-                selection.inverted = true;
-                continue;
-            }
-            let (region, index) = csv_row(s, line_no)?;
+            let (region, index) = if let Some((values, count, used)) = numeric_row(bytes) {
+                reader.consume(used);
+                csv_coordinates(values, count, line_no)?
+            } else {
+                line.clear();
+                reader.read_line(&mut line)?;
+                let s = line.trim_start_matches('\u{feff}').trim();
+                if s.is_empty() {
+                    continue;
+                }
+                if line_no == 1 && s == "inverted" {
+                    selection.inverted = true;
+                    continue;
+                }
+                csv_row(s, line_no)?
+            };
             // Most CSVs group a region's chunks together. Enter the tree once
             // per run. Unsorted input can revisit any mask, including FULL.
             if previous != Some(region) {
@@ -416,6 +426,53 @@ fn csv_row(line: &str, line_no: usize) -> Result<(Region, Option<usize>)> {
         matches!(count, 2 | 4),
         "expected two or four coordinates on CSV line {line_no}"
     );
+    csv_coordinates(values, count, line_no)
+}
+
+// Ordinary exported rows can be parsed directly from the input buffer.
+// Return the four slots, the number used and the byte count including EOL.
+// Consume nothing on a partial row or an unfamiliar spelling. read_line
+// handles those cases, including UTF-8 validation and detailed diagnostics.
+fn numeric_row(bytes: &[u8]) -> Option<([i32; 4], usize, usize)> {
+    let mut values = [0; 4];
+    let mut cursor = 0;
+    for (i, value) in values.iter_mut().enumerate() {
+        let negative = *bytes.get(cursor)? == b'-';
+        cursor += usize::from(negative);
+        let first = cursor;
+        let mut n = 0;
+        // A supported chunk coordinate has at most nine significant digits.
+        // Stop before a tenth to avoid overflow. The general parser still
+        // accepts leading zeros of any length and checks the full i32 range.
+        while cursor - first < 9 {
+            let digit = bytes.get(cursor)?.wrapping_sub(b'0');
+            if digit > 9 {
+                break;
+            }
+            n = 10 * n + i32::from(digit);
+            cursor += 1;
+        }
+        if cursor == first {
+            return None;
+        }
+        *value = if negative { -n } else { n };
+        match *bytes.get(cursor)? {
+            b';' => cursor += 1,
+            b'\n' if matches!(i, 1 | 3) => return Some((values, i + 1, cursor + 1)),
+            b'\r' if matches!(i, 1 | 3) && bytes.get(cursor + 1) == Some(&b'\n') => {
+                return Some((values, i + 1, cursor + 2));
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn csv_coordinates(
+    values: [i32; 4],
+    count: usize,
+    line_no: usize,
+) -> Result<(Region, Option<usize>)> {
     let [rx, rz, x, z] = values;
     let region = Region::new(rx, rz)?;
     if count == 2 {
@@ -441,6 +498,64 @@ mod tests {
     use super::*;
     use crate::query::Progress;
     use std::io::BufReader;
+
+    #[test]
+    fn csv_buffer_boundaries_preserve_coordinates_and_diagnostics() {
+        // At capacity 1 no complete row fits, so read_line always handles it.
+        // Larger capacities exercise combinations of both readers.
+        let prefix = "\u{feff}inverted\r\n-1;-1;-1;-32\n\n1;2\r\n";
+        let read = |input: &[u8], capacity| {
+            Selection::read(BufReader::with_capacity(capacity, input))
+                .map_err(|error| format!("{error:#}"))
+        };
+        let padded = format!("0;0;{}1;0\n", "0".repeat(8192));
+        for row in [
+            "-4000000;4000000;-128000000;128000031\r\n",
+            "0;0;-0;0\n0;0;0;31\n-1;-1\n0;0;3;4",
+            " 0 ;\u{2009} 0 ; +12 ; 8 \r\n",
+            padded.as_str(),
+            "0;0;1;32\r\n",
+            "0;0;0000000000000000000;-2147483648\n",
+            "0;0;0;4294967296\n",
+            "0;0;0;999999999\n",
+            "0;0;0;-\n",
+            "0;0;0;1;2\n",
+            "0;0;0;\n",
+            "0;0;0;0\r1;2\n",
+        ] {
+            let input = format!("{prefix}{row}");
+            let expected = read(input.as_bytes(), 1);
+            for capacity in (2..=64).chain([8192, input.len()]) {
+                assert_eq!(
+                    read(input.as_bytes(), capacity),
+                    expected,
+                    "capacity {capacity}"
+                );
+            }
+        }
+        let invalid = b"0;0;1;1\r\n0;0;2;2\xff\n";
+        for capacity in 1..=invalid.len() {
+            assert!(read(invalid, capacity).is_err());
+        }
+    }
+
+    #[test]
+    fn csv_retries_interrupted_reads_before_and_between_rows() -> Result<()> {
+        struct Interrupted(&'static [u8], bool);
+        impl Read for Interrupted {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.1 = !self.1;
+                if self.1 {
+                    return Err(std::io::ErrorKind::Interrupted.into());
+                }
+                self.0.read(buf)
+            }
+        }
+        let rows = b"0;0;1;1\n0;0;2;2\n-1;0;-1;0";
+        let reader = BufReader::with_capacity(8, Interrupted(rows, false));
+        assert_eq!(Selection::read(reader)?, Selection::read(rows.as_slice())?);
+        Ok(())
+    }
 
     #[test]
     fn csv_cancel_stops_before_reading_another_buffer() -> Result<()> {
