@@ -78,7 +78,7 @@ On Windows, **Check for updates** requests the public list of releases from GitH
 
 | Control | Effect |
 |---|---|
-| Left drag, right drag | Add or subtract chunks. At low zoom, select whole regions. |
+| Left drag, right drag | Add or subtract chunks. Below four pixels per chunk, a new drag selects whole regions. Changing zoom during a drag or brush stroke keeps its starting mode until you release the button. |
 | B or Shift + left or right drag | B toggles the brush. Paint or erase a continuous freehand stroke. Esc cancels the stroke. |
 | Scroll wheel, middle drag | Zoom around the pointer, pan |
 | WASD or arrow keys, Shift | Pan, hold Shift for larger steps |

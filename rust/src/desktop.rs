@@ -1894,14 +1894,18 @@ impl Render for Studio {
                 |bar| bar.child(button(cx, "Cancel  ·  Esc", Action::CancelJob, false)),
             )
             .when(loaded && !self.error, |d| {
-                d.child(div().child(info))
-                    .child(div().ml_4().text_color(rgb(ACCENT)).child(tr(
-                        if self.camera.region_mode() {
+                d.child(div().child(info)).child(
+                    div().ml_4().text_color(rgb(ACCENT)).child(tr(
+                        if self
+                            .camera
+                            .selection_region_mode(self.drag, self.stroke.as_ref())
+                        {
                             "Region mode"
                         } else {
                             "Chunk mode"
                         },
-                    )))
+                    )),
+                )
             })
             .child(self.help_button(cx));
         div()

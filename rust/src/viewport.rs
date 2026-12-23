@@ -111,6 +111,14 @@ impl Camera {
     pub fn region_mode(self) -> bool {
         self.scale < 4.
     }
+    /// A selection keeps the unit chosen at mouse-down until release.
+    pub fn selection_region_mode(self, drag: Option<Rect>, stroke: Option<&Stroke>) -> bool {
+        match (drag, stroke) {
+            (Some(rect), _) => rect.whole,
+            (_, Some(brush)) => brush.whole,
+            _ => self.region_mode(),
+        }
+    }
     pub fn reset_zoom(&mut self, focus: Option<(i32, i32)>) {
         if self.region_mode()
             && let Some((x, z)) = focus
@@ -309,104 +317,9 @@ impl Rect {
     }
 }
 
-fn on_line(a: (i32, i32), b: (i32, i32), p: (i32, i32)) -> bool {
-    let dx = i64::from(b.0) - i64::from(a.0);
-    let dz = i64::from(b.1) - i64::from(a.1);
-    let x = i64::from(p.0) - i64::from(a.0);
-    let z = i64::from(p.1) - i64::from(a.1);
-    if !(0.min(dx)..=0.max(dx)).contains(&x) || !(0.min(dz)..=0.max(dz)).contains(&z) {
-        return false;
-    }
-    if dx.abs() >= dz.abs() {
-        dx == 0 || z.abs() == (x.abs() * dz.abs() + dx.abs() / 2) / dx.abs()
-    } else {
-        x.abs() == (z.abs() * dx.abs() + dz.abs() / 2) / dz.abs()
-    }
-}
-
-/// Keep only the cells touched by this stroke. Preview masks are combined on
-/// visible tiles. A completed stroke creates one undo step independent of the
-/// number of pointer events received during the drag.
-pub struct Stroke {
-    last: (i32, i32),
-    whole: bool,
-    add: bool,
-    touched: Selection,
-}
-impl Stroke {
-    pub fn new(cell: (i32, i32), whole: bool, add: bool, world: &World) -> Self {
-        let mut stroke = Self {
-            last: cell,
-            whole,
-            add,
-            touched: Selection::default(),
-        };
-        stroke.extend(cell, world);
-        stroke
-    }
-    pub fn extend(&mut self, cell: (i32, i32), world: &World) {
-        let shift = if self.whole { 5 } else { 0 };
-        let (mut x, mut z) = (self.last.0 >> shift, self.last.1 >> shift);
-        let target = (cell.0 >> shift, cell.1 >> shift);
-        self.last = cell;
-        let (dx, dz) = (
-            (target.0 as i64 - x as i64).abs(),
-            -(target.1 as i64 - z as i64).abs(),
-        );
-        // At distant zoom a single pointer move can cross millions of
-        // empty regions. Check occupied cells against the same rounded
-        // Bresenham line when the world is sparser than the stroke.
-        if self.whole && dx.max(-dz) > 2048 && dx.max(-dz) as usize > world.regions.len() {
-            for &r in world.regions.keys() {
-                if on_line((x, z), target, (r.0, r.1)) {
-                    self.touched.set_mask(r, Mask::FULL);
-                }
-            }
-            return;
-        }
-        let mut error = dx + dz;
-        let step_x = if x < target.0 { 1 } else { -1 };
-        let step_z = if z < target.1 { 1 } else { -1 };
-        loop {
-            if self.whole {
-                let r = Region(x, z);
-                if world.regions.contains_key(&r) {
-                    self.touched.set_mask(r, Mask::FULL)
-                }
-            } else {
-                let (r, i) = Region::at(x, z);
-                if world.regions.get(&r).is_some_and(|m| m.contains(i)) {
-                    self.touched.set(x, z, true)
-                }
-            }
-            if (x, z) == target {
-                break;
-            }
-            let twice = 2 * error;
-            if twice >= dz {
-                error += dz;
-                x += step_x
-            }
-            if twice <= dx {
-                error += dx;
-                z += step_z
-            }
-        }
-    }
-    pub fn preview(&self, r: Region, current: Mask) -> Mask {
-        let Some(paint) = self.touched.regions.get(&r) else {
-            return current;
-        };
-        if self.add {
-            Mask(std::array::from_fn(|i| current.0[i] | paint.0[i]))
-        } else {
-            current.intersect(paint.inverted())
-        }
-    }
-    pub fn finish(self, base: &Selection) -> Option<SelectionEdit> {
-        SelectionEdit::paint(base, self.add, self.touched.regions.into_iter())
-    }
-}
+#[path = "brush.rs"]
+mod brush;
+pub use brush::Stroke;
 
 #[path = "paste_overview.rs"]
 mod paste_overview;
@@ -758,53 +671,6 @@ mod tests {
     }
 
     #[test]
-    fn freehand_stroke_is_continuous_and_invertible_across_region_zero() {
-        let world = World {
-            base: Default::default(),
-            root: Default::default(),
-            layers: Default::default(),
-            revision: Default::default(),
-            dimensions: vec![],
-            dimension: 0,
-            count: 2048,
-            regions: [(Region(-1, 0), Mask::FULL), (Region(0, 0), Mask::FULL)].into(),
-        };
-        let mut stroke = Stroke::new((-5, 0), false, true, &world);
-        stroke.extend((5, 10), &world);
-        let apply = |stroke: Stroke, base: &Selection| {
-            let mut next = Arc::new(base.clone());
-            let mut count = world.count_selected(base);
-            stroke
-                .finish(base)
-                .unwrap()
-                .swap(&mut next, &mut count, Some(&world));
-            assert_eq!(count, world.count_selected(&next));
-            Arc::unwrap_or_clone(next)
-        };
-        let drawn = apply(stroke, &Selection::default());
-        assert_eq!(world.count_selected(&drawn), 11);
-        for i in 0..=10 {
-            assert!(drawn.contains(i - 5, i))
-        }
-        let mut remove = Stroke::new((5, 10), false, false, &world);
-        remove.extend((-5, 0), &world);
-        assert_eq!(apply(remove, &drawn), Selection::default());
-        let all = Selection {
-            inverted: true,
-            ..Default::default()
-        };
-        let mut regions = Stroke::new((-60, 1), true, false, &world);
-        regions.extend((33, 4), &world);
-        let erased = apply(regions, &all);
-        assert_eq!(world.count_selected(&erased), 0);
-        assert!(erased.contains(33, 4));
-        assert!(
-            Stroke::new((0, 0), false, true, &world)
-                .finish(&all)
-                .is_none()
-        );
-    }
-    #[test]
     #[ignore = "manual timing of the visible region list, excludes paint and I/O"]
     fn visible_region_cost() {
         use std::{hint::black_box, time::Instant};
@@ -973,40 +839,6 @@ mod tests {
                 camera.region_bounds()
             );
         }
-    }
-
-    #[test]
-    fn sparse_stroke_agrees_with_incremental_brush_in_all_directions() {
-        let mut world = World {
-            base: Default::default(),
-            root: Default::default(),
-            layers: Default::default(),
-            revision: Default::default(),
-            dimensions: vec![],
-            dimension: 0,
-            count: 0,
-            regions: Default::default(),
-        };
-        for x in -7..=7 {
-            for z in -7..=7 {
-                world.regions.insert(Region(x, z), Mask::FULL);
-            }
-        }
-        for &Region(x, z) in world.regions.keys() {
-            let mut stroke = Stroke::new((0, 0), true, true, &world);
-            stroke.extend((32 * x, 32 * z), &world);
-            for &r in world.regions.keys() {
-                assert_eq!(
-                    stroke.touched.regions.contains_key(&r),
-                    on_line((0, 0), (x, z), (r.0, r.1))
-                );
-            }
-        }
-        let mut far = Stroke::new((-16_000_000, -8_000_000), true, true, &world);
-        far.extend((16_000_000, 8_000_000), &world);
-        assert!(far.touched.regions.contains_key(&Region(0, 0)));
-        assert!(far.touched.regions.contains_key(&Region(-4, -2)));
-        assert!(!far.touched.regions.contains_key(&Region(-4, 2)));
     }
 
     #[test]

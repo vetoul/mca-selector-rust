@@ -141,8 +141,6 @@ const LABELS: &[(&str, &str)] = &[
     ("Reset zoom", "menu.view.reset_zoom"),
     ("Chunk grid", "menu.view.chunk_grid"),
     ("Region grid", "menu.view.region_grid"),
-    ("Region mode", "menu.view.region_grid"),
-    ("Chunk mode", "menu.view.chunk_grid"),
     ("region", "status.region"),
     ("chunk", "status.chunk"),
     ("regions", "status.region"),
@@ -637,6 +635,25 @@ mod tests {
             }
             if index != 0 {
                 assert_eq!(super::metric_label(Metric::Script), super::tr("SCRIPT"));
+            }
+        }
+        super::set(0);
+    }
+
+    #[test]
+    fn selection_modes_are_distinct_from_grid_controls() {
+        for (index, language) in LANGUAGES.iter().enumerate() {
+            super::set(index);
+            let chunk = super::tr("Chunk mode");
+            let region = super::tr("Region mode");
+            assert_ne!(chunk, region, "{}", language.code);
+            for grid in ["Chunk grid", "Region grid", "Grid"].map(super::tr) {
+                assert_ne!(grid, chunk, "{}", language.code);
+                assert_ne!(grid, region, "{}", language.code);
+            }
+            if index > 0 {
+                assert_ne!(chunk, "Chunk mode", "{}", language.code);
+                assert_ne!(region, "Region mode", "{}", language.code);
             }
         }
         super::set(0);
