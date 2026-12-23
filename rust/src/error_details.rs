@@ -27,6 +27,12 @@ pub(super) fn job_error(error: &anyhow::Error) -> String {
         };
         return format!("{}\n{error:#}", tr(hint));
     }
+    if error.is::<mca_selector::query::UnknownFilterStatus>() {
+        return format!(
+            "{}\n{error:#}",
+            tr("Choose a generation stage or quote a literal name like 'mod:phase'.")
+        );
+    }
     if error.is::<mca_selector::changes::PendingGeneration>() {
         return format!(
             "{}\n{error:#}",
@@ -148,6 +154,36 @@ mod tests {
         let short = preview(&line);
         assert!(short.ends_with('…') && short.len() <= 1206);
         assert_eq!(preview(&"a\n".repeat(60)).lines().count(), 14);
+    }
+
+    #[test]
+    fn filter_hints_preserve_literal_names_and_raw_diagnostics() {
+        use mca_selector::query::Query;
+        for (index, lang) in crate::language::LANGUAGES.iter().enumerate() {
+            ui_language::set(index);
+            for source in [
+                "Status != )",
+                r#"Status != "full,empty""#,
+                "Status !=",
+                "(Status = full",
+                "Status = \"full",
+            ] {
+                let error = Query::parse(source).err().unwrap();
+                let key = job_error(&error);
+                if source.contains(',') {
+                    assert!(tr(&key).contains("Status != full AND Status != empty"));
+                }
+                assert_eq!(tr(&key) == key, index == 0, "{} {key}", lang.code);
+            }
+            let error = Query::parse("Status != minecraft:ful").err().unwrap();
+            let display = job_error(&error);
+            let (hint, raw) = display.split_once('\n').unwrap();
+            assert!(hint.contains("'mod:phase'"), "{} {hint}", lang.code);
+            assert_eq!(hint.starts_with("Choose a generation stage"), index == 0);
+            assert_eq!(raw, error.to_string());
+            assert!(raw.contains("minecraft:ful"));
+        }
+        ui_language::set(0);
     }
 
     #[test]

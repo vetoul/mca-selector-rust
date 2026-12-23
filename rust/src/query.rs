@@ -228,6 +228,44 @@ impl Rule {
     }
 }
 
+/// Preserve the invalid stage for CLI errors and the desktop Details dialog.
+#[derive(Debug)]
+pub struct UnknownFilterStatus(String);
+
+impl std::fmt::Display for UnknownFilterStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Unknown filter status {:?}. Use single quotes for a literal stage name.",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for UnknownFilterStatus {}
+
+fn validate_status(name: &str) -> Result<()> {
+    // A misspelled stage in a negative filter otherwise selects every chunk.
+    // Preserve explicit custom names and existing namespaced Rust presets.
+    if let Some(literal) = name.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        ensure!(!literal.is_empty(), "empty name");
+        return Ok(());
+    }
+    let custom = name.split_once(':').is_some_and(|(ns, path)| {
+        ns != "minecraft"
+            && !ns.is_empty()
+            && !path.is_empty()
+            && !path.contains(':')
+            && !name.contains('\'')
+            && !name.contains(char::is_whitespace)
+    });
+    ensure!(
+        custom || syntax::STATUS_NAMES.contains(&short(name)),
+        UnknownFilterStatus(name.to_owned())
+    );
+    Ok(())
+}
+
 fn coordinates<const N: usize>(spec: &str, expected: &'static str) -> Result<[i32; N]> {
     let mut parts = spec.split(';');
     let mut numbers = [0; N];
@@ -275,17 +313,20 @@ impl Test {
                 op == Op::Eq,
                 Selection::load(Path::new(&value))?,
             )),
-            "status" if matches!(op, Op::Eq | Op::Ne) && !value.contains(',') => {
+            "status" if matches!(op, Op::Eq | Op::Ne) => {
+                ensure!(
+                    !value.contains(','),
+                    "Compare one status at a time. Join exclusions with AND.   ·   Status != full AND Status != empty"
+                );
                 let name = value.trim();
+                validate_status(name)?;
                 if let Some(exact) = name.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
-                    ensure!(!exact.is_empty(), "empty name");
                     return Ok(match index::Stages::single(op, exact, true) {
                         Some(stages) => Test::Stages(stages),
                         None => Test::ExactStatus(op == Op::Eq, exact.to_owned()),
                     });
                 }
                 let name = short(name);
-                ensure!(!name.is_empty(), "empty name");
                 Ok(match index::Stages::single(op, name, false) {
                     Some(stages) => Test::Stages(stages),
                     None => Test::Names(field, op, vec![name.to_owned()]),
@@ -302,6 +343,9 @@ impl Test {
                 let names = value
                     .split(',')
                     .map(|n| {
+                        if field == "status" {
+                            validate_status(n.trim())?;
+                        }
                         let name = n.trim().trim_matches('\'');
                         let path = short(name);
                         ensure!(!path.is_empty(), "empty name");

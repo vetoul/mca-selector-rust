@@ -75,6 +75,21 @@ pub enum Rule {
 }
 
 impl Op {
+    fn parse(word: &str) -> Option<Self> {
+        Some(match word {
+            "=" => Self::Eq,
+            "!=" | "≠" => Self::Ne,
+            "<" => Self::Lt,
+            ">" => Self::Gt,
+            "<=" | "≤" => Self::Le,
+            ">=" | "≥" => Self::Ge,
+            _ if word == "⊃" || word.eq_ignore_ascii_case("contains") => Self::All,
+            _ if word == "⊅" || word.eq_ignore_ascii_case("!contains") => Self::None,
+            _ if word == "∩" || word.eq_ignore_ascii_case("intersects") => Self::Any,
+            _ => return None,
+        })
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Eq => "=",
@@ -168,7 +183,43 @@ impl Rule {
     }
 }
 
-fn tokenize(s: &str) -> Result<Vec<String>> {
+/// A quoted value is data even when its text looks like filter syntax.
+/// For example a selection file can be named "AND".
+struct Token {
+    text: String,
+    quoted: bool,
+}
+
+impl Token {
+    fn is(&self, word: &str) -> bool {
+        !self.quoted && self.text.eq_ignore_ascii_case(word)
+    }
+
+    fn value(self, field: &FieldSpec) -> Result<String> {
+        // The rule editor puts double quotes around name lists. Check their
+        // individual entries too. Explicit single quotes preserve literal names.
+        let missing = if matches!(
+            field.name,
+            "Status" | "Palette" | "Biome" | "Entities" | "Structures" | "StructureStarts"
+        ) {
+            self.text.split(',').any(|name| reserved(name.trim()))
+        } else {
+            !self.quoted && reserved(&self.text)
+        };
+        ensure!(!missing, "Enter a value after the filter comparison");
+        Ok(self.text)
+    }
+}
+
+fn reserved(value: &str) -> bool {
+    matches!(value, "(" | ")" | "!")
+        || value.eq_ignore_ascii_case("AND")
+        || value.eq_ignore_ascii_case("OR")
+        || value.eq_ignore_ascii_case("NOT")
+        || Op::parse(value).is_some()
+}
+
+fn tokenize(s: &str) -> Result<Vec<Token>> {
     let mut p = s.chars().peekable();
     let mut tokens = Vec::new();
     while let Some(c) = p.next() {
@@ -198,21 +249,24 @@ fn tokenize(s: &str) -> Result<Vec<String>> {
                 }
             }
         }
-        tokens.push(token);
+        tokens.push(Token {
+            text: token,
+            quoted: c == '"',
+        });
         ensure!(tokens.len() <= 512, "query too long");
     }
     Ok(tokens)
 }
 
 struct Parser {
-    words: std::iter::Peekable<std::vec::IntoIter<String>>,
+    words: std::iter::Peekable<std::vec::IntoIter<Token>>,
 }
 impl Parser {
-    fn take(&mut self) -> Result<String> {
+    fn take(&mut self) -> Result<Token> {
         self.words.next().context("incomplete filter")
     }
     fn eat(&mut self, s: &str) -> bool {
-        if self.words.peek().is_some_and(|t| t.eq_ignore_ascii_case(s)) {
+        if self.words.peek().is_some_and(|t| t.is(s)) {
             self.words.next();
             true
         } else {
@@ -242,23 +296,14 @@ impl Parser {
         Ok(left)
     }
     fn predicate(&mut self) -> Result<Rule> {
-        let name = self.take()?;
+        let name = self.take()?.text;
         let field = FIELDS
             .iter()
             .find(|field| field.name.eq_ignore_ascii_case(&name))
             .with_context(|| format!("unknown filter {name}"))?;
-        let op = match self.take()?.to_ascii_lowercase().as_str() {
-            "=" => Op::Eq,
-            "!=" | "≠" => Op::Ne,
-            "<" => Op::Lt,
-            ">" => Op::Gt,
-            "<=" | "≤" => Op::Le,
-            ">=" | "≥" => Op::Ge,
-            "contains" | "⊃" => Op::All,
-            "!contains" | "⊅" => Op::None,
-            "intersects" | "∩" => Op::Any,
-            s => bail!("invalid comparator {s}"),
-        };
+        let comparator = self.take()?.text;
+        let op =
+            Op::parse(&comparator).with_context(|| format!("invalid comparator {comparator}"))?;
         // Earlier Rust previews used the set operators for CSV masks. Keep
         // loading those queries, and emit the original editor's syntax.
         let op = match (field.name, op) {
@@ -266,7 +311,7 @@ impl Parser {
             ("Selection", Op::None) => Op::Ne,
             _ => op,
         };
-        let value = self.take()?;
+        let value = self.take()?.value(field)?;
         ensure!(
             field.operators.contains(&op),
             "{} does not support {}",
@@ -295,6 +340,82 @@ mod tests {
         ] {
             let tree = Rule::parse(query)?;
             assert_eq!(Rule::parse(&tree.source()?)?, tree);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn missing_values_cannot_consume_operators_or_parens() -> Result<()> {
+        for token in [
+            "(",
+            ")",
+            "!",
+            "And",
+            "OR",
+            "not",
+            "=",
+            "!=",
+            "≠",
+            ">",
+            "<",
+            "<=",
+            ">=",
+            "≤",
+            "≥",
+            "contains",
+            "!CONTAINS",
+            "intersects",
+            "⊃",
+            "⊅",
+            "∩",
+        ] {
+            for query in [
+                format!("Status != {token}"),
+                format!("!(Palette contains {token})"),
+                format!("Biome !contains \"plains,{token}\""),
+                format!("Selection != {token}"),
+                format!("Entities !contains {token} OR Status = empty"),
+            ] {
+                assert!(Rule::parse(&query).is_err(), "{query}");
+            }
+            let csv = format!("Selection != \"{token}\"");
+            assert_eq!(Rule::parse(&csv)?.source()?, csv);
+        }
+        assert!(Rule::parse(r#"Status = full "AND" xPos = 1"#).is_err());
+        assert!(Rule::parse(r#"(Status = full ")""#).is_err());
+        Query::parse("Palette contains minecraft:and")?;
+        Query::parse("Palette contains 'contains'")?;
+        Query::parse("Status != 'AND'")?;
+        Ok(())
+    }
+
+    #[test]
+    fn status_typos_require_explicit_literal_names() -> Result<()> {
+        for name in [
+            "ful",
+            "minecraft:ful",
+            "minecraft:",
+            "'full",
+            "full'",
+            "full,ful",
+            "full,mod:",
+        ] {
+            for op in ["!=", "!contains", "intersects"] {
+                let text = format!("Status {op} \"{name}\"");
+                assert!(Query::parse(&text).is_err(), "{text}");
+            }
+        }
+        for &stage in STATUS_NAMES {
+            Query::parse(&format!("Status != minecraft:{stage} OR Status = {stage}"))?;
+        }
+        for op in ["=", "!="] {
+            let source = format!("Status {op} \"full,empty\"");
+            assert!(Query::parse(&source).is_err());
+        }
+        Query::parse("Status != full AND Status != empty")?;
+        Query::parse(r#"Status intersects "full,mod:phase""#)?;
+        for name in ["mod:phase", "'legacy'", "'minecraft:ful'"] {
+            Query::parse(&format!("Status != \"{name}\""))?;
         }
         Ok(())
     }

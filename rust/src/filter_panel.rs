@@ -385,6 +385,41 @@ mod tests {
     }
 
     #[test]
+    fn invalid_exclusions_stop_before_any_desktop_scan_or_cached_result() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("source");
+        fixture::generate(&path, 1, false)?;
+        let world = Arc::new(World::open(&path)?);
+        let mut filter = Filter {
+            query: "Status = full".into(),
+            ..Filter::default()
+        };
+        let mut map = Selection::default();
+        map.set(5, 5, true);
+        let before = map.clone();
+        filter.execute(&world, &map, &Progress::default(), Purpose::Select)?;
+        let bytes = filter.index.bytes();
+        assert!(bytes > 0);
+        for query in [
+            "Status != )",
+            "Status != ful",
+            "Palette !contains (",
+            "Status != AND",
+        ] {
+            filter.query = query.into();
+            for purpose in [Purpose::Select, Purpose::Export, Purpose::Trim] {
+                let progress = Progress::default();
+                assert!(filter.execute(&world, &map, &progress, purpose).is_err());
+                assert_eq!(progress.total_regions(), 0);
+                assert!(!progress.used_index());
+                assert_eq!(filter.index.bytes(), bytes);
+                assert_eq!(map, before);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn direct_outputs_use_the_matches_and_preserve_the_map() -> Result<()> {
         use mca_selector::operations::{self, Edit};
         let tmp = tempfile::tempdir()?;

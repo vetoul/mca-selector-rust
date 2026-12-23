@@ -158,6 +158,69 @@ fn rectangle_includes_both_edges_of_negative_partial_regions() -> Result<()> {
 }
 
 #[test]
+fn incomplete_exclusions_cannot_publish_a_selection_or_an_edited_world() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path();
+    let src = dir.join("input");
+    let pos = Region(0, 0);
+    let terrain = src.join("region");
+    region(&terrain, pos, &[0, 1, 31])?;
+    let file = terrain.join(pos.name());
+    let before = fs::read(&file)?;
+    let out = dir.join("result");
+    for (mode, query) in [
+        ("select", "Status != )"),
+        ("export", "Status != AND"),
+        ("change", "Palette !contains ("),
+        ("delete", "Status != ="),
+        ("delete", "Status != ful"),
+        ("delete", r#"Status != "full,empty""#),
+        ("delete", "Status != minecraft:ful"),
+        ("delete", r#"Palette !contains "stone,)""#),
+    ] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_mca-selector"));
+        cmd.args(["-m", mode, "-w"])
+            .arg(&src)
+            .args(["-q", query, "-o"])
+            .arg(&out);
+        if mode == "change" {
+            cmd.args(["--fields", "InhabitedTime=1200"]);
+        }
+        let run = cmd.output()?;
+        let err = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success(), "{mode} {query}");
+        assert!(
+            err.contains("Enter a value after the filter comparison")
+                || err.contains("Compare one status at a time")
+                || err.contains("Unknown filter status"),
+            "{mode} {query}: {err}"
+        );
+        assert!(!out.exists());
+        assert_eq!(fs::read(&file)?, before);
+    }
+    // A deliberate exclusion is still valid, and only affects the copy.
+    let run = Command::new(env!("CARGO_BIN_EXE_mca-selector"))
+        .args(["-m", "delete", "-w"])
+        .arg(&src)
+        .args(["-q", "Status != empty AND xPos = 1", "-o"])
+        .arg(&out)
+        .output()?;
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let copy = World::open(&out)?;
+    let mut expected = Selection::default();
+    for x in [0, 31] {
+        expected.set(x, 0, true);
+    }
+    assert_eq!(copy.regions[&pos], expected.mask(pos));
+    assert_eq!(fs::read(&file)?, before);
+    Ok(())
+}
+
+#[test]
 fn csv_reads_the_header_for_selected_terrain_only() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let dir = temp.path();
