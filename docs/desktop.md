@@ -238,6 +238,8 @@ Select one existing terrain chunk to see its coordinates and stored values for t
 
 Under **Save edited copy**, choose **Selection only** to edit the selected coordinates. Pressing Enter in the command box always uses this scope. Choose **Whole dimension** to apply the same changes across the open dimension, even with nothing selected. This includes applicable entity and POI records at positions without terrain. The save dialog shows the scope and dimension. Pick a new output folder. Both options keep your selection and copy other dimensions unchanged.
 
+**Check copies edited with Preview 19 or earlier.** If you replaced materials, edited modded palettes or cleared sections, [check the affected edits](cli.md#field-changes-and-compaction). Repeat them from an untouched backup. Preview 20 cannot recover missing data from the edited copy.
+
 **Check chest and door conversions made in Preview 18.** Converting between regular and trapped chests emptied the edited chests. Changing door materials could break the doors. Preview 19 preserves inventories and door halves. If you used either conversion in an older build, repeat the edit from a backup. Select both chunks of a double chest that spans a chunk boundary.
 
 **Replacing air can fill entire sections.** The rule `air=glass` also fills gaps in the stored terrain. In a fixed-height world that can include all 16 sections of a chunk. Start with one chunk on a copy and check the [height rules](cli.md#field-changes-and-compaction).

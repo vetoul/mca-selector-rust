@@ -64,7 +64,7 @@ return palette != null && palette.contains(StringTag.valueOf("minecraft:plains")
 
 Use native `putFloat` or `putDouble` to change the sign of a zero explicitly. The Java 2.9 API gives Groovy the same value for both signs. When a Groovy edit leaves a zero at the same compound key or list index, the editor keeps the original sign. Moving a value to a different path can lose that sign.
 
-These fixes are in source builds after Preview 19. In earlier builds, a Groovy edit can also change the bit pattern of an unrelated NaN. Keep the original save if you work with custom numeric tags.
+Preview 20 preserves these bits. In Preview 19 and earlier, a Groovy edit can also change the bit pattern of an unrelated NaN. Keep the original save if you work with custom numeric tags.
 
 ## Compatibility with Java scripts
 

@@ -2,10 +2,10 @@
 
 A native Windows map editor for **Minecraft Java Edition**. Find chunks on a terrain map, filter them by block, biome or activity, and export a selection or save an edited copy of your world.
 
-**[Download Preview 19 for Windows x64](https://github.com/vetoul/mca-selector-rust/releases/download/v0.1.0-preview.19/MCA-Selector-Windows-x64.zip)** · [Release notes](https://github.com/vetoul/mca-selector-rust/releases/tag/v0.1.0-preview.19) · [User guide](docs/desktop.md)
+**[Download Preview 20 for Windows x64](https://github.com/vetoul/mca-selector-rust/releases/download/v0.1.0-preview.20/MCA-Selector-Windows-x64.zip)** · [Release notes](https://github.com/vetoul/mca-selector-rust/releases/tag/v0.1.0-preview.20) · [User guide](docs/desktop.md)
 
 > [!IMPORTANT]
-> Close Minecraft or the server and edit a copy. **Preview 19** can lose block properties and modded data during replacements. Avoid **DeleteSections** on early 1.18 snapshots and 26.3 or later. [Affected edits and recovery](docs/cli.md#field-changes-and-compaction).
+> Close Minecraft or the server and edit a copy. Keep an untouched backup. If you used **ReplaceBlocks** or **DeleteSections** in an older preview, [check which edits to repeat](docs/cli.md#field-changes-and-compaction).
 
 ## Try it
 
