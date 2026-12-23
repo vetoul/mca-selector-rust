@@ -205,6 +205,34 @@ def create(world, source):
     return registries
 
 
+def check_palette_names(exe, world, base, registries):
+    """Check every registered name and leave all incompatible chunks intact."""
+    before = list(records(world / REGION))
+    writes = blocked = 0
+    selection = base / "compatible.csv"
+    for name in sorted(set.union(*registries.values())):
+        selected = {i for i, names in registries.items() if name in names}
+        selection.write_text("".join(f"0;0;{i};0\n" for i in sorted(selected)), encoding="ascii")
+        out = base / f"palette-{name}"
+        cmd = [exe, "-m", "change", "-w", world, "--fields", f"Biome={name}", "-o", out]
+        if len(selected) < len(registries):
+            failed = subprocess.run([*cmd, "--force"], capture_output=True, timeout=60)
+            assert failed.returncode and not out.exists() and name.encode() in failed.stderr, name
+            blocked += 1
+        run(*cmd, "-s", selection)
+        for source, actual in zip(before, records(out / REGION), strict=True):
+            assert source[:2] == actual[:2]
+            if source[0] not in selected:
+                assert source == actual
+                continue
+            expected = parse(source[2])
+            expected["sections"][0]["biomes"]["palette"][0] = nbt.String("minecraft:" + name)
+            assert canonical(parse(actual[2])) == canonical(expected), (source[0], name)
+            writes += 1
+    assert writes == sum(map(len, registries.values()))
+    print(f"Verified {writes} named palette edits and {blocked} incompatible selections")
+
+
 def check_names(exe, jar, world, base):
     cases = [("SwAmP", "minecraft:swamp"), ("MINECRAFT:Desert", "minecraft:desert"),
              ("'Blue_Pack:Red/Stone'", "blue_pack:red/stone")]
@@ -230,12 +258,13 @@ def check_names(exe, jar, world, base):
                     grid["data"] = nbt.LongArray([0])
                 assert canonical(parse(after[2])) == canonical(doc), (saved, name, before[0])
 
-    for bad in ("''", "bad:path:extra", "bad name", "pack:", ":path", "-2147483649", "2147483648"):
+    for bad in ("''", "bad:path:extra", "bad name", "pack:", ":path", "-2147483649", "2147483648",
+                "swmap", "minecraft:34", "swamp_hills", "extreme_hills", "minecraft:mountains", "invalid"):
         out = base / "invalid"
         result = subprocess.run([exe, "-m", "change", "-w", world, "-o", out, "--force",
                                  "--fields", f'Biome="{bad}"'], capture_output=True, timeout=30)
         assert result.returncode and b"biome" in result.stderr.lower() and not out.exists(), (bad, result)
-    print("Verified normalized biome names in three releases and seven rejected edits")
+    print("Verified normalized biome names in three releases and thirteen rejected edits")
 
 
 def main():
@@ -264,6 +293,7 @@ def main():
         registries = create(world, args.registries)
         original = (world / REGION).read_bytes()
         check_names(args.exe, args.jar, world, base)
+        check_palette_names(args.exe, world, base, registries)
         seen = set()
         assert 47 in ids and 182 in ids and -1 in ids and 245 not in ids
         for number in sorted(ids | {245}):

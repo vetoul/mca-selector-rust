@@ -194,6 +194,14 @@ pub(crate) fn biome_placeholder(tags: &Tags, version: i64) -> bool {
         && !tags.contains_key("sections")
 }
 
+/// Look up names only. A qualified path like `minecraft:34` is not a numeric ID.
+pub(crate) fn named_biome(path: &str) -> Option<(&'static str, i32)> {
+    REGISTRY
+        .biomes
+        .get_key_value(path)
+        .map(|(&name, &id)| (name, id))
+}
+
 pub fn biome_id(name: &str) -> Option<i32> {
     let name = name.strip_prefix("minecraft:").unwrap_or(name);
     name.parse()

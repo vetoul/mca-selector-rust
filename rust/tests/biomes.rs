@@ -63,12 +63,7 @@ fn write_and_select_numeric_ids_across_the_palette_transition() -> Result<()> {
         ("18", 18, "wooded_hills", "forest"),
         ("182", 182, "stony_peaks", "stony_peaks"),
         ("stony_peaks", 182, "stony_peaks", "stony_peaks"),
-        (
-            "old_growth_pine_taiga",
-            32,
-            "old_growth_pine_taiga",
-            "old_growth_pine_taiga",
-        ),
+        ("32", 32, "giant_tree_taiga", "old_growth_pine_taiga"),
     ] {
         let out = dir.path().join(input);
         let changes = Changes::parse(&format!("Biome={input}"), false)?;
@@ -94,6 +89,98 @@ fn write_and_select_numeric_ids_across_the_palette_transition() -> Result<()> {
     for (i, v) in original.iter().enumerate() {
         assert_eq!(read(&world, i)?, *v);
     }
+    Ok(())
+}
+
+#[test]
+fn reject_unknown_and_out_of_version_biomes_before_publishing() -> Result<()> {
+    for bad in ["swmap", "minecraft:swmap", "minecraft:34", "not_a_biome"] {
+        for force in [false, true] {
+            let err = Changes::parse(&format!("Biome={bad}"), force)
+                .err()
+                .unwrap();
+            assert!(err.to_string().contains("Unknown biome"), "{err:#}");
+        }
+    }
+
+    for (name, last_missing, first_present) in [
+        ("deep_dark", 3079, 3080),
+        ("mangrove_swamp", 3087, 3088),
+        ("cherry_grove", 3441, 3442),
+        ("pale_garden", 4173, 4174),
+        ("sulfur_caves", 4882, 4883),
+        ("dappled_forest", 4997, 4998),
+        ("ice_caves", 5121, 5122),
+        ("old_growth_pine_taiga", 2837, 2838),
+        ("mountains", 2838, 2837),
+        ("swamp_hills", 5141, 2837),
+        ("deep_warm_ocean", 2843, 2842),
+    ] {
+        let tmp = tempfile::tempdir()?;
+        let before = [first_present, last_missing].map(|v| palette(v, "minecraft:desert"));
+        let world = write(&tmp.path().join("input"), &before)?;
+        let path = world.layers.region.join("r.0.0.mca");
+        let original = std::fs::read(&path)?;
+        let all = Selection {
+            inverted: true,
+            ..Default::default()
+        };
+        let out = tmp.path().join("edit");
+        for force in [false, true] {
+            let changes = Changes::parse(&format!("Biome={name}"), force)?;
+            let err = apply(&world, &all, Edit::Change(&changes), &out).unwrap_err();
+            let text = format!("{err:#}");
+            assert!(
+                text.contains(name) && text.contains(&last_missing.to_string()),
+                "{text}"
+            );
+            assert!(!out.exists());
+        }
+        let mut one = Selection::default();
+        one.set(0, 0, true);
+        let field = format!("Biome=minecraft:{name}");
+        apply(
+            &world,
+            &one,
+            Edit::Change(&Changes::parse(&field, false)?),
+            &out,
+        )?;
+        let saved = World::open(&out)?;
+        assert_eq!(
+            read(&saved, 0)?,
+            palette(first_present, &format!("minecraft:{name}"))
+        );
+        assert_eq!(read(&saved, 1)?, before[1]);
+        assert_eq!(std::fs::read(&path)?, original);
+    }
+    Ok(())
+}
+
+#[test]
+fn check_biome_names_only_for_grids_being_edited() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let before = nbt!({"DataVersion":3465,"sections":[{"Y":2i8,"other":42}]});
+    let world = write(&tmp.path().join("input"), std::slice::from_ref(&before))?;
+    let all = Selection {
+        inverted: true,
+        ..Default::default()
+    };
+    let out = tmp.path().join("new");
+    let force = Changes::parse("Biome=ice_caves", true)?;
+    assert!(apply(&world, &all, Edit::Change(&force), &out).is_err());
+    assert!(!out.exists());
+    let normal = Changes::parse("Biome=ice_caves", false)?;
+    apply(&world, &all, Edit::Change(&normal), &out)?;
+    assert_eq!(read(&World::open(&out)?, 0)?, before);
+    let custom = tmp.path().join("custom");
+    let literal = Changes::parse("Biome='minecraft:swmap'", true)?;
+    apply(&world, &all, Edit::Change(&literal), &custom)?;
+    assert_eq!(
+        read(&World::open(&custom)?, 0)?,
+        nbt!({"DataVersion":3465,"sections":[
+            {"Y":2i8,"other":42,"biomes":{"palette":["minecraft:swmap"]}}
+        ]})
+    );
     Ok(())
 }
 
@@ -609,7 +696,12 @@ fn pre_flattening_biome_names_are_local_to_numeric_storage() -> Result<()> {
     // A data pack may use the old spelling as a literal modern name.
     let mut named = Selection::default();
     named.set(3, 0, true);
-    let fields = Changes::parse("Biome=extreme_hills", false)?;
+    let invalid = Changes::parse("Biome=extreme_hills", false)?;
+    let blocked = tmp.path().join("blocked");
+    let err = apply(&world, &named, Edit::Change(&invalid), &blocked).unwrap_err();
+    assert!(format!("{err:#}").contains("windswept_hills"));
+    assert!(!blocked.exists());
+    let fields = Changes::parse("Biome='extreme_hills'", false)?;
     let target = tmp.path().join("named");
     apply(&world, &named, Edit::Change(&fields), &target)?;
     let edited = World::open(&target)?;

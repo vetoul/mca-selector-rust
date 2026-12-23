@@ -12,6 +12,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import zipfile
 
 import nbtlib as nbt
 
@@ -322,6 +323,34 @@ def check_entities(root, exe):
     assert (claimed["free_tickets"], free["free_tickets"]) == (0, 1)
     assert list(home["pos"]) == list(villager["sleeping_pos"]) == list(claimed["pos"])
     print("Seven entity positions, a villager's home and both bed claims matched across the upgrade")
+
+
+def generate_biome_names(root, exe, release, client):
+    """Test all default biomes in the pinned client with one real edit each."""
+    version = DATA_VERSIONS[release]
+    with zipfile.ZipFile(client) as archive:
+        prefix = "data/minecraft/worldgen/biome/"
+        names = sorted(p[len(prefix):-5] for p in archive.namelist() if p.startswith(prefix) and p.endswith(".json"))
+    assert names and "swamp" in names
+    original = {}
+    for initial in ("jungle", "desert"):
+        src = grids.sample(root, version, 16 if version >= 5116 else 4, [initial], initial)
+        original[src] = (src / REGION).read_bytes()
+    for i, name in enumerate(names):
+        src = root / ("desert" if name == "jungle" else "jungle")
+        dst = root / str(i)
+        run(exe, "-m", "change", "-w", src, "-o", dst, "--fields", f"Biome={name}")
+        (_, _, raw), = records(dst / REGION)
+        assert parse(raw)["sections"][0]["biomes"]["palette"] == ["minecraft:" + name], name
+    for bad in ["swmap", "swamp_hills", "minecraft:mountains", "extreme_hills", "ice_caves"]:
+        if bad in names:
+            continue
+        dst = root / "blocked"
+        result = subprocess.run([exe, "-m", "change", "-w", root / "jungle", "-o", dst,
+                                 "--force", "--fields", f"Biome={bad}"], capture_output=True, timeout=90)
+        assert result.returncode and not dst.exists() and b"biome" in result.stderr.lower(), bad
+    assert all((src / REGION).read_bytes() == data for src, data in original.items())
+    (root / "names.txt").write_text("".join(f"minecraft:{name}\n" for name in names), encoding="ascii")
 
 
 def generate_statuses(root, exe, release):
@@ -672,6 +701,10 @@ def verify(args):
     command = [str(Path(java).resolve()), "-Xmx2g", "-Djava.awt.headless=true", "-cp", cp, check]
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
+        client = args.minecraft / "versions" / args.version / (args.version + ".jar")
+        if args.biome_names:
+            generate_biome_names(root, args.exe.resolve(), args.version, client)
+            return run_client(root, [*command, "--biome-names"])
         if args.chunk_status:
             generate_statuses(root, args.exe.resolve(), args.version)
             return run_client(root, [*command, "--chunk-status"])
@@ -682,6 +715,7 @@ def verify(args):
             return fastanvil(root, args.exe.resolve(), args.fastanvil, command)
         if args.rust_anvil:
             return rust_anvil(root, args.exe.resolve(), args.rust_anvil, command)
+        generate_biome_names(root / "biome-names", args.exe.resolve(), args.version, client)
         generate_statuses(root / "statuses", args.exe.resolve(), args.version)
         player = generate_player(root)
         generate_entities(root, args.exe.resolve())
@@ -698,7 +732,6 @@ def verify(args):
         log = run_client(root, [*command, *samples])
         assert log.count("Verified ") == len(samples)
         check_heights(root / "heights", args.exe.resolve())
-        client = args.minecraft / "versions" / args.version / (args.version + ".jar")
         validate_colors.check(root / "heights", args.exe.resolve(), client, args.version)
         validate_colors.check_defaults(root / "heights", args.exe.resolve(), DATA_VERSIONS[args.version])
         validate_colors.check_mixed(root / "mixed", args.exe.resolve())
@@ -718,6 +751,7 @@ if __name__ == "__main__":
     parser.add_argument("exe", type=Path)
     parser.add_argument("minecraft", type=Path, help="Game folder containing versions and libraries")
     fixture = parser.add_mutually_exclusive_group()
+    fixture.add_argument("--biome-names", action="store_true", help="Load each vanilla biome after an edit")
     fixture.add_argument("--chunk-status", action="store_true", help="Check status edits against the game's registry")
     fixture.add_argument("--biome-grids", action="store_true", help="Check biome grids and section clearing on generated chunks")
     fixture.add_argument("--fastanvil", type=Path, help="Run the pinned 1.19.4 region check instead of generated cases")

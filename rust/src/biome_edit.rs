@@ -4,20 +4,78 @@ use crate::{legacy, query::get};
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::{ByteArray, IntArray, Value};
 
+// First default registries with these palette names. Optional experimental
+// packs can provide a name earlier through the explicit literal syntax.
+const ADDED_BIOMES: &[(&str, i64)] = &[
+    ("deep_dark", 3080),
+    ("mangrove_swamp", 3088),
+    ("cherry_grove", 3442),
+    ("pale_garden", 4174),
+    ("sulfur_caves", 4883),
+    ("dappled_forest", 4998),
+    ("ice_caves", 5122),
+];
+
+pub(super) enum Name {
+    Mapped(&'static str, i32),
+    Added(&'static str, i64),
+    Literal(Option<i32>),
+}
+
+impl Name {
+    fn parse(full: &str, quoted: bool) -> Result<Self> {
+        let Some(path) = full.strip_prefix("minecraft:") else {
+            return Ok(Self::Literal(None));
+        };
+        let entry = legacy::named_biome(path);
+        if quoted {
+            return Ok(Self::Literal(entry.map(|(_, id)| id)));
+        }
+        if let Some((name, id)) = entry {
+            return Ok(Self::Mapped(name, id));
+        }
+        if let Some(&(name, since)) = ADDED_BIOMES.iter().find(|(name, _)| *name == path) {
+            return Ok(Self::Added(name, since));
+        }
+        bail!("Unknown biome {full}. Check the spelling or single-quote a data pack name")
+    }
+
+    fn check_palette(&self, version: i64) -> Result<()> {
+        if version == 0 {
+            return Ok(());
+        }
+        match *self {
+            Self::Literal(_) => {}
+            Self::Added(name, since) => ensure!(
+                version >= since,
+                "Biome {name} requires DataVersion {since} or later, found {version}"
+            ),
+            Self::Mapped(name, id) => {
+                let Some(canonical) = legacy::biome_name(id, version) else {
+                    bail!("Biome {name} has no palette name at DataVersion {version}")
+                };
+                ensure!(
+                    canonical == name,
+                    "Biome {name} is unavailable at DataVersion {version}. Use {canonical} or Biome={id} for version-specific names"
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Parse once per edit. A numeric ID resolves to different names across the
 /// 1.18 snapshots, while named palettes are shared across the whole selection.
 pub(super) enum Assignment {
     Number(i32),
-    Named {
-        palette: Value,
-        numeric: Option<i32>,
-    },
+    Named { palette: Value, name: Name },
 }
 
 impl Assignment {
     pub(super) fn parse(input: &str) -> Result<Self> {
         let input = input.trim();
-        let name = if input.starts_with('\'') || input.ends_with('\'') {
+        let quoted = input.starts_with('\'') || input.ends_with('\'');
+        let name = if quoted {
             input
                 .strip_prefix('\'')
                 .and_then(|s| s.strip_suffix('\''))
@@ -32,7 +90,7 @@ impl Assignment {
 
         let full = crate::blocks::resource_id(&name.to_ascii_lowercase(), "biome")?;
         Ok(Self::Named {
-            numeric: legacy::biome_id(&full),
+            name: Name::parse(&full, quoted)?,
             palette: Value::List(vec![Value::String(full)]),
         })
     }
@@ -40,14 +98,21 @@ impl Assignment {
     fn number(&self) -> Option<i32> {
         match self {
             Self::Number(id) => Some(*id),
-            Self::Named { numeric, .. } => *numeric,
+            Self::Named { name, .. } => match *name {
+                Name::Mapped(_, id) => Some(id),
+                Name::Added(..) => None,
+                Name::Literal(id) => id,
+            },
         }
     }
 
     fn palette(&self, version: i64) -> Result<std::borrow::Cow<'_, Value>> {
         use std::borrow::Cow;
         match self {
-            Self::Named { palette, .. } => Ok(Cow::Borrowed(palette)),
+            Self::Named { palette, name } => {
+                name.check_palette(version)?;
+                Ok(Cow::Borrowed(palette))
+            }
             Self::Number(id) => {
                 let name = legacy::biome_name(*id, version).with_context(|| {
                     format!("No biome name for ID {id} at DataVersion {version}")
@@ -161,7 +226,7 @@ pub(super) fn apply(
     let Value::List(sections) = sections else {
         bail!("Invalid section list")
     };
-    let palette = assignment.palette(version)?;
+    let mut replacement = None;
     let mut changed = false;
     for section in sections {
         let Value::Compound(tags) = section else {
@@ -184,6 +249,11 @@ pub(super) fn apply(
         };
         let Value::Compound(storage) = value else {
             bail!("Invalid section biomes")
+        };
+        // Validate once, and only when this chunk has a grid to edit.
+        let palette = match &replacement {
+            Some(value) => value,
+            None => replacement.insert(assignment.palette(version)?),
         };
         // Uniform palettes need no packed indices. Preserve extension tags.
         changed |= storage.remove("data").is_some();

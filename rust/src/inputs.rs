@@ -489,6 +489,7 @@ mod tests {
             for (field, bad, corrected, reason) in [
                 ("DataVersion", "wrong", "3465", "invalid digit"),
                 ("Biome", "mod:bad:id", "plains", "invalid biome ID"),
+                ("Biome", "swmap", "plains", "Unknown biome"),
                 ("Status", "ful", "minecraft:full", "Unknown status"),
             ] {
                 let saved = format!("{prefix}{field}={bad}");

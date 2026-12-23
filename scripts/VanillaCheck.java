@@ -374,6 +374,31 @@ class VanillaCheck {
         }
     }
 
+    private void verifyBiomeNames(Path root) throws IOException {
+        var names = Files.readAllLines(root.resolve("names.txt"));
+        var registry = lookup.lookupOrThrow(Registries.BIOME).listElements()
+                .map(holder -> holder.key().identifier().toString()).sorted().toList();
+        check(names.equals(registry), "files " + names + ", game " + registry);
+        int side = SharedConstants.getCurrentVersion().dataVersion().version() >= 5116 ? 16 : 4;
+        for (int i = 0; i < names.size(); i++) {
+            var chunk = read(root.resolve(Integer.toString(i)).resolve("region"), false);
+            var section = chunk.sectionData().stream().filter(s -> s.y() == 0).findFirst().orElseThrow();
+            var grid = section.chunkSection().getBiomes();
+            var expected = names.get(i);
+            for (int y = 0; y < side; y++) {
+                for (int z = 0; z < side; z++) {
+                    for (int x = 0; x < side; x++) {
+                        var actual = grid.get(x, y, z).unwrapKey().orElseThrow().identifier();
+                        if (!actual.toString().equals(expected))
+                            throw new AssertionError(expected + " at " + x + "," + y + "," + z + " loaded as " + actual);
+                    }
+                }
+            }
+        }
+        System.out.println("Minecraft decoded " + names.size() + " biome names in "
+                + names.size() * side * side * side + " cells");
+    }
+
     private void verifyStatuses(Path root) throws IOException {
         var accepted = Files.readAllLines(root.resolve("accepted.txt"));
         var registry = BuiltInRegistries.CHUNK_STATUS;
@@ -634,6 +659,10 @@ class VanillaCheck {
             SharedConstants.tryDetectVersion();
             Bootstrap.bootStrap();
             var test = new VanillaCheck();
+            if (args.length == 1 && args[0].equals("--biome-names")) {
+                test.verifyBiomeNames(Path.of("."));
+                return;
+            }
             if (args.length == 1 && args[0].equals("--chunk-status")) {
                 test.verifyStatuses(Path.of("."));
                 return;
@@ -667,6 +696,7 @@ class VanillaCheck {
                 verifyHomes(points, name.equals("moved") ? new BlockPos(93, 93, 74) : new BlockPos(61, 93, 122));
             }
             test.verifyBiomeGrids();
+            test.verifyBiomeNames(Path.of("biome-names"));
             test.verifyStatuses(Path.of("statuses"));
             test.verifyRetrogen();
             test.verifyListeners(Path.of("copy"), new Vec3(61.5, 93.25, 122.75));
