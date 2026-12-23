@@ -79,7 +79,7 @@ impl MapSession {
         let worker = Groovy::start(
             jar,
             &source,
-            Hook::Overlay(display),
+            Hook::Overlay(display.clone()),
             &world.layers,
             &world.dimensions,
             Some(&stop.groovy),
@@ -157,7 +157,7 @@ impl MapSession {
     }
 
     pub fn script_view(&self) -> ScriptView {
-        self.0.display
+        self.0.display.clone()
     }
 
     pub fn failure(&self) -> Option<&str> {

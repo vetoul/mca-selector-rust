@@ -27,7 +27,7 @@ const SCAN_BATCH: usize = 64;
 
 /// Configuration visible to a trusted script at startup. Render cache keys
 /// use Display alone, independently of these desktop-only preferences.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScriptView {
     pub terrain: Display,
     pub desktop: Option<DesktopSettings>,
@@ -42,7 +42,7 @@ impl From<Display> for ScriptView {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DesktopSettings {
     pub smooth: bool,
     pub smooth_overlays: bool,
@@ -57,13 +57,15 @@ pub struct DesktopSettings {
     pub header_level: u8,
     pub background: &'static str,
     pub locale: &'static str,
+    /// Explicit desktop picker override. None keeps the JAR's platform default.
+    pub saves_folder: Option<Arc<Path>>,
     pub process_threads: u32,
     pub write_threads: u32,
     /// RGBA, in the order low detail terrain, chunks, regions, paste.
     pub colors: [u32; 4],
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Hook {
     Filter {
         region_bound: usize,
@@ -86,7 +88,7 @@ impl Hook {
         }
     }
 
-    fn name(self) -> &'static str {
+    fn name(&self) -> &'static str {
         match self {
             Self::Filter { .. } => "filter",
             Self::Change(_) => "apply",
@@ -94,7 +96,7 @@ impl Hook {
         }
     }
 
-    fn configure(self, cmd: &mut Command, custom_options: bool) {
+    fn configure(&self, cmd: &mut Command, custom_options: bool) {
         // Short-lived filters pay for HotSpot compilation before optimized
         // code can amortize it. Limit this hint to the measured range of
         // <=16,384 callbacks. Preserve explicit JVM settings and leave long
@@ -292,7 +294,7 @@ fn check_coordinates(layer: &str, old: &Value, new: &Value) -> Result<()> {
 
 // Java's script initializers can read ConfigProvider.WORLD before get()
 // is called. Send the view once, as data, before the script itself.
-fn write_view(tx: &mut impl Write, display: Option<ScriptView>) -> std::io::Result<()> {
+fn write_view(tx: &mut impl Write, display: Option<&ScriptView>) -> std::io::Result<()> {
     // CLI filters and changes retain the reference JAR's own defaults.
     let Some(view) = display else {
         return tx.write_all(&[0]);
@@ -316,7 +318,7 @@ fn write_view(tx: &mut impl Write, display: Option<ScriptView>) -> std::io::Resu
         ]
         .map(u8::from),
     )?;
-    if let Some(map) = view.desktop {
+    if let Some(map) = &view.desktop {
         tx.write_all(&[
             u8::from(map.smooth),
             u8::from(map.smooth_overlays),
@@ -453,12 +455,17 @@ impl Worker {
             Hook::Filter { display, .. } | Hook::Change(display) => display,
             Hook::Overlay(view) => Some(view),
         };
-        write_view(&mut worker.tx, display)?;
-        if display.is_some_and(|view| view.desktop.is_some()) {
+        write_view(&mut worker.tx, display.as_ref())?;
+        if let Some(settings) = display.and_then(|view| view.desktop) {
             let count = i32::try_from(dimensions.len()).context("Too many Groovy dimensions")?;
             worker.tx.write_all(&count.to_be_bytes())?;
             for path in dimension_directories(dimensions) {
                 worker.directory(path)?;
+            }
+            if let Some(folder) = settings.saves_folder {
+                worker.directory(&folder)?;
+            } else {
+                worker.text("")?;
             }
         }
         worker.text(source)?;
@@ -768,7 +775,7 @@ pub fn filter_tracked(
 
 /// One explicitly approved operation. A desktop request captures the
 /// active view at approval time, before starting a background worker.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Script<'a> {
     pub jar: &'a Path,
     pub source: &'a str,
@@ -902,7 +909,7 @@ mod tests {
             write_view(
                 &mut data,
                 Some(
-                    Display {
+                    &Display {
                         view,
                         shading: false,
                         water: true,
@@ -951,7 +958,7 @@ mod tests {
         let limited = Hook::filter(1000, Some(&one_region), Some(Display::default().into()));
         one_region.inverted = true;
         for (hook, custom, expected) in [
-            (limited, false, true),
+            (limited.clone(), false, true),
             (limited, true, false),
             (
                 Hook::filter(1000, Some(&one_region), Some(Display::default().into())),

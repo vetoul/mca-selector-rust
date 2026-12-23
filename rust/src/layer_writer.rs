@@ -54,7 +54,7 @@ pub(super) fn apply(
                 program: Groovy::start(
                     jar,
                     source,
-                    Hook::Change(*display),
+                    Hook::Change(display.clone()),
                     &world.layers,
                     &world.dimensions,
                     Some(&progress.groovy),

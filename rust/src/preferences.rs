@@ -138,7 +138,7 @@ impl Snapshot {
             super::ui_language::set(index);
         }
         let view = self.view();
-        studio.tools.saves_folder = self.folder;
+        studio.tools.saves_folder = self.folder.map(Into::into);
         if studio.timing.is_none() && self.timing {
             studio.set_timing(Some(crate::trace::Trace::open(true)?));
         }

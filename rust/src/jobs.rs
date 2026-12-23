@@ -378,7 +378,7 @@ impl Clipboard {
 
 #[derive(Clone)]
 pub struct Tools {
-    pub saves_folder: Option<PathBuf>,
+    pub saves_folder: Option<Arc<Path>>,
     pub clipboard: Option<Clipboard>,
     pub offset: Option<(i32, i32)>,
     pub overwrite: bool,

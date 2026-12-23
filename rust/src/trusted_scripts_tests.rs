@@ -45,7 +45,7 @@ fn cancelled_or_stale_trust_prompts_cannot_start_a_job(cx: &mut TestAppContext) 
     let world = Arc::new(World::open(&path).unwrap());
     let (view, cx) = cx.add_window_view(|win, cx| Studio::empty(None, win, cx));
     let jar = dir.path().join("never-loaded.jar");
-    for case in 0..=26 {
+    for case in 0..=27 {
         view.update_in(cx, |s, win, cx| {
             s.accept_index(world.clone());
             s.camera.scale = viewport::TERRAIN_SCALE / 2.;
@@ -87,6 +87,7 @@ fn cancelled_or_stale_trust_prompts_cannot_start_a_job(cx: &mut TestAppContext) 
                 24 => s.grid.chunks = !s.grid.chunks,
                 25 => s.grid.regions = !s.grid.regions,
                 26 => s.map.coordinates = s.map.coordinates.next(),
+                27 => s.tools.saves_folder = Some(Arc::from(dir.path())),
                 _ => unreachable!(),
             }
         });
@@ -156,13 +157,17 @@ fn a_groovy_total_belongs_to_one_script_selection_and_world(cx: &mut TestAppCont
         };
         let original = s.script_view();
         s.display.view = VerticalView::Caves(-15);
-        s.accept_trusted_sum(old.clone(), SUM_PROGRAM.into(), original, stats);
+        s.accept_trusted_sum(old.clone(), SUM_PROGRAM.into(), original.clone(), stats);
         assert_eq!(s.trusted_sum(), None);
         s.display = original.terrain;
-        s.accept_trusted_sum(old.clone(), SUM_PROGRAM.into(), original, stats);
+        s.accept_trusted_sum(old.clone(), SUM_PROGRAM.into(), original.clone(), stats);
         s.display.shading = !s.display.shading;
         assert_eq!(s.trusted_sum(), None);
         s.display = original.terrain;
+        assert_eq!(s.trusted_sum(), Some(stats));
+        s.tools.saves_folder = Some(Arc::from(world.root.as_path()));
+        assert_eq!(s.trusted_sum(), None);
+        s.tools.saves_folder = None;
         assert_eq!(s.trusted_sum(), Some(stats));
         let grid = s.grid;
         let coordinates = s.map.coordinates;
@@ -250,6 +255,7 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
         assert view.tileMapBackground == 'BLUE_CHECKERBOARD'
         def global = net.querz.mcaselector.config.ConfigProvider.GLOBAL
         assert global.processThreads == 6 && global.writeThreads == 3
+        assert global.getMcSavesDir() == new File(dimensions[4].parentFile, '雪 山 $saves').path
         def icons = global.getStructureIcons()
         assert icons.size() == 26
         assert icons.getBoolean('minecraft:village_taiga')
@@ -290,8 +296,11 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
         chunks: false,
         regions: true,
     };
+    // A disconnected folder is still a saved preference. Transmit it verbatim
+    // without resolving, creating or probing it during script startup.
+    let saves = dir.path().join("雪 山 $saves");
     let view = ScriptView {
-        desktop: Some(map.script_settings(grid, "fr_FR", 6, 3)),
+        desktop: Some(map.script_settings(grid, "fr_FR", Some(Arc::from(saves.as_path())), 6, 3)),
         terrain: Display {
             view: VerticalView::Layer(-30),
             shading: false,
@@ -307,15 +316,21 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
         Script {
             jar: &jar,
             source: &program,
-            display: Some(view),
+            display: Some(view.clone()),
         },
     )?;
     let mut expected = Selection::default();
     expected.set(8, 0, true);
     assert_eq!(left, expected);
     let program = format!("{SUM_PROGRAM}\n{CHECK_VIEW}");
-    let stats =
-        Overlay::trusted_statistics(&jar, &program, &world, &selected, view, &Default::default())?;
+    let stats = Overlay::trusted_statistics(
+        &jar,
+        &program,
+        &world,
+        &selected,
+        view.clone(),
+        &Default::default(),
+    )?;
     assert_eq!(
         stats,
         Statistics {
@@ -342,7 +357,7 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
             Script {
                 jar: &jar,
                 source: &format!("{CHANGE_PROGRAM}\n{CHECK_VIEW}"),
-                display: Some(view),
+                display: Some(view.clone()),
             },
             &output,
         )?;
@@ -360,6 +375,7 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
         }
         assert_eq!(std::fs::read(&region)?, original);
     }
+    assert!(!saves.exists());
     Ok(())
 }
 
@@ -507,6 +523,7 @@ fn live_groovy_map_on_a_real_gpui_window() -> Result<()> {
                 "style",
                 "grid",
                 "coordinates",
+                "saves",
                 "failure",
             ] {
                 let fail = scenario == "failure";
@@ -523,7 +540,10 @@ fn live_groovy_map_on_a_real_gpui_window() -> Result<()> {
                         s.map.section = Section::Overlay;
                         s.map.overlay = Overlay::preset(Metric::Script);
                         s.map.active = false;
-                        s.map.data = if scenario == "style" {
+                        s.tools.saves_folder = (scenario == "saves").then(|| Arc::from(folder.as_path()));
+                        s.map.data = if scenario == "saves" {
+                            format!("{SUM_PROGRAM}\ndef g = net.querz.mcaselector.config.ConfigProvider.GLOBAL\nassert new File(g.mcSavesDir).name == 'Generated terrain'")
+                        } else if scenario == "style" {
                             s.map.style.show_missing = false;
                             SUM_PROGRAM.replace(
                                 "return c.location()",
@@ -620,6 +640,10 @@ fn live_groovy_map_on_a_real_gpui_window() -> Result<()> {
                         "style" => s.act(Action::Map(Control::Missing), win, cx),
                         "grid" => s.act(Action::RegionGrid, win, cx),
                         "coordinates" => s.act(Action::Map(Control::Coordinates), win, cx),
+                        "saves" => {
+                            s.tools.saves_folder = None;
+                            cx.notify();
+                        }
                         _ => unreachable!(),
                     });
                     win.draw(cx).clear(cx);

@@ -94,7 +94,7 @@ Some builds include a [precompiled adapter](development.md#optional-groovy-preco
 
 ### Desktop commands
 
-Load a standalone script in the corresponding editor. Read the entire script before running it. Choose a JAR for each operation. Check the JAR and terrain folder shown in the warning. **Run once** authorizes a single operation. **Start Groovy** authorizes a live map session. Opening a file, viewing history, pressing Enter and applying a normal overlay never start Java.
+Load a standalone script in the corresponding editor. Read the entire script before running it. Choose a JAR for each operation. Check the JAR, terrain folder and any custom saves folder shown in the warning. **Run once** authorizes a single operation. **Start Groovy** authorizes a live map session. Opening a file, viewing history, pressing Enter and applying a normal overlay never start Java.
 
 | Editor | Action | Effect |
 | --- | --- | --- |
@@ -115,11 +115,14 @@ Desktop filters, edits, sums and live maps can read the current settings from `n
 | `WORLD` | `smoothRendering`, `smoothOverlays`, `showNonexistentRegions`, `structureIconSize`, `structureIconBorderSize`, `renderHeaderOnlyZoomLevel`, `tileMapBackground` |
 | `WORLD` | `getDimensionDirectories()` returns the open world’s indexed dimension folders as a list of Java `File` objects. |
 | `GLOBAL` | `locale`, `processThreads` and `writeThreads` |
+| `GLOBAL` | `getMcSavesDir()` returns the custom **Saves folder** path. **Auto** and command-line scripts keep the JAR’s default. |
 | `GLOBAL` | `showChunkGrid()`, `showRegionGrid()`, `showCoordinates()` and `getCoordinateStyle()` |
 | `GLOBAL` | `getStructureIcons()` returns the 26 **Select structures** switches, keyed by names such as `minecraft:shipwreck`. The master switch and individual variant filters are separate. |
 | With JavaFX graphics loaded | `WORLD.zoomLevelLODColor` and the `GLOBAL` properties `chunkSelectionColor`, `regionSelectionColor` and `pasteChunksColor` |
 
 The list follows Java 2.9’s grouping. Modern Overworld, Nether and End folders come first, then custom dimensions in the editor’s order, then the legacy world root, `DIM-1`, `DIM1` and numbered mod folders such as `DIM7`. Use `WORLD.getWorldDirs()` for the active dimension’s resolved layers. Opening a dimension by itself keeps the list scoped to that folder. CLI scripts see `null` for the list.
+
+The saves folder is the starting directory for the file picker. Use `WORLD.getWorldDirs()` to locate the active world. Changing the saves folder stops a live Groovy map and invalidates earlier totals.
 
 The grid methods report the two switches in **View → Map** even when zoomed out too far to draw the lines. Coordinate styles are `DYNAMIC`, `EDGE` and `GRID`. With labels off, `showCoordinates()` returns false and the style keeps Java’s default of `DYNAMIC`.
 

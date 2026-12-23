@@ -824,7 +824,7 @@ impl Studio {
                             self.status = "Ready".into();
                         }
                         Ok(Update::SavesFolder(dir)) => {
-                            self.tools.saves_folder = dir;
+                            self.tools.saves_folder = dir.map(Into::into);
                             self.status = "Ready".into();
                         }
                         Ok(Update::DimensionView(saved)) => self.view_saved(saved),

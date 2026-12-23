@@ -112,6 +112,8 @@ final class McaSelectorBridge {
         List<File> dimensions = new ArrayList<>(count)
         for (int i = 0; i < count; i++) dimensions.add(directory())
         world.@dimensionDirectories = dimensions
+        String saves = text()
+        if (!saves.isEmpty()) global.setMcSavesDir(saves)
         try {
             Class.forName('javafx.scene.paint.Color', false, getClass().getClassLoader())
         } catch (ClassNotFoundException ignored) {

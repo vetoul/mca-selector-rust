@@ -295,8 +295,8 @@ cargo test --release --locked --bin mca-selector compact_trusted_scripts -- --ig
 ```
 
 * **Jobs** cover cancellation during callbacks and JVM shutdown, a blocked reader, an exception at the start of a batch, signed sums, selected PNGs and 279,552 pixels at three scales.
-* **Desktop operations** check search radius, signed totals and edits to a selection or a whole dimension. At startup, each script checks the legacy folder order, a Unicode path, the French locale, layer −30, five view flags, map settings, grid switches, coordinate style and thread counts.
-* **Live map** opens the Nether in the newer folder layout in a hidden Windows GPU window. It checks the active folder, hover values, restyling and recovery after a script exception. Smoothing keeps the worker running. Changes to missing-region visibility, the region grid or coordinate labels stop it and invalidate readers.
+* **Desktop operations** check search radius, signed totals and edits to a selection or a whole dimension. At startup, each script checks the legacy folder order, a Unicode dimension path, a custom saves folder containing spaces and a dollar sign, the French locale, layer −30, five view flags, map settings, grid switches, coordinate style and thread counts.
+* **Live map** opens the Nether in the newer folder layout in a hidden Windows GPU window. It checks the active folder, hover values, restyling and recovery after a script exception. Smoothing keeps the worker running. Changes to missing-region visibility, the region grid, coordinate labels or the saves folder stop it and invalidate readers.
 * **Compact layout** checks all 19 desktop languages without a JAR.
 
 To include the Java 2.9 color and translation APIs, repeat the desktop test with a trusted JavaFX module path. In a fresh PowerShell session with `$mods` and `MCA_SELECTOR_REFERENCE_JAR` set, run

@@ -115,12 +115,20 @@ impl Request {
         } else {
             tr(WARNING).into()
         };
-        let description = format!(
+        let mut description = format!(
             "{}\n\n{}\n{}",
             notice,
             jar.display(),
             self.world.layers.region.display()
         );
+        if let Some(folder) = self
+            .display
+            .desktop
+            .as_ref()
+            .and_then(|d| d.saves_folder.as_deref())
+        {
+            description.push_str(&format!("\n{} · {}", tr("Saves folder"), folder.display()));
+        }
         let answer = win.prompt(
             PromptLevel::Warning,
             &self.run.title(),
@@ -172,7 +180,12 @@ impl Request {
                 studio.scripts.total = None;
                 studio.start_scan(ScanKind::Sum, move |progress| {
                     let stats = Overlay::trusted_statistics(
-                        &jar, &source, &world, &selection, display, progress,
+                        &jar,
+                        &source,
+                        &world,
+                        &selection,
+                        display.clone(),
+                        progress,
                     )?;
                     Ok(Update::TrustedSum(selection, source, display, stats))
                 });
@@ -227,6 +240,7 @@ impl Studio {
             desktop: Some(self.map.script_settings(
                 self.grid,
                 language,
+                self.tools.saves_folder.clone(),
                 rayon::current_num_threads(),
                 self.processing.writers,
             )),
