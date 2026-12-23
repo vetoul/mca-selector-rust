@@ -209,6 +209,7 @@ pub fn launch(
 #[derive(Clone, Copy)]
 enum Action {
     Help,
+    Settings,
     PngOptions,
     PngScale(mca_selector::tiles::PngScale),
     ClosePng,
@@ -313,6 +314,7 @@ enum Sidebar {
     Languages,
     Recent,
     Help,
+    Settings,
 }
 
 impl Sidebar {
@@ -321,6 +323,16 @@ impl Sidebar {
             Action::Languages if self != Self::Languages => Self::Languages,
             Action::History if self != Self::Recent => Self::Recent,
             Action::Help if self != Self::Help => Self::Help,
+            Action::Settings if self != Self::Settings => Self::Settings,
+            Action::Edit(Field::ProcessThreads | Field::WriteThreads)
+            | Action::Map(Control::SaveThreads)
+            | Action::ShowLog
+            | Action::ToggleTiming
+            | Action::SavesFolder(_)
+                if self == Self::Settings =>
+            {
+                self
+            }
             Action::OpenRecent(_) | Action::ClearHistory if self == Self::Recent => self,
             Action::SetLanguage(_) if self == Self::Languages => self,
             _ => Self::Main,
@@ -330,7 +342,7 @@ impl Sidebar {
 
 struct Studio {
     focus: FocusHandle,
-    scroll: [ScrollHandle; 4],
+    scroll: [ScrollHandle; 5],
     scroll_drag: Option<panel_scroll::Drag>,
     jump_anchor: Option<ScrollAnchor>,
     reveal_groups: Rc<Cell<bool>>,
@@ -679,7 +691,7 @@ impl Studio {
                             self.filter.within = false;
                             self.filter.mode = Combine::Replace;
                             self.camera.fit(&world);
-                            if self.sidebar == Sidebar::Recent {
+                            if matches!(self.sidebar, Sidebar::Recent | Sidebar::Settings) {
                                 self.sidebar = Sidebar::Main;
                             }
                             self.status = "World ready".into();
@@ -1028,7 +1040,11 @@ impl Studio {
             }
         }
         match action {
-            Action::History | Action::Languages | Action::Help | Action::CloseDimensions => {}
+            Action::History
+            | Action::Languages
+            | Action::Help
+            | Action::Settings
+            | Action::CloseDimensions => {}
             Action::Dimensions => self.switch_dimension(),
             Action::PngOptions => self.prepare_png(),
             Action::PngScale(scale) => {
@@ -1460,6 +1476,7 @@ impl Studio {
                 "escape" if self.scan.is_some() => Some(Action::CancelJob),
                 "escape" if self.sidebar == Sidebar::Recent => Some(Action::History),
                 "escape" if self.sidebar == Sidebar::Languages => Some(Action::Languages),
+                "escape" if self.sidebar == Sidebar::Settings => Some(Action::Settings),
                 "escape"
                     if self.tools_open && self.tools.offset.is_none() && self.changes.is_some() =>
                 {
@@ -1473,6 +1490,15 @@ impl Studio {
                     self.drag = None;
                     self.last = None;
                     self.tools.offset.map(|_| Action::CancelPaste)
+                }
+                "," | "comma"
+                    if self.world.is_none()
+                        && k.modifiers.control
+                        && !k.modifiers.alt
+                        && !k.modifiers.shift
+                        && !e.is_held =>
+                {
+                    Some(Action::Settings)
                 }
                 key if self.world.is_none() && key != "o" => None,
                 key if k.modifiers.control && !k.modifiers.alt => shortcuts::shortcut(
@@ -1803,6 +1829,14 @@ impl Render for Studio {
                     self.sidebar == Sidebar::Recent,
                 ))
             })
+            .when(!loaded, |d| {
+                d.child(button(
+                    cx,
+                    "Settings",
+                    Action::Settings,
+                    self.sidebar == Sidebar::Settings,
+                ))
+            })
             .when(loaded, |d| {
                 d.child(button(cx, "Tools", Action::Tools, self.tools_open))
                     .child(button(
@@ -1863,6 +1897,8 @@ impl Render for Studio {
             self.help_panel(cx).into_any_element()
         } else if self.sidebar == Sidebar::Languages {
             self.languages(cx).into_any_element()
+        } else if !loaded && self.sidebar == Sidebar::Settings {
+            self.welcome_settings(cx).into_any_element()
         } else if !self.recent.is_empty() && (self.sidebar == Sidebar::Recent || !loaded) {
             self.history_panel(cx).into_any_element()
         } else if !loaded {

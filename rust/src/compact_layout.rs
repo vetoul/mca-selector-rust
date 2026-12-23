@@ -20,6 +20,41 @@ fn compact_help_in_every_language() -> Result<()> {
 
 #[test]
 #[ignore = "requires Windows and a GPU for native GPUI frame readback"]
+fn compact_startup_settings_in_every_language() -> Result<()> {
+    compact_window("MCA_SELECTOR_SETTINGS_FRAMES", |cx, handle, output| {
+        for (index, lang) in crate::language::LANGUAGES.iter().enumerate() {
+            cx.update_window(handle, |root, window, cx| -> Result<()> {
+                let studio = root.downcast::<Studio>().unwrap();
+                studio.update(cx, |s, cx| {
+                    ui_language::set(index);
+                    s.key(&key("ctrl-,"), window, cx);
+                });
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+                let s = studio.read(cx);
+                ensure!(s.world.is_none() && s.sidebar == Sidebar::Settings && !s.busy);
+                let panel = s.panel_scroll(ScrollPanel::Settings);
+                ensure!(
+                    panel.bounds().size.height > px(450.) && panel.max_offset().y == px(0.),
+                    "Settings overflow in {}",
+                    lang.code
+                );
+                let frame = window.render_to_image()?;
+                ensure!(frame.width() >= 880 && frame.height() >= 680);
+                if let Some(dir) = &output {
+                    frame.save(dir.join(format!("{}.png", lang.code)))?;
+                }
+                studio.update(cx, |s, cx| s.key(&key("escape"), window, cx));
+                ensure!(studio.read(cx).sidebar == Sidebar::Main);
+                Ok(())
+            })??;
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires Windows and a GPU for native GPUI frame readback"]
 fn compact_tags_in_every_language() -> Result<()> {
     compact_window("MCA_SELECTOR_TAG_FRAMES", tag_views)
 }

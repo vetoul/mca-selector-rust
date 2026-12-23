@@ -56,9 +56,11 @@ For a save with separate folders, open **View → World → Paths** and choose *
 
 You can also launch `"MCA Selector.exe" --world WorldCopy --region Terrain --poi Places --entities Mobs`. Each override must exist. **Reload** and **Open recent** use the chosen paths for that dimension. Opening a world normally or switching dimensions uses standard folders. Native cross-window copy stores the layer paths locally. **Copy for Java** includes all three paths on the clipboard.
 
-**View → World → Processing** controls parallel work. Clear **Process threads** for automatic sizing or enter 1–128. Set **Write threads** to limit concurrent region file syncs during a world copy (default 4). Choose **Save** beside **Processing**. The write limit takes effect on the next copy. Restart for a new process limit. `--process-threads` and `--write-threads` override either value for one launch unless you explicitly save the processing settings.
+On the welcome screen, choose **Settings** or press **Ctrl+,** to set thread limits or turn on **Record timings** before opening a world. Press **Esc** to close the panel. With a world open, **Ctrl+,** opens **View → World** instead.
 
-**View → World → Record timings** saves a desktop preference and starts a local timing log. **Show log file** selects `cli.log` in Explorer or opens its folder if no log exists yet. Reopen a world to measure loading from the start. Switch recording off to stop future entries. The file stays on disk. The [CLI guide](cli.md) lists the recorded measurements and the temporary `--debug` option.
+**Processing** controls parallel work. Clear **Process threads** for automatic sizing or enter 1–128. Set **Write threads** to limit concurrent region file syncs during a world copy (default 4). Choose **Save** beside **Processing**. The write limit takes effect on the next copy. Restart for a new process limit. `--process-threads` and `--write-threads` override either value for one launch unless you explicitly save the processing settings.
+
+**Record timings** saves a desktop preference and starts a local timing log. **Show log file** selects `cli.log` in Explorer or opens its folder if no log exists yet. Reopen a world to measure loading from the start. Switch recording off to stop future entries. The file stays on disk. The [CLI guide](cli.md) lists the recorded measurements and the temporary `--debug` option.
 
 ## Protect your saves
 
@@ -91,7 +93,7 @@ On Windows, **Check for updates** requests the public list of releases from GitH
 | Ctrl+P | Save a PNG of the current map view, including visible selections, coordinates, markers and grids. |
 | Ctrl+G, Ctrl+0 | Jump to coordinates, reset zoom to 100% |
 | E | Open or close the **Style** tab for rendering settings |
-| Ctrl+, | Open **World** settings |
+| Ctrl+, | Open **Settings** on the welcome screen or **World** settings on the map |
 | F1 | Open or close the About panel and shortcut list |
 | F5 | Reindex the open dimension and refresh the map. Retains the camera, selection masks and undo history. Counts adjust to the new terrain. |
 | K | Cycle block coordinates through Dynamic, Edge, Grid and Off. Dynamic puts labels on the edges when zoomed out. |

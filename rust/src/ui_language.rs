@@ -57,6 +57,7 @@ const LABELS: &[(&str, &str)] = &[
     ),
     ("Save", "menu.file.save"),
     ("Language", "dialog.settings.global.language"),
+    ("Settings", "menu.file.settings"),
     ("About", "dialog.about.title"),
     ("Go to", "menu.view.goto"),
     ("Block coordinates", "menu.view.coordinates"),

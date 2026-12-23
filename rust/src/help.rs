@@ -184,24 +184,7 @@ impl Studio {
                 .child("MIT  ·  © 2026 MCA Selector Rust contributors")
                 .child(div().child("Querz / MCA Selector  ·  conic-worldmap"))
                 .child(div().mt_1().child("Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.")));
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .h_full()
-            .w(px(panel_width()))
-            .bg(rgb(PANEL))
-            .border_r_1()
-            .border_color(rgb(EDGE))
-            .child(
-                row()
-                    .px_4()
-                    .pt_3()
-                    .justify_between()
-                    .child(label("About"))
-                    .child(button(cx, "Back", Action::Help, false)),
-            )
-            .child(self.scroll_panel(ScrollPanel::Help, content, cx))
+        self.titled_panel(ScrollPanel::Help, "About", Action::Help, content, cx)
     }
 }
 

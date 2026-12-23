@@ -8,6 +8,7 @@ pub(super) enum Panel {
     Tools,
     View,
     Help,
+    Settings,
 }
 
 impl Panel {
@@ -17,6 +18,7 @@ impl Panel {
             Self::Tools => "tools",
             Self::View => "view-settings",
             Self::Help => "help-panel",
+            Self::Settings => "welcome-settings",
         }
     }
 }
@@ -95,6 +97,34 @@ impl Studio {
                 win.on_next_frame(|win, _| win.refresh());
             }
         })
+    }
+
+    pub(super) fn titled_panel(
+        &self,
+        panel: Panel,
+        title: &'static str,
+        back: Action,
+        content: Div,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .h_full()
+            .w(px(panel_width()))
+            .bg(rgb(PANEL))
+            .border_r_1()
+            .border_color(rgb(EDGE))
+            .child(
+                row()
+                    .px_4()
+                    .pt_3()
+                    .justify_between()
+                    .child(label(title))
+                    .child(button(cx, "Back", back, false)),
+            )
+            .child(self.scroll_panel(panel, content, cx))
     }
 
     pub(super) fn scroll_panel(&self, panel: Panel, body: Div, cx: &mut Context<Self>) -> Div {

@@ -81,6 +81,24 @@ fn terrain() -> RgbaImage {
 }
 
 impl Studio {
+    pub(super) fn welcome_settings(&self, cx: &mut Context<Self>) -> Div {
+        let content = div()
+            .flex()
+            .flex_col()
+            .p_4()
+            .gap_4()
+            .child(self.thread_panel(cx))
+            .child(div().h(px(1.)).bg(rgb(EDGE)))
+            .child(self.timing_panel(cx));
+        self.titled_panel(
+            ScrollPanel::Settings,
+            "Settings",
+            Action::Settings,
+            content,
+            cx,
+        )
+    }
+
     pub(super) fn welcome(&mut self, cx: &mut Context<Self>) -> Div {
         let image = self
             .welcome_image
@@ -153,6 +171,40 @@ impl Studio {
 
 #[cfg(test)]
 mod tests {
+    #[gpui::test]
+    fn startup_settings_do_not_require_a_world(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        let (view, cx) = cx.add_window_view(|window, cx| Studio::empty(None, window, cx));
+        cx.simulate_keystrokes("ctrl-,");
+        view.update_in(cx, |s, window, cx| {
+            assert!(s.sidebar == Sidebar::Settings && !s.map.open && s.world.is_none());
+            s.act(Action::Edit(Field::WriteThreads), window, cx);
+            assert!(s.sidebar == Sidebar::Settings);
+        });
+        cx.simulate_input("0");
+        cx.simulate_keystrokes("enter");
+        view.update_in(cx, |s, window, cx| {
+            assert!(s.sidebar == Sidebar::Settings && s.error && !s.busy);
+            assert_eq!(s.processing.writers, 4);
+            assert_eq!(s.processing.write, "0");
+            s.act(Action::Edit(Field::WriteThreads), window, cx);
+        });
+        cx.simulate_input("3");
+        cx.simulate_keystrokes("escape");
+        view.read_with(cx, |s, _| {
+            assert!(s.sidebar == Sidebar::Settings && s.editing.is_none());
+            assert_eq!(s.processing.write, "0");
+        });
+        cx.simulate_keystrokes("escape");
+        view.update_in(cx, |s, window, cx| {
+            assert!(s.sidebar == Sidebar::Main && s.world.is_none());
+            s.act(Action::Settings, window, cx);
+            assert!(s.sidebar == Sidebar::Settings);
+            s.act(Action::Settings, window, cx);
+            assert!(s.sidebar == Sidebar::Main);
+        });
+    }
+
     #[test]
     fn illustration_is_padded_and_fits_a_single_small_texture() {
         let art = super::terrain();
