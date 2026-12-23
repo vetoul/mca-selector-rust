@@ -20,6 +20,12 @@ pub(super) fn job_error(error: &anyhow::Error) -> String {
         };
         return format!("{}\n{error:#}", tr(hint));
     }
+    if error.is::<mca_selector::changes::UnknownHeightBlock>() {
+        return format!(
+            "{}\n{error:#}",
+            tr("Height repair stopped. Check the block ID in Details.")
+        );
+    }
     use mca_selector::world::WorldPathError::*;
     let Some(problem) = error.downcast_ref::<mca_selector::world::WorldPathError>() else {
         return format!("{error:#}");
@@ -161,6 +167,30 @@ mod tests {
             }
             let plain = anyhow::anyhow!("invalid SNBT");
             assert_eq!(job_error(&plain), plain.to_string());
+        }
+        ui_language::set(0);
+    }
+
+    #[test]
+    fn height_errors_keep_the_block_id_and_chunk_in_every_language() {
+        use mca_selector::changes::UnknownHeightBlock::{Named, Numeric};
+
+        let label = "Height repair stopped. Check the block ID in Details.";
+        for (index, lang) in crate::language::LANGUAGES.iter().enumerate() {
+            ui_language::set(index);
+            for problem in [Numeric(253), Named("minecraft:future_ore".into())] {
+                let error = anyhow::Error::new(problem)
+                    .context("Repairing heightmaps in chunk (-1, 0)")
+                    .context("region/r.-1.0.mca");
+                let display = job_error(&error);
+                let (hint, details) = display.split_once('\n').unwrap();
+                assert_eq!(hint, tr(label));
+                assert_eq!(hint == label, index == 0, "{}", lang.code);
+                assert!(hint.contains(tr("Details")), "{} {hint}", lang.code);
+                assert_eq!(details, format!("{error:#}"));
+                let raw = anyhow::Error::msg(details.to_owned());
+                assert_eq!(job_error(&raw), details);
+            }
         }
         ui_language::set(0);
     }

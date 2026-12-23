@@ -1,5 +1,6 @@
 use crate::blocks::{Affected, Replacements, split};
 use crate::chunk_status;
+pub use crate::heights::UnknownHeightBlock;
 use crate::lighting::LightFlag;
 use crate::nbt_wire::{CounterEdit, edit_counters};
 use crate::query::{compression, duration, timestamp};
@@ -446,7 +447,8 @@ impl Batch {
                     body,
                     span.context("missing terrain dimensions")?,
                     self.fix_heights,
-                )?;
+                )
+                .with_context(|| format!("Repairing heightmaps in chunk {chunk:?}"))?;
             }
             if let Some(name) = &self.biome {
                 changed |= biome_edit::apply(body, legacy, version, name, self.force)?;

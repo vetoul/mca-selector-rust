@@ -76,16 +76,24 @@ fn sections(tags: &Tags) -> Result<Vec<(i32, States<'_>)>> {
 // reached while resolving a requested map can affect the answer.
 const UNKNOWN: u8 = u8::MAX;
 
-#[derive(Debug)]
-struct UnknownBlock(String);
+/// A block reached by a height scan whose behavior cannot be determined
+/// for the saved data version. Unused palette entries never trigger this.
+#[derive(Debug, PartialEq, Eq)]
+pub enum UnknownHeightBlock {
+    Named(String),
+    Numeric(u16),
+}
 
-impl std::fmt::Display for UnknownBlock {
+impl std::fmt::Display for UnknownHeightBlock {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "unknown heightmap behavior for {}", self.0)
+        match self {
+            Self::Named(id) => write!(f, "unknown heightmap behavior for {id}"),
+            Self::Numeric(id) => write!(f, "unknown light opacity for modded block ID {id}"),
+        }
     }
 }
 
-impl std::error::Error for UnknownBlock {}
+impl std::error::Error for UnknownHeightBlock {}
 
 // Each bit represents one unresolved heightmap at that column. Once a column
 // finds its highest qualifying block for a map, lower layers cannot change it.
@@ -118,7 +126,7 @@ fn scan<const N: usize>(
                 let index = states.index(row * 256 + col)?;
                 if flags[index] == UNKNOWN {
                     let id = name(&states.palette[index]).context("missing block ID")?;
-                    return Err(UnknownBlock(id.to_owned()).into());
+                    return Err(UnknownHeightBlock::Named(id.to_owned()).into());
                 }
                 let mut hits = flags[index] & *pending;
                 *pending &= !hits;
@@ -304,10 +312,19 @@ impl Span {
 
 fn classify(state: &Value, column: usize) -> Result<u8> {
     let id = name(state).context("missing block ID")?;
-    if !id.starts_with("minecraft:") {
+    // The source lists only blocks that affect at least one heightmap.
+    // A missing row or empty version column may also mean the save uses a
+    // newer or renamed block. Only the three air IDs can be safely skipped.
+    if id == "minecraft:air" {
+        return Ok(0);
+    }
+    let Some(row) = TABLE.flags.get(id) else {
+        return Ok(UNKNOWN);
+    };
+    let mut flags = row[column] - b'A';
+    if flags == 0 && !matches!(id, "minecraft:cave_air" | "minecraft:void_air") {
         return Ok(UNKNOWN);
     }
-    let mut flags = TABLE.flags.get(id).map_or(0, |v| v[column] - b'A');
     // Non-solid blocks use their fluid for motion heights. Since 26.3
     // the no-leaves predicate also counts the water in waterlogged leaves.
     const SURFACE: u8 = 1;
@@ -333,7 +350,15 @@ pub(crate) fn repair(tags: &mut Tags, span: Span, explicit: bool) -> Result<bool
     match rebuild(tags, span, explicit) {
         // Block replacement has already invalidated live heights. Leave
         // them absent for the modded game if a block's behavior is unknown.
-        Err(err) if !explicit && err.is::<UnknownBlock>() => Ok(false),
+        Err(err)
+            if !explicit
+                && matches!(
+                    err.downcast_ref::<UnknownHeightBlock>(),
+                    Some(UnknownHeightBlock::Named(_))
+                ) =>
+        {
+            Ok(false)
+        }
         result => result,
     }
 }
@@ -470,7 +495,7 @@ mod tests {
             let name = format!("minecraft:{id}");
             let state = nbt!({"":name.clone()});
             let column = TABLE.versions.binary_search(&version).unwrap();
-            assert_eq!(classify(&state, column - 1)?, 0, "{id}");
+            assert_eq!(classify(&state, column - 1)?, UNKNOWN, "{id}");
             assert_eq!(classify(&state, column)?, mask, "{id}");
             let wet = nbt!({"id":name,"properties":{"waterlogged":"true"}});
             assert_eq!(classify(&wet, column)?, mask | 12, "{id}");

@@ -1,6 +1,7 @@
 use anyhow::Result;
 use fastnbt::{LongArray, Value, nbt};
 use mca_selector::{
+    changes::UnknownHeightBlock,
     operations::{Changes, Edit, apply},
     query::get,
     region::{Reader, Writer, encode},
@@ -141,9 +142,16 @@ fn numeric_height_repair_distinguishes_unassigned_ids_from_structure_blocks() ->
                 let dst = dir.join(name);
                 let result = edit(&src, &dst, field);
                 if !covered && id != 255 {
-                    let error = format!("{:#}", result.unwrap_err());
+                    let failure = result.unwrap_err();
+                    assert_eq!(
+                        failure.downcast_ref::<UnknownHeightBlock>(),
+                        Some(&UnknownHeightBlock::Numeric(u16::from(id)))
+                    );
+                    let error = format!("{failure:#}");
                     assert!(
-                        error.contains("opacity") && error.contains(&id.to_string()),
+                        error.contains("chunk (-1, 0)")
+                            && error.contains("opacity")
+                            && error.contains(&id.to_string()),
                         "{error}"
                     );
                     assert!(!dst.exists());
@@ -968,6 +976,61 @@ fn prior_grass_name_in_1194_contributes_to_surface_only() -> Result<()> {
     let maps = get(&copy, "Heightmaps").unwrap();
     assert_eq!(column(maps, "WORLD_SURFACE", 193, true), 80);
     assert_eq!(column(maps, "MOTION_BLOCKING", 193, true), 64);
+    Ok(())
+}
+
+#[test]
+fn unknown_minecraft_names_do_not_act_like_air_during_height_repair() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    for (case, (version, id)) in [
+        (3465, "minecraft:future_ore"),
+        (3465, "minecraft:packed_ice_bricks"),
+        (5141, "minecraft:future_ore"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = tmp.path().join(case.to_string());
+        let src = dir.join("source");
+        let state = |name: &str| {
+            if version < 5009 {
+                nbt!({"Name":name})
+            } else {
+                nbt!({"":name})
+            }
+        };
+        let old = nbt!({"DataVersion":version,"yPos":-4,"sections":[
+            {"Y":0i8,"block_states":{"palette":[state("minecraft:stone")]}},
+            {"Y":1i8,"block_states":{"palette":[state(id)]}}],
+            "Heightmaps":{"WORLD_SURFACE":[L;7],"WORLD_SURFACE_WG":[L;246]}});
+        store(&src, "region", old.clone())?;
+        for field in [
+            "FixHeightmaps=1",
+            "ReplaceBlocks=stone=dirt,FixHeightmaps=1",
+        ] {
+            let dst = dir.join("repair");
+            let error = edit(&src, &dst, field).unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<UnknownHeightBlock>(),
+                Some(&UnknownHeightBlock::Named(id.to_owned()))
+            );
+            let message = format!("{error:#}");
+            assert!(
+                message.contains("chunk (-1, 0)") && message.contains(id),
+                "{message}"
+            );
+            assert!(!dst.exists());
+        }
+        let dst = dir.join("replace");
+        edit(&src, &dst, "ReplaceBlocks=stone=dirt")?;
+        let saved = read(&dst, "region")?;
+        assert_eq!(
+            get(&saved, "Heightmaps"),
+            Some(&nbt!({"WORLD_SURFACE_WG":[L;246]}))
+        );
+        assert_eq!(list(&saved, "sections")[1], list(&old, "sections")[1]);
+        assert_eq!(read(&src, "region")?, old);
+    }
     Ok(())
 }
 

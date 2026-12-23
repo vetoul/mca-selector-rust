@@ -601,7 +601,7 @@ fn heights(body: &Tags, average: bool) -> Result<Option<[i32; 256]>> {
                     // Modded saves can use those slots even without an Add array.
                     ensure!(
                         id <= 252 || id == 255,
-                        "unknown light opacity for modded block ID {id}"
+                        crate::heights::UnknownHeightBlock::Numeric(id)
                     );
                     transparent[usize::from(id)]
                 } else {
