@@ -289,6 +289,74 @@ fn invalid_biome_sentinel_does_not_turn_unsigned_ids_negative() -> Result<()> {
 }
 
 #[test]
+fn early_section_palettes_render_at_full_height_and_all_zoom_levels() -> Result<()> {
+    use mca_selector::tiles::{Display, Tiles, VerticalView};
+
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("snapshots");
+    let section = |y: i8, biome: &str| {
+        nbt!({"Y":y,
+            "block_states":{"palette":[{"Name":"minecraft:grass_block"}]},
+            "biomes":{"palette":[biome]}})
+    };
+    // The same terrain before and after the move from Level.Sections
+    // to root sections. Separate colors identify the upper and lower rows.
+    let rows = vec![
+        section(19, "minecraft:swamp"),
+        section(-4, "minecraft:plains"),
+    ];
+    let wrapped = nbt!({"DataVersion":2834,"Level":{"xPos":0,"zPos":0,"Sections":rows.clone()}});
+    let modern = nbt!({"DataVersion":2844,"xPos":1,"zPos":0,"yPos":-4,"sections":rows});
+    write(&root, &[wrapped, modern])?;
+    let cache = tmp.path().join("tiles.sqlite");
+    let mut colors = vec![];
+    for view in [
+        VerticalView::Surface,
+        VerticalView::Below(-1),
+        VerticalView::Layer(-64),
+        VerticalView::Layer(319),
+    ] {
+        let tiles = Tiles::open(
+            &root,
+            &cache,
+            Display {
+                view,
+                shading: false,
+                water: false,
+                altitude: false,
+            },
+        )?;
+        for stride in [1, 2, 4, 8, 16] {
+            let (image, errors) = tiles.preview_at(Region(0, 0), None, stride)?;
+            assert!(errors.is_none());
+            let side = 16 / stride;
+            for row in image.pixels.chunks_exact(4 * 512 / stride).take(side) {
+                let (snapshot, reference) = row.split_at(side * 4);
+                assert_eq!(
+                    snapshot,
+                    &reference[..side * 4],
+                    "{view:?}, stride {stride}"
+                );
+                assert!(
+                    snapshot
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .all(|pixel| pixel[3] == 255)
+                );
+            }
+            if stride == 1 {
+                colors.push(image.pixels[..4].to_vec());
+            }
+        }
+    }
+    assert_eq!(colors[0], colors[3]);
+    assert_eq!(colors[1], colors[2]);
+    assert_ne!(colors[0], colors[1]);
+    Ok(())
+}
+
+#[test]
 fn selective_palette_queries_match_full_nbt_across_formats() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let old = nbt!({"DataVersion":1343,"Level":{"Biomes":ByteArray::new(vec![-1;256]),

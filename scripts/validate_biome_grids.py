@@ -9,6 +9,7 @@ import nbtlib as n
 import numpy as np
 
 from validate_anvil import parse, records, REGION
+from validate_biomes import add_chunk
 from validate_scripts import canonical, run
 from validate_versions import fixture, render
 
@@ -95,6 +96,55 @@ def verify(root, rust, java, version, side, pending=False):
         assert (folder / REGION).read_bytes() == original
 
 
+def verify_snapshots(root, rust, java):
+    """Compare early 1.18 Level.Sections with equivalent root-level sections."""
+    cases = [(2834, None, -4), (2837, -8, -8), (2838, -4, 19), (2841, 0, 18)]
+    scope = root / "scope.csv"
+    scope.write_text("".join(f"0;0;{x};0\n" for x in range(len(cases))), encoding="ascii")
+
+    def world(label, wrapped, biome):
+        data = bytearray(8192)
+        for x, (version, origin, y) in enumerate(cases):
+            row = section(4, [biome])
+            row["Y"] = n.Byte(y)
+            row["block_states"]["palette"] = n.List([n.Compound(Name=n.String("minecraft:grass_block"))])
+            level = n.Compound(xPos=n.Int(x), zPos=n.Int(0), Status=n.String("full"))
+            if origin is not None or not wrapped:
+                level["yPos"] = n.Int(-4 if origin is None else origin)
+            level["Sections" if wrapped else "sections"] = n.List([row])
+            chunk = n.File({"Level": level} if wrapped else level)
+            chunk["DataVersion"] = n.Int(version if wrapped else 2844)
+            add_chunk(data, x, chunk)
+        folder = root / label
+        (folder / REGION).parent.mkdir(parents=True)
+        (folder / REGION).write_bytes(data)
+        return folder
+
+    source = world("wrapped", True, "plains")
+    original = (source / REGION).read_bytes()
+    edited = root / "edited"
+    run(*rust, "-m", "change", "-w", source, "-o", edited, "--fields", "Biome=swamp")
+    for before, after in zip(records(source / REGION), records(edited / REGION), strict=True):
+        assert before[:2] == after[:2]
+        expected = parse(before[2])
+        expected["Level"]["Sections"][0]["biomes"] = section(4, ["swamp"])["biomes"]
+        assert canonical(parse(after[2])) == canonical(expected)
+    images = []
+    for folder, biome in ((source, "plains"), (edited, "swamp")):
+        control = world("control-" + biome, False, biome)
+        expected = render(rust, "root-" + biome, control, scope, columns=len(cases))
+        assert np.all(expected[..., 3] == 255)
+        image = render(rust, "wrapped-" + biome, folder, scope, columns=len(cases))
+        assert np.array_equal(image, expected), (biome, np.any(image != expected, axis=2).sum())
+        if java:
+            ref = render(java, "java-" + biome, folder, scope, columns=len(cases))
+            assert np.array_equal(image, ref), (biome, np.any(image != ref, axis=2).sum())
+        images.append(image)
+    assert np.all(np.any(images[0] != images[1], axis=2))
+    assert (source / REGION).read_bytes() == original
+    print("Verified all 1,024 snapshot pixels before and after changing the biome")
+
+
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Run with assertions enabled")
@@ -109,6 +159,8 @@ if __name__ == "__main__":
         if args.javafx:
             java.extend(["--module-path", args.javafx, "--add-modules", "javafx.controls,javafx.swing"])
         java.extend(["-jar", args.jar.resolve()])
+    with tempfile.TemporaryDirectory() as tmp:
+        verify_snapshots(Path(tmp), [args.exe.resolve()], java)
     for version, side in ((5023, 4), (5136, 16)):
         with tempfile.TemporaryDirectory() as tmp:
             verify(Path(tmp), [args.exe.resolve()], java, version, side)

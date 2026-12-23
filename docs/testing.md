@@ -152,7 +152,9 @@ Add `--fastanvil PATH_TO_1.19.4.mca --rust-anvil ASSETS_DIRECTORY` to the invent
 
 ## Terrain and overlays
 
-Run `python scripts/validate_biome_grids.py PATH_TO_CLI --jar PATH_TO_MCA_SELECTOR_2.9.jar --javafx MODULE_PATH` with NumPy, nbtlib and Pillow. This models a [reported rendering problem at biome boundaries](https://github.com/Querz/mcaselector/issues/619). The generated sections use 64 biome cells at DataVersion 5023 and 4,096 at DataVersion 5136. Each grid has variants with two, three and five biomes. Both renderers matched all five single-biome controls in both layouts.
+Run `python scripts/validate_biome_grids.py PATH_TO_CLI --jar PATH_TO_MCA_SELECTOR_2.9.jar --javafx MODULE_PATH` with NumPy, nbtlib and Pillow. The first comparison renders the same four sections in the early 1.18 `Level.Sections` format and the later root format. DataVersions 2834, 2837, 2838 and 2841 cover a missing `yPos`, a custom bottom at −128 and terrain above 255. The script checks all 1,024 pixels against Java before and after changing plains to swamp. It also checks timestamps, other tags and the input region. `cargo test --release --locked --test biomes` covers preview strides 1, 2, 4, 8 and 16, including layers at −64 and 319.
+
+The next comparison models a [reported rendering problem at biome boundaries](https://github.com/Querz/mcaselector/issues/619). The generated sections use 64 biome cells at DataVersion 5023 and 4,096 at DataVersion 5136. Each grid has variants with two, three and five biomes. Both renderers matched all five single-biome controls in both layouts.
 
 The current build also tests a 26.4.1 chunk awaiting conversion to the [finer biome grid](https://www.minecraft.net/en-us/article/minecraft-java-edition-26-4). Its temporary plains palette must never hide the saved biomes. All 2,304 mixed pixels matched before and after `Biome=swamp`. The verifier checks the selection, typed chunk, timestamp and source bytes. Java 2.9 matched 560 of 768 mixed pixels on the original 64-cell layout and none on the 4,096-cell layout.
 

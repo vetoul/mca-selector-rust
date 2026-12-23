@@ -46,7 +46,7 @@ def fixture(data, x, z):
     return header + record.ljust(sectors * 4096, b"\0")
 
 
-def render(cmd, name, src, scope):
+def render(cmd, name, src, scope, *, columns=1):
     from PIL import Image
 
     png = src.parent / (name + ".png")
@@ -55,7 +55,7 @@ def render(cmd, name, src, scope):
     os.environ.update(APPDATA=str(cache), LOCALAPPDATA=str(cache))
     run(*cmd, "-m", "image", "-s", scope, "-w", src, "--process-threads", "1", "-o", png)
     with Image.open(png) as image:
-        assert image.size == (16, 16)
+        assert image.size == (columns * 16, 16)
         pixels = np.asarray(image.convert("RGBA"))
         assert pixels[..., 3].any(), "empty preview"
         return pixels

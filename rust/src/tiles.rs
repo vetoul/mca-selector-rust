@@ -172,8 +172,8 @@ impl Tiles {
         } else {
             format!("v4-region:{}:", layers.region.canonicalize()?.display())
         };
-        // grid8 resolves colors per chunk and includes 26.4 terrain.
-        let key = format!("{prefix}grid8:{display:?}");
+        // grid9 includes heights outside 0–255 in wrapped 1.18 section palettes.
+        let key = format!("{prefix}grid9:{display:?}");
         Ok(Self {
             db,
             layers,
