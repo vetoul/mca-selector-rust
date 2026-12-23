@@ -98,6 +98,74 @@ fn write_and_select_numeric_ids_across_the_palette_transition() -> Result<()> {
 }
 
 #[test]
+fn normalize_biome_edits_in_all_storage_layouts() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut original = numeric(1).to_vec();
+    original.extend([2834, 3465].map(|v| palette(v, "minecraft:plains")));
+    let world = write(&tmp.path().join("source"), &original)?;
+    let all = Selection {
+        inverted: true,
+        ..Default::default()
+    };
+    for (i, input) in ["SwAmP", "MINECRAFT:Swamp", "'minecraft:SWAMP'", "'6'"]
+        .iter()
+        .enumerate()
+    {
+        let edit = Changes::parse(&format!(r#"Biome="{input}""#), false)?;
+        let out = tmp.path().join(i.to_string());
+        apply(&world, &all, Edit::Change(&edit), &out)?;
+        let saved = World::open(&out)?;
+        for (slot, expected) in numeric(6).iter().enumerate() {
+            assert_eq!(read(&saved, slot)?, *expected);
+        }
+        for (slot, version) in [(2, 2834), (3, 3465)] {
+            assert_eq!(read(&saved, slot)?, palette(version, "minecraft:swamp"));
+        }
+    }
+    let mut custom = Selection::default();
+    custom.set(3, 0, true);
+    let edit = Changes::parse(r#"Biome="'Blue_Pack:Red.Point/Stone-2'""#, true)?;
+    let out = tmp.path().join("custom");
+    apply(&world, &custom, Edit::Change(&edit), &out)?;
+    let saved = World::open(&out)?;
+    assert_eq!(
+        read(&saved, 3)?,
+        palette(3465, "blue_pack:red.point/stone-2")
+    );
+    for (i, before) in original.iter().enumerate() {
+        assert_eq!(read(&world, i)?, *before);
+        if i != 3 {
+            assert_eq!(read(&saved, i)?, *before);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn malformed_names_and_overflow_are_rejected_before_loading_a_world() {
+    for bad in [
+        "",
+        "''",
+        "'swamp",
+        "swamp'",
+        "foo:bar:baz",
+        "missing:",
+        ":path",
+        "bad/pack:biome",
+        "two words",
+        "biôme",
+        "mod:bad\\path",
+        "2147483648",
+        "-2147483649",
+    ] {
+        for force in [false, true] {
+            let command = format!(r#"Biome="{bad}""#);
+            assert!(Changes::parse(&command, force).is_err(), "{command}");
+        }
+    }
+}
+
+#[test]
 fn deep_warm_ocean_merges_after_the_main_biome_renames() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let source = dir.path().join("source");

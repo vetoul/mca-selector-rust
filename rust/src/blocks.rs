@@ -31,7 +31,12 @@ pub(crate) fn properties(entry: &Value) -> Option<&Value> {
 }
 
 pub(crate) fn id(text: &str) -> Result<String> {
-    let text = text.trim().trim_matches('\'');
+    resource_id(text.trim().trim_matches('\''), "block")
+}
+
+/// Blocks and biomes use the same resource location syntax. Callers decide
+/// whether to normalize case and how to handle quotes before validation.
+pub(crate) fn resource_id(text: &str, kind: &str) -> Result<String> {
     let (ns, path) = text.split_once(':').unwrap_or(("minecraft", text));
     let valid = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b);
     ensure!(
@@ -39,7 +44,7 @@ pub(crate) fn id(text: &str) -> Result<String> {
             && !path.is_empty()
             && ns.bytes().all(valid)
             && path.bytes().all(|b| valid(b) || b == b'/'),
-        "invalid block ID {text}"
+        "invalid {kind} ID {text}"
     );
     Ok(format!("{ns}:{path}"))
 }

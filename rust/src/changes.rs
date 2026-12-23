@@ -55,7 +55,7 @@ struct Batch {
     fix_status: bool,
     fix_references: bool,
     fix_heights: bool,
-    biome: Option<String>,
+    biome: Option<biome_edit::Assignment>,
     lighting: bool,
     entities: bool,
     blend: bool,
@@ -162,7 +162,7 @@ impl Changes {
                     ensure!(matches!(codec & 127, 1..=4), "unsupported codec {v}");
                     changes.codec = Some(codec);
                 }
-                "biome" if !v.is_empty() => out.biome = Some(v.trim_matches('\'').to_owned()),
+                "biome" => out.biome = Some(biome_edit::Assignment::parse(v)?),
                 "removelightinginfo" => out.lighting = flag(v)?,
                 "deleteentities" => out.entities = flag(v)?,
                 "deletesections" if !v.trim().is_empty() => {
@@ -453,8 +453,8 @@ impl Batch {
                 )
                 .with_context(|| format!("Repairing heightmaps in chunk {chunk:?}"))?;
             }
-            if let Some(name) = &self.biome {
-                changed |= biome_edit::apply(body, legacy, version, name, self.force)?;
+            if let Some(biome) = &self.biome {
+                changed |= biome_edit::apply(body, legacy, version, biome, self.force)?;
             }
             if self.lighting {
                 changed |= remove_lighting(body, legacy, version)?;

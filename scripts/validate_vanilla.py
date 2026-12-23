@@ -334,7 +334,9 @@ def generate_grids(root, exe, release):
         selected = folder / "selected.csv"
         run(exe, "-m", "select", "-w", src, "-q", "Status=full AND Border=8", "-o", selected)
         assert selected.read_text().splitlines() == ["0;0;0;0"]
-        run(exe, "-m", "change", "-w", src, "-o", folder / "edited", "--fields", "Biome=swamp")
+        # The client falls back to plains if a mixed-case resource ID reaches disk.
+        name = {2: "swamp", 3: "SwAmP", 5: "MINECRAFT:Swamp"}[size]
+        run(exe, "-m", "change", "-w", src, "-o", folder / "edited", "--fields", f"Biome={name}")
         run(exe, "-m", "change", "-w", src, "-o", folder / "cleared", "--fields", "DeleteSections=0")
         assert (src / REGION).read_bytes() == original
 

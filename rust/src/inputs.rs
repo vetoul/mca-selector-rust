@@ -477,9 +477,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         std::fs::create_dir(temp.path().join("region")).unwrap();
         let world = super::World::open(temp.path()).unwrap();
-        let prefix =
-            "Status=full,LastUpdate=2,FixStatus=0,InhabitedTime=3,DeleteEntities=0,DataVersion=";
-        let saved = format!("{prefix}wrong");
+        let prefix = "Status=full,LastUpdate=2,FixStatus=0,InhabitedTime=3,DeleteEntities=0,";
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut studio = Studio::empty(None, window, cx);
             studio.world = Some(Arc::new(world));
@@ -488,33 +486,39 @@ mod tests {
         });
         for locale in 0..crate::language::LANGUAGES.len() {
             ui_language::set(locale);
-            view.update_in(cx, |s, win, cx| {
-                s.tools.fields.clone_from(&saved);
-                s.act(Action::Fields(Edit::Open), win, cx);
-                s.act(Action::Fields(Edit::Use), win, cx);
-                assert!(s.error);
-                assert_eq!(s.tools.fields, saved);
-                assert_eq!(s.changes.as_ref().unwrap().value(), "wrong");
-                let edit = s.editing.as_ref().unwrap();
-                assert!(edit.field == Field::ChangeValue);
-                assert_eq!(edit.buffer.caret.range(), 0..5);
-                let (summary, detail) = s.status.split_once('\n').unwrap();
-                assert!(summary.contains("DataVersion"));
-                assert!(summary.contains(ui_language::tr("Invalid value")));
-                assert!(summary.contains("3465"));
-                assert!(detail.contains("invalid digit"));
-                if locale != 0 {
-                    assert!(!summary.contains("Invalid value"));
-                }
-            });
-            cx.simulate_input("3465");
-            view.update_in(cx, |s, win, cx| {
-                assert_eq!(s.tools.fields, saved);
-                assert_eq!(s.changes.as_ref().unwrap().value(), "3465");
-                s.act(Action::Fields(Edit::Use), win, cx);
-                assert!(!s.error && s.changes.is_none(), "{}", s.status);
-                assert_eq!(s.tools.fields, format!("{prefix}3465"));
-            });
+            for (field, bad, corrected, reason) in [
+                ("DataVersion", "wrong", "3465", "invalid digit"),
+                ("Biome", "mod:bad:id", "plains", "invalid biome ID"),
+            ] {
+                let saved = format!("{prefix}{field}={bad}");
+                view.update_in(cx, |s, win, cx| {
+                    s.tools.fields.clone_from(&saved);
+                    s.act(Action::Fields(Edit::Open), win, cx);
+                    s.act(Action::Fields(Edit::Use), win, cx);
+                    assert!(s.error);
+                    assert_eq!(s.tools.fields, saved);
+                    assert_eq!(s.changes.as_ref().unwrap().value(), bad);
+                    let edit = s.editing.as_ref().unwrap();
+                    assert!(edit.field == Field::ChangeValue);
+                    assert_eq!(edit.buffer.caret.range(), 0..bad.len());
+                    let (summary, detail) = s.status.split_once('\n').unwrap();
+                    assert!(summary.contains(field));
+                    assert!(summary.contains(ui_language::tr("Invalid value")));
+                    assert!(summary.contains(corrected));
+                    assert!(detail.contains(reason));
+                    if locale != 0 {
+                        assert!(!summary.contains("Invalid value"));
+                    }
+                });
+                cx.simulate_input(corrected);
+                view.update_in(cx, |s, win, cx| {
+                    assert_eq!(s.tools.fields, saved);
+                    assert_eq!(s.changes.as_ref().unwrap().value(), corrected);
+                    s.act(Action::Fields(Edit::Use), win, cx);
+                    assert!(!s.error && s.changes.is_none(), "{}", s.status);
+                    assert_eq!(s.tools.fields, format!("{prefix}{field}={corrected}"));
+                });
+            }
         }
         ui_language::set(0);
     }

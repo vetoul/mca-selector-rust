@@ -4,6 +4,62 @@ use crate::{legacy, query::get};
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::{ByteArray, IntArray, Value};
 
+/// Parse once per edit. A numeric ID resolves to different names across the
+/// 1.18 snapshots, while named palettes are shared across the whole selection.
+pub(super) enum Assignment {
+    Number(i32),
+    Named {
+        palette: Value,
+        numeric: Option<i32>,
+    },
+}
+
+impl Assignment {
+    pub(super) fn parse(input: &str) -> Result<Self> {
+        let input = input.trim();
+        let name = if input.starts_with('\'') || input.ends_with('\'') {
+            input
+                .strip_prefix('\'')
+                .and_then(|s| s.strip_suffix('\''))
+                .context("unmatched quote in biome name")?
+        } else {
+            input
+        };
+        let digits = name.strip_prefix(['-', '+']).unwrap_or(name);
+        if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Ok(Self::Number(name.parse().context("biome ID out of range")?));
+        }
+
+        let full = crate::blocks::resource_id(&name.to_ascii_lowercase(), "biome")?;
+        Ok(Self::Named {
+            numeric: legacy::biome_id(&full),
+            palette: Value::List(vec![Value::String(full)]),
+        })
+    }
+
+    fn number(&self) -> Option<i32> {
+        match self {
+            Self::Number(id) => Some(*id),
+            Self::Named { numeric, .. } => *numeric,
+        }
+    }
+
+    fn palette(&self, version: i64) -> Result<std::borrow::Cow<'_, Value>> {
+        use std::borrow::Cow;
+        match self {
+            Self::Named { palette, .. } => Ok(Cow::Borrowed(palette)),
+            Self::Number(id) => {
+                let name = legacy::biome_name(*id, version).with_context(|| {
+                    format!("No biome name for ID {id} at DataVersion {version}")
+                })?;
+                Ok(Cow::Owned(Value::List(vec![Value::String(format!(
+                    "minecraft:{name}"
+                ))])))
+            }
+        }
+    }
+}
+
 fn grid_size(body: &Tags, version: i64) -> Result<usize> {
     if version < 2203 {
         return Ok(256);
@@ -45,12 +101,12 @@ fn byte_id(id: i32) -> Result<i8> {
     Ok(u8::try_from(id).context("Biome ID out of byte range")? as i8)
 }
 
-fn numeric(body: &mut Tags, version: i64, name: &str, force: bool) -> Result<bool> {
+fn numeric(body: &mut Tags, version: i64, assignment: &Assignment, force: bool) -> Result<bool> {
     let placeholder = legacy::biome_placeholder(body, version);
     if !force && (placeholder || !body.contains_key("Biomes")) {
         return Ok(false);
     }
-    let id = legacy::biome_id(name).context("Unknown numeric biome ID")?;
+    let id = assignment.number().context("Unknown numeric biome ID")?;
     match body.get_mut("Biomes") {
         Some(Value::IntArray(ids))
             if (64..=64 * 256).contains(&ids.len()) && ids.len().is_multiple_of(64) =>
@@ -87,7 +143,7 @@ pub(super) fn apply(
     body: &mut Tags,
     wrapped: bool,
     version: i64,
-    name: &str,
+    assignment: &Assignment,
     force: bool,
 ) -> Result<bool> {
     // 21w37a already used section palettes, still under Level.Sections.
@@ -96,7 +152,7 @@ pub(super) fn apply(
         let palettes = matches!(body.get(key),Some(Value::List(rows))
             if rows.iter().any(|s|get(s,"biomes").is_some()));
         ensure!(!palettes, "Ambiguous biome layout");
-        return numeric(body, version, name, force);
+        return numeric(body, version, assignment, force);
     }
     let pending = crate::chunk_status::pending(version, body.get("status").and_then(Value::as_str));
     let Some(sections) = body.get_mut(key) else {
@@ -105,14 +161,7 @@ pub(super) fn apply(
     let Value::List(sections) = sections else {
         bail!("Invalid section list")
     };
-    let id = legacy::palette_biome(name, version)
-        .with_context(|| format!("No biome name for ID {name} at DataVersion {version}"))?;
-    let full = if id.contains(':') {
-        id.to_owned()
-    } else {
-        format!("minecraft:{id}")
-    };
-    let palette = Value::List(vec![Value::String(full)]);
+    let palette = assignment.palette(version)?;
     let mut changed = false;
     for section in sections {
         let Value::Compound(tags) = section else {
@@ -138,8 +187,8 @@ pub(super) fn apply(
         };
         // Uniform palettes need no packed indices. Preserve extension tags.
         changed |= storage.remove("data").is_some();
-        if storage.get("palette") != Some(&palette) {
-            storage.insert("palette".into(), palette.clone());
+        if storage.get("palette") != Some(palette.as_ref()) {
+            storage.insert("palette".into(), palette.as_ref().clone());
             changed = true;
         }
     }

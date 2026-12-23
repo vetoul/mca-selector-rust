@@ -205,6 +205,39 @@ def create(world, source):
     return registries
 
 
+def check_names(exe, jar, world, base):
+    cases = [("SwAmP", "minecraft:swamp"), ("MINECRAFT:Desert", "minecraft:desert"),
+             ("'Blue_Pack:Red/Stone'", "blue_pack:red/stone")]
+    for i, (name, expected) in enumerate(cases):
+        fields = ["--fields", f'Biome="{name}"']
+        out = base / f"name-{i}"
+        run(exe, "-m", "change", "-w", world, *fields, "-o", out)
+        outputs = [out]
+        if jar:
+            reference = base / f"reference-{i}"
+            shutil.copytree(world, reference)
+            run("java", "-jar", jar, "-m", "change", "-w", reference, *fields)
+            outputs.append(reference)
+        for saved in outputs:
+            for before, after in zip(records(world / REGION), records(saved / REGION), strict=True):
+                doc = parse(before[2])
+                grid = doc["sections"][0]["biomes"]
+                grid["palette"][0] = nbt.String(expected)
+                if saved == out:
+                    assert before[:2] == after[:2]
+                else:
+                    # Java 2.9 emits one zero word even for a uniform palette.
+                    grid["data"] = nbt.LongArray([0])
+                assert canonical(parse(after[2])) == canonical(doc), (saved, name, before[0])
+
+    for bad in ("''", "bad:path:extra", "bad name", "pack:", ":path", "-2147483649", "2147483648"):
+        out = base / "invalid"
+        result = subprocess.run([exe, "-m", "change", "-w", world, "-o", out, "--force",
+                                 "--fields", f'Biome="{bad}"'], capture_output=True, timeout=30)
+        assert result.returncode and b"biome" in result.stderr.lower() and not out.exists(), (bad, result)
+    print("Verified normalized biome names in three releases and seven rejected edits")
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Run with assertions enabled")
@@ -230,6 +263,7 @@ def main():
         world = base / "input"
         registries = create(world, args.registries)
         original = (world / REGION).read_bytes()
+        check_names(args.exe, args.jar, world, base)
         seen = set()
         assert 47 in ids and 182 in ids and -1 in ids and 245 not in ids
         for number in sorted(ids | {245}):
