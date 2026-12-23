@@ -92,6 +92,44 @@ fn tag_changes_are_typed_atomic_and_scoped_to_one_record() -> Result<()> {
 }
 
 #[test]
+fn invalid_tag_inputs_leave_the_last_valid_tree_intact() -> Result<()> {
+    use mca_selector::tags::TagInputError::{self, *};
+    let temp = tempfile::tempdir()?;
+    let src = create(&temp.path().join("source"), 9)?;
+    let mut doc = Document::open(&src, &selection())?;
+    let original = doc.clone();
+    let long = "a".repeat(1024 * 1024 + 1);
+    for (key, edit, expected) in [
+        ("opaque", Mutation::Set(&long), TooLarge),
+        ("opaque", Mutation::Set("]"), Unbalanced),
+        ("opaque", Mutation::Set("{unfinished:"), Incomplete),
+        ("opaque", Mutation::Set("{broken}"), Syntax),
+        ("nested/list", Mutation::Insert("", "1b"), MixedList),
+        ("xPos", Mutation::Rename("zPos"), Name),
+    ] {
+        let err = doc.change("region", &path(key), edit).unwrap_err();
+        assert_eq!(err.downcast_ref::<TagInputError>(), Some(&expected));
+        assert!(!doc.dirty());
+        assert_eq!(doc.get("region", &[])?, original.get("region", &[])?);
+    }
+
+    // Two valid pieces of SNBT can exceed the depth limit when combined.
+    let nested = |n| format!("{}0{}", "{n:".repeat(n), "}".repeat(n));
+    let mut leaf = path("opaque");
+    doc.change("region", &leaf, Mutation::Set(&nested(48)))?;
+    leaf.extend(vec!["n".to_owned(); 48]);
+    let checkpoint = doc.clone();
+    let err = doc
+        .change("region", &leaf, Mutation::Set(&nested(48)))
+        .unwrap_err();
+    assert_eq!(err.downcast_ref::<TagInputError>(), Some(&TooDeep));
+    assert_eq!(doc.get("region", &[])?, checkpoint.get("region", &[])?);
+    doc.change("region", &leaf, Mutation::Set(&nested(47)))?;
+    assert_ne!(doc.get("region", &[])?, checkpoint.get("region", &[])?);
+    Ok(())
+}
+
+#[test]
 fn crossing_fields_commit_together_and_reject_invalid_edits() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let src = create(&temp.path().join("source"), 9)?;

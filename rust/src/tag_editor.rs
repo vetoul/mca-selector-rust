@@ -593,7 +593,7 @@ impl Studio {
             _ => match state.apply(tool, &mut self.tags) {
                 Err(e) => {
                     self.error = true;
-                    self.status = format!("{e:#}");
+                    self.status = error_details::job_error(&e);
                 }
                 Ok(()) => {
                     self.status = if matches!(tool, Tool::Copy) {
@@ -1114,6 +1114,60 @@ mod tests {
     use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext, point, px};
     use mca_selector::{fixture, selection::Selection, tags::Document, world::World};
     use std::sync::Arc;
+
+    #[gpui::test]
+    fn rejected_snbt_keeps_input_and_undo_history(cx: &mut TestAppContext) {
+        use super::{tr, ui_language};
+        use crate::language::LANGUAGES;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("test");
+        fixture::generate(&path, 1, false).unwrap();
+        let world = World::open(&path).unwrap();
+        let mut selection = Selection::default();
+        selection.set(0, 0, true);
+        let doc = Document::open(&world, &selection).unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut studio = Studio::empty(None, window, cx);
+            studio.world = Some(Arc::new(world));
+            studio.inspector = Some(Editor::new(doc));
+            studio
+        });
+        view.update(cx, |s, _| {
+            for i in 0..LANGUAGES.len() {
+                ui_language::set(i);
+                for (name, value, diagnostic) in [
+                    ("地図", "{broken}", "invalid SNBT: "),
+                    ("地図", "[1,2", "incomplete SNBT"),
+                    ("地図", "]", "unbalanced or deeply nested SNBT"),
+                    ("DataVersion", "3", "enter a unique name"),
+                ] {
+                    s.tags.name = name.into();
+                    s.tags.value = value.into();
+                    s.tag_action(Tool::Insert);
+                    assert!(s.error, "{}", s.status);
+                    let (hint, details) = s.status.split_once('\n').unwrap();
+                    assert!(details.starts_with(diagnostic), "{details}");
+                    if value == "{broken}" {
+                        assert!(hint.contains(tr("Details")));
+                        assert!(details.len() > diagnostic.len());
+                    }
+                    assert_eq!(s.tags.name, name);
+                    assert_eq!(s.tags.value, value);
+                    assert!(!s.inspector.as_ref().unwrap().doc.dirty());
+                }
+            }
+            ui_language::set(0);
+            s.tags.name = "地図".into();
+            s.tags.value = "3".into();
+            s.tag_action(Tool::Insert);
+            assert!(!s.error && s.inspector.as_ref().unwrap().doc.dirty());
+            s.tag_action(Tool::Undo);
+            assert!(!s.error && !s.inspector.as_ref().unwrap().doc.dirty());
+            s.tag_action(Tool::Undo);
+            assert!(s.error);
+            assert_eq!(s.status, "No tag changes to undo");
+        });
+    }
 
     #[gpui::test]
     fn double_click_name_then_enter_undo_and_redo(cx: &mut TestAppContext) {

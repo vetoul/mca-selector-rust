@@ -51,6 +51,35 @@ impl Layer {
     }
 }
 
+/// Distinguish validation failures from arbitrary file and parser messages.
+/// Keep the original diagnostics for CLI users and the desktop Details dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagInputError {
+    TooLarge,
+    Unbalanced,
+    Incomplete,
+    Syntax,
+    TooDeep,
+    MixedList,
+    Name,
+}
+
+impl std::fmt::Display for TagInputError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::TooLarge => "SNBT exceeds 1 MiB",
+            Self::Unbalanced => "unbalanced or deeply nested SNBT",
+            Self::Incomplete => "incomplete SNBT",
+            Self::Syntax => "invalid SNBT",
+            Self::TooDeep => "tag nesting exceeds 96 levels",
+            Self::MixedList => "list entries must have a single tag type",
+            Self::Name => "enter a unique name",
+        })
+    }
+}
+
+impl std::error::Error for TagInputError {}
+
 pub enum Mutation<'a> {
     Set(&'a str),
     Insert(&'a str, &'a str),
@@ -129,7 +158,7 @@ pub fn child<'a>(parent: &'a Value, key: &str) -> Result<Cow<'a, Value>> {
 }
 
 pub(crate) fn parse(text: &str) -> Result<Value> {
-    ensure!(text.len() <= 1024 * 1024, "SNBT exceeds 1 MiB");
+    ensure!(text.len() <= 1024 * 1024, TagInputError::TooLarge);
     let mut quote = None;
     let mut escaped = false;
     let mut depth = 0i32;
@@ -151,25 +180,19 @@ pub(crate) fn parse(text: &str) -> Result<Value> {
         } else if matches!(c, ']' | '}') {
             depth -= 1;
         }
-        ensure!(
-            (0..=64).contains(&depth),
-            "unbalanced or deeply nested SNBT"
-        );
+        ensure!((0..=64).contains(&depth), TagInputError::Unbalanced);
     }
-    ensure!(depth == 0 && quote.is_none(), "incomplete SNBT");
-    let v: Value = fastsnbt::from_str(text.trim()).context("invalid SNBT")?;
+    ensure!(depth == 0 && quote.is_none(), TagInputError::Incomplete);
+    let v: Value = fastsnbt::from_str(text.trim()).context(TagInputError::Syntax)?;
     validate(&v, 0)?;
     Ok(v)
 }
 fn validate(v: &Value, depth: usize) -> Result<()> {
-    ensure!(depth <= 96, "tag nesting exceeds 96 levels");
+    ensure!(depth <= 96, TagInputError::TooDeep);
     match v {
         Value::List(list) => {
             for el in list {
-                ensure!(
-                    kind(el) == kind(&list[0]),
-                    "list entries must have a single tag type"
-                );
+                ensure!(kind(el) == kind(&list[0]), TagInputError::MixedList);
                 validate(el, depth + 1)?;
             }
         }
@@ -238,7 +261,7 @@ fn update<'p>(root: &mut Value, path: &'p [String], change: Mutation<'_>) -> Res
             Mutation::Insert(name, text) => {
                 ensure!(
                     !name.is_empty() && !map.contains_key(name),
-                    "enter a unique name"
+                    TagInputError::Name
                 );
                 map.insert(name.into(), parse(text)?);
             }
@@ -249,7 +272,7 @@ fn update<'p>(root: &mut Value, path: &'p [String], change: Mutation<'_>) -> Res
             Mutation::Rename(name) => {
                 ensure!(
                     !name.is_empty() && !map.contains_key(name),
-                    "enter a unique name"
+                    TagInputError::Name
                 );
                 let value = map.remove(key).context("missing tag")?;
                 map.insert(name.into(), value);

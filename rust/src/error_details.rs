@@ -7,6 +7,19 @@ use std::borrow::Cow;
 /// Only decorate known validation failures. Raw paths, scripts and nested OS
 /// messages must reach the Details dialog without substring substitution.
 pub(super) fn job_error(error: &anyhow::Error) -> String {
+    if let Some(input) = error.downcast_ref::<mca_selector::tags::TagInputError>() {
+        use mca_selector::tags::TagInputError::*;
+        let hint = match input {
+            TooLarge => "Keep the SNBT value within 1 MiB.",
+            Unbalanced => "Check the brackets and use at most 64 levels of nesting.",
+            Incomplete => "Close any open quotes or brackets in the SNBT value.",
+            Syntax => "Check the SNBT syntax. See Details for the parser error.",
+            TooDeep => "Keep the full tag tree within 96 levels.",
+            MixedList => "Use the same tag type for every item in the list.",
+            Name => "Enter a tag name that is not already in use.",
+        };
+        return format!("{}\n{error:#}", tr(hint));
+    }
     use mca_selector::world::WorldPathError::*;
     let Some(problem) = error.downcast_ref::<mca_selector::world::WorldPathError>() else {
         return format!("{error:#}");
@@ -116,6 +129,40 @@ mod tests {
         let short = preview(&line);
         assert!(short.ends_with('…') && short.len() <= 1206);
         assert_eq!(preview(&"a\n".repeat(60)).lines().count(), 14);
+    }
+
+    #[test]
+    fn tag_hints_keep_diagnostics_in_every_language() {
+        use crate::language::LANGUAGES;
+        use mca_selector::tags::TagInputError::*;
+
+        for (index, lang) in LANGUAGES.iter().enumerate() {
+            ui_language::set(index);
+            let mut hints = std::collections::HashSet::new();
+            for (problem, token) in [
+                (TooLarge, "1 MiB"),
+                (Unbalanced, "64"),
+                (Incomplete, "SNBT"),
+                (Syntax, tr("Details")),
+                (TooDeep, "96"),
+                (MixedList, ""),
+                (Name, ""),
+            ] {
+                let error = anyhow::Error::new(problem).context("世界 {tag} · Save CSV");
+                let display = job_error(&error);
+                let (hint, details) = display.split_once('\n').unwrap();
+                assert_eq!(details, format!("{error:#}"));
+                assert!(hint.contains(token), "{} {hint}", lang.code);
+                assert!(hints.insert(hint.to_owned()));
+                ui_language::set(0);
+                let english = job_error(&error);
+                assert_eq!(display == english, index == 0, "{} {hint}", lang.code);
+                ui_language::set(index);
+            }
+            let plain = anyhow::anyhow!("invalid SNBT");
+            assert_eq!(job_error(&plain), plain.to_string());
+        }
+        ui_language::set(0);
     }
 
     #[test]

@@ -247,6 +247,8 @@ For worlds saved before 1.13, check the [numeric block rules](cli.md#field-chang
 
 **Edit chunk NBT** opens terrain and any available POI and entity records. Double-click a tag name to rename it and press Enter to stage the change. Double-click the value column to open a container or edit a scalar. Drag indexed rows to reorder a list or array. Drop a named tag onto a sibling compound to move it inside, or onto **Parent** to move it back up. A duplicate destination name cancels the move. The editor shows 10 entries at a time. Edit scalars using SNBT syntax such as `123L`, `1b`, or `"minecraft:full"`. Use **Set value** to stage a change. You can add, rename and delete named tags, and append or reorder indexed items.
 
+If a name or SNBT value is rejected, correct it in the same field. The failed edit leaves the chunk and its undo history unchanged. The status bar explains what to check in the selected language. Choose **Details** for the original diagnostic, including the parser message when available.
+
 Outside a text field, use **↑** and **↓** to select rows across pages. **Home** and **End** jump to the first and last entries. Press **Enter** to open a container or edit a scalar. **→** opens a container and **←** or **Backspace** returns to its parent with the container selected. Press **F2** to rename a named tag.
 
 Use **Ctrl+F** in a compound to find a name in that compound. Press **Enter** to select an exact match or the first name containing the text, ignoring case. **F3** cycles through matches in row order. In lists and arrays, **Ctrl+F** jumps to the index field. Enter a zero-based position and press **Enter**.
