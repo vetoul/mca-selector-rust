@@ -1,15 +1,19 @@
 """Verify material changes on generated sections, including doors spanning two sections."""
 
 import argparse
+from collections import Counter
+import hashlib
 import io
 import json
 from pathlib import Path
 import tempfile
 
 import nbtlib as n
+import numpy as np
 
-from validate_anvil import REGION, parse, records, states
-from validate_scripts import run
+from validate_anvil import REGION, SHA256, parse, records
+from validate_inventories import palette_values
+from validate_scripts import canonical, run
 from validate_versions import fixture
 
 VERSIONS = (1343, 1631, 2230, 2730, 3465, 4189, 5141)
@@ -98,11 +102,16 @@ def make_section(version, y, mapping):
     return section
 
 
-def materials(version):
+def replacements():
     rules = {}
     for group in (DOORS, STAIRS, GATES, HATCHES, LOGS):
         names = list(group)
         rules.update(zip(names, names[1:] + names[:1]))
+    return rules
+
+
+def materials(version):
+    rules = replacements()
     sections = n.List([make_section(version, y, {}) for y in range(3)])
     body = n.Compound(xPos=n.Int(0), zPos=n.Int(0))
     body["status" if version >= 5116 else "Status"] = n.String("minecraft:full" if version >= 2800 else "full")
@@ -120,12 +129,6 @@ def materials(version):
         after[pos] = ("minecraft:" + rules[name], before[pos][1])
     assert len(before) == 706
     return bytes(fixture(buf.getvalue(), 0, 0)), rules, before, after
-
-
-def expanded(section):
-    if "Palette" in section:
-        section = {"block_states": {"palette": section["Palette"], "data": section["BlockStates"]}}
-    return states(section)
 
 
 def verify(exe, root, version):
@@ -150,7 +153,7 @@ def verify(exe, root, version):
                 for key in ("Blocks", "Data"):
                     assert actual[key].tobytes() == wanted[key].tobytes(), (version, label, y, key)
             else:
-                got, want = expanded(actual), expanded(wanted)
+                got, want = palette_values(actual), palette_values(wanted)
                 different = (got != want).nonzero()[0]
                 if len(different):
                     i = different[0]
@@ -158,6 +161,61 @@ def verify(exe, root, version):
         world = dst
     assert (root / "source" / REGION).read_bytes() == source
     print(f"DataVersion {version} changed and restored {len(before)} blocks across three sections")
+
+
+def public_region(exe, root, fixture_path, digest, region):
+    """Check every block position against a direct substitution in the source palettes."""
+    data = fixture_path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError(f"Expected the pinned test region for {region.name}")
+    src, dst = root / "source", root / "edited"
+    (src / region).parent.mkdir(parents=True)
+    (src / region).write_bytes(data)
+    rules = replacements()
+    for old, new in list(rules.items()):
+        if old in LOGS:
+            rules[old.replace("_log", "_wood")] = new.replace("_log", "_wood")
+    fields = ",".join(f"{old}={new}" for old, new in rules.items())
+    run(exe, "-m", "change", "-w", src, "-o", dst, "--fields", f'ReplaceBlocks="{fields}"')
+    assert (src / region).read_bytes() == data
+    names = {"minecraft:" + old: "minecraft:" + new for old, new in rules.items()}
+    expected = {
+        "r.0.0.mca": (27, dict(log=405, stairs=132, door=2, trapdoor=11)),
+        "r.8.-9.mca": (310, dict(log=2849, stairs=402, gate=18, trapdoor=64)),
+        # No matching materials, so every compressed chunk is a control.
+        "r.11.-5.mca": (0, {}),
+    }
+    counts = Counter()
+    changed = 0
+    for original, edited in zip(records(src / region), records(dst / region), strict=True):
+        assert original[:2] == edited[:2]
+        old, new = parse(original[2]), parse(edited[2])
+        before, after = old.get("Level", old), new.get("Level", new)
+        assert canonical(before.get("TileEntities", before.get("block_entities"))) == canonical(
+            after.get("TileEntities", after.get("block_entities"))), original[0]
+        touched = False
+        for a, b in zip(before.get("Sections", before.get("sections")),
+                        after.get("Sections", after.get("sections")), strict=True):
+            assert a["Y"] == b["Y"]
+            palette = a.get("Palette", a.get("block_states", {}).get("palette", []))
+            if any(state["Name"] in names for state in palette):
+                values, amounts = np.unique(palette_values(a), return_counts=True)
+                for value, amount in zip(values, amounts):
+                    name = json.loads(value)["Name"]
+                    if name in names:
+                        touched = True
+                        counts[name.split("_")[-1]] += int(amount)
+                for state in palette:
+                    if state["Name"] in names:
+                        state["Name"] = n.String(names[state["Name"]])
+            if original != edited or touched:
+                assert np.array_equal(palette_values(a), palette_values(b)), (original[0], a["Y"])
+        if touched:
+            changed += 1
+        else:
+            assert original == edited, original[0]
+    assert (changed, counts) == expected[region.name], (region.name, changed, counts)
+    print(f"{region.name} verified {sum(counts.values())} replacements across {changed} chunks {dict(counts)}")
 
 
 def compare_doors(root, jar, version):
@@ -172,7 +230,7 @@ def compare_doors(root, jar, version):
     body = doc.get("Level", doc)
     sections = {int(s["Y"]): s for s in body.get("Sections", body.get("sections"))}
     if version != 1343:
-        sections = {y: expanded(s) for y, s in sections.items() if y in (0, 1)}
+        sections = {y: palette_values(s) for y, s in sections.items() if y in (0, 1)}
     changed, kept = 0, 0
     for pos, name, _, meta in layout():
         if name != "oak_door":
@@ -197,6 +255,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=Path)
     parser.add_argument("--jar", type=Path, help="Compare an oak door conversion with MCA Selector 2.9")
+    parser.add_argument("--fastanvil", type=Path, help="Pinned FastAnvil 1.19.4 region")
+    parser.add_argument("--rust-anvil", type=Path, help="Pinned rust-anvil assets directory")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         for version in VERSIONS:
@@ -204,3 +264,11 @@ if __name__ == "__main__":
         if args.jar:
             for version in (1343, 3465):
                 compare_doors(Path(tmp) / f"java-{version}", args.jar.resolve(), version)
+        if args.fastanvil:
+            public_region(args.exe.resolve(), Path(tmp) / "fastanvil", args.fastanvil, SHA256, REGION)
+        if args.rust_anvil:
+            from validate_rust_anvil import SAMPLES
+            for rx, rz, _, _, digest in SAMPLES:
+                name = f"r.{rx}.{rz}.mca"
+                public_region(args.exe.resolve(), Path(tmp) / name, args.rust_anvil / name,
+                              digest, Path("region") / name)
