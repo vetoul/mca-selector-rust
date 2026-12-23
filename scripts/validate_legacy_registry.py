@@ -118,7 +118,9 @@ def client_registry(jar, classpath):
             defaults[int(number)] = int(meta)
             opacity[int(number)] = int(light)
             states += int(count)
-    assert len(names) == len(set(names.values())) == 254
+    # The height scan rejects the two unassigned slots even without an Add array.
+    assert set(names) == set(range(253)) | {255}
+    assert len(set(names.values())) == 254
     assert states == 5485
     return names, defaults, opacity
 

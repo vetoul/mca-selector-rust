@@ -116,6 +116,55 @@ fn legacy_replacements_distinguish_similar_materials_and_write_valid_targets() -
 }
 
 #[test]
+fn numeric_height_repair_distinguishes_unassigned_ids_from_structure_blocks() -> Result<()> {
+    use fastnbt::{ByteArray, IntArray};
+
+    let root = tempfile::tempdir()?;
+    for id in [253u8, 254, 255] {
+        for covered in [false, true] {
+            let dir = root.path().join(format!("{id}-{covered}"));
+            let src = dir.join("input");
+            let mut blocks = vec![0i8; 4096];
+            blocks[0] = 1;
+            blocks[512] = id as i8;
+            if covered {
+                blocks[768] = 1;
+            }
+            let original = nbt!({"DataVersion":1343, "Level":{"xPos":-1, "zPos":0,
+                "HeightMap":IntArray::new(vec![0; 256]),
+                "Sections":[{"Y":3i8, "Blocks":ByteArray::new(blocks), "Data":ByteArray::new(vec![0; 2048])}]}});
+            store(&src, "region", original.clone())?;
+            for (name, field) in [
+                ("repair", "FixHeightmaps=true"),
+                ("change", "ReplaceBlocks=stone=dirt"),
+            ] {
+                let dst = dir.join(name);
+                let result = edit(&src, &dst, field);
+                if !covered && id != 255 {
+                    let error = format!("{:#}", result.unwrap_err());
+                    assert!(
+                        error.contains("opacity") && error.contains(&id.to_string()),
+                        "{error}"
+                    );
+                    assert!(!dst.exists());
+                } else {
+                    result?;
+                    let out = read(&dst, "region")?;
+                    let mut heights = vec![0; 256];
+                    heights[0] = if covered { 52 } else { 51 };
+                    assert_eq!(
+                        get(get(&out, "Level").unwrap(), "HeightMap"),
+                        Some(&Value::IntArray(IntArray::new(heights)))
+                    );
+                }
+                assert_eq!(read(&src, "region")?, original);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn numeric_light_heights_use_opacity_for_snow_webs_and_translucent_blocks() -> Result<()> {
     use fastnbt::{ByteArray, IntArray};
 

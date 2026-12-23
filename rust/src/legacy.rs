@@ -583,6 +583,10 @@ fn heights(body: &Tags, average: bool) -> Result<Option<[i32; 256]>> {
     }
     // A lower block with unknown opacity is harmless if we already found
     // this column's surface. Validate all sections before taking shortcuts.
+    if !present {
+        return Ok(None);
+    }
+    let transparent = (!average).then(|| &REGISTRY.transparent);
     let mut remaining = out.len();
     for (y, section) in levels.into_iter().enumerate().rev() {
         let Some(data) = section else { continue };
@@ -592,13 +596,16 @@ fn heights(body: &Tags, average: bool) -> Result<Option<[i32; 256]>> {
             }
             for row in (0..16).rev() {
                 let id = data.state(row * 256 + col) >> 4;
-                let empty = if average {
-                    matches!(id, 0 | 166 | 217)
+                let empty = if let Some(transparent) = transparent {
+                    // The 1.12.2 registry skips two IDs before structure_block.
+                    // Modded saves can use those slots even without an Add array.
+                    ensure!(
+                        id <= 252 || id == 255,
+                        "unknown light opacity for modded block ID {id}"
+                    );
+                    transparent[usize::from(id)]
                 } else {
-                    *REGISTRY
-                        .transparent
-                        .get(id as usize)
-                        .context("unknown light opacity for a modded block")?
+                    matches!(id, 0 | 166 | 217)
                 };
                 if !empty {
                     *top = (y * 16 + row) as i32 + i32::from(!average);
@@ -611,7 +618,7 @@ fn heights(body: &Tags, average: bool) -> Result<Option<[i32; 256]>> {
             }
         }
     }
-    Ok(present.then_some(out))
+    Ok(Some(out))
 }
 pub fn average(body: &Tags) -> Result<Option<i64>> {
     Ok(heights(body, true)?.map(|v| i64::from(v.iter().sum::<i32>()) / 256))
