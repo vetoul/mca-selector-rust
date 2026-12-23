@@ -219,8 +219,9 @@ impl Selection {
     /// Grow a query result, retaining the original search scope at its edges.
     pub fn expand_within(mut self, radius: i32, limit: Option<&Selection>) -> Result<Self> {
         if radius != 0 {
-            self = self.expand(radius)?;
-            if let Some(scope) = limit {
+            let allowed = limit.filter(|s| !s.inverted).map(|s| &s.regions);
+            self = self.expand_into_while(radius, allowed, || true)?;
+            if let Some(scope) = limit.filter(|s| s.inverted) {
                 self.clip(scope);
             }
         }
@@ -231,15 +232,35 @@ impl Selection {
         self.expand_while(radius, || true)
     }
     pub fn expand_while(&self, radius: i32, active: impl Fn() -> bool) -> Result<Self> {
+        self.expand_into_while(radius, None, active)
+    }
+
+    /// Compute the same disc as expand_while, intersecting each outgoing
+    /// region with the finite destination before inserting it in the result.
+    /// Missing destination regions are empty. Seeds may lie outside it.
+    pub fn expand_into_while(
+        &self,
+        radius: i32,
+        available: Option<&BTreeMap<Region, Mask>>,
+        active: impl Fn() -> bool,
+    ) -> Result<Self> {
         ensure!(active(), "Expansion cancelled");
         if radius == 0 {
-            return Ok(self.clone());
+            let Some(available) = available else {
+                return Ok(self.clone());
+            };
+            let mut out = Self::default();
+            for (&r, &mask) in available {
+                ensure!(active(), "Expansion cancelled");
+                out.set_mask(r, mask.intersect(self.mask(r)));
+            }
+            return Ok(out);
         }
         ensure!(
             !self.inverted && (1..=128).contains(&radius),
             "expected a non-inverted selection and radius 1..128"
         );
-        expand::grow(self, radius, active)
+        expand::grow(self, radius, available, active)
     }
     pub fn clip(&mut self, limit: &Selection) {
         if self.inverted && limit.inverted {

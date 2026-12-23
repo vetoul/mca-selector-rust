@@ -14,25 +14,46 @@ struct Row {
 // Buffer one horizontal strip of regions. Most masks are updated on
 // 32 consecutive lines, but need just one insertion into the sorted result.
 #[derive(Default)]
-struct Output {
+struct Output<'a> {
+    available: Option<&'a BTreeMap<Region, Mask>>,
+    // A small, finite destination can be much sparser than the grown discs.
+    // Columns are already sorted because Region orders by X first.
+    targets: Option<BTreeMap<i32, Vec<i32>>>,
     result: Selection,
     z: i32,
     columns: std::collections::HashMap<i32, Mask>,
 }
 
-impl Output {
+fn merge(
+    result: &mut Selection,
+    available: Option<&BTreeMap<Region, Mask>>,
+    region: Region,
+    mut mask: Mask,
+) {
+    if let Some(available) = available {
+        let Some(&allowed) = available.get(&region) else {
+            return;
+        };
+        mask = mask.intersect(allowed);
+    }
+    if !mask.is_empty() {
+        let dest = result.regions.entry(region).or_default();
+        *dest = dest.union(mask);
+    }
+}
+
+impl Output<'_> {
     fn flush(&mut self) {
         // A gap in the input can retire rows in a different order. Merge
         // with any earlier strip at the same Z.
         for (x, mask) in self.columns.drain() {
-            let dest = self.result.regions.entry(Region(x, self.z)).or_default();
-            *dest = dest.union(mask);
+            merge(&mut self.result, self.available, Region(x, self.z), mask);
         }
     }
 }
 
 impl Row {
-    fn flush(&mut self, out: &mut Output) {
+    fn flush(&mut self, out: &mut Output<'_>) {
         if self.spans.is_empty() {
             return;
         }
@@ -42,13 +63,33 @@ impl Row {
         }
         let shift = (self.z & 1) * 32;
         let word = ((self.z & 31) >> 1) as usize;
+        let mut targets = out
+            .targets
+            .as_ref()
+            .map(|rows| rows.get(&out.z).map_or(&[][..], Vec::as_slice));
         for (left, right) in self.spans.drain(..) {
-            for x in (left >> 5)..=(right >> 5) {
+            let mut write = |x: i32| {
                 let start = (left - x * 32).max(0);
                 let end = (right - x * 32).min(31);
                 let bits = (u32::MAX << start) & (u32::MAX >> (31 - end));
                 let mask = out.columns.entry(x).or_default();
                 mask.0[word] |= (bits as u64) << shift;
+            };
+            let first = left >> 5;
+            let last = right >> 5;
+            if let Some(xs) = &mut targets {
+                // Two disjoint spans can still hit the same region. Retire a
+                // column only when the next span has moved beyond it.
+                while xs.first().is_some_and(|&x| x < first) {
+                    *xs = &xs[1..];
+                }
+                for &x in xs.iter().take_while(|&&x| x <= last) {
+                    write(x);
+                }
+            } else {
+                for x in first..=last {
+                    write(x);
+                }
             }
         }
     }
@@ -101,12 +142,15 @@ fn append(spans: &mut Vec<Span>, left: i32, right: i32) {
 
 // At radius one the disc is a cross. Move entire masks at once even
 // when every other chunk is selected.
-fn grow_one(input: &Selection, active: impl Fn() -> bool) -> Result<Selection> {
+fn grow_one(
+    input: &Selection,
+    available: Option<&BTreeMap<Region, Mask>>,
+    active: impl Fn() -> bool,
+) -> Result<Selection> {
     let mut out = Selection::default();
     let mut add = |region, mask: Mask| {
         if !mask.is_empty() {
-            let dest = out.regions.entry(region).or_default();
-            *dest = dest.union(mask);
+            merge(&mut out, available, region, mask);
         }
     };
 
@@ -153,9 +197,38 @@ fn source_line(regions: &[(i32, &Mask)], line: usize, min_width: i32, spans: &mu
     }
 }
 
-pub(super) fn grow(input: &Selection, radius: i32, active: impl Fn() -> bool) -> Result<Selection> {
+pub(super) fn grow(
+    input: &Selection,
+    radius: i32,
+    available: Option<&BTreeMap<Region, Mask>>,
+    active: impl Fn() -> bool,
+) -> Result<Selection> {
+    // The farthest two slots in one region are 31 * sqrt(2) chunks
+    // apart. At radius 44 one seed anywhere covers the entire region.
+    // When every destination region has a seed, no row sweep is needed.
+    if radius >= 44
+        && let Some(allowed) = available
+        && allowed.len() <= input.regions.len()
+    {
+        let mut covered = true;
+        for (i, (r, mask)) in allowed.iter().enumerate() {
+            if i % 256 == 0 {
+                ensure!(active(), "Expansion cancelled");
+            }
+            if mask.is_empty() || input.regions.get(r).is_none_or(Mask::is_empty) {
+                covered = false;
+                break;
+            }
+        }
+        if covered {
+            return Ok(Selection {
+                regions: allowed.clone(),
+                inverted: false,
+            });
+        }
+    }
     if radius == 1 {
-        return grow_one(input, active);
+        return grow_one(input, available, active);
     }
     let mut rows = BTreeMap::<i32, Vec<(i32, &Mask)>>::new();
     for (i, (&Region(x, z), mask)) in input.regions.iter().enumerate() {
@@ -176,7 +249,25 @@ pub(super) fn grow(input: &Selection, radius: i32, active: impl Fn() -> bool) ->
     // different Z in the same slot proves the old row can never change again.
     let height = 2 * radius + 1;
     let mut band: Vec<_> = (0..height).map(|_| Row::default()).collect();
-    let mut out = Output::default();
+    // Never index a large world for a small search. A radius smaller
+    // than a region can only touch the immediately adjacent regions.
+    let mut out = Output {
+        available,
+        ..Output::default()
+    };
+    if let Some(allowed) = available
+        && radius >= 32
+        && allowed.len() <= input.regions.len().saturating_mul(4)
+    {
+        let mut targets = BTreeMap::<i32, Vec<i32>>::new();
+        for (i, &Region(x, z)) in allowed.keys().enumerate() {
+            if i % 1024 == 0 {
+                ensure!(active(), "Expansion cancelled");
+            }
+            targets.entry(z).or_default().push(x);
+        }
+        out.targets = Some(targets);
+    }
     let mut spans = Vec::new();
     let mut scratch = Vec::new();
     for (rz, regions) in rows {

@@ -6,6 +6,27 @@ On Windows, the PowerShell benchmarks now read [peak working set](https://learn.
 
 The current `benchmark.ps1` passes both `-Threads` and `-WriteThreads` to each program in every mode. Earlier versions set the writer count for field edits and chunk exports. Selection and image tests used the applications’ defaults, both four writers on this PC.
 
+## Radius searches within a selection after Preview 19
+
+A radius search now discards out-of-scope regions as it builds the result. Large searches can skip gaps between eligible regions. At radius 44 or more, a match anywhere in a 32 × 32 region covers all its chunks. If every requested region has a match, the editor can use the requested masks directly.
+
+| Layout | [Before](https://github.com/vetoul/mca-selector-rust/commit/39fe907206920a707a6bda6d54a71a6629c54200) | With early clipping |
+| --- | ---: | ---: |
+| Scattered regions | 619.3 ms / 74.6 MiB | 316.9 ms / 16.3 MiB |
+| Contiguous regions | 275.9 ms / 10.4 MiB | 270.7 ms / 10.2 MiB |
+
+Each generated world had 4,096 region files with one chunk each. In the scattered layout the files were 12 regions apart on both axes. The scope included six coordinates per file. Five were within the radius of 128, including the point 128 chunks west and eight south of a match. The point one chunk farther south was outside. The contiguous case used whole regions as the scope. Both commands save empty coordinates inside the scope. The desktop restricts the result to generated chunks.
+
+The Windows x64 CLI timings include startup, file reads and CSV output. The table shows median elapsed time and median peak working set across 12 runs per build per layout after one warm-up. All 52 output files matched the independently computed CSV bytes. The input files stayed unchanged. Contiguous timings overlapped, so the small difference there is inconclusive.
+
+In separate [hidden GPUI tests](testing.md#desktop-workflows) on 4,194,304 generated chunks with 12 workers, expanding `xPos < -128` by 128 selected 2,097,152 chunks. The first run took 2,378 ms. The next five expansions with a cached index had a median of 13.64 ms through redraw. Growing `InhabitedTime < 1200` by one selected 640,985 chunks, taking 3,526 ms initially and a median of 16.56 ms with the cached index. Both tests checked every selected coordinate and the map after undo and redo. These runs timed the revised desktop build only.
+
+Build both CLIs using `cargo build --release --locked --no-default-features`. Run the following with Python 3.10+, NumPy and nbtlib. The script generates temporary worlds, alternates launch order and uses one worker and one writer.
+
+```powershell
+python scripts/benchmark_radius.py $before $after radius.csv --cycles 6
+```
+
 ## Slab and fence edits after Preview 19
 
 We changed smooth stone and prismarine brick slabs to quartz slabs and oak fences to spruce fences in 1,024 chunks from a [public rust-anvil region](testing.md#public-anvil-fixtures). All three programs changed the requested block names at all 13,816 positions. The final column counts positions that also kept every original property, including slab height, waterlogging and fence connections. The input included 978 double slabs.

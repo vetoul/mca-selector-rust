@@ -93,11 +93,11 @@ impl Filter {
             }
         };
         if radius != 0 {
-            matches = matches.expand_while(radius, || !progress.cancelled())?;
+            matches = matches
+                .expand_into_while(radius, Some(&world.regions), || !progress.cancelled())?;
             if let Some(mask) = limit {
                 matches.clip(mask);
             }
-            matches = world.selected(&matches);
         }
         // Output actions operate on the matches alone. Adding or subtracting
         // the user's map selection here could trim unrelated chunks.

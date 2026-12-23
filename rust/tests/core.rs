@@ -272,6 +272,129 @@ fn selection_expansion_preserves_bounds_and_discards_cancelled_work() -> Result<
 }
 
 #[test]
+fn bounded_growth_matches_clipping_at_every_radius() -> Result<()> {
+    // At the rim of each disc two disjoint spans can share a target
+    // region. Also force the output band to wrap over long empty gaps.
+    let mut seed = Selection::default();
+    for (x, z) in [
+        (-128_000_000, -65),
+        (-257, -64),
+        (-96, -33),
+        (-33, -32),
+        (-31, -1),
+        (0, 0),
+        (23, 0),
+        (64, 1),
+        (128, 33),
+        (127, 900),
+        (127_999_999, 901),
+    ] {
+        seed.set(x, z, true);
+    }
+    let mut narrow = Selection::default();
+    for r in [
+        Region(-4_000_000, -3),
+        Region(-7, -4),
+        Region(-4, -2),
+        Region(-2, 0),
+        Region(-1, -1),
+        Region(0, -4),
+        Region(0, 0),
+        Region(0, 4),
+        Region(1, 0),
+        Region(2, 1),
+        Region(3, 30),
+        Region(3_999_999, 28),
+    ] {
+        narrow.set_mask(r, Mask::FULL);
+    }
+    narrow.set(23, 0, false);
+    let mut wide = narrow.clone();
+    for x in -9..10 {
+        for z in -5..6 {
+            wide.set_mask(Region(x, z), Mask([0x8421_f333_1111_eeee; 16]));
+        }
+    }
+    let empty = Selection::default();
+    for radius in 0..=128 {
+        let grown = seed.expand(radius)?;
+        for scope in [&empty, &narrow, &wide] {
+            let mut expected = grown.clone();
+            expected.clip(scope);
+            let actual = seed.expand_into_while(radius, Some(&scope.regions), || true)?;
+            assert_eq!(actual, expected, "radius {radius}");
+            if radius != 0 {
+                assert_eq!(seed.clone().expand_within(radius, Some(scope))?, expected);
+            }
+        }
+        let mut inverted = narrow.clone();
+        inverted.inverted = true;
+        if radius == 0 {
+            assert_eq!(seed.clone().expand_within(0, Some(&inverted))?, seed);
+            let mut expected = inverted.clone();
+            expected.clip(&wide);
+            assert_eq!(
+                inverted.expand_into_while(0, Some(&wide.regions), || true)?,
+                expected
+            );
+        } else {
+            let mut expected = grown;
+            expected.clip(&inverted);
+            assert_eq!(
+                seed.clone().expand_within(radius, Some(&inverted))?,
+                expected
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_corner_seed_covers_its_entire_region_only_from_radius_44() -> Result<()> {
+    let mut seed = Selection::default();
+    let mut scope = Selection::default();
+    for r in [Region(-100, -2), Region(0, 0), Region(8, 2)] {
+        let (x, z) = r.chunk(0);
+        seed.set(x, z, true);
+        scope.set_mask(r, Mask::FULL);
+        scope.set(x + 1, z + 1, false);
+    }
+    let almost = seed.expand_into_while(43, Some(&scope.regions), || true)?;
+    assert!(!almost.contains(31, 31));
+    assert!(almost.contains(30, 31));
+    let covered = seed.expand_into_while(44, Some(&scope.regions), || true)?;
+    assert_eq!(covered, scope);
+
+    // Equal counts alone do not imply that every target has a seed.
+    seed.set(0, 0, false);
+    seed.set(3200, 3200, true);
+    scope.regions.remove(&Region(0, 0));
+    let mut partly_uncovered = scope.clone();
+    partly_uncovered.set_mask(Region(0, 0), Mask::FULL);
+    assert_eq!(seed.expand_within(44, Some(&partly_uncovered))?, scope);
+    Ok(())
+}
+
+#[test]
+fn bounded_growth_cancels_during_destination_indexing() {
+    use std::cell::Cell;
+    let mut seed = Selection::default();
+    for x in 0..1025 {
+        seed.set(x * 320, 0, true);
+    }
+    let before = seed.clone();
+    let checks = Cell::new(0);
+    let mut scope = seed.clone();
+    scope.set(-1, 0, true);
+    let result = seed.expand_into_while(128, Some(&scope.regions), || {
+        checks.set(checks.get() + 1);
+        checks.get() < 5
+    });
+    assert_eq!(result.unwrap_err().to_string(), "Expansion cancelled");
+    assert_eq!(seed, before);
+}
+
+#[test]
 fn selection_expansion_checks_csv_limits_after_clipping() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("grown.csv");
