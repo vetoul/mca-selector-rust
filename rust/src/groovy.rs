@@ -27,25 +27,31 @@ const SCAN_BATCH: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Hook {
-    Filter { region_bound: usize },
-    Change,
+    Filter {
+        region_bound: usize,
+        display: Option<Display>,
+    },
+    Change(Option<Display>),
     Overlay(Display),
 }
 
 impl Hook {
-    fn filter(regions: usize, limit: Option<&Selection>) -> Self {
+    fn filter(regions: usize, limit: Option<&Selection>, display: Option<Display>) -> Self {
         // Inverted selections can reach areas absent from their exception map.
         let region_bound = match limit {
             Some(mask) if !mask.inverted => regions.min(mask.regions.len()),
             _ => regions,
         };
-        Self::Filter { region_bound }
+        Self::Filter {
+            region_bound,
+            display,
+        }
     }
 
     fn name(self) -> &'static str {
         match self {
             Self::Filter { .. } => "filter",
-            Self::Change => "apply",
+            Self::Change(_) => "apply",
             Self::Overlay(_) => "get",
         }
     }
@@ -59,7 +65,8 @@ impl Hook {
             && matches!(
                 self,
                 Self::Filter {
-                    region_bound: 0..=16
+                    region_bound: 0..=16,
+                    ..
                 }
             )
         {
@@ -211,7 +218,12 @@ fn check_coordinates(layer: &str, old: &Value, new: &Value) -> Result<()> {
 
 // Java's script initializers can read ConfigProvider.WORLD before get()
 // is called. Send the view once, as data, before the script itself.
-fn write_view(tx: &mut impl Write, display: Display) -> std::io::Result<()> {
+fn write_view(tx: &mut impl Write, display: Option<Display>) -> std::io::Result<()> {
+    // CLI filters and changes retain the reference JAR's own defaults.
+    tx.write_all(&[u8::from(display.is_some())])?;
+    let Some(display) = display else {
+        return Ok(());
+    };
     let (height, caves, layer) = match display.view {
         VerticalView::Surface => (319, false, false),
         VerticalView::Below(y) => (y, false, false),
@@ -311,9 +323,11 @@ impl Worker {
                 worker.text("")?;
             }
         }
-        if let Hook::Overlay(display) = hook {
-            write_view(&mut worker.tx, display)?;
-        }
+        let display = match hook {
+            Hook::Filter { display, .. } | Hook::Change(display) => display,
+            Hook::Overlay(view) => Some(view),
+        };
+        write_view(&mut worker.tx, display)?;
         worker.text(source)?;
         worker.ack().context("Groovy startup or before() failed")?;
         Ok(worker)
@@ -606,6 +620,37 @@ pub fn filter_tracked(
     limit: Option<&Selection>,
     progress: &crate::query::Progress,
 ) -> Result<Selection> {
+    filter_script(
+        Script {
+            jar,
+            source,
+            display: None,
+        },
+        world,
+        limit,
+        progress,
+    )
+}
+
+/// One explicitly approved operation. A desktop request captures the
+/// active view at approval time, before starting a background worker.
+#[derive(Clone, Copy)]
+pub struct Script<'a> {
+    pub jar: &'a Path,
+    pub source: &'a str,
+    pub display: Option<Display>,
+}
+
+pub fn filter_script(
+    Script {
+        jar,
+        source,
+        display,
+    }: Script<'_>,
+    world: &World,
+    limit: Option<&Selection>,
+    progress: &crate::query::Progress,
+) -> Result<Selection> {
     let check = || {
         ensure!(!progress.cancelled(), "Groovy filter cancelled");
         Ok(())
@@ -615,7 +660,7 @@ pub fn filter_tracked(
     let program = Groovy::start(
         jar,
         source,
-        Hook::filter(world.regions.len(), limit),
+        Hook::filter(world.regions.len(), limit, display),
         &world.layers,
         Some(&progress.groovy),
     )?;
@@ -663,7 +708,10 @@ mod tests {
     use fastnbt::{IntArray, nbt};
 
     #[test]
-    fn overlay_view_precedes_the_script_in_java_data_stream_order() {
+    fn optional_view_precedes_the_script_in_java_data_stream_order() {
+        let mut omitted = Vec::new();
+        write_view(&mut omitted, None).unwrap();
+        assert_eq!(omitted, [0]);
         for (view, y, flags) in [
             (VerticalView::Surface, 319_i32, [0, 0]),
             (VerticalView::Below(58), 58, [0, 0]),
@@ -673,17 +721,18 @@ mod tests {
             let mut data = Vec::new();
             write_view(
                 &mut data,
-                Display {
+                Some(Display {
                     view,
                     shading: false,
                     water: true,
                     altitude: false,
-                },
+                }),
             )
             .unwrap();
-            assert_eq!(data[..4], y.to_be_bytes());
-            assert_eq!(data[4..6], flags);
-            assert_eq!(data[6..], [0, 1, 0]);
+            assert_eq!(data[0], 1);
+            assert_eq!(data[1..5], y.to_be_bytes());
+            assert_eq!(data[5..7], flags);
+            assert_eq!(data[7..], [0, 1, 0]);
         }
     }
 
@@ -716,15 +765,19 @@ mod tests {
     fn only_bounded_filters_without_user_jvm_options_use_fast_startup() {
         let mut one_region = Selection::default();
         one_region.set(0, 0, true);
-        let limited = Hook::filter(1000, Some(&one_region));
+        let limited = Hook::filter(1000, Some(&one_region), Some(Display::default()));
         one_region.inverted = true;
         for (hook, custom, expected) in [
             (limited, false, true),
             (limited, true, false),
-            (Hook::filter(1000, Some(&one_region)), false, false),
-            (Hook::filter(16, None), false, true),
-            (Hook::filter(17, None), false, false),
-            (Hook::Change, false, false),
+            (
+                Hook::filter(1000, Some(&one_region), Some(Display::default())),
+                false,
+                false,
+            ),
+            (Hook::filter(16, None, None), false, true),
+            (Hook::filter(17, None, None), false, false),
+            (Hook::Change(None), false, false),
             (Hook::Overlay(Display::default()), false, false),
         ] {
             let mut cmd = Command::new("java");
@@ -769,7 +822,8 @@ mod tests {
         let path = tmp.path().join("unrelated.txt");
         std::fs::write(&path, b"not a jar")?;
         let layers = Layers::standard(tmp.path());
-        let error = Worker::start(&path, "true", Hook::filter(1, None), &layers, None).unwrap_err();
+        let error =
+            Worker::start(&path, "true", Hook::filter(1, None, None), &layers, None).unwrap_err();
         assert!(
             error
                 .to_string()

@@ -45,7 +45,7 @@ fn cancelled_or_stale_trust_prompts_cannot_start_a_job(cx: &mut TestAppContext) 
     let world = Arc::new(World::open(&path).unwrap());
     let (view, cx) = cx.add_window_view(|win, cx| Studio::empty(None, win, cx));
     let jar = dir.path().join("never-loaded.jar");
-    for case in 0..=13 {
+    for case in 0..=15 {
         view.update_in(cx, |s, win, cx| {
             s.accept_index(world.clone());
             s.camera.scale = viewport::TERRAIN_SCALE / 2.;
@@ -55,7 +55,7 @@ fn cancelled_or_stale_trust_prompts_cannot_start_a_job(cx: &mut TestAppContext) 
             s.map.overlay = Overlay::preset(Metric::Script);
             s.map.data = SUM_PROGRAM.into();
             let run = match case {
-                5 | 6 => Run::Change(ChangeScope::Dimension),
+                5 | 6 | 15 => Run::Change(ChangeScope::Dimension),
                 7 | 8 | 13 => Run::Sum,
                 9..=12 => Run::Map,
                 _ => Run::Filter,
@@ -75,7 +75,7 @@ fn cancelled_or_stale_trust_prompts_cannot_start_a_job(cx: &mut TestAppContext) 
                 8 => s.apply(Arc::new(Selection::default())),
                 10 => s.map.data.push(' '),
                 11 => s.map.overlay = Overlay::preset(Metric::DataVersion),
-                12 | 13 => s.display.altitude = !s.display.altitude,
+                12..=15 => s.display.altitude = !s.display.altitude,
                 _ => unreachable!(),
             }
         });
@@ -186,19 +186,34 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
         radius: "1".into(),
         ..Default::default()
     };
-    let left =
-        filter.trusted_select(&world, &selected, &Default::default(), &jar, FILTER_PROGRAM)?;
+    // Top-level code runs before before(), region gates and chunk callbacks.
+    const CHECK_VIEW: &str = "
+        def view = net.querz.mcaselector.config.ConfigProvider.WORLD
+        assert view.renderHeight == -30
+        assert view.renderLayerOnly && !view.renderCaves
+        assert !view.shade && view.shadeWater && !view.shadeAltitude
+    ";
+    let view = Display {
+        view: VerticalView::Layer(-30),
+        shading: false,
+        water: true,
+        altitude: false,
+    };
+    let program = format!("{FILTER_PROGRAM}\n{CHECK_VIEW}");
+    let left = filter.trusted_select(
+        &world,
+        &selected,
+        &Default::default(),
+        Script {
+            jar: &jar,
+            source: &program,
+            display: Some(view),
+        },
+    )?;
     let mut expected = Selection::default();
     expected.set(8, 0, true);
     assert_eq!(left, expected);
-    let view = Display {
-        view: VerticalView::Layer(-30),
-        ..Default::default()
-    };
-    let program = SUM_PROGRAM.replace(
-        "return c.location()",
-        "assert net.querz.mcaselector.config.ConfigProvider.WORLD.renderHeight == -30; return c.location()",
-    );
+    let program = format!("{SUM_PROGRAM}\n{CHECK_VIEW}");
     let stats =
         Overlay::trusted_statistics(&jar, &program, &world, &selected, view, &Default::default())?;
     assert_eq!(
@@ -224,8 +239,11 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
             &world,
             selected.clone(),
             scope,
-            &jar,
-            CHANGE_PROGRAM,
+            Script {
+                jar: &jar,
+                source: &format!("{CHANGE_PROGRAM}\n{CHECK_VIEW}"),
+                display: Some(view),
+            },
             &output,
         )?;
         ensure!(matches!(update, Update::Done(_)));

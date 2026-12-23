@@ -69,7 +69,7 @@ final class McaSelectorBridge {
     private void start(String name) {
         mode = name
         ConfigProvider.WORLD.setWorldDirs(new WorldDirectories(directory(), directory(), directory()))
-        if (mode == 'get') readView()
+        if (input.readBoolean()) readView()
         script = new GroovyShell(getClass().getClassLoader()).parse(text())
         script.run()
         if (!script.metaClass.respondsTo(script, mode, ChunkData)) {

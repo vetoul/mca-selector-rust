@@ -46,6 +46,7 @@ pub(super) fn apply(
         Some(Standalone::Trusted {
             jar,
             source,
+            display,
             selected,
         }) => {
             progress.check()?;
@@ -53,7 +54,7 @@ pub(super) fn apply(
                 program: Groovy::start(
                     jar,
                     source,
-                    Hook::Change,
+                    Hook::Change(*display),
                     &world.layers,
                     Some(&progress.groovy),
                 )?,

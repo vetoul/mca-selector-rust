@@ -2,6 +2,7 @@
 //! No JAR, runtime or permission survives a view or world change.
 use super::*;
 use mca_selector::{
+    groovy::Script,
     operations::{Changes, Edit},
     overlay::{MapSession, Metric, Overlay, Statistics},
 };
@@ -91,7 +92,7 @@ impl Request {
                 .is_some_and(|w| Arc::ptr_eq(w, &self.world))
             && Arc::ptr_eq(&studio.selected, &self.selection)
             && self.run.source(studio) == Some(self.source.as_str())
-            && (!matches!(self.run, Run::Map | Run::Sum) || studio.display == self.display)
+            && studio.display == self.display
             && (!matches!(self.run, Run::Filter)
                 || (studio.filter.radius == self.filter.radius
                     && studio.filter.mode == self.filter.mode
@@ -154,8 +155,16 @@ impl Request {
         } = self;
         match run {
             Run::Filter => studio.start_scan(ScanKind::Filter, move |progress| {
-                let selected =
-                    filter.trusted_select(&world, &selection, progress, &jar, &source)?;
+                let selected = filter.trusted_select(
+                    &world,
+                    &selection,
+                    progress,
+                    Script {
+                        jar: &jar,
+                        source: &source,
+                        display: Some(display),
+                    },
+                )?;
                 Ok(Update::Selection(selection, selected))
             }),
             Run::Map => studio.start_groovy_map(jar, source, world, display),
@@ -174,7 +183,18 @@ impl Request {
                     let Some(path) = jobs::change_destination(&world, scope) else {
                         return Ok(Update::Cancelled);
                     };
-                    change(&job, &world, selection, scope, &jar, &source, &path)
+                    change(
+                        &job,
+                        &world,
+                        selection,
+                        scope,
+                        Script {
+                            jar: &jar,
+                            source: &source,
+                            display: Some(display),
+                        },
+                        &path,
+                    )
                 });
             }
         }
@@ -186,11 +206,10 @@ fn change(
     world: &World,
     selection: Arc<Selection>,
     scope: ChangeScope,
-    jar: &Path,
-    source: &str,
+    script: Script<'_>,
     path: &Path,
 ) -> anyhow::Result<Update> {
-    let changes = Changes::trusted_groovy(jar, source, matches!(scope, ChangeScope::Selected))?;
+    let changes = Changes::trusted_script(script, matches!(scope, ChangeScope::Selected))?;
     job.save_copy(
         world,
         &scope.target(selection),

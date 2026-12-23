@@ -24,6 +24,7 @@ pub(crate) enum Standalone {
     Trusted {
         jar: std::path::PathBuf,
         source: String,
+        display: Option<crate::tiles::Display>,
         selected: bool,
     },
 }
@@ -89,6 +90,22 @@ fn remove_structures(tags: &mut Tags, names: &[String]) -> bool {
 
 impl Changes {
     pub fn trusted_groovy(jar: &std::path::Path, source: &str, selected: bool) -> Result<Self> {
+        Self::trusted_script(
+            crate::groovy::Script {
+                jar,
+                source,
+                display: None,
+            },
+            selected,
+        )
+    }
+
+    pub fn trusted_script(script: crate::groovy::Script<'_>, selected: bool) -> Result<Self> {
+        let crate::groovy::Script {
+            jar,
+            source,
+            display,
+        } = script;
         ensure!(
             !source.trim().is_empty() && source.len() <= 65536,
             "Expected a script up to 64 KiB"
@@ -98,6 +115,7 @@ impl Changes {
             standalone: Some(Standalone::Trusted {
                 jar: jar.to_owned(),
                 source: source.to_owned(),
+                display,
                 selected,
             }),
             ..Default::default()

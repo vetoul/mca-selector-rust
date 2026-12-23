@@ -101,9 +101,9 @@ Load a standalone script in the corresponding editor. Read the entire script bef
 
 You can cancel during processing. On Windows this stops the Java worker and discards any unfinished copy. A script can still make changes outside the copy. No trust decision or JAR path is saved.
 
-### Live map sessions
+Desktop filters, edits, sums and live maps can read the active view from `net.querz.mcaselector.config.ConfigProvider.WORLD` as soon as the script starts. The editor supplies `renderHeight`, `renderCaves`, `renderLayerOnly`, `shade`, `shadeWater` and `shadeAltitude`. If the view changes while the approval prompt is open, the operation is cancelled. CLI filters and edits use the JAR’s defaults. For CLI image exports, cave and layer views disable slope and water shading in the script configuration, matching Java 2.9.
 
-Groovy overlays can read the active terrain settings from `net.querz.mcaselector.config.ConfigProvider.WORLD` before the first `get` call. The binding includes `renderHeight`, `renderCaves`, `renderLayerOnly`, `shade`, `shadeWater` and `shadeAltitude`. A desktop sum uses the same settings as a new live map. For CLI image exports, cave and layer views disable slope and water shading in the script configuration, matching Java 2.9.
+### Live map sessions
 
 While **Stop Groovy** appears in the status bar, panning, zooming, adjusting the gradient and refreshing the map can run `get` again. The same session serves **Sum selection** and **Save PNG**. These two actions send only selected terrain chunks. To avoid inconsistent results when a tile is revisited, compute each value from its input chunk. An example for worlds with a root-level activity counter follows.
 
