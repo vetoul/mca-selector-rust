@@ -477,7 +477,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         std::fs::create_dir(temp.path().join("region")).unwrap();
         let world = super::World::open(temp.path()).unwrap();
-        let prefix = "Status=full,LastUpdate=2,FixStatus=0,InhabitedTime=3,DeleteEntities=0,";
+        let prefix = "Timestamp=42,LastUpdate=2,FixStatus=0,InhabitedTime=3,DeleteEntities=0,";
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut studio = Studio::empty(None, window, cx);
             studio.world = Some(Arc::new(world));
@@ -489,6 +489,7 @@ mod tests {
             for (field, bad, corrected, reason) in [
                 ("DataVersion", "wrong", "3465", "invalid digit"),
                 ("Biome", "mod:bad:id", "plains", "invalid biome ID"),
+                ("Status", "ful", "minecraft:full", "Unknown status"),
             ] {
                 let saved = format!("{prefix}{field}={bad}");
                 view.update_in(cx, |s, win, cx| {

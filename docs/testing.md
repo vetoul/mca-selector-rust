@@ -123,7 +123,9 @@ Minecraft also reads a wandering trader’s offer in each copy. The price includ
 
 Preview 17 passed all 978 block positions, including 402 shulker boxes. After upgrade, 850 live block entities matched their controls and survived the second save. The other 128 positions were bed halves, which 26.3 stores as block states. The same test detected a changed facing in preview 16.
 
-Run `python scripts/validate_status.py PATH_TO_CLI --jar PATH_TO_MCA_SELECTOR_2.9.jar` to check 128 field edits across 16 data versions. The Rust verifier compares all tags, timestamps and original region bytes. It includes forced writes, exact names and a second tag with different capitalization. Java operates on its own generated copies at 12 versions. Java 2.9 matched 89 of 96 cases. Its section lookup missed all seven flat-format `FixStatus` repairs. The [upstream patch](https://github.com/Querz/mcaselector/pull/645) matched all 96.
+Run `python scripts/validate_status.py PATH_TO_CLI --jar PATH_TO_MCA_SELECTOR_2.9.jar` to check 166 field edits across 17 data versions. The Rust verifier compares all tags, timestamps and original region bytes. It includes forced writes, exact names and a second tag with different capitalization. For unquoted `full` and for `FixStatus`, the verifier expects `fullchunk` on 18w06a and 1.13.2. Java 2.9 writes `full` in those chunks. Minecraft 1.13.2’s registry recognizes `fullchunk` and rejects `full`.
+
+Java 2.9 ran on separate generated copies at 13 versions and passed 119 of 126 checks against its own spelling rules. Its section lookup missed all seven flat-format `FixStatus` repairs. The [upstream patch](https://github.com/Querz/mcaselector/pull/645) passed the original 96 cases.
 
 Run `python scripts/validate_air.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar` to compare air replacement at DataVersions 1343, 2230, 2730, 3465 and 5023. The test checks 278,528 block positions, section heights, timestamps and biome palettes on temporary copies. In the optional Minecraft test, the game also upgrades these five edited chunks, writes them out and reads every block again.
 
@@ -167,6 +169,8 @@ The next comparison models a [reported rendering problem at biome boundaries](ht
 The current build also tests a 26.4.1 chunk awaiting conversion to the [finer biome grid](https://www.minecraft.net/en-us/article/minecraft-java-edition-26-4). Its temporary plains palette must never hide the saved biomes. All 2,304 mixed pixels matched before and after `Biome=swamp`. The verifier checks the selection, typed chunk, timestamp and source bytes. Java 2.9 matched 560 of 768 mixed pixels on the original 64-cell layout and none on the 4,096-cell layout.
 
 Another generated chunk has two pending desert grids separated by a gap and a light-only section above them. The game checks 12,288 glass blocks after air replacement and again after saving. The verifier checks both original grids, the new plains grid and the empty boundary.
+
+Add `--chunk-status` to compare all 25 stage choices with Minecraft’s own status registry. The game reads each accepted output and must return the requested stage. Rejected stages and three invalid names must leave no output. The verifier checks the input region after every edit.
 
 Add `--biome-grids` to the `validate_vanilla.py` command above to check three palette sizes with the game’s own reader. Each run checks the original grass, a biome edit, a separate `DeleteSections=0` edit and Minecraft’s second save of the cleared section. The biome edit must produce swamp for `swamp`, `SwAmP` and `MINECRAFT:Swamp`. The reader checks all 4,096 blocks per section and every biome cell at each stage. The test rejects game log warnings and errors, including recoverable palette errors that substitute air. Across those four stages Minecraft 26.3 checked 768 biome cells. Versions 26.4 and 26.4.1 each checked 49,152. The published Preview 19 produced recoverable errors on the 26.4.1 check.
 

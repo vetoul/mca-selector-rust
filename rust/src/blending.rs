@@ -108,7 +108,7 @@ mod tests {
             (r#"ForceBlend="1",Status=full"#, true),
             ("ForceBlend=0", false),
             ("ForceBlend=true,forceblend=false", false),
-            (r#"Status="unused,ForceBlend=true,unused""#, false),
+            (r#"Status="'unused,ForceBlend=true,unused'""#, false),
         ] {
             assert_eq!(blend_notice(text), expected);
             assert_eq!(Changes::parse(text, false)?.forces_blending(), expected);

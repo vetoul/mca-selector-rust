@@ -13,7 +13,7 @@ from validate_anvil import REGION, parse, records
 from validate_layer_filters import coordinates
 from validate_scripts import canonical, run
 
-REFERENCE = (1343, 1465, 1466, 2230, 2843, 2844, 3206, 3207, 3457, 3458, 3465, 5023)
+REFERENCE = (1343, 1465, 1466, 1631, 2230, 2843, 2844, 3206, 3207, 3457, 3458, 3465, 5023)
 CURRENT = REFERENCE + (5115, 5116, 5136, 5141)
 
 
@@ -73,12 +73,15 @@ def status_lists(root, exe, jar, scratch):
 
 
 def verify(root, exe, jar):
-    versions = REFERENCE if jar else CURRENT
+    targets = REFERENCE if jar else CURRENT
+    spawn = tuple(v for v in targets if not 1466 <= v < 1911)
     checks = 0
     skipped = []
     for fields, name, literal, missing, force in [
         ('Status="spawn"', "spawn", False, False, False),
         ('Status="minecraft:spawn"', "spawn", False, False, False),
+        ('Status="full"', "full", False, False, False),
+        ('Status="minecraft:full"', "full", False, False, False),
         ('Status="\'minecraft:full\'"', "minecraft:full", True, False, False),
         ('Status="\'full\'"', "full", True, False, False),
         ('Status="\'mod:phase\'"', "mod:phase", True, False, False),
@@ -86,6 +89,7 @@ def verify(root, exe, jar):
         ('Status="full"', "full", False, True, True),
         ('FixStatus=true', "full", False, False, False),
     ]:
+        versions = spawn if name == "spawn" else targets
         src = root / str(checks)
         file = src / REGION
         file.parent.mkdir(parents=True)
@@ -109,6 +113,9 @@ def verify(root, exe, jar):
             key = "status" if version >= 5116 else "Status"
             if version >= 1466 and (force or not missing):
                 value = name if literal or version < 3207 else "minecraft:" + name
+                if not jar and version < 1911 and not literal and name == "full":
+                    # Legacy clients reject the newer name emitted by Java 2.9.
+                    value = "fullchunk"
                 expected.get("Level", expected)[key] = n.String(value)
             assert actual[0] == slot and (jar or actual[1] == source[1])
             result = canonical(parse(actual[2]))
@@ -118,7 +125,7 @@ def verify(root, exe, jar):
             else:
                 assert result == canonical(expected), (fields, version, missing, force, parse(actual[2]))
             checks += 1
-    assert checks == 8 * len(versions)
+    assert checks == 8 * len(targets) + 2 * len(spawn)
     print("Java" if jar else "Rust", checks - len(skipped), "of", checks, "status edits matched typed NBT")
     if skipped:
         assert skipped == [version for version in REFERENCE if version >= 2844]

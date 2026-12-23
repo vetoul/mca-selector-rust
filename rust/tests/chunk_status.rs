@@ -184,10 +184,58 @@ fn finishing_an_upgrade_keeps_saved_biomes_and_requires_explicit_retrogen_remova
 }
 
 #[test]
+fn incompatible_stage_cancels_a_mixed_version_edit() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let input = temp.path().join("input");
+    let region = input.join("region/r.0.0.mca");
+    fs::create_dir_all(region.parent().unwrap())?;
+    let mut writer = Writer::create(&region)?;
+    for (slot, version, key) in [(0, 4189, "Status"), (1, 5141, "status")] {
+        let tag = nbt!({"DataVersion":version, "xPos":slot, "zPos":0,
+            key:"minecraft:full", "InhabitedTime":1i64});
+        writer.push(slot as usize, 42, &encode(&fastnbt::to_bytes(&tag)?)?)?;
+    }
+    writer.finish()?;
+    let original = fs::read(&region)?;
+    let world = World::open(&input)?;
+    let mut both = one();
+    both.set(1, 0, true);
+    let out = temp.path().join("output");
+    for (stage, version) in [
+        ("noise", 5141),
+        ("minecraft:surface", 5141),
+        ("terrain", 4189),
+    ] {
+        for force in [false, true] {
+            let changes = Changes::parse(&format!("InhabitedTime=7,Status={stage}"), force)?;
+            let err = apply(&world, &both, Edit::Change(&changes), &out).unwrap_err();
+            assert!(
+                format!("{err:#}").contains(&format!("DataVersion {version}")),
+                "{err:#}"
+            );
+            assert!(!out.exists());
+            assert_eq!(fs::read(&region)?, original);
+        }
+    }
+    // Narrowing the selection to the older chunk makes this edit valid.
+    let changes = Changes::parse("Status=noise", false)?;
+    apply(&world, &one(), Edit::Change(&changes), &out)?;
+    let edited = World::open(&out)?;
+    assert!(hit(&edited, "Status=noise")?);
+    assert!(
+        Query::parse("Status=full")?
+            .run(&edited, None)?
+            .contains(1, 0)
+    );
+    assert_eq!(fs::read(&region)?, original);
+    Ok(())
+}
+
+#[test]
 fn status_edits_follow_generation_format_and_keep_literals() -> Result<()> {
     let root = tempfile::tempdir()?;
     for version in [
-        1343, 1465, 1466, 2230, 2843, 2844, 3206, 3207, 5115, 5116, 5141,
+        1343, 1465, 1466, 1631, 1910, 1911, 2230, 2843, 2844, 3206, 3207, 5115, 5116, 5141,
     ] {
         let case = root.path().join(version.to_string());
         let source = case.join("input");
@@ -210,10 +258,10 @@ fn status_edits_follow_generation_format_and_keep_literals() -> Result<()> {
         let original = fs::read(&path)?;
         let world = World::open(&source)?;
         assert_eq!(hit(&world, "Status=empty")?, version >= 1466);
-        let full = if version >= 3207 {
-            "minecraft:full"
-        } else {
-            "full"
+        let full = match version {
+            ..=1910 => "fullchunk",
+            1911..=3206 => "full",
+            _ => "minecraft:full",
         };
         for (fields, name) in [
             ("Status=full", full),
@@ -237,6 +285,14 @@ fn status_edits_follow_generation_format_and_keep_literals() -> Result<()> {
         "Status='full",
         "Status=full'",
         "Status=minecraft:",
+        "Status=ful",
+        "Status=FULL",
+        "Status=not a status",
+        "Status=minecraft:Full",
+        "Status=minecrft:full",
+        "Status=mod:phase",
+        "DataVersion=5141,Status=noise",
+        "FixStatus=true,DataVersion=4189",
     ] {
         assert!(Changes::parse(invalid, false).is_err(), "{invalid}");
     }

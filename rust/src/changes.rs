@@ -221,6 +221,11 @@ impl Changes {
             !changes.forces_blending() || !changes.any_batch(version_change),
             "ForceBlend can change DataVersion. Apply these fields separately."
         );
+        ensure!(
+            !changes.any_batch(|b| b.status.is_some() || b.fix_status)
+                || !changes.any_batch(version_change),
+            "Status and FixStatus depend on DataVersion. Apply these fields separately."
+        );
         Ok(changes)
     }
 

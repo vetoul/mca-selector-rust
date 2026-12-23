@@ -46,11 +46,42 @@ pub(crate) fn supported(version: i64, wrapped: bool) -> bool {
     version >= FIRST_STATUS || (version == 0 && !wrapped)
 }
 
+// Registry boundaries from the game clients. Some stages changed before the
+// matching save upgrade ran (notably 23w16a). Do not apply upgrade aliases to
+// earlier terrain stages: a genuine upgrade can also clear block data.
+const NEW_STAGES: i64 = 1911;
+const NEW_LIGHTING: i64 = 3449;
+const MERGED_TERRAIN: i64 = 5013;
+
+fn valid_stage(stage: &str, version: i64) -> bool {
+    // A flat, unversioned input still supports editing by explicit name.
+    if version == 0 {
+        return true;
+    }
+    match stage {
+        "empty" | "full" => true,
+        "postprocessed" => version < 1901,
+        "liquid_carved" => (1470..NEW_STAGES).contains(&version),
+        "base" | "carved" | "decorated" | "lighted" | "mobs_spawned" | "finalized"
+        | "fullchunk" => version < NEW_STAGES,
+        "biomes" => version >= 1901,
+        "structure_starts" | "structure_references" => version >= 1907,
+        "noise" => (1901..MERGED_TERRAIN).contains(&version),
+        "surface" | "carvers" => (NEW_STAGES..MERGED_TERRAIN).contains(&version),
+        "liquid_carvers" | "heightmaps" => (NEW_STAGES..NEW_LIGHTING).contains(&version),
+        "features" | "light" | "spawn" => version >= NEW_STAGES,
+        "initialize_light" => version >= NEW_LIGHTING,
+        "terrain" => version >= MERGED_TERRAIN,
+        "noise_biomes" => version >= NOISE_BIOMES,
+        _ => false,
+    }
+}
+
 pub(crate) fn full(version: i64) -> &'static str {
-    if version >= NAMESPACED {
-        "minecraft:full"
-    } else {
-        "full"
+    match version {
+        FIRST_STATUS..NEW_STAGES => "fullchunk",
+        NAMESPACED.. => "minecraft:full",
+        _ => "full",
     }
 }
 
@@ -76,18 +107,14 @@ impl Assignment {
         }
         let name = value.strip_prefix("minecraft:").unwrap_or(value);
         ensure!(!name.is_empty(), "Missing status name");
-        if STATUS_NAMES.contains(&name) {
-            Ok(Self {
-                name: name.into(),
-                namespaced: Some(format!("minecraft:{name}")),
-            })
-        } else {
-            // Preserve custom namespaces even when the field was unquoted.
-            Ok(Self {
-                name: value.into(),
-                namespaced: None,
-            })
-        }
+        ensure!(
+            STATUS_NAMES.contains(&name),
+            "Unknown status {value:?}. Choose a generation stage or single-quote a custom name"
+        );
+        Ok(Self {
+            name: name.into(),
+            namespaced: Some(format!("minecraft:{name}")),
+        })
     }
 
     pub(crate) fn apply(
@@ -97,19 +124,32 @@ impl Assignment {
         force: bool,
         prevent_below_zero: bool,
     ) -> Result<bool> {
-        let name = if version >= NAMESPACED {
-            self.namespaced.as_ref().unwrap_or(&self.name)
-        } else {
-            &self.name
-        };
         let field = key(version);
-        match tags.get(field) {
-            None if !force => return Ok(false),
-            Some(Value::String(current)) if current == name => return Ok(false),
-            _ => {}
+        let current = tags.get(field);
+        if !force && current.is_none() {
+            return Ok(false);
+        }
+        let name = match &self.namespaced {
+            None => self.name.as_str(), // Explicit single-quoted literal.
+            Some(_) if self.name == "full" => full(version),
+            Some(qualified) => {
+                ensure!(
+                    valid_stage(&self.name, version),
+                    "Chunk status {:?} is unavailable in DataVersion {version}",
+                    self.name
+                );
+                if version >= NAMESPACED {
+                    qualified.as_str()
+                } else {
+                    &self.name
+                }
+            }
+        };
+        if current.and_then(Value::as_str) == Some(name) {
+            return Ok(false);
         }
         transition(tags, version, name, prevent_below_zero)?;
-        tags.insert(field.into(), Value::String(name.clone()));
+        tags.insert(field.into(), Value::String(name.into()));
         Ok(true)
     }
 }
@@ -201,6 +241,71 @@ pub(crate) fn prevent_retrogen(tags: &mut Tags, version: i64) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn game_registries_and_version_boundaries() {
+        use super::{Assignment, STATUS_NAMES, Tags, key};
+        let early = "empty base carved decorated lighted mobs_spawned finalized fullchunk";
+        let classic =
+            "empty structure_starts structure_references biomes features light spawn full";
+        let modern = format!("{classic} initialize_light");
+        for (version, registry) in [
+            (1466, format!("{early} postprocessed")),
+            (1469, format!("{early} postprocessed")),
+            (1470, format!("{early} liquid_carved postprocessed")),
+            (1631, format!("{early} liquid_carved postprocessed")),
+            (1901, format!("{early} liquid_carved biomes noise")),
+            (
+                1907,
+                format!("{early} liquid_carved biomes noise structure_starts structure_references"),
+            ),
+            (
+                1910,
+                format!("{early} liquid_carved biomes noise structure_starts structure_references"),
+            ),
+            (
+                1911,
+                format!("{classic} noise surface carvers liquid_carvers heightmaps"),
+            ),
+            (
+                3448,
+                format!("{classic} noise surface carvers liquid_carvers heightmaps"),
+            ),
+            (3449, format!("{modern} noise surface carvers")),
+            (5012, format!("{modern} noise surface carvers")),
+            (5013, format!("{modern} terrain")),
+            (5115, format!("{modern} terrain")),
+            (5116, format!("{modern} terrain noise_biomes")),
+            (5141, format!("{modern} terrain noise_biomes")),
+        ] {
+            let mut actual = std::collections::BTreeSet::new();
+            for &stage in STATUS_NAMES {
+                let mut tags = Tags::new();
+                let change = Assignment::parse(&format!("minecraft:{stage}")).unwrap();
+                assert!(!change.apply(&mut tags, version, false, false).unwrap());
+                match change.apply(&mut tags, version, true, false) {
+                    Ok(true) => {
+                        let name = tags[key(version)].as_str().unwrap();
+                        let bare = name.strip_prefix("minecraft:");
+                        assert_eq!(bare.is_some(), version >= 3207);
+                        let expected = if stage == "full" && version < 1911 {
+                            "fullchunk"
+                        } else {
+                            stage
+                        };
+                        assert_eq!(bare.unwrap_or(name), expected);
+                        actual.insert(expected);
+                    }
+                    Ok(false) => panic!("{version} {stage}"),
+                    Err(err) => {
+                        assert!(tags.is_empty());
+                        assert!(err.to_string().contains(&format!("DataVersion {version}")));
+                    }
+                }
+            }
+            assert_eq!(actual, registry.split_whitespace().collect(), "{version}");
+        }
+    }
+
     #[test]
     fn ordinary_generation_is_not_retrogen() {
         let mut tags = std::collections::HashMap::from([(

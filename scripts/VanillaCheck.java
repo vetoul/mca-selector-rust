@@ -374,6 +374,20 @@ class VanillaCheck {
         }
     }
 
+    private void verifyStatuses(Path root) throws IOException {
+        var accepted = Files.readAllLines(root.resolve("accepted.txt"));
+        var registry = BuiltInRegistries.CHUNK_STATUS;
+        var expected = registry.keySet().stream().map(Object::toString).sorted().toList();
+        check(accepted.stream().sorted().toList().equals(expected),
+                "editor " + accepted + ", game " + expected);
+        for (int i = 0; i < accepted.size(); i++) {
+            var chunk = read(root.resolve("status-" + i).resolve("region"), false);
+            var actual = registry.getKey(chunk.chunkStatus());
+            check(accepted.get(i).equals(String.valueOf(actual)), accepted.get(i) + " loaded as " + actual);
+        }
+        System.out.println("Minecraft decoded all " + accepted.size() + " registered chunk stages");
+    }
+
     private void verifyBiomeGrids() throws IOException {
         int side = SharedConstants.getCurrentVersion().dataVersion().version() >= 5116 ? 16 : 4;
         var names = List.of("plains", "badlands", "swamp", "jungle", "desert");
@@ -620,6 +634,10 @@ class VanillaCheck {
             SharedConstants.tryDetectVersion();
             Bootstrap.bootStrap();
             var test = new VanillaCheck();
+            if (args.length == 1 && args[0].equals("--chunk-status")) {
+                test.verifyStatuses(Path.of("."));
+                return;
+            }
             if (args.length == 1 && args[0].equals("--biome-grids")) {
                 test.verifyBiomeGrids();
                 return;
@@ -649,6 +667,7 @@ class VanillaCheck {
                 verifyHomes(points, name.equals("moved") ? new BlockPos(93, 93, 74) : new BlockPos(61, 93, 122));
             }
             test.verifyBiomeGrids();
+            test.verifyStatuses(Path.of("statuses"));
             test.verifyRetrogen();
             test.verifyListeners(Path.of("copy"), new Vec3(61.5, 93.25, 122.75));
             test.verifyListeners(Path.of("shift"), new Vec3(93.5, 93.25, 74.75));

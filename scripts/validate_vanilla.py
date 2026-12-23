@@ -324,6 +324,32 @@ def check_entities(root, exe):
     print("Seven entity positions, a villager's home and both bed claims matched across the upgrade")
 
 
+def generate_statuses(root, exe, release):
+    """Give the game every output the editor accepts, including the empty stage."""
+    version = DATA_VERSIONS[release]
+    src = grids.sample(root, version, 16 if version >= 5116 else 4, ["jungle"], "input")
+    original = (src / REGION).read_bytes()
+    stages = (
+        "full empty noise_biomes biomes structure_starts structure_references terrain features "
+        "initialize_light light spawn noise surface carvers liquid_carvers heightmaps base carved "
+        "decorated finalized fullchunk lighted liquid_carved mobs_spawned postprocessed"
+    ).split()
+    accepted = []
+    for stage in stages + ["ful", "FULL", "minecrft:full"]:
+        dst = root / f"status-{len(accepted)}"
+        result = subprocess.run([exe, "-m", "change", "-w", src, "-o", dst, "--fields", f"Status={stage}"],
+                                capture_output=True, timeout=90)
+        if result.returncode:
+            assert not dst.exists() and b"status" in result.stderr.lower(), (stage, result.stderr)
+        else:
+            (_, _, raw), = records(dst / REGION)
+            expected = "minecraft:" + stage
+            assert parse(raw)["status" if version >= 5116 else "Status"] == expected
+            accepted.append(expected)
+        assert (src / REGION).read_bytes() == original
+    (root / "accepted.txt").write_text("".join(name + "\n" for name in accepted), encoding="ascii")
+
+
 def generate_grids(root, exe, release):
     version = DATA_VERSIONS[release]
     side = 4 if version == 5023 else 16
@@ -646,6 +672,9 @@ def verify(args):
     command = [str(Path(java).resolve()), "-Xmx2g", "-Djava.awt.headless=true", "-cp", cp, check]
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
+        if args.chunk_status:
+            generate_statuses(root, args.exe.resolve(), args.version)
+            return run_client(root, [*command, "--chunk-status"])
         if args.biome_grids:
             generate_grids(root, args.exe.resolve(), args.version)
             return run_client(root, [*command, "--biome-grids"])
@@ -653,6 +682,7 @@ def verify(args):
             return fastanvil(root, args.exe.resolve(), args.fastanvil, command)
         if args.rust_anvil:
             return rust_anvil(root, args.exe.resolve(), args.rust_anvil, command)
+        generate_statuses(root / "statuses", args.exe.resolve(), args.version)
         player = generate_player(root)
         generate_entities(root, args.exe.resolve())
         generate_listeners(root, args.exe.resolve())
@@ -688,6 +718,7 @@ if __name__ == "__main__":
     parser.add_argument("exe", type=Path)
     parser.add_argument("minecraft", type=Path, help="Game folder containing versions and libraries")
     fixture = parser.add_mutually_exclusive_group()
+    fixture.add_argument("--chunk-status", action="store_true", help="Check status edits against the game's registry")
     fixture.add_argument("--biome-grids", action="store_true", help="Check biome grids and section clearing on generated chunks")
     fixture.add_argument("--fastanvil", type=Path, help="Run the pinned 1.19.4 region check instead of generated cases")
     fixture.add_argument("--rust-anvil", type=Path, help="Use the pinned rust-anvil assets to check slabs, fences, leaves and anvils")
