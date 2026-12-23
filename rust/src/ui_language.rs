@@ -45,6 +45,7 @@ const LABELS: &[(&str, &str)] = &[
     ("Open world", "menu.file.open_world"),
     ("Tools", "menu.tools"),
     ("View", "menu.view"),
+    ("Select structures", "menu.view.select_structures"),
     ("PROCESSING", "dialog.settings.tab_processing"),
     (
         "Process threads",
@@ -678,6 +679,10 @@ mod tests {
             }
             for key in &keys {
                 assert!(pack.labels.contains_key(key));
+            }
+            let mut titles = HashSet::new();
+            for (_, title, _) in mca_selector::structures::HiddenGroups::default().entries() {
+                assert!(titles.insert(pack.labels[title]), "{} {title}", lang.code);
             }
         }
     }

@@ -1,5 +1,8 @@
 //! Reference arrays describe a structure's footprint. Starts describe the
 //! individual points to mark on the map. Decode only the requested subtree.
+#[path = "marker_groups.rs"]
+mod marker_groups;
+pub use marker_groups::HiddenGroups;
 #[path = "structure_selection.rs"]
 mod selection;
 pub use selection::{Coverage, StructureRule, include_connected};

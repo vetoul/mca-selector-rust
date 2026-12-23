@@ -76,6 +76,27 @@ impl Studio {
         &self.scroll[panel as usize]
     }
 
+    // Layout knows where a newly expanded list starts, including any
+    // wrapping above it. Reveal it just once so wheel input always wins.
+    pub(super) fn reveal_list(&self, list: Div, panel: Panel, request: &Rc<Cell<bool>>) -> Div {
+        if !request.get() {
+            return list;
+        }
+        let scroll = self.panel_scroll(panel).clone();
+        let request = request.clone();
+        list.on_children_prepainted(move |rows, win, _| {
+            let Some(first) = rows.first() else { return };
+            let bounds = scroll.bounds();
+            if bounds.size.height > px(0.) && request.replace(false) {
+                let at = scroll.offset();
+                let y = (at.y + bounds.top() - first.top() + px(4.))
+                    .clamp(-scroll.max_offset().y, px(0.));
+                scroll.set_offset(point(at.x, y));
+                win.on_next_frame(|win, _| win.refresh());
+            }
+        })
+    }
+
     pub(super) fn scroll_panel(&self, panel: Panel, body: Div, cx: &mut Context<Self>) -> Div {
         let handle = self.panel_scroll(panel);
         let paint = handle.clone();

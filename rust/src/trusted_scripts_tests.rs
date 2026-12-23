@@ -173,6 +173,10 @@ fn a_groovy_total_belongs_to_one_script_selection_and_world(cx: &mut TestAppCont
         assert_eq!(s.trusted_sum(), None);
         s.map.coordinates = coordinates;
         assert_eq!(s.trusted_sum(), Some(stats));
+        s.map.hidden_groups.toggle("shipwreck");
+        assert_eq!(s.trusted_sum(), None);
+        s.map.hidden_groups.toggle("shipwreck");
+        assert_eq!(s.trusted_sum(), Some(stats));
         s.map.style.marker.border += 1;
         assert_eq!(s.trusted_sum(), None);
         s.map.style.marker.border -= 1;
@@ -246,6 +250,12 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
         assert view.tileMapBackground == 'BLUE_CHECKERBOARD'
         def global = net.querz.mcaselector.config.ConfigProvider.GLOBAL
         assert global.processThreads == 6 && global.writeThreads == 3
+        def icons = global.getStructureIcons()
+        assert icons.size() == 26
+        assert icons.getBoolean('minecraft:village_taiga')
+        assert icons.containsKey('minecraft:shipwreck')
+        assert !icons.getBoolean('minecraft:shipwreck')
+        assert !icons.containsKey('minecraft:shipwreck_beached')
         assert !global.showChunkGrid() && global.showRegionGrid()
         assert global.showCoordinates() && global.getCoordinateStyle() == 'EDGE'
         if (ModuleLayer.boot().findModule('javafx.graphics').isPresent()) {
@@ -274,6 +284,7 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
         coordinates: coordinates::Coordinates::Edge,
         ..Settings::default()
     };
+    map.hidden_groups.toggle("shipwreck");
     map.overlay.smooth = false;
     let grid = Grid {
         chunks: false,

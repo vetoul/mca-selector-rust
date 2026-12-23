@@ -46,6 +46,8 @@ pub(super) enum Control {
     Refresh,
     Coordinates,
     Markers,
+    MarkerGroups,
+    MarkerGroup(&'static str),
     AllMarkers,
     MarkerStyle(markers::MarkerStyle),
     Save,
@@ -61,6 +63,8 @@ pub(super) struct Settings {
     pub java_keys: bool,
     pub coordinates: Coordinates,
     pub structures: bool,
+    pub show_groups: bool,
+    pub hidden_groups: mca_selector::structures::HiddenGroups,
     pub hidden: std::collections::BTreeSet<String>,
     pub active: bool,
     pub overlay: Overlay,
@@ -83,6 +87,8 @@ impl Default for Settings {
             java_keys: false,
             coordinates: Coordinates::Off,
             structures: false,
+            show_groups: false,
+            hidden_groups: Default::default(),
             hidden: Default::default(),
             active: false,
             overlay: Overlay::preset(Metric::InhabitedTime),
@@ -123,9 +129,15 @@ impl Settings {
         };
         self.coordinates = Coordinates::Off;
         self.structures = false;
-        self.hidden.clear();
+        self.show_groups = false;
+        self.show_all_markers();
         self.active = false;
         self.overlay.smooth = false;
+    }
+
+    fn show_all_markers(&mut self) {
+        self.hidden.clear();
+        self.hidden_groups = Default::default();
     }
 
     pub(super) fn style_only(&self) -> anyhow::Result<Overlay> {
@@ -382,8 +394,17 @@ impl Studio {
                 .into();
                 return;
             }
+            Control::MarkerGroups => {
+                self.map.show_groups = !self.map.show_groups;
+                self.reveal_groups.set(self.map.show_groups);
+                return;
+            }
+            Control::MarkerGroup(id) => {
+                self.map.hidden_groups.toggle(id);
+                return;
+            }
             Control::AllMarkers => {
-                self.map.hidden.clear();
+                self.map.show_all_markers();
                 return;
             }
             Control::Coordinates => {
@@ -856,7 +877,10 @@ mod tests {
         map.remember()?;
         let presets = map.presets.clone();
         map.low = "-".into();
+        map.hidden_groups.toggle("shipwreck");
+        map.show_groups = true;
         map.reset_view();
+        assert!(map.hidden_groups.is_empty() && !map.show_groups);
         assert!(map.open && map.section == Section::Overlay && map.java_keys);
         assert_eq!(map.jump, "c -2 14");
         assert_eq!(map.style.budget, Budget::MiB32);

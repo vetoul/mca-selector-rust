@@ -187,6 +187,10 @@ At distant zoom levels, partial selections and paste previews use transparent ma
 
 Under **View → Map → Structure starts**, turn on the markers and set their size from 16 to 64 pixels. Choose a border from 0 to 5 pixels. Badges shrink to fit the available space and switch to points as you zoom out. The preview shows the requested size. **Reset markers** restores 32 pixels with a one-pixel border.
 
+Choose **Select structures** to switch any of the 26 groups on or off, even before one appears on the map. The number beside the button shows how many groups are enabled. For example, **Shipwreck** covers both ordinary and beached wrecks. Old worlds use a single village marker that stays visible while any village group is enabled.
+
+The list with counts below the groups lets you hide individual variants and modded structures in view. **Show all types** restores both lists. These switches affect markers and hover labels only. They leave chunk filters and structure links unchanged.
+
 Under **View → Style → Selection**, choose separate highlight colors for chunks, full regions and pasted chunks. Click a swatch or enter `#RRGGBB` for the default opacity. Add two digits to set opacity yourself, from `00` (transparent) to `FF` (opaque). A swatch keeps the current opacity. **Reset colors** restores all three defaults. At overview scale, markers use the chosen colors with opacity based on chunk density. Use **Save view defaults** to keep the colors.
 
 **View → Map → Save screenshot** captures the current frame at display resolution. It can include partial previews during loading. The app reads only its own GPU scene and crops away the toolbar and sidebar. **Save PNG** exports the selected terrain at full block resolution instead. This PNG export includes the active data overlay, height and shading settings. It omits the grid and selection outlines and leaves gaps between selected chunks transparent. The background pattern and low-detail view only affect the desktop and screenshots.

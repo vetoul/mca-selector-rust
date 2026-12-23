@@ -95,6 +95,12 @@ fn badge(text: String, tint: u32, style: MarkerStyle) -> Div {
         .child(inner)
 }
 
+impl Settings {
+    fn marker_visible(&self, id: &str) -> bool {
+        !self.hidden.contains(id) && !self.hidden_groups.hides(id)
+    }
+}
+
 impl Studio {
     pub(super) fn marker_layer(&mut self, scene: &mut Scene) -> Legend {
         let mut legend = Legend::default();
@@ -139,7 +145,7 @@ impl Studio {
                         }
                     }
                 }
-                let mut active = names.iter().filter(|id| !self.map.hidden.contains(*id));
+                let mut active = names.iter().filter(|id| self.map.marker_visible(id));
                 let Some(first) = active.next() else { continue };
                 let tint = color(first);
                 if let Some(style) = style
@@ -177,7 +183,7 @@ impl Studio {
         };
         let text = ids
             .iter()
-            .filter(|s| !self.map.hidden.contains(*s))
+            .filter(|s| self.map.marker_visible(s))
             .take(3)
             .map(String::as_str)
             .collect::<Vec<_>>()
@@ -294,11 +300,42 @@ impl Studio {
         )
     }
 
+    fn group_controls(&self, cx: &mut Context<Self>) -> Div {
+        let groups = self.map.hidden_groups;
+        let total = groups.entries().len();
+        let visible = groups.entries().filter(|&(_, _, on)| on).count();
+        let name = "Select structures";
+        let mut panel = div().flex().flex_col().gap_1().child(caption_button(
+            cx,
+            name,
+            format!("{}   ·   {visible}/{total}", tr(name)).into(),
+            Action::Map(Control::MarkerGroups),
+            self.map.show_groups,
+        ));
+        if self.map.show_groups {
+            panel = self.reveal_list(panel, ScrollPanel::View, &self.reveal_groups);
+            for (id, label, enabled) in groups.entries() {
+                panel = panel.child(setting(
+                    cx,
+                    label,
+                    Action::Map(Control::MarkerGroup(id)),
+                    enabled,
+                ));
+            }
+        }
+        panel
+    }
+
     pub(super) fn structure_controls(
         &self,
-        counts: BTreeMap<String, usize>,
+        mut counts: BTreeMap<String, usize>,
         cx: &mut Context<Self>,
     ) -> Div {
+        // Keep the exact, in-view switches for variants and modded starts.
+        // A blocked variant is controlled by its parent in the group list.
+        if !self.map.hidden_groups.is_empty() {
+            counts.retain(|id, _| !self.map.hidden_groups.hides(id));
+        }
         let on = self.map.structures;
         let note = if !self.scanning.is_empty() {
             "Scanning visible regions…"
@@ -321,12 +358,15 @@ impl Studio {
         if !on {
             return panel;
         }
-        panel = panel.child(self.marker_settings(cx)).child(
-            div()
-                .text_size(px(12.))
-                .text_color(rgb(MUTED))
-                .child(tr(note)),
-        );
+        panel = panel
+            .child(self.marker_settings(cx))
+            .child(self.group_controls(cx))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(MUTED))
+                    .child(tr(note)),
+            );
         for (idx, (id, n)) in counts.into_iter().take(128).enumerate() {
             let visible = !self.map.hidden.contains(&id);
             let name = id.replace('_', " ");
@@ -372,7 +412,7 @@ impl Studio {
                     ),
             );
         }
-        if !self.map.hidden.is_empty() {
+        if !self.map.hidden.is_empty() || !self.map.hidden_groups.is_empty() {
             panel = panel.child(button(
                 cx,
                 "Show all types",
@@ -386,7 +426,50 @@ impl Studio {
 
 #[cfg(test)]
 mod tests {
-    use super::{MarkerStyle, initials};
+    use super::*;
+    use core::prelude::v1::test;
+
+    struct Groups(Entity<Studio>);
+
+    impl Render for Groups {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.0
+                .update(cx, |s, cx| div().w(px(240.)).child(s.group_controls(cx)))
+        }
+    }
+
+    #[gpui::test]
+    fn toggle_groups_without_scanning_a_world(cx: &mut TestAppContext) {
+        let (panel, cx) =
+            cx.add_window_view(|win, cx| Groups(cx.new(|cx| Studio::empty(None, win, cx))));
+        cx.run_until_parked();
+        let studio = panel.read_with(cx, |p, _| p.0.clone());
+        cx.simulate_click(point(px(119.), px(16.)), Default::default());
+        cx.run_until_parked();
+        studio.read_with(cx, |s, _| assert!(s.map.show_groups));
+        // First row, Abandoned Camp. Clicking the text and switch should
+        // both work before any structure points have been read.
+        for (x, visible) in [(60., false), (217., true)] {
+            cx.simulate_click(point(px(x), px(53.)), Default::default());
+            cx.run_until_parked();
+            studio.read_with(cx, |s, _| {
+                assert_eq!(s.map.marker_visible("abandoned_camp_meadow"), visible);
+                assert!(s.map.marker_visible("pack:abandoned_camp_meadow"));
+                assert!(s.images.is_empty() && s.scanning.is_empty());
+            });
+        }
+        studio.update(cx, |s, _| {
+            s.map.hidden.insert("shipwreck_beached".into());
+            s.control(Control::MarkerGroup("shipwreck"));
+            assert!(!s.map.marker_visible("shipwreck"));
+            s.control(Control::MarkerGroup("shipwreck"));
+            assert!(s.map.marker_visible("shipwreck"));
+            assert!(!s.map.marker_visible("shipwreck_beached"));
+            s.control(Control::MarkerGroup("shipwreck"));
+            s.control(Control::AllMarkers);
+            assert!(s.map.marker_visible("shipwreck_beached"));
+        });
+    }
 
     #[test]
     fn resize_with_zoom_without_covering_adjacent_labels() {

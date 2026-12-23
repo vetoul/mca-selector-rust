@@ -97,6 +97,15 @@ final class McaSelectorBridge {
         int region = input.readInt()
         int paste = input.readInt()
 
+        // Loading Java's StructureRegistry would also load JavaFX images.
+        // Rust sends the same menu keys, including the default-on entries.
+        int groups = input.readInt()
+        def icons = global.getStructureIcons()
+        for (int i = 0; i < groups; i++) {
+            String id = 'minecraft:' + text()
+            icons.put(id, input.readBoolean())
+        }
+
         // WorldConfig has no setter for this transient list. Its load() would
         // also read unrelated Java preferences from the user's cache.
         int count = input.readInt()

@@ -53,6 +53,8 @@ pub(super) struct Defaults {
     structures: bool,
     #[serde(default)]
     hidden: std::collections::BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hidden_groups: Vec<String>,
 }
 
 // SQLite can check the byte count from the record header, before fetching
@@ -183,6 +185,7 @@ impl Defaults {
             hues: overlay.hues(),
             structures: map.structures,
             hidden: map.hidden.clone(),
+            hidden_groups: map.hidden_groups.names(),
         })
     }
     fn restore(self) -> Result<(Settings, Display, i32, Grid)> {
@@ -215,6 +218,7 @@ impl Defaults {
             active: self.active,
             structures: self.structures,
             hidden: self.hidden,
+            hidden_groups: mca_selector::structures::HiddenGroups::from_names(&self.hidden_groups),
             data: self.data,
             low: self.low.to_string(),
             high: self.high.to_string(),
@@ -525,6 +529,8 @@ mod tests {
             coordinates: Coordinates::Edge,
             structures: true,
             hidden: ["monument".into()].into(),
+            hidden_groups: Default::default(),
+            show_groups: true,
             active: true,
             open: true,
             section: super::super::map_controls::Section::Style,
@@ -540,6 +546,7 @@ mod tests {
             hues: Some(["0.875".into(), "0.12".into()]),
         };
         map.remember()?;
+        map.hidden_groups.toggle("shipwreck");
         map.presets[0].enabled = false;
         let display = Display {
             view: VerticalView::Caves(-16),
@@ -569,6 +576,7 @@ mod tests {
         assert_eq!(a.coordinates, Coordinates::Edge);
         assert!(a.overlay.smooth);
         assert!(a.structures && a.hidden.contains("monument"));
+        assert!(a.hidden_groups.hides("shipwreck_beached") && !a.show_groups);
         assert!(a.java_keys && !a.open && a.active && !grid.regions && grid.chunks && !b.altitude);
         assert_eq!(a.jump, Settings::default().jump);
         assert_eq!((b.view, height), (display.view, -16));

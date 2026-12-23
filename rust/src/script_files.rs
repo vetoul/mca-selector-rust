@@ -219,28 +219,13 @@ impl Studio {
         };
         let list = self.scripts.recent.as_ref().filter(|(t, _)| *t == target);
         let mut panel = div()
-            .when(list.is_some() && self.scripts.reveal.get(), |panel| {
-                let scroll = self
-                    .panel_scroll(match target {
-                        ScriptTarget::Filter => ScrollPanel::Selection,
-                        ScriptTarget::Change => ScrollPanel::Tools,
-                        ScriptTarget::Overlay => ScrollPanel::View,
-                    })
-                    .clone();
-                let reveal = self.scripts.reveal.clone();
-                // Use the new content height and the actual offset from this
-                // layout. Do this once so the next wheel gesture wins.
-                panel.on_children_prepainted(move |rows, win, _| {
-                    let Some(first) = rows.first() else { return };
-                    let bounds = scroll.bounds();
-                    if bounds.size.height > px(0.) && reveal.replace(false) {
-                        let at = scroll.offset();
-                        let y = (at.y + bounds.top() - first.top() + px(4.))
-                            .clamp(-scroll.max_offset().y, px(0.));
-                        scroll.set_offset(point(at.x, y));
-                        win.on_next_frame(|win, _| win.refresh());
-                    }
-                })
+            .when(list.is_some(), |panel| {
+                let area = match target {
+                    ScriptTarget::Filter => ScrollPanel::Selection,
+                    ScriptTarget::Change => ScrollPanel::Tools,
+                    ScriptTarget::Overlay => ScrollPanel::View,
+                };
+                self.reveal_list(panel, area, &self.scripts.reveal)
             })
             .id("script-files")
             .flex()

@@ -477,6 +477,86 @@ fn field_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathBu
 
 #[test]
 #[ignore = "requires Windows and a GPU for native GPUI frame readback"]
+fn compact_marker_groups_in_every_language() -> Result<()> {
+    compact_window("MCA_SELECTOR_MARKER_FRAMES", |cx, handle, output| {
+        let temp = tempfile::tempdir()?;
+        let folder = temp.path().join("Isles");
+        mca_selector::fixture::generate(&folder, 1, false)?;
+        let world = Arc::new(World::open(&folder)?);
+        for (index, lang) in crate::language::LANGUAGES.iter().enumerate() {
+            cx.update_window(handle, |root, window, cx| -> Result<()> {
+                let studio = root.downcast::<Studio>().unwrap();
+                studio.update(cx, |s, cx| {
+                    ui_language::set(index);
+                    s.accept_index(world.clone());
+                    s.map.style.level = 1;
+                    s.status = "Ready".into();
+                    s.camera.x = 16.;
+                    s.camera.z = 16.;
+                    s.map.structures = true;
+                    s.map.show_groups = false;
+                    s.control(Control::AllMarkers);
+                    s.act(
+                        Action::Map(Control::Section(map_controls::Section::Map)),
+                        window,
+                        cx,
+                    );
+                });
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+                let scroll = studio.read(cx).panel_scroll(ScrollPanel::View).clone();
+                let collapsed = scroll.max_offset().y;
+                scroll.set_offset(point(px(0.), -collapsed));
+                studio.update(cx, |s, cx| {
+                    let epoch = s.epoch;
+                    for control in [
+                        Control::MarkerGroups,
+                        Control::MarkerGroup("abandoned_camp_forest"),
+                        Control::MarkerGroup("mansion"),
+                    ] {
+                        s.act(Action::Map(control), window, cx);
+                    }
+                    assert_eq!(s.epoch, epoch);
+                    assert!(
+                        s.map.show_groups && s.map.hidden_groups.hides("abandoned_camp_meadow")
+                    );
+                    assert!(s.map.hidden_groups.hides("mansion"));
+                });
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+                let end = scroll.max_offset();
+                ensure!(
+                    end.x == px(0.) && end.y >= collapsed + px(26. * 34.),
+                    "Group list did not fit {}: {end:?}",
+                    lang.code
+                );
+                let first = -scroll.offset().y;
+                ensure!(
+                    first > collapsed + px(200.) && first < end.y - px(400.),
+                    "First switches outside the panel for {}: {first:?}",
+                    lang.code
+                );
+                for (name, offset) in [("first", first), ("last", end.y)] {
+                    scroll.set_offset(point(px(0.), -offset));
+                    window.draw(cx).clear(cx);
+                    window.draw(cx).clear(cx);
+                    ensure!((scroll.offset().y + offset).abs() < px(1.));
+                    let frame = window.render_to_image()?;
+                    ensure!(frame.width() >= 880 && frame.height() >= 680);
+                    if let Some(dir) = &output {
+                        frame.save(dir.join(format!("{name}-{}.png", lang.code)))?;
+                    }
+                }
+                println!("{} marker groups {first:?} to {end:?}", lang.code);
+                Ok(())
+            })??;
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires Windows and a GPU for native GPUI frame readback"]
 fn compact_reset_view_in_every_language() -> Result<()> {
     compact_window("MCA_SELECTOR_RESET_FRAMES", reset_views)
 }

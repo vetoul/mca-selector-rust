@@ -77,6 +77,8 @@ To check the F1 panel on a Windows GPU, run `cargo test --release --locked --bin
 
 Run `cargo test --locked --bin mca-selector height_control` to check the slider, scroll wheel, text entry and keyboard settings. The drag test checks that a preview keeps the current tiles and that a completed change invalidates them once. On Windows, run `cargo test --release --locked --bin mca-selector compact_height_in_every_language -- --ignored --nocapture` for the 19 localized Style tabs at 880 × 680. Set `MCA_SELECTOR_HEIGHT_FRAMES` to a new folder path to save the frames.
 
+Run `cargo test --release --locked --bin mca-selector compact_marker_groups_in_every_language -- --ignored --nocapture` on Windows to test the 26 structure switches. Set `MCA_SELECTOR_MARKER_FRAMES` to a new folder to inspect both ends of the list in all 19 languages at 880 × 680.
+
 Run `cargo test --release --locked --bin mca-selector compact_reset_view_in_every_language -- --ignored --nocapture` to check the View panel at 880 × 680 in all 19 languages. It switches from a layer or an overlay to the surface, checks the world, camera and selection, then resets again to verify that the terrain tiles stay cached. Set `MCA_SELECTOR_RESET_FRAMES` to a new folder path to save the frames.
 
 Run `cargo test --release --locked --bin mca-selector compact_dimension_view_in_every_language -- --ignored --nocapture` to check **Save view** and **Forget view** at 880 × 680 in all 19 languages. A child process uses a temporary settings folder and reopens the generated terrain folder after each action to check the restored height and view mode. Set `MCA_SELECTOR_VIEW_FRAMES` to a new folder path to save the frames.
@@ -155,6 +157,8 @@ The same command swaps 104 regular and trapped chests across nine generated save
 Add `--fastanvil PATH_TO_1.19.4.mca --rust-anvil ASSETS_DIRECTORY` to the inventory command for the three public regions listed below. The verifier checks their hashes and uses temporary copies. Both directions cover 776 filled chests, 58 with unopened loot tables and 312 empty ones. It compares every block state and block entity in the 99 affected chunks, including neighboring hoppers and ender chests. Unaffected chunk records must stay byte-identical.
 
 ## Terrain and overlays
+
+Run `cargo test --release --locked --lib compare_structure_icon_visibility -- --ignored --nocapture` with `MCA_SELECTOR_REFERENCE_JAR` set to Java 2.9 and `MCA_SELECTOR_JAVAFX_PATH` set to the module path. The check reads Java’s menu entries and compares `StructureRegistry.getIcon` with the Rust visibility rules at close zoom. It tries 73 vanilla names and one modded name with all switches on, all off and each switch flipped individually from both starting states.
 
 Run `python scripts/validate_biome_grids.py PATH_TO_CLI --jar PATH_TO_MCA_SELECTOR_2.9.jar --javafx MODULE_PATH` with NumPy, nbtlib and Pillow. The first comparison renders the same four sections in the early 1.18 `Level.Sections` format and the later root format. DataVersions 2834, 2837, 2838 and 2841 cover a missing `yPos`, a custom bottom at −128 and terrain above 255. The script checks all 1,024 pixels against Java before and after changing plains to swamp. A separate pass clears all four sections and verifies that only the block states changed. Both passes check timestamps, other tags and the input region. `cargo test --release --locked --test biomes` covers preview strides 1, 2, 4, 8 and 16, including layers at −64 and 319.
 

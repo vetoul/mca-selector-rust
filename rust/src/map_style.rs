@@ -91,6 +91,7 @@ impl Settings {
             show_missing: style.show_missing,
             icon_size: style.marker.size,
             icon_border: style.marker.border,
+            hidden_groups: self.hidden_groups,
             // Java's slider stops at 64, above its largest tile zoom (32).
             header_level: if style.level == 0 { 64 } else { style.level },
             background: match style.background {

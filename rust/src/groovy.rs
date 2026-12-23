@@ -53,6 +53,7 @@ pub struct DesktopSettings {
     pub coordinates: Option<&'static str>,
     pub icon_size: u8,
     pub icon_border: u8,
+    pub hidden_groups: crate::structures::HiddenGroups,
     pub header_level: u8,
     pub background: &'static str,
     pub locale: &'static str,
@@ -338,6 +339,13 @@ fn write_view(tx: &mut impl Write, display: Option<ScriptView>) -> std::io::Resu
         tx.write_all(&map.write_threads.to_be_bytes())?;
         for color in map.colors {
             tx.write_all(&color.to_be_bytes())?;
+        }
+        let groups = map.hidden_groups.entries();
+        tx.write_all(&(groups.len() as u32).to_be_bytes())?;
+        for (id, _, enabled) in groups {
+            tx.write_all(&(id.len() as u32).to_be_bytes())?;
+            tx.write_all(id.as_bytes())?;
+            tx.write_all(&[u8::from(enabled)])?;
         }
     }
     Ok(())
