@@ -6,6 +6,26 @@ On Windows, the PowerShell benchmarks now read [peak working set](https://learn.
 
 The current `benchmark.ps1` passes both `-Threads` and `-WriteThreads` to each program in every mode. Earlier versions set the writer count for field edits and chunk exports. Selection and image tests used the applications’ defaults, both four writers on this PC.
 
+## Slab and fence edits after Preview 19
+
+We changed smooth stone and prismarine brick slabs to quartz slabs and oak fences to spruce fences in 1,024 chunks from a [public rust-anvil region](testing.md#public-anvil-fixtures). All three programs changed the requested block names at all 13,816 positions. The final column counts positions that also kept every original property, including slab height, waterlogging and fence connections. The input included 978 double slabs.
+
+| CLI | Median time | Range | Median peak working set | Complete states preserved |
+| --- | ---: | ---: | ---: | ---: |
+| [Rust 6872d8e](https://github.com/vetoul/mca-selector-rust/commit/6872d8ee61b5df02ddb0aa824b597aa7de2c93dd) | 554.1 ms | 544.4 ms – 639.4 ms | 12.3 MiB | 13,816 |
+| Preview 19 | 533.4 ms | 531.8 ms – 656.0 ms | 12.2 MiB | 0 |
+| Java 2.9 | 360.7 s | 343.3 s – 364.5 s | 881.9 MiB | 0 |
+
+These times describe one three-rule edit with different outputs. [Java 2.9](https://github.com/Querz/mcaselector/blob/88884a9b41dc834189eb90a872388fb226d77985/src/main/java/net/querz/mcaselector/version/java_1_18/ChunkFilter_21w43a.java#L148) calls `String.matches` for each rule inside the loop over block positions. [Rust](https://github.com/vetoul/mca-selector-rust/blob/6872d8ee61b5df02ddb0aa824b597aa7de2c93dd/rust/src/blocks.rs#L437) looks up the rule once per palette entry. Other operations have different costs.
+
+Each CLI ran once to warm up and three times for measurement on the same Core i9-14900K Windows PC. We rotated launch order, used one worker and one writer, and timed process launch through exit. Java edited a fresh temporary copy in place. Both packaged Rust CLIs wrote a separate output from identical copies. An independent Python reader checked the target positions after each run. Java used JDK 24.0.2 with a 2 GiB heap limit. An earlier 512 MiB trial timed out during warm-up at 180 seconds and is excluded.
+
+To repeat with Python 3.10+, nbtlib 2.0.4 and NumPy, supply the pinned assets directory and a new CSV path. Run zero contains the warm-ups.
+
+```powershell
+python scripts/benchmark_materials.py $cli $jar $assets materials.csv --previous $preview19
+```
+
 ## Windows Preview 19
 
 We compared the Windows x64 build with Java MCA Selector 2.9 on the same Core i9-14900K and RTX 4090 PC. Each comparison used the same source data and worker counts. The tables report medians except for the 95th percentile (p95). All world edits used temporary copies.
