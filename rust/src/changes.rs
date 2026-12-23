@@ -7,7 +7,7 @@ use crate::query::{compression, duration, timestamp};
 use crate::sections::Sections;
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[path = "biome_edit.rs"]
 mod biome_edit;
@@ -61,7 +61,7 @@ struct Batch {
     blend: bool,
     retrogen: bool,
     clear: Option<Sections>,
-    structures: Vec<String>,
+    structures: HashSet<String>,
 }
 fn flag(v: &str) -> Result<bool> {
     match v.to_ascii_lowercase().as_str() {
@@ -70,17 +70,14 @@ fn flag(v: &str) -> Result<bool> {
         _ => bail!("expected true, false, 1 or 0"),
     }
 }
-fn remove_structures(tags: &mut Tags, names: &[String]) -> bool {
+fn remove_structures(tags: &mut Tags, names: &HashSet<String>) -> bool {
     let mut changed = false;
     for key in ["structures", "Structures"] {
         if let Some(Value::Compound(metadata)) = tags.get_mut(key) {
             for field in ["References", "references", "starts", "Starts"] {
                 if let Some(Value::Compound(records)) = metadata.get_mut(field) {
                     let old = records.len();
-                    records.retain(|id, _| {
-                        let id = id.strip_prefix("minecraft:").unwrap_or(id);
-                        !names.iter().any(|s| s.eq_ignore_ascii_case(id))
-                    });
+                    records.retain(|id, _| !names.contains(crate::structures::canonical_id(id)));
                     changed |= old != records.len();
                 }
             }
@@ -173,10 +170,7 @@ impl Changes {
                 }
                 "deletestructurereference" => {
                     for name in v.split(',') {
-                        let name = name.trim().trim_matches('\'');
-                        ensure!(!name.is_empty(), "missing structure name");
-                        out.structures
-                            .push(name.strip_prefix("minecraft:").unwrap_or(name).to_owned());
+                        out.structures.insert(crate::structures::parse_name(name)?);
                     }
                 }
                 "custom" => {

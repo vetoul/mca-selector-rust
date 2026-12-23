@@ -1,5 +1,5 @@
-//! Display groups from the Java 2.9 structure menu. They only affect markers.
-//! Keep query, import and deletion identities independent of icon aliases.
+//! Java 2.9 registers names for filters and edits separately from icon groups.
+//! A village and a plains village share an icon but have distinct NBT keys.
 use serde::Deserialize;
 use std::{collections::HashMap, sync::LazyLock};
 
@@ -13,6 +13,8 @@ struct Group {
 
 struct Registry {
     groups: Vec<Group>,
+    // Only registered spellings are interchangeable. Custom keys are exact.
+    identities: HashMap<String, String>,
     // A legacy start can belong to multiple menu entries. In particular,
     // Village predates the five biome-specific village types.
     parents: HashMap<String, u64>,
@@ -23,16 +25,32 @@ static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
         .expect("embedded structure registry");
     groups.sort_by(|a, b| a.display.cmp(&b.display));
     assert!(groups.len() <= u64::BITS as usize);
+    let mut identities = HashMap::new();
     let mut parents = HashMap::new();
     for (index, group) in groups.iter_mut().enumerate() {
         let bit = 1_u64 << index;
-        parents.insert(group.name.clone(), bit);
-        for alias in std::mem::take(&mut group.alt) {
-            *parents.entry(super::canonical(&alias)).or_default() |= bit;
+        for name in std::iter::once(group.name.clone()).chain(group.alt.drain(..)) {
+            let lower = name.to_ascii_lowercase();
+            *parents.entry(lower.clone()).or_default() |= bit;
+            if name == lower {
+                identities.insert(format!("minecraft:{name}"), lower.clone());
+            }
+            identities.insert(name, lower);
         }
     }
-    Registry { groups, parents }
+    // Every legacy spelling in this registry has a registered lowercase form.
+    // Don't silently introduce a new spelling if the data changes.
+    assert!(identities.values().all(|id| identities.contains_key(id)));
+    Registry {
+        groups,
+        identities,
+        parents,
+    }
 });
+
+pub(crate) fn canonical_id(name: &str) -> &str {
+    REGISTRY.identities.get(name).map_or(name, String::as_str)
+}
 
 /// Compact during rendering and when comparing live Groovy settings. Both
 /// saved views and the Groovy protocol use names, never registry positions.
@@ -131,6 +149,32 @@ mod tests {
         let menu = text.lines().find_map(|line| line.strip_prefix("GROUPS "));
         assert_eq!(menu, Some(keys.join(" ").as_str()));
 
+        let spellings: std::collections::BTreeMap<_, _> = text
+            .lines()
+            .filter_map(|s| s.strip_prefix("ALIASES "))
+            .map(|row| row.split_once(' ').unwrap())
+            .collect();
+        assert_eq!(spellings.len(), REGISTRY.identities.len() + 9);
+        assert!(
+            REGISTRY
+                .identities
+                .keys()
+                .all(|k| spellings.contains_key(k.as_str()))
+        );
+        for (&name, &expected) in &spellings {
+            let key = canonical_id(name);
+            let matches: Vec<_> = spellings
+                .keys()
+                .copied()
+                .filter(|id| canonical_id(id) == key)
+                .collect();
+            assert_eq!(matches.join(" "), expected, "{name}");
+        }
+        println!(
+            "{} structure name comparisons matched Java 2.9",
+            spellings.len().pow(2)
+        );
+
         let mut none = all;
         for &name in &names {
             none.toggle(name);
@@ -148,10 +192,10 @@ mod tests {
         for row in text.lines().filter_map(|s| s.strip_prefix("ICON ")) {
             let (id, expected) = row.split_once(' ').unwrap();
             assert!(seen.insert(id));
-            let canonical = super::super::canonical(id);
+            let canonical = canonical_id(id);
             let actual: String = views
                 .iter()
-                .map(|g| if g.hides(&canonical) { '0' } else { '1' })
+                .map(|g| if g.hides(canonical) { '0' } else { '1' })
                 .collect();
             assert_eq!(actual, expected, "{id}");
         }
@@ -161,6 +205,25 @@ mod tests {
             seen.len() * views.len()
         );
         Ok(())
+    }
+
+    #[test]
+    fn related_markers_keep_distinct_identities() {
+        for (name, expected) in [
+            ("Village", "village"),
+            ("minecraft:village", "village"),
+            ("VILLAGE", "VILLAGE"),
+            ("minecraft:Village", "minecraft:Village"),
+            ("minecraft:village_snowy", "village_snowy"),
+            ("EndCity", "endcity"),
+            ("minecraft:end_city", "end_city"),
+            ("Mineshaft", "mineshaft"),
+            ("minecraft:mineshaft_mesa", "mineshaft_mesa"),
+            ("mod:Village", "mod:Village"),
+            ("minecraft:unknown", "minecraft:unknown"),
+        ] {
+            assert_eq!(canonical_id(name), expected);
+        }
     }
 
     #[test]

@@ -68,6 +68,83 @@ fn raw(root: &Path, (x, z): Coord) -> Result<Vec<u8>> {
 }
 
 #[test]
+fn structure_filters_and_edits_only_fold_registered_names() -> Result<()> {
+    use mca_selector::{operations::Changes, query::Query};
+
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("src");
+    let out = tmp.path().join("out");
+    let remove = [
+        "mod:Tower",
+        "Tower",
+        "Village",
+        "village",
+        "minecraft:village",
+    ];
+    let keep = [
+        "mod:tower",
+        "mod:TOWER",
+        "tower",
+        "minecraft:tower",
+        "VILLAGE",
+        "minecraft:Village",
+        "minecraft:village_plains",
+    ];
+    let make = |x: i32, keys: &[&str]| {
+        let mut refs = std::collections::HashMap::new();
+        let mut starts = std::collections::HashMap::new();
+        for &key in keys {
+            refs.insert(key.to_owned(), nbt!([L; i64::from(x)]));
+            starts.insert(key.to_owned(), nbt!({"id":key,"opaque":17i16}));
+        }
+        let refs = Value::Compound(refs);
+        let starts = Value::Compound(starts);
+        if x == 0 {
+            nbt!({"DataVersion":2230,"Level":{"xPos":x,"zPos":0,"Structures":{
+                "References":refs,"Starts":starts}}})
+        } else {
+            nbt!({"DataVersion":3465,"xPos":x,"zPos":0,"structures":{
+                "References":refs,"starts":starts}})
+        }
+    };
+    let all = [remove.as_slice(), keep.as_slice()].concat();
+    let chunks = [
+        ((0, 0), make(0, &all)),
+        ((1, 0), make(1, &all)),
+        ((2, 0), make(2, &keep)),
+        ((3, 0), make(3, &remove)),
+    ];
+    let world = fixture(&src, &chunks, None)?;
+    for field in ["Structures", "StructureStarts"] {
+        for (names, expected) in [(&remove[..], [0, 1, 3]), (&keep[..], [0, 1, 2])] {
+            for name in names {
+                let expr = format!(r#"{field} contains "'{name}'""#);
+                let selected = Query::parse(&expr)?.run(&world, None)?;
+                let found: Vec<_> = (0..4).filter(|&x| selected.contains(x, 0)).collect();
+                assert_eq!(found, expected, "{expr}");
+            }
+        }
+    }
+
+    let change = Changes::parse(
+        r#"DeleteStructureReference="'mod:Tower','Tower',Village""#,
+        false,
+    )?;
+    let selected = Query::parse("xPos <= 2")?.run(&world, None)?;
+    apply(&world, &selected, Edit::Change(&change), &out)?;
+    for (at @ (x, _), original) in chunks {
+        let stamp = 100 + x as u32;
+        assert_eq!(read(&src, at)?, (2, stamp, original));
+        if x < 2 {
+            assert_eq!(read(&out, at)?, (2, stamp, make(x, &keep)));
+        } else {
+            assert_eq!(raw(&out, at)?, raw(&src, at)?);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn linked_swap_crosses_regions_and_keeps_stationary_links_and_unknown_tags() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let src = tmp.path().join("src");

@@ -21,23 +21,25 @@ fn fixture(path: &Path, incoming: bool, malformed: bool) -> Result<World> {
     } else {
         nbt!([I;0,-12,0,5,-8,5])
     };
+    // Use genuine legacy / namespaced aliases so the merge must resolve
+    // vanilla spellings while keeping the modded mineshaft separate.
     let starts = if incoming {
-        nbt!({"Mine":{"id":"Mine","ChunkX":0,"ChunkZ":0,"BB":[I;0,-12,0,5,39,5],"Children":[
+        nbt!({"Mineshaft":{"id":"Mineshaft","ChunkX":0,"ChunkZ":0,"BB":[I;0,-12,0,5,39,5],"Children":[
             {"id":"low","BB":bb,"Entrances":[[I;0,-11,0,5,-10,5]],
             "junctions":[{"source_x":1,"source_y":-10,"source_z":2}]},
             {"id":"unselected","BB":[I;1,37,1,4,39,4]}]},
             "Below":{"id":"INVALID"}})
     } else {
-        nbt!({"Mine":{"id":"Mine","ChunkX":-2,"ChunkZ":0,"opaque":42,"BB":[I;-32,18,0,-26,53,6],"Children":[
+        nbt!({"Mineshaft":{"id":"Mineshaft","ChunkX":-2,"ChunkZ":0,"opaque":42,"BB":[I;-32,18,0,-26,53,6],"Children":[
             {"id":"replace","BB":[I;-32,18,0,-26,26,6]},
             {"id":"preserve","BB":[I;-32,49,0,-26,53,6]}]},
-            "House":{"id":"House","BB":[I;-32,17,0,-30,24,2]},
+            "Village":{"id":"Village","BB":[I;-32,17,0,-30,24,2]},
             "Broken":{"id":"INVALID"}})
     };
     let refs = if incoming {
-        nbt!({"minecraft:mine":[L;0i64,777i64,0i64],"mod:Mine":[L;0i64],"Below":[L;0i64]})
+        nbt!({"minecraft:mineshaft":[L;0i64,777i64,0i64],"mod:Mineshaft":[L;0i64],"Below":[L;0i64]})
     } else {
-        nbt!({"Mine":[L;91i64],"minecraft:house":[L;4294967294i64,91i64]})
+        nbt!({"Mineshaft":[L;91i64],"minecraft:village":[L;4294967294i64,91i64]})
     };
     for i in 0..2 {
         let structures = if i == 0 {
@@ -95,10 +97,10 @@ fn merges_vertical_structure_pieces_and_prunes_missing_sources() -> Result<()> {
     merge(&src, &dst, &out, &all)?;
     let tag = read(&out, 30)?;
     let starts = get(&tag, "starts").unwrap();
-    assert_eq!(get(starts, "House"), None);
+    assert_eq!(get(starts, "Village"), None);
     assert_eq!(get(starts, "Below"), None);
     assert_eq!(get(starts, "Broken"), Some(&nbt!({"id":"INVALID"})));
-    let mine = get(starts, "Mine").unwrap();
+    let mine = get(starts, "Mineshaft").unwrap();
     assert_eq!(get(mine, "opaque"), Some(&Value::Int(42)));
     assert_eq!(get(mine, "BB"), Some(&nbt!([I;-32,20,0,-26,53,6])));
     assert_eq!(
@@ -111,13 +113,13 @@ fn merges_vertical_structure_pieces_and_prunes_missing_sources() -> Result<()> {
     );
     let related = read(&out, 31)?;
     let refs = get(&related, "References").unwrap();
-    assert_eq!(get(refs, "Mine"), Some(&nbt!([L;91i64,4294967294i64])));
-    assert_eq!(get(refs, "minecraft:mine"), None);
+    assert_eq!(get(refs, "Mineshaft"), Some(&nbt!([L;91i64,4294967294i64])));
+    assert_eq!(get(refs, "minecraft:mineshaft"), None);
     assert_eq!(
-        get(refs, "mod:Mine"),
+        get(refs, "mod:Mineshaft"),
         Some(&Value::LongArray(fastnbt::LongArray::new(vec![])))
     );
-    assert_eq!(get(refs, "minecraft:house"), Some(&nbt!([L; 91i64])));
+    assert_eq!(get(refs, "minecraft:village"), Some(&nbt!([L; 91i64])));
     let mut part = Selection::default();
     part.set(1, 0, true);
     let restricted = base.join("neighbor");
@@ -126,10 +128,10 @@ fn merges_vertical_structure_pieces_and_prunes_missing_sources() -> Result<()> {
     let neighbor = read(&restricted, 31)?;
     let refs = get(&neighbor, "References").unwrap();
     assert_eq!(
-        get(refs, "minecraft:house"),
+        get(refs, "minecraft:village"),
         Some(&nbt!([L;4294967294i64,91i64]))
     );
-    assert_eq!(get(refs, "Mine"), Some(&nbt!([L; 91i64])));
+    assert_eq!(get(refs, "Mineshaft"), Some(&nbt!([L; 91i64])));
     Ok(())
 }
 
@@ -194,12 +196,15 @@ fn update_neighbors_only_for_pieces_that_survive_the_section_cut() -> Result<()>
         } else {
             nbt!([L; 91i64])
         };
-        let houses = if removed {
+        let villages = if removed {
             nbt!([L; 91i64])
         } else {
             nbt!([L;start,91i64])
         };
-        assert_eq!(*refs, nbt!({"Mine":mines, "minecraft:house":houses}));
+        assert_eq!(
+            *refs,
+            nbt!({"Mineshaft":mines, "minecraft:village":villages})
+        );
     }
     Ok(())
 }

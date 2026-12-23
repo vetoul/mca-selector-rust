@@ -20,10 +20,19 @@ from validate_anvil import parse, records
 from validate_references import packed
 from validate_scripts import canonical
 
-KEYS = ("minecraft:village", "mod:ruin", "minecraft:fortress")
+# Keep the number of keys fixed so changing spellings doesn't change the
+# generated positions, selection or link graph. Imports use the same sets.
+KEY_SETS = (
+    ("minecraft:village", "mod:ruin", "minecraft:fortress"),
+    ("Mine", "mine", "minecraft:mine"),
+    ("mod:tower", "mod:Tower", "mod:TOWER"),
+    ("minecraft:village", "minecraft:village_plains", "minecraft:village_desert"),
+    ("minecraft:mineshaft", "minecraft:mineshaft_mesa", "mod:mineshaft"),
+)
 
 
 def fixture(root, rng, case):
+    keys = KEY_SETS[case % len(KEY_SETS)]
     a = rng.choice([-32, -1, 0, 31, 32]), rng.choice([-33, -1, 0, 1, 31])
     b = a[0] + rng.choice([1, 2, 5, 9, 16, 17, 45, 70]), a[1] + rng.randint(-4, 4)
     swap = {a: b, b: a}
@@ -34,13 +43,13 @@ def fixture(root, rng, case):
     points = sorted(points)
     deleted = set(swap) | {p for p in points if rng.random() < (case % 5) * 0.06}
     targets = sorted(deleted)
-    starts = {(p, k) for p in swap for k in KEYS if rng.random() < 0.72}
+    starts = {(p, k) for p in swap for k in keys if rng.random() < 0.72}
     links = set()
     files = defaultdict(lambda: bytearray(8192))
     for i, p in enumerate(points):
         x, z = p
         refs = nbt.Compound()
-        for key in KEYS:
+        for key in keys:
             coords = {s for s in swap if rng.random() < 0.22}
             if rng.random() < 0.15:
                 coords.add((x + 100, z))
@@ -52,7 +61,7 @@ def fixture(root, rng, case):
         structures = nbt.Compound(References=refs)
         if p in swap:
             structures["starts"] = nbt.Compound({
-                k: nbt.Compound(id=nbt.String(k if (p, k) in starts else "INVALID")) for k in KEYS
+                k: nbt.Compound(id=nbt.String(k if (p, k) in starts else "INVALID")) for k in keys
             })
         chunk = nbt.File({"xPos": nbt.Int(x), "zPos": nbt.Int(z), "structures": structures,
                           "opaque": nbt.String(f"térrain {i}"), "flag": nbt.Byte(7)}, root_name="named")

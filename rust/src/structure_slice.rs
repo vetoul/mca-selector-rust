@@ -395,11 +395,34 @@ mod tests {
     use fastnbt::nbt;
 
     #[test]
+    fn merge_preserves_unregistered_case_and_namespace_variants() -> Result<()> {
+        let Value::Compound(mut src) = nbt!({"structures":{"References":{
+            "Mine":[L;1i64], "minecraft:mine":[L;2i64], "mine":[L;4i64]
+        }}}) else {
+            unreachable!()
+        };
+        let Value::Compound(mut dst) = nbt!({"structures":{"References":{
+            "mine":[L;3i64], "MINE":[L;5i64]
+        }}}) else {
+            unreachable!()
+        };
+        merge(&mut src, &mut dst, &mut SectionEdits::default())?;
+        assert_eq!(
+            Value::Compound(dst),
+            nbt!({"structures":{"References":{
+                "Mine":[L;1i64], "minecraft:mine":[L;2i64],
+                "mine":[L;3i64,4i64], "MINE":[L;5i64]
+            }}})
+        );
+        Ok(())
+    }
+
+    #[test]
     fn do_not_choose_between_conflicting_structure_spellings() {
         let duplicates = nbt!({"structures":{"References":{
-            "Mine":[L;1i64], "minecraft:mine":[L;2i64]
+            "Mineshaft":[L;1i64], "minecraft:mineshaft":[L;2i64]
         }}});
-        let single = nbt!({"structures":{"References":{"mine":[L;3i64]}}});
+        let single = nbt!({"structures":{"References":{"mineshaft":[L;3i64]}}});
         for (source, destination) in [(duplicates.clone(), single.clone()), (single, duplicates)] {
             let (Value::Compound(mut src), Value::Compound(mut dst)) = (source, destination) else {
                 unreachable!()

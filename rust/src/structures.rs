@@ -1,8 +1,9 @@
 //! Reference arrays describe a structure's footprint. Starts describe the
 //! individual points to mark on the map. Decode only the requested subtree.
-#[path = "marker_groups.rs"]
-mod marker_groups;
-pub use marker_groups::HiddenGroups;
+#[path = "structure_registry.rs"]
+mod registry;
+pub use registry::HiddenGroups;
+pub(crate) use registry::canonical_id;
 #[path = "structure_selection.rs"]
 mod selection;
 pub use selection::{Coverage, StructureRule, include_connected};
@@ -96,12 +97,20 @@ pub(crate) fn repair_references(
 }
 
 pub(crate) fn canonical(name: &str) -> String {
-    let name = name.strip_prefix("minecraft:").unwrap_or(name);
-    if name.contains(':') {
-        name.into()
+    canonical_id(name).to_owned()
+}
+
+pub(crate) fn parse_name(name: &str) -> Result<String> {
+    let name = name.trim();
+    let name = if name.starts_with('\'') || name.ends_with('\'') {
+        name.strip_prefix('\'')
+            .and_then(|s| s.strip_suffix('\''))
+            .context("unmatched quote in structure name")?
     } else {
-        name.to_ascii_lowercase()
-    }
+        name
+    };
+    ensure!(!name.is_empty(), "missing structure name");
+    Ok(canonical(name))
 }
 
 pub(crate) fn references(data: &[u8]) -> Result<HashSet<String>> {

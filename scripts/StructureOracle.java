@@ -1,4 +1,4 @@
-// Compare menu filters against the unmodified Java 2.9 structure registry.
+// Compare name matching and menu filters against the Java 2.9 structure registry.
 import com.google.gson.JsonParser;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
@@ -46,6 +46,17 @@ public final class StructureOracle {
                     }
                 }
                 System.out.println("ICON " + name + " " + states);
+            }
+            // Icon parents are not aliases for filtering or removing references.
+            var spellings = new TreeSet<>(names);
+            for (String name : names) {
+                if (name.startsWith("minecraft:")) spellings.add(name.substring(10));
+            }
+            spellings.addAll(java.util.List.of("Village", "VILLAGE", "minecraft:Village",
+                    "Tower", "tower", "minecraft:tower", "mod:Tower", "mod:tower", "mod:TOWER"));
+            for (String name : spellings) {
+                var matches = new TreeSet<>(StructureRegistry.getAlts(name));
+                System.out.println("ALIASES " + name + " " + String.join(" ", matches));
             }
             code = 0;
         } catch (Throwable error) {

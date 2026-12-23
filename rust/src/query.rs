@@ -266,17 +266,17 @@ impl Test {
                     None => Test::Names(field, op, vec![name.to_owned()]),
                 })
             }
-            "palette" | "biome" | "status" | "entities" | "structures" | "structurestarts" => {
+            "structures" | "structurestarts" => {
+                let names = value
+                    .split(',')
+                    .map(crate::structures::parse_name)
+                    .collect::<Result<_>>()?;
+                Ok(Test::Names(field, op, names))
+            }
+            "palette" | "biome" | "status" | "entities" => {
                 let names: Vec<_> = value
                     .split(',')
-                    .map(|n| {
-                        let value = short(n.trim().trim_matches('\''));
-                        if matches!(field.as_str(), "structures" | "structurestarts") {
-                            crate::structures::canonical(value)
-                        } else {
-                            value.to_owned()
-                        }
-                    })
+                    .map(|n| short(n.trim().trim_matches('\'')).to_owned())
                     .collect();
                 ensure!(names.iter().all(|n| !n.is_empty()), "empty name");
                 if field == "status"
