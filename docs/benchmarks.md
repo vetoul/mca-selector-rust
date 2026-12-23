@@ -6,6 +6,19 @@ On Windows, the PowerShell benchmarks now read [peak working set](https://learn.
 
 The current `benchmark.ps1` passes both `-Threads` and `-WriteThreads` to each program in every mode. Earlier versions set the writer count for field edits and chunk exports. Selection and image tests used the applications’ defaults, both four writers on this PC.
 
+## Editing long scripts after Preview 20
+
+Undo now stores only the text needed to reverse each change. On a 63,000-byte field of repeated `界` characters, 64 backspaces left 192 bytes of text in the undo history. The [previous implementation](https://github.com/vetoul/mca-selector-rust/commit/f061f75) kept 1,005,336 bytes and only 16 undo steps. These counts exclude allocator and bookkeeping overhead.
+
+| Field and operation | Previous | Current |
+| --- | ---: | ---: |
+| 64,000 ASCII characters, append one character | 11.36 µs | 0.04 µs |
+| 21,000 Chinese characters, backspace at end | 8.49 µs | 0.17 µs |
+| 21,000 Chinese characters, backspace in middle | 19.99 µs | 1.94 µs |
+| 120 ASCII characters, backspace at end | 0.08 µs | 0.09 µs |
+
+These are buffer operations on Windows, excluding event delivery, highlighting and painting. A single optimized Rust harness alternated both implementations for 20 rounds after warmup. The table shows median time per edit over batches of 20 fields with 64 edits each, or 250 fields with 48 edits for the short case. Each field reserved space for the appended characters. The harness checked the resulting length and exercised undo outside the timed interval.
+
 ## Finding dimensions after Preview 20
 
 These Windows medians cover only the time to list dimensions. The [optimized Rust build](https://github.com/vetoul/mca-selector-rust/commit/9908bcf), Java 2.9 and [patched Java](https://github.com/Querz/mcaselector/pull/649) returned the same folder names on every run.

@@ -121,7 +121,7 @@ On Windows, **Check for updates** requests the public list of releases from GitH
 
 ## Edit text
 
-Click a field to select its contents. Click again to place the caret, double-click a word or drag to select a range. Ctrl+Left and Ctrl+Right move by word. Hold Shift to extend the selection. Ctrl+Z and Ctrl+Y undo or redo typing within the field. Esc restores the original text.
+Click a field to select its contents. Click again to place the caret, double-click a word or drag to select a range. Ctrl+Left and Ctrl+Right move by word. Hold Shift to extend the selection. Ctrl+Z and Ctrl+Y undo or redo typing within the field. Each direction retains up to 64 edits and 1 MiB of replacement text. A completed input method composition counts as one edit. Esc restores the original text.
 
 In a filter, change command, field value or overlay script, press **Shift+Enter** for a new line. Enter keeps its usual action, which can run the filter or apply an overlay. The active field shows up to six lines. Use ↑ and ↓ to move between lines, Home and End for the current line, or Ctrl+Home and Ctrl+End for the entire field. Hold Shift while moving to select across lines.
 

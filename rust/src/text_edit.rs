@@ -81,32 +81,58 @@ pub(super) fn utf16(text: &str, range: Range<usize>) -> Range<usize> {
     start..start + text[range].encode_utf16().count()
 }
 
-struct Snapshot {
-    value: String,
+// Restore only the text displaced by this change. A typed character
+// needs an empty replacement and its byte range in the new value.
+struct Edit {
+    range: Range<usize>,
+    restore: Box<str>,
     caret: Caret,
+}
+
+impl Edit {
+    fn inverse(value: &str, range: Range<usize>, inserted: usize, caret: Caret) -> Self {
+        Self {
+            range: range.start..range.start + inserted,
+            restore: value[range].into(),
+            caret,
+        }
+    }
+
+    fn compose(&mut self, value: &str, range: &Range<usize>, inserted: usize) {
+        // A native pre-edit can move or grow beyond the previous mark.
+        // Only the text outside the old range still comes from the original.
+        let start = self.range.start.min(range.start);
+        let end = self.range.end.max(range.end);
+        if start < self.range.start || end > self.range.end {
+            let prefix = &value[start..self.range.start];
+            let suffix = &value[self.range.end..end];
+            self.restore = [prefix, &self.restore, suffix].concat().into_boxed_str();
+        }
+        self.range = start..end - range.len() + inserted;
+    }
 }
 
 #[derive(Default)]
 struct History {
-    entries: VecDeque<Snapshot>,
+    entries: VecDeque<Edit>,
     bytes: usize,
 }
 
 impl History {
-    fn push(&mut self, value: String, caret: Caret) {
-        self.bytes += value.len();
-        self.entries.push_back(Snapshot { value, caret });
+    fn push(&mut self, edit: Edit) {
+        self.bytes += edit.restore.len();
+        self.entries.push_back(edit);
         // Limit a long pasted script independently from ordinary short inputs.
         while self.entries.len() > 64 || self.bytes > 1024 * 1024 {
             let Some(item) = self.entries.pop_front() else {
                 break;
             };
-            self.bytes -= item.value.len();
+            self.bytes -= item.restore.len();
         }
     }
-    fn pop(&mut self) -> Option<Snapshot> {
+    fn pop(&mut self) -> Option<Edit> {
         let step = self.entries.pop_back()?;
-        self.bytes -= step.value.len();
+        self.bytes -= step.restore.len();
         Some(step)
     }
 }
@@ -115,6 +141,7 @@ impl History {
 pub(super) struct Buffer {
     pub caret: Caret,
     pub marked: Option<Range<usize>>,
+    composing: Option<Edit>,
     undo: History,
     redo: History,
 }
@@ -126,16 +153,29 @@ impl Buffer {
             ..Self::default()
         }
     }
+    pub fn unmark(&mut self) {
+        self.marked = None;
+        if let Some(edit) = self.composing.take() {
+            self.undo.push(edit);
+        }
+    }
+
     pub fn history(&mut self, value: &mut String, forward: bool) {
+        self.unmark();
         let (from, to) = if forward {
             (&mut self.redo, &mut self.undo)
         } else {
             (&mut self.undo, &mut self.redo)
         };
         if let Some(step) = from.pop() {
-            to.push(std::mem::replace(value, step.value), self.caret);
+            to.push(Edit::inverse(
+                value,
+                step.range.clone(),
+                step.restore.len(),
+                self.caret,
+            ));
+            value.replace_range(step.range, &step.restore);
             self.caret = step.caret;
-            self.marked = None;
         }
     }
     pub fn delete(&mut self, value: &mut String, left: bool, word: bool) {
@@ -149,14 +189,20 @@ impl Buffer {
     fn replace(&mut self, value: &mut String, range: Range<usize>, text: &str, compose: bool) {
         // Consecutive pre-edits and the final IME commit undo as a single edit.
         if value[range.clone()] != *text {
-            if self.marked.is_none() {
-                self.undo.push(value.clone(), self.caret);
+            if let Some(edit) = &mut self.composing {
+                edit.compose(value, &range, text.len());
+            } else {
+                self.composing = Some(Edit::inverse(value, range.clone(), text.len(), self.caret));
                 self.redo = History::default();
             }
             value.replace_range(range.clone(), text);
         }
         let end = range.start + text.len();
-        self.marked = (compose && !text.is_empty()).then_some(range.start..end);
+        if compose && !text.is_empty() {
+            self.marked = Some(range.start..end);
+        } else {
+            self.unmark();
+        }
         self.caret.go(end, false);
     }
     pub fn insert(
@@ -173,25 +219,31 @@ impl Buffer {
             .or_else(|| self.marked.clone())
             .unwrap_or_else(|| self.caret.range());
         let limit = if multiline { 65544 } else { 4096 };
-        let kept = value[..target.start].chars().count() + value[target.end..].chars().count();
-        let mut fragment = String::new();
-        for (i, c) in input
-            .chars()
-            .filter(|c| !c.is_control() || (multiline && matches!(c, '\r' | '\n' | '\t')))
-            .enumerate()
+        let allowed = |c: char| !c.is_control() || (multiline && matches!(c, '\r' | '\n' | '\t'));
+        // The byte count bounds the number of characters. For normal typing
+        // we can borrow the input without walking the rest of the document.
+        let mut filtered = String::new();
+        let fragment = if value.len() - target.len() + input.len() <= limit
+            && input.chars().all(allowed)
         {
-            if kept + i >= limit {
-                return Err(limit);
+            input
+        } else {
+            let kept = value[..target.start].chars().count() + value[target.end..].chars().count();
+            for (i, c) in input.chars().filter(|&c| allowed(c)).enumerate() {
+                if kept + i >= limit {
+                    return Err(limit);
+                }
+                filtered.push(c);
             }
-            fragment.push(c);
-        }
+            filtered.as_str()
+        };
         if fragment.is_empty() && !input.is_empty() {
             return Ok(());
         }
         let start = target.start;
-        self.replace(value, target, &fragment, compose);
+        self.replace(value, target, fragment, compose);
         if compose && let Some(units) = selection {
-            let local = bytes(&fragment, units);
+            let local = bytes(fragment, units);
             self.caret = Caret::select(start + local.start..start + local.end);
         }
         Ok(())
@@ -315,19 +367,129 @@ mod tests {
     }
 
     #[test]
+    fn character_limits_allow_utf8_and_reject_the_entire_overflowing_edit() {
+        for (multiline, limit) in [(false, 4096), (true, 65544)] {
+            let mut text = "a".repeat(limit - 1);
+            let mut buffer = Buffer::default();
+            buffer.caret.go(text.len(), false);
+            buffer
+                .insert(&mut text, None, "🌊", multiline, false, None)
+                .unwrap();
+            assert!(text.ends_with('🌊'));
+            assert_eq!(
+                buffer.insert(&mut text, None, "x", multiline, false, None),
+                Err(limit)
+            );
+            assert_eq!(buffer.undo.entries.len(), 1);
+            assert_eq!(buffer.undo.bytes, 0);
+            buffer.caret = Caret::select(limit - 1..text.len());
+            buffer
+                .insert(&mut text, None, "\0界", multiline, false, None)
+                .unwrap();
+            assert!(text.ends_with('界'));
+            buffer.history(&mut text, false);
+            assert!(text.ends_with('🌊'));
+            assert_eq!(&text[buffer.caret.range()], "🌊");
+        }
+    }
+
+    #[test]
+    fn retargeted_composition_undo_and_redo_cover_all_relative_ranges() {
+        let original = "a界🌊c";
+        for left in 0..=4 {
+            for right in left..=4 {
+                let mut start = original.to_owned();
+                let at = |s: &str, n| s.char_indices().nth(n).map_or(s.len(), |(i, _)| i);
+                let range = at(original, left)..at(original, right);
+                let units = utf16(original, range.clone());
+                start.replace_range(range, "星x");
+                for a in 0..=start.chars().count() {
+                    for b in a..=start.chars().count() {
+                        let range = at(&start, a)..at(&start, b);
+                        let next = utf16(&start, range.clone());
+                        let mut expected = start.clone();
+                        expected.replace_range(range, "🐝");
+                        let mut text = original.to_owned();
+                        let mut buf = Buffer::default();
+                        buf.insert(&mut text, Some(units.clone()), "星x", true, true, None)
+                            .unwrap();
+                        buf.insert(&mut text, Some(next), "🐝", true, false, None)
+                            .unwrap();
+                        assert_eq!(text, expected);
+                        buf.history(&mut text, false);
+                        assert_eq!(text, original);
+                        buf.history(&mut text, true);
+                        assert_eq!(text, expected);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn editing_history_is_bounded_by_bytes_and_count() {
         let mut buf = Buffer::default();
         let mut text = "界".repeat(65500);
-        for _ in 0..20 {
+        for _ in 0..100 {
             buf.delete(&mut text, false, false);
         }
-        assert!(buf.undo.bytes <= 1024 * 1024);
-        assert!(buf.undo.entries.len() < 10);
-        let mut small = "q".repeat(128);
-        let mut tiny = Buffer::default();
-        for _ in 0..100 {
-            tiny.delete(&mut small, false, false);
+        assert_eq!(buf.undo.entries.len(), 64);
+        assert_eq!(buf.undo.bytes, 64 * "界".len());
+        for _ in 0..64 {
+            buf.history(&mut text, false);
         }
-        assert_eq!(tiny.undo.entries.len(), 64);
+        assert_eq!(text, "界".repeat(65500 - 36));
+        assert_eq!(buf.redo.bytes, 0);
+        for _ in 0..64 {
+            buf.history(&mut text, true);
+        }
+        assert_eq!(text, "界".repeat(65500 - 100));
+
+        // Whole-field pastes still obey the independent byte limit.
+        for ch in 'a'..='z' {
+            buf.caret = Caret::select(0..text.len());
+            let input = format!("{ch}{}", "界".repeat(65500));
+            buf.insert(&mut text, None, &input, true, false, None)
+                .unwrap();
+        }
+        assert_eq!(buf.undo.entries.len(), 5);
+        assert!(buf.undo.bytes <= 1024 * 1024);
+        for _ in 0..6 {
+            buf.history(&mut text, false);
+        }
+        assert!(text.starts_with('u'));
+        assert!(buf.undo.entries.is_empty());
+    }
+
+    #[test]
+    fn composition_can_move_and_begin_with_an_unchanged_preedit() {
+        let mut buf = Buffer::default();
+        let mut text = "🌊abc".to_string();
+        buf.insert(&mut text, Some(2..3), "a", true, true, Some(0..1))
+            .unwrap();
+        buf.insert(&mut text, None, "雪", true, true, None).unwrap();
+        buf.insert(&mut text, Some(4..5), "星", true, false, None)
+            .unwrap();
+        assert_eq!(text, "🌊雪b星");
+        let end = buf.caret;
+        buf.history(&mut text, false);
+        assert_eq!(text, "🌊abc");
+        assert_eq!(buf.caret.range(), 4..5);
+        assert!(buf.undo.entries.is_empty());
+        buf.history(&mut text, true);
+        assert_eq!((text.as_str(), buf.caret), ("🌊雪b星", end));
+        let original = Caret {
+            anchor: text.len(),
+            head: 4,
+        };
+        buf.caret = original;
+        buf.insert(&mut text, Some(0..2), "月", true, true, None)
+            .unwrap();
+        buf.unmark();
+        buf.insert(&mut text, None, "!", true, false, None).unwrap();
+        buf.history(&mut text, false);
+        assert_eq!(text, "月雪b星");
+        buf.history(&mut text, false);
+        assert_eq!((text.as_str(), buf.caret), ("🌊雪b星", original));
     }
 }

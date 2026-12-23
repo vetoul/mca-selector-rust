@@ -312,7 +312,7 @@ impl Studio {
         if let Some(edit) = self.editing.as_mut() {
             edit.column = None;
             edit.buffer.caret = caret;
-            edit.buffer.marked = None;
+            edit.buffer.unmark();
             edit.dragging = e.click_count == 1;
         }
         win.notify_text_selection_changed(&self.focus);

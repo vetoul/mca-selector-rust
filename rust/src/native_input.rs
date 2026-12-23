@@ -87,7 +87,7 @@ impl EntityInputHandler for Studio {
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(edit) = &mut self.editing {
-            edit.buffer.marked = None;
+            edit.buffer.unmark();
             cx.notify();
         }
     }
