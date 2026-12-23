@@ -276,11 +276,17 @@ impl Test {
                 Ok(Test::Names(field, op, names))
             }
             "palette" | "biome" | "status" | "entities" => {
-                let names: Vec<_> = value
+                let names = value
                     .split(',')
-                    .map(|n| short(n.trim().trim_matches('\'')).to_owned())
-                    .collect();
-                ensure!(names.iter().all(|n| !n.is_empty()), "empty name");
+                    .map(|n| {
+                        let name = n.trim().trim_matches('\'');
+                        let path = short(name);
+                        ensure!(!path.is_empty(), "empty name");
+                        // Keep the namespace until biome ID parsing can
+                        // distinguish a name like minecraft:3 from ID 3.
+                        Ok(if field == "biome" { name } else { path }.to_owned())
+                    })
+                    .collect::<Result<Vec<_>>>()?;
                 if field == "status"
                     && let Some(stages) = index::Stages::aliases(op, &names)
                 {

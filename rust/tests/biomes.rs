@@ -648,6 +648,54 @@ fn selective_palette_queries_match_full_nbt_across_formats() -> Result<()> {
 }
 
 #[test]
+fn qualified_numeric_biome_paths_do_not_select_unrelated_terrain() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut input = numeric(3).to_vec();
+    input.extend([
+        palette(2837, "minecraft:mountains"),
+        palette(3465, "minecraft:windswept_hills"),
+        palette(3465, "minecraft:3"),
+        palette(3465, "mod:3"),
+        palette(3465, "minecraft:plains"),
+    ]);
+    let world = write(&tmp.path().join("original"), &input)?;
+    let mut occupied = Selection::default();
+    for x in 0..input.len() as i32 {
+        occupied.set(x, 0, true);
+    }
+    for (filter, slots) in [
+        ("Biome contains 3", &[0, 1, 2, 3][..]),
+        (r#"Biome contains "'3'""#, &[0, 1, 2, 3]),
+        (r#"Biome contains "'minecraft:3'""#, &[4]),
+        ("Biome = minecraft:3", &[4]),
+        ("Biome != minecraft:3", &[0, 1, 2, 3, 5, 6]),
+        ("Biome !contains minecraft:3", &[0, 1, 2, 3, 5, 6]),
+        (r#"Biome intersects "minecraft:3,mod:3""#, &[4, 5]),
+        (r#"Biome intersects "minecraft:3,3""#, &[0, 1, 2, 3, 4]),
+        (r#"Biome contains "minecraft:3,3""#, &[]),
+        ("Biome = minecraft:plains", &[6]),
+    ] {
+        let mut wanted = Selection::default();
+        for &x in slots {
+            wanted.set(x, 0, true);
+        }
+        for suffix in [
+            "",
+            " AND #TileEntities >= 0",
+            r#" AND Custom = "return true""#,
+        ] {
+            let query = format!("({filter}){suffix}");
+            assert_eq!(
+                Query::parse(&query)?.run(&world, Some(&occupied))?,
+                wanted,
+                "{query}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn pre_flattening_biome_names_are_local_to_numeric_storage() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let mut input = numeric(1).to_vec();

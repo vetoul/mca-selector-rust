@@ -203,16 +203,16 @@ pub(crate) fn named_biome(path: &str) -> Option<(&'static str, i32)> {
 }
 
 pub fn biome_id(name: &str) -> Option<i32> {
-    let name = name.strip_prefix("minecraft:").unwrap_or(name);
-    name.parse()
-        .ok()
-        .or_else(|| REGISTRY.biomes.get(name).copied())
+    name.parse().ok().or_else(|| {
+        let path = name.strip_prefix("minecraft:").unwrap_or(name);
+        named_biome(path).map(|(_, id)| id)
+    })
 }
 
 pub fn palette_biome(name: &str, version: i64) -> Option<&str> {
     match name.parse() {
         Ok(id) => biome_name(id, version),
-        Err(_) => Some(name),
+        Err(_) => Some(name.strip_prefix("minecraft:").unwrap_or(name)),
     }
 }
 
