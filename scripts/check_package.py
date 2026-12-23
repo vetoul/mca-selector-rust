@@ -141,7 +141,9 @@ def smoke_test(tested, version):
 
 def check(archive, tested):
     package = tomllib.loads((REPO / "rust/Cargo.toml").read_text(encoding="utf8"))["package"]
-    tag = "v" + package["version"]
+    # Only the public README links use the base release. The executables
+    # must report their full development version in the smoke tests.
+    tag = "v" + package["version"].removesuffix("+dev")
     with zipfile.ZipFile(archive) as z:
         names = z.namelist()
         require(len(set(names)) == len(names), "Duplicate files in ZIP")
@@ -169,7 +171,7 @@ def check(archive, tested):
         for url in (f"download/{tag}/{archive.name}", f"tag/{tag}"):
             require(f"]({RELEASES}{url})" in guides["README.md"], f"README missing {url}")
         links = check_links(guides, files)
-    print(f"{tag} verified {len(files)} files, {len(guides)} guides and {links} local links")
+    print(f"v{package['version']} verified {len(files)} files, {len(guides)} guides and {links} local links")
     print(archive.name, hashlib.sha256(archive.read_bytes()).hexdigest())
     return package["version"]
 
