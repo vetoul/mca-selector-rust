@@ -219,10 +219,14 @@ class VanillaCheck {
         }
     }
 
-    private Map<BlockPos, CompoundTag> inspect(Path expected, SerializableChunkData chunk, int version)
-        throws IOException {
+    private static Map<String, String> properties(BlockState state) {
+        Map<String, String> props = new HashMap<>();
+        for (var key : state.getProperties()) props.put(key.getName(), property(state, key));
+        return props;
+    }
+
+    private static Map<BlockPos, BlockState> states(Path expected, SerializableChunkData chunk) throws IOException {
         Map<BlockPos, BlockState> states = new HashMap<>();
-        int beds = 0;
         for (String row : Files.readAllLines(expected)) {
             String[] fields = row.split("\\t");
             int x = Integer.parseInt(fields[0]), y = Integer.parseInt(fields[1]), z = Integer.parseInt(fields[2]);
@@ -230,15 +234,41 @@ class VanillaCheck {
             var section = chunk.sectionData().stream().filter(s -> s.y() == (y >> 4)).findFirst().orElseThrow();
             var state = section.chunkSection().getBlockState(x & 15, y & 15, z & 15);
             check(BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString().equals(fields[3]), row + " got " + state);
-            Map<String, String> props = new HashMap<>();
-            for (var key : state.getProperties()) props.put(key.getName(), property(state, key));
+            var props = properties(state);
             for (int i = 4; i < fields.length; i++) {
                 String[] pair = fields[i].split("=");
                 check(pair[1].equals(props.get(pair[0])), row + " got " + state);
             }
-            if (fields[3].endsWith("_bed")) beds++;
             check(states.put(pos, state) == null, pos);
         }
+        return states;
+    }
+
+    private void verifyMaterials(Path root) throws IOException {
+        var control = states(root.resolve("before.tsv"), read(root.resolve("control"), true));
+        var expected = root.resolve("after.tsv");
+        var chunk = read(root.resolve("edited/region"), true);
+        var edited = states(expected, chunk);
+        check(control.keySet().equals(edited.keySet()), root);
+        for (var pos : control.keySet()) {
+            var before = control.get(pos);
+            var after = edited.get(pos);
+            check(properties(before).equals(properties(after)), root + " " + pos + " " + before + " -> " + after);
+        }
+        check(chunk.blockEntities().isEmpty(), root);
+        var resaved = Files.createDirectory(root.resolve("resaved"));
+        try (var file = region(resaved); var output = file.getChunkDataOutputStream(origin)) {
+            NbtIo.write(chunk.write(), output);
+        }
+        check(edited.equals(states(expected, read(resaved, false))), root);
+        System.out.println("Verified " + root + " with " + edited.size() + " material changes and a second save");
+    }
+
+    private Map<BlockPos, CompoundTag> inspect(Path expected, SerializableChunkData chunk, int version)
+        throws IOException {
+        var states = states(expected, chunk);
+        long beds = states.values().stream()
+            .filter(s -> BuiltInRegistries.BLOCK.getKey(s.getBlock()).getPath().endsWith("_bed")).count();
         Map<BlockPos, CompoundTag> live = new HashMap<>();
         for (var tag : chunk.blockEntities()) {
             var pos = BlockEntity.getPosFromTag(origin, tag);
@@ -589,9 +619,10 @@ class VanillaCheck {
             test.verifyListeners(Path.of("shift"), new Vec3(93.5, 93.25, 74.75));
             System.out.println("Minecraft decoded copied and shifted memories, anger, listeners, impact positions, trades and trial spawners");
             for (String sample : args) {
-                check(sample.matches("(shulkers|chests|mounted|air)-[0-9]{4}"), sample);
+                check(sample.matches("(shulkers|chests|mounted|materials|air)-[0-9]{4}"), sample);
                 int version = Integer.parseInt(sample.split("-")[1]);
                 if (sample.startsWith("air-")) test.verifyAir(Path.of(sample), version);
+                else if (sample.startsWith("materials-")) test.verifyMaterials(Path.of(sample));
                 else test.verify(Path.of(sample), version);
             }
             test.generateHeights();
