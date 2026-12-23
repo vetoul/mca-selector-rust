@@ -2,7 +2,7 @@
 
 A native Windows map editor for **Minecraft Java Edition**. Find chunks on a terrain map, filter them by block, biome or activity, and export a selection or save an edited copy of your world.
 
-**[Download for Windows x64](https://github.com/vetoul/mca-selector-rust/releases/download/v0.1.0-preview.18/MCA-Selector-Windows-x64.zip)** · [Release notes](https://github.com/vetoul/mca-selector-rust/releases/tag/v0.1.0-preview.18) · [User guide](docs/desktop.md)
+**[Download Preview 19 for Windows x64](https://github.com/vetoul/mca-selector-rust/releases/download/v0.1.0-preview.19/MCA-Selector-Windows-x64.zip)** · [Release notes](https://github.com/vetoul/mca-selector-rust/releases/tag/v0.1.0-preview.19) · [User guide](docs/desktop.md)
 
 ## Try it
 
@@ -11,7 +11,7 @@ A native Windows map editor for **Minecraft Java Edition**. Find chunks on a ter
 3. Drag to select chunks, or run the default `InhabitedTime < 1200` filter to find less-visited chunks. Choose **Save PNG** to export a map.
 
 > [!IMPORTANT]
-> Preview 18 can break doors when changing materials and empties chests when converting between regular and trapped chests. Avoid these edits. Close Minecraft or the server, keep a backup and edit a copy.
+> Close Minecraft or the server, keep a backup and edit a copy. If you converted chests or changed door materials in Preview 18, repeat those edits from a backup with Preview 19.
 
 ## Documentation
 

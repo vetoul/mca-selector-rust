@@ -116,7 +116,7 @@ Click a field to select its contents. Click again to place the caret, double-cli
 
 In a filter, change command, field value or overlay script, press **Shift+Enter** for a new line. Enter keeps its usual action, which can run the filter or apply an overlay. The active field shows up to six lines. Use ↑ and ↓ to move between lines, Home and End for the current line, or Ctrl+Home and Ctrl+End for the entire field. Hold Shift while moving to select across lines.
 
-For standalone Java scripts that require Groovy, see [Groovy commands and live maps](scripting.md#desktop-builds-after-preview-18). The JAR and script run with your account’s permissions.
+For standalone Java scripts that require Groovy, see [Groovy commands and live maps](scripting.md#desktop-commands). The JAR and script run with your account’s permissions.
 
 While editing a [script](scripting.md), use **Ctrl+N** for a new draft, **Ctrl+O** to open a file, **Ctrl+S** to save and **Ctrl+Shift+S** to save under a new name. These shortcuts apply to the active script editor. To save a selection CSV, leave the text field first or use **Save CSV**.
 
@@ -160,7 +160,7 @@ Open the save root and choose **PlayerLocation** or **PlayerSpawn** in the rule 
 
 **View → Map** accepts block coordinates such as `120, -40`, chunk addresses such as `c 9 -8` and region addresses such as `r -1 0`. Under **View → Overlay**, the default activity range is 0 to 12,000 inhabited ticks. Switch metrics with **Next** and choose custom minimum and maximum values. **Smooth overlay** switches to a blue-to-red heatmap at half opacity. Built-in metrics blend across region borders on the map and in saved PNGs. If an adjacent file is unreadable, the preview stops blending at that edge. An export that needs the unreadable samples reports the error. Script overlays smooth each region separately. **Save view defaults** remembers the choice.
 
-After preview 18, the sidebar shows the active color scale below **Terrain**. Hover over a generated chunk to see its value in the status bar and its position on the scale. Values outside the range stay at the nearest end. Click the scale to open **View → Overlay**. The scale stays outside saved screenshots and exported images.
+The sidebar shows the active color scale below **Terrain**. Hover over a generated chunk to see its value in the status bar and its position on the scale. Values outside the range stay at the nearest end. Click the scale to open **View → Overlay**. The scale stays outside saved screenshots and exported images.
 
 **Overlay presets** let you compare different ranges or block lists. Under **View → Overlay**, choose **Next** to browse every metric. Choose **Hues** to set custom gradient endpoints from 0 to 1. Use **Apply overlay** to preview changes or **Add preset** to keep the range in your list. Pick a saved range to apply it. Use the square on its left to include or exclude it from keyboard rotation and × to remove it. The current range stays on screen when you remove a preset. **Save view defaults** stores the list for the next session. The list holds up to 64 presets within the 64 KiB settings limit. Scripts stay out of saved settings.
 
@@ -168,7 +168,7 @@ After preview 18, the sidebar shows the active color scale below **Terrain**. Ho
 
 **View → Style → Map tile memory** limits the raw image pixels retained for navigation. Choose 32, 64, 128 or 256 MiB. The default is 64 MiB. Lower settings keep fewer nearby tiles and may use coarser images when many regions are visible. A higher limit can make it quicker to pan back. It allocates space as the map fills. Use **Save view defaults** to keep your choice. The limit excludes graphics driver memory, worker buffers, overlays and the SQLite file. It has no effect on exported images.
 
-In builds after preview 18, the map can reuse up to 1 MiB of recently read overlay values when you zoom or change the color range. This covers activity, last update, timestamp, data version, block entity count and average height. Reloading a dimension or clearing the terrain cache discards those values. Scripts and exported maps always read their own data.
+The map can reuse up to 1 MiB of recently read overlay values when you zoom or change the color range. This covers activity, last update, timestamp, data version, block entity count and average height. Reloading a dimension or clearing the terrain cache discards those values. Scripts and exported maps always read their own data.
 
 **View → Style → Smooth rendering** blends neighboring terrain pixels on the map. Turn it off for crisp block edges when zoomed in. The setting takes effect immediately and leaves exported PNGs unchanged. New profiles start with sharp edges. Existing saved styles retain smoothing. **Smooth overlay** controls the heatmap separately.
 
@@ -209,9 +209,9 @@ On Windows, Ctrl+C copies a selection as CSV with a local reference for pasting 
 
 On Windows, **Tools → Copy for Java** places a single MCA Selector 2.9 selection on the clipboard. It includes the local paths of the source dimension's region, POI and entity folders. Only use it when you intend to share those paths. In the Java editor, paste as usual. For the other direction, copy in Java and use **Tools → Paste from Java**. Select the matching source world or dimension when prompted. Rust decodes region masks and ignores all incoming path data. It bounds the selection to generated terrain, then lets you position the import. The Java format is limited to 32 MiB and 200,000 regions. Use selection CSV for other releases and larger transfers.
 
-**Ctrl+D** saves a copy without the selected chunks. In builds after Preview 18, **Tools → Remove chunks and links** also removes [nearby structure references](cli.md#delete-chunks) to those chunks. A village can still have houses outside your selection. Use **Include structure pieces** first if you want to include them.
+**Ctrl+D** saves a copy without the selected chunks. **Tools → Remove chunks and links** also removes [nearby structure references](cli.md#delete-chunks) to those chunks. A village can still have houses outside your selection. Use **Include structure pieces** first if you want to include them.
 
-In builds after Preview 18, **Update structure links** in the import panel also updates references in nearby chunks in the saved copy. For example, if you paste a village start near a selection edge, an existing chunk just outside the selection can receive a link to that village. Its blocks stay in place. The option starts off for each placement. Use **Include structure pieces** before copying to bring the buildings too.
+**Update structure links** in the import panel also updates references in nearby chunks in the saved copy. For example, if you paste a village start near a selection edge, an existing chunk just outside the selection can receive a link to that village. Its blocks stay in place. The option starts off for each placement. Use **Include structure pieces** before copying to bring the buildings too.
 
 For a two-chunk swap, **Ctrl+M** changes only the selected chunks. **Tools → Swap with structure links** also updates references in neighboring chunks in the new copy. Blocks in those neighbors stay in place. To move an entire build, use **Include structure pieces**, check the selection and copy the chunks together.
 
@@ -223,15 +223,15 @@ See [import behavior](cli.md#import-and-swap) for vertical slices, structures, e
 
 ## Edit fields and NBT
 
-In builds after preview 18, use `Status=noise_biomes` to find chunks waiting for a Minecraft 26.4 biome upgrade. Until Minecraft finishes the conversion, the map and biome editor use the saved coarse grid. Biome boundaries may shift when the game fills in the finer grid.
+Use `Status=noise_biomes` to find chunks waiting for a Minecraft 26.4 biome upgrade. Until Minecraft finishes the conversion, the map and biome editor use the saved coarse grid. Biome boundaries may shift when the game fills in the finer grid.
 
 **Tools → Edit fields** opens the current change command as a list. Choose **Add field**, select a field and enter a value. A new field starts blank. Selecting the same field again reopens its row. With exactly one existing terrain chunk selected, the editor shows its coordinates and stored value for timestamps, compression, status, version, time counters and population or lighting flags. **Use current** copies that value to the draft. For **Status**, it enables **Exact name** to preserve the spelling on disk. Choose a different stage with **Choose status**. Turn off **Exact name** to use each chunk’s usual spelling when editing a mixed-version selection. **Missing** means the tag is absent. **Remove field** drops a row from the draft. **Use fields** validates the whole list and updates the text command. **Cancel** leaves the command unchanged. Use the text editor for standalone scripts.
 
 Under **Save edited copy**, choose **Selection only** to edit the selected coordinates. Pressing Enter in the command box always uses this scope. Choose **Whole dimension** to apply the same changes across the open dimension, even with nothing selected. This includes applicable entity and POI records at positions without terrain. The save dialog shows the scope and dimension. Pick a new output folder. Both options keep your selection and copy other dimensions unchanged.
 
-**Avoid converting between regular and trapped chests in Preview 18.** Both directions empty the affected chests in the edited copy. If you have already made this change, start again from a backup.
+**Check chest and door conversions made in Preview 18.** Converting between regular and trapped chests emptied the edited chests. Changing door materials could break the doors. Preview 19 preserves inventories and door halves. If you used either conversion in an older build, repeat the edit from a backup. Select both chunks of a double chest that spans a chunk boundary.
 
-**Replacing air can fill entire sections.** In preview 18, `air=glass` also fills gaps in the stored terrain. In a fixed-height world that can include all 16 sections of a chunk. Start with one chunk on a copy and check the [height rules](cli.md#field-changes-and-compaction).
+**Replacing air can fill entire sections.** The rule `air=glass` also fills gaps in the stored terrain. In a fixed-height world that can include all 16 sections of a chunk. Start with one chunk on a copy and check the [height rules](cli.md#field-changes-and-compaction).
 
 **Check village edits made in preview 17 or earlier.** Recoloring a bed or changing a workstation could release a villager’s [claim](cli.md#field-changes-and-compaction). If you still have the original, repeat the edit on a fresh copy with preview 18 or later.
 
@@ -251,7 +251,7 @@ Select a row and use **Ctrl+C** to copy the whole tag or **Ctrl+X** to cut it. *
 
 The tag clipboard stays inside the open editor and works across terrain, POI and entity tabs. It clears when you leave the editor. In a text field, shortcuts use the system clipboard as usual. Duplicate names get the first available number, such as `Items1`. An unnamed list or array item pasted into a compound gets the name `Unknown`. Lists with a declared type reject other types even when empty.
 
-In builds after Preview 18 you can change several numeric array entries at once.
+You can change several numeric array entries at once.
 
 1. Open a byte, int or long array. Click a row, then **Shift-click** another to select a range. **Ctrl-click** adds or removes individual rows. **Shift+↑** and **Shift+↓** extend a range across pages. With the table focused, **Ctrl+A** selects the entire array, including any spare packed fields.
 2. Check the selected count. Enter one value for all selected rows, such as `-7b` for bytes, `12` for ints or `12L` for longs. In a packed layout use an unsigned decimal number.
@@ -261,7 +261,7 @@ If you page away from a single row, you can still **Shift-click** or **Ctrl-clic
 
 **Ctrl+Z** undoes a staged change. **Ctrl+Y** or **Ctrl+Shift+Z** redoes it. A successful new edit clears the redo history. Both directions share a limit of 12 revisions and 16 MiB of serialized edits. **Ctrl+S** saves a separate world. The editor checks binary round trips and detects changed source records. It cannot validate arbitrary Minecraft or mod schemas.
 
-Long arrays open as signed **Raw** words. Choose a bit width from 1 to 64, then **Padded** for independent words or **Overlap** for a continuous bit stream. After Preview 18, pressing **Enter** in the width box keeps the active layout and defaults to **Padded** from **Raw**. On Preview 18 and earlier, click **Overlap** again after changing the width. Index zero starts at the low bit of the first word. The table shows all complete fields, including any unused slots in the last word. For example, a 37-word padded heightmap at 9 bits has 256 logical columns and three spare slots. **Go to index** jumps directly to a zero-based array position. Enter a decimal value and use **Set field** to change those bits. Page Up and Page Down move between pages.
+Long arrays open as signed **Raw** words. Choose a bit width from 1 to 64, then **Padded** for independent words or **Overlap** for a continuous bit stream. In Preview 19, pressing **Enter** in the width box keeps the active layout and defaults to **Padded** from **Raw**. On Preview 18 and earlier, click **Overlap** again after changing the width. Index zero starts at the low bit of the first word. The table shows all complete fields, including any unused slots in the last word. For example, a 37-word padded heightmap at 9 bits has 256 logical columns and three spare slots. **Go to index** jumps directly to a zero-based array position. Enter a decimal value and use **Set field** to change those bits. Page Up and Page Down move between pages.
 
 ## Save and export
 

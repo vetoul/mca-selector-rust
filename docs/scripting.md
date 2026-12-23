@@ -34,7 +34,7 @@ Filters return booleans and overlays return integers. Both have read-only access
 
 ## Editing across layers
 
-A standalone `--change-script` can update terrain, entities and points of interest together. After Preview 18 the inline **Custom** field can do the same. In **Tools → Edit fields**, add **Custom** and enter the following expression to copy the activity counter from modern terrain to an existing entity record.
+A standalone `--change-script` can update terrain, entities and points of interest together. In Preview 19 the inline **Custom** field can do the same. In **Tools → Edit fields**, add **Custom** and enter the following expression to copy the activity counter from modern terrain to an existing entity record.
 
 ```groovy
 if (region != null && entities != null) {
@@ -50,7 +50,7 @@ The script runs once at each selected coordinate with at least one referenced re
 ./mca-selector-cli.exe -m change -w WorldCopy -o Edited --fields 'InhabitedTime=900,Custom="if (region != null && entities != null) { entities.putLong(\"ticks\",region.getLong(\"InhabitedTime\")); }",InhabitedTime=42'
 ```
 
-Use `CustomEntities` or `CustomPOI` for scripts restricted to one of those layers. Preview 18 also restricts `Custom` to terrain. Use typed setters such as `putByte`, `putInt` and `putString` on compounds. Check the result in game before relying on the copy.
+Use `CustomEntities` or `CustomPOI` for scripts restricted to one of those layers. Preview 18 and earlier restrict `Custom` to terrain. Use typed setters such as `putByte`, `putInt` and `putString` on compounds. Check the result in game before relying on the copy.
 
 ## NBT values
 
@@ -88,7 +88,7 @@ The desktop and CLI use the native engine by default. To run existing standalone
 
 Some builds include a [precompiled adapter](development.md#optional-groovy-precompilation) to reduce startup time. Each worker writes this one class to a fresh temporary folder and removes the folder on exit. The adapter receives the script and chunk data in memory. If the folder cannot be used, Java compiles the same adapter from source at startup.
 
-### Desktop builds after preview 18
+### Desktop commands
 
 Load a standalone script in the corresponding editor. Read the entire script before running it. Choose a JAR for each operation. Check the JAR and terrain folder shown in the warning. **Run once** authorizes a single operation. **Start Groovy** authorizes a live map session. Opening a file, viewing history, pressing Enter and applying a normal overlay never start Java.
 
