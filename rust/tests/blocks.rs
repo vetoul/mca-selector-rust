@@ -429,6 +429,13 @@ fn replacement_uses_the_palette_after_a_custom_edit() -> Result<()> {
     assert!(list(sites_out, "Records").is_empty());
     assert_eq!(get(sites_out, "Valid"), Some(&nbt!(0i8)));
     assert_eq!(read(&src, "poi")?, sites);
+    // When the script comes last, it must see terrain and POI after cleanup.
+    let after = temp.path().join("after");
+    let count = r#"ReplaceBlocks=cauldron=air,Custom="region.putInt(\"claims\",poi.getCompound(\"Sections\").getCompound(\"0\").getList(\"Records\").size())""#;
+    edit(&src, &after, count)?;
+    assert_eq!(get(&read(&after, "region")?, "claims"), Some(&nbt!(0)));
+    assert_eq!(read(&after, "poi")?, result);
+    assert_eq!(read(&src, "poi")?, sites);
     let invalid = temp.path().join("invalid");
     let bad = format!(r#"{fields},CustomPOI="poi.putInt(\"Sections\",42)""#);
     assert!(edit(&src, &invalid, &bad).is_err());

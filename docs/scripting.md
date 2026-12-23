@@ -30,7 +30,27 @@ Closing the app checks all three editors for unsaved scripts. Switching to anoth
 | update.rhai | `region.putLong("InhabitedTime", 12345);` |
 | count.rhai | `region.getList("sections")?.size() ?? 0` |
 
-Filters return booleans and overlays return integers. Both have read-only access to `region`, `entities` and `poi`. Missing layers and missing child nodes evaluate to `()`. Use `x` and `z` for chunk coordinates. Inline filters support `Custom = "return region.getInt(\"DataVersion\") == 3465"` and `!=`. For changes, `--change-script` runs once per selected coordinate with data. The script can read and edit existing `region`, `entities` and `poi` records together. Each write is visible to later statements. Use `?.` to skip a missing layer. For example, `data.entities()?.getData()?.putLong("ticks", region.getLong("InhabitedTime"))` copies a terrain value to an existing entity record. Use the field names `Custom`, `CustomEntities` and `CustomPOI` for inline edits to the corresponding layer, for example `--fields 'Custom="region.putLong(\"InhabitedTime\", 19);",CustomEntities="entities.remove(\"extra\");"'`. Each inline change sees only its own layer. Use typed scalar setters, such as `putByte`, `putInt`, `putString`, or `remove` on compounds. An error aborts the new copy. Check that your edited tags make sense for the target game version.
+Filters return booleans and overlays return integers. Both have read-only access to `region`, `entities` and `poi`. Missing layers and missing child nodes evaluate to `()`. Use `x` and `z` for chunk coordinates. Inline filters support `Custom = "return region.getInt(\"DataVersion\") == 3465"` and `!=`.
+
+## Editing across layers
+
+A standalone `--change-script` can update terrain, entities and points of interest together. After Preview 18 the inline **Custom** field can do the same. In **Tools → Edit fields**, add **Custom** and enter the following expression to copy the activity counter from modern terrain to an existing entity record.
+
+```groovy
+if (region != null && entities != null) {
+    entities.putLong("ticks", region.getLong("InhabitedTime"));
+}
+```
+
+This example skips coordinates missing either record. A missing counter in an existing record raises an error. Use `getLongOrDefault("InhabitedTime", 0)` if zero is an appropriate default. The editor never creates missing layers. A failed script discards the output copy.
+
+The script runs once at each selected coordinate with at least one referenced record. Each write is visible to later statements. Fields above **Custom** run before it and fields below it run afterward. For example, this PowerShell command sets the activity counter to 900, copies 900 into an existing entity record and finally leaves the terrain counter at 42.
+
+```powershell
+./mca-selector-cli.exe -m change -w WorldCopy -o Edited --fields 'InhabitedTime=900,Custom="if (region != null && entities != null) { entities.putLong(\"ticks\",region.getLong(\"InhabitedTime\")); }",InhabitedTime=42'
+```
+
+Use `CustomEntities` or `CustomPOI` for scripts restricted to one of those layers. Preview 18 also restricts `Custom` to terrain. Use typed setters such as `putByte`, `putInt` and `putString` on compounds. Check the result in game before relying on the copy.
 
 ## NBT values
 

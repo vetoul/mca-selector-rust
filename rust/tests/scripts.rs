@@ -282,6 +282,124 @@ fn invalid_region_callbacks_fail_without_publishing_a_copy() -> Result<()> {
 }
 
 #[test]
+fn inline_change_reads_prior_fields_and_precedes_later_fields() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let w = create(&tmp.path().join("src"))?;
+    let mut selected = Selection::default();
+    selected.set(0, 0, true);
+    let out = tmp.path().join("mixed");
+    let fields = r#"Timestamp=523,InhabitedTime=79,CustomEntities="entities.putInt(\"step\", 8)",Custom="region.putLong(\"InhabitedTime\", region.getLong(\"InhabitedTime\") + entities.getInt(\"step\"));entities.putLong(\"ticks\",region.getLong(\"InhabitedTime\"));poi.putLong(\"ticks\",entities.getLong(\"ticks\") + 1)",CustomPOI="poi.putLong(\"saved\",poi.getLong(\"ticks\") + 2)",InhabitedTime=102,Compression=GZIP"#;
+    let changes = Changes::parse(fields, false)?;
+    apply(&w, &selected, Edit::Change(&changes), &out)?;
+    for (name, key, value) in [
+        ("region", "InhabitedTime", 102),
+        ("entities", "ticks", 87),
+        ("poi", "ticks", 88),
+        ("poi", "saved", 90),
+    ] {
+        assert_eq!(get(&load(&out, name)?, key), Some(&Value::Long(value)));
+        let mut reader = Reader::open(&out.join(name), Region(0, 0))?;
+        assert_eq!(reader.slots[0].timestamp, 523);
+        assert_eq!(reader.raw(0, &mut Vec::new())?, 1);
+    }
+    assert_eq!(
+        get(&load(&w.root, "region")?, "InhabitedTime"),
+        Some(&Value::Long(245))
+    );
+    assert_eq!(get(&load(&w.root, "entities")?, "step"), None);
+
+    for invalid in [
+        "Custom=1,Custom=2",
+        "CustomEntities=1,Custom=2,CustomEntities=3",
+        "ReplaceBlocks=stone=air,Custom=1,ReplaceBlocks=air=glass",
+        "DataVersion=3465,Custom=1,ForceBlend=true",
+        "ForceBlend=true,Custom=1,DataVersion=3465",
+    ] {
+        assert!(Changes::parse(invalid, false).is_err(), "{invalid}");
+    }
+    assert!(Changes::parse("ForceBlend=true,Custom=1", false)?.forces_blending());
+    Ok(())
+}
+
+#[test]
+fn inline_failure_discards_prior_edits_and_all_three_staged_layers() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let w = create(&tmp.path().join("src"))?;
+    let mut selected = Selection::default();
+    selected.set(0, 0, true);
+    for bad in [
+        r#"Custom="region.remove(\"old\");entities.putInt(\"foo\",1);poi.putByte(\"bad\",256)""#,
+        r#"Custom="poi.putInt(\"foo\",1);entities.remove(\"Position\")""#,
+        r#"Custom="entities.putInt(\"foo\",1);poi.putInt(\"foo\",2)",CustomPOI="poi.putByte(\"bad\",256)""#,
+    ] {
+        let change = Changes::parse(&format!("InhabitedTime=19,{bad}"), false)?;
+        let out = tmp.path().join("output");
+        let result = apply(&w, &selected, Edit::Change(&change), &out);
+        let error = format!("{:#}", result.unwrap_err());
+        assert!(error.contains("chunk 0, 0"), "{error}");
+        assert!(!out.exists());
+        assert_eq!(fs::read_dir(tmp.path())?.count(), 1);
+        assert_eq!(get(&load(&w.root, "region")?, "old"), Some(&Value::Int(42)));
+        assert_eq!(get(&load(&w.root, "entities")?, "foo"), None);
+        assert_eq!(get(&load(&w.root, "poi")?, "foo"), None);
+    }
+    Ok(())
+}
+
+#[test]
+fn layer_names_in_strings_and_comments_do_not_open_unrelated_chunks() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("src");
+    create(&src)?;
+    // Valid headers with unreadable NBT. Neither sidecar is a script input.
+    for layer in ["entities", "poi"] {
+        let file = src.join(layer).join("r.0.0.mca");
+        fs::remove_file(&file)?;
+        let mut w = Writer::create(&file)?;
+        w.push(0, 123, &encode(b"not NBT")?)?;
+        w.finish()?;
+    }
+    let world = World::open(&src)?;
+    let mut selected = Selection::default();
+    selected.set(0, 0, true);
+    let expr = r#"region.getIntOrDefault("block_entities",7) /* poi */"#;
+    assert!(filter(&world, &format!("{expr} == 7"))?);
+    let overlay = Overlay::preset(Metric::Script).with_data(expr)?;
+    assert_eq!(overlay.read(&world.root, Region(0, 0))?[0], 7);
+
+    let body = r#"/* entities and poi */ let points=7; region.putInt("block_entities",points)"#;
+    for (label, fields) in [
+        (
+            "inline",
+            format!(r#"Custom="{}""#, body.replace('"', "\\\"")),
+        ),
+        ("standalone", format!("Script: {body}")),
+    ] {
+        let change = Changes::parse(&fields, false)?;
+        let out = tmp.path().join(label);
+        apply(&world, &selected, Edit::Change(&change), &out)?;
+        assert_eq!(
+            get(&load(&out, "region")?, "block_entities"),
+            Some(&Value::Int(7))
+        );
+        for file in ["entities/r.0.0.mca", "poi/r.0.0.mca"] {
+            assert_eq!(fs::read(src.join(file))?, fs::read(out.join(file))?);
+        }
+    }
+    // A real reference must fail on invalid NBT. Never substitute a null layer.
+    for field in [
+        r#"Custom="entities.remove(\"bad\")""#,
+        "Script: data.poi().getData().size()",
+    ] {
+        let change = Changes::parse(field, false)?;
+        let out = tmp.path().join("invalid");
+        assert!(apply(&world, &selected, Edit::Change(&change), &out).is_err());
+        assert!(!out.exists());
+    }
+    Ok(())
+}
+
+#[test]
 fn standalone_edit_sees_previous_writes_across_all_three_layers() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let w = create(&tmp.path().join("src"))?;
@@ -342,7 +460,6 @@ fn standalone_edits_reject_invalid_sidecar_changes_and_rollback() -> Result<()> 
 fn sparse_sidecars_keep_external_codecs_and_records_outside_terrain() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let src = tmp.path().join("src");
-    let out = tmp.path().join("out");
     let files = [
         ("region", &[14, 7, 1, 5][..], 4),
         ("entities", &[2, 5, 14][..], 0x82),
@@ -366,38 +483,45 @@ fn sparse_sidecars_keep_external_codecs_and_records_outside_terrain() -> Result<
         }
         writer.finish()?;
     }
-    let change = Changes::parse(
-        r#"Script:
+    let body = r#"
         data.region()?.getData()?.putInt("written", x);
         data.entities()?.getData()?.putInt("written", x);
         data.poi()?.getData()?.putInt("written", x);
-    "#,
-        false,
-    )?;
+    "#;
     let mut scope = Selection::default();
     for i in [1, 2, 3, 5, 7] {
         let (x, z) = r.chunk(i);
         scope.set(x, z, true);
     }
-    apply(&World::open(&src)?, &scope, Edit::Change(&change), &out)?;
-    for (name, slots, codec) in files {
-        let mut reader = Reader::open(&out.join(name), r)?;
-        assert_eq!(reader.mask.len() as usize, slots.len());
-        for &i in slots {
-            let mut decoded = Vec::new();
-            let stored = reader.decode(i, &mut Vec::new(), &mut decoded)?;
-            assert_eq!(codec, stored);
-            assert_eq!(reader.slots[i].timestamp, 500 + i as u32);
-            let value: Value = fastnbt::from_bytes(&decoded)?;
-            let (x, z) = r.chunk(i);
-            assert_eq!(get(&value, "slot"), Some(&Value::Int(i as i32)));
-            assert_eq!(
-                get(&value, "written").and_then(Value::as_i64),
-                scope.contains(x, z).then_some(i64::from(x))
-            );
-            if codec & 128 != 0 && !scope.contains(x, z) {
-                let path = format!("{name}/c.{x}.{z}.mcc");
-                assert_eq!(fs::read(src.join(&path))?, fs::read(out.join(&path))?);
+    for (label, fields) in [
+        ("standalone", format!("Script: {body}")),
+        (
+            "inline",
+            format!(r#"Custom="{}""#, body.replace('"', "\\\"")),
+        ),
+    ] {
+        let change = Changes::parse(&fields, false)?;
+        let out = tmp.path().join(label);
+        apply(&World::open(&src)?, &scope, Edit::Change(&change), &out)?;
+        for (name, slots, codec) in files {
+            let mut reader = Reader::open(&out.join(name), r)?;
+            assert_eq!(reader.mask.len() as usize, slots.len());
+            for &i in slots {
+                let mut decoded = Vec::new();
+                let stored = reader.decode(i, &mut Vec::new(), &mut decoded)?;
+                assert_eq!(codec, stored);
+                assert_eq!(reader.slots[i].timestamp, 500 + i as u32);
+                let value: Value = fastnbt::from_bytes(&decoded)?;
+                let (x, z) = r.chunk(i);
+                assert_eq!(get(&value, "slot"), Some(&Value::Int(i as i32)));
+                assert_eq!(
+                    get(&value, "written").and_then(Value::as_i64),
+                    scope.contains(x, z).then_some(i64::from(x))
+                );
+                if codec & 128 != 0 && !scope.contains(x, z) {
+                    let path = format!("{name}/c.{x}.{z}.mcc");
+                    assert_eq!(fs::read(src.join(&path))?, fs::read(out.join(&path))?);
+                }
             }
         }
     }

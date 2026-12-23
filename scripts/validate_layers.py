@@ -13,6 +13,34 @@ from validate_scripts import canonical, run
 from validate_versions import fixture
 
 
+def check_change(label, cmd, root, source, before, selected, mode, options, expected_ticks):
+    # Java edits a disposable copy. Rust reads the separate input folders
+    # and creates a new output under the temporary directory.
+    dst = root / f"{label} {mode}"
+    if label == "java":
+        for name in expected_ticks:
+            (dst / name).mkdir(parents=True)
+            (dst / name / REGION.name).write_bytes(before[root / ("input " + name) / REGION.name])
+        paths = ["-w", dst]
+    else:
+        paths = [*source, "-o", dst]
+    run(*cmd, "-m", "change", *paths, "-s", selected, *options,
+        "--process-threads", "1", "--write-threads", "1")
+    for name, ticks in expected_ticks.items():
+        (i, timestamp, raw), = records(root / ("input " + name) / REGION.name)
+        (j, stamp, edited), = records(dst / name / REGION.name)
+        assert i == j and (label == "java" or stamp == timestamp)
+        expected = parse(raw)
+        key = "InhabitedTime" if name == "region" else "ticks"
+        expected[key] = nbt.Long(ticks)
+        actual = parse(edited)
+        assert canonical(actual) == canonical(expected), (label, mode, name, actual)
+        if label == "rust":
+            assert actual.root_name == expected.root_name == name
+    assert all(file.read_bytes() == data for file, data in before.items())
+    print(f"{label} three-layer {mode} preserved every other typed tag", flush=True)
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Run with assertions enabled")
@@ -56,7 +84,7 @@ void apply(ChunkData data) {
 }
 void after() {}
 """, encoding="utf-8")
-        for label, cmd in (("rust", [args.exe.resolve()]), ("java", ["java", "-jar", args.jar.resolve()])):
+        for label, cmd in (("java", ["java", "-jar", args.jar.resolve()]), ("rust", [args.exe.resolve()])):
             selected = root / (label + ".csv")
             query = "InhabitedTime = 480 AND #Entities = 1"
             run(*cmd, "-m", "select", *source, "--query", query, "--output", selected, "--process-threads", "1")
@@ -71,31 +99,16 @@ void after() {}
                 src = root / ("input " + layer) / REGION.name
                 assert list(records(out)) == list(records(src)), (layer, label)
                 assert out.read_bytes() == before[src], (layer, label)
-            # Java edits a disposable copy. Rust reads the separate input
-            # folders and creates a new output under the temporary directory.
-            dst = root / (label + " modified")
-            if label == "java":
-                for name in combined:
-                    (dst / name).mkdir(parents=True)
-                    (dst / name / REGION.name).write_bytes(before[root / ("input " + name) / REGION.name])
-                paths = ["-w", dst]
-            else:
-                paths = [*source, "-o", dst]
-            run(*cmd, "-m", "change", *paths, "-s", selected, "--script", script,
-                "--process-threads", "1", "--write-threads", "1")
-            for name in combined:
-                (i, timestamp, raw), = records(root / ("input " + name) / REGION.name)
-                (j, stamp, edited), = records(dst / name / REGION.name)
-                assert i == j and (label == "java" or stamp == timestamp)
-                expected = parse(raw)
-                key = "InhabitedTime" if name == "region" else "ticks"
-                expected[key] = nbt.Long(3946 if name == "poi" else 3945)
-                actual = parse(edited)
-                assert canonical(actual) == canonical(expected), (label, name, actual)
-                if label == "rust":
-                    assert actual.root_name == expected.root_name == name
-            assert all(file.read_bytes() == data for file, data in before.items())
-            print(f"{label} three-layer script preserved every other typed tag", flush=True)
+            check_change(label, cmd, root, source, before, selected, "script", ["--script", script],
+                         {"region": 3945, "entities": 3945, "poi": 3946})
+            # The inline script must observe the earlier field, and later fields
+            # must see its writes. Each layer has a distinct expected result.
+            body = ('region.putLong("InhabitedTime", region.getLong("InhabitedTime") + entities.getInt("DataVersion"));'
+                    'entities.putLong("ticks", region.getLong("InhabitedTime"));'
+                    'poi.putLong("ticks", entities.getLong("ticks") + 1);')
+            fields = 'InhabitedTime=900,Custom="' + body.replace('"', r'\"') + '",InhabitedTime=42'
+            check_change(label, cmd, root, source, before, selected, "inline change", ["--fields", fields],
+                         {"region": 42, "entities": 4365, "poi": 4366})
         print("Java and Rust matched the entity query and exactly preserved all three split region files.")
 
 

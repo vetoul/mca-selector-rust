@@ -713,7 +713,7 @@ fn apply_inner(
         )
     };
     if let Edit::Change(changes) = &edit
-        && (changes.standalone.is_some() || changes.replacements.is_some())
+        && changes.joins_layers()
     {
         layer_writer::apply(
             world,

@@ -28,19 +28,31 @@ pub(crate) enum Standalone {
     },
 }
 
+#[path = "inline_changes.rs"]
+mod inline;
+use inline::Inline;
+
 #[derive(Default)]
 pub struct Changes {
     pub(crate) standalone: Option<Standalone>,
+    pub(crate) timestamp: Option<u32>,
+    pub(crate) codec: Option<u8>,
+    inline: Option<Box<Inline>>,
+    batch: Batch,
+}
+
+// A Custom field separates the edits it can observe from the edits that
+// consume its result. Header fields never enter the native script scope.
+#[derive(Default)]
+struct Batch {
     scripts: HashMap<&'static str, crate::script::Program>,
     fields: Vec<(&'static str, Value)>,
     force: bool,
-    pub(crate) replacements: Option<Replacements>,
+    replacements: Option<Replacements>,
     status: Option<chunk_status::Assignment>,
     fix_status: bool,
     fix_references: bool,
     fix_heights: bool,
-    pub(crate) timestamp: Option<u32>,
-    pub(crate) codec: Option<u8>,
     biome: Option<String>,
     lighting: bool,
     entities: bool,
@@ -93,16 +105,18 @@ impl Changes {
     }
 
     pub fn parse(s: &str, force: bool) -> Result<Self> {
-        let mut out = Self {
+        let mut changes = Self::default();
+        if let Some(text) = s.trim_start().strip_prefix("Script:") {
+            changes.standalone = Some(Standalone::Native(Box::new(
+                crate::script::Program::standalone(text, crate::script::Purpose::Change)?,
+            )));
+            return Ok(changes);
+        }
+        let mut out = Batch {
             force,
             ..Default::default()
         };
-        if let Some(text) = s.trim_start().strip_prefix("Script:") {
-            out.standalone = Some(Standalone::Native(Box::new(
-                crate::script::Program::standalone(text, crate::script::Purpose::Change)?,
-            )));
-            return Ok(out);
-        }
+        let mut has_replacements = false;
         for clause in split(s, ',')? {
             let (field, v) = fields::assignment(clause)?;
             match field.to_ascii_lowercase().as_str() {
@@ -119,11 +133,11 @@ impl Changes {
                 "islighton" => out.fields.push(("isLightOn", Value::Byte(flag(v)? as i8))),
                 "dataversion" => out.fields.push(("DataVersion", Value::Int(v.parse()?))),
                 "status" => out.status = Some(chunk_status::Assignment::parse(v)?),
-                "timestamp" => out.timestamp = Some(timestamp(v)? as u32),
+                "timestamp" => changes.timestamp = Some(timestamp(v)? as u32),
                 "compression" => {
                     let codec = compression(v)? as u8;
                     ensure!(matches!(codec & 127, 1..=4), "unsupported codec {v}");
-                    out.codec = Some(codec);
+                    changes.codec = Some(codec);
                 }
                 "biome" if !v.is_empty() => out.biome = Some(v.trim_matches('\'').to_owned()),
                 "removelightinginfo" => out.lighting = flag(v)?,
@@ -139,20 +153,35 @@ impl Changes {
                             .push(name.strip_prefix("minecraft:").unwrap_or(name).to_owned());
                     }
                 }
-                name @ ("custom" | "customentities" | "custompoi") => {
-                    let layer = match name {
-                        "customentities" => "entities",
-                        "custompoi" => "poi",
-                        _ => "region",
+                "custom" => {
+                    ensure!(changes.inline.is_none(), "specify Custom once");
+                    let program = crate::script::Program::compile(&v.replace("\\\"", "\""))?;
+                    out.simplify();
+                    changes.inline = Some(Box::new(Inline::new(out, program)));
+                    out = Batch {
+                        force,
+                        ..Default::default()
+                    };
+                }
+                name @ ("customentities" | "custompoi") => {
+                    let layer = if name == "customentities" {
+                        "entities"
+                    } else {
+                        "poi"
                     };
                     let program = crate::script::Program::compile(&v.replace("\\\"", "\""))?;
                     ensure!(
-                        out.scripts.insert(layer, program).is_none(),
+                        !changes
+                            .inline
+                            .as_ref()
+                            .is_some_and(|i| i.before.scripts.contains_key(layer))
+                            && out.scripts.insert(layer, program).is_none(),
                         "only one script per layer"
                     );
                 }
                 "replaceblocks" => {
-                    ensure!(out.replacements.is_none(), "specify ReplaceBlocks once");
+                    ensure!(!has_replacements, "specify ReplaceBlocks once");
+                    has_replacements = true;
                     out.replacements = Some(Replacements::parse(&v.replace("\\\"", "\""))?);
                 }
                 "fixheightmaps" => out.fix_heights = flag(v)?,
@@ -163,30 +192,65 @@ impl Changes {
                 name => bail!("unsupported field or value for {name}"),
             }
         }
-        // An entirely redundant replacement list requires no chunk decoding.
+        out.simplify();
+        changes.batch = out;
+        let version_change =
+            |batch: &Batch| batch.fields.iter().any(|(name, _)| *name == "DataVersion");
+        ensure!(
+            !changes.forces_blending() || !changes.any_batch(version_change),
+            "ForceBlend can change DataVersion. Apply these fields separately."
+        );
+        Ok(changes)
+    }
+
+    fn any_batch(&self, test: impl Fn(&Batch) -> bool) -> bool {
+        test(&self.batch) || self.inline.as_ref().is_some_and(|i| test(&i.before))
+    }
+
+    pub fn forces_blending(&self) -> bool {
+        self.any_batch(|b| b.blend)
+    }
+
+    pub(crate) fn joins_layers(&self) -> bool {
+        self.standalone.is_some() || self.inline.is_some() || self.batch.replacements.is_some()
+    }
+
+    pub(crate) fn applies_to(&self, layer: &str) -> bool {
+        self.needs_nbt(layer) || self.timestamp.is_some()
+    }
+
+    pub(crate) fn needs_nbt(&self, layer: &str) -> bool {
+        self.codec.is_some()
+            || self.inline.as_ref().is_some_and(|i| i.uses(layer))
+            || self.any_batch(|batch| batch.needs_nbt(layer))
+    }
+
+    pub(crate) fn apply(
+        &self,
+        nbt: &[u8],
+        layer: &str,
+        chunk: (i32, i32),
+        sites: Option<&mut Affected>,
+    ) -> Result<Option<Vec<u8>>> {
+        ensure!(self.inline.is_none(), "Custom needs the complete chunk");
+        self.batch.apply(nbt, layer, chunk, sites)
+    }
+}
+
+impl Batch {
+    fn simplify(&mut self) {
         // Keep identity rules in mixed lists for legacy overlap checks.
-        if out
+        if self
             .replacements
             .as_ref()
             .is_some_and(Replacements::is_identity)
         {
-            out.replacements = None;
+            self.replacements = None;
         }
-        ensure!(
-            !out.blend || !out.fields.iter().any(|(field, _)| *field == "DataVersion"),
-            "ForceBlend can change DataVersion. Apply these fields separately."
-        );
-        Ok(out)
     }
-    pub fn forces_blending(&self) -> bool {
-        self.blend
-    }
-    pub(crate) fn applies_to(&self, layer: &str) -> bool {
-        self.needs_nbt(layer) || self.timestamp.is_some()
-    }
-    pub(crate) fn needs_nbt(&self, layer: &str) -> bool {
+
+    fn needs_nbt(&self, layer: &str) -> bool {
         self.scripts.contains_key(layer)
-            || self.codec.is_some()
             || (layer != "entities" && self.replacements.is_some())
             || (layer == "region" && (self.fix_status || self.fix_heights || self.fix_references))
             || self.clear.is_some()
@@ -201,9 +265,7 @@ impl Changes {
                     || self.blend
                     || self.retrogen))
     }
-    /// Block edits share one mask between the region and POI layer for
-    /// the same slot. Other field changes need no cross-layer state.
-    pub(crate) fn apply(
+    fn apply(
         &self,
         nbt: &[u8],
         layer: &str,
@@ -242,18 +304,30 @@ impl Changes {
                 }
             }
         }
-        let mut root: Value = fastnbt::from_bytes(nbt)?;
+        let mut records = crate::nbt_wire::Records::default();
+        let (root, changed) =
+            self.edit(fastnbt::from_bytes(nbt)?, layer, chunk, sites, &mut records)?;
+        changed.then(|| records.encode(&root, nbt)).transpose()
+    }
+
+    fn edit(
+        &self,
+        mut root: Value,
+        layer: &str,
+        chunk: (i32, i32),
+        sites: Option<&mut Affected>,
+        records: &mut crate::nbt_wire::Records,
+    ) -> Result<(Value, bool)> {
         let span = if layer == "region" && (self.fix_heights || self.replacements.is_some()) {
             Some(crate::heights::Span::read(&root)?)
         } else {
             None
         };
-        let mut records = crate::nbt_wire::Records::default();
         let mut changed = match &self.clear {
-            Some(sections) => sections.clear(&mut root, layer, &mut records)?,
+            Some(sections) => sections.clear(&mut root, layer, records)?,
             None => false,
         };
-        if let Some(program) = script {
+        if let Some(program) = self.scripts.get(layer) {
             let (value, edited) = program.change(layer, root, chunk)?;
             root = value;
             changed |= edited;
@@ -302,7 +376,7 @@ impl Changes {
         if layer == "poi"
             && let Some(affected) = sites.as_deref().filter(|mask| !mask.is_empty())
         {
-            changed |= affected.clean_poi(body, chunk, &mut records)?;
+            changed |= affected.clean_poi(body, chunk, records)?;
         }
         if self.entities {
             for name in ["Entities", "entities"] {
@@ -336,7 +410,7 @@ impl Changes {
                         version,
                         span.context("missing terrain dimensions")?,
                     )?;
-                    rules.replace(body, version, chunk, legacy, &mut records, sites)?
+                    rules.replace(body, version, chunk, legacy, records, sites)?
                 }
                 None => false,
             };
@@ -368,10 +442,7 @@ impl Changes {
                 changed |= crate::chunk_status::prevent_retrogen(body, version)?;
             }
         }
-        if !changed {
-            return Ok(None);
-        }
-        records.encode(&root, nbt).map(Some)
+        Ok((root, changed))
     }
 }
 

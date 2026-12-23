@@ -5,7 +5,6 @@
 //! documents per worker. All output stays in the existing world staging area.
 use super::{WriteProgress, copy_auxiliary, maybe_open, store_external, write_regions};
 use crate::{
-    blocks::Affected,
     changes::{Changes, Standalone},
     groovy::{Groovy, Header, Hook},
     region::{Reader, Timestamps, Writer},
@@ -188,7 +187,14 @@ fn rewrite(
     let mut layers = [None, None, None];
     let trusted = matches!(program, Some(Runner::Trusted { .. }));
     let mut enabled = None;
-    for (layer, name) in layers.iter_mut().zip(LAYERS) {
+    // The native parser knows which layers the script can touch. Trusted
+    // Groovy is dynamic and can inspect all three even without a literal name.
+    let active = match program {
+        Some(Runner::Native(p)) => p.edit_layers(),
+        Some(Runner::Trusted { .. }) => [true; 3],
+        None => LAYERS.map(|name| changes.applies_to(name)),
+    };
+    for ((layer, name), active) in layers.iter_mut().zip(LAYERS).zip(active) {
         let Some(reader) = maybe_open(world, name, r)? else {
             continue;
         };
@@ -196,7 +202,7 @@ fn rewrite(
         // Neither operation adds records. Copy disjoint and inactive layers verbatim.
         if selected.is_empty()
             || (!trusted && reader.mask.intersect(selected).is_empty())
-            || (program.is_none() && !changes.applies_to(name))
+            || !active
         {
             outputs.push(reader.copy_intact(&dir, progress)?);
             continue;
@@ -258,7 +264,7 @@ fn rewrite(
     for i in order {
         progress.check()?;
         let Some(program) = program else {
-            replace_slot(&mut layers, i, selected.contains(i), changes, progress)?;
+            replace_slot(&mut layers, i, selected.contains(i), changes, progress, r)?;
             continue;
         };
         let mut inputs = [None, None, None];
@@ -298,37 +304,41 @@ fn rewrite(
     Ok(outputs)
 }
 
-// LAYERS visits terrain before POI. The mask lives for just one slot and
-// reflects the actual replacement, including any earlier section/script edits.
 fn replace_slot(
     layers: &mut [Option<Layer>; 3],
     slot: usize,
     selected: bool,
     changes: &Changes,
     progress: &WriteProgress,
+    region: Region,
 ) -> Result<()> {
-    // The script API specifies the order (region, entities, poi).
-    let [terrain, _, poi] = &*layers;
-    let present =
-        |layer: &Option<Layer>| layer.as_ref().is_some_and(|l| l.reader.mask.contains(slot));
-    let mut sites = (selected && present(terrain) && present(poi)).then(Affected::default);
-    for (layer, name) in layers.iter_mut().zip(LAYERS) {
+    let mut codecs = [0; 3];
+    let mut inputs = [None; 3];
+    for (i, layer) in layers.iter_mut().enumerate() {
         let Some(file) = layer.as_mut().filter(|l| l.reader.mask.contains(slot)) else {
             continue;
         };
-        let old_stamp = file.reader.slots[slot].timestamp;
         if !selected {
             file.reader.raw(slot, &mut file.raw)?;
-            file.push(slot, old_stamp, false, progress)?;
+            file.push(slot, file.reader.slots[slot].timestamp, false, progress)?;
             continue;
         }
-        let old = file
+        codecs[i] = file
             .reader
             .decode(slot, &mut file.raw, &mut file.original)?;
-        let pos = file.reader.pos.chunk(slot);
-        let edited = changes
-            .apply(&file.original, name, pos, sites.as_mut())
-            .with_context(|| format!("{name} chunk {}, {}", pos.0, pos.1))?;
+        inputs[i] = Some(file.original.as_slice());
+    }
+    if !selected {
+        return Ok(());
+    }
+    let pos = region.chunk(slot);
+    let edits = changes
+        .apply_slot(inputs, pos)
+        .with_context(|| format!("Editing chunk {}, {}", pos.0, pos.1))?;
+    for ((layer, edited), old) in layers.iter_mut().zip(edits).zip(codecs) {
+        let Some(file) = layer.as_mut().filter(|l| l.reader.mask.contains(slot)) else {
+            continue;
+        };
         let codec = changes.codec.unwrap_or(old);
         let changed = edited.is_some() || codec != old;
         if changed {
@@ -340,7 +350,9 @@ fn replace_slot(
         }
         file.push(
             slot,
-            changes.timestamp.unwrap_or(old_stamp),
+            changes
+                .timestamp
+                .unwrap_or(file.reader.slots[slot].timestamp),
             changed,
             progress,
         )?;
