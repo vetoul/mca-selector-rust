@@ -46,20 +46,29 @@ fn entries(db: &Connection) -> Result<Vec<Recent>> {
     let inputs = if has_inputs(db)? { "inputs" } else { "''" };
     let mut q = db.prepare(&format!(
         "SELECT root, dimension, {inputs} FROM recent
-         WHERE length(CAST(root AS BLOB)) BETWEEN 1 AND 131072
-         AND length(CAST(dimension AS BLOB)) BETWEEN 1 AND 4096
+         WHERE octet_length(root) BETWEEN 1 AND 131072
+         AND octet_length(dimension) BETWEEN 1 AND 4096
+         AND octet_length({inputs}) <= ?2
          ORDER BY id DESC LIMIT ?1",
     ))?;
-    let mut rows = q.query([LIMIT as i64])?;
+    let mut rows = q.query([LIMIT as i64, InputPaths::MAX_STORED_BYTES as i64])?;
     let mut items = Vec::new();
     while let Some(row) = rows.next()? {
-        let path = PathBuf::from(row.get::<_, String>(0)?);
-        if path.is_absolute()
-            && let Ok(inputs) = InputPaths::parse(&row.get::<_, String>(2)?)
+        let (Ok(root), Ok(dimension), Ok(body)) = (
+            row.get_ref(0)?.as_str(),
+            row.get_ref(1)?.as_str(),
+            row.get_ref(2)?.as_str(),
+        ) else {
+            continue;
+        };
+        if Path::new(root).is_absolute()
+            && !root.contains('\0')
+            && !dimension.contains('\0')
+            && let Ok(inputs) = InputPaths::parse(body)
         {
             items.push(Recent {
-                path,
-                dimension: row.get(1)?,
+                path: root.into(),
+                dimension: dimension.into(),
                 inputs,
             });
         }
@@ -149,6 +158,35 @@ mod tests {
         assert_eq!(load(&file)?, [item]);
         db.execute("UPDATE recent SET inputs=?1", [r#"{"region":"local"}"#])?;
         assert!(load(&file)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_inputs_are_skipped_before_decoding_recent_worlds() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let file = temp.path().join("recent.sqlite");
+        let valid = Recent {
+            path: temp.path().join("offline"),
+            dimension: "minecraft:overworld".into(),
+            inputs: InputPaths::default(),
+        };
+        update(&file, Some(&valid))?;
+        let db = Connection::open(&file)?;
+        let root = temp.path().to_str().unwrap();
+        // Invalid UTF-8 should only affect the individual row. The oversized
+        // entry must be excluded before applying the display limit.
+        for i in 1..LIMIT {
+            db.execute(
+                "INSERT INTO recent(root,dimension,inputs) VALUES(?1,?2,CAST(x'ff' AS TEXT))",
+                (root, i.to_string()),
+            )?;
+        }
+        db.execute(
+            "INSERT INTO recent(root,dimension,inputs)
+             VALUES(?1,'other',CAST(zeroblob(?2) AS TEXT))",
+            (root, InputPaths::MAX_STORED_BYTES as i64 + 1),
+        )?;
+        assert_eq!(load(&file)?, [valid]);
         Ok(())
     }
 

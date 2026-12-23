@@ -131,11 +131,13 @@ const MUTED: u32 = 0x9eafbe;
 const ACCENT: u32 = 0x63e2c3;
 use preview::MAX_DETAIL;
 
-pub fn load_limits() -> Limits {
-    preferences::Defaults::load_limits().unwrap_or_else(|err| {
-        eprintln!("Ignoring invalid thread preferences: {err:#}");
-        Limits::default()
-    })
+struct Launch {
+    startup: Option<Startup>,
+    language: Option<usize>,
+    limits: Limits,
+    trace: Option<crate::trace::Trace>,
+    preferences: anyhow::Result<preferences::Snapshot>,
+    recent: Vec<crate::recent::Recent>,
 }
 
 #[path = "open_files.rs"]
@@ -149,7 +151,28 @@ pub fn launch(
     language: Option<usize>,
     limits: Limits,
     trace: Option<crate::trace::Trace>,
-) {
+) -> anyhow::Result<()> {
+    // Finish reading the two local databases before creating the event loop.
+    let preferences = preferences::Snapshot::load();
+    let saved = preferences.as_ref().ok();
+    let limits = saved
+        .map(|values| {
+            values.limits().unwrap_or_else(|err| {
+                eprintln!("Ignoring invalid thread preferences: {err:#}");
+                Limits::default()
+            })
+        })
+        .unwrap_or_default()
+        .override_with(limits);
+    limits.initialize()?;
+    let launch = Launch {
+        startup,
+        language,
+        limits,
+        trace,
+        preferences,
+        recent: crate::recent::list().unwrap_or_default(),
+    };
     gpui_platform::application().run(move |cx| {
         cx.set_app_identity("vetoul.MCASelector", "MCA Selector");
         let options = WindowOptions {
@@ -157,10 +180,17 @@ pub fn launch(
                 title: Some("MCA Selector".into()),
                 ..Default::default()
             }),
-            ..preferences::placement::options(cx)
+            ..preferences::placement::options(
+                cx,
+                launch
+                    .preferences
+                    .as_ref()
+                    .ok()
+                    .and_then(|s| s.window.as_deref()),
+            )
         };
         let task = cx.open_window(options, move |window, cx| {
-            cx.new(|cx| Studio::new(startup, language, limits, trace, window, cx))
+            cx.new(|cx| Studio::new(launch, window, cx))
         });
         cx.spawn(async move |cx| {
             if let Err(err) = task.await {
@@ -177,6 +207,7 @@ pub fn launch(
         .detach();
         cx.activate(true);
     });
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -374,26 +405,19 @@ struct Studio {
 }
 
 impl Studio {
-    fn new(
-        startup: Option<Startup>,
-        language: Option<usize>,
-        limits: Limits,
-        trace: Option<crate::trace::Trace>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let mut studio = Self::empty(trace, window, cx);
-        studio.processing = processing::Panel::new(limits);
-        studio.recent = crate::recent::list().unwrap_or_default();
-        let preferences = preferences::Defaults::load(&mut studio);
-        if let Some(i) = language {
+    fn new(launch: Launch, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut studio = Self::empty(launch.trace, window, cx);
+        studio.processing = processing::Panel::new(launch.limits);
+        studio.recent = launch.recent;
+        let preferences = launch.preferences.and_then(|data| data.apply(&mut studio));
+        if let Some(i) = launch.language {
             ui_language::set(i);
         }
         if let Err(err) = preferences {
             studio.error = true;
             studio.status = format!("{}   ·   {err}", tr("Using factory defaults"));
         }
-        if let Some(startup) = startup {
+        if let Some(startup) = launch.startup {
             studio.open_startup(startup);
         }
         studio

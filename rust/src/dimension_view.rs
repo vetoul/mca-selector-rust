@@ -211,7 +211,10 @@ mod tests {
         DimensionView::forget(&db, &a)?;
         assert!(DimensionView::read(&db, &a)?.is_none());
         assert_eq!(DimensionView::read(&db, &b)?.unwrap().height, 43);
-        assert_eq!(Defaults::read(&db)?.unwrap().height, 30);
+        assert_eq!(
+            super::super::Snapshot::read(&db)?.view()?.unwrap().height,
+            30
+        );
         let mut bad = layer(42)?;
         bad.metric = Metric::Script.name().to_owned();
         Defaults::store(&db, &key(&a), &serde_json::to_string(&bad)?)?;

@@ -6,6 +6,17 @@ On Windows, the PowerShell benchmarks now read [peak working set](https://learn.
 
 The current `benchmark.ps1` passes both `-Threads` and `-WriteThreads` to each program in every mode. Earlier versions set the writer count for field edits and chunk exports. Selection and image tests used the applications’ defaults, both four writers on this PC.
 
+## Reading desktop settings after Preview 20
+
+The editor now reads six preferences in one read-only transaction before opening the window. Previously it opened the database six times. These timings cover SQLite reads only, excluding JSON parsing, recent worlds and window creation.
+
+| Other saved views | Previous median | Current median | Previous p95 | Current p95 |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 2.75 ms | 0.45 ms | 3.74 ms | 0.68 ms |
+| 4,096 | 2.19 ms | 0.38 ms | 2.82 ms | 0.48 ms |
+
+An optimized Windows test harness alternated the [previous reader](https://github.com/vetoul/mca-selector-rust/blob/93874a2/rust/src/preferences.rs) and the new reader against the same temporary file. Each database held all six keys, including a 1,400-byte map setting. Additional dimension rows held 1 KiB each. After six warmup pairs, all 46 measured pairs per database returned identical values.
+
 ## Editing long scripts after Preview 20
 
 Undo now stores only the text needed to reverse each change. On a 63,000-byte field of repeated `界` characters, 64 backspaces left 192 bytes of text in the undo history. The [previous implementation](https://github.com/vetoul/mca-selector-rust/commit/f061f75) kept 1,005,336 bytes and only 16 undo steps. These counts exclude allocator and bookkeeping overhead.

@@ -30,6 +30,8 @@ impl InputPaths {
 
 #[cfg(feature = "desktop")]
 impl InputPaths {
+    pub(crate) const MAX_STORED_BYTES: usize = 1_048_576;
+
     pub fn custom(world: &mca_selector::world::World) -> bool {
         let changed = |path: &PathBuf, name: &str| {
             path.strip_prefix(&world.root).ok() != Some(std::path::Path::new(name))
@@ -63,7 +65,7 @@ impl InputPaths {
             return Ok(Self::default());
         }
         anyhow::ensure!(
-            body.len() <= 1_048_576,
+            body.len() <= Self::MAX_STORED_BYTES,
             "Layer paths exceed the local storage limit"
         );
         let paths: Self = serde_json::from_str(body)?;

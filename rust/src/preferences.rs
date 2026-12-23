@@ -55,6 +55,98 @@ pub(super) struct Defaults {
     hidden: std::collections::BTreeSet<String>,
 }
 
+// SQLite can check the byte count from the record header, before fetching
+// any overflow pages for an oversized preference.
+const READ_BODY: &str = "SELECT body FROM preferences
+    WHERE key=?1 AND octet_length(body) <= ?2";
+
+fn read_only(path: &Path) -> Result<Option<Connection>> {
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.busy_timeout(Duration::from_millis(30))?;
+    Ok(Some(db))
+}
+
+// Acquire one consistent snapshot before starting GPUI. Reuse a single
+// indexed statement and avoid loading per-dimension presets at startup.
+// All locks are released before we parse JSON or initialize the worker pool.
+#[derive(Default)]
+pub(super) struct Snapshot {
+    pub window: Option<String>,
+    language: Option<String>,
+    threads: Option<String>,
+    folder: Option<PathBuf>,
+    timing: bool,
+    map: Option<String>,
+}
+
+impl Snapshot {
+    pub fn load() -> Result<Self> {
+        Self::read(&Defaults::path()?)
+    }
+
+    fn read(path: &Path) -> Result<Self> {
+        let Some(mut db) = read_only(path)? else {
+            return Ok(Self::default());
+        };
+        let tx = db.transaction()?;
+        let mut statement = tx.prepare(READ_BODY)?;
+        let mut read = |key: &str, max_bytes: i64| {
+            statement
+                .query_row((key, max_bytes), |row| row.get::<_, String>(0))
+                .optional()
+        };
+        Ok(Self {
+            threads: read("threads-v1", 128)?,
+            window: read(placement::KEY, 512)?,
+            language: read("language", 8)?,
+            // Never probe a disconnected drive to restore the picker.
+            folder: read("saves-folder", 131072)?
+                .filter(|s| !s.contains('\0') && Path::new(s).is_absolute())
+                .map(PathBuf::from),
+            timing: read("desktop-timing", 1)?.as_deref() == Some("1"),
+            map: read("map-v1", 65536)?,
+        })
+    }
+
+    pub fn limits(&self) -> Result<Limits> {
+        self.threads
+            .as_deref()
+            .map(serde_json::from_str::<Limits>)
+            .transpose()?
+            .unwrap_or_default()
+            .validate()
+    }
+
+    fn language(&self) -> Result<Option<usize>> {
+        self.language
+            .as_deref()
+            .map(crate::language::index)
+            .transpose()
+    }
+
+    fn view(&self) -> Result<Option<Defaults>> {
+        Ok(self.map.as_deref().map(serde_json::from_str).transpose()?)
+    }
+
+    pub fn apply(self, studio: &mut Studio) -> Result<()> {
+        if let Some(index) = self.language()? {
+            super::ui_language::set(index);
+        }
+        let view = self.view();
+        studio.tools.saves_folder = self.folder;
+        if studio.timing.is_none() && self.timing {
+            studio.set_timing(Some(crate::trace::Trace::open(true)?));
+        }
+        if let Some(saved) = view? {
+            (studio.map, studio.display, studio.height, studio.grid) = saved.restore()?;
+        }
+        Ok(())
+    }
+}
+
 impl Defaults {
     pub fn capture(map: &Settings, display: Display, height: i32, grid: Grid) -> Result<Self> {
         ensure!(
@@ -149,33 +241,12 @@ impl Defaults {
         Ok(cache_path()?.with_file_name("settings.sqlite"))
     }
     fn read_body(path: &Path, key: &str, max_bytes: i64) -> Result<Option<String>> {
-        if !path.try_exists()? {
+        let Some(db) = read_only(path)? else {
             return Ok(None);
-        }
-        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        db.busy_timeout(Duration::from_millis(30))?;
+        };
         Ok(db
-            .query_row(
-                "SELECT body FROM preferences WHERE key=?1 AND length(cast(body as blob)) <= ?2",
-                (key, max_bytes),
-                |row| row.get(0),
-            )
+            .query_row(READ_BODY, (key, max_bytes), |row| row.get(0))
             .optional()?)
-    }
-    fn read(path: &Path) -> Result<Option<Self>> {
-        Ok(Self::read_body(path, "map-v1", 65536)?
-            .map(|s| serde_json::from_str(&s))
-            .transpose()?)
-    }
-    fn read_limits(path: &Path) -> Result<Limits> {
-        Self::read_body(path, "threads-v1", 128)?
-            .map(|s| serde_json::from_str::<Limits>(&s))
-            .transpose()?
-            .unwrap_or_default()
-            .validate()
-    }
-    pub fn load_limits() -> Result<Limits> {
-        Self::read_limits(&Self::path()?)
     }
     pub fn save_limits(limits: Limits) -> Result<()> {
         Self::store(
@@ -212,9 +283,6 @@ impl Defaults {
             if enabled { "1" } else { "0" },
         )
     }
-    fn read_timing(db: &Path) -> Result<bool> {
-        Ok(Self::read_body(db, "desktop-timing", 1)?.as_deref() == Some("1"))
-    }
     fn write_folder(db: &Path, folder: Option<&Path>) -> Result<()> {
         let text = match folder {
             Some(dir) => {
@@ -230,38 +298,11 @@ impl Defaults {
         ensure!(text.len() <= 131072, "Saves folder path too long");
         Self::store(db, "saves-folder", text)
     }
-    fn read_folder(db: &Path) -> Result<Option<PathBuf>> {
-        // Keep disconnected paths available for display and reset. No filesystem
-        // probes here, since this runs on the UI thread during startup.
-        Ok(Self::read_body(db, "saves-folder", 131072)?
-            .filter(|s| !s.contains('\0') && Path::new(s).is_absolute())
-            .map(PathBuf::from))
-    }
     pub fn save_language(code: &str) -> Result<()> {
         Self::store(&Self::path()?, "language", code)
     }
-    fn read_language(path: &Path) -> Result<Option<usize>> {
-        Self::read_body(path, "language", 8)?
-            .as_deref()
-            .map(crate::language::index)
-            .transpose()
-    }
     pub fn save(&self) -> Result<()> {
         self.write(&Self::path()?)
-    }
-    pub fn load(studio: &mut Studio) -> Result<()> {
-        let path = Self::path()?;
-        if let Some(index) = Self::read_language(&path)? {
-            super::ui_language::set(index);
-        }
-        studio.tools.saves_folder = Self::read_folder(&path)?;
-        if studio.timing.is_none() && Self::read_timing(&path)? {
-            studio.set_timing(Some(crate::trace::Trace::open(true)?));
-        }
-        if let Some(saved) = Self::read(&path)? {
-            (studio.map, studio.display, studio.height, studio.grid) = saved.restore()?;
-        }
-        Ok(())
     }
 }
 
@@ -269,16 +310,126 @@ impl Defaults {
 mod tests {
     use super::*;
     use mca_selector::overlay::Overlay;
+    #[gpui::test]
+    fn launch_uses_the_snapshot_after_the_file_moves(cx: &mut gpui::TestAppContext) {
+        use super::super::{Launch, ui_language};
+        use crate::recent::Recent;
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.sqlite");
+        Defaults::capture(
+            &Settings::default(),
+            Display::default(),
+            72,
+            Grid::both(false),
+        )
+        .unwrap()
+        .write(&file)
+        .unwrap();
+        Defaults::store(&file, "language", "fr_FR").unwrap();
+        Defaults::store(&file, "threads-v1", r#"{"process":3,"write":2}"#).unwrap();
+        Defaults::write_folder(&file, Some(dir.path())).unwrap();
+        let data = Snapshot::read(&file).unwrap();
+        std::fs::rename(file, dir.path().join("old.sqlite")).unwrap();
+
+        let recent = Recent {
+            path: dir.path().join("offline"),
+            dimension: "overworld".into(),
+            inputs: Default::default(),
+        };
+        let previous = ui_language::current();
+        let language = crate::language::index("de_DE").unwrap();
+        let launch = Launch {
+            startup: None,
+            language: Some(language),
+            limits: data.limits().unwrap().override_with(Limits {
+                process: Some(5),
+                write: None,
+            }),
+            trace: None,
+            preferences: Ok(data),
+            recent: vec![recent.clone()],
+        };
+        let (view, cx) = cx.add_window_view(move |win, cx| Studio::new(launch, win, cx));
+        view.read_with(cx, |s, _| {
+            assert!(!s.error && s.world.is_none() && s.timing.is_none());
+            assert_eq!(s.recent, [recent]);
+            assert_eq!(s.tools.saves_folder.as_deref(), Some(dir.path()));
+            assert_eq!(s.height, 72);
+            assert!(s.grid == Grid::both(false));
+            assert_eq!(s.processing.process, "5");
+            assert_eq!(s.processing.writers, 2);
+            assert_eq!(ui_language::current(), language);
+        });
+        ui_language::set(previous);
+    }
+
+    #[test]
+    fn startup_snapshot_is_bounded_read_only_and_does_not_hold_the_database() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("settings.sqlite");
+        let missing = Snapshot::read(&file)?;
+        assert!(missing.window.is_none() && missing.folder.is_none() && missing.view()?.is_none());
+        assert!(!file.exists());
+
+        let saved = Defaults::capture(
+            &Settings::default(),
+            Display::default(),
+            60,
+            Grid::both(true),
+        )?;
+        saved.write(&file)?;
+        Defaults::store(&file, "threads-v1", r#"{"process":3,"write":2}"#)?;
+        Defaults::store(&file, placement::KEY, "window")?;
+        Defaults::store(&file, "language", "fr_FR")?;
+        Defaults::store(&file, "desktop-timing", "1")?;
+        Defaults::write_folder(&file, Some(dir.path()))?;
+        Defaults::store(&file, "dimension:unrelated", &"x".repeat(131073))?;
+        let original = std::fs::read(&file)?;
+        let first = Snapshot::read(&file)?;
+        assert!(std::fs::read(&file)? == original);
+
+        // The launch data must stay usable after another instance changes
+        // or removes the settings file. Limits are bytes, not characters.
+        for (key, value) in [
+            ("map-v1", "x".repeat(65537)),
+            ("threads-v1", "x".repeat(129)),
+            (placement::KEY, "x".repeat(513)),
+            ("language", "雪".repeat(3)),
+            ("desktop-timing", "10".into()),
+            ("saves-folder", "x".repeat(131073)),
+        ] {
+            Defaults::store(&file, key, &value)?;
+        }
+        let next = Snapshot::read(&file)?;
+        assert!(next.map.is_none() && next.threads.is_none() && next.window.is_none());
+        assert!(next.language.is_none() && next.folder.is_none() && !next.timing);
+        std::fs::rename(&file, dir.path().join("moved.sqlite"))?;
+        assert_eq!(
+            first.limits()?,
+            Limits {
+                process: Some(3),
+                write: Some(2)
+            }
+        );
+        assert_eq!(first.language()?, Some(crate::language::index("fr_FR")?));
+        assert_eq!(first.window.as_deref(), Some("window"));
+        assert_eq!(first.folder.as_deref(), Some(dir.path()));
+        assert!(first.timing);
+        assert_eq!(first.view()?.unwrap().height, 60);
+        Ok(())
+    }
+
     #[test]
     fn timing_requires_an_explicit_desktop_opt_in() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let db = tmp.path().join("settings.sqlite");
-        assert!(!Defaults::read_timing(&db)?);
+        assert!(!Snapshot::read(&db)?.timing);
         assert!(!db.exists());
         for (value, expected) in [("1", true), ("0", false), ("2", false), ("10", false)] {
             Defaults::store(&db, "desktop-timing", value)?;
-            assert_eq!(Defaults::read_timing(&db)?, expected);
-            assert!(Defaults::read(&db)?.is_none());
+            assert_eq!(Snapshot::read(&db)?.timing, expected);
+            assert!(Snapshot::read(&db)?.view()?.is_none());
         }
         Ok(())
     }
@@ -288,24 +439,24 @@ mod tests {
         let tmp = tempfile::tempdir()?;
         let db = tmp.path().join("settings.sqlite");
         let dir = tmp.path().join("保存したワールド 1");
-        assert_eq!(Defaults::read_folder(&db)?, None);
+        assert_eq!(Snapshot::read(&db)?.folder, None);
         assert!(!db.exists());
         std::fs::create_dir(&dir)?;
         Defaults::write_folder(&db, Some(&dir))?;
         Defaults::store(&db, "language", "de_DE")?;
-        assert_eq!(Defaults::read_folder(&db)?.as_deref(), Some(dir.as_path()));
+        assert_eq!(Snapshot::read(&db)?.folder.as_deref(), Some(dir.as_path()));
         std::fs::rename(&dir, tmp.path().join("away"))?;
         assert!(Defaults::write_folder(&db, Some(&dir)).is_err());
-        assert_eq!(Defaults::read_folder(&db)?, Some(dir));
+        assert_eq!(Snapshot::read(&db)?.folder, Some(dir));
         Defaults::write_folder(&db, None)?;
-        assert_eq!(Defaults::read_folder(&db)?, None);
+        assert_eq!(Snapshot::read(&db)?.folder, None);
         assert_eq!(
-            Defaults::read_language(&db)?,
+            Snapshot::read(&db)?.language()?,
             Some(crate::language::index("de_DE")?)
         );
         Defaults::store(&db, "saves-folder", "relative/path")?;
-        assert_eq!(Defaults::read_folder(&db)?, None);
-        assert!(Defaults::read(&db)?.is_none());
+        assert_eq!(Snapshot::read(&db)?.folder, None);
+        assert!(Snapshot::read(&db)?.view()?.is_none());
         Ok(())
     }
 
@@ -313,12 +464,12 @@ mod tests {
     fn thread_overrides_are_independent_of_view_and_language() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let path = tmp.path().join("defaults.sqlite");
-        assert_eq!(Defaults::read_limits(&path)?, Limits::default());
+        assert_eq!(Snapshot::read(&path)?.limits()?, Limits::default());
         assert!(!path.exists());
         Defaults::store(&path, "threads-v1", r#"{"process":3,"write":1}"#)?;
         Defaults::store(&path, "language", "de_DE")?;
-        assert!(Defaults::read(&path)?.is_none());
-        let saved = Defaults::read_limits(&path)?;
+        assert!(Snapshot::read(&path)?.view()?.is_none());
+        let saved = Snapshot::read(&path)?.limits()?;
         let override_process = saved.override_with(Limits {
             process: Some(8),
             write: None,
@@ -341,11 +492,11 @@ mod tests {
                 write: Some(6)
             }
         );
-        assert_eq!(Defaults::read_limits(&path)?, saved);
+        assert_eq!(Snapshot::read(&path)?.limits()?, saved);
         Defaults::store(&path, "threads-v1", r#"{"process":1024,"write":0}"#)?;
-        assert!(Defaults::read_limits(&path).is_err());
+        assert!(Snapshot::read(&path)?.limits().is_err());
         assert_eq!(
-            Defaults::read_language(&path)?,
+            Snapshot::read(&path)?.language()?,
             Some(crate::language::index("de_DE")?)
         );
         Ok(())
@@ -355,7 +506,7 @@ mod tests {
     fn save_reopen_and_replace_view() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let path = tmp.path().join("defaults.sqlite");
-        assert!(Defaults::read(&path)?.is_none());
+        assert!(Snapshot::read(&path)?.view()?.is_none());
         assert!(!path.exists());
         let mut map = Settings {
             style: super::super::map_style::Style {
@@ -396,7 +547,7 @@ mod tests {
             ..Default::default()
         };
         Defaults::store(&path, "language", "ja_JP")?;
-        assert!(Defaults::read(&path)?.is_none());
+        assert!(Snapshot::read(&path)?.view()?.is_none());
         Defaults::capture(
             &map,
             display,
@@ -407,9 +558,9 @@ mod tests {
             },
         )?
         .write(&path)?;
-        let lang = Defaults::read_language(&path)?.unwrap();
+        let lang = Snapshot::read(&path)?.language()?.unwrap();
         assert_eq!(crate::language::LANGUAGES[lang].code, "ja_JP");
-        let (a, b, height, grid) = Defaults::read(&path)?.unwrap().restore()?;
+        let (a, b, height, grid) = Snapshot::read(&path)?.view()?.unwrap().restore()?;
         assert_eq!(a.overlay, map.parsed()?);
         assert!(a.parked_script.is_none());
         assert_eq!(a.style, map.style);
@@ -428,7 +579,7 @@ mod tests {
             Grid::both(true),
         )?
         .write(&path)?;
-        let (a, b, _, grid) = Defaults::read(&path)?.unwrap().restore()?;
+        let (a, b, _, grid) = Snapshot::read(&path)?.view()?.unwrap().restore()?;
         assert!(!a.active && grid == Grid::both(true));
         assert_eq!(b.view, VerticalView::Surface);
         Ok(())
@@ -478,7 +629,7 @@ mod tests {
         let tmp = tempfile::tempdir()?;
         let path = tmp.path().join("settings.sqlite");
         std::fs::write(&path, b"bad sqlite")?;
-        assert!(Defaults::read(&path).is_err());
+        assert!(Snapshot::read(&path).is_err());
         assert_eq!(std::fs::read(path)?, b"bad sqlite");
         Ok(())
     }

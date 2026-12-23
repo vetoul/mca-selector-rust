@@ -469,23 +469,16 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
     );
     let limits = args.threads;
     #[cfg(feature = "desktop")]
-    let limits = if args.opens_editor() {
-        desktop::load_limits().override_with(limits)
-    } else {
-        limits
-    };
-    limits.initialize()?;
-    #[cfg(feature = "desktop")]
     if args.opens_editor() {
         let language = args.locale.as_deref().map(language::index).transpose()?;
-        desktop::launch(
+        return desktop::launch(
             desktop::Startup::from_args(args)?,
             language,
             limits,
             log.enabled().then(|| log.clone()),
         );
-        return Ok(());
     }
+    limits.initialize()?;
     let sections = mca_selector::sections::Sections::parse(
         args.sections.as_deref().unwrap_or(":"),
         args.y_offset,

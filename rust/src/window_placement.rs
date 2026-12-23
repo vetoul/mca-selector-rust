@@ -8,7 +8,7 @@ use gpui::{
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-const KEY: &str = "window-v1";
+pub(super) const KEY: &str = "window-v1";
 const MIN_WIDTH: f32 = 880.;
 const MIN_HEIGHT: f32 = 680.;
 
@@ -53,9 +53,13 @@ impl Placement {
         })
     }
 
+    #[cfg(test)]
     fn load(db: &Path) -> Option<Self> {
-        let json = Defaults::read_body(db, KEY, 512).ok()??;
-        let p: Self = serde_json::from_str(&json).ok()?;
+        Self::parse(super::Snapshot::read(db).ok()?.window.as_deref()?)
+    }
+
+    fn parse(json: &str) -> Option<Self> {
+        let p: Self = serde_json::from_str(json).ok()?;
         (!p.display.is_empty()
             && p.width > 0.
             && p.height > 0.
@@ -102,8 +106,8 @@ fn fit(work: Bounds<Pixels>, saved: Option<&Placement>) -> WindowBounds {
     }
 }
 
-pub(crate) fn options(cx: &App) -> WindowOptions {
-    let saved = Defaults::path().ok().and_then(|db| Placement::load(&db));
+pub(crate) fn options(cx: &App, window: Option<&str>) -> WindowOptions {
+    let saved = window.and_then(Placement::parse);
     let matched = saved.as_ref().and_then(|p| {
         cx.displays()
             .into_iter()
@@ -202,7 +206,7 @@ mod tests {
             Defaults::store(&db, KEY, body)?;
             assert!(Placement::load(&db).is_none());
         }
-        assert!(Defaults::read_timing(&db)?);
+        assert!(super::super::Snapshot::read(&db)?.timing);
         Ok(())
     }
 
@@ -241,7 +245,7 @@ mod tests {
                 let before = Placement::capture(window, cx).context("No display")?;
                 if pass == "reopen" {
                     let saved = Placement::load(&db).context("Placement was not persisted")?;
-                    let opts = options(cx);
+                    let opts = options(cx, super::super::Snapshot::read(&db)?.window.as_deref());
                     let d = window.display(cx).context("Monitor unavailable")?;
                     ensure!(opts.display_id == Some(d.id()));
                     ensure!(
@@ -254,7 +258,8 @@ mod tests {
                         ..saved
                     };
                     missing.save(&db)?;
-                    let fallback = options(cx);
+                    let fallback =
+                        options(cx, super::super::Snapshot::read(&db)?.window.as_deref());
                     let primary = cx.primary_display().context("No primary display")?;
                     ensure!(fallback.display_id == Some(primary.id()));
                     ensure!(
