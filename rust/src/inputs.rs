@@ -27,6 +27,7 @@ pub(super) enum Field {
     BitWidth,
     TagIndex,
     Jump,
+    Height,
     MapColor,
     ProcessThreads,
     WriteThreads,
@@ -47,7 +48,7 @@ impl Field {
 }
 
 pub(super) struct Editing {
-    field: Field,
+    pub(super) field: Field,
     original: String,
     prior_script: Option<(ScriptTarget, Arc<script_files::Snapshot>)>,
     buffer: Buffer,
@@ -83,10 +84,14 @@ impl Studio {
             Field::Highlight(i) => &mut self.map.style.tints[i],
             Field::Hue(i) => &mut self.map.hues.as_mut().expect("custom hues enabled")[i],
             Field::Jump => &mut self.map.jump,
+            Field::Height => &mut self.height_picker.text,
         }
     }
 
     pub(super) fn edit(&mut self, field: Field) {
+        if field == Field::Height {
+            self.height_picker.text = self.height.to_string();
+        }
         let original = self.text(field).clone();
         self.editing = Some(Editing {
             field,
@@ -175,6 +180,7 @@ impl Studio {
                 &self.map.style.tints[i],
             ),
             Field::Jump => ("jump", &self.map.jump),
+            Field::Height => ("terrain-height", &self.height_picker.text),
         }
     }
 
@@ -242,7 +248,13 @@ impl Studio {
             if text.is_empty() && kind == Field::ProcessThreads {
                 text = tr("Auto").into();
             }
-            if end < value.len() {
+            if kind == Field::Height {
+                text = self
+                    .height_picker
+                    .preview
+                    .unwrap_or(self.height)
+                    .to_string();
+            } else if end < value.len() {
                 text.push('…');
             }
             field = field
@@ -270,8 +282,17 @@ impl Studio {
         cx.notify();
     }
 
-    fn submit(&mut self, field: Field, win: &mut Window, cx: &mut Context<Self>) {
-        match field {
+    fn submit(&mut self, mut edit: Editing, win: &mut Window, cx: &mut Context<Self>) {
+        match edit.field {
+            Field::Height => {
+                if let Some(y) = self.height_picker.parsed() {
+                    self.act(Action::Height(y - self.height), win, cx);
+                } else {
+                    edit.buffer.caret = Caret::select(0..self.height_picker.text.len());
+                    self.editing = Some(edit);
+                    cx.notify();
+                }
+            }
             Field::Query | Field::Radius => {
                 self.act(Action::Filter(filter_panel::Purpose::Select), win, cx)
             }
@@ -380,7 +401,7 @@ impl Studio {
             }
             "enter" => {
                 cx.stop_propagation();
-                self.submit(edit.field, win, cx);
+                self.submit(edit, win, cx);
                 return;
             }
             "a" if ctrl => buffer.caret = Caret::select(0..value.len()),

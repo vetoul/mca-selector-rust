@@ -220,40 +220,7 @@ impl Studio {
                         })),
                 )
             })
-            .child(
-                row()
-                    .child(button(
-                        cx,
-                        "Top",
-                        Action::View(VerticalView::Surface),
-                        matches!(self.display.view, VerticalView::Surface),
-                    ))
-                    .child(button(
-                        cx,
-                        "Layer",
-                        Action::View(VerticalView::Layer(self.height)),
-                        matches!(self.display.view, VerticalView::Layer(_)),
-                    ))
-                    .child(button(
-                        cx,
-                        "Caves",
-                        Action::View(VerticalView::Caves(self.height)),
-                        matches!(self.display.view, VerticalView::Caves(_)),
-                    )),
-            )
-            .child(
-                row()
-                    .child(button(cx, "−16", Action::Height(-16), false))
-                    .child(button(cx, "−1", Action::Height(-1), false))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_center()
-                            .child(format!("Y {}", self.height)),
-                    )
-                    .child(button(cx, "+1", Action::Height(1), false))
-                    .child(button(cx, "+16", Action::Height(16), false)),
-            );
+            .child(self.height_controls(cx));
         let output = div()
             .flex_none()
             .border_t_1()

@@ -34,7 +34,11 @@ Open the whole save and choose **Switch dimension** to include the other dimensi
 
 Choose **Language** in the toolbar to switch between 19 locales. Narrow windows show the current two-letter code in its place. This preference is saved separately from the map view. Use `"MCA Selector.exe" --locale de_DE` to override it for one launch. Translations cover the main map, selection, transfers, structure markers and NBT editor controls. File dialogs use the language selected when you started the operation for their titles and suggested world names. Windows supplies the system buttons. Save confirmations keep the exact output path, including Unicode names. Progress messages distinguish a copy without the selected chunks from a copy without filter matches. Clipboard messages distinguish a system copy from a selection available only in the current window. If an overlay limit fails to parse, the status bar names the field and shows an example. **Details** keeps the original parser message. Some advanced settings and diagnostics still use English. Query syntax and NBT identifiers do not change with the interface language.
 
-The **View** panel has four tabs. Use **Map** for navigation and markers, **Overlay** for data, **Style** for colors and shading, and **World** for folders, processing and cache settings. On the first three tabs, choose **Save view defaults** to remember the two grids, coordinates, structure visibility, terrain height and mode, shading and overlay across restarts. The local settings database is separate from the terrain cache. Map defaults exclude world paths, selections and editing commands. The optional saves folder is stored separately in the same database.
+The **View** panel has four tabs. Use **Map** for navigation and markers, **Overlay** for data, **Style** for terrain height, colors and shading, and **World** for folders, processing and cache settings. On the first three tabs, choose **Save view defaults** to remember the two grids, coordinates, structure visibility, terrain height and mode, shading and overlay across restarts. The local settings database is separate from the terrain cache. Map defaults exclude world paths, selections and editing commands. The optional saves folder is stored separately in the same database.
+
+On the selection panel or under **View → Style**, choose **Top** for the surface, **≤ Y** for the highest visible block at or below Y, **Layer** for a single horizontal slice or **Caves** to look for floors under a roof. Adjusting Y from **Top** switches to **≤ Y**. Other modes stay selected.
+
+Drag the slider from −64 to 319 to preview a height. Release to redraw the map or press **Esc** to cancel. For custom heights, click the **Y** field, enter a whole number from −2048 to 2047 and press **Enter**. The thumb stays at the nearest end when the value is outside the slider range. Scroll over the slider or number to move one block at a time. These controls change the view and PNG export. They leave your world and selection intact.
 
 Choose **View → World → Save view** for a dimension you want to see differently. For example, save a slice at Y=64 in the Nether and keep the surface in the Overworld. The app remembers the terrain mode and height, shading, colors, grids, coordinates, markers and overlay settings for that terrain folder in `%LOCALAPPDATA%\MCA Selector\settings.sqlite`. Opening it again fits the camera to the map and restores the saved view. Other folders keep your shared session settings.
 
@@ -80,7 +84,8 @@ On Windows, **Check for updates** requests the public list of releases from GitH
 | WASD or arrow keys, Shift | Pan, hold Shift for larger steps |
 | Ctrl+P | Save a PNG of the current map view, including visible selections, coordinates, markers and grids. |
 | Ctrl+G, Ctrl+0 | Jump to coordinates, reset zoom to 100% |
-| E | Open or close view settings |
+| E | Open or close the **Style** tab for rendering settings |
+| Ctrl+, | Open **World** settings |
 | F1 | Open or close the About panel and shortcut list |
 | F5 | Reindex the open dimension and refresh the map. Retains the camera, selection masks and undo history. Counts adjust to the new terrain. |
 | K | Cycle block coordinates through Dynamic, Edge, Grid and Off. Dynamic puts labels on the edges when zoomed out. |
@@ -102,7 +107,7 @@ On Windows, **Check for updates** requests the public list of releases from GitH
 | Ctrl+F, Ctrl+N, Ctrl+H | Focus the query, field changes or overlay controls |
 | Ctrl+D, Ctrl+M | Save a new world with the selection removed or two chunks swapped |
 | Ctrl+K, Ctrl+Shift+K, Ctrl+J | Clear cached tiles for visible regions, this dimension or selected regions |
-| Page Up, Page Down | Raise or lower the Y limit |
+| Page Up, Page Down | Raise or lower Y by one block |
 | Top, Layer, Caves | Show the surface, one horizontal slice, or the first floor below a roof and gap |
 | Click filter, type or paste, Enter | Replace the filter and run it. Esc during a scan cancels it and discards partial results. |
 | Filter options | Expand matches by 0 to 128 chunks, or search inside the current selection. With both options enabled, expansion stays inside the selection. |

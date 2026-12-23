@@ -79,7 +79,7 @@ pub(super) fn shortcut(key: &str, shift: bool, java: bool, mode: Combine) -> Opt
         ("f", false) => Action::FocusPanel(Field::Query),
         ("n", false) => Action::FocusPanel(Field::Changes),
         ("h", false) => Action::FocusPanel(Field::Low),
-        ("," | "comma", false) => Action::Map(Control::Panel),
+        ("," | "comma", false) => Action::Map(Control::Section(map_controls::Section::World)),
         ("o", false) => Action::Job(Command::Open),
         ("o", true) => Action::History,
         ("a", false) => Action::All,

@@ -36,6 +36,8 @@ mod field_editor;
 mod field_preview;
 #[path = "filter_panel.rs"]
 mod filter_panel;
+#[path = "height_control.rs"]
+mod height_control;
 #[path = "help.rs"]
 mod help;
 #[path = "history_panel.rs"]
@@ -337,6 +339,7 @@ struct Studio {
     processing: processing::Panel,
     display: Display,
     height: i32,
+    height_picker: height_control::Picker,
     pointer: PointerMode,
     drag: Option<Rect>,
     last: Option<(f64, f64)>,
@@ -466,6 +469,7 @@ impl Studio {
             processing: processing::Panel::new(Limits::default()),
             display: Display::default(),
             height: map_controls::DEFAULT_HEIGHT,
+            height_picker: Default::default(),
             pointer: PointerMode::Select,
             drag: None,
             last: None,
@@ -887,6 +891,7 @@ impl Studio {
         self.status = ui_language::selection_message(before, self.count);
     }
     fn accept_index(&mut self, world: Arc<World>) {
+        self.height_picker.preview = None;
         self.stop_groovy_map();
         self.scripts.total = None;
         if let Some(t) = &mut self.timing {
@@ -988,6 +993,7 @@ impl Studio {
             self.opening_from = Some(Arc::downgrade(&self.selected));
         }
         self.editing = None;
+        self.height_picker.preview = None;
         self.jump_anchor = None;
         self.focus.focus(win, cx);
         self.sidebar = self.sidebar.after(action);
@@ -1273,21 +1279,8 @@ impl Studio {
                 self.reset_tiles();
             }
             Action::Heat(_) => {}
-            Action::View(view) => {
-                if self.display.view != view {
-                    self.display.view = view;
-                    self.reset_tiles();
-                }
-            }
-            Action::Height(step) => {
-                self.height = (self.height + step).clamp(-2048, 2047);
-                self.display.view = match self.display.view {
-                    VerticalView::Layer(_) => VerticalView::Layer(self.height),
-                    VerticalView::Caves(_) => VerticalView::Caves(self.height),
-                    _ => VerticalView::Below(self.height),
-                };
-                self.reset_tiles();
-            }
+            Action::View(view) => self.set_view(view),
+            Action::Height(step) => self.set_height(step),
             Action::Box => self.pointer = PointerMode::Select,
             Action::Brush => self.pointer = PointerMode::Brush,
             Action::Pan => self.pointer = PointerMode::Pan,
@@ -1358,7 +1351,7 @@ impl Studio {
         cx.notify();
     }
     fn motion(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.world.is_none() {
+        if self.world.is_none() || self.height_picker.preview.is_some() {
             return;
         }
         let p = viewport::local(e.position, self.bounds.get());
@@ -1394,7 +1387,12 @@ impl Studio {
         });
         cx.notify();
     }
-    fn up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn up(&mut self, e: &MouseUpEvent, win: &mut Window, cx: &mut Context<Self>) {
+        if e.button == MouseButton::Left && self.height_picker.preview.take().is_some() {
+            let y = self.height_picker.at(e.position.x);
+            self.act(Action::Height(y - self.height), win, cx);
+            return;
+        }
         self.scroll_drag = None;
         self.last = None;
         self.grab = None;
@@ -1417,6 +1415,8 @@ impl Studio {
             if !e.is_held {
                 Self::quit(win, cx);
             }
+        } else if k.key == "escape" && self.height_picker.preview.take().is_some() {
+            cx.notify();
         } else if self.png.is_some() && !k.modifiers.control && !k.modifiers.alt {
             self.png_key(k, win, cx);
         } else if self.dimension_picker.is_some() && !k.modifiers.control && !k.modifiers.alt {
@@ -1464,7 +1464,19 @@ impl Studio {
                 "down" if self.tools.offset.is_some() => Some(Action::Move(0, 1)),
                 "left" if self.tools.offset.is_some() => Some(Action::Move(-1, 0)),
                 "right" if self.tools.offset.is_some() => Some(Action::Move(1, 0)),
-                "e" if self.world.is_some() => Some(Action::Map(Control::Panel)),
+                "e" if !e.is_held => {
+                    let style = map_controls::Section::Style;
+                    Some(Action::Map(
+                        if self.map.open
+                            && self.map.section == style
+                            && self.sidebar == Sidebar::Main
+                        {
+                            Control::Panel
+                        } else {
+                            Control::Section(style)
+                        },
+                    ))
+                }
                 "m" => Some(Action::Map(Control::Markers)),
                 "k" => Some(Action::Map(Control::Coordinates)),
                 "g" => Some(Action::Grid),
@@ -1907,6 +1919,9 @@ impl Render for Studio {
                     style.border_2().border_color(rgb(ACCENT))
                 })
                 .on_drop(cx.listener(Self::drop_files))
+            })
+            .when(self.height_picker.preview.is_some(), |root| {
+                root.on_mouse_move(cx.listener(Self::drag_height))
             })
             .when(self.scroll_drag.is_some(), |root| {
                 root.on_mouse_move(cx.listener(Self::move_scrollbar))

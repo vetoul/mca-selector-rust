@@ -695,6 +695,51 @@ async fn dimension_views(
 
 #[test]
 #[ignore = "requires Windows and a GPU for native GPUI frame readback"]
+fn compact_height_in_every_language() -> Result<()> {
+    compact_window("MCA_SELECTOR_HEIGHT_FRAMES", |cx, handle, output| {
+        let temp = tempfile::tempdir()?;
+        let folder = temp.path().join("Isles");
+        mca_selector::fixture::generate(&folder, 1, false)?;
+        let world = Arc::new(World::open(&folder)?);
+        for (index, lang) in crate::language::LANGUAGES.iter().enumerate() {
+            cx.update_window(handle, |root, window, cx| -> Result<()> {
+                let studio = root.downcast::<Studio>().unwrap();
+                studio.update(cx, |s, cx| {
+                    ui_language::set(index);
+                    s.accept_index(world.clone());
+                    s.key(&key("ctrl-,"), window, cx);
+                    s.key(&key("e"), window, cx);
+                    s.act(Action::Edit(Field::Height), window, cx);
+                    s.height_picker.text = "-2048".into();
+                    s.key(&key("enter"), window, cx);
+                });
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+                let s = studio.read(cx);
+                ensure!(s.map.open && s.map.section == map_controls::Section::Style);
+                ensure!(s.display.view == VerticalView::Below(-2048) && s.editing.is_none());
+                let bounds = s.panel_scroll(ScrollPanel::View).bounds();
+                let track = s.height_picker.track.get();
+                ensure!(
+                    track.size.width >= px(150.)
+                        && track.left() >= bounds.left()
+                        && track.right() <= bounds.right()
+                );
+                ensure!(track.top() >= bounds.top() && track.bottom() + px(40.) <= bounds.bottom());
+                let frame = window.render_to_image()?;
+                ensure!(frame.width() >= 880 && frame.height() >= 680);
+                if let Some(dir) = &output {
+                    frame.save(dir.join(format!("{}.png", lang.code)))?;
+                }
+                Ok(())
+            })??;
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires Windows and a GPU for native GPUI frame readback"]
 fn compact_intersection_in_every_language() -> Result<()> {
     compact_window("MCA_SELECTOR_INTERSECT_FRAMES", |cx, handle, output| {
         let temp = tempfile::tempdir()?;

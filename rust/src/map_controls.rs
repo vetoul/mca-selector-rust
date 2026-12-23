@@ -652,7 +652,11 @@ impl Studio {
                     )
                     .child(self.preset_panel(cx))
                     .when(self.map.active, |d| d.child(self.sum_panel(cx))),
-            Section::Style => content.child(label("TERRAIN SHADING"))
+            Section::Style => content
+                    .child(label("MAP LAYER"))
+                    .child(self.height_controls(cx))
+                    .child(divider())
+                    .child(label("TERRAIN SHADING"))
                     .child(
                         row()
                             .child(button(

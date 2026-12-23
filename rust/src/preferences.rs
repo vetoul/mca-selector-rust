@@ -95,7 +95,7 @@ impl Defaults {
     }
     fn restore(self) -> Result<(Settings, Display, i32, Grid)> {
         ensure!(
-            (-2048..=2047).contains(&self.height),
+            super::height_control::HEIGHTS.contains(&self.height),
             "Invalid saved height"
         );
         ensure!(self.data.len() <= 4096, "Invalid saved overlay data");
