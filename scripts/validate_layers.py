@@ -4,10 +4,14 @@ Uses temporary Anvil files only. Requires Python 3.10+, NumPy and nbtlib.
 import argparse
 import io
 from pathlib import Path
+from random import Random
+import subprocess
 import tempfile
 
 import nbtlib as nbt
 
+from benchmark_layer_edits import sidecars
+from benchmark_scripts import snapshot
 from validate_anvil import REGION, parse, records
 from validate_scripts import canonical, run
 from validate_versions import fixture
@@ -41,6 +45,67 @@ def check_change(label, cmd, root, source, before, selected, mode, options, expe
     print(f"{label} three-layer {mode} preserved every other typed tag", flush=True)
 
 
+def check_csv_deletion(exe, root):
+    """Check both sides of a shuffled selection on a fresh four-region world."""
+    source = root / "generated"
+    run(exe, "-m", "fixture", "--side", "2", "-o", source)
+    names = sorted(p.name for p in (source / "region").glob("*.mca"))
+    assert len(names) == 4 and "r.-1.0.mca" in names
+    sidecars(source, names)
+    before = snapshot(source)
+    lines = []
+    selected = {}
+    for name in names:
+        _, rx, rz, _ = name.split(".")
+        rx, rz = int(rx), int(rz)
+        selected[name] = set()
+        for i in range(1024):
+            x, z = rx * 32 + i % 32, rz * 32 + i // 32
+            if (x * 211 + z * 137) % 17 < 9:
+                selected[name].add(i)
+                lines.append(f" {rx} ; {rz:+} ; {x:+} ; {z} " if i % 107 == 0 else f"{rx};{rz};{x};{z}")
+
+    # Repeated entries, a whole region that also has individual entries,
+    # and a valid coordinate well outside the world.
+    lines.extend(lines[::59])
+    lines.extend(["-1;0", "799;-2;25568;-64"])
+    selected["r.-1.0.mca"] = set(range(1024))
+    Random(338).shuffle(lines)
+    body = "\r\n".join(lines)
+    scope = root / "delete.csv"
+    for inverted in (False, True):
+        data = (("inverted\r\n" if inverted else "") + body).encode("utf-8-sig")
+        scope.write_bytes(data)
+        out = root / ("inverted" if inverted else "normal")
+        run(exe, "-m", "delete", "-s", scope, "-w", source, "-o", out)
+        count = 0
+        for layer in ("region", "entities", "poi"):
+            for name in names:
+                path = Path(layer) / name
+                prior = list(records(source / path))
+                assert len(prior) == 1024
+                expected = [row for row in prior if (row[0] in selected[name]) == inverted]
+                actual = list(records(out / path)) if (out / path).exists() else []
+                assert actual == expected, (out.name, path)
+                count += len(actual)
+        assert scope.read_bytes() == data and snapshot(source) == before
+        print(f"{out.name} selection preserved all {count} surviving slots, timestamps and payloads")
+
+    # An error after thousands of valid rows must reject the entire operation.
+    out = root / "unpublished"
+    for invalid in (b"1;1;0;0", b"0;0;0;99999999999999", b"1;1;32;32;0",
+                    b"0;0;0;0\xff", b"0;0;;0", b"inverted"):
+        data = f"inverted\r\n{body}\r\n".encode("utf-8-sig") + invalid + b"\r\n"
+        scope.write_bytes(data)
+        paths = set(root.iterdir())
+        result = subprocess.run([exe, "-m", "delete", "-s", scope, "-w", source, "-o", out],
+                                capture_output=True, timeout=45)
+        assert result.returncode != 0 and not out.exists(), invalid
+        assert set(root.iterdir()) == paths and scope.read_bytes() == data
+    assert before == snapshot(source)
+    print("Rejected six malformed selections without publishing any output")
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Run with assertions enabled")
@@ -50,6 +115,7 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
+        check_csv_deletion(args.exe.resolve(strict=True), root)
         base = root / "world"
         base.mkdir()
         x, z = 3, 7

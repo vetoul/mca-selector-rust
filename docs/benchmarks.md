@@ -6,6 +6,27 @@ On Windows, the PowerShell benchmarks now read [peak working set](https://learn.
 
 The current `benchmark.ps1` passes both `-Threads` and `-WriteThreads` to each program in every mode. Earlier versions set the writer count for field edits and chunk exports. Selection and image tests used the applications’ defaults, both four writers on this PC.
 
+## Large selection files after Preview 19
+
+The editor now reads numeric coordinates directly from the CSV file buffer. Rows split across buffers and rows with extra whitespace use the existing text parser. Both paths check the coordinates against the named region.
+
+We scoped a circle search to a **2,097,152-row CSV** on a generated world of 4,194,304 chunks. Each program selected the same 25,453 positions. The medians include startup, reading the CSV, finding the matches and writing the result.
+
+| Windows x64 program | Rows grouped by region | Rows interleaved across regions | Median peak working set, grouped |
+| --- | ---: | ---: | ---: |
+| [Rust 9f7308f](https://github.com/vetoul/mca-selector-rust/commit/9f7308f95ab2bb25c294d7db3d2c2cc7dae513bb) | 119.81 ms | 137.24 ms | 7.07 MiB |
+| [Rust fbc019d](https://github.com/vetoul/mca-selector-rust/commit/fbc019dda8c57c4d63f0680d96c257265541cf5d) | 301.58 ms | 301.14 ms | 7.05 MiB |
+| Java 2.9 | 3,959.99 ms | 4,230.05 ms | 424.17 MiB |
+
+Both files contain the same checkerboard selection with Windows line endings. The second file visits each of the 4,096 regions 32 times. All 42 outputs, including warmups, matched coordinates computed independently. Memory use was similar between Rust builds. Timings varied on the shared PC. One grouped run of the new reader took 293 ms and one interleaved Java run took 14.97 seconds. The medians include both outliers.
+
+We used one worker, one writer and one warmup per program, then ran all six launch orders on the same Windows PC. Both Rust CLIs came from local ZIPs built with the [precompiled adapter](development.md#optional-groovy-precompilation). Java used JDK 24.0.2 with a 512 MiB heap limit. For the [generated 64 × 64 fixture](testing.md#run-the-optional-windows-tests), run the following with Python 3.10+, nbtlib and NumPy.
+
+```powershell
+python scripts/benchmark_csv.py $world $previous $cli $jar grouped.csv
+python scripts/benchmark_csv.py $world $previous $cli $jar interleaved.csv --interleaved
+```
+
 ## Radius searches within a selection after Preview 19
 
 A radius search now discards out-of-scope regions as it builds the result. Large searches can skip gaps between eligible regions. At radius 44 or more, a match anywhere in a 32 × 32 region covers all its chunks. If every requested region has a match, the editor can use the requested masks directly.
