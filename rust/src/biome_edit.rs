@@ -95,15 +95,38 @@ impl Assignment {
         })
     }
 
-    fn number(&self) -> Option<i32> {
-        match self {
-            Self::Number(id) => Some(*id),
+    fn number(&self, version: i64) -> Result<i32> {
+        // Raw IDs and explicitly quoted names can target modded registries.
+        // Unquoted aliases follow the ID, even across a vanilla rename.
+        let (name, id) = match self {
+            Self::Number(id) => return Ok(*id),
             Self::Named { name, .. } => match *name {
-                Name::Mapped(_, id) => Some(id),
-                Name::Added(..) => None,
-                Name::Literal(id) => id,
+                Name::Literal(id) => return id.context("Unknown numeric biome ID"),
+                Name::Mapped(name, id) => (name, id),
+                Name::Added(name, _) => {
+                    bail!("Biome {name} has no numeric ID at DataVersion {version}")
+                }
             },
-        }
+        };
+        let first = match id {
+            127 => 127,        // 15w37a
+            40..=43 => 1466,   // 18w06a
+            44..=50 => 1470,   // 18w08a
+            168..=169 => 1902, // 18w43a
+            170..=172 => 2504, // 20w06a
+            173 => 2525,       // 20w15a
+            174 => 2685,       // 20w49a
+            175 => 2699,       // 21w10a
+            // The 1.18 mountain IDs are used to translate numeric filters
+            // to palettes. They never shipped in a numeric biome array.
+            177..=182 => bail!("Biome {name} has no standard numeric ID at DataVersion {version}"),
+            _ => return Ok(id),
+        };
+        ensure!(
+            version >= first,
+            "Biome {name} (ID {id}) requires DataVersion {first} or later, found {version}"
+        );
+        Ok(id)
     }
 
     fn palette(&self, version: i64) -> Result<std::borrow::Cow<'_, Value>> {
@@ -171,7 +194,7 @@ fn numeric(body: &mut Tags, version: i64, assignment: &Assignment, force: bool) 
     if !force && (placeholder || !body.contains_key("Biomes")) {
         return Ok(false);
     }
-    let id = assignment.number().context("Unknown numeric biome ID")?;
+    let id = assignment.number(version)?;
     match body.get_mut("Biomes") {
         Some(Value::IntArray(ids))
             if (64..=64 * 256).contains(&ids.len()) && ids.len().is_multiple_of(64) =>

@@ -66,7 +66,29 @@ fn write_and_select_numeric_ids_across_the_palette_transition() -> Result<()> {
         ("32", 32, "giant_tree_taiga", "old_growth_pine_taiga"),
     ] {
         let out = dir.path().join(input);
-        let changes = Changes::parse(&format!("Biome={input}"), false)?;
+        let mut changes = Changes::parse(&format!("Biome={input}"), false)?;
+        if input == "stony_peaks" {
+            // A plain name works in the palettes but cannot silently write
+            // ID 182 into the 1.12.2 and 1.17.1 records in this same region.
+            let error = apply(&world, &all, Edit::Change(&changes), &out).unwrap_err();
+            assert!(format!("{error:#}").contains("stony_peaks"));
+            assert!(!out.exists());
+            let mut palettes = Selection::default();
+            for slot in 2..6 {
+                palettes.set(slot, 0, true);
+            }
+            let scoped = dir.path().join("palettes");
+            apply(&world, &palettes, Edit::Change(&changes), &scoped)?;
+            let saved = World::open(&scoped)?;
+            for (i, source) in original[..2].iter().enumerate() {
+                assert_eq!(read(&saved, i)?, *source);
+            }
+            assert_eq!(
+                Query::parse("Biome = stony_peaks")?.run(&saved, None)?,
+                palettes
+            );
+            changes = Changes::parse("Biome='stony_peaks'", false)?;
+        }
         apply(&world, &all, Edit::Change(&changes), &out)?;
         let edited = World::open(&out)?;
         let mut expected = numeric(id).to_vec();
@@ -89,6 +111,122 @@ fn write_and_select_numeric_ids_across_the_palette_transition() -> Result<()> {
     for (i, v) in original.iter().enumerate() {
         assert_eq!(read(&world, i)?, *v);
     }
+    Ok(())
+}
+
+fn numeric_chunk(version: i32, id: i32) -> Value {
+    let data = match version {
+        ..1466 => Value::ByteArray(ByteArray::new(vec![id as i8; 256])),
+        1466..2203 => Value::IntArray(IntArray::new(vec![id; 256])),
+        _ => Value::IntArray(IntArray::new(vec![id; 1024])),
+    };
+    nbt!({"DataVersion":version, "Level":{"Biomes":data, "other":77i64}})
+}
+
+#[test]
+fn named_numeric_edits_check_each_selected_chunks_registry() -> Result<()> {
+    for (name, id, first) in [
+        ("the_void", 127, 127),
+        ("end_barrens", 43, 1466),
+        ("sky_island_low", 40, 1466),
+        ("deep_frozen_ocean", 50, 1470),
+        ("warm_deep_ocean", 47, 1470),
+        ("bamboo_jungle", 168, 1902),
+        ("warped_forest", 172, 2504),
+        ("basalt_deltas", 173, 2525),
+        ("dripstone_caves", 174, 2685),
+        ("lush_caves", 175, 2699),
+    ] {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("source");
+        let before = [numeric_chunk(first, 1), numeric_chunk(first - 1, 1)];
+        let world = write(&root, &before)?;
+        let file = root.join("region/r.0.0.mca");
+        let bytes = std::fs::read(&file)?;
+        let out = tmp.path().join("copy");
+        let all = Selection {
+            inverted: true,
+            ..Default::default()
+        };
+        let field = format!("Biome=minecraft:{name}");
+        for force in [false, true] {
+            let change = Changes::parse(&field, force)?;
+            let err = apply(&world, &all, Edit::Change(&change), &out).unwrap_err();
+            let details = format!("{err:#}");
+            assert!(
+                details.contains(name) && details.contains(&(first - 1).to_string()),
+                "{details}"
+            );
+            assert!(!out.exists());
+        }
+        let mut only = Selection::default();
+        only.set(0, 0, true);
+        apply(
+            &world,
+            &only,
+            Edit::Change(&Changes::parse(&field, false)?),
+            &out,
+        )?;
+        let saved = World::open(&out)?;
+        assert_eq!(read(&saved, 0)?, numeric_chunk(first, id));
+        assert_eq!(read(&saved, 1)?, before[1]);
+        assert_eq!(
+            Query::parse(&format!("Biome = {name}"))?.run(&saved, None)?,
+            only
+        );
+        assert!(std::fs::read(file)? == bytes);
+    }
+    Ok(())
+}
+
+#[test]
+fn numeric_overrides_are_explicit_and_missing_biomes_stay_untouched() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let world = write(&tmp.path().join("source"), &[numeric_chunk(1343, 1)])?;
+    let all = Selection {
+        inverted: true,
+        ..Default::default()
+    };
+    let blocked = tmp.path().join("blocked");
+    for name in ["lush_caves", "meadow", "frozen_peaks", "stony_peaks"] {
+        let change = Changes::parse(&format!("Biome={name}"), true)?;
+        let err = apply(&world, &all, Edit::Change(&change), &blocked).unwrap_err();
+        assert!(format!("{err:#}").contains(name));
+        assert!(!blocked.exists());
+    }
+    for (i, field) in ["Biome=175", "Biome='minecraft:lush_caves'"]
+        .iter()
+        .enumerate()
+    {
+        let out = tmp.path().join(i.to_string());
+        apply(
+            &world,
+            &all,
+            Edit::Change(&Changes::parse(field, false)?),
+            &out,
+        )?;
+        assert_eq!(read(&World::open(&out)?, 0)?, numeric_chunk(1343, 175));
+    }
+    let absent = nbt!({"DataVersion":1343, "Level":{"other":77i64}});
+    let empty = write(&tmp.path().join("empty"), std::slice::from_ref(&absent))?;
+    let out = tmp.path().join("skipped");
+    apply(
+        &empty,
+        &all,
+        Edit::Change(&Changes::parse("Biome=lush_caves", false)?),
+        &out,
+    )?;
+    assert_eq!(read(&World::open(&out)?, 0)?, absent);
+    assert!(
+        apply(
+            &empty,
+            &all,
+            Edit::Change(&Changes::parse("Biome=lush_caves", true)?),
+            &blocked
+        )
+        .is_err()
+    );
+    assert!(!blocked.exists());
     Ok(())
 }
 

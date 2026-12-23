@@ -66,33 +66,39 @@ def numeric_region(cases):
     return data
 
 
-def client_names(jar, javap):
-    """Read only the registry constants from the official 1.12.2 client."""
-    assert hashlib.sha1(jar.read_bytes()).hexdigest() == "0f275bc1547d01fa5f56ba34bdc87d981ee12daf"
+def client_names(jar, javap, *, snapshot=False):
+    """Read only the registry constants from a verified game client."""
+    if snapshot:
+        digest, registry, count = "52cacb4730ddee013b67e10e49b99955b4ec10ea", "auh", 73
+    else:
+        digest, registry, count = "0f275bc1547d01fa5f56ba34bdc87d981ee12daf", "anh", 62
+    assert hashlib.sha1(jar.read_bytes()).hexdigest() == digest
     listing = subprocess.check_output(
-        [javap, "-classpath", jar, "-c", "-p", "anh"], timeout=30, text=True, errors="replace")
+        [javap, "-classpath", jar, "-c", "-p", registry], timeout=30, text=True, errors="replace")
     # Each biome registration pushes its ID, resource key and new instance.
     # Exclude display names and later references to parent biomes.
-    pairs = re.findall(r"(?:iconst_|[bs]ipush\s+)(\d+)\s*\n\s*\d+: ldc_w\s+#\d+\s+"
+    pairs = re.findall(r"(?:iconst_|[bs]ipush\s+)(\d+)\s*\n\s*\d+: ldc(?:_w)?\s+#\d+\s+"
                        r"// String ([a-z_]+)\s*\n\s*\d+: new ", listing)
-    assert len(pairs) == len({key for _, key in pairs}) == len({n for n, _ in pairs}) == 62
+    assert len(pairs) == len({key for _, key in pairs}) == len({n for n, _ in pairs}) == count
     return {key: int(n) for n, key in pairs}
 
 
 def check_numeric(exe, source, base, original):
-    names, cases = {}, []
+    names, cases, registries = {}, [], {}
     for tag, version, length, digest in NUMERIC:
         biomes = json.loads(checked(source / (tag + "-biomes.json"), digest))
+        registries[version] = {entry["id"] for entry in biomes}
         for entry in biomes:
             name, number = entry["name"], entry["id"]
             assert names.setdefault(name, number) == number
             cases.append((version, length, number))
     assert len(cases) == 524 and len(names) == 81
     if original:
-        assert set(original.values()) == {n for version, _, n in cases if version == 1343}
+        # 18w08a retains the earlier spellings and adds IDs 40 through 50.
+        assert set(original.values()) == registries[1631 if len(original) == 73 else 1343]
         for name, number in original.items():
             assert names.setdefault(name, number) == number
-        assert len(names) == 126
+        assert len(names) == (134 if len(original) == 73 else 126)
     # Negative controls include a custom ID with the low byte of plains.
     cases.extend((version, length, 255 if version == 1343 else 257)
                  for _, version, length, _ in NUMERIC)
@@ -102,27 +108,53 @@ def check_numeric(exe, source, base, original):
     original = numeric_region(cases)
     source_file.write_bytes(original)
     # Start with an ID outside every registry to force an actual rewrite.
-    # Exercise each alias on every array type, even across release boundaries.
+    # Separately test ordinary version checks and the explicit literal override.
     edits = base / "edits"
     edit_file = edits / REGION
     edit_file.parent.mkdir(parents=True)
     sample = [(version, length, 255) for _, version, length, _ in NUMERIC]
     initial = numeric_region(sample)
     edit_file.write_bytes(initial)
+    selection = base / "numeric-scope.csv"
+    writes = rejected = overrides = 0
     for name, number in sorted(names.items()):
         csv = base / (name + ".csv")
         run(exe, "-m", "select", "-w", world, "-q", f"Biome = minecraft:{name}", "-o", csv)
         expected = {i for i, (_, _, value) in enumerate(cases) if value == number}
         assert rows(csv) == expected, (name, number, rows(csv) ^ expected)
         out = base / name
-        run(exe, "-m", "change", "-w", edits, "--fields", f"Biome={name}", "-o", out)
-        for before, after in zip(records(edit_file), records(out / REGION), strict=True):
-            version, length, _ = sample[before[0]]
-            wanted = parse(before[2])
-            wanted["Level"]["Biomes"] = grid(version, length, number)
-            assert before[:2] == after[:2] and canonical(parse(after[2])) == canonical(wanted), (name, version)
-    assert source_file.read_bytes() == original and edit_file.read_bytes() == initial
-    print(f"Verified 524 numeric biome entries, {len(names)} names and {len(names) * len(sample)} writes")
+        selected = {i for i, (v, _, _) in enumerate(sample) if number in registries[v]}
+        command = [exe, "-m", "change", "-w", edits, "--fields", f"Biome={name}", "-o", out]
+        if len(selected) < len(sample):
+            failed = subprocess.run([*command, "--force"], capture_output=True, timeout=60)
+            assert failed.returncode and not out.exists() and name.encode() in failed.stderr, name
+            rejected += 1
+            selection.write_text("".join(f"0;0;{i};0\n" for i in sorted(selected)), encoding="ascii")
+            command.extend(["-s", selection])
+        run(*command)
+        check_numeric_edit(edit_file, out, sample, selected, number, name)
+        writes += len(selected)
+        if len(selected) < len(sample):
+            override = base / ("literal-" + name)
+            run(exe, "-m", "change", "-w", edits, "--fields", f"Biome='{name}'", "-o", override)
+            check_numeric_edit(edit_file, override, sample, range(len(sample)), number, name)
+            overrides += len(sample)
+        assert edit_file.read_bytes() == initial
+    assert source_file.read_bytes() == original
+    print(f"Verified 524 numeric biome entries, {len(names)} names, {writes} compatible writes, "
+          f"{rejected} rejected selections and {overrides} literal writes")
+
+
+def check_numeric_edit(source, out, sample, selected, number, name):
+    for before, after in zip(records(source), records(out / REGION), strict=True):
+        slot = before[0]
+        if slot not in selected:
+            assert before == after, (name, slot)
+            continue
+        version, length, _ = sample[slot]
+        wanted = parse(before[2])
+        wanted["Level"]["Biomes"] = grid(version, length, number)
+        assert before[:2] == after[:2] and canonical(parse(after[2])) == canonical(wanted), (name, version)
 
 
 def custom_region(root):
@@ -276,12 +308,17 @@ def main():
     parser.add_argument("--jar", type=Path)
     parser.add_argument("--numeric", type=Path, help="directory with VERSION-biomes.json files")
     parser.add_argument("--client-1122", type=Path, help="check original names using a local 1.12.2 client JAR")
+    parser.add_argument("--client-18w08a", type=Path, help="also check early 1.13 names using the 18w08a JAR")
     parser.add_argument("--javap", default="javap", help="path to the JDK class file inspector")
     args = parser.parse_args()
-    if args.client_1122 and not args.numeric:
-        parser.error("--client-1122 requires --numeric")
+    if (args.client_1122 or args.client_18w08a) and not args.numeric:
+        parser.error("client checks require --numeric")
     if args.numeric:
         original_names = client_names(args.client_1122, args.javap) if args.client_1122 else {}
+        if args.client_18w08a:
+            early = client_names(args.client_18w08a, args.javap, snapshot=True)
+            assert original_names.items() <= early.items()
+            original_names = early
         with tempfile.TemporaryDirectory() as tmp:
             check_numeric(args.exe, args.numeric, Path(tmp), original_names)
     rows = (Path(__file__).resolve().parents[1] / "rust/data/legacy.txt").read_text().splitlines()

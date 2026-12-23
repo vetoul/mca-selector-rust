@@ -47,7 +47,7 @@ static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
             _ => unreachable!("Invalid generated registry"),
         }
     }
-    out.biomes.extend(PRE_FLATTENING_NAMES.iter().copied());
+    out.biomes.extend(NUMERIC_BIOME_ALIASES.iter().copied());
     for &(name, ids) in RENAMED_BIOMES {
         out.biomes.entry(name).or_insert(ids[0]);
     }
@@ -111,9 +111,19 @@ fn material_state(source: u16, target: u16) -> u16 {
     (target & !mask) | (source & mask)
 }
 
-// Additional 1.12.2 spellings for numeric arrays only. Keep them out of
-// the reverse map: a numeric ID written to a palette needs a newer name.
-const PRE_FLATTENING_NAMES: &[(&str, i32)] = &[
+// Historical spellings for numeric arrays only. Keep them out of the
+// reverse map: a numeric ID written to a palette needs a newer name.
+const NUMERIC_BIOME_ALIASES: &[(&str, i32)] = &[
+    // 18w06a and 18w08a used these keys before the 1.13 renames.
+    ("sky_island_low", 40),
+    ("sky_island_medium", 41),
+    ("sky_island_high", 42),
+    ("sky_island_barren", 43),
+    ("warm_deep_ocean", 47),
+    ("lukewarm_deep_ocean", 48),
+    ("cold_deep_ocean", 49),
+    ("frozen_deep_ocean", 50),
+    // 1.12.2
     ("extreme_hills", 3),
     ("swampland", 6),
     ("hell", 8),
@@ -767,7 +777,7 @@ mod tests {
     #[test]
     fn legacy_names_do_not_replace_palette_keys() {
         let mut distinct = HashSet::new();
-        for &(name, id) in PRE_FLATTENING_NAMES {
+        for &(name, id) in NUMERIC_BIOME_ALIASES {
             assert!(distinct.insert(id));
             assert_eq!(biome_id(name), Some(id));
             assert_eq!(biome_id(&format!("minecraft:{name}")), Some(id));
