@@ -6,6 +6,28 @@ On Windows, the PowerShell benchmarks now read [peak working set](https://learn.
 
 The current `benchmark.ps1` passes both `-Threads` and `-WriteThreads` to each program in every mode. Earlier versions set the writer count for field edits and chunk exports. Selection and image tests used the applications’ defaults, both four writers on this PC.
 
+## Finding border chunks after Preview 20
+
+The `Border = 3` filter selected the 1,016 non-corner edge chunks of a 256 × 256 square. The new scan uses region headers to skip fully surrounded chunks when both possible border values give the same result for the complete filter.
+
+| Windows x64 CLI | Median time | Range | Median peak working set | Median bytes read |
+| --- | ---: | ---: | ---: | ---: |
+| Java 2.9 | 3,604 ms | 3,031–5,893 ms | 619.13 MiB | 21.16 MiB |
+| [Rust before](https://github.com/vetoul/mca-selector-rust/commit/1e3a3f38bd3307c086ac53905c716741f97f34f4) | 444 ms | 339–752 ms | 6.39 MiB | 256.75 MiB |
+| [Rust after](https://github.com/vetoul/mca-selector-rust/commit/3958090cb4d942e71b550d95e140d8e1bcb5ab87) | 69 ms | 53–125 ms | 6.46 MiB | 4.45 MiB |
+
+Each run launched a fresh process on the same i9-14900K PC with one processing thread and one writer. The test used Oracle JDK 24.0.2 and both packaged Rust console executables. After one warmup per program, all six execution orders ran once. All 21 CSVs matched the independently calculated perimeter. The 64 region hashes stayed unchanged. Read sizes come from Windows process I/O counters. They do not measure physical disk traffic. These results include startup and apply to this dense generated world.
+
+To repeat, set `$before` and `$after` to the two packaged CLI paths and `$jar` to the original 2.9 JAR. Use fresh output folders. The literal `full` gives both readers the same completion status.
+
+```powershell
+& $before -m fixture --side 8 -o target/border-input
+& $before -m change -w target/border-input --fields "Status='full'" -o target/border-world
+./scripts/benchmark.ps1 -World target/border-world -Query 'Border = 3' -Threads 1 -WriteThreads 1 -Runs 6 -Jar $jar -BaselineRust $before -Rust $after
+```
+
+A separate Rust run with two processing threads and one writer checked a generated 2,048 × 2,048 square. It found all 8,188 perimeter chunks in 747 ms, the four corners in 218 ms and the other 8,184 edge chunks in 244 ms. Each process peaked below 8.5 MiB. These are single observations. All coordinates matched and all 4,096 region sizes and modification times were unchanged.
+
 ## Reading desktop settings after Preview 20
 
 The editor now reads six preferences in one read-only transaction before opening the window. Previously it opened the database six times. These timings cover SQLite reads only, excluding JSON parsing, recent worlds and window creation.
