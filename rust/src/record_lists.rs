@@ -12,6 +12,9 @@ pub(crate) struct SectionEdits {
     pub destination: Records,
 }
 
+/// Old palette slot to compacted slot. Unreferenced states have no destination.
+pub(crate) type PaletteOrder = Vec<Option<u16>>;
+
 #[derive(Default)]
 pub(crate) struct Records {
     // Original index -> output index. Missing records have no output path.
@@ -19,6 +22,9 @@ pub(crate) struct Records {
     poi: Option<HashMap<String, String>>,
     starts: Starts,
     poi_records: HashMap<String, Vec<Option<u32>>>,
+    // The section key uses its post-DeleteSections position. Only palettes
+    // containing empty lists need to keep a second level of indices.
+    palettes: HashMap<(&'static [u8], usize), PaletteOrder>,
 }
 
 #[derive(Default)]
@@ -86,6 +92,10 @@ impl Records {
 
     pub fn list(&mut self, name: &'static str, size: usize) -> &mut [Option<u32>] {
         self.lists.entry(name).or_insert_with(|| vec![None; size])
+    }
+
+    pub fn palette(&mut self, key: &'static str, section: usize, indices: PaletteOrder) {
+        self.palettes.insert((key.as_bytes(), section), indices);
     }
 
     pub fn poi(&mut self) -> &mut HashMap<String, String> {
@@ -190,11 +200,32 @@ impl Records {
             *key = to.as_bytes();
             return true;
         }
-        if let [Step::Key(name), Step::Index(index), ..] = path
-            && let Ok(key) = std::str::from_utf8(name)
-            && let Some(moves) = self.lists.get(key)
-        {
-            return move_index(moves, index);
+        if let [Step::Key(name), Step::Index(index), rest @ ..] = path {
+            let order = std::str::from_utf8(name)
+                .ok()
+                .and_then(|key| self.lists.get(key));
+            if let Some(moves) = order
+                && !move_index(moves, index)
+            {
+                return false;
+            }
+            if let [Step::Key(b"Palette"), Step::Index(slot), ..]
+            | [
+                Step::Key(b"block_states"),
+                Step::Key(b"palette"),
+                Step::Index(slot),
+                ..,
+            ] = rest
+                && let Some(palette) = self.palettes.get(&(*name, *index))
+            {
+                let Some(Some(new)) = palette.get(*slot) else {
+                    return false;
+                };
+                *slot = usize::from(*new);
+            }
+            if order.is_some() {
+                return true;
+            }
         }
         // A partial merge retains the destination root and extension tags.
         !incoming || self.list_root(path)
@@ -303,6 +334,103 @@ mod tests {
             kinds(&out)?,
             [Tag::Compound as u8, Tag::Double as u8, Tag::String as u8]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn compacted_palettes_keep_distinct_wire_types_after_section_deletion() -> Result<()> {
+        use crate::{operations::Changes, query::get};
+        use fastnbt::LongArray;
+        // The two machines differ only by the element type of an empty queue.
+        // Both move, one old section disappears, and an unused state is pruned.
+        let mut data = vec![0; 256];
+        data[0] = 0x12;
+        let input = nbt!({"DataVersion": 2230, "Level": {"Sections":[
+            {"Y":1i8,"removed":[]},
+            {"Y":0i8,"BlockStates":LongArray::new(data),"Palette":[
+                {"Name":"minecraft:stone"},
+                {"Name":"test:machine","extra":[{"queue":[]}]},
+                {"Name":"test:machine","extra":[{"queue":[]}]},
+                {"Name":"test:unused","extra":[{"queue":[]}]}
+            ]}
+        ]}});
+        let raw = typed(&input, &[Tag::Byte, Tag::Int, Tag::Long, Tag::Double])?;
+        for rule in [
+            "stone=dirt",
+            "test:machine={Name:'test:machine',Properties:{facing:south}}",
+        ] {
+            let changes = Changes::parse(
+                &format!(r#"DeleteSections=1,ReplaceBlocks="{rule}""#),
+                false,
+            )?;
+            let out = changes.apply(&raw, "region", (0, 0), None)?.unwrap();
+            assert_eq!(kinds(&out)?, [Tag::Long as u8, Tag::Int as u8]);
+            let root: Value = fastnbt::from_bytes(&out)?;
+            let Some(Value::List(rows)) = get(get(&root, "Level").unwrap(), "Sections") else {
+                unreachable!()
+            };
+            assert_eq!(rows.len(), 1);
+            let Some(Value::List(palette)) = get(&rows[0], "Palette") else {
+                unreachable!()
+            };
+            assert_eq!(palette.len(), 3);
+            assert_eq!(palette[0], palette[1]);
+            if rule.starts_with("test:") {
+                assert_eq!(
+                    get(&palette[0], "Properties"),
+                    Some(&nbt!({"facing":"south"}))
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn block_edit_preserves_float_bits_in_unrelated_palette_entries() -> Result<()> {
+        use crate::{operations::Changes, query::get};
+        use fastnbt::LongArray;
+        let mut words = vec![0; 256];
+        words[0] = 0x4321;
+        let a = f32::from_bits(0x7fc01234);
+        let b = f32::from_bits(0xffc04321);
+        let input = nbt!({"DataVersion": 3465, "yPos": -4i32, "sections":[
+            {"Y":0i8,"block_states":{"palette":[
+                {"Name":"minecraft:stone"},
+                {"Name":"test:machine","offset":0.0f64},
+                {"Name":"test:machine","offset":-0.0f64},
+                {"Name":"test:machine","offset":a},
+                {"Name":"test:machine","offset":b}
+            ],"data":LongArray::new(words)}}
+        ]});
+        let raw = fastnbt::to_bytes(&input)?;
+        let changes = Changes::parse("ReplaceBlocks=stone=dirt", false)?;
+        let out = changes.apply(&raw, "region", (0, 0), None)?.unwrap();
+        let root: Value = fastnbt::from_bytes(&out)?;
+        let Some(Value::List(rows)) = get(&root, "sections") else {
+            unreachable!()
+        };
+        let storage = get(&rows[0], "block_states").unwrap();
+        let Some(Value::List(palette)) = get(storage, "palette") else {
+            unreachable!()
+        };
+        let Some(Value::LongArray(data)) = get(storage, "data") else {
+            unreachable!()
+        };
+        for (i, expected) in [
+            Value::Double(0.),
+            Value::Double(-0.),
+            Value::Float(a),
+            Value::Float(b),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let slot = (data[0] >> (i * 4)) as usize & 15;
+            assert!(crate::nbt_wire::same_tags(
+                get(&palette[slot], "offset").unwrap(),
+                expected
+            ));
+        }
         Ok(())
     }
 

@@ -1,9 +1,10 @@
 """Verify empty NBT list types in partial imports and block edits with nbtlib."""
+import struct
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import nbtlib as nbt
 from validate_anvil import parse, records
-from validate_scripts import run
+from validate_scripts import canonical, run
 from validate_transfers import START, VERSION, put, terrain
 
 
@@ -126,6 +127,83 @@ def check_replacement(root, exe):
     assert item["pos"][0] == 1 and item["custom"].subtype == nbt.Compound, item
 
 
+def check_palette(root, exe, version):
+    """Track all 4,096 cells when 5-bit states shrink to 4-bit states."""
+    src, out = root / "source", root / "out"
+    modern = version >= 5009
+    wrapped = version <= 2834
+    nested = version >= 2834
+    props = "properties" if modern else "Properties"
+
+    def state(name, **extra):
+        key = "Name" if not modern else "id" if props in extra else ""
+        return nbt.Compound({key: nbt.String(name), **extra})
+
+    def machine(kind, facing):
+        queue = nbt.Compound(slots=nbt.List[kind]())
+        return state("mod:machine", queues=nbt.List([queue]),
+                     **{props: nbt.Compound(facing=nbt.String(facing))})
+
+    def states(after):
+        facing = "south" if after else "north"
+        return [state("minecraft:dirt" if after else "minecraft:stone"),
+                machine(nbt.Long, facing), machine(nbt.Int, facing),
+                state("mod:sensor", offset=nbt.Double(0.0)),
+                state("mod:sensor", offset=nbt.Double(-0.0)),
+                state("mod:empty", jobs=nbt.List[nbt.Compound]())]
+
+    initial = states(False)
+    # Unused slots have the same keys as live states. Their types must not
+    # leak into a new occupant after compaction.
+    palette = nbt.List([machine(nbt.Byte, "up") for _ in range(12)] + initial)
+    indices = [(4095 - i) % len(initial) for i in range(4096)]
+    packed = 0
+    for i, index in enumerate(indices):
+        shift = i * 5 if version < 2529 else i // 12 * 64 + i % 12 * 5
+        packed |= (index + 12) << shift
+    count = 320 if version < 2529 else 342
+    raw = packed.to_bytes(count * 8, "little")
+    data = nbt.LongArray(struct.unpack(f"<{count}q", raw))
+    section = nbt.Compound(Y=nbt.Byte(0))
+    if nested:
+        section["block_states"] = nbt.Compound(palette=palette, data=data)
+    else:
+        section.update(Palette=palette, BlockStates=data)
+    doc = nbt.File({"DataVersion": nbt.Int(version)}, root_name="palette")
+    if wrapped:
+        doc["Level"] = nbt.Compound()
+    body = doc.get("Level", doc)
+    body.update(xPos=nbt.Int(0), zPos=nbt.Int(0), Status=nbt.String("full"))
+    key = "Sections" if wrapped else "sections"
+    removed = nbt.Compound(Y=nbt.Byte(1), marker=nbt.List[nbt.Float]())
+    body[key] = nbt.List([removed, section])
+    file, before = put(src, "region", doc, (0, 0))
+    rule = "mod:machine={Name:'mod:machine',Properties:{facing:'south'}}"
+    run(exe, "-m", "change", "-w", src, "--fields",
+        f'DeleteSections=1,ReplaceBlocks="stone=dirt,{rule}"', "-o", out)
+    assert file.read_bytes() == before
+    (_, _, record), = records(out / "region/r.0.0.mca")
+    result = parse(record)
+    assert result.root_name == "palette"
+    rows = result.get("Level", result)[key]
+    assert len(rows) == (2 if not wrapped else 1)
+    row, = (item for item in rows if int(item["Y"]) == 0)
+    storage = row.get("block_states", row)
+    actual = storage["palette" if nested else "Palette"]
+    words = storage["data" if nested else "BlockStates"]
+    expected = states(True)
+    assert len(words) == 256 and len(actual) == len(expected), (version, actual)
+    # Compare exact types and signed zero as well as values. Compare every
+    # cell separately so a correct palette with bad indices still fails.
+    for i, old in enumerate(indices):
+        slot = int(words[i // 16]) >> (i % 16 * 4) & 15
+        want, got = expected[old], actual[slot]
+        assert canonical(want) == canonical(got), (version, i, want, got)
+        if "offset" in want:
+            assert struct.pack(">d", want["offset"]) == struct.pack(">d", got["offset"]), (version, i)
+    return len(indices)
+
+
 def main():
     import argparse
     if not __debug__:
@@ -138,7 +216,12 @@ def main():
             check(Path(tmp), exe, partial, sidecars)
     with TemporaryDirectory() as tmp:
         check_replacement(Path(tmp), exe)
+    checked = 0
+    for version in (1631, 2230, 2730, 2834, 3465, 5141):
+        with TemporaryDirectory() as tmp:
+            checked += check_palette(Path(tmp), exe, version)
     print("Verified typed lists after three partial imports and a combined section and block edit")
+    print(f"Verified {checked:,} block positions in six palettes with modded state data")
 
 
 if __name__ == "__main__":

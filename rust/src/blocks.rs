@@ -1,7 +1,7 @@
 //! Block-state changes act on the original indices. A replacement never becomes
 //! the source of a later rule, even when several states collapse to one.
 use crate::legacy::tiles::{self, Tiles, Variant};
-use crate::nbt_wire::Records;
+use crate::nbt_wire::{PaletteOrder, Records, same_tags};
 use crate::{query::get, sections, tags};
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::{LongArray, Value};
@@ -26,6 +26,16 @@ pub(crate) fn name(entry: &Value) -> Option<&str> {
 
 pub(crate) fn properties(entry: &Value) -> Option<&Value> {
     get(entry, "Properties").or_else(|| get(entry, "properties"))
+}
+
+// Two identical-looking empty lists can have different element types on
+// disk. Keep such entries distinct until the wire encoder restores the types.
+fn contains_empty_list(value: &Value) -> bool {
+    match value {
+        Value::List(items) => items.is_empty() || items.iter().any(contains_empty_list),
+        Value::Compound(tags) => tags.values().any(contains_empty_list),
+        _ => false,
+    }
 }
 
 pub(crate) fn id(text: &str) -> Result<String> {
@@ -422,12 +432,13 @@ impl Replacements {
         chunk: Point,
         work: &mut Pending,
         sites: Option<&mut Affected>,
-    ) -> Result<()> {
+    ) -> Result<Option<PaletteOrder>> {
         if t.contains_key("Blocks") {
-            return self.numeric_section(t, version, chunk, work, sites);
+            self.numeric_section(t, version, chunk, work, sites)?;
+            return Ok(None);
         }
         let Some(states) = States::read(t)? else {
-            return Ok(());
+            return Ok(None);
         };
         let y = i32::from(i8::try_from(
             t.get("Y")
@@ -449,7 +460,7 @@ impl Replacements {
             })
             .collect::<Result<Vec<_>>>()?;
         if rules.iter().all(Option::is_none) {
-            return Ok(());
+            return Ok(None);
         }
         let strings = states.palette[0].as_str().is_some();
         let fmt = if strings
@@ -470,6 +481,7 @@ impl Replacements {
         let mut remove_sites = [0u64; 64];
         let mut indices = [0u16; 4096];
         let mut remap = vec![None; states.palette.len()];
+        let mut track_indices = false;
         let mut palette = Vec::<Value>::new();
         let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
         // A single-state section with no stored indices (or the classic
@@ -512,15 +524,21 @@ impl Replacements {
                 }
                 _ => states.palette[old].clone(),
             };
-            let ids = by_name
-                .entry(name(&value).unwrap_or_default().to_owned())
-                .or_default();
-            *dst = if let Some(&existing) = ids.iter().find(|&&j| palette[j] == value) {
-                existing as u16
-            } else {
-                ids.push(palette.len());
+            *dst = if contains_empty_list(&value) {
+                track_indices = true;
                 palette.push(value);
                 (palette.len() - 1) as u16
+            } else {
+                let ids = by_name
+                    .entry(name(&value).unwrap_or_default().to_owned())
+                    .or_default();
+                if let Some(&existing) = ids.iter().find(|&&j| same_tags(&palette[j], &value)) {
+                    existing as u16
+                } else {
+                    ids.push(palette.len());
+                    palette.push(value);
+                    (palette.len() - 1) as u16
+                }
             };
             remap[old] = Some(*dst);
         }
@@ -532,7 +550,7 @@ impl Replacements {
             }
         }
         if mask.iter().all(|v| *v == 0) {
-            return Ok(());
+            return Ok(None);
         }
         ensure!(
             work.affected.0.insert(y, mask).is_none(),
@@ -572,7 +590,7 @@ impl Replacements {
             );
         }
         states.insert(p.into(), Value::List(palette));
-        Ok(())
+        Ok(track_indices.then_some(remap))
     }
 
     pub fn replace(
@@ -596,20 +614,25 @@ impl Replacements {
             tiles: Tiles::read(t, version)?,
             ..Pending::default()
         };
-        if let Some(list) = t.get_mut(if t.contains_key("sections") {
+        let section_key = if t.contains_key("sections") {
             "sections"
         } else {
             "Sections"
-        }) {
+        };
+        if let Some(list) = t.get_mut(section_key) {
             let Value::List(sections) = list else {
                 bail!("invalid section list")
             };
             work.edges = crate::legacy::PlantEdges::read(sections)?;
-            for section in sections {
+            for (index, section) in sections.iter_mut().enumerate() {
                 let Value::Compound(tags) = section else {
                     bail!("invalid terrain section")
                 };
-                self.section(tags, version, chunk, &mut work, sites.as_deref_mut())?;
+                if let Some(order) =
+                    self.section(tags, version, chunk, &mut work, sites.as_deref_mut())?
+                {
+                    moves.palette(section_key, index, order);
+                }
             }
         }
         if work.affected.0.is_empty() {
@@ -648,6 +671,29 @@ enum Format {
 
 impl Target {
     fn value(&self, fmt: Format, original: &Value) -> Result<Value> {
+        // Changing properties on the same block leaves its extension data
+        // in place. The compact empty-key spelling needs an explicit id
+        // once it has properties.
+        if self.change == BlockChange::Same
+            && let (Some(props), Value::Compound(old)) = (&self.props, original)
+        {
+            let mut state = old.clone();
+            if !state.contains_key("Name")
+                && !state.contains_key("id")
+                && let Some(id) = state.remove("")
+            {
+                state.insert("id".into(), id);
+            }
+            let key = if state.contains_key("Properties")
+                || (state.contains_key("Name") && !state.contains_key("properties"))
+            {
+                "Properties"
+            } else {
+                "properties"
+            };
+            state.insert(key.into(), props.clone());
+            return Ok(Value::Compound(state));
+        }
         let n = Value::String(self.name.clone());
         if fmt == Format::Strings {
             return Ok(n);

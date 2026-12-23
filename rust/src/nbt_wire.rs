@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 #[path = "record_lists.rs"]
 mod record_lists;
-pub(crate) use record_lists::{Records, SectionEdits, Start};
+pub(crate) use record_lists::{PaletteOrder, Records, SectionEdits, Start};
 #[path = "list_types.rs"]
 mod list_types;
 pub(crate) use list_types::{IndexEdit, ListEdit};
