@@ -45,7 +45,7 @@ fn cancelled_or_stale_trust_prompts_cannot_start_a_job(cx: &mut TestAppContext) 
     let world = Arc::new(World::open(&path).unwrap());
     let (view, cx) = cx.add_window_view(|win, cx| Studio::empty(None, win, cx));
     let jar = dir.path().join("never-loaded.jar");
-    for case in 0..=28 {
+    for case in 0..=31 {
         view.update_in(cx, |s, win, cx| {
             s.accept_index(world.clone());
             s.camera.scale = viewport::TERRAIN_SCALE / 2.;
@@ -55,13 +55,32 @@ fn cancelled_or_stale_trust_prompts_cannot_start_a_job(cx: &mut TestAppContext) 
             s.map.overlay = Overlay::preset(Metric::Script);
             s.map.data = SUM_PROGRAM.into();
             let run = match case {
-                5 | 6 | 15 => Run::Change(ChangeScope::Dimension),
+                5 | 6 | 15 | 30 => Run::Change(ChangeScope::Dimension),
                 7 | 8 | 13 => Run::Sum,
-                9..=12 | 16..=20 => Run::Map,
+                9..=12 | 16..=20 | 31 => Run::Map,
                 _ => Run::Filter,
             };
+            if case >= 29 {
+                s.finish_script(
+                    run.target(),
+                    run.source(s).unwrap().to_owned(),
+                    dir.path().join("old.groovy"),
+                    Ok(()),
+                );
+            }
             let request = Request::capture(s, run).unwrap();
             assert!(request.current(s));
+            if case >= 29 {
+                let file = request
+                    .display
+                    .desktop
+                    .as_ref()
+                    .unwrap()
+                    .script_file
+                    .as_ref()
+                    .unwrap();
+                assert!(file.saved && file.path.ends_with("old.groovy"));
+            }
             request.confirm(jar.clone(), s, win, cx);
             match case {
                 0 | 9 => (),
@@ -89,12 +108,24 @@ fn cancelled_or_stale_trust_prompts_cannot_start_a_job(cx: &mut TestAppContext) 
                 26 => s.map.coordinates = s.map.coordinates.next(),
                 27 => s.tools.saves_folder = Some(Arc::from(dir.path())),
                 28 => s.set_timing(Some(crate::trace::Trace::open(false).unwrap())),
+                29 | 31 => s.finish_script(
+                    run.target(),
+                    run.source(s).unwrap().to_owned(),
+                    dir.path().join("new.groovy"),
+                    Ok(()),
+                ),
+                30 => s.finish_script(
+                    run.target(),
+                    "other text".into(),
+                    dir.path().join("old.groovy"),
+                    Ok(()),
+                ),
                 _ => unreachable!(),
             }
         });
         cx.simulate_prompt_answer(match case {
             0 | 9 => "Cancel",
-            10..=12 | 16..=20 => START,
+            10..=12 | 16..=20 | 31 => START,
             _ => ONCE,
         });
         cx.run_until_parked();
@@ -156,7 +187,7 @@ fn a_groovy_total_belongs_to_one_script_selection_and_world(cx: &mut TestAppCont
             min: -2,
             max: 6,
         };
-        let original = s.script_view();
+        let original = s.script_view(ScriptTarget::Overlay);
         s.display.view = VerticalView::Caves(-15);
         s.accept_trusted_sum(old.clone(), SUM_PROGRAM.into(), original.clone(), stats);
         assert_eq!(s.trusted_sum(), None);
@@ -191,13 +222,18 @@ fn a_groovy_total_belongs_to_one_script_selection_and_world(cx: &mut TestAppCont
         assert_eq!(s.trusted_sum(), None);
         s.map.data.pop();
         s.apply(Arc::new(Selection::default()));
-        s.accept_trusted_sum(old, SUM_PROGRAM.into(), s.script_view(), stats);
+        s.accept_trusted_sum(
+            old,
+            SUM_PROGRAM.into(),
+            s.script_view(ScriptTarget::Overlay),
+            stats,
+        );
         assert_eq!(s.trusted_sum(), None);
         s.apply(Arc::new(strip()));
         s.accept_trusted_sum(
             s.selected.clone(),
             SUM_PROGRAM.into(),
-            s.script_view(),
+            s.script_view(ScriptTarget::Overlay),
             stats,
         );
         assert_eq!(s.trusted_sum(), Some(stats));
@@ -257,6 +293,17 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
         def global = net.querz.mcaselector.config.ConfigProvider.GLOBAL
         assert global.processThreads == 6 && global.writeThreads == 3
         assert global.getDebug()
+        def editors = [global.filterScript, global.changeScript, global.overlayScript]
+        def active = editors.findAll { !it.text().isEmpty() }
+        assert active.size() == 1
+        def draft = active.first()
+        int slot = editors.indexOf(draft)
+        assert draft.text().startsWith('import net.querz.mcaselector.io.mca.ChunkData')
+        assert draft.text().endsWith(['// filter 雪', '// change 雪', '// overlay 雪'][slot])
+        assert draft.saved() == (slot == 0)
+        if (slot == 1) assert draft.file() == null
+        else assert draft.file() == new File(dimensions[4].parentFile, '雪 山 $script.groovy')
+        assert editors.findAll { it != draft }.every { it.file() == null && !it.saved() }
         assert global.getMcSavesDir() == new File(dimensions[4].parentFile, '雪 山 $saves').path
         def icons = global.getStructureIcons()
         assert icons.size() == 26
@@ -301,7 +348,7 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
     // A disconnected folder is still a saved preference. Transmit it verbatim
     // without resolving, creating or probing it during script startup.
     let saves = dir.path().join("雪 山 $saves");
-    let view = ScriptView {
+    let mut view = ScriptView {
         desktop: Some(map.script_settings(
             grid,
             "fr_FR",
@@ -317,7 +364,15 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
             altitude: false,
         },
     };
-    let program = format!("{FILTER_PROGRAM}\n{CHECK_VIEW}");
+    // Simulate a file replaced after opening. Its contents must never
+    // override the text approved in the prompt.
+    let file = dir.path().join("雪 山 $script.groovy");
+    std::fs::write(&file, "throw new AssertionError('source reopened')")?;
+    view.desktop.as_mut().unwrap().script_file = Some(mca_selector::groovy::ScriptFile {
+        path: file.into(),
+        saved: true,
+    });
+    let program = format!("{FILTER_PROGRAM}\n{CHECK_VIEW}\n// filter 雪");
     let left = filter.trusted_select(
         &world,
         &selected,
@@ -331,7 +386,14 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
     let mut expected = Selection::default();
     expected.set(8, 0, true);
     assert_eq!(left, expected);
-    let program = format!("{SUM_PROGRAM}\n{CHECK_VIEW}");
+    view.desktop
+        .as_mut()
+        .unwrap()
+        .script_file
+        .as_mut()
+        .unwrap()
+        .saved = false;
+    let program = format!("{SUM_PROGRAM}\n{CHECK_VIEW}\n// overlay 雪");
     let stats = Overlay::trusted_statistics(
         &jar,
         &program,
@@ -349,6 +411,7 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
             max: 6
         }
     );
+    view.desktop.as_mut().unwrap().script_file = None;
     for (scope, value, count) in [
         (ChangeScope::Selected, 50001, 4),
         (ChangeScope::Dimension, 50002, 1024),
@@ -365,7 +428,7 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
             scope,
             Script {
                 jar: &jar,
-                source: &format!("{CHANGE_PROGRAM}\n{CHECK_VIEW}"),
+                source: &format!("{CHANGE_PROGRAM}\n{CHECK_VIEW}\n// change 雪"),
                 config: ScriptConfig::View(view.clone()),
             },
             &output,
@@ -422,7 +485,7 @@ fn compact_trusted_scripts_in_every_language() -> Result<()> {
                         s.accept_trusted_sum(
                             s.selected.clone(),
                             SUM_PROGRAM.into(),
-                            s.script_view(),
+                            s.script_view(ScriptTarget::Overlay),
                             Statistics {
                                 count: 4,
                                 sum: 3,
@@ -534,6 +597,7 @@ fn live_groovy_map_on_a_real_gpui_window() -> Result<()> {
                 "coordinates",
                 "saves",
                 "timing",
+                "script path",
                 "failure",
             ] {
                 let fail = scenario == "failure";
@@ -588,6 +652,15 @@ fn live_groovy_map_on_a_real_gpui_window() -> Result<()> {
                             assert directories*.name == ['overworld', 'the_nether', 'the_end', 'island']
                             assert directories[1] == view.worldDirs.region.parentFile
                         ");
+                        if scenario == "script path" {
+                            s.map.data.push_str("
+                                def g = net.querz.mcaselector.config.ConfigProvider.GLOBAL
+                                assert g.overlayScript.file().name == '絵.groovy'
+                                assert g.overlayScript.saved()
+                                assert g.filterScript.text().empty
+                            ");
+                            s.finish_script(ScriptTarget::Overlay, s.map.data.clone(), dir.path().join("絵.groovy"), Ok(()));
+                        }
                         s.map.low = "-2".into();
                         s.map.high = "29".into();
                         let request = Request::capture(s, Run::Map).unwrap();
@@ -646,6 +719,16 @@ fn live_groovy_map_on_a_real_gpui_window() -> Result<()> {
                         "stop" => s.act(Action::Heat(false), win, cx),
                         "edit" => {
                             s.map.data.push(' ');
+                            cx.notify();
+                        }
+                        "script path" => {
+                            // Same text and saved flag, different file association.
+                            s.finish_script(
+                                ScriptTarget::Overlay,
+                                s.map.data.clone(),
+                                dir.path().join("other.groovy"),
+                                Ok(()),
+                            );
                             cx.notify();
                         }
                         "reload" => s.accept_index(world.clone()),

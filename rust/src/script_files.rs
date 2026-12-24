@@ -8,7 +8,7 @@ pub(super) enum Request {
 }
 
 pub(super) struct Snapshot {
-    path: PathBuf,
+    path: Arc<std::path::Path>,
     source: String,
 }
 
@@ -28,6 +28,18 @@ pub(super) struct ScriptFiles {
 }
 
 impl ScriptFiles {
+    pub(super) fn groovy_file(
+        &self,
+        target: ScriptTarget,
+        field: &str,
+    ) -> Option<mca_selector::groovy::ScriptFile> {
+        let file = self.clean[target as usize].as_ref()?;
+        Some(mca_selector::groovy::ScriptFile {
+            path: file.path.clone(),
+            saved: file.source == target.body(field)?,
+        })
+    }
+
     #[cfg(windows)]
     fn destination(&self, target: ScriptTarget) -> Option<&Arc<Snapshot>> {
         self.clean[target as usize]
@@ -80,7 +92,10 @@ impl Studio {
         path: PathBuf,
         history: anyhow::Result<()>,
     ) {
-        self.scripts.clean[target as usize] = Some(Arc::new(Snapshot { path, source }));
+        self.scripts.clean[target as usize] = Some(Arc::new(Snapshot {
+            path: path.into(),
+            source,
+        }));
         self.scripts.recent = None;
         if history.is_err() {
             self.status.push_str("   ·   ");
@@ -134,7 +149,7 @@ impl Studio {
                                 Ok(Update::SavedScript(
                                     target,
                                     source,
-                                    previous.path.clone(),
+                                    previous.path.to_path_buf(),
                                     Ok(()),
                                 ))
                             });
@@ -566,7 +581,11 @@ mod tests {
             cx.simulate_keystrokes("escape");
             view.read_with(cx, |s, _| {
                 assert_eq!(
-                    s.scripts.clean[target as usize].as_ref().unwrap().path,
+                    s.scripts.clean[target as usize]
+                        .as_ref()
+                        .unwrap()
+                        .path
+                        .as_ref(),
                     temp.path().join("original.rhai")
                 );
                 assert!(!s.scripts.unsaved(target, s.script_field(target)))
@@ -658,7 +677,7 @@ mod tests {
         assert!(state.unsaved(filter, "Script: true"));
         state.clean[filter as usize] = Some(Arc::new(Snapshot {
             source: "true".into(),
-            path: "sample.rhai".into(),
+            path: Arc::from(std::path::Path::new("sample.rhai")),
         }));
         assert!(!state.unsaved(filter, "Script: true"));
         assert!(state.unsaved(filter, "Script: false"));

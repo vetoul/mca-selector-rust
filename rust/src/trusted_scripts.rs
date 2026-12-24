@@ -78,7 +78,7 @@ impl Request {
             world: studio.world.clone()?,
             selection: studio.selected.clone(),
             filter: studio.filter.clone(),
-            display: studio.script_view(),
+            display: studio.script_view(run.target()),
         })
     }
 
@@ -92,7 +92,7 @@ impl Request {
                 .is_some_and(|w| Arc::ptr_eq(w, &self.world))
             && Arc::ptr_eq(&studio.selected, &self.selection)
             && self.run.source(studio) == Some(self.source.as_str())
-            && studio.script_view() == self.display
+            && studio.script_view(self.run.target()) == self.display
             && (!matches!(self.run, Run::Filter)
                 || (studio.filter.radius == self.filter.radius
                     && studio.filter.mode == self.filter.mode
@@ -121,13 +121,18 @@ impl Request {
             jar.display(),
             self.world.layers.region.display()
         );
-        if let Some(folder) = self
-            .display
-            .desktop
-            .as_ref()
-            .and_then(|d| d.saves_folder.as_deref())
-        {
-            description.push_str(&format!("\n{} · {}", tr("Saves folder"), folder.display()));
+        if let Some(settings) = &self.display.desktop {
+            if let Some(file) = &settings.script_file {
+                let label = if file.saved {
+                    "Script"
+                } else {
+                    "Unsaved script"
+                };
+                description.push_str(&format!("\n{} · {}", tr(label), file.path.display()));
+            }
+            if let Some(folder) = &settings.saves_folder {
+                description.push_str(&format!("\n{} · {}", tr("Saves folder"), folder.display()));
+            }
         }
         let answer = win.prompt(
             PromptLevel::Warning,
@@ -233,18 +238,20 @@ fn change(
 }
 
 impl Studio {
-    fn script_view(&self) -> ScriptView {
+    fn script_view(&self, target: ScriptTarget) -> ScriptView {
         let language = crate::language::LANGUAGES[ui_language::current()].code;
+        let mut settings = self.map.script_settings(
+            self.grid,
+            language,
+            self.tools.saves_folder.clone(),
+            rayon::current_num_threads(),
+            self.processing.writers,
+            self.timing.is_some(),
+        );
+        settings.script_file = self.scripts.groovy_file(target, self.script_field(target));
         ScriptView {
             terrain: self.display,
-            desktop: Some(self.map.script_settings(
-                self.grid,
-                language,
-                self.tools.saves_folder.clone(),
-                rayon::current_num_threads(),
-                self.processing.writers,
-                self.timing.is_some(),
-            )),
+            desktop: Some(settings),
         }
     }
 
@@ -255,7 +262,7 @@ impl Studio {
         if let Some(style) = &mut original.desktop {
             style.smooth_overlays = self.map.overlay.smooth;
         }
-        original == self.script_view()
+        original == self.script_view(ScriptTarget::Overlay)
     }
 
     /// Opening the JVM may take seconds. Only install it if the same
@@ -287,7 +294,7 @@ impl Studio {
             .as_ref()
             .is_some_and(|current| Arc::ptr_eq(&world, current))
             || Run::Map.source(self) != Some(session.source())
-            || session.script_view() != self.script_view()
+            || session.script_view() != self.script_view(ScriptTarget::Overlay)
             || self.scripts.map_session.is_some()
         {
             self.status = "Overlay changed".into();
@@ -383,8 +390,9 @@ impl Studio {
 
     pub(super) fn trusted_sum(&self) -> Option<Statistics> {
         let (source, display, stats) = self.scripts.total.as_ref()?;
-        (self.script_view() == *display && Run::Sum.source(self) == Some(source.as_str()))
-            .then_some(*stats)
+        (self.script_view(ScriptTarget::Overlay) == *display
+            && Run::Sum.source(self) == Some(source.as_str()))
+        .then_some(*stats)
     }
 
     pub(super) fn accept_trusted_sum(
@@ -394,7 +402,7 @@ impl Studio {
         display: ScriptView,
         stats: Statistics,
     ) {
-        if self.script_view() == display
+        if self.script_view(ScriptTarget::Overlay) == display
             && Arc::ptr_eq(&selection, &self.selected)
             && Run::Sum.source(self) == Some(source.as_str())
         {

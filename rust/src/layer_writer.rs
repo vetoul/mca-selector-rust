@@ -43,23 +43,18 @@ pub(super) fn apply(
     }
     let program = match changes.standalone.as_ref() {
         Some(Standalone::Native(p)) => Some(Runner::Native(p)),
-        Some(Standalone::Trusted {
-            jar,
-            source,
-            config,
-            selected,
-        }) => {
+        Some(Standalone::Trusted(script)) => {
             progress.check()?;
             Some(Runner::Trusted {
                 program: Groovy::start(
-                    jar,
-                    source,
-                    Hook::Change(config.clone()),
+                    &script.jar,
+                    &script.source,
+                    Hook::Change(script.config.clone()),
                     &world.layers,
                     &world.dimensions,
                     Some(&progress.groovy),
                 )?,
-                selected: *selected,
+                selected: script.selected,
             })
         }
         None => None,

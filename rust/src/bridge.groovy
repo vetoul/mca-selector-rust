@@ -3,6 +3,7 @@
 import groovy.transform.CompileDynamic
 import groovy.transform.CompileStatic
 import net.querz.mcaselector.config.ConfigProvider
+import net.querz.mcaselector.config.GlobalConfig
 import net.querz.mcaselector.io.WorldDirectories
 import net.querz.mcaselector.io.mca.*
 import net.querz.mcaselector.util.point.Point2i
@@ -147,8 +148,25 @@ final class McaSelectorBridge {
         }
         if (config > 2) throw new IOException('Unknown view configuration')
         if (config != 0) readView()
-        if (config == 2) readDesktop()
-        script = new GroovyShell(getClass().getClassLoader()).parse(text())
+        File file = null
+        boolean saved = false
+        if (config == 2) {
+            readDesktop()
+            file = directory()
+            saved = input.readBoolean()
+        }
+        String source = text()
+        if (config == 2) {
+            // Expose only the currently approved editor, before user code runs.
+            def active = new GlobalConfig.TempScript(file, saved, source)
+            switch (name) {
+                case 'filter': ConfigProvider.GLOBAL.setFilterScript(active); break
+                case 'apply': ConfigProvider.GLOBAL.setChangeScript(active); break
+                case 'get': ConfigProvider.GLOBAL.setOverlayScript(active); break
+                default: throw new IOException('Unknown script editor')
+            }
+        }
+        script = new GroovyShell(getClass().getClassLoader()).parse(source)
         script.run()
         if (!script.metaClass.respondsTo(script, mode, ChunkData)) {
             throw new IllegalArgumentException("Missing ${mode}(ChunkData) function")

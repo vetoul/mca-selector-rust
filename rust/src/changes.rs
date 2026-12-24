@@ -57,12 +57,15 @@ impl std::error::Error for FieldError {
 
 pub(crate) enum Standalone {
     Native(Box<crate::script::Program>),
-    Trusted {
-        jar: std::path::PathBuf,
-        source: String,
-        config: crate::groovy::ScriptConfig,
-        selected: bool,
-    },
+    Trusted(Box<TrustedChange>),
+}
+
+// Keep the approved startup configuration out of ordinary field edits.
+pub(crate) struct TrustedChange {
+    pub jar: std::path::PathBuf,
+    pub source: String,
+    pub config: crate::groovy::ScriptConfig,
+    pub selected: bool,
 }
 
 #[path = "inline_changes.rs"]
@@ -145,12 +148,12 @@ impl Changes {
         );
         // Launch only after the writer validates the inputs and destination.
         Ok(Self {
-            standalone: Some(Standalone::Trusted {
+            standalone: Some(Standalone::Trusted(Box::new(TrustedChange {
                 jar: jar.to_owned(),
                 source: source.to_owned(),
                 config,
                 selected,
-            }),
+            }))),
             ..Default::default()
         })
     }

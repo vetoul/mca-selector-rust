@@ -94,7 +94,7 @@ Some builds include a [precompiled adapter](development.md#optional-groovy-preco
 
 ### Desktop commands
 
-Load a standalone script in the corresponding editor. Read the entire script before running it. Choose a JAR for each operation. Check the JAR, terrain folder and any custom saves folder shown in the warning. **Run once** authorizes a single operation. **Start Groovy** authorizes a live map session. Opening a file, viewing history, pressing Enter and applying a normal overlay never start Java.
+Load a standalone script in the corresponding editor. Read the entire script before running it. Choose a JAR for each operation. Check the JAR, terrain folder, script path and any custom saves folder shown in the warning. **Run once** authorizes a single operation. **Start Groovy** authorizes a live map session. Opening a file, viewing history, pressing Enter and applying a normal overlay never start Java.
 
 | Editor | Action | Effect |
 | --- | --- | --- |
@@ -119,6 +119,10 @@ Desktop filters, edits, sums and live maps can read the current settings from `n
 | `GLOBAL` | `showChunkGrid()`, `showRegionGrid()`, `showCoordinates()` and `getCoordinateStyle()` |
 | `GLOBAL` | `getStructureIcons()` returns the 26 **Select structures** switches, keyed by names such as `minecraft:shipwreck`. The master switch and individual variant filters are separate. |
 | With JavaFX graphics loaded | `WORLD.zoomLevelLODColor` and the `GLOBAL` properties `chunkSelectionColor`, `regionSelectionColor` and `pasteChunksColor` |
+
+The active editor is available through `GLOBAL.getFilterScript()`, `getChangeScript()` or `getOverlayScript()`. The returned `TempScript` contains the approved editor text in `text()` and the associated Java `File` in `file()`, or `null` for a new draft. The editor sends the text in memory. It never reopens the file to run it. `saved()` means that text matches the last snapshot opened or saved in the editor. It cannot detect an external edit on disk.
+
+The other two editors keep empty defaults in this worker. The CLI keeps all three empty. Changing the active script path or saved state cancels pending approval and stops a live overlay using that script.
 
 The list follows Java 2.9’s grouping. Modern Overworld, Nether and End folders come first, then custom dimensions in the editor’s order, then the legacy world root, `DIM-1`, `DIM1` and numbered mod folders such as `DIM7`. Use `WORLD.getWorldDirs()` for the active dimension’s resolved layers. Opening a dimension by itself keeps the list scoped to that folder. CLI scripts see `null` for the list.
 

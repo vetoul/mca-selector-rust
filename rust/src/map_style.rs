@@ -80,6 +80,7 @@ impl Settings {
         let style = &self.style;
         let colors = style.highlights();
         mca_selector::groovy::DesktopSettings {
+            script_file: None,
             debug,
             smooth: style.smooth,
             smooth_overlays: self.overlay.smooth,

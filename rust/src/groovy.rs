@@ -63,8 +63,17 @@ impl From<Display> for ScriptConfig {
     }
 }
 
+/// A snapshot of the active editor's file association. Never reopen the
+/// file to run a script. The text in the approved request is authoritative.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScriptFile {
+    pub path: Arc<Path>,
+    pub saved: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DesktopSettings {
+    pub script_file: Option<ScriptFile>,
     pub debug: bool,
     pub smooth: bool,
     pub smooth_overlays: bool,
@@ -500,10 +509,10 @@ impl Worker {
         let _ = pid;
         // Indexing resolves layer overrides and dimension paths. Send those
         // exact inputs as data, never as Groovy source or JVM arguments.
-        worker.directory(&layers.region)?;
+        worker.path(&layers.region)?;
         for dir in [&layers.poi, &layers.entities] {
             if dir.try_exists()? && dir.is_dir() {
-                worker.directory(dir)?;
+                worker.path(dir)?;
             } else {
                 worker.text("")?;
             }
@@ -515,12 +524,19 @@ impl Worker {
             let count = i32::try_from(dimensions.len()).context("Too many Groovy dimensions")?;
             worker.tx.write_all(&count.to_be_bytes())?;
             for path in dimension_directories(dimensions) {
-                worker.directory(path)?;
+                worker.path(path)?;
             }
             if let Some(folder) = settings.saves_folder.as_deref() {
-                worker.directory(folder)?;
+                worker.path(folder)?;
             } else {
                 worker.text("")?;
+            }
+            if let Some(file) = &settings.script_file {
+                worker.path(&file.path)?;
+                worker.tx.write_all(&[u8::from(file.saved)])?;
+            } else {
+                worker.text("")?;
+                worker.tx.write_all(&[0])?;
             }
         }
         worker.text(source)?;
@@ -528,11 +544,8 @@ impl Worker {
         Ok(worker)
     }
 
-    fn directory(&mut self, dir: &Path) -> Result<()> {
-        self.text(
-            dir.to_str()
-                .context("Groovy requires Unicode world paths")?,
-        )
+    fn path(&mut self, path: &Path) -> Result<()> {
+        self.text(path.to_str().context("Groovy requires Unicode paths")?)
     }
 
     fn text(&mut self, value: &str) -> Result<()> {
