@@ -49,6 +49,42 @@ pub(super) enum BlockChange {
     Replace,
 }
 
+// Only vanilla blocks whose sole state property is the X, Y or Z axis.
+// A stem suffix alone also matches crops, and smooth basalt has no axis.
+fn pillar(id: &str) -> bool {
+    let Some(name) = id.strip_prefix("minecraft:") else {
+        return false;
+    };
+    name.ends_with("_log")
+        || name.ends_with("_wood")
+        || matches!(
+            name,
+            "quartz_pillar"
+                | "purpur_pillar"
+                | "calcite_pillar"
+                | "bone_block"
+                | "hay_block"
+                | "basalt"
+                | "polished_basalt"
+                | "deepslate"
+                | "infested_deepslate"
+                | "bamboo_block"
+                | "stripped_bamboo_block"
+                | "muddy_mangrove_roots"
+                | "crimson_stem"
+                | "stripped_crimson_stem"
+                | "warped_stem"
+                | "stripped_warped_stem"
+                | "crimson_hyphae"
+                | "stripped_crimson_hyphae"
+                | "warped_hyphae"
+                | "stripped_warped_hyphae"
+                | "ochre_froglight"
+                | "verdant_froglight"
+                | "pearlescent_froglight"
+        )
+}
+
 impl BlockChange {
     pub(super) fn between(from: &str, to: &str) -> Self {
         if from == to {
@@ -70,23 +106,22 @@ impl BlockChange {
         if anvil(from) && anvil(to) {
             return Self::Material;
         }
-        if [
-            "_door",
-            "_trapdoor",
-            "_fence_gate",
-            "_stairs",
-            "_slab",
-            "_fence",
-            "_wall",
-            "_pane",
-            "_bars",
-            "_log",
-            "_wood",
-            "_leaves",
-            "_glazed_terracotta",
-        ]
-        .iter()
-        .any(|suffix| from.ends_with(suffix) && to.ends_with(suffix))
+        if ((pillar(from) && pillar(to))
+            || [
+                "_door",
+                "_trapdoor",
+                "_fence_gate",
+                "_stairs",
+                "_slab",
+                "_fence",
+                "_wall",
+                "_pane",
+                "_bars",
+                "_leaves",
+                "_glazed_terracotta",
+            ]
+            .iter()
+            .any(|suffix| from.ends_with(suffix) && to.ends_with(suffix)))
             && crate::heights::known_block(from)
             && crate::heights::known_block(to)
         {
@@ -234,6 +269,10 @@ mod tests {
             ("minecraft:unknown_stairs", "minecraft:brick_stairs"),
             ("minecraft:iron_door", "minecraft:iron_trapdoor"),
             ("minecraft:oak_log", "minecraft:oak_stairs"),
+            ("minecraft:oak_log", "minecraft:fake_log"),
+            ("minecraft:oak_log", "mod:quartz_pillar"),
+            ("minecraft:crimson_stem", "minecraft:melon_stem"),
+            ("minecraft:basalt", "minecraft:smooth_basalt"),
             ("minecraft:oak_leaves", "mod:birch_leaves"),
             ("minecraft:oak_leaves", "minecraft:oak_log"),
             ("minecraft:fake_leaves", "minecraft:oak_leaves"),
@@ -284,6 +323,10 @@ mod tests {
     fn material_only_changes_keep_the_state_without_preserving_block_entities() {
         for (a, b) in [
             ("oak_slab", "petrified_oak_slab"),
+            ("oak_log", "quartz_pillar"),
+            ("stripped_warped_hyphae", "crimson_stem"),
+            ("stripped_bamboo_block", "muddy_mangrove_roots"),
+            ("pearlescent_froglight", "infested_deepslate"),
             ("quartz_slab", "waxed_oxidized_cut_copper_slab"),
             ("oak_fence", "spruce_fence"),
             ("cobblestone_wall", "mossy_stone_brick_wall"),

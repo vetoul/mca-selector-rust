@@ -102,9 +102,28 @@ pub(crate) fn replacement_state(source: u16, sources: &[u16], targets: &[u16]) -
     Some(material_state(source, default))
 }
 
+// The axis index is Y, X, Z. Quartz has two encodings for each horizontal
+// direction. Write the values used by 1.12.2. All-bark logs have no axis.
+fn pillar_axis(state: u16) -> Option<u16> {
+    let meta = state & 15;
+    match (state >> 4, meta) {
+        (17 | 162, 0..=11) | (170 | 202 | 216, 0 | 4 | 8) => Some(meta >> 2),
+        (155, 2) => Some(0),
+        (155, 3 | 6) => Some(1),
+        (155, 4 | 10) => Some(2),
+        _ => None,
+    }
+}
+
 // Compute the placement bits to retain once per rule and source state.
-// Log axis 3 represents bark on all faces, a separate target in named palettes.
 fn material_state(source: u16, target: u16) -> u16 {
+    if let Some(axis) = pillar_axis(source) {
+        match (target >> 4, target & 15) {
+            (155, 2) => return target + axis,
+            (17 | 162, 0..=3) | (170 | 202 | 216, 0) => return target | (axis << 2),
+            _ => {}
+        }
+    }
     const STAIRS: [u16; 14] = [
         53, 67, 108, 109, 114, 128, 134, 135, 136, 156, 163, 164, 180, 203,
     ];
@@ -113,7 +132,6 @@ fn material_state(source: u16, target: u16) -> u16 {
         | (96 | 167, 96 | 167)
         | (107 | 183..=187, 107 | 183..=187) => 15,
         (a, b) if STAIRS.contains(&a) && STAIRS.contains(&b) => 15,
-        (17 | 162, 17 | 162) if source & 12 != 12 && target & 12 != 12 => 12,
         // Both leaf IDs encode species in bits 0–1 and decay flags in bits 2–3.
         (18 | 161, 18 | 161) => 12,
         // Glazed terracotta stores color in the ID. Anvils store damage
@@ -697,6 +715,26 @@ pub(crate) fn store_heights(body: &mut Tags, values: [i32; 256]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pillar_swaps_translate_both_quartz_encodings_and_keep_log_species() {
+        for axis in 0..3 {
+            let quartz = 155 * 16 + 2 + axis;
+            let alternate = 155 * 16 + 2 + axis * 4;
+            for target in [17 * 16 + 3, 162 * 16 + 1, 170 * 16, 202 * 16, 216 * 16] {
+                let oriented = target + axis * 4;
+                for source in [quartz, alternate] {
+                    assert_eq!(material_state(source, target), oriented);
+                }
+                assert_eq!(material_state(oriented, 155 * 16 + 2), quartz);
+                assert_eq!(material_state(oriented, 155 * 16 + 1), 155 * 16 + 1);
+                assert_eq!(material_state(oriented, 17 * 16 + 12), 17 * 16 + 12);
+            }
+        }
+        for source in [155 * 16, 155 * 16 + 1, 17 * 16 + 12, 18 * 16 + 8] {
+            assert_eq!(material_state(source, 202 * 16), 202 * 16);
+        }
+    }
 
     #[test]
     fn material_rules_separate_placement_from_species_color_and_damage() {

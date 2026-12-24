@@ -34,6 +34,7 @@ STAIRS = family(WOODS + STONE, "stairs", (53, 134, 135, 136, 163, 164, 67, 108, 
 GATES = family(WOODS, "fence_gate", (107, 183, 184, 185, 187, 186))
 HATCHES = family(["oak", "iron"], "trapdoor", (96, 167))
 LOGS = family(WOODS, "log", (17, 17, 17, 17, 162, 162))
+PILLARS = dict(quartz_pillar=155, purpur_pillar=202, bone_block=216, hay_block=170)
 LEAVES = family(WOODS, "leaves", (18, 18, 18, 18, 161, 161))
 GLAZED = family(COLORS, "glazed_terracotta", range(235, 251))
 ANVILS = dict.fromkeys(("anvil", "chipped_anvil", "damaged_anvil"), 145)
@@ -45,7 +46,7 @@ SLABS = {f"{name}_slab": (single, double, meta)
                        "brick", "stone_brick", "nether_brick", "quartz")),
              (126, 125, WOODS), (182, 181, ("red_sandstone",)), (205, 204, ("purpur",)))
          for meta, name in enumerate(group)}
-IDS = DOORS | STAIRS | GATES | HATCHES | LOGS | LEAVES | GLAZED | ANVILS
+IDS = DOORS | STAIRS | GATES | HATCHES | LOGS | PILLARS | LEAVES | GLAZED | ANVILS
 MATERIAL_BITS = {name: i % 4 for group in (LOGS, LEAVES) for i, name in enumerate(group)}
 MATERIAL_BITS.update({name: i * 4 for i, name in enumerate(ANVILS)})
 
@@ -64,6 +65,30 @@ def leaves(version):
         names.append("pale_oak_leaves")
     if version >= 5141:
         names.extend(f"{color}_poplar_leaves" for color in ("orange", "red", "yellow"))
+    return names
+
+
+def pillars(version):
+    # Ordinary blocks whose only state property is axis. Use a cycle
+    # across families so logs are tested against other encodings too.
+    names = [*LOGS, *PILLARS]
+    if version >= 1631:
+        for wood in WOODS:
+            names.extend((f"stripped_{wood}_log", f"{wood}_wood", f"stripped_{wood}_wood"))
+    if version >= 2730:
+        names.extend(("basalt", "polished_basalt", "deepslate", "infested_deepslate"))
+        for wood in ("crimson", "warped"):
+            for part in ("stem", "hyphae"):
+                names.extend((f"{wood}_{part}", f"stripped_{wood}_{part}"))
+    if version >= 3465:
+        names.extend(("muddy_mangrove_roots", "bamboo_block", "stripped_bamboo_block",
+                      "ochre_froglight", "verdant_froglight", "pearlescent_froglight"))
+    for wood, since in (("mangrove", 3465), ("cherry", 3465), ("pale_oak", 4189), ("poplar", 5141)):
+        if version >= since:
+            for part in ("log", "wood"):
+                names.extend((f"{wood}_{part}", f"stripped_{wood}_{part}"))
+    if version >= 5141:
+        names.append("calcite_pillar")
     return names
 
 
@@ -126,7 +151,7 @@ def layout(version):
                          hinge="right" if upper & 1 else "left", powered=flag(upper & 2))
             yield (x, 15, z), name, dict(props, half="lower"), lower
             yield (x, 16, z), name, dict(props, half="upper"), upper | 8
-    for x, name in enumerate(LOGS):
+    for x, name in enumerate(pillars(version) if version == 1343 else LOGS):
         for z, axis in enumerate("yxz"):
             yield (x, 4, z), name, dict(axis=axis), z * 4
     slot = 0
@@ -155,6 +180,7 @@ def layout(version):
         return
     # Distribute unique states so every section still has an eight-bit palette.
     states = list(connected_states(version))
+    states.extend((name, dict(axis=axis)) for name in pillars(version) if name not in LOGS for axis in "yxz")
     states.extend((name, props) for name, props, _ in placements(version))
     count = (len(states) + 254) // 255
     for index, (name, props) in enumerate(states):
@@ -178,6 +204,9 @@ def make_section(version, y, mapping, entries):
                 indices[i] = double if props["type"] == "double" else single
             else:
                 indices[i], meta = IDS[name], MATERIAL_BITS.get(name, 0)
+                if name == "quartz_pillar":
+                    # Quartz uses consecutive metadata rather than the high bits.
+                    bits = {"y": 2, "x": 3, "z": 4}[props["axis"]]
             metadata[i // 2] |= (bits | meta) << (4 * (i % 2))
         else:
             block = n.String("minecraft:" + name)
@@ -213,6 +242,8 @@ def replacements(version):
 
 def materials(version):
     rules = replacements(version)
+    names = pillars(version)
+    rules.update(zip(names, names[1:] + names[:1], strict=True))
     entries = list(layout(version))
     ys = sorted({pos[1] // 16 for pos, *_ in entries})
     sections = n.List([make_section(version, y, {}, entries) for y in ys])
@@ -237,9 +268,9 @@ def materials(version):
         # Let the game's data fixer derive the full states from numeric metadata.
         if version < 2730 and name.endswith("_wall"):
             props = {k: ("low" if v == "true" else "none") if k in FACING else v for k, v in props.items()}
-        before[pos] = (upgraded(name), props if version != 1343 or "type" in props else {})
+        before[pos] = (upgraded(name), props if version != 1343 or "type" in props or "axis" in props else {})
         after[pos] = (upgraded(rules[name]), before[pos][1])
-    expected = {1343: 854, 1631: 1800, 2230: 1800, 2730: 2348, 3465: 2516, 4189: 2544, 5141: 2916}
+    expected = {1343: 866, 1631: 1866, 2230: 1866, 2730: 2450, 3465: 2660, 4189: 2700, 5141: 3087}
     assert len(before) == len(entries) == expected[version], (version, len(before), len(entries))
     return bytes(fixture(buf.getvalue(), 0, 0)), rules, before, after
 
@@ -349,6 +380,7 @@ def compare_materials(exe, root, jar, version):
     """Run identical rules on two disposable copies. Java edits its input in place."""
     original, _, before, _ = materials(version)
     rules = {"oak_door": "birch_door", "oak_leaves": "acacia_leaves",
+             "quartz_pillar": "purpur_pillar", "hay_block": "bone_block",
              "white_glazed_terracotta": "red_glazed_terracotta", "damaged_anvil": "anvil"}
     if version == 3465:
         rules.update(oak_slab="birch_slab", oak_fence="spruce_fence",
@@ -381,6 +413,8 @@ def compare_materials(exe, root, jar, version):
             section = sections[y // 16]
             i = (y % 16) * 256 + z * 16 + x
             if version == 1343:
+                # For both pillar targets layout's axis bits match their
+                # stored metadata, even when the source is quartz.
                 assert int(section["Blocks"][i]) & 255 == IDS[rules[name]]
                 matches = (int(section["Data"][i // 2]) >> (4 * (i % 2))) & 15 == meta
             else:
@@ -390,7 +424,8 @@ def compare_materials(exe, root, jar, version):
             counts[name] += 1
             kept[name] += int(matches)
         assert counts["oak_door"] == 64
-        assert sum(counts.values()) == (76 if version == 1343 else 493)
+        assert counts["quartz_pillar"] == counts["hay_block"] == 3
+        assert sum(counts.values()) == (82 if version == 1343 else 499)
         print(f"{app} {version} retained properties: " +
               ", ".join(f"{name} {kept[name]}/{count}" for name, count in counts.items()))
         if app == "Rust":
