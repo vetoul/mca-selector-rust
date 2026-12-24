@@ -224,7 +224,8 @@ impl<'a> Palettes<'a> {
         bytes: &'a [u8],
         collect: impl FnOnce(Option<E>, Option<L>, Option<L>) -> Option<EntityLists>,
     ) -> Option<Vec<S>> {
-        let chunk: Chunk<'a, S, E, L> = fastnbt::from_bytes(bytes).ok()?;
+        let mut chunk: Chunk<'a, S, E, L> = fastnbt::from_bytes(bytes).ok()?;
+        let proto = chunk.proto.take();
         self.version = chunk.version.unwrap_or_default().into();
         let body = match chunk.level {
             Some(body) => *body,
@@ -238,7 +239,8 @@ impl<'a> Palettes<'a> {
             return None;
         }
         self.grid = body.grid;
-        self.lists = collect(body.entities, body.blocks, body.proto);
+        self.lists =
+            collect(body.entities, body.blocks, proto).map(|lists| lists.for_terrain(self.version));
         Some(body.sections.unwrap_or_default())
     }
 

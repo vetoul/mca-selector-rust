@@ -79,6 +79,8 @@ impl CoordinateQuery {
 struct Bounds {
     definite: Mask,
     possible: Mask,
+    // Reached entity predicates can invalidate a match even under NOT.
+    pending_lists: Mask,
 }
 
 impl Bounds {
@@ -87,6 +89,7 @@ impl Bounds {
         Self {
             definite: set,
             possible: set,
+            pending_lists: Mask::default(),
         }
     }
 }
@@ -115,7 +118,9 @@ impl Expr {
         within: Mask,
     ) -> (Mask, Mask) {
         let bounds = self.bounds::<VERIFIED>(region, &terrain);
-        let selected = within.intersect(bounds.definite);
+        let selected = within
+            .intersect(bounds.definite)
+            .intersect(bounds.pending_lists.inverted());
         let pending = within
             .intersect(bounds.possible)
             .intersect(selected.inverted());
@@ -152,15 +157,21 @@ impl Expr {
                     super::index::aligned(region, *terrain, *terrain, self),
                 )
             }
-            Self::Test(..) => Bounds {
+            Self::Test(_, test) => Bounds {
                 definite: Mask::default(),
                 possible: Mask::FULL,
+                pending_lists: if test.requires_entity_list() {
+                    *terrain
+                } else {
+                    Mask::default()
+                },
             },
             Self::Not(child) => {
                 let inner = child.bounds::<VERIFIED>(region, terrain);
                 Bounds {
                     definite: inner.possible.inverted(),
                     possible: inner.definite.inverted(),
+                    pending_lists: inner.pending_lists,
                 }
             }
             Self::And(left, right) => {
@@ -172,6 +183,7 @@ impl Expr {
                 Bounds {
                     definite: a.definite.intersect(b.definite),
                     possible: a.possible.intersect(b.possible),
+                    pending_lists: a.pending_lists.union(b.pending_lists.intersect(a.possible)),
                 }
             }
             Self::Or(left, right) => {
@@ -183,6 +195,9 @@ impl Expr {
                 Bounds {
                     definite: a.definite.union(b.definite),
                     possible: a.possible.union(b.possible),
+                    pending_lists: a
+                        .pending_lists
+                        .union(b.pending_lists.intersect(a.definite.inverted())),
                 }
             }
         }

@@ -67,6 +67,41 @@ def check_map(root, src, scope, tool, name, threshold, expected):
         return pixels.tobytes()
 
 
+def check_entity_filters(root, src, relative, rx, rz, rust, java):
+    """Distinguish the 1.16 spawn placeholders from ordinary zero-length lists."""
+    empty, live, placeholders, no_tiles = set(), set(), set(), set()
+    for i, _, raw in records(src / relative):
+        tag = parse(raw)
+        assert "entities" not in tag
+        level = tag["Level"]
+        row = f"{rx};{rz};{rx * 32 + i % 32};{rz * 32 + i // 32}"
+        if not level.get("TileEntities"):
+            no_tiles.add(row)
+        entries = level["Entities"]
+        if isinstance(entries, nbtlib.LongArray):
+            assert not len(entries) and level["Status"] == "spawn"
+            placeholders.add(row)
+        else:
+            assert isinstance(entries, nbtlib.List)
+            (live if entries else empty).add(row)
+    assert (len(empty), len(live), len(placeholders), len(no_tiles)) == (313, 76, 635, 1004)
+    queries = [
+        ("#Entities = 0", empty),
+        ("!(#Entities = 0)", live),
+        ("#Entities >= 0", empty | live),
+        ("#TileEntities = 0", no_tiles),
+        ("#ProtoEntities = 0", set()),
+    ]
+    for name, tool in [("rust", rust), ("java", java)]:
+        if not tool:
+            continue
+        for n, (query, expected) in enumerate(queries):
+            out = root / f"{name}-entities-{n}.csv"
+            run(*tool, "-w", src, "-m", "select", "-q", query, "-o", out, "--process-threads", "1")
+            assert sorted(out.read_text(encoding="utf-8").splitlines()) == sorted(expected), (name, query)
+        print(name, "verified 313 empty lists, 76 populated lists and 635 spawn placeholders")
+
+
 def check_writes(root, src, relative, rust, slots):
     compact = root / "compact"
     edited = root / "edited"
@@ -128,6 +163,8 @@ def verify(args, root, rust, java, dim, rx, rz, threshold, count, digest):
     if java:
         reference = check_map(root, src, scope, java, "java", threshold, expected)
         assert reference == pixels, f"{relative} differs from Java"
+    if (rx, rz) == (11, -5):
+        check_entity_filters(root, src, relative, rx, rz, rust, java)
     check_writes(root, src, relative, rust, slots)
     check_dimension(root, rust, src, relative, slots, dim, threshold)
     data = (src / relative).read_bytes()

@@ -1,4 +1,4 @@
-use crate::entity_lists::EntityLists;
+use crate::entity_lists::{EntityLists, LiveSource};
 use crate::lighting::LightFlag;
 use crate::nbt_wire::Fields;
 use crate::players::Sources;
@@ -177,7 +177,6 @@ struct Needs {
     counts: bool,
     entities: bool,
     entity_names: bool,
-    entity_count: bool,
     poi: bool,
     palette: bool,
     biomes: bool,
@@ -540,10 +539,18 @@ impl<'a> Record<'a> {
         Some(grid)
     }
     fn entity_tag(&self) -> Option<&Value> {
-        self.entities
+        let version = self
+            .root
             .as_deref()
-            .or_else(|| self.body())
-            .and_then(|r| get(r, "Entities"))
+            .and_then(|r| get(r, "DataVersion"))
+            .and_then(Value::as_i64)
+            .unwrap_or_default();
+        match LiveSource::for_version(version) {
+            LiveSource::Embedded => self.body(),
+            LiveSource::Separate => self.entities.as_deref(),
+            LiveSource::Unversioned => self.entities.as_deref().or_else(|| self.body()),
+        }
+        .and_then(|r| get(r, "Entities"))
     }
     fn entries(&self) -> &[Value] {
         list(self.entity_tag())
@@ -582,14 +589,17 @@ impl<'a> Record<'a> {
             "xpos" | "ypos" | "zpos" => self.fields.coordinate(name)?.into(),
             "#entities" if let Some(c) = &self.lists => c.entities?,
             "#tileentities" if let Some(c) = &self.lists => c.blocks,
-            "#protoentities" if let Some(c) = &self.lists => c.proto,
+            "#protoentities" if let Some(c) = &self.lists => c.proto?,
             "#entities" => self.entries().len() as i64,
             "#tileentities" => list(
                 self.body()
                     .and_then(|r| get(r, "block_entities").or_else(|| get(r, "TileEntities"))),
             )
             .len() as i64,
-            "#protoentities" => list(self.body().and_then(|r| get(r, "entities"))).len() as i64,
+            "#protoentities" => match self.root.as_deref().and_then(|r| get(r, "entities")) {
+                Some(Value::List(list)) => list.len() as i64,
+                _ => return None,
+            },
             "status" => self.status_code(),
             "border" => {
                 if !self.fields.status().is_some_and(|s| {
@@ -689,6 +699,11 @@ impl Test {
             _ => unreachable!("not a positional filter"),
         }
     }
+    fn requires_entity_list(&self) -> bool {
+        matches!(self, Test::Number(name, ..) | Test::Names(name, ..)
+            if matches!(name.as_str(), "#protoentities" | "#entities" | "entities"))
+    }
+
     fn matches(&self, r: &Record) -> bool {
         match self {
             Test::Custom(..) => unreachable!("script evaluation is fallible"),
@@ -761,41 +776,87 @@ impl Test {
 }
 impl Expr {
     fn evaluate(&self, r: &Record, available: Phase) -> Result<Option<bool>> {
-        self.resolve(&|required, test| {
+        // An unavailable list aborts this chunk only when evaluation reaches
+        // that predicate. Negation must not turn a failed read into a hit.
+        enum Failure {
+            Unavailable,
+            Script(anyhow::Error),
+        }
+        let result = self.resolve_occupied(&|required, test| {
             if required > available {
                 return Ok(None);
             }
             Ok(Some(match test {
+                Test::Number(name, op, v) if name == "#protoentities" => {
+                    op.compare(r.number(name).ok_or(Failure::Unavailable)?, *v)
+                }
+                Test::Number(name, ..) | Test::Names(name, ..)
+                    if matches!(name.as_str(), "#entities" | "entities")
+                        && r.entity_placeholder() =>
+                {
+                    return Err(Failure::Unavailable);
+                }
                 Test::Custom(on, program) => {
-                    *on == program.test(
-                        r.root.as_ref().context("Missing script input")?,
-                        r.entities.as_ref(),
-                        r.poi.as_ref(),
-                        (r.x, r.z),
-                    )?
+                    *on == program
+                        .test(
+                            r.root
+                                .as_ref()
+                                .context("Missing script input")
+                                .map_err(Failure::Script)?,
+                            r.entities.as_ref(),
+                            r.poi.as_ref(),
+                            (r.x, r.z),
+                        )
+                        .map_err(Failure::Script)?
                 }
                 _ => test.matches(r),
             }))
-        })
+        });
+        match result {
+            Ok(value) => Ok(value),
+            Err(Failure::Unavailable) => Ok(Some(false)),
+            Err(Failure::Script(err)) => Err(err),
+        }
     }
-    /// None means the result depends on data we have not read yet. Either
-    /// operand may decide AND or OR, regardless of the user's clause order.
+    /// A later test can rule a slot out, but it cannot accept it if Java
+    /// would first try to read a possibly unavailable list. Only occupied
+    /// terrain has this distinction. Vacant slots have separate defaults.
+    fn resolve_occupied<E>(
+        &self,
+        leaf: &impl Fn(Phase, &Test) -> Result<Option<bool>, E>,
+    ) -> Result<Option<bool>, E> {
+        let mut pending_list = false;
+        let result = self.try_resolve(&mut |phase, test| {
+            let value = leaf(phase, test)?;
+            pending_list |= value.is_none() && test.requires_entity_list();
+            Ok(value)
+        })?;
+        Ok(result.filter(|hit| !*hit || !pending_list))
+    }
+
+    /// None means the result depends on data we have not read yet.
     fn resolve(
         &self,
         leaf: &impl Fn(Phase, &Test) -> Result<Option<bool>>,
     ) -> Result<Option<bool>> {
+        self.try_resolve(&mut |phase, test| leaf(phase, test))
+    }
+    fn try_resolve<E>(
+        &self,
+        leaf: &mut impl FnMut(Phase, &Test) -> Result<Option<bool>, E>,
+    ) -> Result<Option<bool>, E> {
         Ok(match self {
             Self::Test(phase, test) => leaf(*phase, test)?,
-            Self::Not(a) => a.resolve(leaf)?.map(|v| !v),
-            Self::And(a, b) => match a.resolve(leaf)? {
+            Self::Not(a) => a.try_resolve(leaf)?.map(|v| !v),
+            Self::And(a, b) => match a.try_resolve(leaf)? {
                 Some(false) => Some(false),
-                Some(true) => b.resolve(leaf)?,
-                None => b.resolve(leaf)?.filter(|v| !*v),
+                Some(true) => b.try_resolve(leaf)?,
+                None => b.try_resolve(leaf)?.filter(|v| !*v),
             },
-            Self::Or(a, b) => match a.resolve(leaf)? {
+            Self::Or(a, b) => match a.try_resolve(leaf)? {
                 Some(true) => Some(true),
-                Some(false) => b.resolve(leaf)?,
-                None => b.resolve(leaf)?.filter(|v| *v),
+                Some(false) => b.try_resolve(leaf)?,
+                None => b.try_resolve(leaf)?.filter(|v| *v),
             },
         })
     }
@@ -823,8 +884,7 @@ impl Expr {
             }
             Self::Test(Phase::Counts, t) => {
                 n.counts = true;
-                n.entity_count |= matches!(t, Test::Number(k,..) if k=="#entities");
-                n.entities |= n.entity_count;
+                n.entities |= matches!(t, Test::Number(k,..) if k=="#entities");
             }
             Self::Test(Phase::Full, t) => {
                 if let Test::Custom(_, program) = t {
@@ -845,11 +905,6 @@ impl Expr {
 
 impl Query {
     fn test_record(&self, mut rec: Record<'_>) -> Result<bool> {
-        // The placeholder is not an empty list. Reject the entire unresolved
-        // predicate so negation cannot turn it into a positive selection.
-        if (self.needs.entity_count || self.needs.entity_names) && rec.entity_placeholder() {
-            return Ok(false);
-        }
         if self.needs.biomes
             && let Some(value) = rec.grid()
         {
@@ -1203,7 +1258,10 @@ impl Query {
                             ("entities", n.entities, &mut sidecar, &mut rec.entities),
                             ("poi", n.poi, &mut poi_file, &mut rec.poi),
                         ] {
-                            if !needed {
+                            if !needed
+                                || (name == "entities"
+                                    && rec.lists.as_ref().is_some_and(|l| !l.accepts_sidecar()))
+                            {
                                 continue;
                             }
                             if let Some(reader) = file.get(i)? {

@@ -66,6 +66,14 @@ Run `mca-selector-cli.exe` from the Windows package. Use `-m open` or omit the m
 * A legacy bed without a saved dimension belongs to the Overworld. The personal spawn filter does not include the shared world spawn. Player hits require terrain. Check positive matches before using `!contains`, which can select the whole map when no player matches the chosen dimension.
 * CSV uses the original semicolon-separated format with optional `inverted` header. `--radius` expands a finite selection by up to 128 chunks.
 
+### Entity filters after Preview 22
+
+**Recheck selections made with Preview 22 before editing.** Entity filters could select extra chunks when the expected list was missing or when the terrain contained stale records.
+
+* `#Entities` counts live entities and `Entities` matches their names. Starting at DataVersion 2681, both read the separate entity region. Earlier versioned chunks use `Level.Entities`. A missing live list counts as zero. Some 1.16 spawn chunks have an empty long array instead. Like Java 2.9, the filter skips these chunks when it reaches a live entity test.
+* `#ProtoEntities = 0` looks for an **empty** lowercase `entities` list at the root of a terrain chunk. A missing list excludes the chunk even under negation. To include all full chunks as well, put that test first, as in `Status = full OR #ProtoEntities = 0`. The first match skips the second check.
+* `#TileEntities` counts block entities such as chests. These stay in the terrain record.
+
 ## Delete chunks
 
 `-m delete -w WorldCopy -s trim.csv -o Trimmed` writes a new world without the selected chunks. By default, structure links in surviving chunks stay unchanged.

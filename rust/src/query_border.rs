@@ -31,8 +31,8 @@ pub(super) fn missing_neighbors(regions: &BTreeMap<Region, Mask>, x: i32, z: i32
 // Resolve the whole expression for each case, so e.g. Border > 0 AND
 // Border < 9 can be ruled out even though neither test suffices alone.
 pub(super) fn surrounded_result(expr: &super::Expr) -> anyhow::Result<Option<bool>> {
-    let evaluate = |missing| {
-        expr.resolve(&|_, test| match test {
+    let evaluate = |missing| -> anyhow::Result<Option<bool>> {
+        expr.resolve_occupied(&|_, test| match test {
             super::Test::Number(field, op, value) if field == "border" => {
                 Ok(Some(op.compare(missing, *value)))
             }

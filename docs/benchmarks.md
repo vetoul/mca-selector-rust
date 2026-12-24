@@ -538,7 +538,7 @@ On the [six-region sample](testing.md#imports-and-split-worlds), combining a blo
 | `Biome contains plains OR Entities contains pig` | 265 | 123.20 / 14.16 | 197.22 / 16.77 | 1,065.21 / 399.51 |
 | `Palette contains stone AND #TileEntities > 0` | 81 | 113.89 / 14.55 | 197.17 / 16.37 | 1,067.90 / 396.33 |
 
-The medians cover launch to exit and peak working set on the Windows machine above. After a warmup, each query ran in all six orders with one processing worker per program. Both Rust CLIs used the Windows package configuration. All 63 CSVs, including warmups, matched independently decoded coordinates. A fourth case with a missing proto-entity list differs from Java and is covered in the [test guide](testing.md#imports-and-split-worlds).
+The medians cover launch to exit and peak working set on the Windows machine above. After a warmup, each query ran in all six orders with one processing worker per program. Both Rust CLIs used the Windows package configuration. All 63 CSVs, including warmups, matched independently decoded coordinates. A fourth case with a missing proto-entity list differed from Java on these builds. The [test guide](testing.md#imports-and-split-worlds) covers the correction after Preview 22.
 
 The new CLI had SHA-256 `8823b0cbfdf07b286c0b226649654675dca61cd350a486540f614012161e0041`. To repeat the comparison, build [4707771](https://github.com/vetoul/mca-selector-rust/commit/4707771) and the current CLI separately with `cargo build --locked --release`. Set `$old` and `$new` to their executable paths and use each query above.
 

@@ -69,10 +69,11 @@ def compare_filter(command, src, csv):
 def mixed_filters(src):
     """Calculate matching coordinates from the pinned NBT, independently of either CLI."""
     side = {pos: parse(raw)["Entities"] for pos, (_, raw) in slots(src, "entities").items()}
-    ore, pigs, blocks, deep = set(), set(), set(), set()
+    ore, pigs, blocks, ocean, deep = set(), set(), set(), set(), set()
     for pos, (_, raw) in slots(src, "region").items():
-        level = parse(raw)["Level"]
-        entities = side.get(pos, level.get("Entities", []))
+        tag = parse(raw)
+        level = tag["Level"]
+        entities = side.get(pos, []) if int(tag["DataVersion"]) >= 2681 else level.get("Entities", [])
         palette = {str(block["Name"]) for section in level.get("Sections", [])
                    for block in section.get("Palette", [])}
         biomes = set(map(int, level.get("Biomes", [])))
@@ -82,15 +83,20 @@ def mixed_filters(src):
             pigs.add(pos)
         if "minecraft:stone" in palette and level.get("TileEntities"):
             blocks.add(pos)
-        if 24 in biomes and not level.get("entities"):
-            deep.add(pos)
+        if 24 in biomes:
+            ocean.add(pos)
+            if isinstance(tag.get("entities"), nbt.List) and not tag["entities"]:
+                deep.add(pos)
     assert (len(ore), len(pigs), len(blocks)) == (100, 265, 81)
-    assert deep == {(0, -16), (1, -16), (2, -16), (2, -15)}
+    # The four deep-ocean chunks have no root proto-entity list.
+    assert ocean == {(0, -16), (1, -16), (2, -16), (2, -15)}
+    assert not deep
     return [
         ('Palette contains "diamond_ore" AND #Entities > 0', ore),
         ("Biome contains plains OR Entities contains pig", pigs),
         ("Palette contains stone AND #TileEntities > 0", blocks),
         ('Biome contains "deep_ocean" AND #ProtoEntities = 0', deep),
+        ('Biome contains "deep_ocean"', ocean),
     ]
 
 

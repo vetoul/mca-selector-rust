@@ -184,6 +184,12 @@ fn mixed_checks_preserve_misplaced_chunks_holes_and_layer_filters() -> Result<()
     ] {
         s.compare(expr, None, 2)?;
     }
+    // Missing proto lists abort the slot only if the predicate was reached.
+    // The checked X shortcut must not make this depend on cache temperature.
+    let later = s.compare("#ProtoEntities > 0 OR xPos = -1", None, 0)?;
+    let earlier = s.compare("xPos = -1 OR #ProtoEntities > 0", None, 1)?;
+    assert!(!later.contains(-1, 0) && !later.contains(32, 0));
+    assert!(earlier.contains(-1, 0) && earlier.contains(32, 0));
     let mut only = Selection::default();
     only.set(-32, 0, true);
     only.set(32, 0, true);

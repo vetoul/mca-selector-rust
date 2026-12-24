@@ -287,6 +287,19 @@ impl Column {
         expr: &Expr,
         column: &impl Fn(&str) -> &'a Self,
     ) -> Mask {
+        let mut unavailable = Mask::default();
+        let hits = Self::evaluate_inner(region, occupied, active, expr, column, &mut unavailable);
+        hits.intersect(unavailable.inverted())
+    }
+
+    fn evaluate_inner<'a>(
+        region: Region,
+        occupied: Mask,
+        active: Mask,
+        expr: &Expr,
+        column: &impl Fn(&str) -> &'a Self,
+        unavailable: &mut Mask,
+    ) -> Mask {
         if active.is_empty() {
             return active;
         }
@@ -295,29 +308,42 @@ impl Column {
             // query. Its CSV or player snapshot is never part of a column.
             Expr::Test(Phase::Position, _) => expr.positions(region, occupied, active).0,
             Expr::Test(_, Test::Number(name, op, value)) => {
-                column(name).select(occupied, active, *op, *value)
+                let values = column(name);
+                // Only reached predicates can invalidate the current slot.
+                // Keep the exclusion outside NOT, just as in a direct scan.
+                if matches!(name.as_str(), "#entities" | "#protoentities") {
+                    let missing = match values {
+                        Self::Absent => active,
+                        Self::Partial(data) => active.intersect(data.0.inverted()),
+                        _ => Mask::default(),
+                    };
+                    *unavailable = unavailable.union(missing);
+                }
+                values.select(occupied, active, *op, *value)
             }
             Expr::Test(_, Test::Stages(stages)) => {
                 column("status").matching(occupied, active, |v| stages.matches(v))
             }
             Expr::And(a, b) => {
-                let left = Self::evaluate(region, occupied, active, a, column);
-                Self::evaluate(region, occupied, left, b, column)
+                let left = Self::evaluate_inner(region, occupied, active, a, column, unavailable);
+                Self::evaluate_inner(region, occupied, left, b, column, unavailable)
             }
             Expr::Or(a, b) => {
-                let left = Self::evaluate(region, occupied, active, a, column);
-                let right = Self::evaluate(
+                let left = Self::evaluate_inner(region, occupied, active, a, column, unavailable);
+                let right = Self::evaluate_inner(
                     region,
                     occupied,
                     active.intersect(left.inverted()),
                     b,
                     column,
+                    unavailable,
                 );
                 left.union(right)
             }
-            Expr::Not(inner) => {
-                active.intersect(Self::evaluate(region, occupied, active, inner, column).inverted())
-            }
+            Expr::Not(inner) => active.intersect(
+                Self::evaluate_inner(region, occupied, active, inner, column, unavailable)
+                    .inverted(),
+            ),
             _ => unreachable!("only validated predicates use the index"),
         }
     }
@@ -528,21 +554,7 @@ impl Capture<'_> {
         )
     }
 
-    pub(super) fn add(
-        &self,
-        region: Region,
-        mut mask: Mask,
-        rows: Rows<'_>,
-        aligned: bool,
-    ) -> Mask {
-        // Unlike an absent Entities tag, a legacy placeholder cannot be
-        // compared, even under NOT. A partial batch must never be published.
-        for (name, _, missing) in &rows.0 {
-            if *name == "#entities" && !missing.is_empty() {
-                self.discard();
-                mask = mask.intersect(missing.inverted());
-            }
-        }
+    pub(super) fn add(&self, region: Region, mask: Mask, rows: Rows<'_>, aligned: bool) -> Mask {
         if !aligned {
             self.aligned.store(false, Ordering::Relaxed);
         }

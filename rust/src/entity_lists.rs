@@ -47,6 +47,8 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Entries<T> {
 
 #[derive(Deserialize)]
 struct Raw<T> {
+    #[serde(rename = "DataVersion")]
+    version: Option<i32>,
     #[serde(rename = "entities")]
     proto: Option<Vec<IgnoredAny>>,
     #[serde(rename = "Entities")]
@@ -66,10 +68,30 @@ pub(crate) fn identifiers(entries: Vec<Named>) -> Vec<String> {
     entries.into_iter().filter_map(|e| e.id).collect()
 }
 
+/// The terrain chunk's own version selects the authoritative storage.
+/// For unversioned data, continue to prefer a separate record when present.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LiveSource {
+    Embedded,
+    Separate,
+    Unversioned,
+}
+
+impl LiveSource {
+    pub(crate) fn for_version(version: i64) -> Self {
+        match version {
+            2681.. => Self::Separate,
+            100.. => Self::Embedded,
+            _ => Self::Unversioned,
+        }
+    }
+}
+
 pub(crate) struct EntityLists {
+    source: LiveSource,
     pub entities: Option<i64>,
     pub blocks: i64,
-    pub proto: i64,
+    pub proto: Option<i64>,
     pub names: Vec<String>,
 }
 
@@ -87,9 +109,24 @@ impl EntityLists {
         Ok(lists)
     }
 
-    /// A separate record wins even if it has zero entities. It never
-    /// replaces the terrain chunk's proto-entity or block-entity lists.
+    pub(crate) fn for_terrain(mut self, version: i64) -> Self {
+        self.source = LiveSource::for_version(version);
+        if self.source == LiveSource::Separate {
+            self.entities = Some(0);
+            self.names.clear();
+        }
+        self
+    }
+
+    pub(crate) fn accepts_sidecar(&self) -> bool {
+        self.source != LiveSource::Embedded
+    }
+
+    /// Live records never replace the proto-entity or block-entity lists.
     pub fn use_sidecar(&mut self, bytes: &[u8], names: bool) -> Result<()> {
+        if !self.accepts_sidecar() {
+            return Ok(());
+        }
         let side = Self::sidecar(bytes, names)?;
         self.entities = side.entities;
         self.names = side.names;
@@ -117,10 +154,19 @@ impl EntityLists {
         terrain: bool,
         names: impl FnOnce(Vec<T>) -> Vec<String>,
     ) -> Self {
+        // Java's #ProtoEntities reads the root list, including on chunks
+        // whose live entities and block entities still live under Level.
+        let proto = raw.proto.take();
+        let version = raw.version.unwrap_or_default();
         if terrain && let Some(level) = raw.level.take() {
             raw = *level;
         }
-        Self::from_parts(raw.entities, raw.blocks, raw.proto, names)
+        let lists = Self::from_parts(raw.entities, raw.blocks, proto, names);
+        if terrain {
+            lists.for_terrain(version.into())
+        } else {
+            lists
+        }
     }
 
     pub(crate) fn from_parts<T>(
@@ -135,9 +181,10 @@ impl EntityLists {
             None => (Some(0), Vec::new()),
         };
         Self {
+            source: LiveSource::Unversioned,
             entities: count,
             blocks: blocks.unwrap_or_default().len() as i64,
-            proto: proto.unwrap_or_default().len() as i64,
+            proto: proto.map(|list| list.len() as i64),
             names: names(entities),
         }
     }
