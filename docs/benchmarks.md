@@ -67,6 +67,22 @@ With a fresh application cache on **every** launch, the same query took a median
 
 To repeat the fresh-cache comparison, set `$bench.Threads` to 24 or 32 and run the same command without `-BaselineRust $before` or `-ReuseQueryCache`.
 
+### Misplaced chunks
+
+The [updated Windows CLI](https://github.com/vetoul/mca-selector-rust/commit/67f3c8dcb8839cc6e84162686d14fbe62fa5b2cb) rechecks misplaced records individually. In a generated 262,144-chunk world, two records traded slots in every region. The [previous package](https://github.com/vetoul/mca-selector-rust/commit/f7f7b3e9c3468bdf6f784af600098a7e191b0de7) had to reread all 256 regions in full on each search.
+
+| Windows CLI | First launch | Median repeat | Median repeat peak | Median repeat reads |
+|---|---:|---:|---:|---:|
+| Java 2.9 | 2,021 ms | 1,997 ms | 353.77 MiB | 21.13 MiB |
+| Previous Rust | 1,145 ms | 1,148 ms | 6.99 MiB | 1,027.00 MiB |
+| Updated Rust | 1,190 ms | 129 ms | 7.68 MiB | 43.11 MiB |
+
+The first Rust search still checked all saved positions. All 21 CSVs matched 1,010 independently calculated slots for the activity query above. All 257 inputs kept their hashes and timestamps. The [benchmark script](https://github.com/vetoul/mca-selector-rust/blob/67f3c8dcb8839cc6e84162686d14fbe62fa5b2cb/scripts/benchmark_misplaced.py) creates a disposable world, uses one worker and one writer and runs all six launch orders after the first search. Use the two packaged CLIs, Java 2.9 on JDK 24 and a new output folder.
+
+```powershell
+python scripts/benchmark_misplaced.py $after $before $jar target/misplaced-results --side 16
+```
+
 ### First filter after rendering
 
 On 147,456 generated terrain chunks, [rendering now verifies coordinates](https://github.com/vetoul/mca-selector-rust/commit/cfe05dca19c402123d46bb5d7f9e056bc117925d). The mixed filter above could skip 135 of 144 regions. Both builds produced identical tiles and all 1,010 expected positions. Filter reads fell from 578 to 40 MiB.
