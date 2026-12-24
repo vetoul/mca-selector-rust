@@ -364,7 +364,6 @@ mod tests {
         filter.execute(&world, &selection, &first, Purpose::Select)?;
         assert!(!first.used_index() && filter.index.bytes() > 0);
 
-        filter.query = "InhabitedTime >= 0 AND InhabitedTime < 200".into();
         filter.within = true;
         filter.radius = "1".into();
         for x in -2..=3 {
@@ -376,10 +375,17 @@ mod tests {
         for x in -1..=2 {
             expected.set(x, 0, true);
         }
-        for purpose in [Purpose::Select, Purpose::Export, Purpose::Trim] {
-            let p = Progress::default();
-            assert_eq!(filter.execute(&world, &selection, &p, purpose)?, expected);
-            assert_eq!(p.used_index(), purpose == Purpose::Select);
+        for query in [
+            "InhabitedTime >= 0 AND InhabitedTime < 200",
+            "Rectangle contains 0;0;1;0 AND InhabitedTime >= 0",
+            "InhabitedTime < 200 AND Circle contains 0;0;2",
+        ] {
+            filter.query = query.into();
+            for purpose in [Purpose::Select, Purpose::Export, Purpose::Trim] {
+                let p = Progress::default();
+                assert_eq!(filter.execute(&world, &selection, &p, purpose)?, expected);
+                assert_eq!(p.used_index(), purpose == Purpose::Select);
+            }
         }
         Ok(())
     }

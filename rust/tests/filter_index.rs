@@ -85,6 +85,12 @@ fn mixed_fields_reuse_complete_columns_only_on_the_same_open_world() -> Result<(
         assert_eq!(progress.used_index(), reuse, "{text}");
         Ok(())
     };
+    let csv = tmp.path().join("area.csv");
+    scope.write(fs::File::create_new(&csv)?)?;
+    let from_file = format!(
+        r#"Selection = "{}" OR (xPos >= 0 AND Status = full)"#,
+        csv.display()
+    );
     let mixed = "Status = full AND InhabitedTime > 499";
     check(&world, mixed, None, false)?;
     check(&world, "Status != empty", None, true)?;
@@ -111,6 +117,10 @@ fn mixed_fields_reuse_complete_columns_only_on_the_same_open_world() -> Result<(
     for limit in [None, Some(&scope), Some(&inverse)] {
         for expr in [
             mixed,
+            &from_file,
+            "Rectangle contains -31;-31;34;39 AND InhabitedTime >= 6000",
+            "!(Status != full OR Circle !contains -12;0;19)",
+            "(Timestamp > 9 AND Circle contains 0;0;21) OR !(Rectangle contains 31;32;-32;-31 OR #Entities = 0)",
             "InhabitedTime >= 6000",
             "Status != 'full' AND (xPos >= -8 OR InhabitedTime < 2300)",
             "!(Timestamp < 1 OR xPos < 0) AND (InhabitedTime < 4000 OR #Entities > 0)",
@@ -120,6 +130,8 @@ fn mixed_fields_reuse_complete_columns_only_on_the_same_open_world() -> Result<(
             check(&world, expr, limit, true)?;
         }
         for expr in [
+            "Circle contains 0;0;7 OR Rectangle !contains -3;-3;3;3",
+            "Rectangle contains 0;0;16;16 AND LastUpdate > 100",
             "Status = mod:custom OR xPos = 2",
             "xPos < 0 OR Palette contains water",
             "xPos = 1 AND #ProtoEntities > 2",
@@ -440,6 +452,8 @@ fn cold_mixed_filters_skip_unneeded_corrupt_records() -> Result<()> {
     let world = Arc::new(World::open(tmp.path())?);
     let cache = FilterIndex::default();
     for (text, matched) in [
+        ("Rectangle contains -32;2;-31;3 AND InhabitedTime = 9", 1),
+        ("Circle contains -32;0;1 OR InhabitedTime = 9", 2),
         ("Timestamp > 10 AND InhabitedTime = 9", 1),
         ("Timestamp = 10 OR InhabitedTime = 9 OR #Entities > 0", 2),
         ("Timestamp = 11 AND InhabitedTime < 9 AND #Entities > 0", 0),
@@ -574,6 +588,11 @@ fn edits_reloads_and_cancellation_never_return_stale_selection() -> Result<()> {
     assert_eq!(world.count_selected(&before), 4096);
     assert!(cache.select(&q, &world, None, &stopped).is_err());
     fs::remove_file(path.join("region").join(Region(0, 0).name()))?;
+    // Even an area that misses the changed file must validate the index.
+    let area = Query::parse("Rectangle contains -32;-32;-1;-1 AND InhabitedTime >= 0")?;
+    let progress = Progress::default();
+    let stale = cache.select(&area, &world, None, &progress).unwrap_err();
+    assert!(progress.used_index() && stale.to_string().contains("Reload"));
     let error = cache
         .select(&q, &world, None, &Progress::default())
         .unwrap_err();
@@ -675,6 +694,48 @@ fn time_coordinate_edits() -> Result<()> {
             }
         }
     })
+}
+
+#[test]
+#[ignore = "requires a generated --side 64 fixture at MCA_SELECTOR_SCALE_FIXTURE"]
+fn time_area_edits() -> Result<()> {
+    // Start with a whole-world activity column. Alternate half-widths
+    // and shapes, keeping the threshold and the input data identical.
+    let initial = ("InhabitedTime < 1200".to_owned(), None);
+    let areas = [128, 256, 512, 768, 1024].into_iter().flat_map(|radius| {
+        let left = -radius;
+        [
+            (
+                format!(
+                    "Rectangle contains {left};{left};{radius};{radius} AND InhabitedTime < 1200"
+                ),
+                Some((radius, false)),
+            ),
+            (
+                format!("InhabitedTime < 1200 AND Circle contains 0;0;{radius}"),
+                Some((radius, true)),
+            ),
+        ]
+    });
+    time_scale_filters(
+        std::iter::once(initial).chain(areas),
+        |world, selected, area| {
+            for (&region, occupied) in &world.regions {
+                let row = selected.mask(region);
+                for slot in occupied.indices() {
+                    let (x, z) = region.chunk(slot);
+                    let in_area = match area {
+                        None => true,
+                        // Use Euclidean distance and Java’s 0.3-chunk tolerance.
+                        Some((r, true)) => f64::from(x * x + z * z).sqrt() <= f64::from(r) + 0.3,
+                        Some((r, false)) => x.abs() <= r && z.abs() <= r,
+                    };
+                    let ticks = (193 * x + 317 * z).rem_euclid(12000);
+                    assert_eq!(row.contains(slot), in_area && ticks < 1200, "{x},{z}");
+                }
+            }
+        },
+    )
 }
 
 fn verify_ticks(world: &World, selected: &Selection, expected: std::ops::Range<i64>) {
@@ -1072,6 +1133,8 @@ fn missing_numbers_do_not_compare_even_for_inequality_or_restricted_cache_hits()
         ("DataVersion != 2844", &[33, 64, 1023]),
         ("!(xPos != 0) AND DataVersion != 2844", &[64, 1023]),
         ("xPos = 0 OR yPos = 0", &[64, 66, 128]),
+        ("Rectangle contains -32;64;-31;66 AND xPos < 0", &[0, 33]),
+        ("xPos = 0 AND Circle !contains -32;66;1", &[66]),
     ] {
         let q = Query::parse(expr)?;
         let fresh = q.run(&world, None)?;

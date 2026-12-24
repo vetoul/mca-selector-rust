@@ -309,6 +309,19 @@ Four runs per build alternated which version went first. Each run checked 11 rec
 
 In a separate [desktop test](testing.md#desktop-workflows), `xPos >= -7 AND zPos < 6` selected 1,061,930 chunks on the open map. The first search including index creation and GPUI drawing took **2,251.43 ms**. Ten edits alternating between this rectangle and an empty result took a median **3.81 ms** through drawing. Frame readback and monitor presentation are excluded.
 
+### Area filters after Preview 21
+
+After a whole-dimension search for `InhabitedTime < 1200`, the development build can reuse those values when you add a rectangle or circle. In three runs on 4,194,304 generated chunks, building the index used 8,552,448 bytes and took a median 4.11 seconds. The initial unindexed scan ran first each time and took a median 2.04 seconds. A one-off area query never scans extra chunks to build an index.
+
+| Follow-up searches | Pairs | Fresh Rust scan, median | Indexed, median | Indexed, slowest |
+|---|---:|---:|---:|---:|
+| Rectangle | 15 | 2,845.66 ms | 16.21 ms | 142.35 ms |
+| Circle | 15 | 2,537.07 ms | 16.79 ms | 65.96 ms |
+
+The test alternates which path runs first. It uses 12 workers with shapes centered at the origin and radii or half-widths of 128, 256, 512, 768 and 1,024 chunks. Fresh timings varied from 69.64 ms to 12.94 seconds across areas and runs. Indexed searches took less time in all 30 pairs. Each result matched the other path and the expected activity and position of every slot. Indexed times include world revision checks. Both measurements exclude drawing and CSV output.
+
+To repeat, use the command above with `time_area_edits` in place of `time_combined_edits`.
+
 ### Fresh CLI scans
 
 The Windows command-line builds ran `Status = full AND InhabitedTime < 1200` with one worker each. Each program read the same files and wrote a separate selection CSV. After a warmup, the six timed rounds used all launch orders. All 63 selections matched the other builds on their respective worlds, including warmups. Source file hashes were unchanged. The measured Rust executable had SHA-256 `12c041c20f5d3221ff249aed9c587912ad1f8bc312cd3e322f930fc59fcc6792`. Times include startup. Memory is the median peak working set.

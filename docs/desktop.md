@@ -157,6 +157,8 @@ To compare generation stages, run `Status = full` across the dimension. Try `Sta
 
 Try `Status = full AND InhabitedTime < 1200` across the whole dimension. The desktop reads both fields in one scan. Change 1200 to 2400, add a lower bound or switch to `Status = empty`. These searches can reuse the saved values. You can combine previously scanned fields with **AND**, **OR** and **NOT**.
 
+In the development build, you can also narrow a previous search with a map area. After running `InhabitedTime < 1200` across the dimension, try `Rectangle contains -64;-64;63;63 AND InhabitedTime < 1200`. The desktop can reuse the same activity values for different rectangles, circles, selection files and player locations or spawns. It reads the current selection file or player data for each search.
+
 Recent fields share a 32 MiB budget. The desktop drops the least recently used fields first. Regions with missing chunks only store values for generated chunks. When most values are zero, the editor can store just the nonzero values and their chunk positions. Missing coordinates and missing DataVersion tags stay distinct from zero.
 
 Eligible fields are Status (standard generation names with `=` or `!=`), InhabitedTime, LastUpdate, Timestamp, DataVersion, LightPopulated, Compression (equality and inequality), Border, xPos, yPos, zPos, #Entities, #TileEntities and #ProtoEntities. A compression equality filter requires the same codec in every present layer at the chunk. For entity counts, a separate entity record takes precedence over the embedded list in terrain.

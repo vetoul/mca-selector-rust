@@ -276,6 +276,7 @@ impl Column {
     /// Combine the comparisons as masks. Only undecided slots need the
     /// second operand, and NOT can never include a hole or leave the limit.
     fn evaluate<'a>(
+        region: Region,
         occupied: Mask,
         active: Mask,
         expr: &Expr,
@@ -285,6 +286,9 @@ impl Column {
             return active;
         }
         match expr {
+            // Position leaves need only the occupied slots and the current
+            // query. Its CSV or player snapshot is never part of a column.
+            Expr::Test(Phase::Position, _) => expr.positions(region, occupied, active).0,
             Expr::Test(_, Test::Number(name, op, value)) => {
                 column(name).select(occupied, active, *op, *value)
             }
@@ -292,18 +296,24 @@ impl Column {
                 column("status").matching(occupied, active, |v| stages.matches(v))
             }
             Expr::And(a, b) => {
-                let left = Self::evaluate(occupied, active, a, column);
-                Self::evaluate(occupied, left, b, column)
+                let left = Self::evaluate(region, occupied, active, a, column);
+                Self::evaluate(region, occupied, left, b, column)
             }
             Expr::Or(a, b) => {
-                let left = Self::evaluate(occupied, active, a, column);
-                let right = Self::evaluate(occupied, active.intersect(left.inverted()), b, column);
-                Mask(std::array::from_fn(|i| left.0[i] | right.0[i]))
+                let left = Self::evaluate(region, occupied, active, a, column);
+                let right = Self::evaluate(
+                    region,
+                    occupied,
+                    active.intersect(left.inverted()),
+                    b,
+                    column,
+                );
+                left.union(right)
             }
             Expr::Not(inner) => {
-                active.intersect(Self::evaluate(occupied, active, inner, column).inverted())
+                active.intersect(Self::evaluate(region, occupied, active, inner, column).inverted())
             }
-            _ => unreachable!("only validated numeric predicates use a column"),
+            _ => unreachable!("only validated predicates use the index"),
         }
     }
 
@@ -443,6 +453,7 @@ impl Column {
 /// comparisons use the terrain header directly and must bypass the index.
 fn indexed_fields<'a>(expr: &'a Expr, fields: &mut Vec<&'a str>) -> Option<()> {
     let name = match expr {
+        Expr::Test(Phase::Position, _) => return Some(()),
         Expr::Test(Phase::Header | Phase::Metadata | Phase::Counts, Test::Number(field, ..)) => {
             field.as_str()
         }
@@ -507,7 +518,7 @@ impl Capture<'_> {
                 (name, Column::pack_present(name, region, mask, missing, row))
             })
             .collect::<Vec<_>>();
-        let selected = Column::evaluate(mask, mask, self.expr, &|field| {
+        let selected = Column::evaluate(region, mask, mask, self.expr, &|field| {
             &packed.iter().find(|(name, _)| *name == field).unwrap().1
         });
         let mut guard = self.data.lock().unwrap_or_else(|e| e.into_inner());
@@ -561,7 +572,7 @@ impl FilterIndex {
         progress: &Progress,
     ) -> Result<Selection> {
         let mut fields = vec![];
-        if indexed_fields(&query.expr, &mut fields).is_none() {
+        if indexed_fields(&query.expr, &mut fields).is_none() || fields.is_empty() {
             return query.run_with_progress(world, limit, progress);
         }
         let check = || {
@@ -602,7 +613,7 @@ impl FilterIndex {
                         debug_assert_eq!(region, other);
                         column
                     };
-                    let selected = Column::evaluate(occupied, mask, &query.expr, &lookup);
+                    let selected = Column::evaluate(*region, occupied, mask, &query.expr, &lookup);
                     progress.finish_region();
                     Ok((*region, selected))
                 })
@@ -622,6 +633,11 @@ impl FilterIndex {
             });
         }
 
+        // Position tests can skip individual records or whole regions.
+        // A miss must not publish the remaining values as a complete column.
+        if query.needs.positions {
+            return query.run_with_progress(world, limit, progress);
+        }
         // Populate several columns only when every value is already read
         // in the same phase. A timestamp or codec can short-circuit decoding,
         // and a metadata test can avoid reading a damaged entity sidecar.

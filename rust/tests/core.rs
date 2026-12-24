@@ -98,7 +98,7 @@ fn player_location_and_spawn_filter_only_uuid_files_in_matching_dimension() -> R
     fs::create_dir(&players)?;
     let write = |id: u32, data: fastnbt::Value| -> Result<()> {
         let path = players.join(format!("{id:08x}-0000-0000-0000-000000000000.dat"));
-        let mut stream = GzEncoder::new(fs::File::create_new(path)?, Compression::fast());
+        let mut stream = GzEncoder::new(fs::File::create(path)?, Compression::fast());
         stream.write_all(&fastnbt::to_bytes(&data)?)?;
         stream.finish()?;
         Ok(())
@@ -137,6 +137,36 @@ fn player_location_and_spawn_filter_only_uuid_files_in_matching_dimension() -> R
         1024
     );
     assert!(Query::parse("Timestamp < 2023-02-29").is_err());
+    // The column belongs to the open terrain, never to a previous player snapshot.
+    use mca_selector::query::{FilterIndex, Progress};
+    let world = std::sync::Arc::new(w);
+    let index = FilterIndex::default();
+    index.select(
+        &Query::parse("Status = full")?,
+        &world,
+        None,
+        &Progress::default(),
+    )?;
+    let check_players = |field: &str, expected| -> Result<()> {
+        let query = Query::parse(&format!(
+            r#"{field} contains "{};minecraft:overworld" AND Status = full"#,
+            players.display()
+        ))?;
+        let progress = Progress::default();
+        let result = index.select(&query, &world, None, &progress)?;
+        assert!(progress.used_index());
+        assert_eq!(result, query.run(&world, None)?);
+        assert_eq!(world.count_selected(&result), expected);
+        Ok(())
+    };
+    check_players("PlayerSpawn", 2)?;
+    check_players("PlayerLocation", 1)?;
+    // Move the same player from outside this region into generated terrain.
+    write(
+        3,
+        fastnbt::nbt!({"Pos":[160.0,70.0,81.0],"Dimension":"minecraft:overworld"}),
+    )?;
+    check_players("PlayerLocation", 2)?;
     Ok(())
 }
 
