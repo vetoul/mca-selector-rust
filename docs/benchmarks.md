@@ -67,6 +67,25 @@ With a fresh application cache on **every** launch, worker count mattered. On an
 
 To repeat the fresh-cache comparison, set `$bench.Threads` to 24 or 32 and run the same command without `-BaselineRust $before` or `-ReuseQueryCache`.
 
+### First filter after rendering
+
+On 147,456 generated terrain chunks, [rendering now verifies coordinates](https://github.com/vetoul/mca-selector-rust/commit/cfe05dca19c402123d46bb5d7f9e056bc117925d). The mixed filter above could skip 135 of 144 regions. Both builds produced identical tiles and all 1,010 expected positions. Filter reads fell from 578 to 40 MiB.
+
+| Workers | [Previous filter](https://github.com/vetoul/mca-selector-rust/commit/f368c0a206e28af8e4ac9583d02e0a4bd9046c79) | Updated filter | Previous render + filter | Updated render + filter |
+|---|---:|---:|---:|---:|
+| 1 | 989 ms | 116 ms | 7,693 ms | 6,962 ms |
+| 4 | 380 ms | 69 ms | 2,929 ms | 2,399 ms |
+
+Each pair ran `-m cache` then `-m select` with the Windows desktop executable in command mode, one writer and a fresh application cache. We alternated builds using the same CPU affinity, one warmup, six timed pairs per build at one worker and ten at four. Each column reports its own median. Rendering varied widely. In the first four-worker batch, another validation process ran concurrently and the combined median **increased** from 2,996 to 4,274 ms. The table uses a separate four-worker run with no concurrent tests.
+
+### Clearing entities
+
+On a [1.16 region](testing.md) with 1,024 chunks, the packaged Rust CLI and Java 2.9 both removed 140 entities from 76 chunks. Every other NBT tag survived, including all 635 spawn placeholders. With one worker and one writer, Rust took **122 ms** and peaked at **7.8 MiB** versus **4,669 ms** and **227 MiB** for Java on JDK 24. These are medians from six alternating pairs after one warmup each, with the same CPU affinity and a fresh copy per run. Times include startup and saving. Rust wrote a separate output world. Java edited its disposable copy in place.
+
+On copies of the [MCWorldLib sample](testing.md), `DeleteEntities=1` removed 395 entities, preserved the other tags in all 201 entity records and left 1,967 terrain records intact. The [updated CLI](https://github.com/vetoul/mca-selector-rust/commit/b24c56623c9e8d8b308af6a1ef484a5544dd1963) avoids building a full NBT tree for most chunks with no entities and limits read-ahead when files store chunks in different orders.
+
+Compared with [the previous CLI](https://github.com/vetoul/mca-selector-rust/commit/cfe05dca19c402123d46bb5d7f9e056bc117925d), the median fell from 536 to 278 ms with one worker and from 305 to 150 ms with four. Four-worker peak memory rose from 11.7 to 12.2 MiB. Both read about 14.9 MiB. Each CLI used `cargo build --release --locked --no-default-features`, one writer, the same four CPU cores, one warmup and eight timed runs per worker count, in alternating order. All 36 outputs passed independent NBT checks.
+
 ## Editing large block palettes after Preview 22
 
 The [updated editor](https://github.com/vetoul/mca-selector-rust/commit/7c042447c70eb7d5e3f247f0ce8fff100747504a) moves unchanged block states into the new palette once every packed index passes validation. This avoids copying each retained property. The [previous build](https://github.com/vetoul/mca-selector-rust/commit/cc7bee816bf448d51539c2df647ef96f4afaa443) already preserved the same values.

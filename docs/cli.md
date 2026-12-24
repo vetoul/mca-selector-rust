@@ -109,6 +109,8 @@ To remove the rest of a structure as well, use **Include structure pieces** and 
 
 **Preview 22 and earlier** can reset candle counts, waterlogging and flames during recoloring. Changing button or pressure plate materials can also reset the mount or signal and clear pending updates. Check affected builds against a backup. Repeat those edits on a fresh copy with a build that includes the fixes.
 
+If you used `DeleteEntities` in **Preview 22** on a modded or mixed-version save, compare both terrain and entity records with the backup. That build can clear unrelated lists named `Entities` or `entities`, including a separate entity file beside older terrain. Repeat affected edits from an untouched copy. Updating cannot restore deleted records.
+
 **Preview 21 and earlier** can reset placement when you change the material of a pillar, a two-block plant or a fluid. Compare the edited world with a backup. Horizontal beams can turn upright, the tops of flowers can become lower halves and flowing water or lava can turn into sources. Repeat affected replacements on a fresh copy of the backup using Preview 22 or later. Updating cannot repair an existing edit.
 
 If you used **Preview 20 or earlier**, compare your copy with an untouched backup before opening it in Minecraft. Check the [filter results](#filters-and-selection-files) first. For the issues listed below, repeat affected edits on a fresh copy with Preview 21 or later.
