@@ -8,7 +8,7 @@ The current `benchmark.ps1` passes both `-Threads` and `-WriteThreads` to each p
 
 ## Buttons, pressure plates and candles after Preview 22
 
-A [generated region](../scripts/benchmark_controls.py) contains 64 Java Edition 1.20.1 chunks with dense palettes. Each command changed the same 3,584 blocks. The checks require each target name, then count exact saved properties and existing scheduled updates that point to the new material with the original position, delay and priority.
+A [generated region](https://github.com/vetoul/mca-selector-rust/blob/3d829a322660929606bff91c065673927ac66781/scripts/benchmark_controls.py) contains 64 Java Edition 1.20.1 chunks with dense palettes. Each command changed the same 3,584 blocks. The checks require each target name, then count exact saved properties and existing scheduled updates that point to the new material with the original position, delay and priority.
 
 | Windows x64 build | Median time | Median peak working set | Complete states | Matching updates |
 | --- | ---: | ---: | ---: | ---: |
