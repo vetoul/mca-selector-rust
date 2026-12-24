@@ -46,6 +46,27 @@ def fixture(data, x, z):
     return header + record.ljust(sectors * 4096, b"\0")
 
 
+def repeat_terrain(chunk, count):
+    """Lay out a generated modern terrain template and its block ticks in region 0,0."""
+    assert 1 <= count <= 1024
+    data = bytearray(8192)
+    for i in range(count):
+        x, z = i % 32, i // 32
+        chunk["xPos"], chunk["zPos"] = nbt.Int(x), nbt.Int(z)
+        for tick in chunk.get("block_ticks", ()):
+            tick["x"] = nbt.Int(16 * x + (tick["x"] & 15))
+            tick["z"] = nbt.Int(16 * z + (tick["z"] & 15))
+        buf = io.BytesIO()
+        chunk.write(buf)
+        one = fixture(buf.getvalue(), x, z)
+        sectors = len(one) // 4096 - 2
+        assert 1 <= sectors <= 255
+        struct.pack_into(">I", data, i * 4, (len(data) // 4096 << 8) | sectors)
+        struct.pack_into(">I", data, 4096 + i * 4, 1700000000)
+        data.extend(one[8192:])
+    return bytes(data)
+
+
 def render(cmd, name, src, scope, *, columns=1):
     from PIL import Image
 

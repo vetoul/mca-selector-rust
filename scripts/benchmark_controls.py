@@ -3,21 +3,18 @@ import argparse
 from collections import Counter, defaultdict
 import csv
 import hashlib
-import io
 import json
 from pathlib import Path
 from statistics import median
 import struct
 import tempfile
 
-import nbtlib as n
-
 from benchmark_import import java_runtime
 from benchmark_layer_edits import timed
 from benchmark_materials import JAVA_SHA256
 from validate_anvil import REGION, parse, records, states
 from validate_materials import layout, make_section, materials, scheduled_controls
-from validate_versions import fixture
+from validate_versions import repeat_terrain
 
 VERSION = 3465
 RULES = {"stone_button": "oak_button", "oak_pressure_plate": "stone_pressure_plate",
@@ -31,21 +28,7 @@ def generate(folder, count):
     path = folder / REGION
     path.parent.mkdir()
     path.write_bytes(raw)
-    chunk = parse(next(records(path))[2])
-    data = bytearray(8192)
-    for i in range(count):
-        x, z = i % 32, i // 32
-        chunk["xPos"], chunk["zPos"] = n.Int(x), n.Int(z)
-        for tick in chunk["block_ticks"]:
-            tick["x"] = n.Int(16 * x + (tick["x"] & 15))
-            tick["z"] = n.Int(16 * z + (tick["z"] & 15))
-        buf = io.BytesIO()
-        chunk.write(buf)
-        one = fixture(buf.getvalue(), x, z)
-        struct.pack_into(">I", data, i * 4, (len(data) // 4096 << 8) | one[4 * i + 3])
-        struct.pack_into(">I", data, 4096 + i * 4, 1700000000)
-        data.extend(one[8192:])
-    return bytes(data)
+    return repeat_terrain(parse(next(records(path))[2]), count)
 
 
 def expected():
