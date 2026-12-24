@@ -22,6 +22,8 @@ REGION = Path("region/r.0.0.mca")
 
 
 def records(path, codec=2):
+    """Require a specific codec, or a tuple for fixtures with mixed compression."""
+    allowed = codec if isinstance(codec, tuple) else (codec,)
     data = path.read_bytes()
     for i in range(1024):
         offset = int.from_bytes(data[4 * i:4 * i + 3], "big") * 4096
@@ -29,13 +31,15 @@ def records(path, codec=2):
             continue
         end = offset + 4 + int.from_bytes(data[offset:offset + 4], "big")
         raw = data[offset:end]
-        assert len(raw) == end - offset and raw[4] == codec
+        assert len(raw) == end - offset and raw[4] in allowed
         timestamp = data[4096 + i * 4:4100 + i * 4]
         yield i, timestamp, raw
 
 
 def parse(raw):
-    return nbtlib.File.parse(io.BytesIO(zlib.decompress(raw[5:])))
+    assert raw[4] in (1, 2)
+    bits = 31 if raw[4] == 1 else 15
+    return nbtlib.File.parse(io.BytesIO(zlib.decompress(raw[5:], wbits=bits)))
 
 
 def states(section):

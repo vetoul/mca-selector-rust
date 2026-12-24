@@ -170,8 +170,8 @@ def metadata_cases():
     ]
 
 
-def check_exclusions(tools, world, path):
-    invalid = [
+def invalid_exclusions():
+    return [
         "Status != )", "Status != AND", "Status != =", "Status != ful",
         "Status != minecraft:ful", 'Status != "full,empty"', "Palette !contains (",
         'Palette !contains "stone)"', "Palette !contains minecraft:stoen",
@@ -181,6 +181,17 @@ def check_exclusions(tools, world, path):
         "#Entities != -1", "#ProtoEntities != -1", "#TileEntities != -1", "Border != 10",
         "Compression != 7", "Compression != ZLIB_EXT_EXT", 'InhabitedTime != "2 minutess"',
     ]
+
+
+def assert_rejected(result, expr):
+    assert result.returncode and any(message in result.stderr for message in (
+        b"Unknown filter", b"Enter a value", b"Compare one status",
+        b"Expected a filter value", b"unknown codec", b"invalid time unit",
+    )), (expr, result)
+
+
+def check_exclusions(tools, world, path):
+    invalid = invalid_exclusions()
     for index, expr in enumerate(invalid):
         for label, cmd in tools.items():
             output = path / f"invalid-{label}-{index}.csv"
@@ -191,10 +202,7 @@ def check_exclusions(tools, world, path):
                 # The 2.9 CLI can report a parser error with exit code zero.
                 assert b"failed to parse query" in result.stdout, (label, expr, result)
             else:
-                assert result.returncode and any(message in result.stderr for message in (
-                    b"Unknown filter", b"Enter a value", b"Compare one status",
-                    b"Expected a filter value", b"unknown codec", b"invalid time unit",
-                )), (label, expr, result)
+                assert_rejected(result, expr)
     print(f"{len(invalid)} invalid exclusions rejected by {', '.join(tools)}")
 
 
