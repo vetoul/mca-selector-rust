@@ -26,6 +26,7 @@ pub struct Progress {
     regions: AtomicUsize,
     finished: AtomicUsize,
     indexed: AtomicBool,
+    verified_regions: AtomicUsize,
 }
 impl Progress {
     const ACTIVE: u8 = 0;
@@ -69,6 +70,10 @@ impl Progress {
             .compare_exchange(Self::ACTIVE, next, Ordering::Relaxed, Ordering::Relaxed)
             .is_ok()
     }
+    /// Regions answered by a previously verified X/Z layout in SQLite.
+    pub fn verified_regions(&self) -> usize {
+        self.verified_regions.load(Ordering::Relaxed)
+    }
     pub fn used_index(&self) -> bool {
         self.indexed.load(Ordering::Relaxed)
     }
@@ -82,6 +87,8 @@ impl Progress {
 mod biomes;
 #[path = "query_border.rs"]
 mod border;
+#[path = "query_coordinates.rs"]
+mod coordinates;
 #[path = "query_palettes.rs"]
 mod palettes;
 #[path = "query_positions.rs"]
@@ -870,7 +877,7 @@ impl Query {
         Ok(Self { expr, needs })
     }
     pub fn run(&self, world: &World, limit: Option<&Selection>) -> Result<Selection> {
-        self.run_inner(world, limit, false, None, None)
+        self.run_inner(world, limit, false, None, None, None)
     }
     pub fn run_with_progress(
         &self,
@@ -878,13 +885,31 @@ impl Query {
         limit: Option<&Selection>,
         progress: &Progress,
     ) -> Result<Selection> {
-        self.run_inner(world, limit, false, Some(progress), None)
+        self.run_inner(world, limit, false, Some(progress), None, None)
     }
     /// Include empty coordinates for interchange with Java selection files.
     /// Editing and rendering operate on present terrain only.
     pub fn select(&self, world: &World, limit: Option<&Selection>) -> Result<Selection> {
-        self.run_inner(world, limit, true, None, None)
+        self.run_inner(world, limit, true, None, None, None)
     }
+    /// Read-only CSV export can share previously validated coordinate layouts
+    /// with the desktop. World edits always use a fresh scan.
+    pub fn select_with_cache(
+        &self,
+        world: &World,
+        limit: Option<&Selection>,
+        progress: &Progress,
+    ) -> Result<Selection> {
+        self.run_inner(
+            world,
+            limit,
+            true,
+            Some(progress),
+            None,
+            coordinates::cache_root().as_deref(),
+        )
+    }
+
     fn run_inner(
         &self,
         world: &World,
@@ -892,6 +917,7 @@ impl Query {
         all_slots: bool,
         progress: Option<&Progress>,
         capture: Option<&index::Capture>,
+        cache_root: Option<&Path>,
     ) -> Result<Selection> {
         let check = || -> Result<()> {
             ensure!(
@@ -902,6 +928,18 @@ impl Query {
         };
         check()?;
         let payload = self.needs.payload();
+        let n = &self.needs;
+        let metadata = n.fields
+            && !n.timestamps
+            && !n.method
+            && !n.starts
+            && !n.references
+            && payload == Payload::None;
+        let coordinates = if metadata {
+            cache_root.and_then(|parent| coordinates::Checks::open(world, &self.expr, parent))
+        } else {
+            None
+        };
         let projection = palettes::Projection::for_query(self);
         let extra = if all_slots
             && (self.needs.positions
@@ -924,7 +962,6 @@ impl Query {
                 } else {
                     within.intersect(mask)
                 };
-                let n = &self.needs;
                 let (mut selected, mut undecided) = if n.positions && !within.is_empty() {
                     self.expr.positions(pos, mask, within)
                 } else {
@@ -976,6 +1013,19 @@ impl Query {
                 if pending.is_empty() {
                     return Ok((pos, selected));
                 }
+                if coordinates.as_ref().is_some_and(|cache| cache.matches(pos)) {
+                    if let Some(state) = progress {
+                        state.verified_regions.fetch_add(1, Ordering::Relaxed);
+                    }
+                    let hits = match capture {
+                        Some(index) => {
+                            debug_assert_eq!(pending, mask);
+                            index.add_aligned(pos, mask)
+                        }
+                        None => index::aligned(pos, mask, pending, &self.expr),
+                    };
+                    return Ok((pos, selected.union(hits)));
+                }
                 let mut file = Reader::open_for_scan(
                     &world.layers.region,
                     pos,
@@ -990,23 +1040,22 @@ impl Query {
                 // Reuse one record per region and keep the larger general-purpose
                 // decoder out of the inner loop. Earlier phases can still skip
                 // payloads, so leave timestamp and codec queries on the path below.
-                if n.fields
-                    && !n.timestamps
-                    && !n.method
-                    && !n.starts
-                    && !n.references
-                    && payload == Payload::None
-                {
+                if metadata {
+                    let mut aligned = coordinates.is_some() && pending == mask;
                     let mut rec = Record::empty(world, 0, 0);
                     for i in file.scan_order(pending) {
                         check()?;
                         let (x, z) = pos.chunk(i);
                         (rec.x, rec.z) = (x, z);
-                        let bytes = file
+                        let (method, bytes) = file
                             .decode_view(i, &mut buf, &mut nbt)
-                            .with_context(|| format!("chunk {x},{z}"))?
-                            .1;
+                            .with_context(|| format!("chunk {x},{z}"))?;
                         rec.fields = Fields::read(bytes)?;
+                        // External payloads can change independently of the region.
+                        aligned = aligned
+                            && method & 128 == 0
+                            && rec.fields.coordinate("xpos") == Some(x)
+                            && rec.fields.coordinate("zpos") == Some(z);
                         if let Some(rows) = &mut values {
                             rows.record(i, &rec);
                         } else {
@@ -1017,6 +1066,9 @@ impl Query {
                                     .context("incomplete metadata filter")?,
                             );
                         }
+                    }
+                    if aligned && let Some(cache) = &coordinates {
+                        cache.remember(pos);
                     }
                     if let (Some(index), Some(rows)) = (capture, values) {
                         selected = index.add(pos, mask, rows);
@@ -1163,6 +1215,11 @@ impl Query {
             })
             .collect::<Result<Vec<_>>>()?;
         check()?;
+        if let Some(cache) = coordinates {
+            world.check_revision_while(check)?;
+            check()?;
+            let _ = cache.save(world);
+        }
         Ok(Selection {
             regions: hits.into_iter().filter(|(_, m)| !m.is_empty()).collect(),
             inverted: false,

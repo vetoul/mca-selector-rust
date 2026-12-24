@@ -666,7 +666,17 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
             )?
         }
         (Some(q), _) if args.mode == Some(Mode::Select) => {
-            Query::parse_for_world(q, filter_world, None)?.select(filter_world, limit.as_ref())?
+            let progress = mca_selector::query::Progress::default();
+            let selection = Query::parse_for_world(q, filter_world, None)?.select_with_cache(
+                filter_world,
+                limit.as_ref(),
+                &progress,
+            )?;
+            log.event(format_args!(
+                "verified_coordinate_regions={}",
+                progress.verified_regions()
+            ));
+            selection
         }
         (Some(q), _) => {
             Query::parse_for_world(q, filter_world, None)?.run(filter_world, limit.as_ref())?

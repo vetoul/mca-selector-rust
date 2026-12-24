@@ -180,6 +180,31 @@ impl Revision {
         Ok(result)
     }
 
+    /// Scope a persistent coordinate check to a filesystem that reports
+    /// changes even when a program restores a region's modification time.
+    pub(crate) fn volume(path: &Path) -> Option<u64> {
+        #[cfg(windows)]
+        return windows::ntfs_volume(path).map(u64::from);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Some(path.metadata().ok()?.dev())
+        }
+        #[cfg(not(any(windows, unix)))]
+        None
+    }
+
+    pub(crate) fn terrain_stamp(&self, region: Region) -> Option<String> {
+        let files = &self.layers[0].regions;
+        let i = files.binary_search_by_key(&region, |(r, _)| *r).ok()?;
+        let stamp = &files[i].1;
+        #[cfg(windows)]
+        if !stamp.persistent() {
+            return None;
+        }
+        Some(stamp.key())
+    }
+
     pub(crate) fn sidecar_regions(&self) -> impl Iterator<Item = Region> + '_ {
         self.layers[1..]
             .iter()

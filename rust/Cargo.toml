@@ -8,7 +8,7 @@ publish = false
 [features]
 default = ["desktop"]
 windowed = ["desktop"]
-package-cli = ["dep:sha2"]
+package-cli = []
 desktop = ["dep:windows", "dep:semver", "dep:futures-lite", "dep:unicode-segmentation", "dep:async-channel", "dep:clipboard-win", "dep:dunce", "dep:image", "dep:gpui", "dep:gpui_platform", "dep:rfd", "dep:wgpu", "dep:pollster"]
 
 [dependencies]
@@ -33,6 +33,7 @@ rayon = "1"
 rhai = { version = "1.27", features = ["sync", "only_i64", "no_module", "no_time", "no_closure", "no_custom_syntax"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde_json = "1"
+sha2 = "0.11"
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"
 unicode-segmentation = { version = "1.14", optional = true }
@@ -48,7 +49,6 @@ bytemuck = "1"
 memchr = "2"
 
 [target.'cfg(windows)'.dependencies]
-sha2 = { version = "0.11", optional = true }
 windows = { version = "0.62.2", optional = true, features = ["Foundation", "Storage_Streams", "Web_Http_Filters", "Web_Http_Headers"] }
 semver = { version = "1", optional = true }
 futures-lite = { version = "2", optional = true }

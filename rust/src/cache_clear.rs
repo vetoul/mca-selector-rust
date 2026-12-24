@@ -38,9 +38,13 @@ impl Tiles {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut count = 0;
-        for table in ["tiles", "previews"] {
+        let checks = tx.table_exists(None, "coordinate_checks")?;
+        for table in ["tiles", "previews", "coordinate_checks"] {
+            if table == "coordinate_checks" && !checks {
+                continue;
+            }
             let range = format!("DELETE FROM {table} WHERE world>=?1 AND world<?2");
-            count += match area {
+            let removed = match area {
                 Area::Dimension => tx.execute(&range, params![lower, upper])?,
                 Area::View([x0, z0, x1, z1]) => tx.execute(
                     &format!("{range} AND x BETWEEN ?3 AND ?4 AND z BETWEEN ?5 AND ?6"),
@@ -48,6 +52,9 @@ impl Tiles {
                 )?,
                 Area::Selected(selection) => clear_selection(&tx, table, lower, &upper, selection)?,
             };
+            if table != "coordinate_checks" {
+                count += removed;
+            }
         }
         tx.commit()?;
         Ok(count)

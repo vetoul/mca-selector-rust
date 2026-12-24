@@ -63,6 +63,7 @@ type Row = [i64; 1 << SLOT_BITS];
 #[derive(Default)]
 pub struct FilterIndex {
     saved: Mutex<Columns>,
+    cache_root: Option<std::path::PathBuf>,
 }
 
 // There are fewer than twenty eligible fields. Keep the most recently
@@ -494,6 +495,17 @@ impl Rows<'_> {
     }
 }
 
+pub(super) fn aligned(region: Region, mask: Mask, active: Mask, expr: &Expr) -> Mask {
+    let (x, z) = region.chunk(0);
+    let x = Column::X(i64::from(x));
+    let z = Column::Z(i64::from(z));
+    Column::evaluate(region, mask, active, expr, &|field| match field {
+        "xpos" => &x,
+        "zpos" => &z,
+        _ => unreachable!("only checked coordinate predicates"),
+    })
+}
+
 impl Capture<'_> {
     /// A header-only decision anywhere in the world invalidates this batch.
     /// Parallel scans can finish their private rows but cannot publish them.
@@ -518,6 +530,29 @@ impl Capture<'_> {
                 (name, Column::pack_present(name, region, mask, missing, row))
             })
             .collect::<Vec<_>>();
+        self.add_packed(region, mask, packed)
+    }
+
+    pub(super) fn add_aligned(&self, region: Region, mask: Mask) -> Mask {
+        let (x, z) = region.chunk(0);
+        let packed = self
+            .fields
+            .iter()
+            .map(|&name| {
+                (
+                    name,
+                    match name {
+                        "xpos" => Column::X(i64::from(x)),
+                        "zpos" => Column::Z(i64::from(z)),
+                        _ => unreachable!("only checked coordinate predicates"),
+                    },
+                )
+            })
+            .collect();
+        self.add_packed(region, mask, packed)
+    }
+
+    fn add_packed(&self, region: Region, mask: Mask, packed: Vec<(&str, Column)>) -> Mask {
         let selected = Column::evaluate(region, mask, mask, self.expr, &|field| {
             &packed.iter().find(|(name, _)| *name == field).unwrap().1
         });
@@ -546,6 +581,14 @@ impl Capture<'_> {
 }
 
 impl FilterIndex {
+    /// Reuse verified region alignment across sessions for selection only.
+    pub fn with_coordinate_cache() -> Self {
+        Self {
+            cache_root: super::coordinates::cache_root(),
+            ..Self::default()
+        }
+    }
+
     fn columns(&self) -> std::sync::MutexGuard<'_, Columns> {
         self.saved.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -573,7 +616,14 @@ impl FilterIndex {
     ) -> Result<Selection> {
         let mut fields = vec![];
         if indexed_fields(&query.expr, &mut fields).is_none() || fields.is_empty() {
-            return query.run_with_progress(world, limit, progress);
+            return query.run_inner(
+                world,
+                limit,
+                false,
+                Some(progress),
+                None,
+                self.cache_root.as_deref(),
+            );
         }
         let check = || {
             ensure!(!progress.cancelled(), "Filter cancelled");
@@ -636,7 +686,14 @@ impl FilterIndex {
         // Position tests can skip individual records or whole regions.
         // A miss must not publish the remaining values as a complete column.
         if query.needs.positions {
-            return query.run_with_progress(world, limit, progress);
+            return query.run_inner(
+                world,
+                limit,
+                false,
+                Some(progress),
+                None,
+                self.cache_root.as_deref(),
+            );
         }
         // Populate several columns only when every value is already read
         // in the same phase. A timestamp or codec can short-circuit decoding,
@@ -650,7 +707,14 @@ impl FilterIndex {
             .saturating_mul(size_of::<(Region, Column)>());
         let total = bytes.saturating_mul(fields.len());
         if limit.is_some() || mixed_phases || total > LIMIT {
-            return query.run_with_progress(world, limit, progress);
+            return query.run_inner(
+                world,
+                limit,
+                false,
+                Some(progress),
+                None,
+                self.cache_root.as_deref(),
+            );
         }
         self.reserve(&owner, total);
         let capture = Capture {
@@ -668,7 +732,14 @@ impl FilterIndex {
                     .collect(),
             )),
         };
-        let result = query.run_inner(world, None, false, Some(progress), Some(&capture))?;
+        let result = query.run_inner(
+            world,
+            None,
+            false,
+            Some(progress),
+            Some(&capture),
+            self.cache_root.as_deref(),
+        )?;
         world.check_revision_while(check)?;
         check()?;
         if let Some(mut columns) = capture.data.into_inner().unwrap_or_else(|e| e.into_inner()) {
@@ -687,6 +758,80 @@ impl FilterIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(any(windows, unix))]
+    fn disk_checks_feed_complete_desktop_columns_and_recheck_open_files() -> Result<()> {
+        use crate::{
+            fixture,
+            region::{Writer, encode},
+        };
+        use fastnbt::nbt;
+
+        let scratch = tempfile::tempdir()?;
+        let path = scratch.path().join("generated");
+        fixture::generate(&path, 2, false)?;
+        let root = scratch.path();
+        let new_index = || FilterIndex {
+            cache_root: Some(root.to_owned()),
+            ..Default::default()
+        };
+        let first = Arc::new(World::open(&path)?);
+        let coords = Query::parse("xPos >= -10 AND zPos < 12")?;
+        let stop = Progress::default();
+        stop.cancel();
+        assert!(new_index().select(&coords, &first, None, &stop).is_err());
+        assert!(!root.join("MCA Selector/tiles.sqlite").exists());
+
+        // A different query in one session can validate the next session's layout.
+        let activity = Query::parse("InhabitedTime < 1200")?;
+        new_index().select(&activity, &first, None, &Progress::default())?;
+        let opened = Arc::new(World::open(&path)?);
+        let cache = new_index();
+        let progress = Progress::default();
+        let found = cache.select(&coords, &opened, None, &progress)?;
+        assert_eq!(progress.verified_regions(), 4);
+        assert_eq!(found, coords.run(&opened, None)?);
+        let other = Query::parse("zPos > 11 OR xPos = -1")?;
+        let progress = Progress::default();
+        assert_eq!(
+            cache.select(&other, &opened, None, &progress)?,
+            other.run(&opened, None)?
+        );
+        assert!(progress.used_index());
+        assert_eq!(progress.verified_regions(), 0);
+
+        // After replacing a region, a still-open world must reject even a
+        // disk hit. On reopen, keep the three valid regions and record the
+        // exception as real stored values in the in-memory columns.
+        let dir = path.join("region");
+        let r = Region(0, 0);
+        let mut writer = Writer::create(&root.join("replacement.mca"))?;
+        let data = nbt!({"DataVersion":3465,"xPos":-1234,"zPos":9});
+        writer.push(0, 0, &encode(&fastnbt::to_bytes(&data)?)?)?;
+        writer.finish()?;
+        std::fs::copy(root.join("replacement.mca"), dir.join(r.name()))?;
+        let progress = Progress::default();
+        assert!(
+            new_index()
+                .select(&coords, &opened, None, &progress)
+                .is_err()
+        );
+        let changed = Arc::new(World::open(&path)?);
+        let progress = Progress::default();
+        let cache = new_index();
+        assert_eq!(
+            cache.select(&coords, &changed, None, &progress)?,
+            coords.run(&changed, None)?
+        );
+        assert_eq!(progress.verified_regions(), 3);
+        let wrong_slot = Query::parse("xPos = -1234 AND zPos = 9")?;
+        let progress = Progress::default();
+        let expected = cache.select(&wrong_slot, &changed, None, &progress)?;
+        assert!(progress.used_index() && expected.contains(0, 0));
+        assert_eq!(expected, wrong_slot.run(&changed, None)?);
+        Ok(())
+    }
 
     #[test]
     fn coordinate_columns_only_encode_verified_slots() {

@@ -1,0 +1,277 @@
+//! Exercise the installed CLI across separate processes, with its settings
+//! and all Anvil files confined to a temporary directory.
+#![cfg(any(windows, unix))]
+
+use anyhow::Result;
+use fastnbt::{Value, nbt};
+use mca_selector::{
+    query::Query,
+    region::{Writer, encode},
+    selection::{Region, Selection},
+    world::World,
+};
+use rusqlite::Connection;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+fn chunk(x: i32, z: i32) -> Value {
+    nbt!({"DataVersion":3465, "xPos":x, "zPos":z, "InhabitedTime":100i64})
+}
+
+fn region(root: &Path, pos: Region, entries: &[(usize, Value)]) -> Result<PathBuf> {
+    let dir = root.join("region");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(pos.name());
+    let mut writer = Writer::create(&path)?;
+    for (slot, value) in entries {
+        writer.push(*slot, 7, &encode(&fastnbt::to_bytes(value)?)?)?;
+    }
+    writer.finish()?;
+    Ok(path)
+}
+
+struct Session {
+    temp: tempfile::TempDir,
+    world: PathBuf,
+    db: PathBuf,
+}
+
+impl Session {
+    fn new() -> Result<Self> {
+        let temp = tempfile::tempdir()?;
+        let world = temp.path().join("sample");
+        let db = temp.path().join("MCA Selector/tiles.sqlite");
+        Ok(Self { temp, world, db })
+    }
+
+    fn cli(&self, mode: &str) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_mca-selector"));
+        cmd.env("LOCALAPPDATA", self.temp.path())
+            .env("APPDATA", self.temp.path())
+            .args(["-m", mode, "-w"])
+            .arg(&self.world)
+            .args(["--process-threads", "2"]);
+        cmd
+    }
+
+    fn compare(&self, expr: &str, limit: Option<&Selection>, reused: usize) -> Result<Selection> {
+        let csv = self.temp.path().join("output.csv");
+        let log = self.db.with_file_name("cli.log");
+        let mut cmd = self.cli("select");
+        cmd.args(["-d", "-q", expr, "-o"]).arg(&csv);
+        if let Some(only) = limit {
+            let path = self.temp.path().join("scope.csv");
+            only.save_csv(&path, &Default::default())?;
+            cmd.arg("-s").arg(path);
+        }
+        let output = cmd.output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let events = fs::read_to_string(log)?;
+        let line = events
+            .lines()
+            .rev()
+            .find(|s| s.contains("verified_coordinate_regions="))
+            .unwrap();
+        assert!(
+            line.ends_with(&format!("verified_coordinate_regions={reused}")),
+            "{expr}: {line}"
+        );
+        let actual = Selection::load(&csv)?;
+        fs::remove_file(csv)?;
+        let world = World::open(&self.world)?;
+        let reference = Query::parse(expr)?.select(&world, limit)?;
+        assert_eq!(actual, reference, "{expr}");
+        Ok(actual)
+    }
+}
+
+#[test]
+fn indexed_slots_preserve_holes_sidecars_boolean_queries_and_limits() -> Result<()> {
+    let s = Session::new()?;
+    let a = Region(-1, 0);
+    region(
+        &s.world,
+        a,
+        &[
+            (0, chunk(-32, 0)),
+            (31, nbt!({"DataVersion": 1343,"Level":{"xPos":-1,"zPos":0}})),
+            (1023, chunk(-1, 31)),
+        ],
+    )?;
+    region(
+        &s.world,
+        Region(0, 0),
+        &[(0, chunk(0, 0)), (34, chunk(2, 1))],
+    )?;
+    let side = s.world.join("entities");
+    fs::create_dir(&side)?;
+    Writer::create(&side.join("r.3.0.mca"))?.finish()?;
+    // A complete activity scan also verifies both coordinate axes.
+    s.compare("InhabitedTime < 1200", None, 0)?;
+    for expr in [
+        "xPos > -4 AND zPos <= 1",
+        "!(xPos >= -1 OR zPos != 0)",
+        "xPos < 0 OR Circle contains 5;0;3",
+        "Rectangle contains -32;0;0;31 AND zPos > 10",
+        "!(xPos != 2 AND zPos >= 1) OR xPos = -32",
+    ] {
+        s.compare(expr, None, 2)?;
+    }
+    s.compare("xPos = 0 AND InhabitedTime < 1200", None, 0)?;
+    let mut mask = Selection::default();
+    mask.set(-1, 31, true);
+    let found = s.compare("xPos = -1 AND zPos = 31", Some(&mask), 1)?;
+    assert!(found.contains(-1, 31));
+    let output = s
+        .cli("clear-cache")
+        .arg("-s")
+        .arg(s.temp.path().join("scope.csv"))
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    s.compare("zPos >= 0", None, 1)?;
+    s.compare("xPos != -32", None, 2)?;
+    assert!(s.cli("clear-cache").output()?.status.success());
+    s.compare("xPos = -32", None, 0)?;
+    Ok(())
+}
+
+#[test]
+fn partial_scans_and_inconsistent_tags_never_certify_a_region() -> Result<()> {
+    let s = Session::new()?;
+    region(
+        &s.world,
+        Region(0, 0),
+        &[(0, chunk(0, 0)), (1023, chunk(0, 0))],
+    )?;
+    region(
+        &s.world,
+        Region(1, 0),
+        &[(0, nbt!({"DataVersion":3465,"xPos":32i16,"zPos":0}))],
+    )?;
+    region(
+        &s.world,
+        Region(2, 0),
+        &[(0, nbt!({"DataVersion":3465,"xPos":64}))],
+    )?;
+    region(
+        &s.world,
+        Region(3, 0),
+        &[(0, chunk(96, 0)), (1023, chunk(127, 31))],
+    )?;
+    let mut only = Selection::default();
+    only.set(0, 0, true);
+    only.set(96, 0, true);
+    s.compare("xPos >= 0", Some(&only), 0)?;
+    s.compare("Circle contains 0;0;1 AND zPos = 0", None, 0)?;
+    let positions = s.compare("xPos = 0", None, 0)?;
+    assert!(positions.contains(31, 31));
+    for expr in [
+        "xPos = 0",
+        "xPos != 0",
+        "zPos != 1",
+        "xPos = 64 AND zPos = 0",
+    ] {
+        s.compare(expr, None, 1)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn restored_mtime_and_external_edits_cannot_reuse_stale_coordinates() -> Result<()> {
+    let s = Session::new()?;
+    let file = region(&s.world, Region(0, 0), &[(0, chunk(0, 0))])?;
+    region(&s.world, Region(1, 0), &[(0, chunk(32, 0))])?;
+    let dir = s.world.join("region");
+    let mut writer = Writer::create(&dir.join("r.2.0.mca"))?;
+    writer.push(0, 7, &[0, 0, 0, 1, 131])?;
+    writer.finish()?;
+    let external = dir.join("c.64.0.mcc");
+    fs::write(&external, fastnbt::to_bytes(&chunk(64, 0))?)?;
+    s.compare("xPos >= 0", None, 0)?;
+    s.compare("xPos < 0", None, 2)?;
+    let old = file.metadata()?;
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    let substitute = region(
+        &s.temp.path().join("other"),
+        Region(0, 0),
+        &[(0, chunk(-75, 0))],
+    )?;
+    fs::copy(substitute, &file)?;
+    fs::File::options()
+        .write(true)
+        .open(&file)?
+        .set_modified(old.modified()?)?;
+    assert_eq!(old.len(), file.metadata()?.len());
+    assert_eq!(old.modified()?, file.metadata()?.modified()?);
+    fs::write(&external, fastnbt::to_bytes(&chunk(-76, 0))?)?;
+    let negative = s.compare("xPos < 0", None, 1)?;
+    assert!(negative.contains(0, 0) && negative.contains(64, 0));
+    fs::remove_file(external)?;
+    let output = s.temp.path().join("failed.csv");
+    assert!(
+        !s.cli("select")
+            .args(["-q", "xPos = 0", "-o"])
+            .arg(&output)
+            .output()?
+            .status
+            .success()
+    );
+    assert!(!output.exists());
+    Ok(())
+}
+
+#[test]
+fn corrupted_or_locked_database_is_a_cache_miss() -> Result<()> {
+    let s = Session::new()?;
+    region(&s.world, Region(0, 0), &[(0, chunk(0, 0))])?;
+    region(&s.world, Region(1, 0), &[(0, chunk(32, 0))])?;
+    s.compare("xPos >= 0", None, 0)?;
+    let conn = Connection::open(&s.db)?;
+    assert_eq!(conn.execute("UPDATE coordinate_checks SET token=(SELECT token FROM coordinate_checks WHERE x=1) WHERE x=0",[])?,1);
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    // A read-only connection can reuse the valid entry but the attempted
+    // repair cannot acquire a write lock and must leave both rows alone.
+    s.compare("zPos = 0", None, 1)?;
+    conn.execute_batch("ROLLBACK")?;
+    s.compare("zPos = 0", None, 1)?;
+    s.compare("zPos = 0", None, 2)?;
+    drop(conn);
+    fs::write(&s.db, b"damaged database")?;
+    s.compare("xPos = 32", None, 0)?;
+    Ok(())
+}
+
+#[test]
+fn failed_scan_cannot_publish_a_partially_verified_batch() -> Result<()> {
+    let s = Session::new()?;
+    region(&s.world, Region(0, 0), &[(0, chunk(0, 0))])?;
+    let bad = s.world.join("region/r.1.0.mca");
+    let mut writer = Writer::create(&bad)?;
+    writer.push(0, 7, &[0, 0, 0, 3, 2, 0, 0])?;
+    writer.finish()?;
+    let output = s.temp.path().join("bad.csv");
+    assert!(
+        !s.cli("select")
+            .args(["-q", "xPos >= 0", "-o"])
+            .arg(&output)
+            .output()?
+            .status
+            .success()
+    );
+    assert!(!output.exists());
+    fs::remove_file(bad)?;
+    s.compare("xPos >= 0", None, 0)?;
+    s.compare("xPos >= 0", None, 1)?;
+    Ok(())
+}

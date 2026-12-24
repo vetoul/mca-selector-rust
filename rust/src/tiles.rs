@@ -57,6 +57,16 @@ pub fn cache_path() -> Result<PathBuf> {
     Ok(path.join("tiles.sqlite"))
 }
 
+/// Shared by every cached view and the stored-coordinate checks. Keep
+/// the dimension prefix stable so Clear evicts older variants too.
+pub(crate) fn cache_prefix(root: &Path, region: &Path) -> Result<String> {
+    if region == root.join("region") {
+        Ok(format!("v4:{}:", root.canonicalize()?.display()))
+    } else {
+        Ok(format!("v4-region:{}:", region.canonicalize()?.display()))
+    }
+}
+
 /// A connection belongs to a worker. Only the persistent SQLite cache is shared.
 pub struct Tiles {
     db: Connection,
@@ -166,12 +176,7 @@ impl Tiles {
             }
         }
         db.busy_timeout(timeout)?;
-        // Keep the dimension prefix stable so Clear evicts older tint variants too.
-        let prefix = if layers.region == root.join("region") {
-            format!("v4:{}:", root.canonicalize()?.display())
-        } else {
-            format!("v4-region:{}:", layers.region.canonicalize()?.display())
-        };
+        let prefix = cache_prefix(root, &layers.region)?;
         // grid9 includes heights outside 0–255 in wrapped 1.18 section palettes.
         let key = format!("{prefix}grid9:{display:?}");
         Ok(Self {

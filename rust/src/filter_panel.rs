@@ -23,7 +23,7 @@ pub(super) struct Filter {
 impl Default for Filter {
     fn default() -> Self {
         Self {
-            index: Arc::default(),
+            index: Arc::new(FilterIndex::with_coordinate_cache()),
             query: "InhabitedTime < 1200".into(),
             radius: "0".into(),
             within: false,
@@ -138,10 +138,11 @@ impl Studio {
                     && let Some(trace) = trace
                 {
                     trace.event(format_args!(
-                        "desktop_filter elapsed_ms={:.2} indexed={} column_bytes={}",
+                        "desktop_filter elapsed_ms={:.2} indexed={} column_bytes={} verified_coordinate_regions={}",
                         start.elapsed().as_secs_f64() * 1000.,
                         progress.used_index(),
-                        filter.index.bytes()
+                        filter.index.bytes(),
+                        progress.verified_regions()
                     ));
                 }
                 Ok(match purpose {

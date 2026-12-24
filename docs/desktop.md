@@ -153,6 +153,8 @@ During a scan, the status bar shows the current operation and how many regions h
 
 To select a precise area, choose **Rectangle** in the filter builder or enter `Rectangle contains -53;-51;46;48`. This selects generated chunks from X −53 to 46 and Z −51 to 48, including both edges. Use chunk coordinates for opposite corners. Add `AND Status = full` to keep completed chunks. The rectangle follows the map even when a chunk stores incorrect coordinates. Use `xPos` and `zPos` to check the stored values themselves.
 
+On NTFS, a complete scan for activity, status or coordinates can also speed up X/Z searches after you reopen a world. The editor remembers which regions had correct coordinates in every occupied slot. It scans changed regions and regions with missing or misplaced coordinates again. [How these checks work and how to clear them](cli.md#filters-and-selection-files).
+
 To compare generation stages, run `Status = full` across the dimension. Try `Status = noise_biomes` or `Status != full` next. These can reuse the same index. For the exact spelling stored in NBT, use `Status = "'full'"` or `Status = "'minecraft:full'"`. Both spellings of built-in stages share the same index. Queries for custom names read chunks directly.
 
 Try `Status = full AND InhabitedTime < 1200` across the whole dimension. The desktop reads both fields in one scan. Change 1200 to 2400, add a lower bound or switch to `Status = empty`. These searches can reuse the saved values. You can combine previously scanned fields with **AND**, **OR** and **NOT**.

@@ -18,9 +18,43 @@ use windows_sys::Win32::{
         FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO,
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO as Entry,
         FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FileBasicInfo, FileFullDirectoryInfo,
-        GetFileInformationByHandleEx,
+        GetFileInformationByHandleEx, GetVolumeInformationByHandleW,
     },
 };
+
+/// Only trust persistent coordinate checks on local NTFS volumes. The
+/// portable fallback may have just the length and the last write time.
+pub(super) fn ntfs_volume(path: &Path) -> Option<u32> {
+    use std::path::{Component, Prefix};
+    if !matches!(
+        path.components().next(),
+        Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+    ) {
+        return None;
+    }
+    let dir = File::options()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .ok()?;
+    let mut serial = 0;
+    let mut name = [0u16; 32];
+    // SAFETY: dir owns the handle for this call. The filesystem name
+    // buffer holds the advertised number of UTF-16 units.
+    let ok = unsafe {
+        GetVolumeInformationByHandleW(
+            dir.as_raw_handle(),
+            std::ptr::null_mut(),
+            0,
+            &mut serial,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            name.as_mut_ptr(),
+            name.len() as u32,
+        )
+    };
+    (ok != 0 && name[..5].iter().copied().eq("NTFS\0".encode_utf16())).then_some(serial)
+}
 
 fn unsupported(err: &io::Error) -> bool {
     matches!(
@@ -45,6 +79,10 @@ impl Stamp {
             written: meta.last_write_time(),
             changed: 0,
         })
+    }
+
+    pub(super) fn persistent(&self) -> bool {
+        self.changed > 0
     }
 
     pub(super) fn key(&self) -> String {
