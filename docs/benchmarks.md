@@ -6,6 +6,27 @@ On Windows, the PowerShell benchmarks now read [peak working set](https://learn.
 
 The current `benchmark.ps1` passes both `-Threads` and `-WriteThreads` to each program in every mode. Earlier versions set the writer count for field edits and chunk exports. Selection and image tests used the applications’ defaults, both four writers on this PC.
 
+## Location and stored coordinates after Preview 22
+
+On a generated 4,194,304-chunk world, the [Windows CLI](https://github.com/vetoul/mca-selector-rust/commit/21d2b36081f858d4c2e91427596ade274b42ac42) was faster on the circle and slower on the stored coordinate query. Each cell shows median time including startup and CSV output, then median peak working set.
+
+| Filter | Chunks selected | Rust | Java 2.9 |
+| --- | ---: | ---: | ---: |
+| Circle around (40, 16), radius 127 | 50,917 | 69 ms / 6.25 MiB | 2,865.5 ms / 561 MiB |
+| Stored X and Z from −32 through 67 | 10,000 | 39,107 ms / 8.36 MiB | 2,163 ms / 361 MiB |
+
+Rust checks the saved `xPos` and `zPos` in every chunk. Java 2.9 skips regions using their filenames. Windows recorded 16,432 MiB of reads in Rust and 21 MiB in Java, including cached reads. To select by **map location**, `Rectangle contains -32;-32;67;67` took 46 ms in Rust. It found the same 10,000 chunks here. [Misplaced chunks can give different results](cli.md#filters-and-selection-files).
+
+Both programs used one worker and one writer on the same PC. Each had one warmup and six timed runs, alternating launch order. All 28 selections matched independently calculated coordinates. Input hashes stayed unchanged. We excluded a separate 12-worker comparison because one Java selection missed 128 chunks in region (1, 2).
+
+To repeat on the [generated world](testing.md#run-the-optional-windows-tests), use the original 2.9 JAR on JDK 24 and the extracted Rust CLI.
+
+```powershell
+$bench = @{World='target/scale64'; Jar=$jar; Rust=$after; Threads=1; WriteThreads=1; Runs=6; TimeoutSeconds=240}
+./scripts/benchmark.ps1 @bench -Query 'Circle contains "40;16;127"'
+./scripts/benchmark.ps1 @bench -Query 'xPos >= -32 AND xPos < 68 AND zPos >= -32 AND zPos < 68'
+```
+
 ## Editing large block palettes after Preview 22
 
 The [updated editor](https://github.com/vetoul/mca-selector-rust/commit/7c042447c70eb7d5e3f247f0ce8fff100747504a) moves unchanged block states into the new palette once every packed index passes validation. This avoids copying each retained property. The [previous build](https://github.com/vetoul/mca-selector-rust/commit/cc7bee816bf448d51539c2df647ef96f4afaa443) already preserved the same values.
