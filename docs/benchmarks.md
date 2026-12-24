@@ -49,21 +49,21 @@ To repeat with the same `$bench` parameters, set `$before` to the earlier CLI, `
 
 ### Stored coordinates with an activity limit
 
-Adding `AND InhabitedTime < 1200` to the same window selected 1,010 chunks. The [updated CLI](https://github.com/vetoul/mca-selector-rust/commit/f368c0a206e28af8e4ac9583d02e0a4bd9046c79) still checks all 4,194,304 chunks on the first search. On repeats it reads activity only for candidates inside the window. The [previous build](https://github.com/vetoul/mca-selector-rust/commit/18c9048dcadd3d565237e3c86a392916b092b941) repeated the full scan for this combination.
+Adding `AND InhabitedTime < 1200` to the same window selected 1,010 chunks. The [current CLI](https://github.com/vetoul/mca-selector-rust/commit/b8e8863ce582605219b65f0c924e0f0d056c3c5c) and [previous CLI](https://github.com/vetoul/mca-selector-rust/commit/b24c56623c9e8d8b308af6a1ef484a5544dd1963) both read all 4,194,304 chunks on the first search. On repeats, both read activity only for candidates in the window. The current CLI also reuses the occupancy of unchanged regions after checking each file’s metadata. This reduced median repeat time by 59% and read operations from 4,602 to 510.
 
 | Windows CLI | First launch | Median repeat | Median repeat peak | Median repeat reads |
 |---|---:|---:|---:|---:|
-| Java 2.9 | 2,220 ms | 2,162 ms | 360.62 MiB | 21.13 MiB |
-| Previous Rust | 45,255 ms | 38,509 ms | 9.80 MiB | 16,432.93 MiB |
-| Updated Rust | 46,397 ms | 397 ms | 9.82 MiB | 56.12 MiB |
+| Java 2.9 | 2,311 ms | 2,211 ms | 362.64 MiB | 21.13 MiB |
+| Previous Rust | 41,248 ms | 369 ms | 9.50 MiB | 56.12 MiB |
+| Current Rust | 38,584 ms | 151 ms | 9.66 MiB | 40.14 MiB |
 
-All 21 outputs matched independently calculated positions. We used the same PC, JDK 24, one worker and one writer, a separate empty application cache per program and six repeats in all six launch orders. Windows file caching stayed enabled. Both Rust executables also passed ten more filters each, including negation, palette and entity checks. All 4,097 input files retained their hashes.
+All 21 outputs matched independently calculated positions. Both Rust builds used `cargo build --release --locked --no-default-features`. We used one PC, JDK 24, one worker and one writer, a separate empty application cache per program and six repeats in all six launch orders. Windows file caching stayed enabled. All 4,097 input files retained their hashes and timestamps.
 
 ```powershell
 ./scripts/benchmark.ps1 @bench -BaselineRust $before -ReuseQueryCache -Query 'xPos >= -32 AND xPos < 68 AND zPos >= -32 AND zPos < 68 AND InhabitedTime < 1200'
 ```
 
-With a fresh application cache on **every** launch, worker count mattered. On an Intel Core i9-14900K, the same mixed filter took a median 1,406 ms in Rust and 1,909 ms in Java with 24 workers. At 32 workers, Rust took 1,395 ms and Java took 1,915 ms. Median peak memory at 32 workers was 23.55 MiB and 414.77 MiB respectively. Rust still read the full 16 GiB. Both programs used one writer. All 28 selections across these two batches matched, including warmups. We excluded the 12-worker batch because one Java run missed 121 chunks.
+In an [earlier build](https://github.com/vetoul/mca-selector-rust/commit/f368c0a206e28af8e4ac9583d02e0a4bd9046c79) with a fresh application cache on **every** launch, worker count mattered. On an Intel Core i9-14900K, the same mixed filter took a median 1,406 ms in Rust and 1,909 ms in Java with 24 workers. At 32 workers, Rust took 1,395 ms and Java took 1,915 ms. Median peak memory at 32 workers was 23.55 MiB and 414.77 MiB respectively. Rust still read the full 16 GiB. Both programs used one writer. All 28 selections across these two batches matched, including warmups. We excluded the 12-worker batch because one Java run missed 121 chunks.
 
 To repeat the fresh-cache comparison, set `$bench.Threads` to 24 or 32 and run the same command without `-BaselineRust $before` or `-ReuseQueryCache`.
 
