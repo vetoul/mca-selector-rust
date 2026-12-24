@@ -230,6 +230,7 @@ impl Sections {
         } else {
             Span::default()
         };
+        let legacy = layer == "region" && crate::query::get(root, "Level").is_some();
         let t = body(root)?;
         let dy = if role == Role::Source { self.shift } else { 0 };
         let mut changed = false;
@@ -267,6 +268,12 @@ impl Sections {
             let Some(value) = t.get_mut(name) else {
                 continue;
             };
+            // Some legacy spawn chunks store an empty long array at
+            // Level.Entities. Keep the original tag until a mob is added.
+            if legacy && name == "Entities" && matches!(value, Value::LongArray(a) if a.is_empty())
+            {
+                continue;
+            }
             let Value::List(items) = value else {
                 bail!("expected list for {name}")
             };
@@ -413,8 +420,16 @@ impl Sections {
         }
         for &name in LISTS {
             if let Some(Value::List(mut entries)) = s.remove(name) {
-                let Value::List(to) = d.entry(name.into()).or_insert_with(|| Value::List(vec![]))
-                else {
+                let target = d.entry(name.into()).or_insert_with(|| Value::List(vec![]));
+                // retain validated all destination tags, including the
+                // empty Level.Entities placeholder.
+                if name == "Entities" && matches!(target, Value::LongArray(a) if a.is_empty()) {
+                    if entries.is_empty() {
+                        continue;
+                    }
+                    *target = Value::List(Vec::new());
+                }
+                let Value::List(to) = target else {
                     bail!("invalid destination list")
                 };
                 let split = to.len();

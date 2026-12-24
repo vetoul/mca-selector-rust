@@ -100,6 +100,45 @@ def check_entity_filters(root, src, relative, rx, rz, rust, java):
             run(*tool, "-w", src, "-m", "select", "-q", query, "-o", out, "--process-threads", "1")
             assert sorted(out.read_text(encoding="utf-8").splitlines()) == sorted(expected), (name, query)
         print(name, "verified 313 empty lists, 76 populated lists and 635 spawn placeholders")
+    check_spawn_edits(root, src, relative, rust, placeholders)
+
+
+def check_spawn_edits(root, src, relative, rust, placeholders):
+    """Legacy spawn chunks have an empty long array in place of the entity list."""
+    selection = root / "spawn.csv"
+    selection.write_text("".join(row + "\n" for row in sorted(placeholders)), encoding="ascii")
+    cleared = root / "clear-spawn"
+    run(*rust, "-m", "change", "-w", src, "-s", selection, "--fields", "DeleteSections=0", "-o", cleared)
+    empty = root / "empty"
+    (empty / "region").mkdir(parents=True)
+    copied = root / "copy-spawn"
+    run(*rust, "-m", "import", "-w", empty, "--source-world", src, "--source-selection", selection,
+        "--sections", "0", "--x-offset", "32", "--z-offset", "-32", "-o", copied)
+    moved = {i: parse(raw) for i, _, raw in records(copied / "region/r.12.-6.mca")}
+    assert len(moved) == len(placeholders)
+    for before, after in zip(records(src / relative), records(cleared / relative), strict=True):
+        i, _, raw = before
+        expected = parse(raw)
+        level = expected["Level"]
+        if not isinstance(level["Entities"], nbtlib.LongArray):
+            assert before == after, i
+            continue
+        assert before[:2] == after[:2], i
+        assert [s["Y"] for s in level["Sections"]] == [0, 1, 2, 3], i
+        for section in level["Sections"]:
+            del section["SkyLight"], section["BlockLight"]
+        bottom = level["Sections"].pop(0)
+        del level["LightPopulated"], level["HeightMap"]
+        assert canonical(parse(after[2])) == canonical(expected), i
+        target = moved.pop(i)["Level"]
+        assert (target["xPos"], target["zPos"]) == (level["xPos"] + 32, level["zPos"] - 32), i
+        assert canonical(target["Entities"]) == canonical(level["Entities"]), i
+        assert len(target["Sections"]) == 1 and canonical(target["Sections"][0]) == canonical(bottom), i
+        assert all(not target.get(k) for k in ("TileEntities", "TileTicks")), i
+        assert canonical(target["Biomes"][:64]) == canonical(level["Biomes"][:64]), i
+        assert len(target["Biomes"]) == 1024 and not any(target["Biomes"][64:]), i
+    assert not moved
+    print("Verified section deletion and shifted import for all 635 spawn placeholders")
 
 
 def check_writes(root, src, relative, rust, slots):

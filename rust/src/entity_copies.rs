@@ -4,6 +4,7 @@
 //! and to entities in later regions can be resolved in a single write pass.
 use super::{Mapping, Tags, Transfer, entities};
 use crate::{
+    entity_lists::Entries,
     nbt_wire::{skip_terrain_actors, uuid},
     operations::{WriteProgress, maybe_open},
     sections::{self, Sections},
@@ -27,11 +28,27 @@ pub(super) struct Plan {
 }
 
 // Skip terrain palettes and other unrelated payloads in the planning pass.
-#[derive(Deserialize, Default)]
+#[derive(Deserialize)]
 struct Actors {
-    #[serde(default, rename = "Entities", alias = "entities")]
-    entities: Vec<Value>,
+    #[serde(rename = "Entities")]
+    embedded: Option<Entries<Value>>,
+    entities: Option<Vec<Value>>,
 }
+
+impl Actors {
+    fn into_list(self, layer: &str) -> Result<Vec<Value>> {
+        match (self.embedded, self.entities) {
+            (Some(_), Some(_)) => bail!("ambiguous entity lists in Level"),
+            (Some(Entries::List(items)), _) | (None, Some(items)) => Ok(items),
+            (None, None) => Ok(Vec::new()),
+            (Some(Entries::Placeholder), None) => {
+                ensure!(layer == "region", "invalid entity layer placeholder");
+                Ok(Vec::new())
+            }
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct Chunk {
     #[serde(rename = "Level")]
@@ -92,7 +109,10 @@ impl Transfer<'_> {
                             continue;
                         }
                         let chunk: Chunk = fastnbt::from_bytes(bytes)?;
-                        let entities = chunk.level.map_or(chunk.entities, |v| v.entities);
+                        let entities = match chunk.level {
+                            Some(level) => level.into_list(layer)?,
+                            None => chunk.entities,
+                        };
                         if identity_only {
                             if layer == "region" {
                                 embedded.set(i, true);

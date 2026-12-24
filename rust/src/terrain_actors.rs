@@ -30,6 +30,14 @@ impl Walk<'_> {
                     }
                     seen_level = true;
                 }
+                // A legacy spawn placeholder has no actors. Keep scanning
+                // the remaining fields for malformed data and mob links.
+                b"Entities" if !root && tag == Tag::LongArray => {
+                    if seen_actors || self.len()? != 0 {
+                        return Ok(false);
+                    }
+                    seen_actors = true;
+                }
                 b"Entities" | b"entities" => {
                     if seen_actors || tag != Tag::List {
                         return Ok(false);
@@ -106,6 +114,27 @@ mod tests {
                 assert_eq!(skip_terrain_actors(&bytes, false)?, empty, "{doc:?}");
                 assert_eq!(skip_terrain_actors(&bytes, true)?, unlinked, "{doc:?}");
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_empty_level_actor_arrays_can_skip_identity_planning() -> Result<()> {
+        let empty = fastnbt::LongArray::new(Vec::new());
+        for (doc, skip, unlinked) in [
+            (nbt!({"Level":{"Entities":empty.clone()}}), true, true),
+            (
+                nbt!({"Level":{"Entities":empty.clone(),"TileEntities":[{"listener":{}}]}}),
+                true,
+                false,
+            ),
+            (nbt!({"Level":{"Entities":[L;1]}}), false, false),
+            (nbt!({"Level":{"entities":empty.clone()}}), false, false),
+            (nbt!({"Entities":empty.clone()}), false, false),
+        ] {
+            let bytes = fastnbt::to_bytes(&doc)?;
+            assert_eq!(skip_terrain_actors(&bytes, false)?, skip);
+            assert_eq!(skip_terrain_actors(&bytes, true)?, unlinked);
         }
         Ok(())
     }

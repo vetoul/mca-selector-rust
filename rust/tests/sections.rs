@@ -254,6 +254,118 @@ fn delete_ranges_retain_biomes_and_reject_invalid_requests() -> Result<()> {
     Ok(())
 }
 
+fn legacy_with_actors(path: &Path, actors: Value) -> Result<World> {
+    let dir = path.join("region");
+    fs::create_dir_all(&dir)?;
+    let mut writer = Writer::create(&dir.join("r.0.0.mca"))?;
+    let chunk = nbt!({"DataVersion":2567, "Level":{
+        "xPos":0,"zPos":0,"Entities":actors,
+        "Sections":[{"Y":0i8, "Palette":[{"Name":"minecraft:stone"}]}],
+        "Biomes":fastnbt::IntArray::new(vec![1;1024])
+    }});
+    writer.push(0, 42, &encode(&fastnbt::to_bytes(&chunk)?)?)?;
+    writer.finish()?;
+    World::open(path)
+}
+
+#[test]
+fn legacy_entity_placeholders_survive_section_edits_and_imports() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let placeholder = Value::LongArray(fastnbt::LongArray::new(vec![]));
+    let empty = legacy_with_actors(&tmp.path().join("empty"), placeholder.clone())?;
+    let original = fs::read(empty.root.join("region/r.0.0.mca"))?;
+    let clear = Changes::parse("DeleteSections=0", false)?;
+    let cleared = tmp.path().join("cleared");
+    apply(&empty, &selected(), Edit::Change(&clear), &cleared)?;
+    let chunk = read(&cleared, "region", 0)?;
+    let level = get(&chunk, "Level").unwrap();
+    assert!(list(level, "Sections").is_empty());
+    assert_eq!(get(level, "Entities"), Some(&placeholder));
+
+    let vacant = legacy_with_actors(&tmp.path().join("vacant"), nbt!([]))?;
+    let mob = nbt!({"id":"minecraft:pig","Pos":[1.,5.,2.],"UUID":[I;1,2,3,4]});
+    let occupied = legacy_with_actors(&tmp.path().join("occupied"), nbt!([mob.clone()]))?;
+    let bottom = Sections::parse("0", 0)?;
+    for (case, source, x, sections) in [
+        ("whole", &empty, 32, None),
+        ("partial", &empty, 1, Some(&bottom)),
+        ("vacant", &vacant, 0, Some(&bottom)),
+        ("occupied", &occupied, 0, Some(&bottom)),
+    ] {
+        let out = tmp.path().join(format!("import-{case}"));
+        apply(
+            &empty,
+            &selected(),
+            Edit::Paste {
+                structure_links: None,
+                source,
+                offset: (x, 0),
+                destination: None,
+                overwrite: true,
+                sections,
+            },
+            &out,
+        )?;
+        let chunk = read(&out, "region", x)?;
+        let level = get(&chunk, "Level").unwrap();
+        assert_eq!(get(level, "xPos"), Some(&nbt!(x)));
+        assert_eq!(list(level, "Sections").len(), 1);
+        if case == "occupied" {
+            let imported = list(level, "Entities");
+            assert_eq!(imported.len(), 1);
+            assert_eq!(get(&imported[0], "Pos"), get(&mob, "Pos"));
+            assert_eq!(get(&imported[0], "id"), get(&mob, "id"));
+            assert!(get(&imported[0], "UUID").is_some());
+            assert_ne!(get(&imported[0], "UUID"), get(&mob, "UUID"));
+        } else {
+            assert_eq!(get(level, "Entities"), Some(&placeholder), "{case}");
+        }
+    }
+    assert_eq!(original, fs::read(empty.root.join("region/r.0.0.mca"))?);
+    Ok(())
+}
+
+#[test]
+fn invalid_legacy_entity_arrays_reject_changes_and_copies() -> Result<()> {
+    for actors in [
+        nbt!([L; 123]),
+        Value::IntArray(fastnbt::IntArray::new(vec![])),
+    ] {
+        let tmp = tempfile::tempdir()?;
+        let src = legacy_with_actors(&tmp.path().join("src"), actors)?;
+        let dst = legacy_with_actors(&tmp.path().join("dst"), nbt!([]))?;
+        let clear = Changes::parse("DeleteSections=0", false)?;
+        let out = tmp.path().join("out");
+        let partial = Sections::parse("0", 0)?;
+        assert!(apply(&src, &selected(), Edit::Change(&clear), &out).is_err());
+        assert!(!out.exists());
+        for (from, to, sections) in [
+            (&src, &dst, None),
+            (&src, &dst, Some(&partial)),
+            (&dst, &src, Some(&partial)),
+        ] {
+            assert!(
+                apply(
+                    to,
+                    &selected(),
+                    Edit::Paste {
+                        structure_links: None,
+                        source: from,
+                        offset: (0, 0),
+                        destination: None,
+                        overwrite: true,
+                        sections
+                    },
+                    &out
+                )
+                .is_err()
+            );
+            assert!(!out.exists());
+        }
+    }
+    Ok(())
+}
+
 fn grid_world(path: &Path, size: usize, from: i8, marker: i32) -> Result<World> {
     let dir = path.join("region");
     fs::create_dir_all(&dir)?;
