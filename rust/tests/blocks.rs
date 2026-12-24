@@ -2246,6 +2246,109 @@ fn named_materials_keep_distinct_placements_and_respect_explicit_states() -> Res
 }
 
 #[test]
+fn rail_changes_preserve_shared_shapes_without_transferring_detector_power() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    for modern in [false, true] {
+        let root = temp.path().join(if modern { "compact" } else { "classic" });
+        let src = root.join("source");
+        let dst = root.join("edited");
+        let state = |name: &str, props: Value| {
+            if modern {
+                nbt!({"id":name,"properties":props})
+            } else {
+                nbt!({"Name":name,"Properties":props})
+            }
+        };
+        let incline = nbt!({"shape":"ascending_west","powered":"true","waterlogged":"true"});
+        let flat = nbt!({"shape":"east_west","powered":"true","waterlogged":"false"});
+        let bend = nbt!({"shape":"north_east","waterlogged":"true"});
+        let cases = [
+            (
+                state("minecraft:powered_rail", incline.clone()),
+                state("minecraft:activator_rail", incline.clone()),
+            ),
+            (
+                state("minecraft:detector_rail", flat.clone()),
+                state(
+                    "minecraft:rail",
+                    nbt!({"shape":"east_west","waterlogged":"false"}),
+                ),
+            ),
+            (
+                state("minecraft:activator_rail", incline.clone()),
+                state(
+                    "minecraft:detector_rail",
+                    nbt!({"shape":"ascending_west","waterlogged":"true","powered":"false"}),
+                ),
+            ),
+            (
+                state("minecraft:rail", bend),
+                state(
+                    "minecraft:powered_rail",
+                    nbt!({"shape":"north_south","waterlogged":"true","powered":"false"}),
+                ),
+            ),
+            (
+                state("minecraft:rail", nbt!({"shape":"ascending_north"})),
+                state(
+                    "minecraft:powered_rail",
+                    nbt!({"shape":"ascending_north","powered":"false"}),
+                ),
+            ),
+            (
+                state("mod:powered_rail", flat),
+                if modern {
+                    nbt!({"":"minecraft:rail"})
+                } else {
+                    nbt!({"Name":"minecraft:rail"})
+                },
+            ),
+        ];
+        let sections = cases
+            .iter()
+            .enumerate()
+            .map(|(y, (old, _))| nbt!({"Y":y as i8,"block_states":{"palette":[old.clone()]}}))
+            .collect::<Vec<_>>();
+        let original = nbt!({"DataVersion":if modern {5141} else {3465},"xPos":-1,"zPos":0,
+            "sections":sections,
+            "block_entities":[{"x":-16,"y":16,"z":0,"id":"minecraft:chest"}],
+            "block_ticks":[{"x":-16,"y":16,"z":0,"i":"minecraft:detector_rail"}]});
+        store(&src, "region", original.clone())?;
+        edit(
+            &src,
+            &dst,
+            concat!(
+                r#"ReplaceBlocks="powered_rail=activator_rail,detector_rail=rail,"#,
+                r#"activator_rail=detector_rail,rail=powered_rail,mod:powered_rail=rail""#,
+            ),
+        )?;
+        let result = read(&dst, "region")?;
+        let sections = list(&result, "sections");
+        assert_eq!(sections.len(), cases.len());
+        for (section, (_, expected)) in sections.iter().zip(&cases) {
+            let blocks = get(section, "block_states").unwrap();
+            assert_eq!(list(blocks, "palette"), std::slice::from_ref(expected));
+        }
+        assert!(list(&result, "block_entities").is_empty());
+        assert!(list(&result, "block_ticks").is_empty());
+        let explicit = root.join("explicit");
+        edit(
+            &src,
+            &explicit,
+            r#"ReplaceBlocks="powered_rail={Name:rail,Properties:{shape:east_west}}""#,
+        )?;
+        let result = read(&explicit, "region")?;
+        let blocks = get(&list(&result, "sections")[0], "block_states").unwrap();
+        assert_eq!(
+            list(blocks, "palette"),
+            [state("minecraft:rail", nbt!({"shape":"east_west"}))]
+        );
+        assert_eq!(read(&src, "region")?, original);
+    }
+    Ok(())
+}
+
+#[test]
 fn numeric_materials_keep_orientation_without_touching_extended_ids() -> Result<()> {
     use fastnbt::ByteArray;
     let temp = tempfile::tempdir()?;

@@ -23,6 +23,10 @@ def legacy_states(blocks):
                  "chain_command_block", "repeating_command_block"):
         add(name, blocks[name][0] // 16, range(8, 14))
     add("hopper", 154, (8, 10, 11, 12, 13))
+    # Only plain rails can turn. Other rails encode six shapes with
+    # or without power, so metadata 6 and 7 in the CSV are reserved.
+    for name in ("powered_rail", "detector_rail", "activator_rail"):
+        blocks[name] = [state for state in blocks[name] if state % 8 < 6]
     for wood in ("spruce", "birch", "jungle", "dark_oak", "acacia"):
         name = wood + "_fence_gate"
         add(name, blocks[name][0] // 16, range(8, 16))

@@ -44,6 +44,7 @@ pub(super) enum BlockChange {
     Compatible,
     // Keep the shape and placement, never an unrelated block entity.
     Material,
+    Rail { plain: bool },
     Chest { trapped: bool },
     Mount { wall: bool, hanging: bool },
     Replace,
@@ -117,6 +118,18 @@ impl BlockChange {
             }
             _ => {}
         }
+        let input_rail =
+            |id: &str| matches!(id, "minecraft:powered_rail" | "minecraft:activator_rail");
+        let rail =
+            |id: &str| input_rail(id) || matches!(id, "minecraft:rail" | "minecraft:detector_rail");
+        if rail(from) && rail(to) {
+            if input_rail(from) && input_rail(to) {
+                return Self::Material;
+            }
+            return Self::Rail {
+                plain: to == "minecraft:rail",
+            };
+        }
         let anvil = |id: &str| {
             matches!(
                 id,
@@ -170,6 +183,34 @@ impl BlockChange {
     }
 
     pub(super) fn inherited(self, original: &Value) -> Result<Option<Value>> {
+        if let Self::Rail { plain } = self {
+            let props = match properties(original) {
+                Some(Value::Compound(props)) => props,
+                None => return Ok(None),
+                _ => anyhow::bail!("invalid rail properties"),
+            };
+            let mut state = Tags::new();
+            if let Some(wet) = props.get("waterlogged") {
+                state.insert("waterlogged".into(), wet.clone());
+            }
+            if let Some(shape) = props.get("shape") {
+                let shape = match shape.as_str() {
+                    Some(
+                        "north_south" | "east_west" | "ascending_east" | "ascending_west"
+                        | "ascending_north" | "ascending_south",
+                    ) => shape.clone(),
+                    // Only ordinary rails can turn. Use the target's
+                    // default axis if the old shape cannot be represented.
+                    _ => Value::String("north_south".into()),
+                };
+                state.insert("shape".into(), shape);
+            }
+            // Detector power measures occupancy, independent of input power.
+            if !plain {
+                state.insert("powered".into(), Value::String("false".into()));
+            }
+            return Ok(Some(Value::Compound(state)));
+        }
         let Self::Mount { wall, hanging } = self else {
             return Ok(match self {
                 Self::Compatible | Self::Material | Self::Chest { .. } => {

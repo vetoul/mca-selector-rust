@@ -118,11 +118,10 @@ struct NumericRule {
 // (for example birch_planks and planks) does not imply identity.
 fn numeric_aliases(from: &str, to: &str) -> bool {
     fn states(name: &str) -> &'static [u16] {
-        // The older filters also match reserved metadata for these four
+        // The older filters also match reserved metadata for these three
         // blocks. Compare the registered states without changing what
         // each filter selects or writing a new value to a reserved slot.
         crate::legacy::variants(match name {
-            "minecraft:powered_rail" => "golden_rail",
             "minecraft:moving_piston" => "piston_extension",
             "minecraft:oak_door" => "wooden_door",
             "minecraft:cobblestone_stairs" => "stone_stairs",
@@ -505,7 +504,10 @@ impl Replacements {
                 }
                 if let Some(tile) = &rule.tile {
                     work.insert(tile, chunk, y, i)?;
-                } else if !matches!(rule.change, BlockChange::Replace | BlockChange::Material) {
+                } else if !matches!(
+                    rule.change,
+                    BlockChange::Replace | BlockChange::Material | BlockChange::Rail { .. }
+                ) {
                     preserve_entities[i / 64] |= bit;
                     if version >= 1624
                         && let BlockChange::Chest { trapped } = rule.change

@@ -28,7 +28,7 @@ def checked(path, digest):
 # These state families have separate, unambiguous modern names. Include all
 # valid metadata, so a previously overlapping name cannot silently match a
 # similar block, including ordinary stone mistaken for smooth stone.
-DISTINCT = {1, 17, 43, 44, 50, 75, 76, 99, 100, 125, 126, 162, 181, 182, 204, 205}
+DISTINCT = {1, 17, 27, 28, 43, 44, 50, 66, 75, 76, 99, 100, 125, 126, 157, 162, 181, 182, 204, 205}
 
 
 def distinct_name(registry, state):
@@ -112,7 +112,7 @@ def additions(checkout, mapping):
             obsolete.add((name, state))
     obsolete.update(("wall_sign", 68 * 16 + meta) for meta in range(16)
                     if f"68:{meta}" not in registry)
-    assert len(obsolete) == 128
+    assert len(obsolete) == 134
     assert obsolete <= baseline
     baseline -= obsolete
     aliases = {"bed": "red_bed", "dirt_path": "grass_path", "short_grass": "grass",
@@ -233,6 +233,50 @@ def check_slab_materials(root, args):
           "across 16 materials and all unchanged records")
 
 
+def check_rails(root, args):
+    registry = json.loads(args.mapping.read_text(encoding="utf8"))["blocks"]
+    states = [block * 16 + meta for block in (27, 28, 66, 157) for meta in range(16)]
+    valid = {}
+    for state in states:
+        value = registry.get(f"{state // 16}:{state % 16}")
+        if value:
+            name, props = value.removeprefix("minecraft:").removesuffix("]").split("[")
+            props = dict(pair.split("=") for pair in props.split(","))
+            valid[state] = name, props["shape"], props.get("powered", "false")
+    targets = {name for name, _, _ in valid.values()}
+    codes = {spec: divmod(state, 16) for state, spec in valid.items()}
+    assert len(valid) == len(codes) == 46 and len(targets) == 4
+    world = root / "rails"
+    (world / REGION).parent.mkdir(parents=True)
+    source = make_region(states)
+    (world / REGION).write_bytes(source)
+    changes = 0
+    for target in sorted(targets):
+        dest = root / ("to-" + target)
+        rules = ",".join(f"{name}={target}" for name in sorted(targets - {target}))
+        run(args.exe, "-w", world, "-m", "change", "--fields", f'ReplaceBlocks="{rules}"', "-o", dest)
+        for old, new in zip(records(world / REGION), records(dest / REGION), strict=True):
+            i = old[0]
+            assert old[:2] == new[:2]
+            spec = valid.get(states[i]) if i < len(states) else None
+            if not spec or spec[0] == target:
+                assert old == new, (target, i)
+                continue
+            name, shape, power = spec
+            if {name, target} != {"powered_rail", "activator_rail"}:
+                power = "false"
+            if (target, shape, power) not in codes:
+                assert name == "rail" and shape in {"north_west", "north_east", "south_west", "south_east"}
+                shape = "north_south"
+            block, meta = codes[target, shape, power]
+            section, = parse(new[2])["Level"]["Sections"]
+            assert bytes(section["Blocks"]) == bytes([block]) * 4096, (target, i)
+            assert bytes(section["Data"]) == bytes([17 * meta]) * 2048, (spec, target, meta)
+            changes += 1
+    assert changes == 138 and source == (world / REGION).read_bytes()
+    print(f"Verified {changes} rail conversions, including power, curves and slopes")
+
+
 def check_sandstone(root, args):
     # One chunk per variant plus the same low byte in a modded ID.
     states = [block * 16 + meta for block, meta in
@@ -278,6 +322,7 @@ def main():
         check_sandstone(root, args)
         check_distinct(root, args)
         check_slab_materials(root, args)
+        check_rails(root, args)
         world = root / "generated"
         (world / REGION).parent.mkdir(parents=True)
         source = make_region(states)

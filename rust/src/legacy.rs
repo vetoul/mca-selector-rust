@@ -131,6 +131,13 @@ fn material_state(source: u16, target: u16) -> u16 {
         // Still and flowing water and lava all encode the level in the
         // entire nibble, including the high bit for falling fluid.
         (8..=11, 8..=11) => 15,
+        // Powered and activator rails share both shape and input power.
+        // Detector power comes from a cart. Ordinary rails use 6..=9
+        // for bends, so masking their high bit could turn a bend into
+        // an energized straight rail.
+        (27 | 157, 27 | 157) => 15,
+        (66, 27 | 28 | 157) if source & 15 <= 5 => 7,
+        (27 | 28 | 157, 27 | 28 | 66 | 157) => 7,
         // Buttons use three mounting bits and one power bit. Weighted
         // plates store a signal strength, unlike binary pressure plates.
         (77 | 143, 77 | 143) | (147 | 148, 147 | 148) => 15,
@@ -802,6 +809,12 @@ mod tests {
             variants("golden_rail"),
             &[432, 433, 434, 435, 436, 437, 440, 441, 442, 443, 444, 445]
         );
+        assert_eq!(variants("powered_rail"), variants("golden_rail"));
+        for name in ["detector_rail", "activator_rail"] {
+            let states = variants(name);
+            assert_eq!(states.len(), 12);
+            assert!(states.iter().all(|v| v & 7 <= 5));
+        }
         let door = variants("wooden_door");
         assert_eq!(door[0], 1027);
         let mut all = door.to_vec();
