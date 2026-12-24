@@ -407,6 +407,9 @@ mod tests {
             "Palette !contains minecraft:stoen",
             "Biome !contains plians",
             "!(Entities contains piig)",
+            "LightPopulated != 2",
+            "#TileEntities != -1",
+            "Compression != ZLIB_EXT_EXT",
             "Status != AND",
         ] {
             filter.query = query.into();

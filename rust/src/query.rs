@@ -334,7 +334,7 @@ impl Test {
                     "inhabitedtime" | "lastupdate" => duration(&value)?,
                     "compression" => compression(&value)?,
                     "timestamp" => timestamp(&value)?.into(),
-                    _ => value.parse().context("expected an integer")?,
+                    _ => filter_integer(&field, &value)?,
                 };
                 Ok(Test::Number(field, op, number))
             }
@@ -342,6 +342,43 @@ impl Test {
         }
     }
 }
+/// The scanner widens numeric fields to i64. Keep comparisons inside the
+/// source field's range so an impossible exclusion cannot match every chunk.
+#[derive(Debug)]
+pub struct FilterRange {
+    pub min: i32,
+    pub max: i32,
+}
+
+impl std::fmt::Display for FilterRange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Expected a filter value from {} to {}",
+            self.min, self.max
+        )
+    }
+}
+
+impl std::error::Error for FilterRange {}
+
+fn filter_integer(field: &str, value: &str) -> Result<i64> {
+    let (min, max) = match field {
+        "lightpopulated" => (0, 1),
+        // Eight neighbors and the incomplete or missing chunk sentinel.
+        "border" => (0, 9),
+        "dataversion" | "#entities" | "#protoentities" | "#tileentities" => (0, i32::MAX),
+        "xpos" | "ypos" | "zpos" => (i32::MIN, i32::MAX),
+        _ => unreachable!("not an integer filter"),
+    };
+    value
+        .parse::<i32>()
+        .ok()
+        .filter(|n| (min..=max).contains(n))
+        .map(i64::from)
+        .context(FilterRange { min, max })
+}
+
 pub(crate) fn timestamp(input: &str) -> Result<i32> {
     use jiff::{
         civil::{Date, Time},
@@ -379,11 +416,8 @@ pub(crate) fn duration(s: &str) -> Result<i64> {
     ensure!(!s.trim().is_empty(), "missing duration");
     while let Some(amount) = terms.next() {
         let n = amount.parse::<i64>()?;
-        let seconds = match terms
-            .next()
-            .context("missing time unit")?
-            .trim_end_matches('s')
-        {
+        let unit = terms.next().context("missing time unit")?;
+        let seconds = match unit.strip_suffix('s').unwrap_or(unit) {
             "second" => 1,
             "minute" => 60,
             "hour" => 3600,
@@ -402,10 +436,15 @@ pub(crate) fn duration(s: &str) -> Result<i64> {
 }
 pub(crate) fn compression(v: &str) -> Result<i64> {
     if let Ok(i) = v.parse::<i8>() {
+        ensure!(matches!(i, -128..=-124 | 0..=4), "unknown codec");
         return Ok(i.into());
     }
     let upper = v.to_ascii_uppercase();
-    let n = match upper.trim_end_matches("_EXT") {
+    let (name, offset) = match upper.strip_suffix("_EXT") {
+        Some(name) => (name, 128),
+        None => (upper.as_str(), 0),
+    };
+    let n = match name {
         "NONE" => 0,
         "GZIP" => 1,
         "ZLIB" => 2,
@@ -413,7 +452,7 @@ pub(crate) fn compression(v: &str) -> Result<i64> {
         "LZ4" => 4,
         _ => bail!("unknown codec"),
     };
-    Ok(if upper.ends_with("_EXT") { n - 128 } else { n })
+    Ok(n - offset)
 }
 fn short(s: &str) -> &str {
     s.strip_prefix("minecraft:").unwrap_or(s)

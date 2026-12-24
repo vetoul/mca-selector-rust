@@ -180,6 +180,11 @@ fn incomplete_exclusions_cannot_publish_a_selection_or_an_edited_world() -> Resu
         ("delete", "Palette !contains minecraft:stoen"),
         ("export", r#"Entities !contains "pig,piig""#),
         ("change", "!(Structures contains vilage)"),
+        ("select", "xPos != 2147483648"),
+        ("delete", "LightPopulated != 2"),
+        ("change", "#Entities != -1"),
+        ("export", "Compression != ZLIB_EXT_EXT"),
+        ("delete", r#"InhabitedTime != "2 minutess""#),
         ("delete", r#"Palette !contains "stone,)""#),
     ] {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_mca-selector"));
@@ -196,7 +201,10 @@ fn incomplete_exclusions_cannot_publish_a_selection_or_an_edited_world() -> Resu
         assert!(
             err.contains("Enter a value after the filter comparison")
                 || err.contains("Compare one status at a time")
-                || err.contains("Unknown filter "),
+                || err.contains("Unknown filter ")
+                || err.contains("Expected a filter value")
+                || err.contains("unknown codec")
+                || err.contains("invalid time unit"),
             "{mode} {query}: {err}"
         );
         assert!(!out.exists());

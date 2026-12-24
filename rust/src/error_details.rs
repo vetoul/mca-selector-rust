@@ -27,6 +27,19 @@ pub(super) fn job_error(error: &anyhow::Error) -> String {
         };
         return format!("{}\n{error:#}", tr(hint));
     }
+    if let Some(range) = error.downcast_ref::<mca_selector::query::FilterRange>() {
+        let hint = if range.min == 0 {
+            tr("Enter a whole number from 0 to {max}").replace("{max}", &range.max.to_string())
+        } else {
+            format!(
+                "{}   ·   {} … {}",
+                tr("expected an integer"),
+                range.min,
+                range.max
+            )
+        };
+        return format!("{hint}\n{error:#}");
+    }
     if let Some(problem) = error.downcast_ref::<mca_selector::query::UnknownFilterName>() {
         let hint = if problem.is_status() {
             "Choose a generation stage or quote a literal name like 'mod:phase'."
@@ -193,6 +206,22 @@ mod tests {
             assert_eq!(hint.starts_with("Check the name"), index == 0);
             assert_eq!(raw, error.to_string());
             assert!(raw.contains("minecraft:stoen"));
+            for (expr, bounds) in [
+                ("Border != 10", &["0", "9"][..]),
+                ("#Entities != -1", &["0", "2147483647"]),
+                ("xPos != 2147483648", &["-2147483648", "2147483647"]),
+            ] {
+                let err = Query::parse(expr).err().unwrap();
+                let text = job_error(&err);
+                let (hint, raw) = text.split_once('\n').unwrap();
+                assert!(
+                    bounds.iter().all(|n| hint.contains(n)),
+                    "{} {hint}",
+                    lang.code
+                );
+                assert!(!hint.contains("{max}"));
+                assert_eq!(raw, err.to_string());
+            }
         }
         ui_language::set(0);
     }

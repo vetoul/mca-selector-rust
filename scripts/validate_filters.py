@@ -176,6 +176,10 @@ def check_exclusions(tools, world, path):
         "Status != minecraft:ful", 'Status != "full,empty"', "Palette !contains (",
         'Palette !contains "stone)"', "Palette !contains minecraft:stoen",
         "Biome !contains plians", "Entities !contains piig", "Structures !contains vilage",
+        "LightPopulated != 2", "DataVersion != -1", "DataVersion != 2147483648",
+        "xPos != 2147483648", "yPos != -2147483649", "zPos != -2147483649",
+        "#Entities != -1", "#ProtoEntities != -1", "#TileEntities != -1", "Border != 10",
+        "Compression != 7", "Compression != ZLIB_EXT_EXT", 'InhabitedTime != "2 minutess"',
     ]
     for index, expr in enumerate(invalid):
         for label, cmd in tools.items():
@@ -189,6 +193,7 @@ def check_exclusions(tools, world, path):
             else:
                 assert result.returncode and any(message in result.stderr for message in (
                     b"Unknown filter", b"Enter a value", b"Compare one status",
+                    b"Expected a filter value", b"unknown codec", b"invalid time unit",
                 )), (label, expr, result)
     print(f"{len(invalid)} invalid exclusions rejected by {', '.join(tools)}")
 

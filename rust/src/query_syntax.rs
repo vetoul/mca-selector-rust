@@ -422,6 +422,46 @@ mod tests {
     }
 
     #[test]
+    fn numeric_limits_apply_before_negation_or_comparison() -> Result<()> {
+        for (field, low, high) in [
+            ("LightPopulated", 0, 1),
+            ("Border", 0, 9),
+            ("DataVersion", 0, i32::MAX),
+            ("#Entities", 0, i32::MAX),
+            ("#ProtoEntities", 0, i32::MAX),
+            ("#TileEntities", 0, i32::MAX),
+            ("xPos", i32::MIN, i32::MAX),
+            ("yPos", i32::MIN, i32::MAX),
+            ("zPos", i32::MIN, i32::MAX),
+        ] {
+            for n in [low, high] {
+                Query::parse(&format!("{field} != {n}"))?;
+            }
+            for n in [i64::from(low) - 1, i64::from(high) + 1] {
+                for expr in [format!("{field} != {n}"), format!("!({field} < {n})")] {
+                    let err = Query::parse(&expr).err().expect(&expr);
+                    assert!(err.is::<crate::query::FilterRange>(), "{expr}: {err}");
+                }
+            }
+        }
+        for value in i8::MIN..=i8::MAX {
+            let valid = Query::parse(&format!("Compression != {value}")).is_ok();
+            assert_eq!(valid, (value as u8 & 0x7f) <= 4);
+        }
+        for query in [
+            "Compression != ZLIB_EXT_EXT",
+            "Compression != NONE_EXT_EXT",
+            r#"InhabitedTime != "2 minutess""#,
+            r#"LastUpdate >= "3 hourss""#,
+        ] {
+            assert!(Query::parse(query).is_err(), "{query}");
+        }
+        Query::parse("Compression != zlib_ext AND LastUpdate = -1")?;
+        Query::parse(r#"InhabitedTime < "1 hour 2 minutes" AND Timestamp < -1"#)?;
+        Ok(())
+    }
+
+    #[test]
     fn all_listed_comparators_work_for_their_fields() -> Result<()> {
         for field in FIELDS {
             for &op in field.operators {
