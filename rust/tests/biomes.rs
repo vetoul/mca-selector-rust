@@ -749,8 +749,8 @@ fn selective_palette_queries_match_full_nbt_across_formats() -> Result<()> {
         ("Palette contains stone", 4),
         (r#"Palette contains "stone,custom:rock""#, 3),
         (r#"Palette !contains "stone,custom:rock""#, 1),
-        (r#"Palette intersects "ore,dirt,custom:rock,air""#, 3),
-        (r#"Palette intersects "ore,dirt,clay,custom:rock,air""#, 3),
+        (r#"Palette intersects "'ore',dirt,custom:rock,air""#, 3),
+        (r#"Palette intersects "'ore',dirt,clay,custom:rock,air""#, 3),
         (
             r#"Palette !contains "stone,custom:rock" OR Biome contains 3"#,
             3,

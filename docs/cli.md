@@ -39,10 +39,11 @@ Run `mca-selector-cli.exe` from the Windows package. Use `-m open` or omit the m
 ## Filters and selection files
 
 > [!WARNING]
-> **Preview 20** can select every chunk for an incomplete exclusion such as `Status != )` or a typo such as `Status != ful`. Inspect the selection before editing. If you used an affected query, compare the result with your untouched backup. If the result differs from what you intended, start again from a fresh copy of the backup.
+> **Preview 20** can select every chunk for an incomplete exclusion such as `Status != )` or a typo such as `Status != ful` or `Biome !contains plians`. Inspect the selection before editing. If you used an affected query, compare the result with your untouched backup. If the result differs from what you intended, start again from a fresh copy of the backup.
 
 * `Status = full` matches both `full` and `minecraft:full`. Single quotes inside the query value request an exact spelling, as in `Status = "'minecraft:full'"`. In the development build, use a namespace such as `Status = mod:phase` or single quotes for a custom stage such as `Status = "'legacy'"`.
 * Compare one stage at a time with `=` or `!=`. Use `Status != full AND Status != empty` to exclude both stages. `Status != "full,empty"` is invalid.
+* The development build checks the spelling of built-in blocks, biomes, entities, structures and stages. Use a namespace such as `mod:rock` or single quotes for an unlisted name, as in `Palette contains "'ore'"`. Check older saved filters for bare custom names. Always try the positive match first. An absent name or a typo in a custom namespace can still make an exclusion select the entire world.
 * `Biome contains 3` searches for numeric ID 3 and its version-specific names. To find a data pack biome with a numeric path, use its full name, for example `Biome contains "'minecraft:3'"`. Preview 20 treats this example as ID 3. Check the selection before editing.
 * `Border` counts missing neighbors around a completed chunk, including diagonals across region boundaries. `Border = 0` finds surrounded chunks and `Border = 9` marks missing or unfinished chunks. In addition to `full`, the development build recognizes `fullchunk` in DataVersions 1466–1910 and `postprocessed` in 1466–1900. Use `Status` to search for each stored stage separately.
 * Use `Border > 0 AND Border < 9` to find completed chunks on the edge of generated terrain. This can skip decoding surrounded chunks, including unreadable ones. A successful filter checks only the data needed to decide the result.

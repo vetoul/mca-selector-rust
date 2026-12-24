@@ -27,11 +27,13 @@ pub(super) fn job_error(error: &anyhow::Error) -> String {
         };
         return format!("{}\n{error:#}", tr(hint));
     }
-    if error.is::<mca_selector::query::UnknownFilterStatus>() {
-        return format!(
-            "{}\n{error:#}",
-            tr("Choose a generation stage or quote a literal name like 'mod:phase'.")
-        );
+    if let Some(problem) = error.downcast_ref::<mca_selector::query::UnknownFilterName>() {
+        let hint = if problem.is_status() {
+            "Choose a generation stage or quote a literal name like 'mod:phase'."
+        } else {
+            "Check the name or use single quotes for a literal like 'mod:rock'."
+        };
+        return format!("{}\n{error:#}", tr(hint));
     }
     if error.is::<mca_selector::changes::PendingGeneration>() {
         return format!(
@@ -182,6 +184,15 @@ mod tests {
             assert_eq!(hint.starts_with("Choose a generation stage"), index == 0);
             assert_eq!(raw, error.to_string());
             assert!(raw.contains("minecraft:ful"));
+            let error = Query::parse("Palette !contains minecraft:stoen")
+                .err()
+                .unwrap();
+            let display = job_error(&error);
+            let (hint, raw) = display.split_once('\n').unwrap();
+            assert!(hint.contains("'mod:rock'"), "{} {hint}", lang.code);
+            assert_eq!(hint.starts_with("Check the name"), index == 0);
+            assert_eq!(raw, error.to_string());
+            assert!(raw.contains("minecraft:stoen"));
         }
         ui_language::set(0);
     }

@@ -404,6 +404,9 @@ mod tests {
             "Status != )",
             "Status != ful",
             "Palette !contains (",
+            "Palette !contains minecraft:stoen",
+            "Biome !contains plians",
+            "!(Entities contains piig)",
             "Status != AND",
         ] {
             filter.query = query.into();

@@ -5,6 +5,7 @@ No user world or ambient player data is read. The reference JAR is optional.
 """
 import argparse
 import gzip
+import hashlib
 import io
 import os
 from pathlib import Path
@@ -169,6 +170,34 @@ def metadata_cases():
     ]
 
 
+def check_exclusions(tools, world, path):
+    invalid = [
+        "Status != )", "Status != AND", "Status != =", "Status != ful",
+        "Status != minecraft:ful", 'Status != "full,empty"', "Palette !contains (",
+        'Palette !contains "stone)"', "Palette !contains minecraft:stoen",
+        "Biome !contains plians", "Entities !contains piig", "Structures !contains vilage",
+    ]
+    for index, expr in enumerate(invalid):
+        for label, cmd in tools.items():
+            output = path / f"invalid-{label}-{index}.csv"
+            result = subprocess.run([*cmd, "-m", "select", "-w", world, "--process-threads", "1",
+                                     "-q", expr, "-o", output], capture_output=True, timeout=45)
+            assert not output.exists(), (label, expr, "published an invalid selection")
+            if label == "Java":
+                # The 2.9 CLI can report a parser error with exit code zero.
+                assert b"failed to parse query" in result.stdout, (label, expr, result)
+            else:
+                assert result.returncode and any(message in result.stderr for message in (
+                    b"Unknown filter", b"Enter a value", b"Compare one status",
+                )), (label, expr, result)
+    print(f"{len(invalid)} invalid exclusions rejected by {', '.join(tools)}")
+
+
+def fingerprint(world):
+    return {file: hashlib.sha256(file.read_bytes()).digest()
+            for file in world.rglob("*") if file.is_file()}
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Run with assertions enabled")
@@ -188,6 +217,8 @@ def main():
         mixed = path / "Mixed metadata"
         make_world(mixed, mixed_metadata)
         checks.extend((mixed, *case) for case in metadata_cases())
+        before = {folder: fingerprint(folder) for folder in (world, mixed)}
+        check_exclusions(tools, world, path)
         failures = []
         exceptions = 0
         for index, (world, expr, wanted) in enumerate(checks):
@@ -210,6 +241,7 @@ def main():
                     failures.append((label, expr, len(expected), len(found),
                                      sorted(set(expected) ^ set(found))[:4]))
             print(index + 1, expr.split()[0], len(expected), "expected", flush=True)
+        assert all(fingerprint(folder) == hashes for folder, hashes in before.items()), 'input changed'
         assert not failures, failures
         print(f"Rust matched all {len(checks)} CSVs")
         if args.jar:

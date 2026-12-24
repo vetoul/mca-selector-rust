@@ -383,7 +383,8 @@ mod tests {
         }
         assert!(Rule::parse(r#"Status = full "AND" xPos = 1"#).is_err());
         assert!(Rule::parse(r#"(Status = full ")""#).is_err());
-        Query::parse("Palette contains minecraft:and")?;
+        Rule::parse("Palette contains minecraft:and")?;
+        Query::parse("Palette contains mod:and")?;
         Query::parse("Palette contains 'contains'")?;
         Query::parse("Status != 'AND'")?;
         Ok(())

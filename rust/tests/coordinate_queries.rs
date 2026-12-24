@@ -176,6 +176,10 @@ fn incomplete_exclusions_cannot_publish_a_selection_or_an_edited_world() -> Resu
         ("delete", "Status != ful"),
         ("delete", r#"Status != "full,empty""#),
         ("delete", "Status != minecraft:ful"),
+        ("delete", "Biome !contains plians"),
+        ("delete", "Palette !contains minecraft:stoen"),
+        ("export", r#"Entities !contains "pig,piig""#),
+        ("change", "!(Structures contains vilage)"),
         ("delete", r#"Palette !contains "stone,)""#),
     ] {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_mca-selector"));
@@ -192,7 +196,7 @@ fn incomplete_exclusions_cannot_publish_a_selection_or_an_edited_world() -> Resu
         assert!(
             err.contains("Enter a value after the filter comparison")
                 || err.contains("Compare one status at a time")
-                || err.contains("Unknown filter status"),
+                || err.contains("Unknown filter "),
             "{mode} {query}: {err}"
         );
         assert!(!out.exists());

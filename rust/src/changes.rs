@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 
 #[path = "biome_edit.rs"]
 mod biome_edit;
+pub(crate) use biome_edit::known_biome;
 
 #[path = "blending.rs"]
 mod blending;

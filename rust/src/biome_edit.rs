@@ -16,6 +16,10 @@ const ADDED_BIOMES: &[(&str, i64)] = &[
     ("ice_caves", 5122),
 ];
 
+pub(crate) fn known_biome(path: &str) -> bool {
+    legacy::named_biome(path).is_some() || ADDED_BIOMES.iter().any(|&(name, _)| name == path)
+}
+
 pub(super) enum Name {
     Mapped(&'static str, i32),
     Added(&'static str, i64),

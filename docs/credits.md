@@ -12,6 +12,8 @@ The optional [game-format check](testing.md#block-edits-and-minecraft-compatibil
 
 Structure matching and the marker menu use the [Java 2.9 structure registry](https://github.com/Querz/mcaselector/blob/88884a9b41dc834189eb90a872388fb226d77985/src/main/resources/mapping/registry/structures.json) in `rust/data/structures.json` under the [upstream MIT license](../licenses/mca-selector.txt). The editor draws its own markers.
 
+The entity filter uses [Querz’s 2.9 entity list](https://github.com/Querz/mcaselector/blob/88884a9b41dc834189eb90a872388fb226d77985/src/main/resources/mapping/registry/entities.json) in `rust/data/entities.json` under the same MIT license. The block and biome filters share the editor’s existing heightmap, legacy and biome tables.
+
 The status filter uses the [2.9 generation stage names](https://github.com/Querz/mcaselector/blob/88884a9b41dc834189eb90a872388fb226d77985/src/main/resources/mapping/registry/status.json) plus `noise_biomes` and `terrain` for newer chunks.
 
 Rebuild the generated tables with `python scripts/legacy.py PATH_TO_JAVA_CHECKOUT` and `python scripts/heightmaps.py PATH_TO_JAVA_CHECKOUT` from tag 2.9. The heightmap generator includes corrections for the [26.3 motion tags](https://www.minecraft.net/en-us/article/minecraft-26-3-snapshot-1), compact block states and the 25 new blocks in [26.4](https://www.minecraft.net/en-us/article/minecraft-java-edition-26-4). We checked snapshot boundaries against [misode’s version metadata](https://github.com/misode/mcmeta/tree/summary/versions) and [block registry snapshots](https://github.com/misode/mcmeta/tree/26.4-snapshot-7-registries/block). The game-format test verifies height rules with Minecraft’s own predicates.

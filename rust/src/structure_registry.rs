@@ -48,6 +48,10 @@ static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
     }
 });
 
+pub(crate) fn known_structure(name: &str) -> bool {
+    REGISTRY.identities.contains_key(name)
+}
+
 pub(crate) fn canonical_id(name: &str) -> &str {
     REGISTRY.identities.get(name).map_or(name, String::as_str)
 }

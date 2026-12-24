@@ -3,7 +3,7 @@
 #[path = "structure_registry.rs"]
 mod registry;
 pub use registry::HiddenGroups;
-pub(crate) use registry::canonical_id;
+pub(crate) use registry::{canonical_id, known_structure};
 #[path = "structure_selection.rs"]
 mod selection;
 pub use selection::{Coverage, StructureRule, include_connected};
