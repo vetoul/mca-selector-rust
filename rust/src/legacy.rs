@@ -131,6 +131,10 @@ fn material_state(source: u16, target: u16) -> u16 {
         // Still and flowing water and lava all encode the level in the
         // entire nibble, including the high bit for falling fluid.
         (8..=11, 8..=11) => 15,
+        // Buttons use three mounting bits and one power bit. Weighted
+        // plates store a signal strength, unlike binary pressure plates.
+        (77 | 143, 77 | 143) | (147 | 148, 147 | 148) => 15,
+        (70 | 72, 70 | 72) => 1,
         (64 | 71 | 193..=197, 64 | 71 | 193..=197)
         | (96 | 167, 96 | 167)
         | (107 | 183..=187, 107 | 183..=187) => 15,

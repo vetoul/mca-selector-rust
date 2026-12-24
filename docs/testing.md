@@ -135,7 +135,9 @@ The current verifier also gives Minecraft’s player data fixer a generated 1.12
 
 Run `python scripts/validate_signs.py PATH_TO_CLI --jar PATH_TO_MCA_SELECTOR_2.9.jar` to verify 16 standing rotations, four wall directions, 12 invalid wall states, 32 extended IDs and explicit text replacement in each of two generated worlds. It checks the Java modified UTF-8 bytes of a map emoji, Chinese text and typed empty lists. On DataVersion 1343, Java 2.9 retained 0 of 16 converted sign records. Preview 17 retained all 16 and wrote valid wall directions. Java receives its own disposable copy.
 
-Run `python scripts/validate_materials.py PATH_TO_CLI` to change and restore 16,805 blocks across seven save formats. The 952 candle placements cover all 16 dyes and undyed candles, clusters of one to four, lit and unlit states, waterlogging and candles on cakes. The 256 fluid cases cover all 16 levels in both directions, including separate still and flowing IDs in 1.12.2. Each of 51 two-block plants straddles a section boundary at Y=15 and Y=16. Before the fix, Minecraft 26.4.1 read the upper half of a converted 1.13.2 lilac as another lower half. The suite checks all 102 halves after conversion and reversal.
+Run `python scripts/validate_materials.py PATH_TO_CLI` to change and restore 18,773 blocks across seven save formats. The 952 candle placements cover all 16 dyes and undyed candles, clusters of one to four, lit and unlit states, waterlogging and candles on cakes. The 256 fluid cases cover all 16 levels in both directions, including separate still and flowing IDs in 1.12.2. Each of 51 two-block plants straddles a section boundary at Y=15 and Y=16. Before the fix, Minecraft 26.4.1 read the upper half of a converted 1.13.2 lilac as another lower half. The suite checks all 102 halves after conversion and reversal.
+
+The 1,968 control positions include every vanilla button attachment and power state, both ordinary plate states and all 16 signal strengths of each weighted plate. At 1,082 powered positions the verifier checks the scheduled block ID, delay, priority and typed fields in both directions. Minecraft 26.4.1 checks the original and edited updates independently after upgrading the chunks and after saving the edit again. The test covers saved updates without running the game clock.
 
 The pillar cases check X, Y and Z placement for ten numeric materials in 1.12.2 and all 63 blocks with only an axis property in 26.4.1. The 1.12.2 case includes the bottom, upper and double forms of 16 slab materials. Each door spans two sections. Tests cover all combinations of its lower and upper states, stairs, gates, trapdoors, logs, slab heights, waterlogging, fences, panes, bars and both wall formats. They also cover every combination of legacy leaf decay flags, modern leaf persistence, distance and waterlogging, and all four directions on glazed terracotta and anvils. The verifier checks every position after each edit. Minecraft 26.4.1 also matched every edited state to its separately upgraded control after a second save.
 
@@ -148,6 +150,10 @@ With `--jar PATH_TO_MCA_SELECTOR_2.9.jar`, both programs receive the same rules 
 | 1343 · quartz to purpur pillars and hay to bone blocks | 6/6 | — | 2/6 |
 | 3465 · quartz to purpur pillars and hay to bone blocks | 6/6 | — | 0/6 |
 | 3465 · candles and candles on cakes | 14/14 | — | 0/14 |
+| 1343 · buttons and pressure plates | 30/30 | — | 3/30 |
+| 3465 · buttons and pressure plates | 42/42 | — | 0/42 |
+
+For controls in DataVersion 1343, Java 2.9 skipped the six pressed buttons and 14 weighted plates with signal levels above one. It reset the remaining ten controls to metadata zero. Three of these were already at zero.
 
 For `water=lava`, Rust retained all 16 saved levels in both formats. Java 2.9 wrote zero in DataVersion 1343 and omitted the level in 3465. Both results load as a source, matching only the original level zero. The comparison uses one direction because Java 2.9 applies numeric replacement rules in sequence. The Minecraft check also covers the reverse direction. These tests check saved states before any neighbor updates during play.
 

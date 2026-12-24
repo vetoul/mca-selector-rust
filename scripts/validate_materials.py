@@ -48,7 +48,9 @@ SLABS = {f"{name}_slab": (single, double, meta)
              (126, 125, WOODS), (182, 181, ("red_sandstone",)), (205, 204, ("purpur",)))
          for meta, name in enumerate(group)}
 FLUIDS = dict(flowing_water=8, water=9, flowing_lava=10, lava=11)
-IDS = FLUIDS | DOORS | STAIRS | GATES | HATCHES | LOGS | PILLARS | LEAVES | GLAZED | ANVILS
+CONTROLS = dict(stone_button=77, oak_button=143, stone_pressure_plate=70, oak_pressure_plate=72,
+                light_weighted_pressure_plate=147, heavy_weighted_pressure_plate=148)
+IDS = CONTROLS | FLUIDS | DOORS | STAIRS | GATES | HATCHES | LOGS | PILLARS | LEAVES | GLAZED | ANVILS
 MATERIAL_BITS = {name: i % 4 for group in (LOGS, LEAVES) for i, name in enumerate(group)}
 MATERIAL_BITS.update({name: i * 4 for i, name in enumerate(ANVILS)})
 
@@ -132,6 +134,55 @@ def named_families(version):
                               for age in ("", "exposed_", "weathered_", "oxidized_")]
 
 
+def controls(version):
+    types = ["stone", "oak"] if version == 1343 else ["stone", *WOODS]
+    if version >= 2730:
+        types.extend(("polished_blackstone", "crimson", "warped"))
+    if version >= 3465:
+        types.extend(("mangrove", "cherry", "bamboo"))
+    if version >= 4189:
+        types.append("pale_oak")
+    if version >= 5141:
+        types.append("poplar")
+    yield [f"{t}_button" for t in types]
+    yield [f"{t}_pressure_plate" for t in types]
+    yield ["light_weighted_pressure_plate", "heavy_weighted_pressure_plate"]
+
+
+def control_states(version):
+    buttons, plates, weighted = controls(version)
+    for name in buttons:
+        if version == 1343:
+            for facing, pressed in product(range(6), (0, 8)):
+                yield name, {}, facing | pressed
+        else:
+            for face, facing, powered in product(("floor", "wall", "ceiling"), FACING, ("true", "false")):
+                yield name, dict(face=face, facing=facing, powered=powered), 0
+    for name, pressed in product(plates, range(2)):
+        yield name, dict(powered=flag(pressed)), pressed
+    for name, power in product(weighted, range(16)):
+        yield name, dict(power=str(power)), power
+
+
+def scheduled_controls(version, entries, mapping):
+    # The tick names in a 1.12.2 world predate the oak prefix.
+    ticks = n.List[n.Compound]()
+    for (x, y, z), name, props, meta in entries:
+        if not name.endswith(("_button", "_pressure_plate")):
+            continue
+        if version == 1343:
+            on = meta & 8 if name.endswith("_button") else meta
+        else:
+            on = props.get("powered") == "true" or int(props.get("power", 0))
+        if on:
+            target = mapping.get(name, name)
+            if version == 1343:
+                target = target.replace("oak_", "wooden_")
+            ticks.append(n.Compound(i=n.String("minecraft:" + target), x=n.Int(x), y=n.Int(y), z=n.Int(z),
+                                    t=n.Int(len(ticks) + 1), p=n.Int(len(ticks) % 7 - 3)))
+    return ticks
+
+
 def candles(version):
     if version >= 2730:
         for block in ("candle", "candle_cake"):
@@ -205,6 +256,8 @@ def layout(version):
                 slot += 1
 
     if version == 1343:
+        for i, (name, props, bits) in enumerate(control_states(version)):
+            yield (i % 16, 36, i // 16), name, props, bits
         for i, (name, props, bits) in enumerate(placements(version)):
             yield (i % 16, 33, i // 16), name, props, bits
         for z, name in enumerate(FLUIDS):
@@ -218,6 +271,7 @@ def layout(version):
     # Distribute unique states so every section still has an eight-bit palette.
     states = list(connected_states(version))
     states.extend(candle_states(version))
+    states.extend((name, props) for name, props, _ in control_states(version))
     states.extend((fluid, dict(level=str(level))) for fluid in ("water", "lava") for level in range(16))
     states.extend((name, dict(axis=axis)) for name in pillars(version) if name not in LOGS for axis in "yxz")
     states.extend((name, props) for name, props, _ in placements(version))
@@ -273,7 +327,7 @@ def make_section(version, y, mapping, entries):
 def replacements(version):
     rules = {}
     for group in (DOORS, STAIRS, GATES, HATCHES, LOGS, leaves(version), GLAZED, ANVILS,
-                  *named_families(version), *candles(version)):
+                  *named_families(version), *candles(version), *controls(version)):
         names = list(group)
         rules.update(zip(names, names[1:] + names[:1]))
     if version == 1343:
@@ -296,6 +350,7 @@ def materials(version):
     sections = n.List([make_section(version, y, {}, entries) for y in ys])
     body = n.Compound(xPos=n.Int(0), zPos=n.Int(0))
     body["status" if version >= 5116 else "Status"] = n.String("minecraft:full" if version >= 2800 else "full")
+    body["TileTicks" if version < 2800 else "block_ticks"] = scheduled_controls(version, entries, {})
     if version < 2800:
         body.update(Sections=sections, TileEntities=n.List[n.Compound]())
         body = n.Compound(Level=body)
@@ -318,7 +373,7 @@ def materials(version):
         check_props = version != 1343 or "type" in props or "axis" in props or name in DOUBLE_PLANTS or name in FLUIDS
         before[pos] = (upgraded(name), props if check_props else {})
         after[pos] = (upgraded(rules[name]), before[pos][1])
-    expected = {1343: 942, 1631: 1912, 2230: 1912, 2730: 2734, 3465: 2946, 4189: 2986, 5141: 3373}
+    expected = {1343: 1002, 1631: 2126, 2230: 2126, 2730: 3026, 3465: 3316, 4189: 3382, 5141: 3795}
     assert len(before) == len(entries) == expected[version], (version, len(before), len(entries))
     return bytes(fixture(buf.getvalue(), 0, 0)), rules, before, after
 
@@ -351,6 +406,9 @@ def verify(exe, root, version):
                 if len(different):
                     i = different[0]
                     raise AssertionError((version, label, y, i, got[i], want[i]))
+        ticks = body["TileTicks" if version < 2800 else "block_ticks"]
+        wanted = scheduled_controls(version, entries, expected)
+        assert canonical(ticks) == canonical(wanted), (version, label, len(ticks), len(wanted))
         world = dst
     assert (root / "source" / REGION).read_bytes() == source
     print(f"DataVersion {version} changed and restored {len(before)} blocks across {len(sections)} sections")
@@ -427,7 +485,9 @@ def public_region(exe, root, fixture_path, digest, region):
 def compare_materials(exe, root, jar, version):
     """Run identical rules on two disposable copies. Java edits its input in place."""
     original, _, before, _ = materials(version)
-    rules = {"oak_door": "birch_door", "oak_leaves": "acacia_leaves",
+    rules = {"stone_button": "oak_button", "oak_pressure_plate": "stone_pressure_plate",
+             "light_weighted_pressure_plate": "heavy_weighted_pressure_plate",
+             "oak_door": "birch_door", "oak_leaves": "acacia_leaves",
              "quartz_pillar": "purpur_pillar", "hay_block": "bone_block",
              "water": "lava",
              "white_glazed_terracotta": "red_glazed_terracotta", "damaged_anvil": "anvil"}
@@ -467,8 +527,17 @@ def compare_materials(exe, root, jar, version):
             if version == 1343:
                 # For both pillar targets layout's axis bits match their
                 # stored metadata, even when the source is quartz.
-                assert int(section["Blocks"][i]) & 255 == IDS[rules[name]]
-                matches = (int(section["Data"][i // 2]) >> (4 * (i % 2))) & 15 == meta
+                block = int(section["Blocks"][i]) & 255
+                bits = (int(section["Data"][i // 2]) >> (4 * (i % 2))) & 15
+                # The Java 2.9 numeric table skips pressed buttons and
+                # signal levels above one. Check those exact omissions.
+                skipped = app == "Java" and ((name == "stone_button" and meta >= 8)
+                                             or (name == "light_weighted_pressure_plate" and meta > 1))
+                if skipped:
+                    assert (block, bits) == (IDS[name], meta)
+                else:
+                    assert block == IDS[rules[name]], (app, name, meta, block)
+                matches = not skipped and bits == meta
             else:
                 state = json.loads(section[i])
                 assert state["Name"] == "minecraft:" + rules[name], (app, version, pos, state)
@@ -478,7 +547,7 @@ def compare_materials(exe, root, jar, version):
         assert counts["oak_door"] == 64
         assert counts["quartz_pillar"] == counts["hay_block"] == 3
         assert counts["water"] == 16
-        assert sum(counts.values()) == (98 if version == 1343 else 529)
+        assert sum(counts.values()) == (128 if version == 1343 else 571)
         print(f"{app} {version} retained properties: " +
               ", ".join(f"{name} {kept[name]}/{count}" for name, count in counts.items()))
         if app == "Rust":

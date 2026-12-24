@@ -253,8 +253,31 @@ class VanillaCheck {
         return states;
     }
 
+    private record Delay(int ticks, int priority) {}
+
+    private static Map<BlockPos, Delay> controlTicks(SerializableChunkData chunk, Map<BlockPos, BlockState> states) {
+        Map<BlockPos, Delay> ticks = new HashMap<>();
+        for (var tick : chunk.packedTicks().blocks()) {
+            var pos = tick.pos();
+            check(states.containsKey(pos) && states.get(pos).is(tick.type()), "Tick target " + tick);
+            check(ticks.put(pos, new Delay(tick.delay(), tick.priority().getValue())) == null, pos);
+        }
+        for (var entry : states.entrySet()) {
+            var state = entry.getValue();
+            String name = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
+            if (name.endsWith("_button") || name.endsWith("_pressure_plate")) {
+                var props = properties(state);
+                boolean active = "true".equals(props.get("powered")) || !"0".equals(props.getOrDefault("power", "0"));
+                check(active == ticks.containsKey(entry.getKey()), "Expected tick=" + active + " for " + entry);
+            }
+        }
+        return ticks;
+    }
+
     private void verifyMaterials(Path root) throws IOException {
-        var control = states(root.resolve("before.tsv"), read(root.resolve("control"), true));
+        var original = read(root.resolve("control"), true);
+        var control = states(root.resolve("before.tsv"), original);
+        var updates = controlTicks(original, control);
         var expected = root.resolve("after.tsv");
         var chunk = read(root.resolve("edited/region"), true);
         var edited = states(expected, chunk);
@@ -269,8 +292,12 @@ class VanillaCheck {
         try (var file = region(resaved); var output = file.getChunkDataOutputStream(origin)) {
             NbtIo.write(chunk.write(), output);
         }
-        check(edited.equals(states(expected, read(resaved, false))), root);
-        System.out.println("Verified " + root + " with " + edited.size() + " material changes and a second save");
+        var reloaded = read(resaved, false);
+        check(edited.equals(states(expected, reloaded)), root);
+        check(updates.equals(controlTicks(chunk, edited)), root + " edited control ticks");
+        check(updates.equals(controlTicks(reloaded, edited)), root + " resaved control ticks");
+        System.out.println("Verified " + root + " with " + edited.size() + " material changes and a second save, "
+                + updates.size() + " control ticks");
     }
 
     private Map<BlockPos, CompoundTag> inspect(Path expected, SerializableChunkData chunk, int version)

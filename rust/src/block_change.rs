@@ -131,6 +131,7 @@ impl BlockChange {
         let candle = |id: &str| id == "minecraft:candle" || id.ends_with("_candle");
         let cake = |id: &str| id == "minecraft:candle_cake" || id.ends_with("_candle_cake");
         if ((pillar(from) && pillar(to))
+            || super::control_ticks::compatible(from, to)
             || (candle(from) && candle(to))
             || (cake(from) && cake(to))
             || [
@@ -299,6 +300,17 @@ mod tests {
             ("minecraft:oak_log", "mod:quartz_pillar"),
             ("minecraft:crimson_stem", "minecraft:melon_stem"),
             ("minecraft:basalt", "minecraft:smooth_basalt"),
+            ("minecraft:oak_button", "minecraft:oak_pressure_plate"),
+            ("minecraft:oak_button", "mod:stone_button"),
+            ("minecraft:fake_button", "minecraft:stone_button"),
+            (
+                "minecraft:stone_pressure_plate",
+                "minecraft:heavy_weighted_pressure_plate",
+            ),
+            (
+                "minecraft:light_weighted_pressure_plate",
+                "minecraft:oak_pressure_plate",
+            ),
             ("minecraft:candle", "minecraft:blue_candle_cake"),
             ("minecraft:red_candle_cake", "minecraft:red_candle"),
             ("minecraft:blue_candle_cake", "minecraft:cake"),
@@ -363,6 +375,15 @@ mod tests {
         for (a, b) in [
             ("oak_slab", "petrified_oak_slab"),
             ("oak_log", "quartz_pillar"),
+            ("oak_button", "stone_button"),
+            (
+                "crimson_pressure_plate",
+                "polished_blackstone_pressure_plate",
+            ),
+            (
+                "heavy_weighted_pressure_plate",
+                "light_weighted_pressure_plate",
+            ),
             ("candle", "red_candle"),
             ("blue_candle", "white_candle"),
             ("candle_cake", "red_candle_cake"),

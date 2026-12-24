@@ -89,6 +89,8 @@ mod block_change;
 use block_change::BlockChange;
 #[path = "chest_changes.rs"]
 mod chest_changes;
+#[path = "control_ticks.rs"]
+mod control_ticks;
 use chest_changes::ChestChanges;
 
 struct Target {
@@ -139,6 +141,7 @@ struct NumericRules {
 pub(crate) struct Replacements {
     named: HashMap<String, Arc<Target>>,
     numeric: OnceLock<Option<NumericRules>>,
+    changes_controls: bool,
 }
 
 impl Replacements {
@@ -203,6 +206,9 @@ impl Replacements {
             );
         }
         Ok(Self {
+            changes_controls: rules.iter().any(|(source, target)| {
+                target.props.is_none() && control_ticks::compatible(source, &target.name)
+            }),
             named: rules,
             numeric: OnceLock::new(),
         })
@@ -214,8 +220,8 @@ struct Pending {
     edges: crate::legacy::PlantEdges,
     tiles: Tiles,
     update_tiles: HashMap<(i32, usize), Variant>,
-    // Compatible changes keep the original block entity, but still
-    // invalidate lighting and scheduled ticks.
+    control_ticks: control_ticks::ControlTicks,
+    // Compatible changes keep the original block entity.
     preserve_entities: Affected,
     chests: ChestChanges,
     affected: Affected,
@@ -299,6 +305,7 @@ impl Replacements {
         )?;
         ensure!((0..16).contains(&y), "legacy section outside world height");
         let rules = self.numeric_rules()?;
+        work.control_ticks.numeric(y, &section, rules);
         let mut changes = None;
         let mut mask = [0u64; 64];
         let mut preserve_entities = [0u64; 64];
@@ -460,6 +467,7 @@ impl Replacements {
         if rules.iter().all(Option::is_none) {
             return Ok(None);
         }
+        work.control_ticks.named(y, &states, &rules)?;
         let strings = states.palette[0].as_str().is_some();
         let fmt = if strings
             && !rules
@@ -596,6 +604,9 @@ impl Replacements {
             tiles: Tiles::read(t, version)?,
             ..Pending::default()
         };
+        if self.changes_controls {
+            work.control_ticks = control_ticks::ControlTicks::read(t, chunk);
+        }
         let section_key = if t.contains_key("sections") {
             "sections"
         } else {
@@ -842,6 +853,9 @@ impl Pending {
                         return true;
                     }
                     let i = ((y & 15) * 256 + (z & 15) * 16 + (x & 15)) as usize;
+                    if matches!(key, "block_ticks" | "TileTicks") {
+                        return self.control_ticks.redirect(y >> 4, i, rec);
+                    }
                     if matches!(key, "block_entities" | "TileEntities")
                         && self.preserve_entities.hit(chunk, x, y, z)
                     {

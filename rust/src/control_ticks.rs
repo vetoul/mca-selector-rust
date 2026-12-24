@@ -1,0 +1,244 @@
+//! A powered button or plate needs its scheduled release after a material
+//! change. Index only positions with saved block ticks. Verify the actual
+//! source block before redirecting a tick, even for simultaneous swaps.
+use super::{BlockChange, NumericRules, Point, States, Tags, Target, get, name};
+use crate::legacy;
+use anyhow::Result;
+use fastnbt::Value;
+use std::{collections::HashMap, sync::Arc};
+
+#[derive(PartialEq)]
+enum Kind {
+    Button,
+    Plate,
+    Weighted,
+}
+
+fn kind(id: &str) -> Option<Kind> {
+    if id.ends_with("_button") {
+        Some(Kind::Button)
+    } else if id.ends_with("_weighted_pressure_plate") {
+        Some(Kind::Weighted)
+    } else if id.ends_with("_pressure_plate") {
+        Some(Kind::Plate)
+    } else {
+        None
+    }
+}
+
+pub(super) fn compatible(from: &str, to: &str) -> bool {
+    kind(from).is_some_and(|group| Some(group) == kind(to))
+}
+
+enum Change {
+    Named { from: Box<str>, to: Arc<Target> },
+    Numeric { from: u16, to: u16 },
+}
+
+// Before flattening the registry used wooden_ instead of oak_.
+fn old_name(id: u16) -> Option<&'static str> {
+    Some(match id {
+        70 => "stone_pressure_plate",
+        72 => "wooden_pressure_plate",
+        77 => "stone_button",
+        143 => "wooden_button",
+        147 => "light_weighted_pressure_plate",
+        148 => "heavy_weighted_pressure_plate",
+        _ => return None,
+    })
+}
+
+#[derive(Default)]
+pub(super) struct ControlTicks(HashMap<i32, HashMap<usize, Option<Change>>>);
+
+impl ControlTicks {
+    pub fn read(t: &Tags, chunk: Point) -> Self {
+        let mut ticks = Self::default();
+        for key in ["TileTicks", "block_ticks"] {
+            let Some(Value::List(records)) = t.get(key) else {
+                continue;
+            };
+            for record in records {
+                match get(record, "i") {
+                    Some(Value::String(id)) if kind(id).is_some() => {}
+                    Some(Value::Int(id))
+                        if u16::try_from(*id).ok().and_then(old_name).is_some() => {}
+                    _ => continue,
+                }
+                let coord = |k| i32::try_from(get(record, k)?.as_i64()?).ok();
+                let (Some(x), Some(y), Some(z)) = (coord("x"), coord("y"), coord("z")) else {
+                    continue;
+                };
+                if (x >> 4, z >> 4) == chunk {
+                    let i = ((y & 15) * 256 + (z & 15) * 16 + (x & 15)) as usize;
+                    ticks.0.entry(y >> 4).or_default().insert(i, None);
+                }
+            }
+        }
+        ticks
+    }
+
+    pub fn named(
+        &mut self,
+        y: i32,
+        states: &States<'_>,
+        rules: &[Option<(&Arc<Target>, bool)>],
+    ) -> Result<()> {
+        if let Some(slots) = self.0.get_mut(&y) {
+            for (&i, change) in slots {
+                let old = states.index(i)?;
+                if let Some((rule, _)) = rules[old]
+                    && rule.change == BlockChange::Material
+                    && rule.props.is_none()
+                    && kind(&rule.name).is_some()
+                    && let Some(from) = name(&states.palette[old])
+                {
+                    *change = Some(Change::Named {
+                        from: from.into(),
+                        to: rule.clone(),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn numeric(&mut self, y: i32, section: &legacy::Section<'_>, rules: &NumericRules) {
+        if let Some(slots) = self.0.get_mut(&y) {
+            for (&i, change) in slots {
+                let state = section.state(i);
+                let from = state >> 4;
+                if let Some(source) = old_name(from)
+                    && let Some(rule) = rules.states.get(state as usize).and_then(Option::as_ref)
+                    && let Some(to) = rule.state.map(|s| s >> 4)
+                    && old_name(to).is_some_and(|target| compatible(source, target))
+                {
+                    *change = Some(Change::Numeric { from, to });
+                }
+            }
+        }
+    }
+
+    pub fn redirect(&self, section: i32, slot: usize, tick: &mut Value) -> bool {
+        let Some(Some(change)) = self.0.get(&section).and_then(|slots| slots.get(&slot)) else {
+            return false;
+        };
+        let Value::Compound(tags) = tick else {
+            return false;
+        };
+        match (change, tags.get_mut("i")) {
+            (Change::Numeric { from, to }, Some(Value::Int(id))) if *id == i32::from(*from) => {
+                *id = i32::from(*to);
+            }
+            (Change::Numeric { from, to }, Some(Value::String(id))) => {
+                if legacy::variants(id)
+                    .first()
+                    .is_none_or(|state| state >> 4 != *from)
+                {
+                    return false;
+                }
+                let Some(target) = old_name(*to) else {
+                    return false;
+                };
+                *id = format!("minecraft:{target}");
+            }
+            (Change::Named { from, to }, Some(Value::String(id)))
+                if id.strip_prefix("minecraft:").unwrap_or(id)
+                    == from.strip_prefix("minecraft:").unwrap_or(from) =>
+            {
+                id.clone_from(&to.name);
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Records, Replacements};
+    use super::*;
+    use fastnbt::{ByteArray, nbt};
+
+    #[test]
+    fn only_the_original_control_can_redirect_a_tick() -> Result<()> {
+        let tick = |id: &str| nbt!({"i":id,"x":-1,"y":-1,"z":15,"t":11,"p":-2,"custom":13i64});
+        let neighbor = nbt!({"i":"minecraft:oak_button","x":0,"y":-1,"z":15,"t":2,"p":1});
+        let Value::Compound(mut body) = nbt!({
+            "sections":[{"Y":-1i8,"block_states":{"palette":[{
+                "Name":"minecraft:oak_button","Properties":{"face":"wall","facing":"east","powered":"true"}
+            }]}}],
+            "block_ticks":[tick("minecraft:stone_button"),tick("oak_button"),tick("mod:oak_button"),neighbor.clone()],
+            "fluid_ticks":[tick("minecraft:water")]
+        }) else {
+            unreachable!()
+        };
+        let swap = Replacements::parse("oak_button=stone_button,stone_button=oak_button")?;
+        assert!(swap.replace(
+            &mut body,
+            3465,
+            (-1, 0),
+            false,
+            &mut Records::default(),
+            None
+        )?);
+        assert_eq!(
+            body["block_ticks"],
+            nbt!([tick("minecraft:stone_button"), neighbor.clone()])
+        );
+        assert_eq!(body["fluid_ticks"], nbt!([]));
+        let explicit = Replacements::parse(
+            r#"stone_button={Name:"minecraft:oak_button",Properties:{powered:"false"}}"#,
+        )?;
+        assert!(explicit.replace(
+            &mut body,
+            3465,
+            (-1, 0),
+            false,
+            &mut Records::default(),
+            None
+        )?);
+        assert_eq!(body["block_ticks"], nbt!([neighbor]));
+        Ok(())
+    }
+
+    #[test]
+    fn numeric_ticks_respect_aliases_integer_ids_and_extended_blocks() -> Result<()> {
+        let mut blocks = vec![0i8; 4096];
+        blocks[..4].copy_from_slice(&[77, 143u8 as i8, 77, 147u8 as i8]);
+        let mut data = vec![0i8; 2048];
+        data[..2].copy_from_slice(&[0xadu8 as i8, 0xfbu8 as i8]);
+        let mut add = vec![0i8; 2048];
+        add[1] = 1;
+        let array = |v| Value::ByteArray(ByteArray::new(v));
+        let tick = |x: i32, id: Value| nbt!({"x":x,"y":0,"z":0,"i":id,"t":4,"p":1});
+        let extended = tick(2, Value::Int(77));
+        let Value::Compound(mut body) = nbt!({
+            "Sections":[{"Y":0i8,"Blocks":array(blocks.clone()),"Data":array(data.clone()),"Add":array(add.clone())}],
+            "TileTicks":[tick(0,Value::String("stone_button".into())),tick(0,Value::Int(143)),
+                tick(1,Value::Int(143)),extended.clone(),tick(3,Value::String("minecraft:light_weighted_pressure_plate".into()))]
+        }) else {
+            unreachable!()
+        };
+        let edits = Replacements::parse(
+            "stone_button=wooden_button,oak_button=stone_button,light_weighted_pressure_plate=stone_pressure_plate",
+        )?;
+        assert!(edits.replace(&mut body, 1343, (0, 0), true, &mut Records::default(), None)?);
+        blocks.swap(0, 1);
+        blocks[3] = 70;
+        data[1] = 11;
+        assert_eq!(
+            body["Sections"],
+            nbt!([{"Y":0i8,"Blocks":array(blocks),"Data":array(data),"Add":array(add)}])
+        );
+        assert_eq!(
+            body["TileTicks"],
+            nbt!([
+                tick(0, Value::String("minecraft:wooden_button".into())),
+                tick(1, Value::Int(77)),
+                extended
+            ])
+        );
+        Ok(())
+    }
+}
