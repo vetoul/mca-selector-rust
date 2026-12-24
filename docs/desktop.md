@@ -151,7 +151,7 @@ Before trimming, choose **Options → Deselect partial structures** to keep a st
 
 During a scan, the status bar shows the current operation and how many regions have been checked. **Linking structures** means all regions have been read and the editor is following the links between them. Press **Esc** to discard the pending result.
 
-To select a precise area, choose **Rectangle** in the filter builder or enter `Rectangle contains -53;-51;46;48` in the development build. This selects generated chunks from X −53 to 46 and Z −51 to 48, including both edges. Use chunk coordinates for opposite corners. Add `AND Status = full` to keep completed chunks. The rectangle follows the map even when a chunk stores incorrect coordinates. Use `xPos` and `zPos` to check the stored values themselves.
+To select a precise area, choose **Rectangle** in the filter builder or enter `Rectangle contains -53;-51;46;48`. This selects generated chunks from X −53 to 46 and Z −51 to 48, including both edges. Use chunk coordinates for opposite corners. Add `AND Status = full` to keep completed chunks. The rectangle follows the map even when a chunk stores incorrect coordinates. Use `xPos` and `zPos` to check the stored values themselves.
 
 To compare generation stages, run `Status = full` across the dimension. Try `Status = noise_biomes` or `Status != full` next. These can reuse the same index. For the exact spelling stored in NBT, use `Status = "'full'"` or `Status = "'minecraft:full'"`. Both spellings of built-in stages share the same index. Queries for custom names read chunks directly.
 
@@ -252,7 +252,7 @@ Select one existing terrain chunk to see its coordinates and stored values for t
 
 Under **Save edited copy**, choose **Selection only** to edit the selected coordinates. Pressing Enter in the command box always uses this scope. Choose **Whole dimension** to apply the same changes across the open dimension, even with nothing selected. This includes applicable entity and POI records at positions without terrain. The save dialog shows the scope and dimension. Pick a new output folder. Both options keep your selection and copy other dimensions unchanged.
 
-**Check copies edited with Preview 19 or earlier.** If you replaced materials, edited modded palettes or cleared sections, [check the affected edits](cli.md#field-changes-and-compaction). Repeat them from an untouched backup. Preview 20 cannot recover missing data from the edited copy.
+**Upgrading from Preview 20 or earlier?** Check [filters](cli.md#filters-and-selection-files) and [affected edits](cli.md#field-changes-and-compaction) against your backup. If you find unintended changes, start again from a fresh copy of the backup. A new version cannot restore lost data.
 
 **Check chest and door conversions made in Preview 18.** Converting between regular and trapped chests emptied the edited chests. Changing door materials could break the doors. Preview 19 preserves inventories and door halves. If you used either conversion in an older build, repeat the edit from a backup. Select both chunks of a double chest that spans a chunk boundary.
 
