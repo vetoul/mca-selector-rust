@@ -132,6 +132,24 @@ def named_families(version):
                               for age in ("", "exposed_", "weathered_", "oxidized_")]
 
 
+def candles(version):
+    if version >= 2730:
+        for block in ("candle", "candle_cake"):
+            yield [block] + [f"{color}_{block}" for color in COLORS]
+
+
+def candle_states(version):
+    for group in candles(version):
+        for name in group:
+            if name.endswith("_cake"):
+                for lit in ("false", "true"):
+                    yield name, dict(lit=lit)
+            else:
+                for count in range(1, 5):
+                    for lit, wet in ((False, False), (True, False), (False, True)):
+                        yield name, dict(candles=str(count), lit=flag(lit), waterlogged=flag(wet))
+
+
 def connected_states(version):
     # Before 1.16 a wall side was a boolean. Minecraft upgrades true to low.
     boolean = ("false", "true")
@@ -199,6 +217,7 @@ def layout(version):
         return
     # Distribute unique states so every section still has an eight-bit palette.
     states = list(connected_states(version))
+    states.extend(candle_states(version))
     states.extend((fluid, dict(level=str(level))) for fluid in ("water", "lava") for level in range(16))
     states.extend((name, dict(axis=axis)) for name in pillars(version) if name not in LOGS for axis in "yxz")
     states.extend((name, props) for name, props, _ in placements(version))
@@ -253,7 +272,8 @@ def make_section(version, y, mapping, entries):
 
 def replacements(version):
     rules = {}
-    for group in (DOORS, STAIRS, GATES, HATCHES, LOGS, leaves(version), GLAZED, ANVILS, *named_families(version)):
+    for group in (DOORS, STAIRS, GATES, HATCHES, LOGS, leaves(version), GLAZED, ANVILS,
+                  *named_families(version), *candles(version)):
         names = list(group)
         rules.update(zip(names, names[1:] + names[:1]))
     if version == 1343:
@@ -298,7 +318,7 @@ def materials(version):
         check_props = version != 1343 or "type" in props or "axis" in props or name in DOUBLE_PLANTS or name in FLUIDS
         before[pos] = (upgraded(name), props if check_props else {})
         after[pos] = (upgraded(rules[name]), before[pos][1])
-    expected = {1343: 942, 1631: 1912, 2230: 1912, 2730: 2496, 3465: 2708, 4189: 2748, 5141: 3135}
+    expected = {1343: 942, 1631: 1912, 2230: 1912, 2730: 2734, 3465: 2946, 4189: 2986, 5141: 3373}
     assert len(before) == len(entries) == expected[version], (version, len(before), len(entries))
     return bytes(fixture(buf.getvalue(), 0, 0)), rules, before, after
 
@@ -414,7 +434,8 @@ def compare_materials(exe, root, jar, version):
     # Java 2.9 applies numeric rules in sequence. Use one direction for
     # both programs here. The independent round trip tests both directions.
     if version == 3465:
-        rules.update(oak_slab="birch_slab", oak_fence="spruce_fence",
+        rules.update(candle="blue_candle", red_candle_cake="candle_cake",
+                     oak_slab="birch_slab", oak_fence="spruce_fence",
                      glass_pane="blue_stained_glass_pane", cobblestone_wall="mossy_cobblestone_wall")
     changes = ",".join(f"{a}={b}" for a, b in rules.items())
     fields = f'ReplaceBlocks="{changes}"'
@@ -457,7 +478,7 @@ def compare_materials(exe, root, jar, version):
         assert counts["oak_door"] == 64
         assert counts["quartz_pillar"] == counts["hay_block"] == 3
         assert counts["water"] == 16
-        assert sum(counts.values()) == (98 if version == 1343 else 515)
+        assert sum(counts.values()) == (98 if version == 1343 else 529)
         print(f"{app} {version} retained properties: " +
               ", ".join(f"{name} {kept[name]}/{count}" for name, count in counts.items()))
         if app == "Rust":

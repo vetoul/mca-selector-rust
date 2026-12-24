@@ -126,7 +126,13 @@ impl BlockChange {
         if (anvil(from) && anvil(to)) || (double_plant(from) && double_plant(to)) {
             return Self::Material;
         }
+        // A candle on a cake carries only the flame. It cannot inherit
+        // a cluster's count or waterlogging, even for the same dye.
+        let candle = |id: &str| id == "minecraft:candle" || id.ends_with("_candle");
+        let cake = |id: &str| id == "minecraft:candle_cake" || id.ends_with("_candle_cake");
         if ((pillar(from) && pillar(to))
+            || (candle(from) && candle(to))
+            || (cake(from) && cake(to))
             || [
                 "_door",
                 "_trapdoor",
@@ -293,6 +299,11 @@ mod tests {
             ("minecraft:oak_log", "mod:quartz_pillar"),
             ("minecraft:crimson_stem", "minecraft:melon_stem"),
             ("minecraft:basalt", "minecraft:smooth_basalt"),
+            ("minecraft:candle", "minecraft:blue_candle_cake"),
+            ("minecraft:red_candle_cake", "minecraft:red_candle"),
+            ("minecraft:blue_candle_cake", "minecraft:cake"),
+            ("minecraft:red_candle", "minecraft:fake_candle"),
+            ("mod:blue_candle", "minecraft:yellow_candle"),
             ("minecraft:water", "mod:lava"),
             ("minecraft:water", "minecraft:water_cauldron"),
             ("minecraft:lava_cauldron", "minecraft:lava"),
@@ -352,6 +363,10 @@ mod tests {
         for (a, b) in [
             ("oak_slab", "petrified_oak_slab"),
             ("oak_log", "quartz_pillar"),
+            ("candle", "red_candle"),
+            ("blue_candle", "white_candle"),
+            ("candle_cake", "red_candle_cake"),
+            ("blue_candle_cake", "green_candle_cake"),
             ("water", "lava"),
             ("lilac", "peony"),
             ("large_fern", "pitcher_plant"),
