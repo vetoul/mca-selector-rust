@@ -6,6 +6,27 @@ On Windows, the PowerShell benchmarks now read [peak working set](https://learn.
 
 The current `benchmark.ps1` passes both `-Threads` and `-WriteThreads` to each program in every mode. Earlier versions set the writer count for field edits and chunk exports. Selection and image tests used the applications’ defaults, both four writers on this PC.
 
+## Editing large block palettes after Preview 22
+
+The [updated editor](https://github.com/vetoul/mca-selector-rust/commit/7c042447c70eb7d5e3f247f0ce8fff100747504a) moves unchanged block states into the new palette once every packed index passes validation. This avoids copying each retained property. The [previous build](https://github.com/vetoul/mca-selector-rust/commit/cc7bee816bf448d51539c2df647ef96f4afaa443) already preserved the same values.
+
+| Workload | Updated Rust | Previous Rust | Java 2.9 |
+| --- | ---: | ---: | ---: |
+| 64 chunks with buttons, plates and candles | 1,856 ms / 17.79 MiB | 2,013 ms / 17.79 MiB | 33,339 ms / 969.96 MiB |
+| 64 chunks with 973 states per section | 569 ms / 10.99 MiB | 683 ms / 10.87 MiB | 2,358 ms / 429.87 MiB |
+| One section with 973 states | 42.1 ms / 9.56 MiB | 38.2 ms / 9.70 MiB | 1,556 ms / 166.28 MiB |
+| One section with 4,094 states | 57.5 ms / 14.29 MiB | 60.3 ms / 14.36 MiB | 1,637 ms / 174.13 MiB |
+
+Each cell shows median time and median peak working set on the same Windows PC. Each program had one warmup and six measured runs in rotating order, with one processing thread and one writer. Inputs were identical temporary copies. Times include startup and writing. The single 973-state edit was slower in the new build. Across 64 chunks it took 17% less time. Peak memory changed little between Rust builds.
+
+The [controls test](#buttons-pressure-plates-and-candles-after-preview-22) found 3,584 complete states and 1,792 matching updates in both Rust outputs. Java wrote each material name but omitted its properties. The [palette test](https://github.com/vetoul/mca-selector-rust/blob/f0aa9e20d39cfd840e9d99bc7604200e62ce9c28/scripts/benchmark_palettes.py) replaced stone with dirt and checked every position, including 262,144 positions per 64-chunk run. All timed palette runs passed. Two additional inputs used 1,297 and 4,096 states. Both Rust builds passed. The Java outputs had four incorrect positions and an out-of-range index respectively. These cases are excluded from timings.
+
+```powershell
+python scripts/benchmark_palettes.py $before $after $jar palettes.csv
+python scripts/benchmark_palettes.py $before $after $jar wire.csv --case wire --chunks 64
+python scripts/benchmark_controls.py $after $jar controls.csv --previous $before --chunks 64 --cycles 2
+```
+
 ## Buttons, pressure plates and candles after Preview 22
 
 A [generated region](https://github.com/vetoul/mca-selector-rust/blob/3d829a322660929606bff91c065673927ac66781/scripts/benchmark_controls.py) contains 64 Java Edition 1.20.1 chunks with dense palettes. Each command changed the same 3,584 blocks. The checks require each target name, then count exact saved properties and existing scheduled updates that point to the new material with the original position, delay and priority.
