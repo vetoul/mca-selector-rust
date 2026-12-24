@@ -6,6 +6,24 @@ On Windows, the PowerShell benchmarks now read [peak working set](https://learn.
 
 The current `benchmark.ps1` passes both `-Threads` and `-WriteThreads` to each program in every mode. Earlier versions set the writer count for field edits and chunk exports. Selection and image tests used the applications’ defaults, both four writers on this PC.
 
+## Buttons, pressure plates and candles after Preview 22
+
+A [generated region](../scripts/benchmark_controls.py) contains 64 Java Edition 1.20.1 chunks with dense palettes. Each command changed the same 3,584 blocks. The checks require each target name, then count exact saved properties and existing scheduled updates that point to the new material with the original position, delay and priority.
+
+| Windows x64 build | Median time | Median peak working set | Complete states | Matching updates |
+| --- | ---: | ---: | ---: | ---: |
+| Java 2.9 | 33,143 ms | 968.79 MiB | 0 | 0 |
+| Preview 22 | 2,021 ms | 17.72 MiB | 0 | 0 |
+| [Rust development build](https://github.com/vetoul/mca-selector-rust/commit/cc7bee816bf448d51539c2df647ef96f4afaa443) | 2,004 ms | 17.92 MiB | 3,584 | 1,792 |
+
+The first two builds omitted the properties. Minecraft defaults can happen to match some original values. This test counts explicit saved data before gameplay. The development build also preserved every unrelated block update. Separate [game tests](testing.md#block-edits-and-minecraft-compatibility) check the states after Minecraft reads and saves the chunks.
+
+Each process used one processing thread and one writer on the same i9-14900K PC. Java 2.9 ran on JDK 24.0.2 with a 2 GiB heap limit. Every trial began with an identical temporary copy. Java edited that copy in place and Rust wrote a new world. Times include launch and writing, and exclude input preparation and output checks. After one warmup each, we rotated the starting program over six measured runs per build. The small timing difference between the Rust builds is within the observed variation.
+
+```powershell
+python scripts/benchmark_controls.py $after $jar controls.csv --previous $before --chunks 64 --cycles 2
+```
+
 ## Finding border chunks after Preview 20
 
 The `Border = 3` filter selected the 1,016 non-corner edge chunks of a 256 × 256 square. The new scan uses region headers to skip fully surrounded chunks when both possible border values give the same result for the complete filter.
