@@ -268,7 +268,9 @@ Under **Save edited copy**, choose **Selection only** to edit the selected coord
 
 **Check copies made with ReplaceBlocks in preview 16 or earlier.** Recoloring shulker boxes could empty them. Changing a sign’s wood or mount could erase text. Check banner patterns, bed halves and player heads after similar changes. Preview 17 protects these [conversions](cli.md#field-changes-and-compaction). Restore missing data from a backup.
 
-For worlds saved before 1.13, check the [numeric block rules](cli.md#field-changes-and-compaction) first. Preview 14 and earlier could apply a `smooth_stone` rule to ordinary stone or treat a mob skull as a player head. Review older edited copies against your backup.
+For worlds saved before 1.13, check the [numeric block rules](cli.md#field-changes-and-compaction) first. After Preview 22, **Details** names both conflicting rules when a block matches two replacements. For example, remove `planks` if you only meant to change `oak_planks`.
+
+Preview 14 and earlier could apply a `smooth_stone` rule to ordinary stone or treat a mob skull as a player head. Review older edited copies against your backup.
 
 **ForceBlend** changes the version number of chunks with DataVersion 4317–4323 to 4189. This [compatibility workaround](cli.md#field-changes-and-compaction) does not convert their data.
 

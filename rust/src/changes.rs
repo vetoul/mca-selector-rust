@@ -1,3 +1,4 @@
+pub use crate::blocks::NumericBlockError;
 use crate::blocks::{Affected, Replacements, split};
 use crate::chunk_status;
 pub use crate::chunk_status::PendingGeneration;

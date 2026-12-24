@@ -928,7 +928,7 @@ fn compact_errors_in_every_language() -> Result<()> {
         for (i, lang) in crate::language::LANGUAGES.iter().enumerate() {
             cx.update_window(handle, |root, window, cx| -> Result<()> {
                 let studio = root.downcast::<Studio>().unwrap();
-                for screen in ["map", "overlay", "nbt", "packed"] {
+                for screen in ["map", "overlay", "nbt", "packed", "replacement"] {
                     studio.update(cx, |s, cx| {
                         ui_language::set(i);
                         s.map.style.level = 1;
@@ -972,7 +972,15 @@ fn compact_errors_in_every_language() -> Result<()> {
                             assert!(!s.inspector.as_ref().unwrap().dirty());
                             return;
                         }
-                        s.status = if screen == "map" {
+                        s.status = if screen == "replacement" {
+                            use mca_selector::changes::NumericBlockError;
+                            let problem = NumericBlockError::Overlap([
+                                "minecraft:oak_planks".into(),
+                                "minecraft:planks".into(),
+                            ]);
+                            let error = anyhow::Error::new(problem).context("Editing chunk -4, 8");
+                            error_details::job_error(&error)
+                        } else if screen == "map" {
                             "Select exactly two existing chunks to swap".into()
                         } else {
                             format!("NBT / {} / sections[0].Y\nInt", "世界abc".repeat(90))

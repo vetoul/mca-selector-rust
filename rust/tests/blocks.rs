@@ -395,6 +395,61 @@ fn numeric_ids_biomes_filter_overlay_and_edit_roundtrip() -> Result<()> {
 }
 
 #[test]
+fn numeric_replacement_errors_identify_conflicts_without_publishing() -> Result<()> {
+    use mca_selector::changes::NumericBlockError;
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("source");
+    let dst = tmp.path().join("result");
+    let original = numeric_chunk(false, false);
+    store(&src, "region", original.clone())?;
+    let world = World::open(&src)?;
+    let mut selection = Selection::default();
+    selection.set(-1, 0, true);
+    for (rules, names) in [
+        (
+            "planks=stone,oak_planks=stone",
+            ["minecraft:oak_planks", "minecraft:planks"],
+        ),
+        (
+            "nether_portal=stone,portal=gold_block",
+            ["minecraft:nether_portal", "minecraft:portal"],
+        ),
+        (
+            "bed=stone,red_bed=dirt",
+            ["minecraft:bed", "minecraft:red_bed"],
+        ),
+    ] {
+        let change = Changes::parse(&format!(r#"ReplaceBlocks="{rules}""#), false)?;
+        // Reusing the lazy numeric lookup must preserve the first diagnostic.
+        for _ in 0..2 {
+            let error = apply(&world, &selection, Edit::Change(&change), &dst).unwrap_err();
+            let Some(NumericBlockError::Overlap(pair)) = error.downcast_ref() else {
+                panic!("unexpected error {error:#}")
+            };
+            assert_eq!(pair, &names);
+            let raw = format!("{error:#}");
+            assert!(names.iter().all(|s| raw.contains(s)), "{raw}");
+            assert!(!dst.exists());
+        }
+    }
+    for (rule, needle) in [
+        ("stone=mod:blue_ore", "no numeric ID for mod:blue_ore"),
+        (
+            "stone={Name:rail,Properties:{shape:east_west}}",
+            "modern properties for minecraft:rail",
+        ),
+        ("stone=blue_bed", "a colored bed target requires a bed half"),
+    ] {
+        let error = edit(&src, &dst, &format!(r#"ReplaceBlocks="{rule}""#)).unwrap_err();
+        assert!(error.is::<NumericBlockError>(), "{error:#}");
+        assert!(format!("{error:#}").contains(needle), "{error:#}");
+        assert!(!dst.exists());
+    }
+    assert_eq!(read(&src, "region")?, original);
+    Ok(())
+}
+
+#[test]
 fn numeric_block_edits_reject_unrepresentable_targets_and_bad_lengths() -> Result<()> {
     use mca_selector::{
         overlay::{Metric, Overlay},

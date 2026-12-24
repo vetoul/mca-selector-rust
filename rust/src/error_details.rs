@@ -67,6 +67,16 @@ pub(super) fn job_error(error: &anyhow::Error) -> String {
         };
         return format!("{}\n{error:#}", tr(hint));
     }
+    if let Some(problem) = error.downcast_ref::<mca_selector::changes::NumericBlockError>() {
+        use mca_selector::changes::NumericBlockError::*;
+        let hint = match problem {
+            Overlap(_) => "Use one replacement rule per legacy block state.",
+            Properties(_) => "Remove target properties for blocks with numeric IDs.",
+            UnknownId(_) => "Choose a replacement block with a numeric ID.",
+            Bed => "Recolor only existing beds in 17w15a or later.",
+        };
+        return format!("{}\n{error:#}", tr(hint));
+    }
     if error.is::<mca_selector::changes::PendingGeneration>() {
         return format!(
             "{}\n{error:#}",
@@ -96,6 +106,17 @@ pub(super) fn job_error(error: &anyhow::Error) -> String {
     format!("{}\n{error:#}", tr(hint))
 }
 
+// The first line can be a complete localized hint. Further lines
+// belong to Details and do not mean the hint itself was truncated.
+fn status_line(text: &str) -> String {
+    let first = text.lines().next().unwrap_or_default();
+    let mut brief: String = first.chars().take(256).collect();
+    if brief.len() < first.len() {
+        brief.push('…');
+    }
+    brief
+}
+
 pub(super) fn message(status: &str, error: bool, cx: &mut Context<Studio>) -> Div {
     let text = tr(status);
     let mut line = row().flex_1().min_w_0();
@@ -105,13 +126,7 @@ pub(super) fn message(status: &str, error: bool, cx: &mut Context<Studio>) -> Di
 
     // Windows dialogs and CF_UNICODETEXT use a terminating NUL.
     let full = SharedString::from(text.replace('\0', "␀"));
-    let first = full.lines().next().unwrap_or_default();
-    let brief: String = first.chars().take(256).collect();
-    let brief = if brief.len() < full.len() {
-        format!("{brief}…")
-    } else {
-        brief
-    };
+    let brief = status_line(&full);
     line = line.child(
         div()
             .flex_1()
@@ -180,6 +195,14 @@ fn show(message: SharedString, window: &mut Window, cx: &mut App) {
 mod tests {
     use super::*;
     use mca_selector::{fixture, selection::Selection, tags::Document};
+
+    #[test]
+    fn details_do_not_truncate_a_complete_status_line() {
+        assert_eq!(status_line("設定を確認。\r\nNBT path"), "設定を確認。");
+        let line = "界".repeat(256);
+        assert_eq!(status_line(&format!("{line}\nMore")), line);
+        assert_eq!(status_line(&format!("{line}a\nMore")), format!("{line}…"));
+    }
 
     #[test]
     fn preview_is_bounded_on_long_and_multiline_messages() {
@@ -366,6 +389,36 @@ mod tests {
         }
         assert_eq!(std::fs::read(region)?, original);
         Ok(())
+    }
+
+    #[test]
+    fn numeric_block_hints_keep_rule_names_and_chunk_coordinates() {
+        use mca_selector::changes::NumericBlockError::*;
+        for (problem, key) in [
+            (
+                Overlap(["minecraft:oak_planks".into(), "minecraft:planks".into()]),
+                "Use one replacement rule per legacy block state.",
+            ),
+            (
+                Properties("minecraft:rail".into()),
+                "Remove target properties for blocks with numeric IDs.",
+            ),
+            (
+                UnknownId("mod:blue_ore".into()),
+                "Choose a replacement block with a numeric ID.",
+            ),
+            (Bed, "Recolor only existing beds in 17w15a or later."),
+        ] {
+            let error = anyhow::Error::new(problem).context("Editing chunk -4, 8");
+            let details = format!("{error:#}");
+            for (index, lang) in crate::language::LANGUAGES.iter().enumerate() {
+                ui_language::set(index);
+                assert_eq!(tr(key) == key, index == 0, "{}", lang.code);
+                assert_eq!(job_error(&error), format!("{}\n{details}", tr(key)));
+                assert_eq!(job_error(&anyhow::Error::msg(details.clone())), details);
+            }
+            ui_language::set(0);
+        }
     }
 
     #[test]

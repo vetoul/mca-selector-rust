@@ -133,13 +133,51 @@ fn numeric_aliases(from: &str, to: &str) -> bool {
     !a.is_empty() && a.len() == b.len() && a.iter().all(|v| b.contains(v))
 }
 
+/// Rejections specific to pre-flattening sections. The native editor
+/// adds a localized hint. The CLI and Details keep the exact rule names.
+#[derive(Clone, Debug)]
+pub enum NumericBlockError {
+    Overlap([String; 2]),
+    Properties(String),
+    UnknownId(String),
+    Bed,
+}
+
+impl NumericBlockError {
+    fn overlap(a: &str, b: &str) -> Self {
+        let mut names = [a.to_owned(), b.to_owned()];
+        names.sort_unstable();
+        Self::Overlap(names)
+    }
+}
+
+impl std::fmt::Display for NumericBlockError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Overlap([a, b]) => {
+                write!(f, "overlapping numeric replacement rules for {a} and {b}")
+            }
+            Self::Properties(name) => write!(
+                f,
+                "numeric blocks cannot store modern properties for {name}"
+            ),
+            Self::UnknownId(name) => write!(f, "no numeric ID for {name}"),
+            Self::Bed => {
+                f.write_str("a colored bed target requires a bed half from 17w15a or later")
+            }
+        }
+    }
+}
+
+impl std::error::Error for NumericBlockError {}
+
 struct NumericRules {
     states: Vec<Option<NumericRule>>,
     by_name: HashMap<&'static str, NumericRule>,
 }
 pub(crate) struct Replacements {
     named: HashMap<String, Arc<Target>>,
-    numeric: OnceLock<Option<NumericRules>>,
+    numeric: OnceLock<Result<NumericRules, NumericBlockError>>,
     changes_controls: bool,
 }
 
@@ -252,6 +290,16 @@ impl Replacements {
     fn numeric_rules(&self) -> Result<&NumericRules> {
         self.numeric
             .get_or_init(|| {
+                // Resolve the other source name only on conflict. Each
+                // parsed clause owns a distinct Arc, even for equal targets.
+                let overlap = |name: &str, previous: NumericRule| {
+                    let (other, _) = self
+                        .named
+                        .iter()
+                        .find(|(_, target)| Arc::ptr_eq(target, &previous.target))
+                        .expect("compiled rule belongs to this replacement");
+                    NumericBlockError::overlap(name, other)
+                };
                 let mut states = vec![None; 4096];
                 let mut by_name = HashMap::new();
                 for (name, target) in &self.named {
@@ -263,27 +311,30 @@ impl Replacements {
                         same_block: target.change == BlockChange::Same
                             || numeric_aliases(name, &target.name),
                     };
-                    if let Some(kind) = Variant::named(name)
-                        && (by_name.insert(kind.name(), rule.clone()).is_some()
-                            || kind.alias().is_some_and(|alias| {
-                                self.named.contains_key(&format!("minecraft:{alias}"))
-                            }))
-                    {
-                        return None;
+                    if let Some(kind) = Variant::named(name) {
+                        if let Some(previous) = by_name.insert(kind.name(), rule.clone()) {
+                            return Err(overlap(name, previous));
+                        }
+                        if let Some(alias) = kind.alias() {
+                            let other = format!("minecraft:{alias}");
+                            if self.named.contains_key(&other) {
+                                return Err(NumericBlockError::overlap(name, &other));
+                            }
+                        }
                     }
                     let sources = crate::legacy::variants(name);
                     for &source in sources {
                         let mut mapped = rule.clone();
                         mapped.state = crate::legacy::replacement_state(source, sources, targets);
-                        if states[source as usize].replace(mapped).is_some() {
-                            return None;
+                        if let Some(previous) = states[source as usize].replace(mapped) {
+                            return Err(overlap(name, previous));
                         }
                     }
                 }
-                Some(NumericRules { states, by_name })
+                Ok(NumericRules { states, by_name })
             })
             .as_ref()
-            .context("overlapping numeric replacement rules")
+            .map_err(|error| error.clone().into())
     }
 
     fn numeric_section(
@@ -331,7 +382,7 @@ impl Replacements {
             }
             ensure!(
                 target.props.is_none(),
-                "numeric blocks cannot store modern properties"
+                NumericBlockError::Properties(target.name.clone())
             );
             let variant = rule
                 .variant
@@ -354,10 +405,7 @@ impl Replacements {
             // Color is local to a single half. Never turn an unrelated
             // block into an unpaired colored bed or change the other half.
             if matches!(variant, Some(Variant::Bed(_))) {
-                ensure!(
-                    tiles::can_color_bed(state, version),
-                    "a colored bed target requires a bed half from 17w15a or later"
-                );
+                ensure!(tiles::can_color_bed(state, version), NumericBlockError::Bed);
             }
             let variant = variant.filter(|kind| {
                 !matches!(kind, Variant::Pot(_))
@@ -372,7 +420,7 @@ impl Replacements {
                 kind.state(state)
             } else {
                 rule.state
-                    .with_context(|| format!("no numeric ID for {}", target.name))?
+                    .with_context(|| NumericBlockError::UnknownId(target.name.clone()))?
             };
             let compatible = tiles::remap_state(state, next);
             let next = if let Some(remapped) = compatible {

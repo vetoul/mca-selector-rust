@@ -344,7 +344,8 @@ def main():
         conflict = 'ReplaceBlocks="portal=gold_block,nether_portal=stone"'
         error = subprocess.run([*cmd, "-m", "change", "--fields", conflict, "-o", dst],
                                timeout=60, capture_output=True)
-        assert error.returncode and b"overlapping numeric" in error.stderr and not dst.exists()
+        assert error.returncode and not dst.exists()
+        assert b"overlapping numeric replacement rules for minecraft:nether_portal and minecraft:portal" in error.stderr
         rules = ",".join(name + "=gold_block" for name in names)
         run(*cmd, "-m", "change", "--fields", f'ReplaceBlocks="{rules}"', "-o", dst)
         count = 0
