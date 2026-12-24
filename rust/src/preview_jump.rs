@@ -541,8 +541,12 @@ async fn filter_searches(
                 if matches!(search, Search::Combined) {
                     s.filter.query = match run {
                         1 => "Status = empty",
-                        0 | 2 | 8 => "InhabitedTime < 6000 AND Status = full",
+                        0 | 2 => "InhabitedTime < 6000 AND Status = full",
                         4 | 10 => "Status = empty OR InhabitedTime < 6000",
+                        // The initial activity scan checked both axes. Combine
+                        // them with an existing column without a second scan.
+                        7 => "xPos < -7 AND zPos < 12 AND InhabitedTime < 0",
+                        8 => "xPos >= -1024 AND zPos < 1024 AND InhabitedTime < 6000",
                         6 => "InhabitedTime < 6000",
                         _ => "Status != full AND InhabitedTime > 0",
                     }

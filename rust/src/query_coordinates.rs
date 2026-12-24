@@ -1,7 +1,7 @@
 //! Remember regions whose stored xPos and zPos agree with every occupied
 //! slot. A record is useful for *any* later X/Z predicate, never as a saved
 //! selection. A miss, an unsupported volume or a busy database costs a scan.
-use super::{Expr, Phase, Test};
+use super::{Expr, Fields, Mask, Phase, Test, index};
 use crate::{
     selection::Region,
     tiles::cache_prefix,
@@ -128,8 +128,39 @@ impl Checks {
         Ok(known)
     }
 
-    pub(super) fn matches(&self, pos: Region) -> bool {
-        self.can_answer && self.known.contains(&pos)
+    /// A verified layout makes X/Z tests exact even in a compound filter.
+    /// Return the definite hits and the slots that still need payloads.
+    pub(super) fn narrow(
+        &self,
+        region: Region,
+        occupied: Mask,
+        pending: Mask,
+        expr: &Expr,
+        capture: &mut Option<&index::Capture<'_>>,
+    ) -> Option<(Mask, Mask)> {
+        if !self.known.contains(&region) {
+            return None;
+        }
+        if self.can_answer {
+            let hits = match capture {
+                Some(index) => {
+                    debug_assert_eq!(pending, occupied);
+                    index.add_aligned(region, occupied)
+                }
+                None => index::aligned(region, occupied, pending, expr),
+            };
+            return Some((hits, Mask::default()));
+        }
+        let (hits, rest) = expr.verified_positions(region, occupied, pending);
+        if rest == pending {
+            return None;
+        }
+        // A later query can widen the area. Do not publish an activity
+        // or status column with values missing outside this selection.
+        if let Some(batch) = capture.take() {
+            batch.discard();
+        }
+        Some((hits, rest))
     }
 
     pub(super) fn remember(&self, pos: Region) {
@@ -178,6 +209,13 @@ impl Checks {
         tx.commit()?;
         Ok(())
     }
+}
+
+/// External payloads can change independently of the region.
+pub(super) fn agrees(fields: &Fields, method: u8, x: i32, z: i32) -> bool {
+    method & 128 == 0
+        && fields.coordinate("xpos") == Some(x)
+        && fields.coordinate("zpos") == Some(z)
 }
 
 fn redirected(path: &Path) -> bool {

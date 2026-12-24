@@ -70,7 +70,7 @@ impl Progress {
             .compare_exchange(Self::ACTIVE, next, Ordering::Relaxed, Ordering::Relaxed)
             .is_ok()
     }
-    /// Regions answered by a previously verified X/Z layout in SQLite.
+    /// Regions where verified X/Z values avoided at least one chunk read.
     pub fn verified_regions(&self) -> usize {
         self.verified_regions.load(Ordering::Relaxed)
     }
@@ -165,6 +165,7 @@ enum Phase {
 #[derive(Default)]
 struct Needs {
     positions: bool,
+    stored_axes: bool,
     surrounded: Option<bool>,
     timestamps: bool,
     method: bool,
@@ -803,7 +804,11 @@ impl Expr {
                 n.method = true;
                 n.layer_methods |= matches!(test, Test::Number(_, Op::Eq | Op::Ne, _));
             }
-            Self::Test(Phase::Metadata, _) => n.fields = true,
+            Self::Test(Phase::Metadata, t) => {
+                n.fields = true;
+                n.stored_axes |=
+                    matches!(t, Test::Number(name, ..) if matches!(name.as_str(), "xpos" | "zpos"));
+            }
             Self::Test(Phase::Structures, t) => {
                 n.references |= matches!(t, Test::Names(s,..) if s=="structures");
                 n.starts |= matches!(t, Test::Names(s,..) if s=="structurestarts");
@@ -935,7 +940,9 @@ impl Query {
             && !n.starts
             && !n.references
             && payload == Payload::None;
-        let coordinates = if metadata {
+        // Scripts can have side effects. Layer-wide compression predicates
+        // must still validate entity and POI headers before reading terrain.
+        let coordinates = if metadata || (n.stored_axes && !n.script && !n.layer_methods) {
             cache_root.and_then(|parent| coordinates::Checks::open(world, &self.expr, parent))
         } else {
             None
@@ -1009,22 +1016,21 @@ impl Query {
                         check,
                     )?);
                 }
-                let pending = mask.intersect(undecided);
-                if pending.is_empty() {
-                    return Ok((pos, selected));
-                }
-                if coordinates.as_ref().is_some_and(|cache| cache.matches(pos)) {
+                let mut pending = mask.intersect(undecided);
+                if n.stored_axes
+                    && !pending.is_empty()
+                    && let Some(cache) = &coordinates
+                    && let Some((hits, rest)) =
+                        cache.narrow(pos, mask, pending, &self.expr, &mut capture)
+                {
                     if let Some(state) = progress {
                         state.verified_regions.fetch_add(1, Ordering::Relaxed);
                     }
-                    let hits = match capture {
-                        Some(index) => {
-                            debug_assert_eq!(pending, mask);
-                            index.add_aligned(pos, mask)
-                        }
-                        None => index::aligned(pos, mask, pending, &self.expr),
-                    };
-                    return Ok((pos, selected.union(hits)));
+                    selected = selected.union(hits);
+                    pending = rest;
+                }
+                if pending.is_empty() {
+                    return Ok((pos, selected));
                 }
                 let mut file = Reader::open_for_scan(
                     &world.layers.region,
@@ -1040,8 +1046,14 @@ impl Query {
                 // Reuse one record per region and keep the larger general-purpose
                 // decoder out of the inner loop. Earlier phases can still skip
                 // payloads, so leave timestamp and codec queries on the path below.
+                // A complete in-memory column can also use the layout on
+                // filesystems where persistent checks are unavailable.
+                let mut aligned = (coordinates.is_some() || capture.is_some())
+                    && n.fields
+                    && pending == mask
+                    && !n.timestamps
+                    && !n.method;
                 if metadata {
-                    let mut aligned = coordinates.is_some() && pending == mask;
                     let mut rec = Record::empty(world, 0, 0);
                     for i in file.scan_order(pending) {
                         check()?;
@@ -1051,11 +1063,7 @@ impl Query {
                             .decode_view(i, &mut buf, &mut nbt)
                             .with_context(|| format!("chunk {x},{z}"))?;
                         rec.fields = Fields::read(bytes)?;
-                        // External payloads can change independently of the region.
-                        aligned = aligned
-                            && method & 128 == 0
-                            && rec.fields.coordinate("xpos") == Some(x)
-                            && rec.fields.coordinate("zpos") == Some(z);
+                        aligned = aligned && coordinates::agrees(&rec.fields, method, x, z);
                         if let Some(rows) = &mut values {
                             rows.record(i, &rec);
                         } else {
@@ -1071,7 +1079,7 @@ impl Query {
                         cache.remember(pos);
                     }
                     if let (Some(index), Some(rows)) = (capture, values) {
-                        selected = index.add(pos, mask, rows);
+                        selected = index.add(pos, mask, rows, aligned);
                     }
                     return Ok((pos, selected));
                 }
@@ -1100,16 +1108,16 @@ impl Query {
                             continue;
                         }
                     }
-                    let bytes = if n.fields || payload != Payload::None || n.references || n.starts
-                    {
-                        file.decode_view(i, &mut buf, &mut nbt)
-                            .with_context(|| format!("chunk {x},{z}"))?
-                            .1
-                    } else {
-                        &[][..]
-                    };
+                    let (method, bytes) =
+                        if n.fields || payload != Payload::None || n.references || n.starts {
+                            file.decode_view(i, &mut buf, &mut nbt)
+                                .with_context(|| format!("chunk {x},{z}"))?
+                        } else {
+                            (0, &[][..])
+                        };
                     if n.fields {
                         rec.fields = Fields::read(bytes)?;
+                        aligned = aligned && coordinates::agrees(&rec.fields, method, x, z);
                     }
                     if !n.counts
                         && let Some(rows) = &mut values
@@ -1201,8 +1209,11 @@ impl Query {
                         selected.set(i, self.test_record(rec)?);
                     }
                 }
+                if aligned && let Some(cache) = &coordinates {
+                    cache.remember(pos);
+                }
                 if let (Some(index), Some(row)) = (capture, values) {
-                    selected = index.add(pos, mask, row);
+                    selected = index.add(pos, mask, row, aligned);
                 }
                 Ok((pos, selected))
             })

@@ -93,7 +93,28 @@ impl Bounds {
 
 impl Expr {
     pub(super) fn positions(&self, region: Region, terrain: Mask, within: Mask) -> (Mask, Mask) {
-        let bounds = self.bounds(region, &terrain);
+        self.classify::<false>(region, terrain, within)
+    }
+
+    /// Only occupied slots in a checked region can treat stored X/Z as
+    /// positions. Empty slots still follow the CSV and sidecar rules.
+    pub(super) fn verified_positions(
+        &self,
+        region: Region,
+        terrain: Mask,
+        within: Mask,
+    ) -> (Mask, Mask) {
+        debug_assert_eq!(within.intersect(terrain), within);
+        self.classify::<true>(region, terrain, within)
+    }
+
+    fn classify<const VERIFIED: bool>(
+        &self,
+        region: Region,
+        terrain: Mask,
+        within: Mask,
+    ) -> (Mask, Mask) {
+        let bounds = self.bounds::<VERIFIED>(region, &terrain);
         let selected = within.intersect(bounds.definite);
         let pending = within
             .intersect(bounds.possible)
@@ -101,7 +122,7 @@ impl Expr {
         (selected, pending)
     }
 
-    fn bounds(&self, region: Region, terrain: &Mask) -> Bounds {
+    fn bounds<const VERIFIED: bool>(&self, region: Region, terrain: &Mask) -> Bounds {
         match self {
             Self::Test(_, Test::Selection(on, selection)) => {
                 Bounds::exact(*on, selection.mask(region))
@@ -123,34 +144,42 @@ impl Expr {
                 Bounds::exact(*on, hits)
             }
             Self::Test(Phase::Position, _) => unreachable!("unknown positional filter"),
+            Self::Test(Phase::Metadata, Test::Number(name, ..))
+                if VERIFIED && matches!(name.as_str(), "xpos" | "zpos") =>
+            {
+                Bounds::exact(
+                    true,
+                    super::index::aligned(region, *terrain, *terrain, self),
+                )
+            }
             Self::Test(..) => Bounds {
                 definite: Mask::default(),
                 possible: Mask::FULL,
             },
             Self::Not(child) => {
-                let inner = child.bounds(region, terrain);
+                let inner = child.bounds::<VERIFIED>(region, terrain);
                 Bounds {
                     definite: inner.possible.inverted(),
                     possible: inner.definite.inverted(),
                 }
             }
             Self::And(left, right) => {
-                let a = left.bounds(region, terrain);
+                let a = left.bounds::<VERIFIED>(region, terrain);
                 if a.possible.is_empty() {
                     return a;
                 }
-                let b = right.bounds(region, terrain);
+                let b = right.bounds::<VERIFIED>(region, terrain);
                 Bounds {
                     definite: a.definite.intersect(b.definite),
                     possible: a.possible.intersect(b.possible),
                 }
             }
             Self::Or(left, right) => {
-                let a = left.bounds(region, terrain);
+                let a = left.bounds::<VERIFIED>(region, terrain);
                 if a.definite == Mask::FULL {
                     return a;
                 }
-                let b = right.bounds(region, terrain);
+                let b = right.bounds::<VERIFIED>(region, terrain);
                 Bounds {
                     definite: a.definite.union(b.definite),
                     possible: a.possible.union(b.possible),
@@ -281,6 +310,56 @@ mod tests {
                             mask.contains(i),
                             test.position(x, z),
                             "{x},{z} in {circles:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn verified_axes_only_decide_slots_independent_of_unread_data() {
+        let terrain = Mask([0x8234_750e_db75_9120; 16]);
+        for source in [
+            "xPos > -20 AND InhabitedTime < 600",
+            "zPos != 2 OR (Palette contains stone AND xPos = -1)",
+            "!(Status != full OR (xPos <= -12 AND zPos < 6))",
+            "(xPos > -10 AND zPos < 8) OR !(Circle contains -10;15;12 AND #Entities = 0)",
+            "xPos >= -2147483648 AND (zPos = 2147483647 OR Timestamp > 10)",
+            "!(zPos > 5 AND InhabitedTime > 0) AND Rectangle contains -30;2;5;9",
+        ] {
+            let expr = Query::parse(source).unwrap().expr;
+            for region in [Region(-1, 0), Region(0, -1), Region(1, 2)] {
+                for active in [
+                    terrain,
+                    terrain.intersect(Mask([0x58e7_9253_1d8a_f63b; 16])),
+                ] {
+                    let (hits, pending) = expr.verified_positions(region, terrain, active);
+                    for i in 0..1024 {
+                        let (x, z) = region.chunk(i);
+                        let expected = expr
+                            .resolve(&|phase, test| {
+                                Ok(match test {
+                                    Test::Number(name, op, n) if name == "xpos" => {
+                                        Some(op.compare(x.into(), *n))
+                                    }
+                                    Test::Number(name, op, n) if name == "zpos" => {
+                                        Some(op.compare(z.into(), *n))
+                                    }
+                                    _ if phase == Phase::Position => Some(test.position(x, z)),
+                                    _ => None,
+                                })
+                            })
+                            .unwrap();
+                        assert_eq!(
+                            hits.contains(i),
+                            active.contains(i) && expected == Some(true),
+                            "{source} at {x},{z}"
+                        );
+                        assert_eq!(
+                            pending.contains(i),
+                            active.contains(i) && expected.is_none(),
+                            "{source} at {x},{z}"
                         );
                     }
                 }

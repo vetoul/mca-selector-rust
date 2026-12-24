@@ -5,7 +5,10 @@ use super::{Expr, Mask, Op, Phase, Progress, Query, Region, Selection, Test, Wor
 use anyhow::{Result, ensure};
 use rayon::prelude::*;
 use std::mem::size_of_val;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{
+    Arc, Mutex, Weak,
+    atomic::{AtomicBool, Ordering},
+};
 
 // Two codes per known stage distinguish the bare and namespaced forms.
 // Code zero groups missing and custom values. Never index a query that
@@ -71,6 +74,7 @@ pub struct FilterIndex {
 #[derive(Default)]
 struct Columns {
     world: Weak<World>,
+    axes_verified: bool,
     entries: Vec<Arc<Snapshot>>,
     bytes: usize,
 }
@@ -479,6 +483,8 @@ pub(super) struct Capture<'a> {
     index: &'a FilterIndex,
     owner: &'a Weak<World>,
     data: Mutex<Option<Vec<Data>>>,
+    // Only a complete batch can establish this for the open world.
+    aligned: AtomicBool,
 }
 
 // Region-local scratch space. Read all values from the same decoded record.
@@ -522,7 +528,10 @@ impl Capture<'_> {
         )
     }
 
-    pub(super) fn add(&self, region: Region, mask: Mask, rows: Rows<'_>) -> Mask {
+    pub(super) fn add(&self, region: Region, mask: Mask, rows: Rows<'_>, aligned: bool) -> Mask {
+        if !aligned {
+            self.aligned.store(false, Ordering::Relaxed);
+        }
         let packed = rows
             .0
             .into_iter()
@@ -631,10 +640,27 @@ impl FilterIndex {
         };
         check()?;
         let owner = Arc::downgrade(world);
-        let inputs = {
+        // An earlier full metadata pass can prove the layout of the whole
+        // world while collecting an unrelated column. Combine that column
+        // with the two implied axes without another scan or a disk lookup.
+        let (inputs, implied_axes) = {
             let mut saved = self.columns();
             saved.for_world(&owner);
-            saved.acquire(&fields)
+            let inputs = saved.acquire(&fields);
+            if inputs.is_none() && saved.axes_verified && query.needs.stored_axes {
+                let others = fields
+                    .iter()
+                    .copied()
+                    .filter(|name| !matches!(*name, "xpos" | "zpos"))
+                    .collect::<Vec<_>>();
+                if others.is_empty() {
+                    (None, false)
+                } else {
+                    (saved.acquire(&others), true)
+                }
+            } else {
+                (inputs, false)
+            }
         };
         if let Some(inputs) = inputs {
             progress
@@ -654,7 +680,16 @@ impl FilterIndex {
                     }
                     // Every completed column covers the same nonempty
                     // regions in sorted order for this world instance.
+                    let (x, z) = region.chunk(0);
+                    let axes = (Column::X(x.into()), Column::Z(z.into()));
                     let lookup = |field: &str| {
+                        if implied_axes {
+                            match field {
+                                "xpos" => return &axes.0,
+                                "zpos" => return &axes.1,
+                                _ => {}
+                            }
+                        }
                         if field == inputs[0].field {
                             return first;
                         }
@@ -718,6 +753,7 @@ impl FilterIndex {
         }
         self.reserve(&owner, total);
         let capture = Capture {
+            aligned: AtomicBool::new(true),
             fields: &fields,
             expr: &query.expr,
             index: self,
@@ -747,6 +783,9 @@ impl FilterIndex {
                 data.rows.sort_unstable_by_key(|(region, _)| *region);
             }
             let mut saved = self.columns();
+            if saved.world.ptr_eq(&owner) && capture.aligned.into_inner() {
+                saved.axes_verified = true;
+            }
             for (field, data) in fields.into_iter().zip(columns) {
                 saved.publish(&owner, field, data);
             }
@@ -785,7 +824,18 @@ mod tests {
 
         // A different query in one session can validate the next session's layout.
         let activity = Query::parse("InhabitedTime < 1200")?;
-        new_index().select(&activity, &first, None, &Progress::default())?;
+        let active = new_index();
+        active.select(&activity, &first, None, &Progress::default())?;
+        let bytes = active.bytes();
+        let mixed = Query::parse("xPos = -1 AND (InhabitedTime < 1200 OR zPos = 0)")?;
+        let progress = Progress::default();
+        assert_eq!(
+            active.select(&mixed, &first, None, &progress)?,
+            mixed.run(&first, None)?
+        );
+        assert!(progress.used_index());
+        assert_eq!(progress.verified_regions(), 0);
+        assert_eq!(active.bytes(), bytes);
         let opened = Arc::new(World::open(&path)?);
         let cache = new_index();
         let progress = Progress::default();
@@ -818,6 +868,15 @@ mod tests {
                 .is_err()
         );
         let changed = Arc::new(World::open(&path)?);
+        // Reusing a FilterIndex across a reload must drop the implied axes.
+        // A single misplaced record prevents the new activity batch from
+        // reinstating them, even though three regions remain valid on disk.
+        active.select(&activity, &changed, None, &Progress::default())?;
+        let exception = Query::parse("xPos = -1234 AND InhabitedTime < 1200")?;
+        let progress = Progress::default();
+        let result = active.select(&exception, &changed, None, &progress)?;
+        assert!(!progress.used_index() && result.contains(0, 0));
+        assert_eq!(result, exception.run(&changed, None)?);
         let progress = Progress::default();
         let cache = new_index();
         assert_eq!(
@@ -830,6 +889,43 @@ mod tests {
         let expected = cache.select(&wrong_slot, &changed, None, &progress)?;
         assert!(progress.used_index() && expected.contains(0, 0));
         assert_eq!(expected, wrong_slot.run(&changed, None)?);
+        Ok(())
+    }
+
+    #[test]
+    fn pruned_desktop_queries_do_not_publish_incomplete_columns() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("world");
+        crate::fixture::generate(&path, 2, false)?;
+        let world = Arc::new(World::open(&path)?);
+        let index = FilterIndex {
+            cache_root: Some(temp.path().to_owned()),
+            ..Default::default()
+        };
+        let check = |expr, verified, indexed| -> Result<()> {
+            let query = Query::parse(expr)?;
+            let progress = Progress::default();
+            assert_eq!(
+                index.select(&query, &world, None, &progress)?,
+                query.run(&world, None)?,
+                "{expr}"
+            );
+            assert_eq!(progress.verified_regions(), verified, "{expr}");
+            assert_eq!(progress.used_index(), indexed, "{expr}");
+            Ok(())
+        };
+        check("xPos >= -32 AND zPos < 32", 0, false)?;
+        let before = index.bytes();
+        check("xPos = -1 AND InhabitedTime < 1200", 4, false)?;
+        check("zPos < 0 OR Status = full", 2, false)?;
+        assert_eq!(index.bytes(), before);
+        check("InhabitedTime >= 0", 0, false)?;
+        check("Status != empty", 0, false)?;
+        check(
+            "zPos > -5 AND (InhabitedTime > 200 OR Status = empty)",
+            0,
+            true,
+        )?;
         Ok(())
     }
 
@@ -1128,6 +1224,7 @@ mod tests {
     #[test]
     fn budget_overflow_discards_all_rows() {
         let capture = Capture {
+            aligned: AtomicBool::new(true),
             index: &FilterIndex::default(),
             owner: &Weak::new(),
             fields: &["lastupdate"],
@@ -1146,6 +1243,7 @@ mod tests {
             Region(0, 0),
             Mask::FULL,
             Rows(vec![("lastupdate", row, Mask::default())]),
+            false,
         );
         assert_eq!(hits.len(), 1023);
         assert!(!hits.contains(0));

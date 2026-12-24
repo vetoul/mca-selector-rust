@@ -124,7 +124,7 @@ fn indexed_slots_preserve_holes_sidecars_boolean_queries_and_limits() -> Result<
     ] {
         s.compare(expr, None, 2)?;
     }
-    s.compare("xPos = 0 AND InhabitedTime < 1200", None, 0)?;
+    s.compare("xPos = 0 AND InhabitedTime < 1200", None, 2)?;
     let mut mask = Selection::default();
     mask.set(-1, 31, true);
     let found = s.compare("xPos = -1 AND zPos = 31", Some(&mask), 1)?;
@@ -143,6 +143,57 @@ fn indexed_slots_preserve_holes_sidecars_boolean_queries_and_limits() -> Result<
     s.compare("xPos != -32", None, 2)?;
     assert!(s.cli("clear-cache").output()?.status.success());
     s.compare("xPos = -32", None, 0)?;
+    Ok(())
+}
+
+#[test]
+fn mixed_checks_preserve_misplaced_chunks_holes_and_layer_filters() -> Result<()> {
+    let s = Session::new()?;
+    let stone = |x| {
+        nbt!({
+            "DataVersion":3465, "xPos":x, "zPos":0, "InhabitedTime":500i64,
+            "Status":"full", "sections":[{"Y":0i8,
+                "block_states":{"palette":[{"Name":"minecraft:stone"}]}}]
+        })
+    };
+    region(
+        &s.world,
+        Region(-1, 0),
+        &[(0, chunk(-32, 0)), (31, stone(-1)), (33, chunk(-31, 1))],
+    )?;
+    region(
+        &s.world,
+        Region(0, 0),
+        &[(0, stone(0)), (7, chunk(7, 0)), (33, chunk(1, 1))],
+    )?;
+    // The last region stores an X outside its physical bounds. It must always
+    // be searched even for predicates that exclude every slot by location.
+    region(&s.world, Region(1, 0), &[(0, stone(-1))])?;
+    let expr = "Palette contains stone AND xPos = -1";
+    let first = s.compare(expr, None, 0)?;
+    assert!(first.contains(-1, 0) && first.contains(32, 0));
+    assert_eq!(s.compare(expr, None, 2)?, first);
+    for expr in [
+        "InhabitedTime > 300 AND xPos = -1",
+        "!(xPos != -1 OR Status != full)",
+        "(Status = full OR zPos = 0) AND xPos != 7",
+        "xPos = -1 AND Timestamp > 1",
+        "xPos = -1 AND #Entities = 0",
+        "!(zPos != 0 AND #TileEntities < 1)",
+        "(xPos = -1 OR xPos = 0) AND (Status = full OR InhabitedTime < 300)",
+    ] {
+        s.compare(expr, None, 2)?;
+    }
+    let mut only = Selection::default();
+    only.set(-32, 0, true);
+    only.set(32, 0, true);
+    only.set(-32, 2, true);
+    let found = s.compare("!(xPos != -1 OR InhabitedTime > 600)", Some(&only), 1)?;
+    assert!(found.contains(32, 0) && found.contains(-32, 2) && !found.contains(-32, 0));
+    // A tautology on both axes leaves all payloads undecided.
+    s.compare("zPos >= 0 AND InhabitedTime > 400", None, 0)?;
+    // A layer-wide compression test still reads the original layer headers.
+    s.compare("xPos = -1 AND Compression = ZLIB", None, 0)?;
     Ok(())
 }
 
