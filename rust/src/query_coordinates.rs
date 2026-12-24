@@ -1,5 +1,5 @@
-//! Remember regions whose stored xPos and zPos agree with every occupied
-//! slot. A record is useful for *any* later X/Z predicate, never as a saved
+//! Remember which occupied slots agree with their stored xPos and zPos.
+//! A record is useful for *any* later X/Z predicate, never as a saved
 //! selection. A miss, an unsupported volume or a busy database costs a scan.
 use super::{Expr, Fields, Mask, Phase, Test, index};
 use crate::{
@@ -53,6 +53,43 @@ fn slots(mask: &Mask) -> Option<&[u8]> {
     (*mask != Mask::FULL).then(|| bytemuck::cast_slice(&mask.0))
 }
 
+// Keep the original 32-byte digest for a completely aligned region.
+// Otherwise append one bit per exceptional slot and bind those bits to
+// the file and occupancy digest. Older clients reject the longer token.
+// Truncating it cannot promote the row to a fully verified region.
+fn encode<'a>(base: &'a [u8; 32], exceptions: Option<&Mask>) -> std::borrow::Cow<'a, [u8]> {
+    use std::borrow::Cow;
+    let Some(mask) = exceptions else {
+        return Cow::Borrowed(base);
+    };
+    let bits = bytemuck::cast_slice::<u64, u8>(&mask.0);
+    let mut result = Vec::with_capacity(32 + bits.len());
+    result.extend_from_slice(
+        &Sha256::new()
+            .chain_update(base)
+            .chain_update(bits)
+            .finalize(),
+    );
+    result.extend_from_slice(bits);
+    Cow::Owned(result)
+}
+
+fn verify(base: &[u8; 32], occupied: &Mask, token: &[u8]) -> Option<Mask> {
+    if token == base {
+        return Some(Mask::default());
+    }
+    let (digest, bits) = token.split_at_checked(32)?;
+    let mask = Mask(bytemuck::try_pod_read_unaligned(bits).ok()?);
+    if mask.is_empty() || &mask == occupied || mask.intersect(*occupied) != mask {
+        return None;
+    }
+    let expected = Sha256::new()
+        .chain_update(base)
+        .chain_update(bits)
+        .finalize();
+    (digest == &expected[..]).then_some(mask)
+}
+
 fn trim(db: &Connection) -> rusqlite::Result<()> {
     db.prepare_cached(
         "DELETE FROM coordinate_checks WHERE id <=
@@ -63,7 +100,7 @@ fn trim(db: &Connection) -> rusqlite::Result<()> {
 }
 
 /// Map renders and query scans must agree on both the source identity
-/// and every occupied coordinate before either may skip a future read.
+/// and the coordinates of each slot they skip on a future read.
 pub(crate) struct Layout {
     region: PathBuf,
     key: String,
@@ -112,29 +149,30 @@ impl Layout {
             return None;
         }
         let token = self.token(pos, &mask, stamp);
-        let mut exists = db
-            .prepare_cached(
-                "SELECT EXISTS(SELECT 1 FROM coordinate_checks
-             WHERE world=?1 AND x=?2 AND z=?3 AND token=?4)",
-            )
+        let mut query = db
+            .prepare_cached("SELECT token FROM coordinate_checks WHERE world=?1 AND x=?2 AND z=?3")
             .ok()?;
-        let known = exists
-            .query_row(params![self.key, pos.0, pos.1, token.as_slice()], |row| {
-                row.get::<_, bool>(0)
-            })
-            .ok()?;
+        let mut rows = query.query(params![self.key, pos.0, pos.1]).ok()?;
+        let known = rows.next().ok()?.is_some_and(|row| {
+            row.get_ref(0)
+                .ok()
+                .and_then(|v| v.as_blob().ok())
+                .and_then(|stored| verify(&token, &mask, stored))
+                .is_some()
+        });
         (!known).then_some(TileCheck {
             pos,
             token,
             occupied: mask,
             remaining: mask,
+            exceptions: Mask::default(),
         })
     }
 
     /// Called only after the renderer checks the final file stamp and
     /// accepts the tile. Cache failure must never invalidate map pixels.
     pub(crate) fn save_tile(&self, db: &Connection, check: TileCheck) -> rusqlite::Result<()> {
-        if !check.remaining.is_empty() {
+        if !check.remaining.is_empty() || check.exceptions == check.occupied {
             return Ok(());
         }
         let tx = db.unchecked_transaction()?;
@@ -142,7 +180,11 @@ impl Layout {
             self.key,
             check.pos.0,
             check.pos.1,
-            check.token.as_slice(),
+            encode(
+                &check.token,
+                (!check.exceptions.is_empty()).then_some(&check.exceptions)
+            )
+            .as_ref(),
             slots(&check.occupied)
         ])?;
         trim(&tx)?;
@@ -155,6 +197,7 @@ pub(crate) struct TileCheck {
     token: [u8; 32],
     occupied: Mask,
     remaining: Mask,
+    exceptions: Mask,
 }
 
 impl TileCheck {
@@ -162,8 +205,11 @@ impl TileCheck {
     /// Level tags. A renderable chunk is not necessarily a valid query row.
     pub(crate) fn accept(&mut self, i: usize, method: u8, bytes: &[u8]) -> bool {
         let (x, z) = self.pos.chunk(i);
-        if method & 128 != 0 || !Fields::read(bytes).is_ok_and(|f| agrees(&f, method, x, z)) {
+        let Ok(fields) = Fields::read(bytes) else {
             return false;
+        };
+        if !agrees(&fields, method, x, z) {
+            self.exceptions.set(i, true);
         }
         self.remaining.set(i, false);
         true
@@ -176,6 +222,7 @@ impl TileCheck {
 struct Verified {
     positions: HashSet<Region>,
     sparse: HashMap<Region, Mask>,
+    exceptions: HashMap<Region, Mask>,
 }
 
 impl Verified {
@@ -186,11 +233,16 @@ impl Verified {
     }
 }
 
+struct Learned {
+    pos: Region,
+    exceptions: Option<Box<Mask>>,
+}
+
 pub(super) struct Checks {
     db: PathBuf,
     layout: Layout,
-    known: HashSet<Region>,
-    learned: Mutex<Vec<Region>>,
+    known: Verified,
+    learned: Mutex<Vec<Learned>>,
     can_answer: bool,
     last: Option<Region>,
 }
@@ -226,7 +278,7 @@ impl Checks {
         Some(Self {
             db,
             layout: Layout::new(&layers.region, &prefix)?,
-            known: HashSet::new(),
+            known: Verified::default(),
             learned: Mutex::default(),
             can_answer: only_coordinates(expr),
             // Keep a stable subset on worlds larger than the table limit.
@@ -246,8 +298,7 @@ impl Checks {
         )?;
         checks.known = checks
             .read(&world.revision, Some(&world.regions))
-            .unwrap_or_default()
-            .positions;
+            .unwrap_or_default();
         Some(checks)
     }
 
@@ -270,13 +321,16 @@ impl Checks {
             .unwrap_or_default();
         let world = files.index_with(|| Ok(()), || {}, |pos| verified.occupancy(pos))?;
         if let Some(cache) = &mut checks {
-            cache.known = verified.positions;
+            cache.known = Verified {
+                sparse: HashMap::new(),
+                ..verified
+            };
         }
         Ok((world, checks))
     }
 
     pub(super) fn reused_headers(&self) -> usize {
-        self.known.len()
+        self.known.positions.len()
     }
 
     // Recompute the complete lookup token from the current inventory.
@@ -323,11 +377,15 @@ impl Checks {
                 }
             };
             let expected = self.layout.token(pos, &occupied, &stamp);
-            if row
+            if let Some(exceptions) = row
                 .get_ref(2)?
                 .as_blob()
-                .is_ok_and(|bytes| bytes == expected)
+                .ok()
+                .and_then(|bytes| verify(&expected, &occupied, bytes))
             {
+                if !exceptions.is_empty() {
+                    known.exceptions.insert(pos, exceptions);
+                }
                 if !known.positions.insert(pos) {
                     // The schema requires unique positions. Treat a malformed
                     // table as a miss instead of combining conflicting rows.
@@ -351,21 +409,35 @@ impl Checks {
         expr: &Expr,
         capture: &mut Option<&index::Capture<'_>>,
     ) -> Option<(Mask, Mask)> {
-        if !self.known.contains(&region) {
+        if !self.known.positions.contains(&region) {
+            return None;
+        }
+        let unchecked = self
+            .known
+            .exceptions
+            .get(&region)
+            .map_or_else(Mask::default, |mask| pending.intersect(*mask));
+        let checked = pending.intersect(unchecked.inverted());
+        if checked.is_empty() {
             return None;
         }
         if self.can_answer {
             let hits = match capture {
                 Some(index) => {
                     debug_assert_eq!(pending, occupied);
+                    if !unchecked.is_empty() {
+                        // Capture::rows supplies the checked slots. The scan
+                        // fills in the rest before evaluating the full column.
+                        return Some((Mask::default(), unchecked));
+                    }
                     index.add_aligned(region, occupied)
                 }
-                None => index::aligned(region, occupied, pending, expr),
+                None => index::aligned(region, occupied, checked, expr),
             };
-            return Some((hits, Mask::default()));
+            return Some((hits, unchecked));
         }
-        let (hits, rest) = expr.verified_positions(region, occupied, pending);
-        if rest == pending {
+        let (hits, rest) = expr.verified_positions(region, occupied, checked);
+        if rest == checked {
             return None;
         }
         // A later query can widen the area. Do not publish an activity
@@ -373,16 +445,22 @@ impl Checks {
         if let Some(batch) = capture.take() {
             batch.discard();
         }
-        Some((hits, rest))
+        Some((hits, rest.union(unchecked)))
     }
 
-    pub(super) fn remember(&self, pos: Region) {
-        if self.last.is_some_and(|last| pos > last) || self.known.contains(&pos) {
+    pub(super) fn remember(&self, pos: Region, occupied: &Mask, exceptions: &Mask) {
+        if exceptions == occupied
+            || self.last.is_some_and(|last| pos > last)
+            || self.known.positions.contains(&pos)
+        {
             return;
         }
         let mut learned = self.learned.lock().unwrap_or_else(|e| e.into_inner());
         if learned.len() < MAX_ROWS {
-            learned.push(pos);
+            learned.push(Learned {
+                pos,
+                exceptions: (!exceptions.is_empty()).then(|| Box::new(*exceptions)),
+            });
         }
     }
 
@@ -393,7 +471,7 @@ impl Checks {
         // File metadata lookups must not hold the tile cache's write lock.
         let prepared = pending
             .into_iter()
-            .filter_map(|pos| self.token(world, pos).map(|token| (pos, token)))
+            .filter_map(|row| self.token(world, row.pos).map(|token| (row, token)))
             .collect::<Vec<_>>();
         if prepared.is_empty() {
             return Ok(());
@@ -406,12 +484,12 @@ impl Checks {
         schema(&tx)?;
         {
             let mut insert = tx.prepare(INSERT)?;
-            for (pos, token) in prepared {
+            for (Learned { pos, exceptions }, token) in prepared {
                 insert.execute(params![
                     self.layout.key,
                     pos.0,
                     pos.1,
-                    token.as_slice(),
+                    encode(&token, exceptions.as_deref()).as_ref(),
                     slots(&world.regions[&pos])
                 ])?;
             }

@@ -545,13 +545,26 @@ impl Capture<'_> {
         *self.data.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
-    pub(super) fn rows(&self) -> Rows<'_> {
-        Rows(
-            self.fields
-                .iter()
-                .map(|&name| (name, Box::new([0; 1024]), Mask::default()))
-                .collect(),
-        )
+    pub(super) fn rows(&self, region: Region, occupied: Mask, pending: Mask) -> Rows<'_> {
+        // Only a pure coordinate query can skip slots while still building
+        // complete columns. Fill verified entries from their positions and
+        // let record() supply actual values or missing bits for exceptions.
+        let mut rows = Vec::with_capacity(self.fields.len());
+        for &name in self.fields {
+            let mut values = Box::new([0; 1024]);
+            if pending != occupied {
+                for slot in occupied.intersect(pending.inverted()).indices() {
+                    let (x, z) = region.chunk(slot);
+                    values[slot] = match name {
+                        "xpos" => i64::from(x),
+                        "zpos" => i64::from(z),
+                        _ => unreachable!("only checked coordinate predicates"),
+                    };
+                }
+            }
+            rows.push((name, values, Mask::default()));
+        }
+        Rows(rows)
     }
 
     pub(super) fn add(&self, region: Region, mask: Mask, rows: Rows<'_>, aligned: bool) -> Mask {
@@ -885,6 +898,9 @@ mod tests {
         let mut writer = Writer::create(&root.join("replacement.mca"))?;
         let data = nbt!({"DataVersion":3465,"xPos":-1234,"zPos":9});
         writer.push(0, 0, &encode(&fastnbt::to_bytes(&data)?)?)?;
+        // Keep a verified neighbor. The on-disk exception map may prune
+        // CSV reads but must never turn the whole desktop column into X/Z.
+        writer.push(1, 0, &fixture::chunk(1, 0, false)?)?;
         writer.finish()?;
         std::fs::copy(root.join("replacement.mca"), dir.join(r.name()))?;
         let progress = Progress::default();
@@ -909,12 +925,17 @@ mod tests {
             cache.select(&coords, &changed, None, &progress)?,
             coords.run(&changed, None)?
         );
-        assert_eq!(progress.verified_regions(), 3);
+        assert_eq!(progress.verified_regions(), 4);
         let wrong_slot = Query::parse("xPos = -1234 AND zPos = 9")?;
         let progress = Progress::default();
         let expected = cache.select(&wrong_slot, &changed, None, &progress)?;
         assert!(progress.used_index() && expected.contains(0, 0));
         assert_eq!(expected, wrong_slot.run(&changed, None)?);
+        let neighbor = Query::parse("xPos = 1 AND zPos = 0")?;
+        let progress = Progress::default();
+        let found = cache.select(&neighbor, &changed, None, &progress)?;
+        assert!(progress.used_index() && found.contains(1, 0) && !found.contains(0, 0));
+        assert_eq!(found, neighbor.run(&changed, None)?);
         Ok(())
     }
 

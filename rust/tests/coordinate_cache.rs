@@ -344,7 +344,7 @@ fn mixed_checks_preserve_misplaced_chunks_holes_and_layer_filters() -> Result<()
 }
 
 #[test]
-fn partial_scans_and_inconsistent_tags_never_certify_a_region() -> Result<()> {
+fn partial_scans_never_certify_a_region_and_inconsistent_tags_are_reread() -> Result<()> {
     let s = Session::new()?;
     region(
         &s.world,
@@ -379,13 +379,77 @@ fn partial_scans_and_inconsistent_tags_never_certify_a_region() -> Result<()> {
         "zPos != 1",
         "xPos = 64 AND zPos = 0",
     ] {
-        s.compare(expr, None, 1)?;
+        s.compare(expr, None, 2)?;
     }
     Ok(())
 }
 
 #[test]
-fn rendered_terrain_can_supply_first_search_but_not_misplaced_or_external_chunks() -> Result<()> {
+fn exception_bits_are_validated_and_are_never_used_as_positions() -> Result<()> {
+    let s = Session::new()?;
+    let pos = Region(-1, 0);
+    let data: Vec<_> = (0..1024)
+        .map(|i| {
+            let (x, z) = pos.chunk(i);
+            let body = match i {
+                0 | 63 | 64 | 1023 => chunk(1234, -56),
+                511 => nbt!({"DataVersion":3465, "zPos":0}),
+                512 => nbt!({"DataVersion":1343, "Level":{"xPos":12i16, "zPos":16}}),
+                _ => chunk(x, z),
+            };
+            (i, body)
+        })
+        .collect();
+    region(&s.world, pos, &data)?;
+    let find = "xPos = 1234 AND zPos = -56";
+    let all = s.compare(find, None, 0)?;
+    for i in [0, 63, 64, 1023] {
+        let (x, z) = pos.chunk(i);
+        assert!(all.contains(x, z));
+    }
+    for query in [
+        find,
+        "!(xPos != 1234)",
+        "xPos < 0 AND zPos != 0",
+        "xPos = -1 OR zPos = -56",
+        "zPos = -56 AND InhabitedTime > 0",
+        "InhabitedTime < 0 OR xPos = -1",
+        "!(zPos = 0 OR InhabitedTime < 100)",
+        "xPos = -1 AND Timestamp = 7",
+        "Rectangle contains -15;0;-1;31 AND xPos = 1234",
+    ] {
+        s.compare(query, None, 1)?;
+        s.assert_headers(1)?;
+    }
+    // No checked slot has Z=-56. Each still needs an activity read.
+    s.compare("!(zPos = -56 OR InhabitedTime < 100)", None, 0)?;
+    s.assert_headers(1)?;
+    let mut only = Selection::default();
+    only.set(-32, 0, true);
+    s.compare(find, Some(&only), 0)?;
+    fs::remove_file(s.temp.path().join("scope.csv"))?;
+    only.set(-31, 0, true);
+    s.compare(find, Some(&only), 1)?;
+
+    // Old-format readers require exactly 32 digest bytes. Dropping or
+    // corrupting the exception map must never make an unchecked slot safe.
+    let db = Connection::open(&s.db)?;
+    let original: Vec<u8> =
+        db.query_row("SELECT token FROM coordinate_checks", [], |r| r.get(0))?;
+    assert_eq!(original.len(), 160);
+    let mut changed = original.clone();
+    changed[32] ^= 1;
+    for token in [&original[..32], &original[..159], &changed[..]] {
+        db.execute("UPDATE coordinate_checks SET token=?1", [token])?;
+        assert_eq!(s.compare(find, None, 0)?, all);
+        s.assert_headers(0)?;
+        assert_eq!(s.compare(find, None, 1)?, all);
+    }
+    Ok(())
+}
+
+#[test]
+fn rendered_terrain_reuses_only_checked_slots_beside_misplaced_or_external_chunks() -> Result<()> {
     use mca_selector::tiles::{Display, Tiles};
     let s = Session::new()?;
     let good = Region(-1, 0);
@@ -410,6 +474,7 @@ fn rendered_terrain_can_supply_first_search_but_not_misplaced_or_external_chunks
     let dir = s.world.join("region");
     let mut writer = Writer::create(&dir.join("r.2.0.mca"))?;
     writer.push(0, 7, &[0, 0, 0, 1, 131])?;
+    writer.push(1, 7, &encode(&fastnbt::to_bytes(&chunk(65, 0))?)?)?;
     writer.finish()?;
     let external = dir.join("c.64.0.mcc");
     fs::write(&external, fastnbt::to_bytes(&chunk(64, 0))?)?;
@@ -427,19 +492,34 @@ fn rendered_terrain_can_supply_first_search_but_not_misplaced_or_external_chunks
             .collect::<rusqlite::Result<_>>()?)
     };
     let initial = ids()?;
-    assert_eq!(initial.iter().map(|row| row.0).collect::<Vec<_>>(), [-1, 0]);
-    // Revisit both regions at another resolution. Do not republish or
+    assert_eq!(
+        initial.iter().map(|row| row.0).collect::<Vec<_>>(),
+        [-1, 0, 1, 2]
+    );
+    // Revisit all four regions at another resolution. Do not republish or
     // age out a valid check every time the user changes zoom.
     tiles.tile(good)?;
     tiles.preview_at(other, None, 16)?;
+    tiles.tile(Region(1, 0))?;
+    tiles.tile(Region(2, 0))?;
     assert_eq!(ids()?, initial);
     fs::write(&external, fastnbt::to_bytes(&chunk(-76, 0))?)?;
-    let hits = s.compare("xPos < -40", None, 2)?;
+    let hits = s.compare("xPos < -40", None, 4)?;
     assert!(hits.contains(63, 31) && hits.contains(64, 0));
-    s.compare("xPos < -40 AND InhabitedTime > 0", None, 2)?;
+    s.compare("xPos < -40 AND InhabitedTime > 0", None, 4)?;
     assert!(s.cli("clear-cache").output()?.status.success());
     assert!(ids()?.is_empty());
     assert_eq!(hits, s.compare("xPos < -40", None, 0)?);
+    fs::write(&external, fastnbt::to_bytes(&chunk(64, 0))?)?;
+    assert!(!s.compare("xPos < -40", None, 4)?.contains(64, 0));
+    fs::remove_file(external)?;
+    let out = s.temp.path().join("missing.csv");
+    let error = s
+        .cli("select")
+        .args(["-q", "xPos < -40", "-o"])
+        .arg(&out)
+        .output()?;
+    assert!(!error.status.success() && !out.exists());
     Ok(())
 }
 

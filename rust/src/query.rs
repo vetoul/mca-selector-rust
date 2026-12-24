@@ -1130,14 +1130,15 @@ impl Query {
                 ensure!(file.mask == mask, "Region changed. Reload the world first.");
                 let (mut buf, mut nbt) = (Vec::new(), Vec::new());
                 let mut entity_nbt = Vec::new();
-                let mut values = capture.map(index::Capture::rows);
+                let mut values = capture.map(|index| index.rows(pos, mask, pending));
                 // This scan never materializes entity lists, sections or structures.
                 // Reuse one record per region and keep the larger general-purpose
                 // decoder out of the inner loop. Earlier phases can still skip
                 // payloads, so leave timestamp and codec queries on the path below.
                 // A complete in-memory column can also use the layout on
                 // filesystems where persistent checks are unavailable.
-                let mut aligned = (coordinates.is_some() || capture.is_some())
+                let mut exceptions = Mask::default();
+                let check_axes = (coordinates.is_some() || capture.is_some())
                     && n.fields
                     && pending == mask
                     && !n.timestamps
@@ -1152,7 +1153,9 @@ impl Query {
                             .decode_view(i, &mut buf, &mut nbt)
                             .with_context(|| format!("chunk {x},{z}"))?;
                         rec.fields = Fields::read(bytes)?;
-                        aligned = aligned && coordinates::agrees(&rec.fields, method, x, z);
+                        if check_axes && !coordinates::agrees(&rec.fields, method, x, z) {
+                            exceptions.set(i, true);
+                        }
                         if let Some(rows) = &mut values {
                             rows.record(i, &rec);
                         } else {
@@ -1164,11 +1167,11 @@ impl Query {
                             );
                         }
                     }
-                    if aligned && let Some(cache) = &coordinates {
-                        cache.remember(pos);
+                    if check_axes && let Some(cache) = &coordinates {
+                        cache.remember(pos, &mask, &exceptions);
                     }
                     if let (Some(index), Some(rows)) = (capture, values) {
-                        selected = index.add(pos, mask, rows, aligned);
+                        selected = index.add(pos, mask, rows, check_axes && exceptions.is_empty());
                     }
                     return Ok((pos, selected));
                 }
@@ -1206,7 +1209,9 @@ impl Query {
                         };
                     if n.fields {
                         rec.fields = Fields::read(bytes)?;
-                        aligned = aligned && coordinates::agrees(&rec.fields, method, x, z);
+                        if check_axes && !coordinates::agrees(&rec.fields, method, x, z) {
+                            exceptions.set(i, true);
+                        }
                     }
                     if !n.counts
                         && let Some(rows) = &mut values
@@ -1308,11 +1313,11 @@ impl Query {
                         selected.set(i, self.test_record(rec)?);
                     }
                 }
-                if aligned && let Some(cache) = &coordinates {
-                    cache.remember(pos);
+                if check_axes && let Some(cache) = &coordinates {
+                    cache.remember(pos, &mask, &exceptions);
                 }
                 if let (Some(index), Some(row)) = (capture, values) {
-                    selected = index.add(pos, mask, row, aligned);
+                    selected = index.add(pos, mask, row, check_axes && exceptions.is_empty());
                 }
                 Ok((pos, selected))
             })
