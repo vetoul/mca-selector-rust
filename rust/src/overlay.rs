@@ -1,5 +1,8 @@
 //! Numeric per-chunk overlays. Decode just the requested metadata and store raw
 //! values for the status bar, independent of the chosen display range.
+#[path = "overlay_preset.rs"]
+mod preset;
+pub use preset::{Preset, Presets};
 #[path = "overlay_live.rs"]
 pub(crate) mod live;
 pub use live::MapSession;

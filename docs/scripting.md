@@ -118,13 +118,16 @@ Desktop filters, edits, sums and live maps can read the current settings from `n
 | `GLOBAL` | `getMcSavesDir()` returns the custom **Saves folder** path. **Auto** and command-line scripts keep the JAR’s default. |
 | `GLOBAL` | `showChunkGrid()`, `showRegionGrid()`, `showCoordinates()` and `getCoordinateStyle()` |
 | `GLOBAL` | `getStructureIcons()` returns the 26 **Select structures** switches, keyed by names such as `minecraft:shipwreck`. The master switch and individual variant filters are separate. |
+| `OVERLAY` | `getOverlays()` returns saved presets in list order, including disabled entries. It returns `null` with no presets and on the command line. |
 | With JavaFX graphics loaded | `WORLD.zoomLevelLODColor` and the `GLOBAL` properties `chunkSelectionColor`, `regionSelectionColor` and `pasteChunksColor` |
 
 The active editor is available through `GLOBAL.getFilterScript()`, `getChangeScript()` or `getOverlayScript()`. The returned `TempScript` contains the approved editor text in `text()` and the associated Java `File` in `file()`, or `null` for a new draft. The editor sends the text in memory. It never reopens the file to run it. `saved()` means that text matches the last snapshot opened or saved in the editor. It cannot detect an external edit on disk.
 
 The other two editors keep empty defaults in this worker. The CLI keeps all three empty. Changing the active script path or saved state cancels pending approval and stops a live overlay using that script.
 
-The list follows Java 2.9’s grouping. Modern Overworld, Nether and End folders come first, then custom dimensions in the editor’s order, then the legacy world root, `DIM-1`, `DIM1` and numbered mod folders such as `DIM7`. Use `WORLD.getWorldDirs()` for the active dimension’s resolved layers. Opening a dimension by itself keeps the list scoped to that folder. CLI scripts see `null` for the list.
+Each preset is a Java overlay. `isActive()` reports whether it participates in keyboard rotation. Block lists retain modded identifiers and paths use Java’s path parser. `getRawMin()` and `getRawMax()` return decimal values in the metric’s units. For a bound outside Java’s signed 32-bit range, the corresponding `min()` or `max()` returns `null` and `isValid()` is false. A script can change its own list without changing the editor. Editing the list in the desktop stops a live Groovy map and invalidates earlier totals.
+
+The dimension list follows Java 2.9’s grouping. Modern Overworld, Nether and End folders come first, then custom dimensions in the editor’s order, then the legacy world root, `DIM-1`, `DIM1` and numbered mod folders such as `DIM7`. Use `WORLD.getWorldDirs()` for the active dimension’s resolved layers. Opening a dimension by itself keeps the list scoped to that folder. CLI scripts see `null` for the list.
 
 The saves folder is the starting directory for the file picker. Use `WORLD.getWorldDirs()` to locate the active world. Changing the saves folder stops a live Groovy map and invalidates earlier totals.
 

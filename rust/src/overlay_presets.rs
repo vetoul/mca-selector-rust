@@ -1,75 +1,7 @@
-//! User-defined overlay ranges. Store validated inputs only. Rendering and
-//! statistics continue to use the same compiled Overlay as a manual edit.
+//! Apply and cycle the editor's saved overlay ranges.
 use super::map_controls::Settings;
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use mca_selector::overlay::{Metric, Overlay};
-use serde::{Deserialize, Serialize};
-
-const LIMIT: usize = 64;
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub(super) struct Preset {
-    pub metric: Metric,
-    pub low: i64,
-    pub high: i64,
-    pub data: String,
-    hues: Option<(f32, f32)>,
-    smooth: bool,
-    pub enabled: bool,
-}
-
-impl Preset {
-    fn from_overlay(overlay: &Overlay, data: String) -> Self {
-        Self {
-            metric: overlay.metric,
-            low: overlay.low,
-            high: overlay.high,
-            data,
-            hues: overlay.hues(),
-            smooth: overlay.smooth,
-            enabled: true,
-        }
-    }
-
-    fn build(&self) -> Result<Overlay> {
-        ensure!(self.metric != Metric::Script, "Scripts are session only");
-        ensure!(self.data.len() <= 4096, "Overlay data exceeds 4096 bytes");
-        let overlay = Overlay::parse(
-            self.metric,
-            &self.low.to_string(),
-            &self.high.to_string(),
-            self.hues,
-        )?
-        .with_smoothing(self.smooth);
-        if self.metric.default_data().is_some() {
-            overlay.with_data(&self.data)
-        } else {
-            ensure!(self.data.is_empty(), "Unexpected overlay data");
-            Ok(overlay)
-        }
-    }
-
-    pub fn matches(&self, map: &Settings) -> bool {
-        self.metric == map.overlay.metric
-            && self.low == map.overlay.low
-            && self.high == map.overlay.high
-            && self.data == map.data
-            && self.smooth == map.overlay.smooth
-            && self.hues == map.overlay.hues()
-    }
-}
-
-pub(super) fn validate(list: &[Preset]) -> Result<()> {
-    ensure!(list.len() <= LIMIT, "Too many saved overlays");
-    for (i, preset) in list.iter().enumerate() {
-        preset.build()?;
-        ensure!(
-            !list[..i].iter().any(|p| p.same_range(preset)),
-            "Duplicate saved overlay"
-        );
-    }
-    Ok(())
-}
 
 pub(super) fn hue_fields(hues: Option<(f32, f32)>) -> Option<[String; 2]> {
     hues.map(|(a, b)| [a.to_string(), b.to_string()])
@@ -94,23 +26,8 @@ impl Settings {
     }
 
     pub fn remember(&mut self) -> Result<()> {
-        ensure!(
-            self.overlay.metric != Metric::Script,
-            "Scripts are session only"
-        );
-        ensure!(self.data.len() <= 4096, "Overlay data exceeds 4096 bytes");
-        let overlay = self.parsed()?;
-        let preset = Preset::from_overlay(&overlay, self.data.clone());
-        if let Some(existing) = self.presets.iter_mut().find(|p| p.same_range(&preset)) {
-            existing.enabled = true;
-        } else {
-            ensure!(
-                self.presets.len() < LIMIT,
-                "Remove a preset before adding another"
-            );
-            self.presets.push(preset);
-        }
-        self.overlay = overlay;
+        let style = self.style_only()?;
+        self.overlay = self.presets.remember(&style, &self.data)?;
         self.active = true;
         Ok(())
     }
@@ -132,11 +49,11 @@ impl Settings {
         let first = self
             .presets
             .iter()
-            .position(|p| p.matches(self))
+            .position(|p| p.matches(&self.overlay, &self.data))
             .map_or(0, |i| i + 1);
         (first..first + count).map(|i| i % count).find(|&i| {
             let p = &self.presets[i];
-            p.enabled && p.metric == self.overlay.metric && !p.matches(self)
+            p.enabled && p.metric == self.overlay.metric && !p.matches(&self.overlay, &self.data)
         })
     }
 
@@ -159,20 +76,10 @@ impl Settings {
     }
 }
 
-impl Preset {
-    fn same_range(&self, other: &Self) -> bool {
-        self.metric == other.metric
-            && self.low == other.low
-            && self.high == other.high
-            && self.hues == other.hues
-            && self.smooth == other.smooth
-            && self.data == other.data
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mca_selector::overlay::Presets;
 
     #[test]
     fn rotate_variants_then_types_then_off() -> Result<()> {
@@ -184,7 +91,7 @@ mod tests {
             map.remember()?;
         }
         assert_eq!(map.presets.len(), 3);
-        map.presets[1].enabled = false;
+        map.presets.toggle(1);
         assert_eq!(map.next_range(), Some(0));
         map.choose(0)?;
         assert_eq!(map.next_range(), Some(2));
@@ -206,8 +113,10 @@ mod tests {
         map.active = false;
         assert_eq!(map.next_range(), None);
         assert_eq!(map.next_group(), Some(0));
-        for preset in &mut map.presets {
-            preset.enabled = false;
+        for i in 0..map.presets.len() {
+            if map.presets[i].enabled {
+                map.presets.toggle(i);
+            }
         }
         assert_eq!(map.next_group(), None);
         map.remember()?;
@@ -222,10 +131,10 @@ mod tests {
         map.remember()?;
         let mut p = map.presets[0].clone();
         p.enabled = false;
-        assert!(validate(&[map.presets[0].clone(), p.clone()]).is_err());
+        assert!(Presets::try_from(vec![map.presets[0].clone(), p.clone()]).is_err());
         p.metric = Metric::Script;
         p.data = "1".into();
-        assert!(validate(&[p]).is_err());
+        assert!(Presets::try_from(vec![p]).is_err());
         for text in ["NaN", "2", "-0.1", "abc", ""] {
             map.hues = Some([text.into(), "0".into()]);
             assert!(map.remember().is_err());

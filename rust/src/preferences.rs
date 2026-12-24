@@ -65,7 +65,7 @@ pub(super) struct Defaults {
     #[serde(default)]
     hues: Option<(f32, f32)>,
     #[serde(default)]
-    presets: Vec<super::overlay_presets::Preset>,
+    presets: Vec<mca_selector::overlay::Preset>,
     #[serde(default)]
     structures: bool,
     #[serde(default)]
@@ -241,7 +241,7 @@ impl Defaults {
             data: map.data.clone(),
             active: map.active,
             smooth_overlay: overlay.smooth,
-            presets: map.presets.clone(),
+            presets: map.presets.to_vec(),
             hues: overlay.hues(),
             structures: map.structures,
             hidden: map.hidden.clone(),
@@ -268,10 +268,9 @@ impl Defaults {
             altitude: self.altitude,
         };
         self.style.validate()?;
-        super::overlay_presets::validate(&self.presets)?;
         let mut settings = Settings {
             style: self.style,
-            presets: self.presets,
+            presets: self.presets.try_into()?,
             hues: super::overlay_presets::hue_fields(self.hues),
             java_keys: self.java_keys,
             coordinates: Coordinates::parse(&self.coordinates)?,
@@ -768,13 +767,13 @@ mod tests {
             low: "15".into(),
             high: "400".into(),
             jump: "16 32".into(),
-            presets: vec![],
+            presets: Default::default(),
             preset_page: 0,
             hues: Some(["0.875".into(), "0.12".into()]),
         };
         map.remember()?;
         map.hidden_groups.toggle("shipwreck");
-        map.presets[0].enabled = false;
+        map.presets.toggle(0);
         let display = Display {
             view: VerticalView::Caves(-16),
             altitude: false,

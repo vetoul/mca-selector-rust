@@ -45,11 +45,16 @@ fn cancelled_or_stale_trust_prompts_cannot_start_a_job(cx: &mut TestAppContext) 
     let world = Arc::new(World::open(&path).unwrap());
     let (view, cx) = cx.add_window_view(|win, cx| Studio::empty(None, win, cx));
     let jar = dir.path().join("never-loaded.jar");
-    for case in 0..=31 {
+    for case in 0..=32 {
         view.update_in(cx, |s, win, cx| {
             s.accept_index(world.clone());
             s.camera.scale = viewport::TERRAIN_SCALE / 2.;
             s.apply(Arc::new(strip()));
+            if case == 32 {
+                s.map
+                    .install(Overlay::preset(Metric::InhabitedTime), String::new());
+                s.map.remember().unwrap();
+            }
             s.filter.query = format!("Script: {FILTER_PROGRAM}");
             s.tools.fields = format!("Script: {CHANGE_PROGRAM}");
             s.map.overlay = Overlay::preset(Metric::Script);
@@ -108,6 +113,7 @@ fn cancelled_or_stale_trust_prompts_cannot_start_a_job(cx: &mut TestAppContext) 
                 26 => s.map.coordinates = s.map.coordinates.next(),
                 27 => s.tools.saves_folder = Some(Arc::from(dir.path())),
                 28 => s.set_timing(Some(crate::trace::Trace::open(false).unwrap())),
+                32 => s.control(Control::Toggle(0)),
                 29 | 31 => s.finish_script(
                     run.target(),
                     run.source(s).unwrap().to_owned(),
@@ -213,6 +219,12 @@ fn a_groovy_total_belongs_to_one_script_selection_and_world(cx: &mut TestAppCont
         s.map.hidden_groups.toggle("shipwreck");
         assert_eq!(s.trusted_sum(), None);
         s.map.hidden_groups.toggle("shipwreck");
+        assert_eq!(s.trusted_sum(), Some(stats));
+        let mut other = Settings::default();
+        other.remember().unwrap();
+        s.map.presets = other.presets;
+        assert_eq!(s.trusted_sum(), None);
+        s.control(Control::Remove(0));
         assert_eq!(s.trusted_sum(), Some(stats));
         s.map.style.marker.border += 1;
         assert_eq!(s.trusted_sum(), None);
@@ -320,6 +332,27 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
             assert global.pasteChunksColor.toInt() == (int)0x88112233L
         }
         assert global.locale.toString() == 'fr_FR'
+        def presets = net.querz.mcaselector.config.ConfigProvider.OVERLAY.getOverlays()
+        assert presets != null
+        assert presets.collect { it.type.toString() } == [
+            'InhabitedTime', 'LastUpdate', 'Timestamp', 'DataVersion', '#Entities',
+            '#TileEntities', 'AverageHeight', '#Blocks', 'Path', 'Path'
+        ]
+        assert presets[0].isActive() && !presets[1].isActive()
+        assert presets[0].min() == 0 && presets[0].max() == 12000
+        assert presets[0].getMinHue() == 0.6666667f
+        assert presets[0].getMaxHue() == 0.0f
+        assert presets[6].min() == -64 && presets[6].rawMax == '320'
+        assert presets[7].rawMultiValues == 'stone,example:ore,dirt'
+        assert presets[7].multiValues().toList() == ['minecraft:stone','example:ore','minecraft:dirt']
+        assert presets[8].rawMultiValues == 'region/sections.size'
+        assert presets[8].multiValues().toList() == ['region', 'sections.size']
+        assert presets[9].rawMultiValues == 'entities/雪'
+        assert presets[9].rawMin == '-2147483648' && presets[9].min() == Integer.MIN_VALUE
+        assert presets[9].rawMax == '4294967296' && presets[9].max() == null
+        assert !presets[9].isValid()
+        assert presets[9].minHue == 0.125f && presets[9].maxHue == 0.75f
+        presets.clear()
     ";
     let style = map_style::Style {
         smooth: true,
@@ -339,6 +372,29 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
         coordinates: coordinates::Coordinates::Edge,
         ..Settings::default()
     };
+    for metric in Metric::ALL {
+        if metric == Metric::Script {
+            continue;
+        }
+        let data = if metric == Metric::Blocks {
+            "stone,example:ore,dirt"
+        } else {
+            metric.default_data().unwrap_or_default()
+        };
+        map.install(Overlay::preset(metric), data.into());
+        map.remember()?;
+    }
+    map.presets.toggle(1);
+    map.install(
+        Overlay::parse(
+            Metric::Path,
+            "-2147483648",
+            "4294967296",
+            Some((0.125, 0.75)),
+        )?,
+        "entities/雪".into(),
+    );
+    map.remember()?;
     map.hidden_groups.toggle("shipwreck");
     map.overlay.smooth = false;
     let grid = Grid {
@@ -598,6 +654,7 @@ fn live_groovy_map_on_a_real_gpui_window() -> Result<()> {
                 "saves",
                 "timing",
                 "script path",
+                "preset",
                 "failure",
             ] {
                 let fail = scenario == "failure";
@@ -612,6 +669,11 @@ fn live_groovy_map_on_a_real_gpui_window() -> Result<()> {
                         s.camera.scale = 12.;
                         s.map.open = true;
                         s.map.section = Section::Overlay;
+                        s.map.presets = Default::default();
+                        if scenario == "preset" {
+                            s.map.install(Overlay::preset(Metric::AverageHeight), String::new());
+                            s.map.remember().unwrap();
+                        }
                         s.map.overlay = Overlay::preset(Metric::Script);
                         s.map.active = false;
                         s.tools.saves_folder = (scenario == "saves").then(|| Arc::from(folder.as_path()));
@@ -652,6 +714,14 @@ fn live_groovy_map_on_a_real_gpui_window() -> Result<()> {
                             assert directories*.name == ['overworld', 'the_nether', 'the_end', 'island']
                             assert directories[1] == view.worldDirs.region.parentFile
                         ");
+                        if scenario == "preset" {
+                            s.map.data.push_str("
+                                def presets = net.querz.mcaselector.config.ConfigProvider.OVERLAY.overlays
+                                assert presets.size() == 1 && presets[0].isActive() && presets[0].min() == -64
+                            ");
+                        } else if scenario == "stop" {
+                            s.map.data.push_str("\nassert net.querz.mcaselector.config.ConfigProvider.OVERLAY.overlays == null");
+                        }
                         if scenario == "script path" {
                             s.map.data.push_str("
                                 def g = net.querz.mcaselector.config.ConfigProvider.GLOBAL
@@ -717,6 +787,11 @@ fn live_groovy_map_on_a_real_gpui_window() -> Result<()> {
                     }
                     studio.update(cx, |s, cx| match scenario {
                         "stop" => s.act(Action::Heat(false), win, cx),
+                        "preset" => {
+                            s.act(Action::Map(Control::Page(1)), win, cx);
+                            assert!(s.scripts.map_session.is_some());
+                            s.act(Action::Map(Control::Toggle(0)), win, cx);
+                        }
                         "edit" => {
                             s.map.data.push(' ');
                             cx.notify();

@@ -299,7 +299,7 @@ mod tests {
             assert_eq!(app.map.data, "1");
             assert!(!app.map.active);
             app.map.data = "x + 99".into();
-            app.map.presets.clear();
+            app.map.presets = Default::default();
             app.map.java_keys = false;
             app.map.style.budget = Budget::MiB256;
             app.map.jump = "b 50 20".into();

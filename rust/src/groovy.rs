@@ -74,6 +74,7 @@ pub struct ScriptFile {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DesktopSettings {
     pub script_file: Option<ScriptFile>,
+    pub presets: crate::overlay::Presets,
     pub debug: bool,
     pub smooth: bool,
     pub smooth_overlays: bool,
@@ -521,6 +522,7 @@ impl Worker {
             Hook::Filter { config, .. } | Hook::Change(config) | Hook::Overlay(config) => config,
         };
         if let Some(settings) = write_config(&mut worker.tx, &config)? {
+            worker.presets(&settings.presets)?;
             let count = i32::try_from(dimensions.len()).context("Too many Groovy dimensions")?;
             worker.tx.write_all(&count.to_be_bytes())?;
             for path in dimension_directories(dimensions) {
@@ -542,6 +544,32 @@ impl Worker {
         worker.text(source)?;
         worker.ack().context("Groovy startup or before() failed")?;
         Ok(worker)
+    }
+
+    // Only persisted, validated numeric overlays reach this path. Never send
+    // the editor's parked script. The CLI leaves ConfigProvider.OVERLAY alone.
+    fn presets(&mut self, presets: &crate::overlay::Presets) -> Result<()> {
+        self.tx.write_all(&[u8::try_from(presets.len())?])?;
+        for preset in presets.iter() {
+            self.text(preset.metric.name())?;
+            self.tx.write_all(&[u8::from(preset.enabled)])?;
+            self.tx.write_all(&preset.low.to_be_bytes())?;
+            self.tx.write_all(&preset.high.to_be_bytes())?;
+            let (low, high) = preset.hues().unwrap_or((2. / 3., 0.));
+            self.tx.write_all(&low.to_be_bytes())?;
+            self.tx.write_all(&high.to_be_bytes())?;
+            self.text(&preset.data)?;
+            if preset.metric == crate::overlay::Metric::Blocks {
+                // Java's block registry silently drops unknown modded names.
+                let ids = preset
+                    .data
+                    .split(',')
+                    .map(crate::blocks::id)
+                    .collect::<Result<Vec<_>>>()?;
+                self.text(&ids.join(","))?;
+            }
+        }
+        Ok(())
     }
 
     fn path(&mut self, path: &Path) -> Result<()> {

@@ -68,7 +68,7 @@ pub(super) struct Settings {
     pub hidden: std::collections::BTreeSet<String>,
     pub active: bool,
     pub overlay: Overlay,
-    pub presets: Vec<overlay_presets::Preset>,
+    pub presets: mca_selector::overlay::Presets,
     pub preset_page: usize,
     pub hues: Option<[String; 2]>,
     pub data: String,
@@ -92,7 +92,7 @@ impl Default for Settings {
             hidden: Default::default(),
             active: false,
             overlay: Overlay::preset(Metric::InhabitedTime),
-            presets: Vec::new(),
+            presets: Default::default(),
             preset_page: 0,
             hues: None,
             data: String::new(),
@@ -315,15 +315,11 @@ impl Studio {
                 return;
             }
             Control::Toggle(i) => {
-                if let Some(p) = self.map.presets.get_mut(i) {
-                    p.enabled = !p.enabled;
-                }
+                self.map.presets.toggle(i);
                 return;
             }
             Control::Remove(i) => {
-                if i < self.map.presets.len() {
-                    self.map.presets.remove(i);
-                }
+                self.map.presets.remove(i);
                 return;
             }
             Control::Range | Control::Group | Control::Choose(_) | Control::Remember => {

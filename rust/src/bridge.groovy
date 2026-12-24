@@ -6,6 +6,8 @@ import net.querz.mcaselector.config.ConfigProvider
 import net.querz.mcaselector.config.GlobalConfig
 import net.querz.mcaselector.io.WorldDirectories
 import net.querz.mcaselector.io.mca.*
+import net.querz.mcaselector.overlay.Overlay
+import net.querz.mcaselector.overlay.OverlayType
 import net.querz.mcaselector.util.point.Point2i
 import net.querz.nbt.CompoundTag
 import net.querz.nbt.io.NBTReader
@@ -74,6 +76,37 @@ final class McaSelectorBridge {
                 ((rgba >>> 8) & 255) / 255.0d, (rgba & 255) / 255.0d)
     }
 
+    private void readPresets() {
+        int count = input.readUnsignedByte()
+        if (count == 0) return // Java's unconfigured list is null.
+        List<Overlay> presets = new ArrayList<>(count)
+        for (int i = 0; i < count; i++) {
+            OverlayType type = OverlayType.getByName(text())
+            if (type == null || type == OverlayType.SCRIPT) throw new IOException('Invalid overlay preset')
+            Overlay preset = type.instance()
+            preset.setActive(input.readBoolean())
+            long low = input.readLong()
+            long high = input.readLong()
+            // Preserve wider native ranges as text. A value Java cannot
+            // represent stays unset so isValid() cannot accept a wrapped range.
+            preset.setRawMin(Long.toString(low))
+            preset.setRawMax(Long.toString(high))
+            if (low >= Integer.MIN_VALUE && low <= Integer.MAX_VALUE) preset.setMinInt((int) low)
+            if (high >= Integer.MIN_VALUE && high <= Integer.MAX_VALUE) preset.setMaxInt((int) high)
+            preset.setMinHue(input.readFloat())
+            preset.setMaxHue(input.readFloat())
+            String raw = text()
+            if (type == OverlayType.BLOCK_AMOUNT) {
+                preset.setRawMultiValues(raw)
+                preset.setMultiValues(text().split(','))
+            } else if (type == OverlayType.PATH) {
+                preset.setMultiValuesString(raw)
+            }
+            presets.add(preset)
+        }
+        ConfigProvider.OVERLAY.setOverlays(presets)
+    }
+
     @CompileDynamic
     private void readDesktop() {
         def world = ConfigProvider.WORLD
@@ -108,6 +141,8 @@ final class McaSelectorBridge {
             String id = 'minecraft:' + text()
             icons.put(id, input.readBoolean())
         }
+
+        readPresets()
 
         // WorldConfig has no setter for this transient list. Its load() would
         // also read unrelated Java preferences from the user's cache.

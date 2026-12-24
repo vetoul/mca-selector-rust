@@ -88,7 +88,7 @@ impl Studio {
                 }),
         );
         for (i, p) in list.iter().enumerate().skip(page * PAGE).take(PAGE) {
-            let current = self.map.active && p.matches(&self.map);
+            let current = self.map.active && p.matches(&self.map.overlay, &self.map.data);
             let caption = if p.data.is_empty() {
                 ui_language::metric_label(p.metric).to_string()
             } else {
@@ -177,7 +177,12 @@ impl Studio {
     }
 
     pub(super) fn reveal_preset(&mut self) {
-        if let Some(i) = self.map.presets.iter().position(|p| p.matches(&self.map)) {
+        if let Some(i) = self
+            .map
+            .presets
+            .iter()
+            .position(|p| p.matches(&self.map.overlay, &self.map.data))
+        {
             self.map.preset_page = i / PAGE;
         }
     }

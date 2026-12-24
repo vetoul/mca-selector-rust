@@ -247,6 +247,7 @@ def filter(ChunkData data) {
     assert startup == [true, 3, 2]
     if (calls.get() == 0) {
         def g = ConfigProvider.GLOBAL
+        assert ConfigProvider.OVERLAY.getOverlays() == null
         assert [g.filterScript, g.overlayScript, g.changeScript].every {
             it.file() == null && !it.saved() && it.text().isEmpty()
         }
