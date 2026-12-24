@@ -549,16 +549,22 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
         && !args.include_structure_pieces
         && !args.exclude_partial_structures
         && let Some(q) = args.query.as_deref()
-        && let Some(query) = mca_selector::query::CoordinateQuery::parse(q)?
+        && let Some(query) = mca_selector::query::CsvQuery::parse(q)?
     {
         let limit = args.selection.as_deref().map(Selection::load).transpose()?;
-        let (selected, present) = query.select(
+        let progress = mca_selector::query::Progress::default();
+        let (selected, present, headers) = query.select(
             path,
             args.dimension.as_deref(),
             layers,
             limit.as_ref(),
             args.radius,
+            &progress,
         )?;
+        log.event(format_args!(
+            "cached_terrain_headers={headers} verified_coordinate_regions={}",
+            progress.verified_regions()
+        ));
         log.event(format_args!(
             "coordinate selection regions={} chunks={} workers={}",
             selected.regions.len(),

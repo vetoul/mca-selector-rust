@@ -275,10 +275,10 @@ fn standalone_id(root: &Path) -> Option<String> {
 
 /// Resolved paths and the Anvil file inventory, before reading region headers.
 pub(crate) struct WorldFiles {
-    base: PathBuf,
+    pub(crate) base: PathBuf,
     dimension: usize,
     dimensions: Vec<(String, PathBuf)>,
-    root: PathBuf,
+    pub(crate) root: PathBuf,
     pub(crate) layers: Layers,
     pub(crate) revision: Revision,
 }
@@ -362,6 +362,15 @@ impl WorldFiles {
         check: impl Fn() -> Result<()> + Sync,
         finish: impl Fn() + Sync,
     ) -> Result<World> {
+        self.index_with(check, finish, |_| None)
+    }
+
+    pub(crate) fn index_with(
+        self,
+        check: impl Fn() -> Result<()> + Sync,
+        finish: impl Fn() + Sync,
+        verified: impl Fn(Region) -> Option<Mask> + Sync,
+    ) -> Result<World> {
         let Self {
             base,
             dimension,
@@ -376,7 +385,10 @@ impl WorldFiles {
             .par_iter()
             .map(|&r| {
                 check()?;
-                let mask = Reader::occupancy(&layers.region, r)?;
+                let mask = match verified(r) {
+                    Some(mask) => mask,
+                    None => Reader::occupancy(&layers.region, r)?,
+                };
                 finish();
                 Ok((r, mask))
             })

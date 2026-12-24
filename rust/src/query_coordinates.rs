@@ -5,12 +5,12 @@ use super::{Expr, Fields, Mask, Phase, Test, index};
 use crate::{
     selection::Region,
     tiles::cache_prefix,
-    world::{Revision, World},
+    world::{Layers, Revision, World, WorldFiles},
 };
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Mutex,
     time::Duration,
@@ -32,10 +32,26 @@ fn only_coordinates(expr: &Expr) -> bool {
 
 const CREATE: &str = "CREATE TABLE IF NOT EXISTS coordinate_checks(
     id INTEGER PRIMARY KEY, world TEXT NOT NULL, x INTEGER NOT NULL,
-    z INTEGER NOT NULL, token BLOB NOT NULL, UNIQUE(world,x,z)
+    z INTEGER NOT NULL, token BLOB NOT NULL, slots BLOB, UNIQUE(world,x,z)
 ) STRICT;";
 const INSERT: &str =
-    "INSERT OR REPLACE INTO coordinate_checks(world,x,z,token) VALUES(?1,?2,?3,?4)";
+    "INSERT OR REPLACE INTO coordinate_checks(world,x,z,token,slots) VALUES(?1,?2,?3,?4,?5)";
+
+fn schema(db: &Connection) -> rusqlite::Result<()> {
+    db.execute_batch(CREATE)?;
+    if db
+        .prepare("SELECT slots FROM coordinate_checks LIMIT 0")
+        .is_err()
+    {
+        db.prepare("SELECT id,world,x,z,token FROM coordinate_checks LIMIT 0")?;
+        db.execute_batch("ALTER TABLE coordinate_checks ADD COLUMN slots BLOB")?;
+    }
+    Ok(())
+}
+
+fn slots(mask: &Mask) -> Option<&[u8]> {
+    (*mask != Mask::FULL).then(|| bytemuck::cast_slice(&mask.0))
+}
 
 fn trim(db: &Connection) -> rusqlite::Result<()> {
     db.prepare_cached(
@@ -49,6 +65,7 @@ fn trim(db: &Connection) -> rusqlite::Result<()> {
 /// Map renders and query scans must agree on both the source identity
 /// and every occupied coordinate before either may skip a future read.
 pub(crate) struct Layout {
+    region: PathBuf,
     key: String,
     seed: Sha256,
 }
@@ -62,6 +79,7 @@ impl Layout {
             seed: Sha256::new()
                 .chain_update(region.to_str()?.as_bytes())
                 .chain_update(volume.to_le_bytes()),
+            region,
         })
     }
 
@@ -78,7 +96,7 @@ impl Layout {
 
     pub(crate) fn for_tiles(region: &Path, prefix: &str, db: &Connection) -> Option<Self> {
         let layout = Self::new(region, prefix)?;
-        db.execute_batch(CREATE).ok()?;
+        schema(db).ok()?;
         Some(layout)
     }
 
@@ -108,6 +126,7 @@ impl Layout {
         (!known).then_some(TileCheck {
             pos,
             token,
+            occupied: mask,
             remaining: mask,
         })
     }
@@ -123,7 +142,8 @@ impl Layout {
             self.key,
             check.pos.0,
             check.pos.1,
-            check.token.as_slice()
+            check.token.as_slice(),
+            slots(&check.occupied)
         ])?;
         trim(&tx)?;
         tx.commit()
@@ -133,6 +153,7 @@ impl Layout {
 pub(crate) struct TileCheck {
     pos: Region,
     token: [u8; 32],
+    occupied: Mask,
     remaining: Mask,
 }
 
@@ -146,6 +167,22 @@ impl TileCheck {
         }
         self.remaining.set(i, false);
         true
+    }
+}
+
+// Full regions need only a key. Sparse slot maps live just until indexing
+// finishes and are discarded together if any part of the database read fails.
+#[derive(Default)]
+struct Verified {
+    positions: HashSet<Region>,
+    sparse: HashMap<Region, Mask>,
+}
+
+impl Verified {
+    fn occupancy(&self, pos: Region) -> Option<Mask> {
+        self.positions
+            .contains(&pos)
+            .then(|| self.sparse.get(&pos).copied().unwrap_or(Mask::FULL))
     }
 }
 
@@ -164,65 +201,141 @@ pub(super) fn cache_root() -> Option<PathBuf> {
 }
 
 impl Checks {
-    pub(super) fn open(world: &World, expr: &Expr, parent: &Path) -> Option<Self> {
+    fn prepare(
+        base: &Path,
+        root: &Path,
+        layers: &Layers,
+        revision: &Revision,
+        expr: &Expr,
+        parent: &Path,
+    ) -> Option<Self> {
         if !parent.is_absolute() {
             return None;
         }
-        let parent = parent.canonicalize().ok()?;
-        let folder = parent.join("MCA Selector");
+        let folder = parent.canonicalize().ok()?.join("MCA Selector");
         let db = folder.join("tiles.sqlite");
-        if [
-            &world.base,
-            &world.layers.region,
-            &world.layers.entities,
-            &world.layers.poi,
-        ]
-        .iter()
-        .any(|p| db.starts_with(p))
+        if [base, &layers.region, &layers.entities, &layers.poi]
+            .iter()
+            .any(|p| db.starts_with(p))
             || redirected(&folder)
             || redirected(&db)
         {
             return None;
         }
-        let prefix = cache_prefix(&world.root, &world.layers.region).ok()?;
-        let mut checks = Self {
+        let prefix = cache_prefix(root, &layers.region).ok()?;
+        Some(Self {
             db,
-            layout: Layout::new(&world.layers.region, &prefix)?,
+            layout: Layout::new(&layers.region, &prefix)?,
             known: HashSet::new(),
             learned: Mutex::default(),
             can_answer: only_coordinates(expr),
             // Keep a stable subset on worlds larger than the table limit.
             // Otherwise parallel completions would churn the cache on every run.
-            last: world.revision.regions("region").nth(MAX_ROWS - 1),
-        };
-        checks.known = checks.read(world).unwrap_or_default();
+            last: revision.regions("region").nth(MAX_ROWS - 1),
+        })
+    }
+
+    pub(super) fn open(world: &World, expr: &Expr, parent: &Path) -> Option<Self> {
+        let mut checks = Self::prepare(
+            &world.base,
+            &world.root,
+            &world.layers,
+            &world.revision,
+            expr,
+            parent,
+        )?;
+        checks.known = checks
+            .read(&world.revision, Some(&world.regions))
+            .unwrap_or_default()
+            .positions;
         Some(checks)
     }
 
-    // Recompute the complete lookup token from the current inventory. Never
-    // interpret unchecked database bytes as a slot mask or a coordinate.
+    /// Only CSV queries may derive header occupancy from a previous scan.
+    /// Edits and ordinary world opens always read the actual region headers.
+    pub(super) fn for_csv(files: WorldFiles, expr: &Expr) -> anyhow::Result<(World, Option<Self>)> {
+        let mut checks = cache_root().and_then(|parent| {
+            Self::prepare(
+                &files.base,
+                &files.root,
+                &files.layers,
+                &files.revision,
+                expr,
+                &parent,
+            )
+        });
+        let verified = checks
+            .as_ref()
+            .and_then(|cache| cache.read(&files.revision, None).ok())
+            .unwrap_or_default();
+        let world = files.index_with(|| Ok(()), || {}, |pos| verified.occupancy(pos))?;
+        if let Some(cache) = &mut checks {
+            cache.known = verified.positions;
+        }
+        Ok((world, checks))
+    }
+
+    pub(super) fn reused_headers(&self) -> usize {
+        self.known.len()
+    }
+
+    // Recompute the complete lookup token from the current inventory.
     fn token(&self, world: &World, pos: Region) -> Option<[u8; 32]> {
-        let stamp = world.revision.terrain_stamp(pos)?;
+        let stamp = world.revision.terrain_stamp(&self.layout.region, pos)?;
         let occupied = world.regions.get(&pos)?;
         Some(self.layout.token(pos, occupied, &stamp))
     }
 
-    fn read(&self, world: &World) -> rusqlite::Result<HashSet<Region>> {
+    fn read(
+        &self,
+        revision: &Revision,
+        indexed: Option<&BTreeMap<Region, Mask>>,
+    ) -> rusqlite::Result<Verified> {
+        use rusqlite::types::ValueRef;
         let conn = Connection::open_with_flags(&self.db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         conn.busy_timeout(Duration::ZERO)?;
-        let mut query =
-            conn.prepare("SELECT x,z,token FROM coordinate_checks WHERE world=?1 LIMIT ?2")?;
+        // Old versions stored the digest alone. It proves a full region
+        // without extra data. A sparse one needs the actual header on a miss.
+        let mut query = conn
+            .prepare("SELECT x,z,token,slots FROM coordinate_checks WHERE world=?1 LIMIT ?2")
+            .or_else(|_| {
+                conn.prepare("SELECT x,z,token,NULL FROM coordinate_checks WHERE world=?1 LIMIT ?2")
+            })?;
         let mut rows = query.query(params![self.layout.key, MAX_ROWS as i64])?;
-        let mut known = HashSet::new();
+        let mut known = Verified::default();
         while let Some(row) = rows.next()? {
             let pos = Region(row.get(0)?, row.get(1)?);
-            if let Some(expected) = self.token(world, pos)
-                && row
-                    .get_ref(2)?
-                    .as_blob()
-                    .is_ok_and(|bytes| bytes == expected)
+            let Some(stamp) = revision.terrain_stamp(&self.layout.region, pos) else {
+                continue;
+            };
+            let occupied = if let Some(regions) = indexed {
+                let Some(&mask) = regions.get(&pos) else {
+                    continue;
+                };
+                mask
+            } else {
+                match row.get_ref(3)? {
+                    ValueRef::Null => Mask::FULL,
+                    ValueRef::Blob(bytes) if bytes.len() == size_of::<[u64; 16]>() => {
+                        Mask(bytemuck::pod_read_unaligned(bytes))
+                    }
+                    _ => continue,
+                }
+            };
+            let expected = self.layout.token(pos, &occupied, &stamp);
+            if row
+                .get_ref(2)?
+                .as_blob()
+                .is_ok_and(|bytes| bytes == expected)
             {
-                known.insert(pos);
+                if !known.positions.insert(pos) {
+                    // The schema requires unique positions. Treat a malformed
+                    // table as a miss instead of combining conflicting rows.
+                    return Err(rusqlite::Error::InvalidQuery);
+                }
+                if indexed.is_none() && occupied != Mask::FULL {
+                    known.sparse.insert(pos, occupied);
+                }
             }
         }
         Ok(known)
@@ -277,7 +390,12 @@ impl Checks {
     /// No SQLite connection or write lock is held while decoding terrain.
     pub(super) fn save(mut self, world: &World) -> anyhow::Result<()> {
         let pending = std::mem::take(self.learned.get_mut().unwrap_or_else(|e| e.into_inner()));
-        if pending.is_empty() {
+        // File metadata lookups must not hold the tile cache's write lock.
+        let prepared = pending
+            .into_iter()
+            .filter_map(|pos| self.token(world, pos).map(|token| (pos, token)))
+            .collect::<Vec<_>>();
+        if prepared.is_empty() {
             return Ok(());
         }
         std::fs::create_dir_all(self.db.parent().unwrap())?;
@@ -285,13 +403,17 @@ impl Checks {
         conn.busy_timeout(Duration::ZERO)?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch(CREATE)?;
+        schema(&tx)?;
         {
             let mut insert = tx.prepare(INSERT)?;
-            for pos in pending {
-                if let Some(token) = self.token(world, pos) {
-                    insert.execute(params![self.layout.key, pos.0, pos.1, token.as_slice()])?;
-                }
+            for (pos, token) in prepared {
+                insert.execute(params![
+                    self.layout.key,
+                    pos.0,
+                    pos.1,
+                    token.as_slice(),
+                    slots(&world.regions[&pos])
+                ])?;
             }
         }
         trim(&tx)?;

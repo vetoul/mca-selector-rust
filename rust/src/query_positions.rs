@@ -1,6 +1,6 @@
 //! Evaluate the position phase on 32 × 32 regions. Every definite match is
 //! also a possible match. Only their difference needs to be read from disk.
-use super::{Expr, Phase, Test};
+use super::{Expr, Phase, Rule, Test};
 use crate::selection::{Mask, Region};
 
 /// Compile a CSV selection that depends only on region names and chunk
@@ -10,21 +10,11 @@ pub struct CoordinateQuery(Expr);
 
 impl CoordinateQuery {
     pub fn parse(input: &str) -> anyhow::Result<Option<Self>> {
-        use super::Rule;
-        fn coordinate_only(rule: &Rule) -> bool {
-            match rule {
-                Rule::Check(field, ..) => {
-                    matches!(field.name, "Circle" | "Rectangle" | "Selection")
-                }
-                Rule::Not(child) => coordinate_only(child),
-                Rule::And(a, b) | Rule::Or(a, b) => coordinate_only(a) && coordinate_only(b),
-            }
-        }
         if input.trim_start().starts_with("Script:") {
             return Ok(None);
         }
         let rule = Rule::parse(input)?;
-        if !coordinate_only(&rule) {
+        if !every(&rule, is_position) {
             return Ok(None);
         }
         Ok(Some(Self(rule.compile(&mut super::Sources::default())?)))
@@ -73,6 +63,80 @@ impl CoordinateQuery {
             })
             .sum::<anyhow::Result<u64>>()?;
         Ok((selected, present))
+    }
+}
+
+fn every(rule: &Rule, matches: fn(&str) -> bool) -> bool {
+    match rule {
+        Rule::Check(field, ..) => matches(field.name),
+        Rule::Not(child) => every(child, matches),
+        Rule::And(a, b) | Rule::Or(a, b) => every(a, matches) && every(b, matches),
+    }
+}
+
+fn is_position(field: &str) -> bool {
+    matches!(field, "Circle" | "Rectangle" | "Selection")
+}
+
+/// CSV-only fast paths. No cached occupancy can escape into an editing API.
+pub struct CsvQuery(CsvPlan);
+
+enum CsvPlan {
+    Positions(CoordinateQuery),
+    Stored(super::Query),
+}
+
+impl CsvQuery {
+    pub fn parse(input: &str) -> anyhow::Result<Option<Self>> {
+        if input.trim_start().starts_with("Script:") {
+            return Ok(None);
+        }
+        let rule = Rule::parse(input)?;
+        if every(&rule, is_position) {
+            let expr = rule.compile(&mut super::Sources::default())?;
+            return Ok(Some(Self(CsvPlan::Positions(CoordinateQuery(expr)))));
+        }
+        // Avoid opening external sources or running scripts during planning.
+        if every(&rule, |name| !matches!(name, "xPos" | "zPos"))
+            || !every(&rule, |name| {
+                !matches!(
+                    name,
+                    "PlayerLocation" | "PlayerSpawn" | "Custom" | "Compression"
+                )
+            })
+        {
+            return Ok(None);
+        }
+        let query = super::Query::from_expr(rule.compile(&mut super::Sources::default())?)?;
+        Ok(Some(Self(CsvPlan::Stored(query))))
+    }
+
+    pub fn select(
+        &self,
+        path: &std::path::Path,
+        dimension: Option<&str>,
+        paths: crate::world::Overrides<'_>,
+        limit: Option<&crate::selection::Selection>,
+        radius: i32,
+        progress: &super::Progress,
+    ) -> anyhow::Result<(crate::selection::Selection, u64, usize)> {
+        use super::coordinates::Checks;
+        match &self.0 {
+            CsvPlan::Positions(query) => {
+                let (selection, count) = query.select(path, dimension, paths, limit, radius)?;
+                Ok((selection, count, 0))
+            }
+            CsvPlan::Stored(query) => {
+                let files = crate::world::WorldFiles::resolve(path, dimension, paths, &|| Ok(()))?;
+                let (world, checks) = Checks::for_csv(files, &query.expr)?;
+                let reused = checks.as_ref().map_or(0, Checks::reused_headers);
+                let selected = query
+                    .run_checked(&world, limit, true, Some(progress), None, || checks)?
+                    .expand_within(radius, limit)?;
+                let present = world.count_selected(&selected);
+                Ok((selected, present, reused))
+            }
+        }
     }
 }
 

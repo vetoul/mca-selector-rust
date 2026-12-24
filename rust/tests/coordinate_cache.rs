@@ -57,6 +57,20 @@ impl Session {
         cmd
     }
 
+    fn assert_headers(&self, count: usize) -> Result<()> {
+        let events = fs::read_to_string(self.db.with_file_name("cli.log"))?;
+        let line = events
+            .lines()
+            .rev()
+            .find(|s| s.contains("verified_coordinate_regions="))
+            .unwrap();
+        assert!(
+            line.contains(&format!("cached_terrain_headers={count} ")),
+            "{line}"
+        );
+        Ok(())
+    }
+
     fn compare(&self, expr: &str, limit: Option<&Selection>, reused: usize) -> Result<Selection> {
         let csv = self.temp.path().join("output.csv");
         let log = self.db.with_file_name("cli.log");
@@ -90,6 +104,132 @@ impl Session {
         assert_eq!(actual, reference, "{expr}");
         Ok(actual)
     }
+}
+
+#[test]
+fn cached_headers_match_signed_edges_and_recover_from_legacy_or_invalid_slots() -> Result<()> {
+    let s = Session::new()?;
+    let west = Region(-1, 0);
+    let full: Vec<_> = (0..1024)
+        .map(|i| {
+            let (x, z) = west.chunk(i);
+            (i, chunk(x, z))
+        })
+        .collect();
+    region(&s.world, west, &full)?;
+    region(
+        &s.world,
+        Region(0, 0),
+        &[(1, chunk(1, 0)), (993, chunk(1, 31))],
+    )?;
+    let first = s.compare("xPos = 1", None, 0)?;
+    s.assert_headers(0)?;
+    assert!(first.contains(1, 0) && first.contains(1, 31) && !first.contains(1, 1));
+    let bounds = s.compare("xPos >= -5 AND xPos <= 4", None, 2)?;
+    s.assert_headers(2)?;
+    for x in -32..32 {
+        for z in 0..32 {
+            assert_eq!(
+                bounds.contains(x, z),
+                (-5..0).contains(&x) || (x == 1 && matches!(z, 0 | 31))
+            );
+        }
+    }
+    let db = Connection::open(&s.db)?;
+    let lengths = || -> Result<Vec<Option<i64>>> {
+        let mut rows = db.prepare("SELECT length(slots) FROM coordinate_checks ORDER BY x")?;
+        Ok(rows
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    };
+    assert_eq!(lengths()?, [None, Some(128)]);
+    // The old schema's digest still proves full occupancy. The other
+    // region requires a fresh scan before the new column can be filled.
+    db.execute_batch("ALTER TABLE coordinate_checks DROP COLUMN slots")?;
+    assert_eq!(s.compare("xPos = 1", None, 1)?, first);
+    s.assert_headers(1)?;
+    assert_eq!(lengths()?, [None, Some(128)]);
+    for damage in ["NULL", "zeroblob(3)", "zeroblob(128)"] {
+        db.execute_batch(&format!(
+            "UPDATE coordinate_checks SET slots={damage} WHERE x=0"
+        ))?;
+        assert_eq!(s.compare("xPos = 1", None, 1)?, first);
+        s.assert_headers(1)?;
+        let last = s.compare("zPos >= 31 AND InhabitedTime < 1200", None, 2)?;
+        s.assert_headers(2)?;
+        assert!(last.contains(-1, 31) && last.contains(1, 31) && !last.contains(-1, 30));
+    }
+    Ok(())
+}
+
+#[test]
+fn csv_never_reuses_a_region_changed_through_another_hard_link() -> Result<()> {
+    let s = Session::new()?;
+    let pos = Region(0, 0);
+    let file = region(&s.world, pos, &[(0, chunk(0, 0))])?;
+    let link = s.temp.path().join("other.mca");
+    fs::hard_link(&file, &link)?;
+    let before = file.metadata()?;
+    let query = "xPos < 0";
+    s.compare(query, None, 0)?;
+    s.compare(query, None, 1)?;
+    s.assert_headers(1)?;
+
+    // Same length, slot and mtime. Directory enumeration alone can show the
+    // old change time for the first link even after the new bytes are visible.
+    let new = region(&s.temp.path().join("substitute"), pos, &[(0, chunk(-1, 0))])?;
+    assert_eq!(new.metadata()?.len(), before.len());
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    fs::write(&link, fs::read(new)?)?;
+    fs::File::options()
+        .write(true)
+        .open(&link)?
+        .set_modified(before.modified()?)?;
+    let csv = s.temp.path().join("changed.csv");
+    let run = || {
+        s.cli("select")
+            .args(["-d", "-q", query, "-o"])
+            .arg(&csv)
+            .output()
+    };
+    let mut output = run()?;
+    if !output.status.success() {
+        // An NTFS directory entry can refresh during this very read. The
+        // first scan must refuse publication in that case and allow retry.
+        assert!(String::from_utf8_lossy(&output.stderr).contains("changed. Reload the world"));
+        assert!(!csv.exists());
+        output = run()?;
+    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    s.assert_headers(0)?;
+    let mut expected = Selection::default();
+    expected.set(0, 0, true);
+    assert_eq!(Selection::load(&csv)?, expected);
+    Ok(())
+}
+
+#[test]
+fn changed_headers_are_reread_even_outside_the_requested_coordinates() -> Result<()> {
+    let s = Session::new()?;
+    let path = region(&s.world, Region(-1, 0), &[(0, chunk(-32, 0))])?;
+    region(&s.world, Region(0, 0), &[(0, chunk(0, 0))])?;
+    s.compare("xPos = 0", None, 0)?;
+    s.compare("xPos = 0", None, 2)?;
+    s.assert_headers(2)?;
+    fs::write(&path, b"truncated")?;
+    let csv = s.temp.path().join("failed.csv");
+    let output = s
+        .cli("select")
+        .args(["-q", "xPos = 0", "-o"])
+        .arg(&csv)
+        .output()?;
+    assert!(!output.status.success());
+    assert!(!csv.exists());
+    Ok(())
 }
 
 #[test]

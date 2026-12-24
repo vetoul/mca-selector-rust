@@ -93,7 +93,7 @@ pub(crate) mod coordinates;
 mod palettes;
 #[path = "query_positions.rs"]
 mod positions;
-pub use positions::CoordinateQuery;
+pub use positions::{CoordinateQuery, CsvQuery};
 
 #[path = "query_layers.rs"]
 mod layers;
@@ -945,7 +945,10 @@ impl Query {
             expr.needs(&mut needs);
             return Ok(Self { expr, needs });
         }
-        let expr = Rule::parse(s)?.compile(&mut players)?;
+        Self::from_expr(Rule::parse(s)?.compile(&mut players)?)
+    }
+
+    fn from_expr(expr: Expr) -> Result<Self> {
         let mut needs = Needs::default();
         expr.needs(&mut needs);
         if needs.fields && !needs.script {
@@ -996,6 +999,20 @@ impl Query {
         capture: Option<&index::Capture>,
         cache_root: Option<&Path>,
     ) -> Result<Selection> {
+        self.run_checked(world, limit, all_slots, progress, capture, || {
+            cache_root.and_then(|parent| coordinates::Checks::open(world, &self.expr, parent))
+        })
+    }
+
+    fn run_checked(
+        &self,
+        world: &World,
+        limit: Option<&Selection>,
+        all_slots: bool,
+        progress: Option<&Progress>,
+        capture: Option<&index::Capture>,
+        open_checks: impl FnOnce() -> Option<coordinates::Checks>,
+    ) -> Result<Selection> {
         let check = || -> Result<()> {
             ensure!(
                 !progress.is_some_and(Progress::cancelled),
@@ -1015,7 +1032,7 @@ impl Query {
         // Scripts can have side effects. Layer-wide compression predicates
         // must still validate entity and POI headers before reading terrain.
         let coordinates = if metadata || (n.stored_axes && !n.script && !n.layer_methods) {
-            cache_root.and_then(|parent| coordinates::Checks::open(world, &self.expr, parent))
+            open_checks()
         } else {
             None
         };

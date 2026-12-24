@@ -118,6 +118,83 @@ impl Stamp {
     }
 }
 
+// The Windows SDK's FILE_STAT_BASIC_INFORMATION from winnt.h. windows-sys
+// 0.61 has no binding for this API. Keep the entire output buffer, including
+// fields after EndOfFile, at the documented size and alignment.
+#[repr(C)]
+#[derive(Default)]
+struct FileStatBasicInformation {
+    file_id: i64,
+    creation_time: i64,
+    last_access_time: i64,
+    last_write_time: i64,
+    change_time: i64,
+    allocation_size: i64,
+    end_of_file: i64,
+    attributes: u32,
+    reparse_tag: u32,
+    links: u32,
+    device_type: u32,
+    device_characteristics: u32,
+    reserved: u32,
+    volume_serial: i64,
+    file_id_128: [u8; 16],
+}
+
+type StatByName = unsafe extern "system" fn(*const u16, i32, *mut std::ffi::c_void, u32) -> i32;
+
+fn stat_by_name() -> Option<StatByName> {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    // SAFETY: kernel32 is already loaded for the lifetime of this program.
+    // Both strings are NUL-terminated constants. The signature matches
+    // GetFileInformationByName in WinBase.h. Older Windows may lack the export.
+    unsafe {
+        let module = GetModuleHandleW(windows_sys::w!("kernel32.dll"));
+        if module.is_null() {
+            return None;
+        }
+        let proc = GetProcAddress(module, c"GetFileInformationByName".as_ptr().cast())?;
+        Some(std::mem::transmute::<
+            unsafe extern "system" fn() -> isize,
+            StatByName,
+        >(proc))
+    }
+}
+
+impl Stamp {
+    /// NTFS can leave the directory record of one hard link stale after a
+    /// write through another. A cached CSV might never open the region, so
+    /// confirm its timestamps against the file itself before skipping it.
+    pub(super) fn current(&self, path: &Path) -> bool {
+        use std::{os::windows::ffi::OsStrExt, sync::LazyLock};
+        static LOOKUP: LazyLock<Option<StatByName>> = LazyLock::new(stat_by_name);
+        const FILE_STAT_BASIC_BY_NAME_INFO: i32 = 3;
+        if let Some(lookup) = *LOOKUP {
+            let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+            let mut info = FileStatBasicInformation::default();
+            // SAFETY: path comes from the canonical region folder and an
+            // Anvil file name. It stays NUL-terminated and the synchronous
+            // call receives an aligned buffer for the requested class.
+            if unsafe {
+                lookup(
+                    name.as_ptr(),
+                    FILE_STAT_BASIC_BY_NAME_INFO,
+                    (&raw mut info).cast(),
+                    size_of_val(&info) as u32,
+                )
+            } != 0
+            {
+                return info.attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
+                    == 0
+                    && info.end_of_file as u64 == self.bytes
+                    && info.last_write_time as u64 == self.written
+                    && info.change_time == self.changed;
+            }
+        }
+        Self::read(path).is_ok_and(|actual| &actual == self)
+    }
+}
+
 /// None requests the portable scan for drivers without this information class.
 /// Never return a partial inventory on an error or cancellation.
 pub(super) fn inventory(path: &Path, check: &impl Fn() -> Result<()>) -> Result<Option<Files>> {
@@ -236,6 +313,27 @@ mod tests {
     use super::*;
     use crate::selection::Region;
     use std::fs;
+
+    #[test]
+    fn cached_stamp_detects_writes_through_another_hard_link() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let file = root.path().join("r.0.0.mca");
+        let other = root.path().join("other.mca");
+        fs::write(&file, [0; 32])?;
+        fs::hard_link(&file, &other)?;
+        let stamp = Stamp::read(&file)?;
+        let modified = fs::metadata(&file)?.modified()?;
+        assert!(stamp.current(&file) && stamp.current(&other));
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        fs::write(&other, [1; 32])?;
+        File::options()
+            .write(true)
+            .open(&other)?
+            .set_modified(modified)?;
+        assert!(!stamp.current(&file) && !stamp.current(&other));
+        assert!(Stamp::read(&file)?.current(&file));
+        Ok(())
+    }
 
     #[test]
     fn directory_batches_match_portable_inventory() -> Result<()> {

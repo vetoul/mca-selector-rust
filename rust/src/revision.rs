@@ -194,12 +194,12 @@ impl Revision {
         None
     }
 
-    pub(crate) fn terrain_stamp(&self, region: Region) -> Option<String> {
+    pub(crate) fn terrain_stamp(&self, _dir: &Path, region: Region) -> Option<String> {
         let files = &self.layers[0].regions;
         let i = files.binary_search_by_key(&region, |(r, _)| *r).ok()?;
         let stamp = &files[i].1;
         #[cfg(windows)]
-        if !stamp.persistent() {
+        if !stamp.persistent() || !stamp.current(&_dir.join(region.name())) {
             return None;
         }
         Some(stamp.key())
