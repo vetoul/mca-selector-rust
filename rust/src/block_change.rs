@@ -107,6 +107,10 @@ impl BlockChange {
             return Self::Same;
         }
         match (from, to) {
+            // A missing level defaults to a source, including for falling fluid.
+            ("minecraft:water", "minecraft:lava") | ("minecraft:lava", "minecraft:water") => {
+                return Self::Material;
+            }
             ("minecraft:chest", "minecraft:trapped_chest") => return Self::Chest { trapped: true },
             ("minecraft:trapped_chest", "minecraft:chest") => {
                 return Self::Chest { trapped: false };
@@ -289,6 +293,10 @@ mod tests {
             ("minecraft:oak_log", "mod:quartz_pillar"),
             ("minecraft:crimson_stem", "minecraft:melon_stem"),
             ("minecraft:basalt", "minecraft:smooth_basalt"),
+            ("minecraft:water", "mod:lava"),
+            ("minecraft:water", "minecraft:water_cauldron"),
+            ("minecraft:lava_cauldron", "minecraft:lava"),
+            ("minecraft:water", "minecraft:bubble_column"),
             ("minecraft:peony", "minecraft:pitcher_crop"),
             ("minecraft:large_fern", "minecraft:small_dripleaf"),
             ("minecraft:tall_grass", "minecraft:short_grass"),
@@ -344,6 +352,7 @@ mod tests {
         for (a, b) in [
             ("oak_slab", "petrified_oak_slab"),
             ("oak_log", "quartz_pillar"),
+            ("water", "lava"),
             ("lilac", "peony"),
             ("large_fern", "pitcher_plant"),
             ("stripped_warped_hyphae", "crimson_stem"),
@@ -369,6 +378,28 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn fluid_level_override_can_still_request_a_source() -> Result<()> {
+        use super::super::Format;
+        let mut target = Target {
+            name: "minecraft:lava".into(),
+            change: BlockChange::between("minecraft:water", "minecraft:lava"),
+            props: None,
+            tile: None,
+        };
+        let old = nbt!({"Name":"minecraft:water","Properties":{"level":"11"}});
+        assert_eq!(
+            target.value(Format::Classic, &old)?,
+            nbt!({"Name":"minecraft:lava","Properties":{"level":"11"}})
+        );
+        target.props = Some(nbt!({"level":"0"}));
+        assert_eq!(
+            target.value(Format::Classic, &old)?,
+            nbt!({"Name":"minecraft:lava","Properties":{"level":"0"}})
+        );
+        Ok(())
     }
 
     #[test]

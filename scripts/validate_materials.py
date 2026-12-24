@@ -47,7 +47,8 @@ SLABS = {f"{name}_slab": (single, double, meta)
                        "brick", "stone_brick", "nether_brick", "quartz")),
              (126, 125, WOODS), (182, 181, ("red_sandstone",)), (205, 204, ("purpur",)))
          for meta, name in enumerate(group)}
-IDS = DOORS | STAIRS | GATES | HATCHES | LOGS | PILLARS | LEAVES | GLAZED | ANVILS
+FLUIDS = dict(flowing_water=8, water=9, flowing_lava=10, lava=11)
+IDS = FLUIDS | DOORS | STAIRS | GATES | HATCHES | LOGS | PILLARS | LEAVES | GLAZED | ANVILS
 MATERIAL_BITS = {name: i % 4 for group in (LOGS, LEAVES) for i, name in enumerate(group)}
 MATERIAL_BITS.update({name: i * 4 for i, name in enumerate(ANVILS)})
 
@@ -188,6 +189,9 @@ def layout(version):
     if version == 1343:
         for i, (name, props, bits) in enumerate(placements(version)):
             yield (i % 16, 33, i // 16), name, props, bits
+        for z, name in enumerate(FLUIDS):
+            for level in range(16):
+                yield (level, 35, z), name, dict(level=str(level)), level
         for i, name in enumerate(SLABS):
             yield (i, 34, 0), name, {"type": "bottom"}, 0
             yield (i, 34, 1), name, {"type": "double"}, 0
@@ -195,6 +199,7 @@ def layout(version):
         return
     # Distribute unique states so every section still has an eight-bit palette.
     states = list(connected_states(version))
+    states.extend((fluid, dict(level=str(level))) for fluid in ("water", "lava") for level in range(16))
     states.extend((name, dict(axis=axis)) for name in pillars(version) if name not in LOGS for axis in "yxz")
     states.extend((name, props) for name, props, _ in placements(version))
     count = (len(states) + 254) // 255
@@ -261,6 +266,9 @@ def replacements(version):
 
 def materials(version):
     rules = replacements(version)
+    rules.update(water="lava", lava="water")
+    if version == 1343:
+        rules.update(flowing_water="flowing_lava", flowing_lava="flowing_water")
     for names in (pillars(version), double_plants(version)):
         rules.update(zip(names, names[1:] + names[:1], strict=True))
     entries = list(layout(version))
@@ -277,7 +285,7 @@ def materials(version):
     n.File(dict(body, DataVersion=n.Int(version))).write(buf)
     def upgraded(name):
         if version == 1343:
-            name = name.removesuffix("_top")
+            name = name.removesuffix("_top").removeprefix("flowing_")
             if name == "stone_slab":
                 name = "smooth_stone_slab"
         return "minecraft:" + name
@@ -287,10 +295,10 @@ def materials(version):
         # Let the game's data fixer derive the full states from numeric metadata.
         if version < 2730 and name.endswith("_wall"):
             props = {k: ("low" if v == "true" else "none") if k in FACING else v for k, v in props.items()}
-        check_props = version != 1343 or "type" in props or "axis" in props or name in DOUBLE_PLANTS
+        check_props = version != 1343 or "type" in props or "axis" in props or name in DOUBLE_PLANTS or name in FLUIDS
         before[pos] = (upgraded(name), props if check_props else {})
         after[pos] = (upgraded(rules[name]), before[pos][1])
-    expected = {1343: 878, 1631: 1880, 2230: 1880, 2730: 2464, 3465: 2676, 4189: 2716, 5141: 3103}
+    expected = {1343: 942, 1631: 1912, 2230: 1912, 2730: 2496, 3465: 2708, 4189: 2748, 5141: 3135}
     assert len(before) == len(entries) == expected[version], (version, len(before), len(entries))
     return bytes(fixture(buf.getvalue(), 0, 0)), rules, before, after
 
@@ -401,7 +409,10 @@ def compare_materials(exe, root, jar, version):
     original, _, before, _ = materials(version)
     rules = {"oak_door": "birch_door", "oak_leaves": "acacia_leaves",
              "quartz_pillar": "purpur_pillar", "hay_block": "bone_block",
+             "water": "lava",
              "white_glazed_terracotta": "red_glazed_terracotta", "damaged_anvil": "anvil"}
+    # Java 2.9 applies numeric rules in sequence. Use one direction for
+    # both programs here. The independent round trip tests both directions.
     if version == 3465:
         rules.update(oak_slab="birch_slab", oak_fence="spruce_fence",
                      glass_pane="blue_stained_glass_pane", cobblestone_wall="mossy_cobblestone_wall")
@@ -445,7 +456,8 @@ def compare_materials(exe, root, jar, version):
             kept[name] += int(matches)
         assert counts["oak_door"] == 64
         assert counts["quartz_pillar"] == counts["hay_block"] == 3
-        assert sum(counts.values()) == (82 if version == 1343 else 499)
+        assert counts["water"] == 16
+        assert sum(counts.values()) == (98 if version == 1343 else 515)
         print(f"{app} {version} retained properties: " +
               ", ".join(f"{name} {kept[name]}/{count}" for name, count in counts.items()))
         if app == "Rust":

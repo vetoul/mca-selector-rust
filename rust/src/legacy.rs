@@ -128,6 +128,9 @@ fn material_state(source: u16, target: u16) -> u16 {
         53, 67, 108, 109, 114, 128, 134, 135, 136, 156, 163, 164, 180, 203,
     ];
     let mask = match (source >> 4, target >> 4) {
+        // Still and flowing water and lava all encode the level in the
+        // entire nibble, including the high bit for falling fluid.
+        (8..=11, 8..=11) => 15,
         (64 | 71 | 193..=197, 64 | 71 | 193..=197)
         | (96 | 167, 96 | 167)
         | (107 | 183..=187, 107 | 183..=187) => 15,
@@ -715,6 +718,20 @@ pub(crate) fn store_heights(body: &mut Tags, values: [i32; 256]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fluid_swaps_retain_level_and_falling_flag_only_between_fluids() {
+        for from in 8..=11 {
+            for level in 0..16 {
+                let source = from * 16 + level;
+                for to in 8..=11 {
+                    assert_eq!(material_state(source, to * 16), to * 16 + level);
+                }
+                assert_eq!(material_state(source, 16), 16);
+                assert_eq!(material_state(16 + level, from * 16), from * 16);
+            }
+        }
+    }
 
     #[test]
     fn pillar_swaps_translate_both_quartz_encodings_and_keep_log_species() {
