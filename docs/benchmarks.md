@@ -63,6 +63,10 @@ All 21 outputs matched independently calculated positions. We used the same PC, 
 ./scripts/benchmark.ps1 @bench -BaselineRust $before -ReuseQueryCache -Query 'xPos >= -32 AND xPos < 68 AND zPos >= -32 AND zPos < 68 AND InhabitedTime < 1200'
 ```
 
+With a fresh application cache on **every** launch, worker count mattered. On an Intel Core i9-14900K, the same mixed filter took a median 1,406 ms in Rust and 1,909 ms in Java with 24 workers. At 32 workers, Rust took 1,395 ms and Java took 1,915 ms. Median peak memory at 32 workers was 23.55 MiB and 414.77 MiB respectively. Rust still read the full 16 GiB. Both programs used one writer. All 28 selections across these two batches matched, including warmups. We excluded the 12-worker batch because one Java run missed 121 chunks.
+
+To repeat the fresh-cache comparison, set `$bench.Threads` to 24 or 32 and run the same command without `-BaselineRust $before` or `-ReuseQueryCache`.
+
 ## Editing large block palettes after Preview 22
 
 The [updated editor](https://github.com/vetoul/mca-selector-rust/commit/7c042447c70eb7d5e3f247f0ce8fff100747504a) moves unchanged block states into the new palette once every packed index passes validation. This avoids copying each retained property. The [previous build](https://github.com/vetoul/mca-selector-rust/commit/cc7bee816bf448d51539c2df647ef96f4afaa443) already preserved the same values.
