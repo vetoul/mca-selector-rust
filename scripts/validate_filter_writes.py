@@ -97,6 +97,57 @@ def check(exe, root):
         print(f"{mode} rejected {len(invalid)} invalid filters, verified both layers and unchanged inputs", flush=True)
 
 
+def check_entity_writes(exe, root):
+    """Compare the actual edited slots with independent sets in a mixed-version region."""
+    def mixed(x, z, sidecar):
+        tag = chunk(x, z, sidecar)
+        if sidecar:
+            return tag
+        # Live pigs in the terrain deliberately conflict with the separate list.
+        tag["Entities"] = nbt.List[nbt.Compound]([nbt.Compound({"id": nbt.String("minecraft:pig")})])
+        if x < 16:
+            del tag["DataVersion"]
+            tag = nbt.File({"DataVersion": nbt.Int(2567), "Level": nbt.Compound(tag)})
+        elif x % 2 == 0:
+            del tag["entities"]
+        return tag
+
+    world = root / "Entity input"
+    make_world(world, mixed)
+    original = {layer: read_layer(world, layer) for layer in LAYERS}
+    before = fingerprint(world)
+    all_slots = set(range(1024))
+    listed = {i for i in all_slots if i % 32 >= 16 and i % 2 == 1}
+    with_entities = {i for i in all_slots if i % 32 < 16 or (i % 32) % 3 != 0}
+    tests = [
+        ("export", "#ProtoEntities > 0 OR xPos >= 0", listed),
+        ("delete", "!(#ProtoEntities > 0)", {i for i in listed if (i // 32) % 3 == 0}),
+        ("change", "#Entities = 0", all_slots - with_entities),
+    ]
+    for mode, expr, selected in tests:
+        out = root / f"{mode}-entities"
+        args = [exe, "-m", mode, "-w", world, "-q", expr, "-o", out, "--process-threads", "2"]
+        if mode == "change":
+            args.extend(["--fields", "InhabitedTime=888888"])
+        p = subprocess.run(args, cwd=root, capture_output=True, timeout=45)
+        assert p.returncode == 0 and out.is_dir(), (mode, p)
+        expected = {"export": selected, "delete": all_slots - selected, "change": all_slots}[mode]
+        for layer, old in original.items():
+            actual = read_layer(out, layer)
+            assert actual.keys() == expected, (mode, layer, actual.keys() ^ expected)
+            for i, (stamp, raw) in actual.items():
+                if mode == "change" and layer == "region" and i in selected:
+                    old_stamp, old_raw = old[i]
+                    assert (stamp, raw[4]) == (old_stamp, old_raw[4])
+                    wanted = parse(old_raw)
+                    wanted["InhabitedTime"] = nbt.Long(888888)
+                    assert canonical(parse(raw)) == canonical(wanted), (mode, layer, i)
+                else:
+                    assert (stamp, raw) == old[i], (mode, layer, i)
+        assert fingerprint(world) == before
+        print(f"{mode} verified {len(selected)} entity-filtered chunks and both layers", flush=True)
+
+
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Run with assertions enabled")
@@ -104,4 +155,6 @@ if __name__ == "__main__":
     parser.add_argument("exe", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp:
-        check(args.exe.resolve(strict=True), Path(temp))
+        exe = args.exe.resolve(strict=True)
+        check(exe, Path(temp))
+        check_entity_writes(exe, Path(temp))
