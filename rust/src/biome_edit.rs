@@ -1,5 +1,5 @@
 //! Version-aware changes to numeric biome columns, 3D grids and palettes.
-use super::Tags;
+use super::{FieldError, Tags};
 use crate::{legacy, query::get};
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::{ByteArray, IntArray, Value};
@@ -23,17 +23,21 @@ pub(crate) fn known_biome(path: &str) -> bool {
 pub(super) enum Name {
     Mapped(&'static str, i32),
     Added(&'static str, i64),
-    Literal(Option<i32>),
+    Literal(i32),
+    Custom(String),
 }
 
 impl Name {
     fn parse(full: &str, quoted: bool) -> Result<Self> {
         let Some(path) = full.strip_prefix("minecraft:") else {
-            return Ok(Self::Literal(None));
+            return Ok(Self::Custom(full.to_owned()));
         };
         let entry = legacy::named_biome(path);
         if quoted {
-            return Ok(Self::Literal(entry.map(|(_, id)| id)));
+            return Ok(match entry {
+                Some((_, id)) => Self::Literal(id),
+                None => Self::Custom(full.to_owned()),
+            });
         }
         if let Some((name, id)) = entry {
             return Ok(Self::Mapped(name, id));
@@ -49,7 +53,7 @@ impl Name {
             return Ok(());
         }
         match *self {
-            Self::Literal(_) => {}
+            Self::Literal(_) | Self::Custom(_) => {}
             Self::Added(name, since) => ensure!(
                 version >= since,
                 "Biome {name} requires DataVersion {since} or later, found {version}"
@@ -105,7 +109,10 @@ impl Assignment {
         let (name, id) = match self {
             Self::Number(id) => return Ok(*id),
             Self::Named { name, .. } => match *name {
-                Name::Literal(id) => return id.context("Unknown numeric biome ID"),
+                Name::Literal(id) => return Ok(id),
+                Name::Custom(ref name) => {
+                    bail!("Unknown numeric biome ID for {name} at DataVersion {version}")
+                }
                 Name::Mapped(name, id) => (name, id),
                 Name::Added(name, _) => {
                     bail!("Biome {name} has no numeric ID at DataVersion {version}")
@@ -186,11 +193,14 @@ fn grid_size(body: &Tags, version: i64) -> Result<usize> {
     Ok((max - min + 1) as usize * 64)
 }
 
-fn byte_id(id: i32) -> Result<i8> {
+fn byte_id(id: i32, version: i64) -> Result<i8> {
     if id == -1 {
         return Ok(-1);
     }
-    Ok(u8::try_from(id).context("Biome ID out of byte range")? as i8)
+    let byte = u8::try_from(id)
+        .with_context(|| format!("Biome ID out of byte range ({id}) at DataVersion {version}"))
+        .map_err(FieldError::BiomeVersion)?;
+    Ok(byte as i8)
 }
 
 fn numeric(body: &mut Tags, version: i64, assignment: &Assignment, force: bool) -> Result<bool> {
@@ -198,7 +208,9 @@ fn numeric(body: &mut Tags, version: i64, assignment: &Assignment, force: bool) 
     if !force && (placeholder || !body.contains_key("Biomes")) {
         return Ok(false);
     }
-    let id = assignment.number(version)?;
+    let id = assignment
+        .number(version)
+        .map_err(FieldError::BiomeVersion)?;
     match body.get_mut("Biomes") {
         Some(Value::IntArray(ids))
             if (64..=64 * 256).contains(&ids.len()) && ids.len().is_multiple_of(64) =>
@@ -209,7 +221,7 @@ fn numeric(body: &mut Tags, version: i64, assignment: &Assignment, force: bool) 
             ids.fill(id);
         }
         Some(Value::ByteArray(ids)) if ids.len() == 256 => {
-            let value = byte_id(id)?;
+            let value = byte_id(id, version)?;
             if ids.iter().all(|v| *v == value) {
                 return Ok(false);
             }
@@ -220,7 +232,7 @@ fn numeric(body: &mut Tags, version: i64, assignment: &Assignment, force: bool) 
         }
         None => {
             let array = if version < 1466 {
-                Value::ByteArray(ByteArray::new(vec![byte_id(id)?; 256]))
+                Value::ByteArray(ByteArray::new(vec![byte_id(id, version)?; 256]))
             } else {
                 Value::IntArray(IntArray::new(vec![id; grid_size(body, version)?]))
             };
@@ -280,7 +292,11 @@ pub(super) fn apply(
         // Validate once, and only when this chunk has a grid to edit.
         let palette = match &replacement {
             Some(value) => value,
-            None => replacement.insert(assignment.palette(version)?),
+            None => replacement.insert(
+                assignment
+                    .palette(version)
+                    .map_err(FieldError::BiomeVersion)?,
+            ),
         };
         // Uniform palettes need no packed indices. Preserve extension tags.
         changed |= storage.remove("data").is_some();

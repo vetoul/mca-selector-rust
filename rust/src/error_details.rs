@@ -48,6 +48,16 @@ pub(super) fn job_error(error: &anyhow::Error) -> String {
         };
         return format!("{}\n{error:#}", tr(hint));
     }
+    if let Some(problem) = error.downcast_ref::<mca_selector::changes::FieldError>() {
+        use mca_selector::changes::FieldError::*;
+        let hint = match problem {
+            BiomeInput(_) => "Check the biome name or numeric ID.",
+            StatusInput(_) => "Choose a generation stage or quote a literal name like 'mod:phase'.",
+            BiomeVersion(_) => "Choose a biome supported by this chunk’s version.",
+            StatusVersion(_) => "Choose a generation stage supported by this chunk’s version.",
+        };
+        return format!("{}\n{error:#}", tr(hint));
+    }
     if error.is::<mca_selector::changes::PendingGeneration>() {
         return format!(
             "{}\n{error:#}",
@@ -258,6 +268,66 @@ mod tests {
             assert_eq!(job_error(&plain), plain.to_string());
         }
         ui_language::set(0);
+    }
+
+    #[test]
+    fn field_hints_keep_the_value_and_version_in_every_language() -> anyhow::Result<()> {
+        use mca_selector::{
+            changes::Changes,
+            operations::{Edit, apply},
+        };
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("世界");
+        let output = dir.path().join("edited");
+        fixture::generate(&input, 1, false)?;
+        let world = World::open(&input)?;
+        let region = input.join("region/r.0.0.mca");
+        let original = std::fs::read(&region)?;
+        let mut selection = Selection::default();
+        selection.set(0, 0, true);
+        for (command, hint, version) in [
+            ("Biome=swmap", "Check the biome name or numeric ID.", false),
+            (
+                "Status=ful",
+                "Choose a generation stage or quote a literal name like 'mod:phase'.",
+                false,
+            ),
+            (
+                "Biome=pale_garden",
+                "Choose a biome supported by this chunk’s version.",
+                true,
+            ),
+            (
+                "Status=noise_biomes",
+                "Choose a generation stage supported by this chunk’s version.",
+                true,
+            ),
+        ] {
+            let error = if version {
+                let change = Changes::parse(command, false)?;
+                apply(&world, &selection, Edit::Change(&change), &output).unwrap_err()
+            } else {
+                Changes::parse(command, false).err().unwrap()
+            };
+            let raw = format!("{error:#}");
+            assert!(raw.contains(command.split_once('=').unwrap().1), "{raw}");
+            assert_eq!(raw.contains("3465"), version, "{raw}");
+            for (index, lang) in crate::language::LANGUAGES.iter().enumerate() {
+                ui_language::set(index);
+                assert_eq!(
+                    job_error(&error),
+                    format!("{}\n{raw}", tr(hint)),
+                    "{}",
+                    lang.code
+                );
+                assert_eq!(tr(hint) == hint, index == 0, "{}", lang.code);
+                assert_eq!(job_error(&anyhow::Error::msg(raw.clone())), raw);
+            }
+            ui_language::set(0);
+            assert!(!output.exists());
+        }
+        assert_eq!(std::fs::read(region)?, original);
+        Ok(())
     }
 
     #[test]

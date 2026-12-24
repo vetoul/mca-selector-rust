@@ -143,11 +143,12 @@ impl Assignment {
             None => self.name.as_str(), // Explicit single-quoted literal.
             Some(_) if self.name == "full" => full(version),
             Some(qualified) => {
-                ensure!(
-                    valid_stage(&self.name, version),
-                    "Chunk status {:?} is unavailable in DataVersion {version}",
-                    self.name
-                );
+                if !valid_stage(&self.name, version) {
+                    bail!(crate::changes::FieldError::StatusVersion(anyhow::anyhow!(
+                        "Chunk status {:?} is unavailable in DataVersion {version}",
+                        self.name
+                    )));
+                }
                 if version >= NAMESPACED {
                     qualified.as_str()
                 } else {

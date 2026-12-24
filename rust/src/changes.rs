@@ -22,6 +22,39 @@ pub mod fields;
 
 type Tags = HashMap<String, Value>;
 
+/// Classify a rejected assignment for the native editor while keeping the
+/// command-line diagnostic and its chain of causes intact.
+#[derive(Debug)]
+pub enum FieldError {
+    BiomeInput(anyhow::Error),
+    StatusInput(anyhow::Error),
+    BiomeVersion(anyhow::Error),
+    StatusVersion(anyhow::Error),
+}
+
+impl FieldError {
+    fn reason(&self) -> &anyhow::Error {
+        match self {
+            Self::BiomeInput(e)
+            | Self::StatusInput(e)
+            | Self::BiomeVersion(e)
+            | Self::StatusVersion(e) => e,
+        }
+    }
+}
+
+impl std::fmt::Display for FieldError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self.reason(), f)
+    }
+}
+
+impl std::error::Error for FieldError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.reason().source()
+    }
+}
+
 pub(crate) enum Standalone {
     Native(Box<crate::script::Program>),
     Trusted {
@@ -157,14 +190,20 @@ impl Changes {
                     .push(("TerrainPopulated", Value::Byte(flag(v)? as i8))),
                 "islighton" => out.fields.push(("isLightOn", Value::Byte(flag(v)? as i8))),
                 "dataversion" => out.fields.push(("DataVersion", Value::Int(v.parse()?))),
-                "status" => out.status = Some(chunk_status::Assignment::parse(v)?),
+                "status" => {
+                    out.status =
+                        Some(chunk_status::Assignment::parse(v).map_err(FieldError::StatusInput)?)
+                }
                 "timestamp" => changes.timestamp = Some(timestamp(v)? as u32),
                 "compression" => {
                     let codec = compression(v)? as u8;
                     ensure!(matches!(codec & 127, 1..=4), "unsupported codec {v}");
                     changes.codec = Some(codec);
                 }
-                "biome" => out.biome = Some(biome_edit::Assignment::parse(v)?),
+                "biome" => {
+                    out.biome =
+                        Some(biome_edit::Assignment::parse(v).map_err(FieldError::BiomeInput)?)
+                }
                 "removelightinginfo" => out.lighting = flag(v)?,
                 "deleteentities" => out.entities = flag(v)?,
                 "deletesections" if !v.trim().is_empty() => {

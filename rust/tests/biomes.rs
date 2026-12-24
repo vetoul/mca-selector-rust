@@ -1,6 +1,7 @@
 use anyhow::Result;
 use fastnbt::{ByteArray, IntArray, Value, nbt};
 use mca_selector::{
+    changes::FieldError,
     operations::{Changes, Edit, apply},
     query::Query,
     region::{Reader, Writer, encode},
@@ -188,10 +189,26 @@ fn numeric_overrides_are_explicit_and_missing_biomes_stay_untouched() -> Result<
         ..Default::default()
     };
     let blocked = tmp.path().join("blocked");
-    for name in ["lush_caves", "meadow", "frozen_peaks", "stony_peaks"] {
+    for name in [
+        "lush_caves",
+        "meadow",
+        "frozen_peaks",
+        "stony_peaks",
+        "mod:forest",
+        "256",
+        "-2",
+    ] {
         let change = Changes::parse(&format!("Biome={name}"), true)?;
         let err = apply(&world, &all, Edit::Change(&change), &blocked).unwrap_err();
-        assert!(format!("{err:#}").contains(name));
+        let details = format!("{err:#}");
+        assert!(
+            details.contains(name) && details.contains("1343"),
+            "{details}"
+        );
+        assert!(matches!(
+            err.downcast_ref::<FieldError>(),
+            Some(FieldError::BiomeVersion(_))
+        ));
         assert!(!blocked.exists());
     }
     for (i, field) in ["Biome=175", "Biome='minecraft:lush_caves'"]

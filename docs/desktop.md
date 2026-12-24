@@ -244,6 +244,8 @@ See [import behavior](cli.md#import-and-swap) for vertical slices, structures, e
 
 ## Edit fields and NBT
 
+When a biome or generation stage is rejected, the status bar explains whether to check your input or choose a value supported by the chunk’s version. Open **Details** to see the original error. For a mixed-version world, filter by `DataVersion` and edit compatible chunks together. A rejected edit leaves no output copy.
+
 Use `Status=noise_biomes` to find chunks waiting for a Minecraft 26.4 biome upgrade. Until Minecraft finishes the conversion, the map and biome editor use the saved coarse grid. Biome boundaries may shift when the game fills in the finer grid.
 
 **Tools → Edit fields** opens the current command as a list. Choose **Add field**, select a field and enter a value. New fields start blank. Choosing a field again reopens its row. **Remove field** drops that row. Use the text editor for standalone scripts or more than 128 fields.
