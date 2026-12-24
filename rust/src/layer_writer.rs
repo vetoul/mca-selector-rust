@@ -310,7 +310,7 @@ fn replace_slot(
     region: Region,
 ) -> Result<()> {
     let mut codecs = [0; 3];
-    let mut inputs = [None; 3];
+    let mut inputs: [Option<&[u8]>; 3] = [None; 3];
     for (i, layer) in layers.iter_mut().enumerate() {
         let Some(file) = layer.as_mut().filter(|l| l.reader.mask.contains(slot)) else {
             continue;
@@ -318,6 +318,20 @@ fn replace_slot(
         if !selected {
             file.reader.raw(slot, &mut file.raw)?;
             file.push(slot, file.reader.slots[slot].timestamp, false, progress)?;
+            continue;
+        }
+        // A stray entity record next to older terrain is not live. Keep
+        // its compressed bytes even if the unused payload cannot decode.
+        if LAYERS[i] == "entities"
+            && changes.codec.is_none()
+            && changes.only_clear_entities()
+            && let Some(terrain) = inputs[0]
+            && let Ok(fields) = crate::nbt_wire::Fields::read(terrain)
+            && let Some(version) = fields.data_version()
+            && crate::entity_lists::LiveSource::for_version(version.into())
+                == crate::entity_lists::LiveSource::Embedded
+        {
+            codecs[i] = file.reader.raw(slot, &mut file.raw)?;
             continue;
         }
         codecs[i] = file

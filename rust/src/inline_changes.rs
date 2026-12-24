@@ -1,10 +1,12 @@
-//! Coordinate one native Custom field across the existing records in a slot.
+//! Coordinate cross-layer edits and native Custom fields within one slot.
 //! Keep NBT in memory between batches. Empty-list metadata follows each
 //! document from its original bytes through both batches to the final encode.
 use super::{Batch, Changes};
 use crate::{
     blocks::Affected,
+    entity_lists::LiveSource,
     nbt_wire::Records,
+    query::get,
     script::{LAYERS, Program},
 };
 use anyhow::{Context, Result};
@@ -45,7 +47,51 @@ struct Slot {
 }
 
 impl Slot {
+    // Terrain decides whether a sidecar is live, regardless of the
+    // sidecar's own version. Read this before changing any scalar fields.
+    fn live_source(&self) -> LiveSource {
+        let version = self.values[0].as_ref().and_then(|root| {
+            get(root, "DataVersion").or_else(|| get(get(root, "Level")?, "DataVersion"))
+        });
+        LiveSource::for_version(version.and_then(Value::as_i64).unwrap_or_default())
+    }
+
+    fn clear_entities(&mut self, source: LiveSource) -> Result<()> {
+        // Level.Entities holds live mobs before 20w45a, then proto-entities
+        // until 21w43a moves the latter to the lowercase terrain root tag.
+        if let Some(terrain) = self.values[0].as_mut() {
+            let legacy = get(terrain, "Level").is_some();
+            let body = crate::sections::body(terrain)?;
+            let key = if legacy
+                || source == LiveSource::Embedded
+                || (source == LiveSource::Unversioned && !body.contains_key("entities"))
+            {
+                "Entities"
+            } else {
+                "entities"
+            };
+            if let Some(Value::List(items)) = body.get_mut(key)
+                && !items.is_empty()
+            {
+                items.clear();
+                self.records[0].clear(key);
+                self.changed[0] = true;
+            }
+        }
+        if source != LiveSource::Embedded
+            && let Some(Value::Compound(side)) = self.values[1].as_mut()
+            && let Some(Value::List(items)) = side.get_mut("Entities")
+            && !items.is_empty()
+        {
+            items.clear();
+            self.records[1].clear("Entities");
+            self.changed[1] = true;
+        }
+        Ok(())
+    }
+
     fn fields(&mut self, batch: &Batch, pos: (i32, i32)) -> Result<()> {
+        let source = batch.entities.then(|| self.live_source());
         // Terrain supplies the POI mask. A later batch must never reuse it.
         let mut sites =
             (batch.replacements.is_some() && self.values[2].is_some()).then(Affected::default);
@@ -60,6 +106,9 @@ impl Slot {
                 self.values[i] = Some(root);
                 self.changed[i] |= changed;
             }
+        }
+        if let Some(source) = source {
+            self.clear_entities(source)?;
         }
         Ok(())
     }
@@ -97,7 +146,7 @@ impl Changes {
         pos: (i32, i32),
     ) -> Result<[Option<Vec<u8>>; 3]> {
         let mut results = [None, None, None];
-        let Some(inline) = &self.inline else {
+        if self.inline.is_none() && !self.batch.entities {
             // Ordinary block replacements keep the single-layer fast paths.
             let mut sites = (inputs[0].is_some() && inputs[2].is_some()).then(Affected::default);
             for (i, layer) in LAYERS.into_iter().enumerate() {
@@ -109,21 +158,35 @@ impl Changes {
                 }
             }
             return Ok(results);
-        };
+        }
+
+        // Most terrain chunks contain no actors. With no separate record
+        // to resolve, the bounded import scan can prove this is a no-op.
+        if inputs[1].is_none()
+            && self.only_clear_entities()
+            && let Some(terrain) = inputs[0]
+            && crate::nbt_wire::skip_terrain_actors(terrain, false)?
+        {
+            return Ok(results);
+        }
 
         let mut slot = Slot::default();
         for (i, layer) in LAYERS.into_iter().enumerate() {
             if let Some(bytes) = inputs[i]
-                && (inline.layers[i]
-                    || inline.before.needs_nbt(layer)
-                    || self.batch.needs_nbt(layer))
+                && (self.batch.needs_nbt(layer)
+                    || self
+                        .inline
+                        .as_ref()
+                        .is_some_and(|inline| inline.layers[i] || inline.before.needs_nbt(layer)))
             {
                 slot.values[i] =
                     Some(fastnbt::from_bytes(bytes).with_context(|| format!("Reading {layer}"))?);
             }
         }
-        slot.fields(&inline.before, pos)?;
-        slot.script(inline, pos)?;
+        if let Some(inline) = &self.inline {
+            slot.fields(&inline.before, pos)?;
+            slot.script(inline, pos)?;
+        }
         slot.fields(&self.batch, pos)?;
         for (i, value) in slot.values.into_iter().enumerate() {
             if slot.changed[i] {

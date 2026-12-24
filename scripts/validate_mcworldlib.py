@@ -58,6 +58,27 @@ def slots(path, layer):
     return result
 
 
+def check_entity_deletion(exe, src, root):
+    """The sample has separate live entities and no terrain proto-entities."""
+    out = root / "without-mobs"
+    run(exe, "-m", "change", "-w", src, "-o", out, "--fields", "DeleteEntities=1")
+    assert slots(src, "region") == slots(out, "region")
+    before, after = slots(src, "entities"), slots(out, "entities")
+    assert len(before) == 201 and before.keys() == after.keys()
+    count = 0
+    for coord, (stamp, raw) in before.items():
+        saved, edited = after[coord]
+        expected, actual = parse(raw), parse(edited)
+        assert stamp == saved and expected.root_name == actual.root_name, coord
+        count += len(expected.pop("Entities"))
+        entities = actual.pop("Entities")
+        assert isinstance(entities, nbt.List) and not entities, coord
+        assert canonical(expected) == canonical(actual), coord
+    assert count == 395
+    sample(src)
+    print("Removed 395 entities, preserved all 201 records and 1,967 terrain chunks")
+
+
 def compare_filter(command, src, csv):
     expected = sorted(f"{x // 32};{z // 32};{x};{z}" for x, z in slots(src, "entities"))
     run(*command, "-m", "select", "-w", src, "-q", "#Entities > 0", "-o", csv,
@@ -353,6 +374,7 @@ def main():
         if args.jar:
             compare_filter(["java", "-jar", args.jar.resolve()], src, root / "java.csv")
         compare_mixed(args.exe.resolve(), src, root)
+        check_entity_deletion(args.exe.resolve(), src, root)
         repaired = root / "heights"
         run(args.exe.resolve(), "-m", "change", "-w", src, "-o", repaired, "--fields", "FixHeightmaps=1")
         for layer, count in [("region", 1967), ("entities", 201)]:

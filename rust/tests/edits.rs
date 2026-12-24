@@ -16,6 +16,107 @@ fn record(path: &Path, layer: &str, i: usize) -> Result<(Vec<u8>, u32)> {
     Ok((raw, reader.slots[i].timestamp))
 }
 #[test]
+fn delete_entities_follows_terrain_version_and_preserves_other_layers() -> Result<()> {
+    use fastnbt::{Value, nbt};
+    use mca_selector::region::encode;
+
+    let temp = tempfile::tempdir()?;
+    let src = temp.path().join("source");
+    // 20w45a introduced separate storage. The terrain layout changed in 21w43a.
+    let versions = [2567, 2680, 2681, 2843, 2844, 3465, 4500];
+    for layer in LAYERS {
+        let dir = src.join(layer);
+        fs::create_dir_all(&dir)?;
+        let mut writer = Writer::create(&dir.join("r.0.0.mca"))?;
+        for (i, v) in versions.into_iter().enumerate() {
+            let tag = match layer {
+                "region" if v < 2844 => nbt!({"DataVersion":v,"Level":{
+                    "Entities":[{"id":"pig"}],"entities":[{"id":"keep"}],"TileEntities":[{"id":"chest"}]}}),
+                "region" => nbt!({"DataVersion":v,"Entities":[{"id":"keep"}],
+                    "entities":[{"id":"pig"}],"block_entities":[{"id":"chest"}]}),
+                // Even a modern sidecar can be stale beside an older terrain record.
+                "entities" => nbt!({"DataVersion":3465,"Position":[I;i as i32,0],
+                    "Entities":[{"id":"cow"}],"entities":[{"id":"keep"}]}),
+                "poi" => nbt!({"Sections":{},"Entities":[{"id":"keep"}]}),
+                _ => unreachable!(),
+            };
+            writer.push(i, 123, &encode(&fastnbt::to_bytes(&tag)?)?)?;
+        }
+        writer.finish()?;
+    }
+    let world = World::open(&src)?;
+    let mut selected = Selection::default();
+    for i in 0..versions.len() - 1 {
+        selected.set(i as i32, 0, true);
+    }
+    let load = |path: &Path, layer: &str, i| -> Result<Value> {
+        let mut r = Reader::open(&path.join(layer), Region(0, 0))?;
+        let mut bytes = Vec::new();
+        r.decode(i, &mut Vec::new(), &mut bytes)?;
+        Ok(fastnbt::from_bytes(&bytes)?)
+    };
+    for (case, fields) in [
+        ("simple", "DeleteEntities=1"),
+        (
+            "mixed",
+            r#"DeleteEntities=1,CustomPOI="poi.putInt(\"marker\",1)""#,
+        ),
+        (
+            "inline",
+            r#"DeleteEntities=1,Custom="region.putInt(\"count\",entities.getList(\"Entities\").size())""#,
+        ),
+    ] {
+        let out = temp.path().join(case);
+        let changes = Changes::parse(fields, false)?;
+        apply(&world, &selected, Edit::Change(&changes), &out)?;
+        for (i, v) in versions.into_iter().enumerate() {
+            for layer in LAYERS {
+                if i == versions.len() - 1
+                    || (layer == "entities" && v < 2681)
+                    || (layer == "poi" && case != "mixed")
+                {
+                    assert_eq!(
+                        record(&out, layer, i)?,
+                        record(&src, layer, i)?,
+                        "{case} {v} {layer}"
+                    );
+                    continue;
+                }
+                let mut expected = load(&src, layer, i)?;
+                let Value::Compound(root) = &mut expected else {
+                    unreachable!()
+                };
+                match layer {
+                    "region" => {
+                        if case == "inline" {
+                            root.insert("count".into(), nbt!(i32::from(v < 2681)));
+                        }
+                        if v < 2844 {
+                            let Some(Value::Compound(level)) = root.get_mut("Level") else {
+                                unreachable!()
+                            };
+                            level.insert("Entities".into(), nbt!([]));
+                        } else {
+                            root.insert("entities".into(), nbt!([]));
+                        }
+                    }
+                    "entities" => {
+                        root.insert("Entities".into(), nbt!([]));
+                    }
+                    "poi" => {
+                        root.insert("marker".into(), nbt!(1));
+                    }
+                    _ => unreachable!(),
+                }
+                let actual = load(&out, layer, i)?;
+                assert_eq!(actual, expected, "{case} {v} {layer}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn copy_on_write_and_three_layer_integrity() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let src = temp.path().join("original");

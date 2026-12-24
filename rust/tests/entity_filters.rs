@@ -114,6 +114,19 @@ fn spawn_entity_placeholders_are_neither_empty_lists_nor_matches_under_negation(
     let progress = Progress::default();
     assert_eq!(index.select(&q, &world, None, &progress)?, selected);
     assert!(progress.used_index());
+
+    // The selected zombie is live in terrain. Even an undecodable stale
+    // entity record must survive DeleteEntities byte for byte.
+    use mca_selector::operations::{Changes, Edit, apply};
+    let stage = tempfile::tempdir()?;
+    let out = stage.path().join("out");
+    let changes = Changes::parse("DeleteEntities=1", false)?;
+    let prior = fs::read(side.join(pos.name()))?;
+    apply(&world, &selected, Edit::Change(&changes), &out)?;
+    assert_eq!(q.run(&World::open(&out)?, None)?, Selection::default());
+    assert_eq!(fs::read(out.join("entities").join(pos.name()))?, prior);
+    assert_eq!(fs::read(side.join(pos.name()))?, prior);
+    assert_eq!(q.run(&world, None)?, selected);
     Ok(())
 }
 

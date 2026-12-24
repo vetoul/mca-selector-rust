@@ -282,7 +282,17 @@ impl Changes {
     }
 
     pub(crate) fn joins_layers(&self) -> bool {
-        self.standalone.is_some() || self.inline.is_some() || self.batch.replacements.is_some()
+        self.standalone.is_some()
+            || self.inline.is_some()
+            || self.batch.replacements.is_some()
+            || self.batch.entities
+    }
+
+    pub(crate) fn only_clear_entities(&self) -> bool {
+        self.inline.is_none()
+            && self.batch.entities
+            && self.batch.fields.is_empty()
+            && self.batch.simple_fields()
     }
 
     pub(crate) fn applies_to(&self, layer: &str) -> bool {
@@ -335,21 +345,10 @@ impl Batch {
                     || self.blend
                     || self.retrogen))
     }
-    fn apply(
-        &self,
-        nbt: &[u8],
-        layer: &str,
-        chunk: (i32, i32),
-        sites: Option<&mut Affected>,
-    ) -> Result<Option<Vec<u8>>> {
-        let script = self.scripts.get(layer);
-        if script.is_none()
-            && self.clear.is_none()
-            && ((layer == "poi" && sites.is_none()) || (layer == "entities" && !self.entities))
-        {
-            return Ok(None);
-        }
-        if script.is_none()
+    // Only scalar fields and DeleteEntities have shortcuts that don't
+    // require materializing a full terrain tree.
+    fn simple_fields(&self) -> bool {
+        self.scripts.is_empty()
             && self.status.is_none()
             && !self.fix_status
             && !self.fix_references
@@ -359,10 +358,26 @@ impl Batch {
             && self.structures.is_empty()
             && self.biome.is_none()
             && !self.lighting
-            && !self.entities
             && !self.blend
             && !self.retrogen
+    }
+
+    fn apply(
+        &self,
+        nbt: &[u8],
+        layer: &str,
+        chunk: (i32, i32),
+        sites: Option<&mut Affected>,
+    ) -> Result<Option<Vec<u8>>> {
+        ensure!(!self.entities, "DeleteEntities needs the complete chunk");
+        let script = self.scripts.get(layer);
+        if script.is_none()
+            && self.clear.is_none()
+            && ((layer == "poi" && sites.is_none()) || layer == "entities")
         {
+            return Ok(None);
+        }
+        if self.simple_fields() {
             if self.fields.is_empty() {
                 return Ok(None);
             }
@@ -447,17 +462,6 @@ impl Batch {
             && let Some(affected) = sites.as_deref().filter(|mask| !mask.is_empty())
         {
             changed |= affected.clean_poi(body, chunk, records)?;
-        }
-        if self.entities {
-            for name in ["Entities", "entities"] {
-                if let Some(Value::List(items)) = body.get_mut(name)
-                    && !items.is_empty()
-                {
-                    records.clear(name);
-                    items.clear();
-                    changed = true;
-                }
-            }
         }
         if layer == "region" {
             let supports_status = chunk_status::supported(version, legacy);
