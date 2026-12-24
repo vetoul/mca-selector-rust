@@ -325,6 +325,65 @@ def check_entities(root, exe):
     print("Seven entity positions, a villager's home and both bed claims matched across the upgrade")
 
 
+def generate_biome_upgrades(root, exe, release, folder):
+    """Apply the same ID to a modern palette and each numeric era that registered it."""
+    from validate_biomes import NUMERIC, add_chunk, checked, grid
+
+    cases = {}
+    for tag, version, length, digest in NUMERIC:
+        for biome in json.loads(checked(folder / f"{tag}-biomes.json", digest)):
+            cases.setdefault(biome["id"], []).append((version, length))
+    assert len(cases) == 81 and sum(map(len, cases.values())) == 524
+    current = DATA_VERSIONS[release]
+    lines = []
+    for number, versions in sorted(cases.items()):
+        initial = 2 if number == 1 else 1
+        data = bytearray(8192)
+        section = grids.section(16 if current >= 5116 else 4, ["desert" if initial == 2 else "plains"])
+        modern = nbt.File(dict(DataVersion=nbt.Int(current), xPos=nbt.Int(0), zPos=nbt.Int(0),
+                               yPos=nbt.Int(-4), sections=nbt.List([section])))
+        modern["status" if current >= 5116 else "Status"] = nbt.String("minecraft:full")
+        add_chunk(data, 0, modern)
+        for i, (version, length) in enumerate(versions, 1):
+            level = nbt.Compound(xPos=nbt.Int(i), zPos=nbt.Int(0), Biomes=grid(version, length, initial),
+                                 Sections=nbt.List[nbt.Compound](), TerrainPopulated=nbt.Byte(1),
+                                 LightPopulated=nbt.Byte(1))
+            if version >= 1631:
+                level["Status"] = nbt.String("fullchunk" if version == 1631 else "full")
+            add_chunk(data, i, nbt.File(dict(DataVersion=nbt.Int(version), Level=level)))
+        src, dst = root / f"original-{number}", root / str(number)
+        (src / REGION).parent.mkdir(parents=True)
+        (src / REGION).write_bytes(data)
+        run(exe, "-m", "change", "-w", src, "-o", dst, "--fields", f"Biome={number}")
+        assert (src / REGION).read_bytes() == data
+        for before, after in zip(records(src / REGION), records(dst / REGION), strict=True):
+            slot = before[0]
+            assert before[:2] == after[:2] and before != after
+            if slot:
+                version, length = versions[slot - 1]
+                expected = parse(before[2])
+                expected["Level"]["Biomes"] = grid(version, length, number)
+                assert canonical(parse(after[2])) == canonical(expected), (number, version)
+        lines.append("\t".join([str(number), *(str(v) for v, _ in versions)]))
+    (root / "upgrades.tsv").write_text("\n".join(lines), encoding="ascii")
+    return cases
+
+
+def check_upgraded_biomes(root, exe, cases):
+    """The game resaved the original modern chunk as a nonmatching control at x=0."""
+    selected = 0
+    for number, versions in cases.items():
+        world = root / f"upgraded-{number}"
+        source = (world / REGION).read_bytes()
+        csv = root / f"{number}.csv"
+        run(exe, "-m", "select", "-w", world, "-o", csv, "-q", f"Biome contains {number}")
+        expected = [f"0;0;{i};0" for i in range(1, len(versions) + 1)]
+        assert sorted(csv.read_text().splitlines()) == expected, (number, csv.read_text())
+        assert (world / REGION).read_bytes() == source
+        selected += len(expected)
+    print(f"Selected all {selected} upgraded chunks and excluded {len(cases)} controls")
+
+
 def generate_biome_names(root, exe, release, client):
     """Test all default biomes in the pinned client with one real edit each."""
     version = DATA_VERSIONS[release]
@@ -702,6 +761,10 @@ def verify(args):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         client = args.minecraft / "versions" / args.version / (args.version + ".jar")
+        if args.biome_upgrades:
+            cases = generate_biome_upgrades(root, args.exe.resolve(), args.version, args.biome_upgrades)
+            run_client(root, [*command, "--biome-upgrades"])
+            return check_upgraded_biomes(root, args.exe.resolve(), cases)
         if args.biome_names:
             generate_biome_names(root, args.exe.resolve(), args.version, client)
             return run_client(root, [*command, "--biome-names"])
@@ -751,6 +814,7 @@ if __name__ == "__main__":
     parser.add_argument("exe", type=Path)
     parser.add_argument("minecraft", type=Path, help="Game folder containing versions and libraries")
     fixture = parser.add_mutually_exclusive_group()
+    fixture.add_argument("--biome-upgrades", type=Path, help="Compare pinned numeric registries with game upgrades")
     fixture.add_argument("--biome-names", action="store_true", help="Load each vanilla biome after an edit")
     fixture.add_argument("--chunk-status", action="store_true", help="Check status edits against the game's registry")
     fixture.add_argument("--biome-grids", action="store_true", help="Check biome grids and section clearing on generated chunks")

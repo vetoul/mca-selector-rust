@@ -374,6 +374,64 @@ class VanillaCheck {
         }
     }
 
+    private static String uniformBiome(SerializableChunkData chunk) {
+        var section = chunk.sectionData().stream().filter(s -> s.y() == 0).findFirst().orElseThrow();
+        var grid = section.chunkSection().getBiomes();
+        int side = SharedConstants.getCurrentVersion().dataVersion().version() >= 5116 ? 16 : 4;
+        var entry = grid.get(0, 0, 0);
+        for (int y = 0; y < side; y++)
+            for (int z = 0; z < side; z++)
+                for (int x = 0; x < side; x++)
+                    check(grid.get(x, y, z).equals(entry), chunk.chunkPos());
+        return entry.unwrapKey().orElseThrow().identifier().toString();
+    }
+
+    private static String upgradedBiome(SerializableChunkData chunk, CompoundTag saved) {
+        // 26.4 stores the original biomes in noise_biomes pending regeneration.
+        // Reading the ordinary grid here would report plains for every ID.
+        if (SharedConstants.getCurrentVersion().dataVersion().version() < 5116) return uniformBiome(chunk);
+        for (var row : saved.getList("sections").orElseThrow()) {
+            var section = row.asCompound().orElseThrow();
+            if (section.getIntOr("Y", -1) != 0) continue;
+            var pending = section.getCompound("noise_biomes").orElseThrow();
+            var palette = pending.getList("palette").orElseThrow();
+            check(palette.size() == 1, section);
+            return palette.getString(0).orElseThrow();
+        }
+        throw new AssertionError(chunk.chunkPos());
+    }
+
+    private void verifyBiomeUpgrades() throws IOException {
+        var cases = Files.readAllLines(Path.of("upgrades.tsv"));
+        int checked = 0;
+        for (var row : cases) {
+            String[] fields = row.split("\\t");
+            var path = Path.of(fields[0], "region");
+            var control = read(Path.of("original-" + fields[0], "region"), false);
+            var output = Files.createDirectories(Path.of("upgraded-" + fields[0], "region"));
+            try (var file = region(path); var result = region(output)) {
+                String modern = uniformBiome(read(file, origin, false));
+                check(!modern.equals(uniformBiome(control)), row);
+                try (var out = result.getChunkDataOutputStream(origin)) {
+                    NbtIo.write(control.write(), out);
+                }
+                for (int i = 1; i < fields.length; i++) {
+                    var pos = new ChunkPos(i, 0);
+                    var chunk = read(file, pos, true);
+                    var saved = chunk.write();
+                    var upgraded = upgradedBiome(chunk, saved);
+                    check(upgraded.equals(modern), "Biome " + fields[0] + " from " + fields[i]
+                            + " upgraded to " + upgraded + ", editor chose " + modern);
+                    try (var out = result.getChunkDataOutputStream(pos)) {
+                        NbtIo.write(saved, out);
+                    }
+                    checked++;
+                }
+            }
+        }
+        System.out.println("Minecraft matched " + checked + " upgrades against " + cases.size() + " palette edits");
+    }
+
     private void verifyBiomeNames(Path root) throws IOException {
         var names = Files.readAllLines(root.resolve("names.txt"));
         var registry = lookup.lookupOrThrow(Registries.BIOME).listElements()
@@ -382,18 +440,8 @@ class VanillaCheck {
         int side = SharedConstants.getCurrentVersion().dataVersion().version() >= 5116 ? 16 : 4;
         for (int i = 0; i < names.size(); i++) {
             var chunk = read(root.resolve(Integer.toString(i)).resolve("region"), false);
-            var section = chunk.sectionData().stream().filter(s -> s.y() == 0).findFirst().orElseThrow();
-            var grid = section.chunkSection().getBiomes();
-            var expected = names.get(i);
-            for (int y = 0; y < side; y++) {
-                for (int z = 0; z < side; z++) {
-                    for (int x = 0; x < side; x++) {
-                        var actual = grid.get(x, y, z).unwrapKey().orElseThrow().identifier();
-                        if (!actual.toString().equals(expected))
-                            throw new AssertionError(expected + " at " + x + "," + y + "," + z + " loaded as " + actual);
-                    }
-                }
-            }
+            var actual = uniformBiome(chunk);
+            check(actual.equals(names.get(i)), names.get(i) + " loaded as " + actual);
         }
         System.out.println("Minecraft decoded " + names.size() + " biome names in "
                 + names.size() * side * side * side + " cells");
@@ -659,6 +707,10 @@ class VanillaCheck {
             SharedConstants.tryDetectVersion();
             Bootstrap.bootStrap();
             var test = new VanillaCheck();
+            if (args.length == 1 && args[0].equals("--biome-upgrades")) {
+                test.verifyBiomeUpgrades();
+                return;
+            }
             if (args.length == 1 && args[0].equals("--biome-names")) {
                 test.verifyBiomeNames(Path.of("."));
                 return;
