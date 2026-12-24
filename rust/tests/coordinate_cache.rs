@@ -245,6 +245,155 @@ fn partial_scans_and_inconsistent_tags_never_certify_a_region() -> Result<()> {
 }
 
 #[test]
+fn rendered_terrain_can_supply_first_search_but_not_misplaced_or_external_chunks() -> Result<()> {
+    use mca_selector::tiles::{Display, Tiles};
+    let s = Session::new()?;
+    let good = Region(-1, 0);
+    let other = Region(0, 0);
+    region(
+        &s.world,
+        good,
+        &[
+            (0, chunk(-32, 0)),
+            (
+                1023,
+                nbt!({"DataVersion":1343,"Level":{"xPos":-1,"zPos":31}}),
+            ),
+        ],
+    )?;
+    region(&s.world, other, &[(0, chunk(0, 0)), (100, chunk(4, 3))])?;
+    region(
+        &s.world,
+        Region(1, 0),
+        &[(0, chunk(32, 0)), (1023, chunk(-52, 31))],
+    )?;
+    let dir = s.world.join("region");
+    let mut writer = Writer::create(&dir.join("r.2.0.mca"))?;
+    writer.push(0, 7, &[0, 0, 0, 1, 131])?;
+    writer.finish()?;
+    let external = dir.join("c.64.0.mcc");
+    fs::write(&external, fastnbt::to_bytes(&chunk(64, 0))?)?;
+    fs::create_dir_all(s.db.parent().unwrap())?;
+    let tiles = Tiles::open(&s.world, &s.db, Display::default())?;
+    tiles.preview_at(good, None, 16)?;
+    tiles.tile(other)?;
+    tiles.render_at(Region(1, 0), None, 8)?;
+    tiles.preview_at(Region(2, 0), None, 16)?;
+    let db = Connection::open(&s.db)?;
+    let ids = || -> Result<Vec<(i32, i64)>> {
+        let mut select = db.prepare("SELECT x,id FROM coordinate_checks ORDER BY x")?;
+        Ok(select
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    };
+    let initial = ids()?;
+    assert_eq!(initial.iter().map(|row| row.0).collect::<Vec<_>>(), [-1, 0]);
+    // Revisit both regions at another resolution. Do not republish or
+    // age out a valid check every time the user changes zoom.
+    tiles.tile(good)?;
+    tiles.preview_at(other, None, 16)?;
+    assert_eq!(ids()?, initial);
+    fs::write(&external, fastnbt::to_bytes(&chunk(-76, 0))?)?;
+    let hits = s.compare("xPos < -40", None, 2)?;
+    assert!(hits.contains(63, 31) && hits.contains(64, 0));
+    s.compare("xPos < -40 AND InhabitedTime > 0", None, 2)?;
+    assert!(s.cli("clear-cache").output()?.status.success());
+    assert!(ids()?.is_empty());
+    assert_eq!(hits, s.compare("xPos < -40", None, 0)?);
+    Ok(())
+}
+
+#[test]
+fn render_cache_rechecks_restored_timestamps_and_ignores_a_broken_coordinate_table() -> Result<()> {
+    use mca_selector::tiles::{Display, Tiles};
+    let s = Session::new()?;
+    let pos = Region(0, 0);
+    let file = region(&s.world, pos, &[(0, chunk(0, 0))])?;
+    fs::create_dir_all(s.db.parent().unwrap())?;
+    let tiles = Tiles::open(&s.world, &s.db, Display::default())?;
+    let pixels = tiles.tile(pos)?;
+    let db = Connection::open(&s.db)?;
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM coordinate_checks", [], |r| r
+            .get::<_, i64>(0))?,
+        1
+    );
+    let old = file.metadata()?;
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    let changed = region(&s.temp.path().join("other"), pos, &[(0, chunk(-44, 0))])?;
+    fs::copy(changed, &file)?;
+    fs::File::options()
+        .write(true)
+        .open(&file)?
+        .set_modified(old.modified()?)?;
+    assert_eq!(old.len(), file.metadata()?.len());
+    assert_eq!(old.modified()?, file.metadata()?.modified()?);
+    let hits = s.compare("xPos < 0", None, 0)?;
+    assert!(hits.contains(0, 0));
+
+    // Bad optional cache data cannot suppress rendering or create a hit.
+    db.execute_batch("DROP TABLE coordinate_checks; CREATE TABLE coordinate_checks(bad TEXT); DELETE FROM tiles;")?;
+    assert_eq!(pixels, tiles.tile(pos)?);
+    assert_eq!(hits, s.compare("xPos < 0", None, 0)?);
+    Ok(())
+}
+
+#[test]
+fn rendering_never_promotes_incomplete_or_invalid_query_data() -> Result<()> {
+    use mca_selector::tiles::{Display, Tiles};
+    let s = Session::new()?;
+    let pos = Region(0, 0);
+    // The map can ignore a non-string generation status in a chunk
+    // without sections. A stored-coordinate query must still reject it.
+    region(
+        &s.world,
+        pos,
+        &[
+            (0, chunk(0, 0)),
+            (
+                1,
+                nbt!({"DataVersion":3465, "xPos":1, "zPos":0, "Status":7}),
+            ),
+        ],
+    )?;
+    region(
+        &s.world,
+        Region(1, 0),
+        &[(0, nbt!({"DataVersion":3465, "xPos":32i64, "zPos":0}))],
+    )?;
+    let mut writer = Writer::create(&s.world.join("region/r.2.0.mca"))?;
+    writer.push(0, 7, &encode(&fastnbt::to_bytes(&chunk(64, 0))?)?)?;
+    writer.push(1, 7, &[0, 0, 0, 2, 1, 0])?;
+    writer.finish()?;
+    fs::create_dir_all(s.db.parent().unwrap())?;
+    let tiles = Tiles::open(&s.world, &s.db, Display::default())?;
+    tiles.tile(pos)?;
+    tiles.tile(Region(1, 0))?;
+    assert!(tiles.preview_at(Region(2, 0), None, 16)?.1.is_some());
+    let db = Connection::open(&s.db)?;
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM coordinate_checks", [], |r| r
+            .get::<_, u32>(0))?,
+        0
+    );
+    let out = s.temp.path().join("invalid.csv");
+    let mut limit = Selection::default();
+    limit.set(0, 0, true);
+    limit.set(1, 0, true);
+    let scope = s.temp.path().join("limit.csv");
+    limit.save_csv(&scope, &Default::default())?;
+    let result = s
+        .cli("select")
+        .args(["-q", "xPos >= 0", "-s"])
+        .arg(scope)
+        .arg("-o")
+        .arg(&out)
+        .output()?;
+    assert!(!result.status.success() && !out.exists());
+    Ok(())
+}
+
+#[test]
 fn restored_mtime_and_external_edits_cannot_reuse_stale_coordinates() -> Result<()> {
     let s = Session::new()?;
     let file = region(&s.world, Region(0, 0), &[(0, chunk(0, 0))])?;

@@ -30,10 +30,128 @@ fn only_coordinates(expr: &Expr) -> bool {
     }
 }
 
-pub(super) struct Checks {
-    db: PathBuf,
+const CREATE: &str = "CREATE TABLE IF NOT EXISTS coordinate_checks(
+    id INTEGER PRIMARY KEY, world TEXT NOT NULL, x INTEGER NOT NULL,
+    z INTEGER NOT NULL, token BLOB NOT NULL, UNIQUE(world,x,z)
+) STRICT;";
+const INSERT: &str =
+    "INSERT OR REPLACE INTO coordinate_checks(world,x,z,token) VALUES(?1,?2,?3,?4)";
+
+fn trim(db: &Connection) -> rusqlite::Result<()> {
+    db.prepare_cached(
+        "DELETE FROM coordinate_checks WHERE id <=
+        (SELECT MAX(id) FROM coordinate_checks) - ?1",
+    )?
+    .execute([MAX_ROWS as i64])?;
+    Ok(())
+}
+
+/// Map renders and query scans must agree on both the source identity
+/// and every occupied coordinate before either may skip a future read.
+pub(crate) struct Layout {
     key: String,
     seed: Sha256,
+}
+
+impl Layout {
+    fn new(region: &Path, prefix: &str) -> Option<Self> {
+        let region = region.canonicalize().ok()?;
+        let volume = Revision::volume(&region)?;
+        Some(Self {
+            key: format!("{prefix}coordinates1"),
+            seed: Sha256::new()
+                .chain_update(region.to_str()?.as_bytes())
+                .chain_update(volume.to_le_bytes()),
+        })
+    }
+
+    fn token(&self, pos: Region, occupied: &Mask, stamp: &str) -> [u8; 32] {
+        self.seed
+            .clone()
+            .chain_update(pos.0.to_le_bytes())
+            .chain_update(pos.1.to_le_bytes())
+            .chain_update(bytemuck::cast_slice::<u64, u8>(&occupied.0))
+            .chain_update(stamp.as_bytes())
+            .finalize()
+            .into()
+    }
+
+    pub(crate) fn for_tiles(region: &Path, prefix: &str, db: &Connection) -> Option<Self> {
+        let layout = Self::new(region, prefix)?;
+        db.execute_batch(CREATE).ok()?;
+        Some(layout)
+    }
+
+    /// A matching record already covers every zoom level and display style.
+    pub(crate) fn begin(
+        &self,
+        db: &Connection,
+        pos: Region,
+        mask: Mask,
+        stamp: &str,
+    ) -> Option<TileCheck> {
+        if mask.is_empty() {
+            return None;
+        }
+        let token = self.token(pos, &mask, stamp);
+        let mut exists = db
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM coordinate_checks
+             WHERE world=?1 AND x=?2 AND z=?3 AND token=?4)",
+            )
+            .ok()?;
+        let known = exists
+            .query_row(params![self.key, pos.0, pos.1, token.as_slice()], |row| {
+                row.get::<_, bool>(0)
+            })
+            .ok()?;
+        (!known).then_some(TileCheck {
+            pos,
+            token,
+            remaining: mask,
+        })
+    }
+
+    /// Called only after the renderer checks the final file stamp and
+    /// accepts the tile. Cache failure must never invalidate map pixels.
+    pub(crate) fn save_tile(&self, db: &Connection, check: TileCheck) -> rusqlite::Result<()> {
+        if !check.remaining.is_empty() {
+            return Ok(());
+        }
+        let tx = db.unchecked_transaction()?;
+        tx.prepare_cached(INSERT)?.execute(params![
+            self.key,
+            check.pos.0,
+            check.pos.1,
+            check.token.as_slice()
+        ])?;
+        trim(&tx)?;
+        tx.commit()
+    }
+}
+
+pub(crate) struct TileCheck {
+    pos: Region,
+    token: [u8; 32],
+    remaining: Mask,
+}
+
+impl TileCheck {
+    /// Use the filter reader's type and version rules, including legacy
+    /// Level tags. A renderable chunk is not necessarily a valid query row.
+    pub(crate) fn accept(&mut self, i: usize, method: u8, bytes: &[u8]) -> bool {
+        let (x, z) = self.pos.chunk(i);
+        if method & 128 != 0 || !Fields::read(bytes).is_ok_and(|f| agrees(&f, method, x, z)) {
+            return false;
+        }
+        self.remaining.set(i, false);
+        true
+    }
+}
+
+pub(super) struct Checks {
+    db: PathBuf,
+    layout: Layout,
     known: HashSet<Region>,
     learned: Mutex<Vec<Region>>,
     can_answer: bool,
@@ -66,19 +184,10 @@ impl Checks {
         {
             return None;
         }
-        let region = world.layers.region.canonicalize().ok()?;
-        let volume = Revision::volume(&region)?;
-        let key = format!(
-            "{}coordinates1",
-            cache_prefix(&world.root, &world.layers.region).ok()?
-        );
-        let seed = Sha256::new()
-            .chain_update(region.to_str()?.as_bytes())
-            .chain_update(volume.to_le_bytes());
+        let prefix = cache_prefix(&world.root, &world.layers.region).ok()?;
         let mut checks = Self {
             db,
-            key,
-            seed,
+            layout: Layout::new(&world.layers.region, &prefix)?,
             known: HashSet::new(),
             learned: Mutex::default(),
             can_answer: only_coordinates(expr),
@@ -95,16 +204,7 @@ impl Checks {
     fn token(&self, world: &World, pos: Region) -> Option<[u8; 32]> {
         let stamp = world.revision.terrain_stamp(pos)?;
         let occupied = world.regions.get(&pos)?;
-        Some(
-            self.seed
-                .clone()
-                .chain_update(pos.0.to_le_bytes())
-                .chain_update(pos.1.to_le_bytes())
-                .chain_update(bytemuck::cast_slice::<u64, u8>(&occupied.0))
-                .chain_update(stamp.as_bytes())
-                .finalize()
-                .into(),
-        )
+        Some(self.layout.token(pos, occupied, &stamp))
     }
 
     fn read(&self, world: &World) -> rusqlite::Result<HashSet<Region>> {
@@ -112,7 +212,7 @@ impl Checks {
         conn.busy_timeout(Duration::ZERO)?;
         let mut query =
             conn.prepare("SELECT x,z,token FROM coordinate_checks WHERE world=?1 LIMIT ?2")?;
-        let mut rows = query.query(params![self.key, MAX_ROWS as i64])?;
+        let mut rows = query.query(params![self.layout.key, MAX_ROWS as i64])?;
         let mut known = HashSet::new();
         while let Some(row) = rows.next()? {
             let pos = Region(row.get(0)?, row.get(1)?);
@@ -185,27 +285,16 @@ impl Checks {
         conn.busy_timeout(Duration::ZERO)?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS coordinate_checks(
-            id INTEGER PRIMARY KEY, world TEXT NOT NULL, x INTEGER NOT NULL,
-            z INTEGER NOT NULL, token BLOB NOT NULL, UNIQUE(world,x,z)
-        ) STRICT;",
-        )?;
+        tx.execute_batch(CREATE)?;
         {
-            let mut insert = tx.prepare(
-                "INSERT OR REPLACE INTO coordinate_checks(world,x,z,token) VALUES(?1,?2,?3,?4)",
-            )?;
+            let mut insert = tx.prepare(INSERT)?;
             for pos in pending {
                 if let Some(token) = self.token(world, pos) {
-                    insert.execute(params![self.key, pos.0, pos.1, token.as_slice()])?;
+                    insert.execute(params![self.layout.key, pos.0, pos.1, token.as_slice()])?;
                 }
             }
         }
-        tx.execute(
-            "DELETE FROM coordinate_checks WHERE id <=
-            (SELECT MAX(id) FROM coordinate_checks) - ?1",
-            [MAX_ROWS as i64],
-        )?;
+        trim(&tx)?;
         tx.commit()?;
         Ok(())
     }

@@ -8,7 +8,10 @@ mod damage;
 #[path = "preview_rows.rs"]
 mod preview_rows;
 use crate::overlay::Overlay;
-use crate::query::Progress;
+use crate::query::{
+    Progress,
+    coordinates::{Layout, TileCheck},
+};
 use crate::region::Reader;
 use crate::selection::{Region, Selection};
 use crate::world::World;
@@ -70,6 +73,7 @@ pub(crate) fn cache_prefix(root: &Path, region: &Path) -> Result<String> {
 /// A connection belongs to a worker. Only the persistent SQLite cache is shared.
 pub struct Tiles {
     db: Connection,
+    layout: Option<Layout>,
     layers: crate::world::Layers,
     prefix: String,
     key: String,
@@ -180,6 +184,7 @@ impl Tiles {
         // grid9 includes heights outside 0–255 in wrapped 1.18 section palettes.
         let key = format!("{prefix}grid9:{display:?}");
         Ok(Self {
+            layout: Layout::for_tiles(&layers.region, &prefix, &db),
             db,
             layers,
             key,
@@ -422,9 +427,14 @@ impl Tiles {
             return Ok(pixels);
         }
         let mut stamp = stamp;
+        let reader = Reader::open(&self.layers.region, r)?;
+        let mut check = self
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.begin(&self.db, r, reader.mask, &stamp));
         let pixels = render_levels_inner(
-            &self.layers.region,
-            r,
+            reader,
+            &mut check,
             self.display,
             &mut stamp,
             &[stride],
@@ -441,6 +451,9 @@ impl Tiles {
                 return Ok(pixels);
             }
             p.stamp = Some(stamp.clone());
+        }
+        if let (Some(layout), Some(check)) = (&self.layout, check) {
+            let _ = layout.save_tile(&self.db, check);
         }
         let packed = lz4_flex::block::compress(&pixels);
         if coarse {
@@ -477,19 +490,27 @@ pub(crate) fn render_levels(
     stamp: &mut String,
     levels: &[usize],
 ) -> Result<Vec<Vec<u8>>> {
-    render_levels_inner(region, r, display, stamp, levels, None, || false)
+    render_levels_inner(
+        Reader::open(region, r)?,
+        &mut None,
+        display,
+        stamp,
+        levels,
+        None,
+        || false,
+    )
 }
 
 fn render_levels_inner(
-    region: &Path,
-    r: Region,
+    mut reader: Reader,
+    check: &mut Option<TileCheck>,
     display: Display,
     stamp: &mut String,
     levels: &[usize],
     mut preview: Option<&mut Preview<'_>>,
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<Vec<u8>>> {
-    let mut reader = Reader::open(region, r)?;
+    let r = reader.pos;
     if reader.mask.is_empty() {
         return Ok(levels
             .iter()
@@ -521,6 +542,9 @@ fn render_levels_inner(
             let (method, data) = reader
                 .decode_view(i, &mut buf, out)
                 .map_err(|err| WorldError::Region(format!("chunk {x},{z}: {err:#}")))?;
+            if check.as_mut().is_some_and(|c| !c.accept(i, method, data)) {
+                *check = None;
+            }
             let len = data.len();
             out.truncate(len);
             if method & 128 != 0 {
@@ -564,6 +588,17 @@ mod tests {
                         row.get::<_, i64>(0)
                     })
             };
+            let checks = || -> Result<i64> {
+                if tiles.layout.is_none() {
+                    return Ok(0);
+                }
+                Ok(tiles
+                    .db
+                    .query_row("SELECT count(*) FROM coordinate_checks", [], |row| {
+                        row.get(0)
+                    })?)
+            };
+            let before = checks()?;
             let polls = Cell::new(0);
             let mut preview = Preview {
                 session: &PreviewSession::default(),
@@ -580,6 +615,9 @@ mod tests {
             assert!(preview.unreadable.slots.is_empty());
             assert!(preview.stamp.is_none());
             assert_eq!(count()?, 0);
+            // A cancelled stream never supplies evidence for a subsequent
+            // filter. A different zoom may have verified it previously.
+            assert_eq!(checks()?, before);
 
             let (tile, damage) = tiles.preview_at(region, None, stride)?;
             assert!(damage.is_none());

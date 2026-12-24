@@ -88,7 +88,7 @@ mod biomes;
 #[path = "query_border.rs"]
 mod border;
 #[path = "query_coordinates.rs"]
-mod coordinates;
+pub(crate) mod coordinates;
 #[path = "query_palettes.rs"]
 mod palettes;
 #[path = "query_positions.rs"]
