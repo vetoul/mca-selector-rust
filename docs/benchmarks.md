@@ -29,6 +29,24 @@ $bench = @{World='target/scale64'; Jar=$jar; Rust=$after; Threads=1; WriteThread
 ./scripts/benchmark.ps1 @bench -Query 'xPos >= -32 AND xPos < 68 AND zPos >= -32 AND zPos < 68'
 ```
 
+### Repeating stored coordinate searches
+
+The [coordinate cache](https://github.com/vetoul/mca-selector-rust/commit/18c9048dcadd3d565237e3c86a392916b092b941) records regions where every occupied slot passed an X/Z check. On the same 4,194,304-chunk fixture, each program ran the 10,000-chunk query above in seven separate processes. The first process started with an empty application cache. Each program kept its own cache for the six later runs. We used all six launch orders, one worker and one writer. All 21 selections matched the expected positions.
+
+| Windows CLI | First launch | Median repeat | Median repeat peak | Median repeat reads |
+|---|---:|---:|---:|---:|
+| Java 2.9 | 2,123 ms | 2,146 ms | 359.10 MiB | 21.13 MiB |
+| Rust before | 43,256 ms | 32,054 ms | 8.37 MiB | 16,432 MiB |
+| Rust with coordinate checks | 34,596 ms | 381 ms | 9.54 MiB | 16.93 MiB |
+
+The first Rust search still decodes the whole world. In three extra launches per program with fresh application caches, the new build took 29.0–31.3 s and the previous build took 30.1–33.0 s. Windows file caches were left alone. For a map area, use `Rectangle` to avoid this initial scan. For stored coordinates, [cache invalidation](cli.md#filters-and-selection-files) lets subsequent searches read just the headers of unchanged, verified regions. Clearing two regions in a copy of the cache left 4,094 reusable entries. The other executable rescanned the two regions and restored the full set.
+
+To repeat with the same `$bench` parameters, set `$before` to the earlier CLI, `$after` to the updated one and `$bench.Rust = $after`.
+
+```powershell
+./scripts/benchmark.ps1 @bench -BaselineRust $before -ReuseQueryCache -Query 'xPos >= -32 AND xPos < 68 AND zPos >= -32 AND zPos < 68'
+```
+
 ## Editing large block palettes after Preview 22
 
 The [updated editor](https://github.com/vetoul/mca-selector-rust/commit/7c042447c70eb7d5e3f247f0ce8fff100747504a) moves unchanged block states into the new palette once every packed index passes validation. This avoids copying each retained property. The [previous build](https://github.com/vetoul/mca-selector-rust/commit/cc7bee816bf448d51539c2df647ef96f4afaa443) already preserved the same values.
