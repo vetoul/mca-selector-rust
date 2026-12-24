@@ -519,16 +519,17 @@ impl Replacements {
                 continue;
             }
 
-            let value = match rules[old] {
+            use block_palette::Entry;
+            let entry = match rules[old] {
                 Some((rule, _)) if rule.change != BlockChange::Same || rule.props.is_some() => {
-                    rule.value(fmt, &states.palette[old])?
+                    Entry::Changed(rule.value(fmt, &states.palette[old])?)
                 }
-                _ if strings && fmt == Format::Modern => {
-                    Value::Compound(Tags::from([(String::new(), states.palette[old].clone())]))
-                }
-                _ => states.palette[old].clone(),
+                _ if strings && fmt == Format::Modern => Entry::Changed(Value::Compound(
+                    Tags::from([(String::new(), states.palette[old].clone())]),
+                )),
+                _ => Entry::Original(old),
             };
-            *dst = output.insert(value);
+            *dst = output.insert(states.palette, entry);
             remap[old] = Some(*dst);
         }
         if uniform {
@@ -568,7 +569,11 @@ impl Replacements {
         } else {
             (t, "Palette", "BlockStates")
         };
-        let palette = output.values;
+        let Some(Value::List(original)) = states.get_mut(p) else {
+            bail!("missing block palette")
+        };
+        let track_indices = output.track_indices;
+        let palette = output.finish(original);
         if palette.len() == 1 && nested {
             states.remove(d);
         } else if uniform {
@@ -580,7 +585,7 @@ impl Replacements {
             );
         }
         states.insert(p.into(), Value::List(palette));
-        Ok(output.track_indices.then_some(remap))
+        Ok(track_indices.then_some(remap))
     }
 
     pub fn replace(
@@ -881,6 +886,41 @@ impl Pending {
 mod tests {
     use super::*;
     use fastnbt::nbt;
+
+    #[test]
+    fn a_palette_match_alone_never_consumes_an_original_state() -> Result<()> {
+        let rule = Replacements::parse("stone=dirt")?;
+        // Every position points to the first state except possibly the
+        // last. Exercise both an unused match and a bad final index.
+        for last in [0, 2] {
+            let mut words = vec![0i64; 256];
+            words[255] = last << 60;
+            let Value::Compound(mut body) = nbt!({
+                "sections":[{"Y":0i8,"block_states":{
+                    "palette":[{"Name":"mod:cable","data":{"value":25i64}}, {"Name":"minecraft:stone"}],
+                    "data": LongArray::new(words)
+                }}]
+            }) else {
+                unreachable!()
+            };
+            let original = body.clone();
+            let result = rule.replace(
+                &mut body,
+                3465,
+                (0, 0),
+                false,
+                &mut Records::default(),
+                None,
+            );
+            if last == 0 {
+                assert!(!result?);
+            } else {
+                assert!(result.is_err());
+            }
+            assert_eq!(body, original);
+        }
+        Ok(())
+    }
 
     #[test]
     fn numeric_groups_do_not_expand_in_named_palettes() -> Result<()> {
