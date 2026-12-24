@@ -8,6 +8,121 @@ use mca_selector::{
 use std::{fs, sync::Arc};
 
 #[test]
+fn spawn_entity_placeholders_are_neither_empty_lists_nor_matches_under_negation() -> Result<()> {
+    use fastnbt::{LongArray, Value, nbt};
+    use mca_selector::{
+        overlay::Metric,
+        region::{Writer, encode},
+    };
+
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().join("region");
+    fs::create_dir(&dir)?;
+    let pos = Region(0, 0);
+    let mut file = Writer::create(&dir.join(pos.name()))?;
+    // The array shape occurs in 1.16 spawn chunks. Keep the other three
+    // cases distinct, especially an ordinary missing tag and an empty list.
+    let mut cases = [
+        nbt!({"Entities":LongArray::new(vec![]),"TileEntities":[{"id":"minecraft:chest"}]}),
+        nbt!({"Entities":[]}),
+        nbt!({"Entities":[{"id":"minecraft:zombie"}]}),
+        nbt!({}),
+    ];
+    for (slot, body) in cases.iter_mut().enumerate() {
+        let Value::Compound(map) = body else {
+            unreachable!()
+        };
+        map.insert("xPos".into(), nbt!(slot as i32));
+        map.insert("zPos".into(), nbt!(0));
+        map.insert("Status".into(), nbt!("spawn"));
+        map.insert(
+            "Sections".into(),
+            nbt!([{"Y":0i8,"Palette":[{"Name":"minecraft:stone"}]}]),
+        );
+        let tag = nbt!({"DataVersion":2567,"Level":body.clone()});
+        file.push(slot, 7, &encode(&fastnbt::to_bytes(&tag)?)?)?;
+    }
+    file.finish()?;
+    let world = Arc::new(World::open(tmp.path())?);
+    let index = FilterIndex::default();
+    let check = |text, wanted: &[i32]| -> Result<()> {
+        let mut expected = Selection::default();
+        for &x in wanted {
+            expected.set(x, 0, true);
+        }
+        let q = Query::parse(text)?;
+        assert_eq!(q.run(&world, None)?, expected, "{text}");
+        assert_eq!(
+            index.select(&q, &world, None, &Progress::default())?,
+            expected,
+            "{text}"
+        );
+        Ok(())
+    };
+    check("#Entities = 0", &[1, 3])?;
+    check("#Entities != 0", &[2])?;
+    check("#Entities >= 0", &[1, 2, 3])?;
+    check("!(#Entities > 0)", &[1, 3])?;
+    check("!(#Entities = 0)", &[2])?;
+    assert_eq!(index.bytes(), 0);
+    check("Entities contains zombie", &[2])?;
+    check("Entities !contains zombie", &[1, 3])?;
+    check("Palette contains stone AND #Entities = 0", &[1, 3])?;
+    check(
+        "Palette contains stone AND Entities !contains zombie",
+        &[1, 3],
+    )?;
+    check("xPos <= 2 AND #Entities < 1", &[1])?;
+    check("#TileEntities > 0", &[0])?;
+    check("Status = spawn", &[0, 1, 2, 3])?;
+    assert_eq!(&Metric::Entities.read(tmp.path(), pos)?[..4], &[0, 0, 1, 0]);
+    assert_eq!(
+        &Metric::BlockEntities.read(tmp.path(), pos)?[..4],
+        &[1, 0, 0, 0]
+    );
+
+    // A live entity record replaces only the entity field.
+    let side = tmp.path().join("entities");
+    fs::create_dir(&side)?;
+    let mut file = Writer::create(&side.join(pos.name()))?;
+    let tag = nbt!({"Entities":[{"id":"minecraft:pig"}]});
+    file.push(0, 7, &encode(&fastnbt::to_bytes(&tag)?)?)?;
+    file.finish()?;
+    let world = Arc::new(World::open(tmp.path())?);
+    let q = Query::parse("Entities contains pig AND #TileEntities = 1")?;
+    assert!(q.run(&world, None)?.contains(0, 0));
+    let q = Query::parse("#Entities > 0")?;
+    let selected = index.select(&q, &world, None, &Progress::default())?;
+    assert!(selected.contains(0, 0) && selected.contains(2, 0));
+    let progress = Progress::default();
+    assert_eq!(index.select(&q, &world, None, &progress)?, selected);
+    assert!(progress.used_index());
+    Ok(())
+}
+
+#[test]
+fn malformed_entity_arrays_cannot_be_used_as_lists() -> Result<()> {
+    use fastnbt::{ByteArray, IntArray, LongArray, nbt};
+    use mca_selector::region::{Writer, encode};
+    for tag in [
+        nbt!({"Entities":LongArray::new(vec![1])}),
+        nbt!({"Entities":IntArray::new(vec![])}),
+        nbt!({"Entities":ByteArray::new(vec![])}),
+        nbt!({"Entities":{"id":"minecraft:pig"}}),
+    ] {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join("region");
+        fs::create_dir(&dir)?;
+        let mut file = Writer::create(&dir.join(Region(0, 0).name()))?;
+        file.push(0, 7, &encode(&fastnbt::to_bytes(&tag)?)?)?;
+        file.finish()?;
+        let world = World::open(tmp.path())?;
+        assert!(Query::parse("#Entities = 0")?.run(&world, None).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn hot_numeric_filters_match_fresh_scans_and_restricted_results() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("sample");

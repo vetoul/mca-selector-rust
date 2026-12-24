@@ -214,7 +214,7 @@ impl Metric {
                 Self::Entities | Self::BlockEntities => {
                     let counts = EntityLists::terrain(data, false)?;
                     if self == Self::Entities {
-                        counts.entities
+                        counts.entities.unwrap_or_default()
                     } else {
                         counts.blocks
                     }

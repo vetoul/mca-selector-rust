@@ -528,7 +528,21 @@ impl Capture<'_> {
         )
     }
 
-    pub(super) fn add(&self, region: Region, mask: Mask, rows: Rows<'_>, aligned: bool) -> Mask {
+    pub(super) fn add(
+        &self,
+        region: Region,
+        mut mask: Mask,
+        rows: Rows<'_>,
+        aligned: bool,
+    ) -> Mask {
+        // Unlike an absent Entities tag, a legacy placeholder cannot be
+        // compared, even under NOT. A partial batch must never be published.
+        for (name, _, missing) in &rows.0 {
+            if *name == "#entities" && !missing.is_empty() {
+                self.discard();
+                mask = mask.intersect(missing.inverted());
+            }
+        }
         if !aligned {
             self.aligned.store(false, Ordering::Relaxed);
         }

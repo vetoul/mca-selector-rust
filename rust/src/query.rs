@@ -177,6 +177,7 @@ struct Needs {
     counts: bool,
     entities: bool,
     entity_names: bool,
+    entity_count: bool,
     poi: bool,
     palette: bool,
     biomes: bool,
@@ -538,13 +539,20 @@ impl<'a> Record<'a> {
         }
         Some(grid)
     }
+    fn entity_tag(&self) -> Option<&Value> {
+        self.entities
+            .as_deref()
+            .or_else(|| self.body())
+            .and_then(|r| get(r, "Entities"))
+    }
     fn entries(&self) -> &[Value] {
-        list(
-            self.entities
-                .as_deref()
-                .or_else(|| self.body())
-                .and_then(|r| get(r, "Entities")),
-        )
+        list(self.entity_tag())
+    }
+    fn entity_placeholder(&self) -> bool {
+        match &self.lists {
+            Some(lists) => lists.entities.is_none(),
+            None => matches!(self.entity_tag(), Some(Value::LongArray(a)) if a.is_empty()),
+        }
     }
     fn status_code(&self) -> i64 {
         self.fields
@@ -572,7 +580,7 @@ impl<'a> Record<'a> {
                 }
             }
             "xpos" | "ypos" | "zpos" => self.fields.coordinate(name)?.into(),
-            "#entities" if let Some(c) = &self.lists => c.entities,
+            "#entities" if let Some(c) = &self.lists => c.entities?,
             "#tileentities" if let Some(c) = &self.lists => c.blocks,
             "#protoentities" if let Some(c) = &self.lists => c.proto,
             "#entities" => self.entries().len() as i64,
@@ -815,7 +823,8 @@ impl Expr {
             }
             Self::Test(Phase::Counts, t) => {
                 n.counts = true;
-                n.entities |= matches!(t, Test::Number(k,..) if k=="#entities");
+                n.entity_count |= matches!(t, Test::Number(k,..) if k=="#entities");
+                n.entities |= n.entity_count;
             }
             Self::Test(Phase::Full, t) => {
                 if let Test::Custom(_, program) = t {
@@ -836,6 +845,11 @@ impl Expr {
 
 impl Query {
     fn test_record(&self, mut rec: Record<'_>) -> Result<bool> {
+        // The placeholder is not an empty list. Reject the entire unresolved
+        // predicate so negation cannot turn it into a positive selection.
+        if (self.needs.entity_count || self.needs.entity_names) && rec.entity_placeholder() {
+            return Ok(false);
+        }
         if self.needs.biomes
             && let Some(value) = rec.grid()
         {

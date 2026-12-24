@@ -1,14 +1,56 @@
 //! Entity queries only need list lengths and, for name filters, top-level
 //! identifiers. Skip inventories, passenger trees and all other NBT values.
 use anyhow::Result;
-use serde::{Deserialize, de::IgnoredAny};
+use serde::{
+    Deserialize,
+    de::{
+        Error, IgnoredAny, MapAccess, SeqAccess, Visitor,
+        value::{MapAccessDeserializer, SeqAccessDeserializer},
+    },
+};
+
+/// Some 1.16 spawn chunks store an empty TAG_Long_Array at Level.Entities.
+/// Java excludes that chunk from entity predicates, even when the filter
+/// asks for zero entities. A missing tag still represents a zero count.
+pub(crate) enum Entries<T> {
+    List(Vec<T>),
+    Placeholder,
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Entries<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Read<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for Read<T> {
+            type Value = Entries<T>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an entity list or an empty long array")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                Vec::deserialize(SeqAccessDeserializer::new(seq)).map(Entries::List)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                let array = fastnbt::LongArray::deserialize(MapAccessDeserializer::new(map))?;
+                if !array.is_empty() {
+                    return Err(A::Error::custom(
+                        "expected an entity list, found a nonempty long array",
+                    ));
+                }
+                Ok(Entries::Placeholder)
+            }
+        }
+        d.deserialize_any(Read(std::marker::PhantomData))
+    }
+}
 
 #[derive(Deserialize)]
 struct Raw<T> {
     #[serde(rename = "entities")]
     proto: Option<Vec<IgnoredAny>>,
     #[serde(rename = "Entities")]
-    entities: Option<Vec<T>>,
+    entities: Option<Entries<T>>,
     #[serde(rename = "block_entities", alias = "TileEntities")]
     blocks: Option<Vec<IgnoredAny>>,
     #[serde(rename = "Level")]
@@ -25,7 +67,7 @@ pub(crate) fn identifiers(entries: Vec<Named>) -> Vec<String> {
 }
 
 pub(crate) struct EntityLists {
-    pub entities: i64,
+    pub entities: Option<i64>,
     pub blocks: i64,
     pub proto: i64,
     pub names: Vec<String>,
@@ -37,7 +79,12 @@ impl EntityLists {
     }
 
     pub fn sidecar(bytes: &[u8], names: bool) -> Result<Self> {
-        Self::read(bytes, names, false)
+        let lists = Self::read(bytes, names, false)?;
+        anyhow::ensure!(
+            lists.entities.is_some(),
+            "Expected an entity list in the entity region"
+        );
+        Ok(lists)
     }
 
     /// A separate record wins even if it has zero entities. It never
@@ -77,14 +124,18 @@ impl EntityLists {
     }
 
     pub(crate) fn from_parts<T>(
-        entities: Option<Vec<T>>,
+        entities: Option<Entries<T>>,
         blocks: Option<Vec<IgnoredAny>>,
         proto: Option<Vec<IgnoredAny>>,
         names: impl FnOnce(Vec<T>) -> Vec<String>,
     ) -> Self {
-        let entities = entities.unwrap_or_default();
+        let (count, entities) = match entities {
+            Some(Entries::List(entries)) => (Some(entries.len() as i64), entries),
+            Some(Entries::Placeholder) => (None, Vec::new()),
+            None => (Some(0), Vec::new()),
+        };
         Self {
-            entities: entities.len() as i64,
+            entities: count,
             blocks: blocks.unwrap_or_default().len() as i64,
             proto: proto.unwrap_or_default().len() as i64,
             names: names(entities),
