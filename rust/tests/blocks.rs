@@ -210,6 +210,43 @@ fn numeric_light_heights_use_opacity_for_snow_webs_and_translucent_blocks() -> R
 }
 
 #[test]
+fn grouped_single_slabs_keep_height_and_explicit_halves_can_move() -> Result<()> {
+    use fastnbt::ByteArray;
+    let root = tempfile::tempdir()?;
+    let src = root.path().join("source");
+    let dst = root.path().join("result");
+    let mut ids = vec![0i8; 4096];
+    let mut meta = vec![0i8; 2048];
+    // Lower spruce / upper dark oak, upper / lower red sandstone,
+    // upper brick / lower cobblestone, unused wood metadata / air.
+    ids[..7].copy_from_slice(&[126, 126, -74, -74, 44, 44, 126]);
+    meta[..4].copy_from_slice(&[0xd1u8 as i8, 0x08, 0x3c, 6]);
+    let old = nbt!({"DataVersion":1343,"Level":{"xPos":-1,"zPos":0,
+        "Sections":[{"Y":3i8,"Blocks":ByteArray::new(ids),"Data":ByteArray::new(meta)}]}});
+    store(&src, "region", old.clone())?;
+    edit(
+        &src,
+        &dst,
+        concat!(
+            r#"ReplaceBlocks="wooden_slab=brick_slab,stone_slab2=purpur_slab,"#,
+            r#"brick_slab_top=oak_slab,cobblestone_slab=oak_slab_top""#
+        ),
+    )?;
+    let result = read(&dst, "region")?;
+    let section = &list(get(&result, "Level").unwrap(), "Sections")[0];
+    let Some(Value::ByteArray(ids)) = get(section, "Blocks") else {
+        panic!()
+    };
+    let Some(Value::ByteArray(meta)) = get(section, "Data") else {
+        panic!()
+    };
+    assert_eq!(&ids[..7], &[44, 44, -51, -51, 126, 126, 126]);
+    assert_eq!(&meta[..4], &[0xc4u8 as i8, 0x08, 0x80u8 as i8, 6]);
+    assert_eq!(read(&src, "region")?, old);
+    Ok(())
+}
+
+#[test]
 fn double_slabs_keep_their_height_but_smooth_blocks_use_the_target_default() -> Result<()> {
     use fastnbt::ByteArray;
     use mca_selector::overlay::{Metric, Overlay};

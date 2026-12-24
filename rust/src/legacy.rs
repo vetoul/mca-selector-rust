@@ -70,10 +70,23 @@ fn double_slab(state: u16) -> bool {
     )
 }
 
-pub(crate) fn replacement_state(source: u16, targets: &[u16]) -> Option<u16> {
+fn single_slab(state: u16) -> bool {
+    matches!(state >> 4, 44 | 126 | 182 | 205)
+}
+
+pub(crate) fn replacement_state(source: u16, sources: &[u16], targets: &[u16]) -> Option<u16> {
     let &default = targets.first()?;
+    // A grouped source (wooden_slab or stone_slab2) selects both halves.
+    // An explicit _top source can still request a move to the lower half.
+    if single_slab(source)
+        && source & 8 != 0
+        && sources.contains(&(source ^ 8))
+        && single_slab(default)
+    {
+        return Some(default | 8);
+    }
     if double_slab(source)
-        && matches!(default >> 4, 44 | 126 | 182 | 205)
+        && single_slab(default)
         && let Some(&double) = targets.iter().find(|&&state| double_slab(state))
     {
         // Preserve the seamless bit only if that encoding is also a

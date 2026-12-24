@@ -266,9 +266,10 @@ impl Replacements {
                     {
                         return None;
                     }
-                    for &source in crate::legacy::variants(name) {
+                    let sources = crate::legacy::variants(name);
+                    for &source in sources {
                         let mut mapped = rule.clone();
-                        mapped.state = crate::legacy::replacement_state(source, targets);
+                        mapped.state = crate::legacy::replacement_state(source, sources, targets);
                         if states[source as usize].replace(mapped).is_some() {
                             return None;
                         }

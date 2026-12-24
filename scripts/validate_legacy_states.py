@@ -178,46 +178,59 @@ def make_region(states, *, pair_plants=False):
 def check_slab_materials(root, args):
     registry = json.loads(args.mapping.read_text(encoding="utf8"))["blocks"]
     # The same IDs also encode four smooth blocks and unused metadata.
-    # Keep those, the upper singles and the extended-ID copies as controls.
+    # Untargeted halves, smooth blocks and extended IDs are controls.
     states = [block * 16 + meta for block in (43, 44, 125, 126, 181, 182, 204, 205)
               for meta in range(16)]
-    by_state, by_material = {}, {}
+    by_state, by_material, grouped = {}, {}, {}
     for state in states:
-        value = registry.get(f"{state // 16}:{state % 16}", "")
+        block, meta = divmod(state, 16)
+        value = registry.get(f"{block}:{meta}", "")
         name, _, shape = value.removeprefix("minecraft:").removesuffix("]").partition("[type=")
-        if name.endswith("_slab") and shape in ("double", "bottom"):
+        if not name.endswith("_slab"):
+            continue
+        by_material.setdefault(name, {}).setdefault(shape, []).append(state)
+        if shape in ("double", "bottom"):
             by_state[state] = name, shape
-            by_material.setdefault(name, {}).setdefault(shape, []).append(state)
-    assert len(by_material) == 16 and len(by_state) == 37
+        # The 1.12 wooden_slab and stone_slab2 groups include both halves.
+        if block in (126, 182):
+            grouped[state] = name, shape
+    assert len(by_material) == 16 and len(by_state) == 37 and len(grouped) == 14
     world = root / "slabs"
     (world / REGION).parent.mkdir(parents=True)
     source = make_region(states)
     (world / REGION).write_bytes(source)
-    changes = 0
-    for target, shapes in by_material.items():
-        dest = root / target
-        rules = ",".join(f"{name}={target}" for name in by_material)
+
+    def verify(target, names, matches, dest):
+        rules = ",".join(f"{name}={target}" for name in names)
         run(args.exe, "-w", world, "-m", "change", "--fields", f'ReplaceBlocks="{rules}"', "-o", dest)
+        changed = 0
         for old, new in zip(records(world / REGION), records(dest / REGION), strict=True):
             i = old[0]
             assert old[:2] == new[:2]
-            if i >= len(states) or states[i] not in by_state or by_state[states[i]][0] == target:
+            if i >= len(states) or states[i] not in matches or matches[states[i]][0] == target:
                 assert old == new, (target, i)
                 continue
             state = states[i]
-            name, shape = by_state[state]
+            name, shape = matches[state]
             # A seamless double has bit 3 set. Some materials only have
             # one encoding. For others use the matching texture variant.
-            choices = shapes[shape]
+            choices = by_material[target][shape]
             expected = next((s for s in choices if (s & 8) == (state & 8)), min(choices))
             block, meta = divmod(expected, 16)
             section, = parse(new[2])["Level"]["Sections"]
             assert bytes(section["Blocks"]) == bytes([block]) * 4096, (name, target, state)
             assert bytes(section["Data"]) == bytes([meta * 17]) * 2048, (name, target, state)
-            changes += 1
+            changed += 1
         assert source == (world / REGION).read_bytes()
-    assert changes == 37 * 15
-    print(f"Verified {changes} slab conversions across 16 materials and all unchanged records")
+        return changed
+
+    changes = group_changes = 0
+    for target in by_material:
+        changes += verify(target, by_material, by_state, root / target)
+        group_changes += verify(target, ("wooden_slab", "stone_slab2"), grouped, root / ("group-" + target))
+    assert changes == 37 * 15 and group_changes == 14 * 15
+    print(f"Verified {changes} individual and {group_changes} grouped slab conversions "
+          "across 16 materials and all unchanged records")
 
 
 def check_sandstone(root, args):
