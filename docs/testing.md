@@ -237,6 +237,8 @@ For a Windows clipboard format check, set `$env:MCA_SELECTOR_REFERENCE_JAR` to t
 
 ## Filters and versioned data
 
+Run `cargo test --release --locked --test coordinate_queries incomplete_exclusions` to verify that invalid filters leave the input untouched and produce no CSV or edited world. A valid deletion must remove only the intended chunk from the copy. Run `cargo test --release --locked --bin mca-selector invalid_exclusions` to check that the desktop rejects the same mistakes before starting a scan or using a cached result. The original map selection must stay intact.
+
 Run `cargo test --locked --lib query::border` to compare the region masks with individual neighbor lookups, including negative coordinates and missing diagonals. Run `cargo test --locked --test filter_index border_scans` for an unreadable center surrounded by eight stored chunks. Edge searches can skip that center. Searches that need to distinguish `Border = 0` from `Border = 9` must report the read error. A partial scan must never populate a reusable filter column.
 
 The [status verifier](#block-edits-and-minecraft-compatibility) also checks that unrelated mod data under the inactive spelling of `Status` stays untouched. Add `--keep-list-worlds statuses-with-lists` to keep the 32-chunk `long` and `int` samples for [benchmarking](benchmarks.md#status-filters-after-preview-18). Use a new folder. Unit tests cover numeric values, arrays, lists and compounds in six chunk versions and reject non-string tags under the active spelling.
