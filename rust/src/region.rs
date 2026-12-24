@@ -54,25 +54,31 @@ impl Header {
         // On scattered scans a short gap costs less than another seek
         // and read. Stop before a longer gap, even for large selections.
         const MAX_GAP: u32 = 3;
-        let mut next = u32::MAX;
-        let mut group_end = 0;
-        let mut capacity = 1;
-        for &i in self.order.iter().rev() {
-            let i = usize::from(i);
-            if !within.contains(i) {
-                continue;
-            }
-            let slot = &mut self.slots[i];
-            let end = slot.sector + u32::from(slot.sectors);
-            if next > end + MAX_GAP {
-                group_end = end;
-            }
-            next = slot.sector;
-            slot.read_ahead = (group_end - next).min(u32::from(WINDOW_SECTORS)) as u8;
-            capacity = capacity.max(slot.read_ahead);
-        }
-        usize::from(capacity) * SECTOR
+        plan_windows(&mut self.slots, &self.order, within, MAX_GAP)
     }
+}
+
+/// Walk the actual access order backwards. Only a forward run can share
+/// one buffered read, even if the next record is physically nearby.
+fn plan_windows(slots: &mut [Entry; 1024], order: &[u16], within: &Mask, max_gap: u32) -> usize {
+    let mut next = u32::MAX;
+    let mut group_end = 0;
+    let mut capacity = 1;
+    for &i in order.iter().rev() {
+        let i = usize::from(i);
+        if !within.contains(i) {
+            continue;
+        }
+        let slot = &mut slots[i];
+        let end = slot.sector + u32::from(slot.sectors);
+        if next < end || next > end + max_gap {
+            group_end = end;
+        }
+        next = slot.sector;
+        slot.read_ahead = (group_end - next).min(u32::from(WINDOW_SECTORS)) as u8;
+        capacity = capacity.max(slot.read_ahead);
+    }
+    usize::from(capacity) * SECTOR
 }
 
 /// BufReader owns the buffer and handles seeks within it. Restrict the
@@ -264,6 +270,21 @@ impl Reader {
             .into_iter()
             .map(usize::from)
             .filter(move |&i| within.contains(i))
+    }
+
+    /// Use the densest layer's disk order, then visit any orphan records.
+    pub(crate) fn layer_order(&self, additional: Mask) -> Vec<u16> {
+        let mut order = self.order.clone();
+        order.extend(additional.indices().map(|i| i as u16));
+        order
+    }
+
+    /// Other layers may be laid out in an unrelated order. Do not read
+    /// through intervening records when they will be visited much later.
+    pub(crate) fn plan_layer_reads(&mut self, order: &[u16]) {
+        if order != self.order {
+            plan_windows(&mut self.slots, order, &self.mask, 0);
+        }
     }
 
     pub fn external(&self, i: usize) -> PathBuf {
@@ -864,6 +885,33 @@ mod tests {
             let small = encode_as(b"next", method)?;
             let (_, data) = Reader::decode_body(&mut decoder, 3, method, &small[5..], &mut out)?;
             assert_eq!(data, b"next");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn shared_order_only_prefetches_contiguous_records_in_this_layer() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut writer = Writer::create(&temp.path().join("r.0.0.mca"))?;
+        for (i, sectors) in [(4, 1), (1, 2), (2, 1), (6, 1), (0, 65)] {
+            let raw = encode_as(&vec![i as u8; sectors * SECTOR - 5], 3)?;
+            writer.push(i, 7, &raw)?;
+        }
+        writer.finish()?;
+        let mut reader = Reader::open(temp.path(), Region(0, 0))?;
+        // Slot nine is present only in the terrain layer. Records one
+        // and two are still a contiguous run in this file.
+        let order = [1, 9, 2, 4, 0, 6];
+        reader.plan_layer_reads(&order);
+        assert_eq!(
+            [1, 2, 4, 0, 6].map(|i| reader.slots[i].read_ahead),
+            [3, 1, 1, 64, 1]
+        );
+        let mut raw = Vec::new();
+        for (i, left) in [(1, SECTOR), (2, 0), (4, 0), (0, 0), (6, 0)] {
+            assert_eq!(reader.raw(i, &mut raw)?, 3);
+            assert!(raw[5..].iter().all(|b| *b == i as u8));
+            assert_eq!(reader.file.buffer().len(), left);
         }
         Ok(())
     }

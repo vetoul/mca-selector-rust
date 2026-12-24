@@ -235,9 +235,9 @@ fn rewrite(
             original: Vec::new(),
         });
     }
-    let order: Box<dyn Iterator<Item = usize>> = if trusted && enabled == Some(true) {
+    let order = if trusted && enabled == Some(true) {
         // Java calls apply even for selected vacant coordinates, x first.
-        Box::new((0..1024).map(|i| (i % 32) * 32 + i / 32))
+        (0..1024).map(|i| (i % 32) * 32 + i / 32).collect()
     } else {
         // Stay sequential on the most populated layer. The others may have
         // additional slots, including entities with no matching terrain.
@@ -251,14 +251,12 @@ fn rewrite(
             }
         }
         additional = additional.intersect(primary.reader.mask.inverted());
-        Box::new(
-            primary
-                .reader
-                .scan_order(Mask::FULL)
-                .chain(additional.indices()),
-        )
+        primary.reader.layer_order(additional)
     };
-    for i in order {
+    for layer in layers.iter_mut().flatten() {
+        layer.reader.plan_layer_reads(&order);
+    }
+    for i in order.into_iter().map(usize::from) {
         progress.check()?;
         let Some(program) = program else {
             replace_slot(&mut layers, i, selected.contains(i), changes, progress, r)?;
