@@ -28,6 +28,8 @@ Add `--live` to include the anonymous GitHub update check. Without it the report
 
 ## Desktop workflows
 
+Run `cargo test --locked --bin mca-selector drop_cannot_move` to simulate a GPUI array drag interrupted by a deletion. The drop must leave the remaining values in order. A new drag must succeed, and two undo steps must restore the original array.
+
 Run `cargo test --release --locked --bin mca-selector viewport::brush` to check painting across gaps and changing zoom during a drag. Add `-- --ignored --nocapture` to time a single stroke across 3,600,001 chunk coordinates in a synthetic world with 227 stored regions. Every pair must produce identical selection masks. After one warmup and six alternating pairs, median traversal time was 130.24 ms walking the entire line and 15.35 µs visiting stored regions. This measures a long movement between distant outposts and excludes drawing. Short strokes still use the direct walk.
 
 To check the editor’s recovery messages, run `cargo test --release --locked --bin mca-selector world_errors_keep_paths`. It triggers world and destination errors on temporary folders, including an import where only the source changed. The test checks the hints in all 19 languages and compares the technical details with the original messages. Run `cargo test --release --locked --test source_changes` for stale files. The reported path must identify the affected region, external chunk or `level.dat`. No output or staging folder may remain.
@@ -249,6 +251,8 @@ The same verifier generates four new regions with terrain, entities and POI. It 
 For a Windows clipboard format check, set `$env:MCA_SELECTOR_REFERENCE_JAR` to the absolute path of the 2.9 JAR and run `cargo test --release --locked --bin mca-selector java_clipboard:: -- --include-ignored --nocapture` with a JDK. The test uses the JDK's Windows transfer implementation in memory and checks the registered format, six selections in both directions and Unicode paths. It does not read or write your live clipboard. Java is only used by this optional test.
 
 ## Filters and versioned data
+
+Run `cargo test --locked --test coordinate_cache` on NTFS to check read-only CSV searches across processes. The tests cover partial and full regions, old and damaged SQLite entries, and edits through a hard link that retain the length and last-write time. If the file inventory changes during a scan, the command must leave no CSV. A fresh search must see the new coordinates.
 
 Run `cargo test --release --locked --test coordinate_queries incomplete_exclusions` to verify that invalid filters leave the input untouched and produce no CSV or edited world. A valid deletion must remove only the intended chunk from the copy. Run `cargo test --release --locked --bin mca-selector invalid_exclusions` to check that the desktop rejects the same mistakes before starting a scan or using a cached result. The original map selection must stay intact.
 

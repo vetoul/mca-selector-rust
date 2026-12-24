@@ -81,6 +81,7 @@ pub(super) enum Tool {
 
 #[derive(Clone)]
 struct DragTag {
+    revision: Rc<()>,
     layer: &'static str,
     path: Vec<String>,
     index: usize,
@@ -135,7 +136,7 @@ struct Snapshot {
 /// it are redo targets. Both directions share a single memory budget.
 #[derive(Default)]
 struct History {
-    // Only a pending close confirmation holds a second reference.
+    // Close confirmations and drags must refer to this exact revision.
     revision: Rc<()>,
     entries: VecDeque<Snapshot>,
     cursor: usize,
@@ -165,7 +166,7 @@ impl History {
     }
 
     fn revise_and_trim(&mut self) {
-        // Invalidate pending confirmations for an edit, undo or redo.
+        // Invalidate pending confirmations and drags on edits, undo or redo.
         Rc::make_mut(&mut self.revision);
         // Keep the nearest revisions when restoring a larger document.
         let mut bytes: usize = self.entries.iter().map(|s| s.doc.edit_bytes()).sum();
@@ -543,12 +544,23 @@ impl Studio {
         win: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(state) = &self.inspector
-            && state.layer == source.layer
-            && state.path == source.path
-            && state.packing.is_none()
-            && to != Some(source.index)
+        let Some(state) = &self.inspector else { return };
+        if self.busy
+            || state.layer != source.layer
+            || state.path != source.path
+            || state.packing.is_some()
         {
+            return;
+        }
+        // A numeric row index can now identify a different tag, even if
+        // the layer, path and number of entries are all unchanged.
+        if !Rc::ptr_eq(&source.revision, &state.history.revision) {
+            self.status = "The tags changed. Drag the row again.".into();
+            self.error = true;
+            cx.notify();
+            return;
+        }
+        if to != Some(source.index) {
             self.act(Action::Tag(Tool::Move(source.index, to)), win, cx);
         }
     }
@@ -754,6 +766,7 @@ impl Studio {
                     .when(state.packing.is_none() && !multiple, |d| {
                         d.on_drag(
                             DragTag {
+                                revision: state.history.revision.clone(),
                                 layer: state.layer,
                                 path: state.path.clone(),
                                 index,
@@ -1167,6 +1180,73 @@ mod tests {
             assert!(s.error);
             assert_eq!(s.status, "No tag changes to undo");
         });
+    }
+
+    #[gpui::test]
+    fn drop_cannot_move_another_array_entry_after_an_edit(cx: &mut TestAppContext) {
+        use mca_selector::tags::Mutation;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("test");
+        fixture::generate(&path, 1, false).unwrap();
+        let world = World::open(&path).unwrap();
+        let mut selection = Selection::default();
+        selection.set(0, 0, true);
+        let mut doc = Document::open(&world, &selection).unwrap();
+        doc.change("region", &[], Mutation::Insert("sample", "[I;11,22,33,44]"))
+            .unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut studio = Studio::empty(None, window, cx);
+            studio.world = Some(Arc::new(world));
+            let mut editor = Editor::new(doc);
+            editor.path.push("sample".into());
+            studio.inspector = Some(editor);
+            studio
+        });
+        let read = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |v, _| {
+                let editor = v.inspector.as_ref().unwrap();
+                let value = editor.doc.get("region", &editor.path).unwrap();
+                let fastnbt::Value::IntArray(array) = value.as_ref() else {
+                    panic!()
+                };
+                array.to_vec()
+            })
+        };
+        let start = point(px(70.), px(174.));
+        let end = point(px(70.), px(254.));
+        let begin = |cx: &mut gpui::VisualTestContext| {
+            cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+            cx.simulate_mouse_move(
+                point(px(95.), start.y),
+                MouseButton::Left,
+                Default::default(),
+            );
+            cx.simulate_mouse_move(end, MouseButton::Left, Default::default());
+        };
+        begin(cx);
+        // A keyboard edit can replace the row at the original numeric index.
+        view.update(cx, |v, cx| {
+            v.tag_action(Tool::Row(0));
+            v.tag_action(Tool::Remove);
+            assert!(!v.error, "{}", v.status);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(read(cx), [22, 33, 44]);
+        cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+        assert_eq!(read(cx), [22, 33, 44]);
+        view.read_with(cx, |v, _| {
+            assert!(v.error);
+            assert_eq!(v.status, "The tags changed. Drag the row again.");
+        });
+        // A new drag on this revision must still work.
+        begin(cx);
+        cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+        assert_eq!(read(cx), [33, 44, 22]);
+        cx.simulate_keystrokes("ctrl-z");
+        assert_eq!(read(cx), [22, 33, 44]);
+        cx.simulate_keystrokes("ctrl-z");
+        assert_eq!(read(cx), [11, 22, 33, 44]);
     }
 
     #[gpui::test]

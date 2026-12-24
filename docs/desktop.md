@@ -272,7 +272,9 @@ For worlds saved before 1.13, check the [numeric block rules](cli.md#field-chang
 
 **ForceBlend** changes the version number of chunks with DataVersion 4317–4323 to 4189. This [compatibility workaround](cli.md#field-changes-and-compaction) does not convert their data.
 
-**Edit chunk NBT** opens terrain and any available POI and entity records. Double-click a tag name to rename it and press Enter to stage the change. Double-click the value column to open a container or edit a scalar. Drag indexed rows to reorder a list or array. Drop a named tag onto a sibling compound to move it inside, or onto **Parent** to move it back up. A duplicate destination name cancels the move. The editor shows 10 entries at a time. Edit scalars using SNBT syntax such as `123L`, `1b`, or `"minecraft:full"`. Use **Set value** to stage a change. You can add, rename and delete named tags, and append or reorder indexed items.
+**Edit chunk NBT** opens terrain and any available POI and entity records. Double-click a tag name to rename it and press Enter to stage the change. Double-click the value column to open a container or edit a scalar. The editor shows 10 entries at a time. Edit scalars using SNBT syntax such as `123L`, `1b`, or `"minecraft:full"`. Use **Set value** to stage a change. You can add, rename and delete named tags, and append or reorder indexed items.
+
+Drag a row to reorder a list or array. Drop a named tag onto a sibling compound to move it inside, or onto **Parent** to move it back up. If that name is already in use, rename the tag first. If you edit, undo or redo during a drag, the editor cancels the drop. Start a new drag from the updated list.
 
 If a name or SNBT value is rejected, correct it in the same field. The failed edit leaves the chunk and its undo history unchanged. The status bar explains what to check in the selected language. Choose **Details** for the original diagnostic, including the parser message when available.
 

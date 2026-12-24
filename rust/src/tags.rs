@@ -80,6 +80,26 @@ impl std::fmt::Display for TagInputError {
 
 impl std::error::Error for TagInputError {}
 
+/// Keep a conflicting name in the diagnostic, outside the localized hint.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TagMoveError {
+    NamedOnly,
+    Destination,
+    Duplicate(String),
+}
+
+impl std::fmt::Display for TagMoveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NamedOnly => f.write_str("Only named tags can move to the parent"),
+            Self::Destination => f.write_str("Drop a named tag into another compound"),
+            Self::Duplicate(name) => write!(f, "A tag named {name} already exists there"),
+        }
+    }
+}
+
+impl std::error::Error for TagMoveError {}
+
 pub enum Mutation<'a> {
     Set(&'a str),
     Insert(&'a str, &'a str),
@@ -397,16 +417,13 @@ fn relocate_row<'p>(
     }
     let key = keys(source, from, 1).pop().context("Missing source")?;
     let Value::Compound(map) = source else {
-        bail!("Only named tags can move to the parent")
+        bail!(TagMoveError::NamedOnly)
     };
     let value = map.remove(&key).context("Missing tag")?;
     let Value::Compound(dest) = container_mut(root, &target)? else {
-        bail!("Drop a named tag into another compound")
+        bail!(TagMoveError::Destination)
     };
-    ensure!(
-        !dest.contains_key(&key),
-        "A tag named {key} already exists there"
-    );
+    ensure!(!dest.contains_key(&key), TagMoveError::Duplicate(key));
     let edit = if to.is_some() {
         ListEdit::keys(
             path,

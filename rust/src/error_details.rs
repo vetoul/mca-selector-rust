@@ -27,6 +27,15 @@ pub(super) fn job_error(error: &anyhow::Error) -> String {
         };
         return format!("{}\n{error:#}", tr(hint));
     }
+    if let Some(problem) = error.downcast_ref::<mca_selector::tags::TagMoveError>() {
+        use mca_selector::tags::TagMoveError::*;
+        let hint = match problem {
+            NamedOnly => "Only named tags can move to the parent.",
+            Destination => "Drop the tag onto a Compound tag.",
+            Duplicate(_) => "Rename the tag before moving it. That name is already in use.",
+        };
+        return format!("{}\n{error:#}", tr(hint));
+    }
     if let Some(range) = error.downcast_ref::<mca_selector::query::FilterRange>() {
         let hint = if range.min == 0 {
             tr("Enter a whole number from 0 to {max}").replace("{max}", &range.max.to_string())
@@ -231,6 +240,35 @@ mod tests {
                 );
                 assert!(!hint.contains("{max}"));
                 assert_eq!(raw, err.to_string());
+            }
+        }
+        ui_language::set(0);
+    }
+
+    #[test]
+    fn rejected_moves_keep_literal_tag_names_and_translate_the_advice() {
+        use crate::language::LANGUAGES;
+        use mca_selector::tags::TagMoveError::*;
+        for (index, lang) in LANGUAGES.iter().enumerate() {
+            ui_language::set(index);
+            for problem in [NamedOnly, Destination, Duplicate("世界 {tag}\nSave".into())] {
+                let error = anyhow::Error::new(problem);
+                let display = job_error(&error);
+                let (hint, details) = display.split_once('\n').unwrap();
+                assert_eq!(details, error.to_string());
+                assert!(!hint.contains("世界"));
+                ui_language::set(0);
+                assert_eq!(display == job_error(&error), index == 0, "{}", lang.code);
+                ui_language::set(index);
+            }
+            for key in [
+                "The tags changed. Drag the row again.",
+                "Row no longer available",
+                "Select a container to open",
+                "Open a compound first",
+                "Open a long array first",
+            ] {
+                assert_eq!(tr(key) == key, index == 0, "{} {key}", lang.code);
             }
         }
         ui_language::set(0);

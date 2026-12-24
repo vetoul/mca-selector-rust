@@ -170,14 +170,15 @@ fn row_moves_reorder_without_swapping_or_clobbering_named_tags() -> Result<()> {
     let mut doc = Document::open(&src, &sel)?;
     let root_keys = keys(doc.get("region", &[])?.as_ref(), 0, 32);
     let find = |name| root_keys.iter().position(|k| k == name).unwrap();
-    assert!(
-        doc.move_row("region", &[], find("opaque"), Some(find("layer")))
-            .is_err()
-    );
-    assert!(
-        doc.move_row("region", &path("nested/list"), 0, None)
-            .is_err()
-    );
+    use mca_selector::tags::TagMoveError;
+    let err = doc
+        .move_row("region", &[], find("opaque"), Some(find("layer")))
+        .unwrap_err();
+    assert_eq!(err.downcast_ref(), Some(&TagMoveError::Destination));
+    let err = doc
+        .move_row("region", &path("nested/list"), 0, None)
+        .unwrap_err();
+    assert_eq!(err.downcast_ref(), Some(&TagMoveError::NamedOnly));
     assert!(
         doc.move_row("region", &path("nested/array"), 0, Some(4))
             .is_err()
@@ -192,7 +193,11 @@ fn row_moves_reorder_without_swapping_or_clobbering_named_tags() -> Result<()> {
         .iter()
         .position(|k| k == "opaque")
         .unwrap();
-    assert!(doc.move_row("region", &nested, index, None).is_err());
+    let err = doc.move_row("region", &nested, index, None).unwrap_err();
+    assert_eq!(
+        err.downcast_ref(),
+        Some(&TagMoveError::Duplicate("opaque".into()))
+    );
     assert_eq!(*doc.get("region", &path("opaque"))?, nbt!(22));
     assert_eq!(*doc.get("region", &path("nested/opaque"))?, nbt!(9));
     doc.change("region", &path("opaque"), Mutation::Remove)?;
