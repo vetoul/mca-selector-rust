@@ -116,23 +116,7 @@ pub(super) struct Palettes<'a> {
 impl<'a> Palettes<'a> {
     // An unsupported or malformed projection falls back to the full
     // decoder so invalid arrays still report the original chunk error.
-    pub fn read(
-        bytes: &'a [u8],
-        projection: Projection<'_>,
-        lists: Lists,
-        side: Option<&[u8]>,
-    ) -> Option<Self> {
-        let mut out = Self::terrain(bytes, projection, lists)?;
-        if let Some(data) = side {
-            out.lists
-                .as_mut()?
-                .use_sidecar(data, lists == Lists::Names)
-                .ok()?;
-        }
-        Some(out)
-    }
-
-    fn terrain(bytes: &'a [u8], projection: Projection<'_>, lists: Lists) -> Option<Self> {
+    pub fn read(bytes: &'a [u8], projection: Projection<'_>, lists: Lists) -> Option<Self> {
         let mut out = Self::default();
         if projection == Projection::Biomes {
             for section in out.sections::<BiomeSection>(bytes, lists)? {
@@ -309,7 +293,7 @@ mod tests {
             let mut file = Reader::open(&world.layers.region, pos)?;
             for slot in mask.indices() {
                 file.decode(slot, &mut buf, &mut nbt)?;
-                if let Some(grid) = Palettes::read(&nbt, Projection::Biomes, Lists::Skip, None)
+                if let Some(grid) = Palettes::read(&nbt, Projection::Biomes, Lists::Skip)
                     .unwrap()
                     .grid
                 {
@@ -370,7 +354,7 @@ mod tests {
         let read = |sections: Vec<Value>| {
             let bytes =
                 fastnbt::to_bytes(&nbt!({"Level":{"Sections":Value::List(sections)}})).unwrap();
-            Palettes::read(&bytes, search, Lists::Skip, None).map(|p| p.numeric.unwrap())
+            Palettes::read(&bytes, search, Lists::Skip).map(|p| p.numeric.unwrap())
         };
         let stone = section(0, 1, 4096, 0);
         let extra = section(2, 1, 4096, 0x11);

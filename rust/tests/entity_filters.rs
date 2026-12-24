@@ -93,8 +93,19 @@ fn spawn_entity_placeholders_are_neither_empty_lists_nor_matches_under_negation(
     let mut file = Writer::create(&side.join(pos.name()))?;
     let tag = nbt!({"Entities":[{"id":"minecraft:pig"}]});
     file.push(0, 7, &encode(&fastnbt::to_bytes(&tag)?)?)?;
+    // Unreadable gzip in the unused layer must not affect a projected
+    // palette query any more than a standalone name or count query.
+    file.push(2, 7, &[0, 0, 0, 2, 1, 0])?;
     file.finish()?;
     let world = Arc::new(World::open(tmp.path())?);
+    for text in [
+        "Palette contains stone AND Entities contains zombie",
+        "Palette contains stone AND #Entities = 1",
+    ] {
+        let hits = Query::parse(text)?.run(&world, None)?;
+        assert!(hits.contains(2, 0) && !hits.contains(0, 0));
+    }
+    assert_eq!(&Metric::Entities.read(tmp.path(), pos)?[..4], &[0, 0, 1, 0]);
     let q = Query::parse("Entities contains pig AND #TileEntities = 1")?;
     assert!(!q.run(&world, None)?.contains(0, 0));
     let q = Query::parse("#Entities > 0")?;

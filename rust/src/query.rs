@@ -538,14 +538,17 @@ impl<'a> Record<'a> {
         }
         Some(grid)
     }
-    fn entity_tag(&self) -> Option<&Value> {
+    fn live_source(&self) -> LiveSource {
         let version = self
             .root
             .as_deref()
             .and_then(|r| get(r, "DataVersion"))
             .and_then(Value::as_i64)
             .unwrap_or_default();
-        match LiveSource::for_version(version) {
+        LiveSource::for_version(version)
+    }
+    fn entity_tag(&self) -> Option<&Value> {
+        match self.live_source() {
             LiveSource::Embedded => self.body(),
             LiveSource::Separate => self.entities.as_deref(),
             LiveSource::Unversioned => self.entities.as_deref().or_else(|| self.body()),
@@ -1222,16 +1225,19 @@ impl Query {
                             // scratch space for live entities and fall back to
                             // the full reader for nonstandard list shapes.
                             debug_assert!(!n.poi && capture.is_none());
-                            let side = if n.entities
+                            let mut projected = palettes::Palettes::read(bytes, projection, lists);
+                            if n.entities
+                                && let Some(counts) =
+                                    projected.as_mut().and_then(|p| p.lists.as_mut())
+                                && counts.accepts_sidecar()
                                 && let Some(reader) = sidecar.get(i)?
                             {
-                                Some(reader.decode_view(i, &mut buf, &mut entity_nbt)?.1)
-                            } else {
-                                None
-                            };
-                            if let Some(mut p) =
-                                palettes::Palettes::read(bytes, projection, lists, side)
-                            {
+                                let (_, data) = reader.decode_view(i, &mut buf, &mut entity_nbt)?;
+                                if counts.use_sidecar(data, n.entity_names).is_err() {
+                                    projected = None;
+                                }
+                            }
+                            if let Some(mut p) = projected {
                                 let projected = Record {
                                     lists: p.lists.take(),
                                     legacy_blocks: p.numeric.take(),
@@ -1254,14 +1260,18 @@ impl Query {
                             .with_context(|| format!("Palette in chunk {x},{z}"))?;
                     }
                     if n.entities || n.poi {
+                        // Scripts can inspect raw layers independently of the live list.
+                        let read_entities = n.entities
+                            && (n.script
+                                || rec.lists.as_ref().map_or_else(
+                                    || rec.live_source() != LiveSource::Embedded,
+                                    EntityLists::accepts_sidecar,
+                                ));
                         for (name, needed, file, dst) in [
-                            ("entities", n.entities, &mut sidecar, &mut rec.entities),
+                            ("entities", read_entities, &mut sidecar, &mut rec.entities),
                             ("poi", n.poi, &mut poi_file, &mut rec.poi),
                         ] {
-                            if !needed
-                                || (name == "entities"
-                                    && rec.lists.as_ref().is_some_and(|l| !l.accepts_sidecar()))
-                            {
+                            if !needed {
                                 continue;
                             }
                             if let Some(reader) = file.get(i)? {
