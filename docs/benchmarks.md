@@ -47,6 +47,22 @@ To repeat with the same `$bench` parameters, set `$before` to the earlier CLI, `
 ./scripts/benchmark.ps1 @bench -BaselineRust $before -ReuseQueryCache -Query 'xPos >= -32 AND xPos < 68 AND zPos >= -32 AND zPos < 68'
 ```
 
+### Stored coordinates with an activity limit
+
+Adding `AND InhabitedTime < 1200` to the same window selected 1,010 chunks. The [updated CLI](https://github.com/vetoul/mca-selector-rust/commit/f368c0a206e28af8e4ac9583d02e0a4bd9046c79) still checks all 4,194,304 chunks on the first search. On repeats it reads activity only for candidates inside the window. The [previous build](https://github.com/vetoul/mca-selector-rust/commit/18c9048dcadd3d565237e3c86a392916b092b941) repeated the full scan for this combination.
+
+| Windows CLI | First launch | Median repeat | Median repeat peak | Median repeat reads |
+|---|---:|---:|---:|---:|
+| Java 2.9 | 2,220 ms | 2,162 ms | 360.62 MiB | 21.13 MiB |
+| Previous Rust | 45,255 ms | 38,509 ms | 9.80 MiB | 16,432.93 MiB |
+| Updated Rust | 46,397 ms | 397 ms | 9.82 MiB | 56.12 MiB |
+
+All 21 outputs matched independently calculated positions. We used the same PC, JDK 24, one worker and one writer, a separate empty application cache per program and six repeats in all six launch orders. Windows file caching stayed enabled. Both Rust executables also passed ten more filters each, including negation, palette and entity checks. All 4,097 input files retained their hashes.
+
+```powershell
+./scripts/benchmark.ps1 @bench -BaselineRust $before -ReuseQueryCache -Query 'xPos >= -32 AND xPos < 68 AND zPos >= -32 AND zPos < 68 AND InhabitedTime < 1200'
+```
+
 ## Editing large block palettes after Preview 22
 
 The [updated editor](https://github.com/vetoul/mca-selector-rust/commit/7c042447c70eb7d5e3f247f0ce8fff100747504a) moves unchanged block states into the new palette once every packed index passes validation. This avoids copying each retained property. The [previous build](https://github.com/vetoul/mca-selector-rust/commit/cc7bee816bf448d51539c2df647ef96f4afaa443) already preserved the same values.
