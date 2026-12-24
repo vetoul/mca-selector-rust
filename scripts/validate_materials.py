@@ -35,6 +35,7 @@ GATES = family(WOODS, "fence_gate", (107, 183, 184, 185, 187, 186))
 HATCHES = family(["oak", "iron"], "trapdoor", (96, 167))
 LOGS = family(WOODS, "log", (17, 17, 17, 17, 162, 162))
 PILLARS = dict(quartz_pillar=155, purpur_pillar=202, bone_block=216, hay_block=170)
+DOUBLE_PLANTS = ("sunflower", "lilac", "tall_grass", "large_fern", "rose_bush", "peony")
 LEAVES = family(WOODS, "leaves", (18, 18, 18, 18, 161, 161))
 GLAZED = family(COLORS, "glazed_terracotta", range(235, 251))
 ANVILS = dict.fromkeys(("anvil", "chipped_anvil", "damaged_anvil"), 145)
@@ -65,6 +66,15 @@ def leaves(version):
         names.append("pale_oak_leaves")
     if version >= 5141:
         names.extend(f"{color}_poplar_leaves" for color in ("orange", "red", "yellow"))
+    return names
+
+
+def double_plants(version):
+    names = list(DOUBLE_PLANTS)
+    if version >= 1631:
+        names.append("tall_seagrass")
+    if version >= 3465:
+        names.append("pitcher_plant")
     return names
 
 
@@ -151,6 +161,11 @@ def layout(version):
                          hinge="right" if upper & 1 else "left", powered=flag(upper & 2))
             yield (x, 15, z), name, dict(props, half="lower"), lower
             yield (x, 16, z), name, dict(props, half="upper"), upper | 8
+    # A plant crosses the boundary between two independently encoded sections.
+    # In 1.12.2 only the lower block carries the species.
+    for z, name in enumerate(double_plants(version)):
+        yield (14, 15, z), name, dict(half="lower"), z
+        yield (14, 16, z), name, dict(half="upper"), 8
     for x, name in enumerate(pillars(version) if version == 1343 else LOGS):
         for z, axis in enumerate("yxz"):
             yield (x, 4, z), name, dict(axis=axis), z * 4
@@ -199,7 +214,11 @@ def make_section(version, y, mapping, entries):
         name = mapping.get(source, source)
         i = (height % 16) * 256 + z * 16 + x
         if version == 1343:
-            if name.removesuffix("_top") in SLABS:
+            if name in DOUBLE_PLANTS:
+                indices[i] = 175
+                meta = DOUBLE_PLANTS.index(name) if props["half"] == "lower" else 8
+                bits = 0
+            elif name.removesuffix("_top") in SLABS:
                 single, double, meta = SLABS[name.removesuffix("_top")]
                 indices[i] = double if props["type"] == "double" else single
             else:
@@ -242,8 +261,8 @@ def replacements(version):
 
 def materials(version):
     rules = replacements(version)
-    names = pillars(version)
-    rules.update(zip(names, names[1:] + names[:1], strict=True))
+    for names in (pillars(version), double_plants(version)):
+        rules.update(zip(names, names[1:] + names[:1], strict=True))
     entries = list(layout(version))
     ys = sorted({pos[1] // 16 for pos, *_ in entries})
     sections = n.List([make_section(version, y, {}, entries) for y in ys])
@@ -268,9 +287,10 @@ def materials(version):
         # Let the game's data fixer derive the full states from numeric metadata.
         if version < 2730 and name.endswith("_wall"):
             props = {k: ("low" if v == "true" else "none") if k in FACING else v for k, v in props.items()}
-        before[pos] = (upgraded(name), props if version != 1343 or "type" in props or "axis" in props else {})
+        check_props = version != 1343 or "type" in props or "axis" in props or name in DOUBLE_PLANTS
+        before[pos] = (upgraded(name), props if check_props else {})
         after[pos] = (upgraded(rules[name]), before[pos][1])
-    expected = {1343: 866, 1631: 1866, 2230: 1866, 2730: 2450, 3465: 2660, 4189: 2700, 5141: 3087}
+    expected = {1343: 878, 1631: 1880, 2230: 1880, 2730: 2464, 3465: 2676, 4189: 2716, 5141: 3103}
     assert len(before) == len(entries) == expected[version], (version, len(before), len(entries))
     return bytes(fixture(buf.getvalue(), 0, 0)), rules, before, after
 

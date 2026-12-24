@@ -85,6 +85,22 @@ fn pillar(id: &str) -> bool {
         )
 }
 
+// These plant states carry only their half. Pitcher crops and small
+// dripleaves have other properties that must not transfer to a flower.
+fn double_plant(id: &str) -> bool {
+    matches!(
+        id,
+        "minecraft:sunflower"
+            | "minecraft:lilac"
+            | "minecraft:rose_bush"
+            | "minecraft:peony"
+            | "minecraft:tall_grass"
+            | "minecraft:large_fern"
+            | "minecraft:tall_seagrass"
+            | "minecraft:pitcher_plant"
+    )
+}
+
 impl BlockChange {
     pub(super) fn between(from: &str, to: &str) -> Self {
         if from == to {
@@ -103,7 +119,7 @@ impl BlockChange {
                 "minecraft:anvil" | "minecraft:chipped_anvil" | "minecraft:damaged_anvil"
             )
         };
-        if anvil(from) && anvil(to) {
+        if (anvil(from) && anvil(to)) || (double_plant(from) && double_plant(to)) {
             return Self::Material;
         }
         if ((pillar(from) && pillar(to))
@@ -273,6 +289,10 @@ mod tests {
             ("minecraft:oak_log", "mod:quartz_pillar"),
             ("minecraft:crimson_stem", "minecraft:melon_stem"),
             ("minecraft:basalt", "minecraft:smooth_basalt"),
+            ("minecraft:peony", "minecraft:pitcher_crop"),
+            ("minecraft:large_fern", "minecraft:small_dripleaf"),
+            ("minecraft:tall_grass", "minecraft:short_grass"),
+            ("minecraft:lilac", "mod:sunflower"),
             ("minecraft:oak_leaves", "mod:birch_leaves"),
             ("minecraft:oak_leaves", "minecraft:oak_log"),
             ("minecraft:fake_leaves", "minecraft:oak_leaves"),
@@ -324,6 +344,8 @@ mod tests {
         for (a, b) in [
             ("oak_slab", "petrified_oak_slab"),
             ("oak_log", "quartz_pillar"),
+            ("lilac", "peony"),
+            ("large_fern", "pitcher_plant"),
             ("stripped_warped_hyphae", "crimson_stem"),
             ("stripped_bamboo_block", "muddy_mangrove_roots"),
             ("pearlescent_froglight", "infested_deepslate"),
@@ -347,6 +369,55 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn every_double_plant_swap_keeps_both_halves() -> Result<()> {
+        use super::super::Format;
+        let plants = [
+            "sunflower",
+            "lilac",
+            "rose_bush",
+            "peony",
+            "tall_grass",
+            "large_fern",
+            "tall_seagrass",
+            "pitcher_plant",
+        ]
+        .map(|id| format!("minecraft:{id}"));
+        for from in &plants {
+            for to in plants.iter().filter(|to| *to != from) {
+                let mut target = Target {
+                    name: to.clone(),
+                    change: BlockChange::between(from, to),
+                    props: None,
+                    tile: None,
+                };
+                for half in ["lower", "upper"] {
+                    let old = nbt!({"Name":from.as_str(),"Properties":{"half":half}});
+                    let expected = nbt!({"Name":to.as_str(),"Properties":{"half":half}});
+                    assert_eq!(
+                        target.value(Format::Classic, &old)?,
+                        expected,
+                        "{from} to {to}"
+                    );
+                    let old = nbt!({"id":from.as_str(),"properties":{"half":half}});
+                    let expected = nbt!({"id":to.as_str(),"properties":{"half":half}});
+                    assert_eq!(
+                        target.value(Format::Modern, &old)?,
+                        expected,
+                        "{from} to {to}"
+                    );
+                }
+                let old = nbt!({"Name":from.as_str(),"Properties":{"half":"upper"}});
+                target.props = Some(nbt!({"half":"lower"}));
+                assert_eq!(
+                    target.value(Format::Classic, &old)?,
+                    nbt!({"Name":to.as_str(),"Properties":{"half":"lower"}})
+                );
+            }
+        }
+        Ok(())
     }
 
     #[test]
