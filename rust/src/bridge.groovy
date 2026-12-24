@@ -2,6 +2,10 @@
 // MCA Selector JAR. Selection, world I/O and staging stay in Rust.
 import groovy.transform.CompileDynamic
 import groovy.transform.CompileStatic
+import javax.script.ScriptContext
+import javax.script.SimpleBindings
+import org.codehaus.groovy.jsr223.GroovyCompiledScript
+import org.codehaus.groovy.jsr223.GroovyScriptEngineImpl
 import net.querz.mcaselector.config.ConfigProvider
 import net.querz.mcaselector.config.GlobalConfig
 import net.querz.mcaselector.io.WorldDirectories
@@ -19,7 +23,8 @@ final class McaSelectorBridge {
     private final DataOutputStream output = new DataOutputStream(new BufferedOutputStream(System.out))
     private final int[] results = new int[64]
     private byte[] scratch = new byte[8192]
-    private Script script
+    private GroovyScriptEngineImpl engine
+    private MetaClass methods
     private String mode
     private boolean gate
 
@@ -166,6 +171,30 @@ final class McaSelectorBridge {
         global.setLocale(locale)
     }
 
+    // Like Java 2.9, prefer a declared method over a closure in the
+    // script context. Never probe for a hook by running user code.
+    private boolean callback(String name, Class... types) {
+        return methods.pickMethod(name, types) != null ||
+            engine.getContext().getAttribute(name) instanceof Closure
+    }
+
+    private void initialize(String source) {
+        // Compile once and keep the class for signature checks, even on an
+        // empty selection. JSR 223 supplies the real context, out and binding.
+        engine = new GroovyScriptEngineImpl(new GroovyClassLoader(getClass().getClassLoader()))
+        engine.setBindings(new SimpleBindings(), ScriptContext.GLOBAL_SCOPE)
+        Class type = engine.getClassLoader().parseClass(source, 'Script1.groovy')
+        if (!Script.isAssignableFrom(type)) throw new IllegalArgumentException('Expected a Groovy script')
+        methods = GroovySystem.getMetaClassRegistry().getMetaClass(type)
+        new GroovyCompiledScript(engine, type).eval()
+        // before() may install or replace the callbacks in the binding.
+        if (mode != 'get' && callback('before')) engine.invokeFunction('before')
+        if (!callback(mode, ChunkData)) {
+            throw new IllegalArgumentException("Missing ${mode}(ChunkData) function")
+        }
+        gate = mode != 'get' && callback('matchesRegion', Integer, Integer)
+    }
+
     @CompileDynamic
     private void start(String name) {
         mode = name
@@ -201,15 +230,7 @@ final class McaSelectorBridge {
                 default: throw new IOException('Unknown script editor')
             }
         }
-        script = new GroovyShell(getClass().getClassLoader()).parse(source)
-        script.run()
-        if (!script.metaClass.respondsTo(script, mode, ChunkData)) {
-            throw new IllegalArgumentException("Missing ${mode}(ChunkData) function")
-        }
-        if (mode != 'get') {
-            if (script.metaClass.respondsTo(script, 'before')) script.before()
-            gate = !script.metaClass.respondsTo(script, 'matchesRegion', 0, 0).isEmpty()
-        }
+        initialize(source)
     }
 
     private Chunk load(int layer, Point2i pos) {
@@ -287,14 +308,13 @@ final class McaSelectorBridge {
         }
     }
 
-    @CompileDynamic
     private int sample(ChunkData data, boolean filter) {
         // Groovy truth would also select nonempty strings and numbers.
-        if (filter) return Boolean.TRUE.equals(script.filter(data)) ? 1 : 0
-        def result = script.get(data)
+        if (filter) return Boolean.TRUE.equals(engine.invokeFunction('filter', data)) ? 1 : 0
+        def result = engine.invokeFunction('get', data)
         if (result == null) return 0
         if (!(result instanceof Integer)) throw new IOException('Expected integer overlay result')
-        return result
+        return (Integer) result
     }
 
     private void scan() {
@@ -324,14 +344,13 @@ final class McaSelectorBridge {
         for (int i = 0; i < count; i++) output.writeInt(results[i])
     }
 
-    @CompileDynamic
     private void serve() {
         output.writeInt(ACK)
         output.flush()
         while (true) {
             int op = input.readUnsignedByte()
             if (op == 3) {
-                if (mode != 'get' && script.metaClass.respondsTo(script, 'after')) script.after()
+                if (mode != 'get' && callback('after')) engine.invokeFunction('after')
                 output.writeInt(ACK)
                 output.flush()
                 break
@@ -339,11 +358,11 @@ final class McaSelectorBridge {
             if (op == 1) {
                 int x = input.readInt()
                 int z = input.readInt()
-                output.writeInt(!gate || script.matchesRegion(x, z) ? 1 : 0)
+                output.writeInt(!gate || engine.invokeFunction('matchesRegion', x, z) ? 1 : 0)
             } else if (op == 2 && mode == 'apply') {
                 def pos = new Point2i(input.readInt(), input.readInt())
                 ChunkData data = read(pos, input.readBoolean())
-                script.apply(data)
+                engine.invokeFunction('apply', data)
                 save(data.region())
                 save(data.entities())
                 save(data.poi())

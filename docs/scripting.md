@@ -105,6 +105,29 @@ Load a standalone script in the corresponding editor. Read the entire script bef
 
 You can cancel during processing. On Windows this stops the Java worker and discards any unfinished copy. A script can still make changes outside the copy. No trust decision or JAR path is saved.
 
+### Groovy bindings and callbacks
+
+The development build accepts callbacks declared as methods or assigned as closures. This works with the **trusted Groovy** option in the desktop and CLI. Preview 22 requires methods.
+
+For example, this filter selects generated terrain with less than one minute of inhabited time. The `before` hook sets a variable shared with the filter. The final count goes to standard error in the CLI.
+
+```groovy
+import net.querz.mcaselector.io.mca.ChunkData
+import javax.script.ScriptContext
+
+def count = 0
+before = { -> context.setAttribute('limit', 1200L, ScriptContext.ENGINE_SCOPE) }
+filter = { ChunkData chunk ->
+    def root = chunk.region()?.getData()
+    if (root == null || root.getLongOrDefault('InhabitedTime', limit) >= limit) return false
+    count++
+    return true
+}
+after = { -> out.println "Matched ${count} chunks" }
+```
+
+Use `filter = { ... }` to expose the closure to the engine. Writing `def filter = { ... }` creates a local variable that the engine cannot call. Java 2.9 can produce an empty selection in this case. The Rust editor reports the missing callback and leaves the output unpublished. A method takes precedence over a closure with the same name. Filters and changes can also install their callbacks inside `before()`. Each worker starts with a fresh script context.
+
 ### Settings visible to Groovy
 
 Desktop filters, edits, sums and live maps can read the current settings from `net.querz.mcaselector.config.ConfigProvider` during script initialization. Changing these settings while the file chooser or approval prompt is open cancels the request. Settings belong to this worker only.

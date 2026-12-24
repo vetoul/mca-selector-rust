@@ -10,6 +10,12 @@ boolean filter(ChunkData c) {
 }";
 const SUM_PROGRAM: &str = "import net.querz.mcaselector.io.mca.ChunkData
 int get(ChunkData c) { return c.location().getX() - 2 }";
+const BOUND_SUM: &str = "import net.querz.mcaselector.io.mca.ChunkData
+import javax.script.ScriptContext
+def editor = net.querz.mcaselector.config.ConfigProvider.GLOBAL.overlayScript
+assert editor.text().startsWith('import net.querz.mcaselector.io.mca.ChunkData')
+context.setAttribute('offset', 2, ScriptContext.ENGINE_SCOPE)
+get = { ChunkData c -> c.location().getX() - offset }";
 const CHANGE_PROGRAM: &str = "import net.querz.mcaselector.io.mca.ChunkData
 void apply(ChunkData c) {
     c.region().getData().putLong('InhabitedTime', c.selected() ? 50001L : 50002L)
@@ -449,7 +455,7 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
         .as_mut()
         .unwrap()
         .saved = false;
-    let program = format!("{SUM_PROGRAM}\n{CHECK_VIEW}\n// overlay 雪");
+    let program = format!("{BOUND_SUM}\n{CHECK_VIEW}\n// overlay 雪");
     let stats = Overlay::trusted_statistics(
         &jar,
         &program,
@@ -682,6 +688,8 @@ fn live_groovy_map_on_a_real_gpui_window() -> Result<()> {
                             format!("{SUM_PROGRAM}\nassert net.querz.mcaselector.config.ConfigProvider.GLOBAL.getDebug()")
                         } else if scenario == "saves" {
                             format!("{SUM_PROGRAM}\ndef g = net.querz.mcaselector.config.ConfigProvider.GLOBAL\nassert new File(g.mcSavesDir).name == 'Generated terrain'")
+                        } else if scenario == "script path" {
+                            BOUND_SUM.into()
                         } else if scenario == "style" {
                             s.map.style.show_missing = false;
                             SUM_PROGRAM.replace(

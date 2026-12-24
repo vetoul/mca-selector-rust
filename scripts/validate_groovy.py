@@ -194,10 +194,87 @@ def expect_failure(args, output, text=None):
         assert text in result.stderr, result.stderr[-900:]
 
 
+def edit_selection(program, native, world, edited, csv, script, opts):
+    # Java writes in place. Always give it its own disposable copy.
+    paths = ["-w", world, "-o", edited]
+    if not native:
+        shutil.copytree(world, edited)
+        paths = ["-w", edited]
+    result = subprocess.run([*program, "-m", "change", *paths, "-s", csv, "--script", script, *opts],
+                            cwd=edited.parent, capture_output=True, timeout=90, check=True)
+    check_changes(world, edited, native)
+    return result
+
+
+def check_bindings(root, world, trusted, jar):
+    """Match 2.9's JSR 223 binding, method precedence and closure hooks."""
+    script = root / "bindings.groovy"
+    script.write_text("""import javax.script.ScriptContext
+import net.querz.mcaselector.io.mca.ChunkData
+assert context.getAttribute('limit') == null
+context.setAttribute('limit', 0, ScriptContext.ENGINE_SCOPE)
+context.setAttribute('offset', 1, ScriptContext.GLOBAL_SCOPE)
+def calls = 0
+before = { ->
+    limit = offset + 1
+    filter = { ChunkData data ->
+        calls++
+        return data.region() != null && data.location().x >= limit
+    }
+}
+after = { ->
+    assert context.getAttribute('limit') == 2
+    out.println "checked ${calls} chunks"
+}
+""", encoding="utf-8")
+    edit = root / "bound change.groovy"
+    edit.write_text("""import net.querz.mcaselector.io.mca.ChunkData
+before = { -> throw new IllegalStateException('closure hid method') }
+void before() { seq = 0 }
+apply = { ChunkData data ->
+    def terrain = data.region().getData()
+    def visits = data.poi().getData().getInt('visits')
+    terrain.putLong('InhabitedTime', terrain.getLong('InhabitedTime') + visits)
+    data.entities().getData().putString('name', 'pig-' + (++seq))
+    data.poi().getData().putInt('visits', visits * 2)
+}
+after = { -> out.println "changed ${seq} chunks" }
+""", encoding="utf-8")
+
+    for native, program in ((True, trusted), (False, ["java", "-jar", jar])):
+        label = "Rust" if native else "Java"
+        csv = root / (label + " closures.csv")
+        opts = ["--process-threads", "1", "--write-threads", "1"]
+        pick = subprocess.run([*program, "-m", "select", "-w", world, "-o", csv, "--script", script,
+                               *opts], cwd=root, capture_output=True, timeout=90, check=True)
+        assert sorted(csv.read_text().splitlines()) == ["0;0;2;7", "0;0;3;7"], label
+        assert (pick.stdout + pick.stderr).count(b"checked 1024 chunks") == 1, label
+        if native:
+            assert b"checked 1024 chunks" in pick.stderr
+
+        edited = root / (label + " closures")
+        result = edit_selection(program, native, world, edited, csv, edit, opts)
+        assert (result.stdout + result.stderr).count(b"changed 2 chunks") == 1, label
+
+    # A local variable is not exported as a callable, and code inside
+    # a failed hook must not be treated as an absent optional hook.
+    missing = root / "no callback.groovy"
+    missing.write_text("def filter = { c -> true }", encoding="utf-8")
+    failed = root / "unpublished"
+    expect_failure([*trusted, "-m", "select", "-w", world, "-o", failed, "--script", missing],
+                   failed, b"Missing filter(ChunkData) function")
+    with edit.open("a", encoding="utf-8") as f:
+        f.write("after = { -> throw new IOException('late closure error') }\n")
+    expect_failure([*trusted, "-m", "change", "-w", world, "-o", failed, "-s", root / "Rust closures.csv",
+                    "--script", edit], failed, b"late closure error")
+    print("Verified script bindings, closure callbacks, method precedence and late rollback", flush=True)
+
+
 def check_adapter(root, world, trusted, script, precompiled):
     """Inspect what Java loaded, including the fallback for an unusable class path."""
     script.write_text("""import net.querz.mcaselector.io.mca.ChunkData
-int get(ChunkData data) {
+get = { ChunkData data ->
+    assert context.getAttribute('limit') == null
     def resource = ClassLoader.getSystemResource("McaSelectorBridge.class")
     if (resource == null) return 3
     File bridge = new File(resource.toURI())
@@ -274,6 +351,7 @@ void after() { assert calls.get() == 1024 }
     assert !ConfigProvider.GLOBAL.getDebug()
     def root ="""))
         trusted = [exe, "--trusted-groovy-jar", jar]
+        check_bindings(root, world, trusted, jar)
         check_float_bits(root, trusted)
         if args.adapter:
             check_adapter(root, world, trusted, root / "adapter.groovy", args.adapter == "precompiled")
@@ -302,12 +380,7 @@ void after() { assert calls.get() == 1024 }
             assert strict.read_text().splitlines() == ["0;0;3;7"], label
             print(f"{label} matched only Boolean true across 1024 callbacks", flush=True)
             edited = root / (label + " edited")
-            paths = ["-w", world, "-o", edited]
-            if not native:
-                shutil.copytree(world, edited)
-                paths = ["-w", edited]
-            run(*program, "-m", "change", *paths, "-s", csv, "--script", change, *opts)
-            check_changes(world, edited, native)
+            edit_selection(program, native, world, edited, csv, change, opts)
             print(f"{label} matched both selected slots and all nine typed records", flush=True)
 
         result = subprocess.run([*trusted, "-m", "sum", "-w", world, "--overlay-type", "Script",
@@ -478,6 +551,14 @@ void after() { assert calls.get() == 0 }
         empty = root / "empty.csv"
         run(*trusted, "-m", "select", "-w", world, "-o", empty, "--filter-script", gated)
         assert not empty.read_bytes().strip()
+
+        bound_gate = write("bound region gate", """import net.querz.mcaselector.io.mca.ChunkData
+before = { -> matchesRegion = { int x, int z -> x != 0 || z != 0 } }
+filter = { ChunkData c -> throw new IllegalStateException('bound gate failed') }
+""")
+        rejected = root / "bound empty.csv"
+        run(*trusted, "-m", "select", "-w", world, "-o", rejected, "--filter-script", bound_gate)
+        assert not rejected.read_bytes().strip()
 
         test_change = [*trusted, "-m", "change", "-w", world, "-s", root / "Rust.csv",
                        "-o", out, "--change-script"]
