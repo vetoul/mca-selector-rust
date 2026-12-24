@@ -8,6 +8,7 @@ param(
     [string]$BaselineRust,
     [Parameter(ParameterSetName="World")][string]$Query = 'InhabitedTime < 1200',
     [Parameter(ParameterSetName="World")][string]$QuerySelection,
+    [Parameter(ParameterSetName="World")][switch]$ReuseQueryCache,
     [Parameter(ParameterSetName="World")][string]$ImageSelection,
     [Parameter(ParameterSetName="World")][switch]$ActivityOverlay,
     [Parameter(ParameterSetName="World")]
@@ -23,6 +24,9 @@ param(
     [Parameter(ParameterSetName="World")][ValidateRange(0,128)][int]$Radius=0
 )
 $ErrorActionPreference='Stop'
+if ($ReuseQueryCache -and ($ImageSelection -or $ExportSelection)) {
+    throw 'ReuseQueryCache applies only to selection queries'
+}
 if ($QuerySelection -and ($ImageSelection -or $ExportSelection)) {
     throw 'QuerySelection applies only to selection queries'
 }
@@ -164,6 +168,13 @@ function Measure-SelectorRun([string]$program,[string]$output) {
             $mode+=@('--overlay-type','InhabitedTime','--overlay-min-value','0','--overlay-max-value','12000')
         }
     } else {
+        # Start each selection with an empty application cache unless this
+        # comparison explicitly measures repeated queries. Even in that case
+        # use an isolated cache per program, primed by its own warmup.
+        $cacheDir=if ($ReuseQueryCache) { "$work/$program-cache" } else { "$output-cache" }
+        $cache=New-Item -ItemType Directory -Path $cacheDir -Force
+        $info.Environment['LOCALAPPDATA']=$cache.FullName
+        $info.Environment['APPDATA']=$cache.FullName
         $mode=@('--mode','select','--query',$Query)
         if ($QuerySelection) { $mode+=@('--selection',$selectionPath) }
         if ($Radius) { $mode+=@('--radius',"$Radius") }
@@ -200,7 +211,7 @@ $rows=foreach ($i in 0..$Runs) {
     } elseif ($i%2) {@('Rust','Java')} else {@('Java','Rust')}
     foreach ($program in $order) {
         $result=Measure-SelectorRun $program "$work/$program-$i.$extension"
-        if ($i) { $result }
+        if ($i) { $result } else { $result | Export-Csv -LiteralPath "$work/warmup.csv" -Append }
     }
     if ($ChangeFixture) {
         $builds=if ($BaselineRust) { @('Rust','Baseline') } else { @('Rust') }

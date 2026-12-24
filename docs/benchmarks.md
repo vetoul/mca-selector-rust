@@ -6,6 +6,8 @@ On Windows, the PowerShell benchmarks now read [peak working set](https://learn.
 
 The current `benchmark.ps1` passes both `-Threads` and `-WriteThreads` to each program in every mode. Earlier versions set the writer count for field edits and chunk exports. Selection and image tests used the applications’ defaults, both four writers on this PC.
 
+Selection benchmarks use an empty application cache for each process by default. Add `-ReuseQueryCache` for repeated searches. Each program then keeps its own private cache across runs. Compare the first launch in `warmup.csv` with the later launches in `runs.csv`. Neither mode clears the Windows file cache.
+
 ## Location and stored coordinates after Preview 22
 
 On a generated 4,194,304-chunk world, the [Windows CLI](https://github.com/vetoul/mca-selector-rust/commit/21d2b36081f858d4c2e91427596ade274b42ac42) was faster on the circle and slower on the stored coordinate query. Each cell shows median time including startup and CSV output, then median peak working set.
