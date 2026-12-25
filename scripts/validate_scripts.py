@@ -17,7 +17,11 @@ from validate_anvil import REGION, parse, records
 def run(*args):
     result = subprocess.run(args, capture_output=True, timeout=90)
     if result.returncode:
-        raise RuntimeError((args, result.stdout[-600:], result.stderr[-600:]))
+        raise RuntimeError(
+            f"{args[0]} exited with code {result.returncode} for arguments {args[1:]!r}\n"
+            f"Last 600 bytes of stdout {result.stdout[-600:]!r}\n"
+            f"Last 600 bytes of stderr {result.stderr[-600:]!r}"
+        )
 
 
 def canonical(tag):

@@ -331,7 +331,7 @@ def main():
     edited = checked = 0
     for version in SAMPLES:
         sample, = (args.fixtures / version).glob("*.mca")
-        with TemporaryDirectory() as tmp, patch.dict(os.environ):
+        with TemporaryDirectory(prefix=f"provider-{version}-") as tmp, patch.dict(os.environ):
             count, total = check(Path(tmp), sample, rust, java, views)
             edited += count
             checked += total
