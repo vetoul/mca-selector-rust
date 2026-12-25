@@ -62,6 +62,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BannerBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
+import net.minecraft.world.level.block.entity.DispenserBlockEntity;
 import net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity;
 import net.minecraft.world.level.block.entity.SignBlockEntity;
 import net.minecraft.world.level.block.entity.SignTextSlot;
@@ -218,6 +219,7 @@ class VanillaCheck {
         switch (entity) {
             case ShulkerBoxBlockEntity box -> verifyInventory(box.getItem(2), pos);
             case ChestBlockEntity chest -> verifyInventory(chest.getItem(2), pos);
+            case DispenserBlockEntity device -> verifyInventory(device.getItem(2), pos);
             case SignBlockEntity sign -> {
                 var front = sign.getText(SignTextSlot.FRONT);
                 String line = "世界 " + x + "," + y;
@@ -341,17 +343,21 @@ class VanillaCheck {
     }
 
     private void verify(Path root, int version) throws IOException {
-        var control = inspect(root.resolve("before.tsv"), read(root.resolve("control"), true), version);
+        var original = read(root.resolve("control"), true);
+        var control = inspect(root.resolve("before.tsv"), original, version);
         var expected = root.resolve("after.tsv");
         var chunk = read(root.resolve("edited/region"), true);
         var live = inspect(expected, chunk, version);
         if (root.getFileName().toString().startsWith("mounted-") && version >= 2230) verifyBedClaims(root, chunk);
-        if (root.getFileName().toString().startsWith("chests-")) {
+        boolean devices = root.getFileName().toString().startsWith("devices-");
+        if (devices || root.getFileName().toString().startsWith("chests-")) {
             // Compare the complete saved inventory after changing just the expected type.
             for (var tile : control.values()) {
                 tile.putString("id", switch (tile.getStringOr("id", "")) {
                     case "minecraft:chest" -> "minecraft:trapped_chest";
                     case "minecraft:trapped_chest" -> "minecraft:chest";
+                    case "minecraft:dispenser" -> "minecraft:dropper";
+                    case "minecraft:dropper" -> "minecraft:dispenser";
                     default -> throw new AssertionError(tile);
                 });
             }
@@ -365,7 +371,24 @@ class VanillaCheck {
             tag.put("block_entities", entities);
             NbtIo.write(tag, output);
         }
-        var reloaded = inspect(expected, read(roundTrip, false), version);
+        var saved = read(roundTrip, false);
+        var reloaded = inspect(expected, saved, version);
+        if (devices) {
+            var updates = controlTicks(original, states(root.resolve("before.tsv"), original));
+            // The game's pre-1.13 upgrade can omit the zero packed position
+            // and reset delays. Check the raw schedule separately in Python.
+            for (int x = 0; x < 12; x++) {
+                var pos = new BlockPos(x, 16, 0);
+                if (version <= 1343 && x == 0 && !updates.containsKey(pos)) continue;
+                check(updates.containsKey(pos), root + " missing original activation " + pos);
+                if (version > 1343) {
+                    check(new Delay(4 + x, x % 3 - 1).equals(updates.get(pos)), root + " activation " + pos);
+                }
+            }
+            check(updates.keySet().stream().allMatch(pos -> pos.getY() == 16), root);
+            check(updates.equals(controlTicks(chunk, states(expected, chunk))), root + " edited activations");
+            check(updates.equals(controlTicks(saved, states(expected, saved))), root + " resaved activations");
+        }
         check(reloaded.equals(live), root);
         System.out.println("Verified " + root + " with " + live.size() + " live block entities");
     }
@@ -904,7 +927,7 @@ class VanillaCheck {
             test.verifyListeners(Path.of("shift"), new Vec3(93.5, 93.25, 74.75));
             System.out.println("Minecraft decoded copied and shifted memories, anger, listeners, impact positions, trades and trial spawners");
             for (String sample : args) {
-                check(sample.matches("(shulkers|chests|mounted|materials|air)-[0-9]{4}"), sample);
+                check(sample.matches("(shulkers|chests|devices|mounted|materials|air)-[0-9]{3,4}"), sample);
                 int version = Integer.parseInt(sample.split("-")[1]);
                 if (sample.startsWith("air-")) test.verifyAir(Path.of(sample), version);
                 else if (sample.startsWith("materials-")) test.verifyMaterials(Path.of(sample));

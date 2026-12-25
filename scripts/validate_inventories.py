@@ -94,6 +94,122 @@ CHESTS = {"chest": "trapped_chest", "trapped_chest": "chest"}
 FACING = {2: "north", 3: "south", 4: "west", 5: "east"}
 
 
+def container(version, pos, tile_id):
+    x, y, z = pos
+    level = y // 16
+    note = n.Compound(note=n.String(f"地図 {x},{level},{z}"))
+    stack = n.Compound(id=n.String("minecraft:diamond"), Slot=n.Byte(2))
+    if version >= 3837:
+        stack.update(count=n.Int(1 + x + level), components=n.Compound({"minecraft:custom_data": note}))
+    else:
+        stack.update(Count=n.Byte(1 + x + level), tag=note)
+    return n.Compound(id=n.String(tile_id), x=n.Int(x), y=n.Int(y), z=n.Int(z),
+                      Items=n.List([stack]), history=n.List[n.Long]())
+
+
+DEVICE_VERSIONS = (512, 703, 704, 922, 1343, 1519, 2230, 2730, 3465, 4189)
+DEVICES = {"dispenser": "dropper", "dropper": "dispenser"}
+FACES = ("down", "up", "north", "south", "west", "east")
+
+
+def devices(version):
+    """Test all six facings with an item in each device and a tick for every triggered device."""
+    numeric = version < 1451
+    sections, entities, ticks = (n.List[n.Compound]() for _ in range(3))
+    before, after = {}, {}
+    for level in (0, 1):
+        section = n.Compound(Y=n.Byte(level))
+        palette = n.List([n.Compound(Name=n.String("minecraft:air"))])
+        blocks, metadata, data = bytearray(4096), bytearray(2048), [0] * 256
+        for x in range(12):
+            name = "dispenser" if x < 6 else "dropper"
+            pos = x, level * 16, 0
+            props = dict(facing=FACES[x % 6], triggered="true" if level else "false")
+            before[pos] = ("minecraft:" + name, props)
+            after[pos] = ("minecraft:" + DEVICES[name], props)
+            if numeric:
+                blocks[x] = 23 if x < 6 else 158
+                metadata[x // 2] |= (x % 6 + 8 * level) << (4 * (x % 2))
+            else:
+                data[0] |= len(palette) << (4 * x)
+                palette.append(n.Compound(Name=n.String(before[pos][0]),
+                                          Properties=n.Compound({k: n.String(v) for k, v in props.items()})))
+            tile_id = before[pos][0] if version >= 704 else ("Trap" if x < 6 else "Dropper")
+            entities.append(container(version, pos, tile_id))
+            if level:
+                coords = {k: n.Int(v) for k, v in zip("xyz", pos)}
+                ticks.append(n.Compound(**coords, i=n.String(before[pos][0]), t=n.Int(4 + x), p=n.Int(x % 3 - 1)))
+        if numeric:
+            section.update(Blocks=n.ByteArray(memoryview(blocks).cast("b")),
+                           Data=n.ByteArray(memoryview(metadata).cast("b")))
+        elif version < 2800:
+            section.update(Palette=palette, BlockStates=n.LongArray(data))
+        else:
+            section["block_states"] = n.Compound(palette=palette, data=n.LongArray(data))
+        sections.append(section)
+    body = n.Compound(xPos=n.Int(0), zPos=n.Int(0), Status=n.String("full"))
+    if version < 2800:
+        body.update(Sections=sections, TileEntities=entities, TileTicks=ticks)
+        body = n.Compound(Level=body)
+    else:
+        body.update(sections=sections, block_entities=entities, block_ticks=ticks, yPos=n.Int(-4))
+    raw = io.BytesIO()
+    n.File(dict(body, DataVersion=n.Int(version))).write(raw)
+    return bytes(fixture(raw.getvalue(), 0, 0)), DEVICES, before, after
+
+
+def verify_devices(exe, root, version):
+    source, rules, before, after = devices(version)
+    world = root / "input"
+    (world / REGION).parent.mkdir(parents=True)
+    (world / REGION).write_bytes(source)
+    stamp = (world / REGION).stat().st_mtime_ns
+    entry, = records(world / REGION)
+    legacy = version < 2800
+    tile_key, tick_key = ("TileEntities", "TileTicks") if legacy else ("block_entities", "block_ticks")
+    initial = parse(entry[2])
+    original = initial.get("Level", initial)
+    fields = ",".join(f"{a}={b}" for a, b in rules.items())
+    for label, wanted in [("swapped", after), ("back", before)]:
+        dest = root / label
+        run(exe, "-m", "change", "-w", world, "-o", dest, "--fields", f'ReplaceBlocks="{fields}"')
+        record, = records(dest / REGION)
+        assert record[:2] == entry[:2]
+        doc = parse(record[2])
+        body = doc.get("Level", doc)
+        sections = body["Sections" if legacy else "sections"]
+        assert len(body[tile_key]) == 24 and len(body[tick_key]) == 12
+        for key in (tile_key, tick_key):
+            for old, new in zip(original[key], body[key], strict=True):
+                x, y, z = (int(old[k]) for k in "xyz")
+                name, props = wanted[x, y, z]
+                expected = n.Compound(old)
+                if key == tick_key:
+                    expected["i"] = n.String(name)
+                else:
+                    tile_id = name
+                    if version < 704:
+                        tile_id = "Trap" if name == "minecraft:dispenser" else "Dropper"
+                    expected["id"] = n.String(tile_id)
+                    assert new["history"].subtype == n.Long
+                    section = sections[y // 16]
+                    if "Blocks" in section:
+                        block = 23 if name == "minecraft:dispenser" else 158
+                        assert int(section["Blocks"][x]) & 255 == block
+                        meta = (int(section["Data"][x // 2]) >> (4 * (x % 2))) & 15
+                        assert meta == FACES.index(props["facing"]) + 8 * int(props["triggered"] == "true")
+                    else:
+                        states = section.get("block_states", section)
+                        index = (int(states.get("BlockStates", states.get("data"))[0]) >> (4 * x)) & 15
+                        state = states.get("Palette", states.get("palette"))[index]
+                        assert state["Name"] == name and state["Properties"].unpack() == props
+                assert canonical(new) == canonical(expected)
+        world = dest
+    assert (root / "input" / REGION).read_bytes() == source
+    assert (root / "input" / REGION).stat().st_mtime_ns == stamp
+    print(f"DataVersion {version} verified 24 dispenser and dropper swaps, 12 ticks and reversals")
+
+
 def chests(version):
     """Both directions, four facings, and paired halves with distinct inventories."""
     numeric = version == 1343
@@ -119,14 +235,7 @@ def chests(version):
                 data[z] |= len(palette) << (4 * x)
                 palette.append(n.Compound(Name=n.String(before[pos][0]), Properties=properties))
             tile = "minecraft:chest" if version < 1624 else before[pos][0]
-            note = n.Compound(note=n.String(f"地図 {x},0,{z}"))
-            stack = n.Compound(id=n.String("minecraft:diamond"), Slot=n.Byte(2))
-            if version >= 3837:
-                stack.update(count=n.Int(1 + x), components=n.Compound({"minecraft:custom_data": note}))
-            else:
-                stack.update(Count=n.Byte(1 + x), tag=note)
-            entities.append(n.Compound(id=n.String(tile), x=n.Int(x), y=n.Int(0), z=n.Int(z),
-                                       Items=n.List([stack]), history=n.List[n.Long]()))
+            entities.append(container(version, pos, tile))
     if numeric:
         section.update(Blocks=n.ByteArray(memoryview(blocks).cast('b')), Data=n.ByteArray(list(metadata)))
     elif version < 2800:
@@ -334,6 +443,8 @@ if __name__ == "__main__":
         for version in (1343, 2230, 2730, 3465):
             verify(args.exe.resolve(), Path(tmp) / str(version), version)
         verify_furnaces(args.exe.resolve(), Path(tmp) / "furnaces")
+        for version in DEVICE_VERSIONS:
+            verify_devices(args.exe.resolve(), Path(tmp) / f"devices-{version}", version)
         for version in (1343, 1519, 1623, 1624, 1631, 2230, 2730, 3465, 4189):
             verify_chests(args.exe.resolve(), Path(tmp) / f"chests-{version}", version)
         if args.fastanvil:
