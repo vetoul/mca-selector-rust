@@ -18,12 +18,15 @@ fn put(base: &Path, layer: &str, x: i32, payload: Value) -> Result<()> {
     w.push(slot, 91, &encode(&fastnbt::to_bytes(&payload)?)?)?;
     w.finish()
 }
-fn actors(base: &Path, x: i32) -> Result<Vec<Value>> {
+fn read_chunk(base: &Path, layer: &str, x: i32) -> Result<Value> {
     let (pos, slot) = Region::at(x, 0);
-    let mut r = Reader::open(&base.join("entities"), pos)?;
+    let mut r = Reader::open(&base.join(layer), pos)?;
     let mut bytes = vec![];
     r.decode(slot, &mut vec![], &mut bytes)?;
-    let doc = fastnbt::from_bytes(&bytes)?;
+    Ok(fastnbt::from_bytes(&bytes)?)
+}
+fn actors(base: &Path, x: i32) -> Result<Vec<Value>> {
+    let doc = read_chunk(base, "entities", x)?;
     assert_eq!(get(&doc, "Position"), Some(&nbt!([I;x,0])));
     Ok(list(&doc, "Entities").to_vec())
 }
@@ -133,7 +136,9 @@ fn anger_links_follow_only_copied_targets_across_regions() -> Result<()> {
     };
     let group = nbt!({"DataVersion":5023,"Position":[I;0,0],"Entities":[
         {"id":"minecraft:warden","Pos":[1.,60.,1.],"anger":suspects(&target),
-         "Passengers":[{"id":"minecraft:piglin","Pos":[1.,62.,1.],"Brain":brain(&target)}]},
+         "Passengers":[{"id":"minecraft:piglin","Pos":[1.,62.,1.],"Brain":brain(&target),
+            "last_hurt_by_mob":target.clone(),"ticks_since_last_hurt_by_mob":17,
+            "last_hurt_by_player":[I;0,3,0,4]}]},
         {"id":"mod:warden","Pos":[1.,60.,2.],"anger":suspects(&target)}
     ]});
     put(&src, "entities", 0, group.clone())?;
@@ -154,6 +159,9 @@ fn anger_links_follow_only_copied_targets_across_regions() -> Result<()> {
         let mobs = actors(&out, offset)?;
         let rider = &list(&mobs[0], "Passengers")[0];
         assert_eq!(get(rider, "Brain"), Some(&brain(&expected)));
+        assert_eq!(get(rider, "last_hurt_by_mob"), Some(&expected));
+        assert_eq!(get(rider, "ticks_since_last_hurt_by_mob"), Some(&nbt!(17)));
+        assert_eq!(get(rider, "last_hurt_by_player"), Some(&nbt!([I;0,3,0,4])));
         assert_eq!(get(&mobs[0], "anger"), Some(&suspects(&expected)));
         assert_eq!(get(&mobs[1], "anger"), Some(&suspects(&target)));
     }
@@ -351,14 +359,8 @@ fn zero_offset_legacy_import_changes_only_entity_links() -> Result<()> {
         paste(&World::open(&src)?, 0),
         &out,
     )?;
-    let read = |r| -> Result<Value> {
-        let mut reader = Reader::open(&out.join("region"), Region(r, 0))?;
-        let mut data = vec![];
-        reader.decode(0, &mut vec![], &mut data)?;
-        Ok(fastnbt::from_bytes(&data)?)
-    };
-    let origin = read(0)?;
-    let dest = read(1)?;
+    let origin = read_chunk(&out, "region", 0)?;
+    let dest = read_chunk(&out, "region", 32)?;
     let level = get(&origin, "Level").unwrap();
     let mob = &list(level, "Entities")[0];
     let linked = get(&list(get(&dest, "Level").unwrap(), "Entities")[0], "Leash").unwrap();
@@ -436,16 +438,123 @@ fn pasted_vibrations_and_trial_spawners_follow_the_copied_mob() -> Result<()> {
             assert_eq!(get(mob, "listener"), Some(&listener(x, copy)));
         }
         assert_eq!(get(&mobs[3], "listener"), Some(&listener(3.5, &old)));
-        let (r, i) = Region::at(offset, 0);
-        let mut reader = Reader::open(&out.join("region"), r)?;
-        let mut bytes = vec![];
-        reader.decode(i, &mut vec![], &mut bytes)?;
-        let chunk: Value = fastnbt::from_bytes(&bytes)?;
+        let chunk = read_chunk(&out, "region", offset)?;
         assert_eq!(
             get(&chunk, "block_entities"),
             Some(&sensor_blocks(dx, copy))
         );
     }
+    Ok(())
+}
+
+#[test]
+fn hearts_and_conduits_follow_only_their_copied_mobs() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let src = temp.path().join("source");
+    let dst = temp.path().join("base");
+    let original = nbt!([I;1,2,3,4]);
+    let outside = nbt!([I;11,12,13,14]);
+    let drowned = nbt!([I;5,6,7,8]);
+    let sites = |x: i32, mob: &Value, target: &Value| {
+        let dx = x * 16;
+        nbt!({"DataVersion":5141,"xPos":x,"zPos":0,"block_entities":[
+            {"id":"minecraft:creaking_heart","x":dx+15,"y":80,"z":4,
+             "creaking":mob.clone(),"Target":original.clone()},
+            {"id":"conduit","x":dx+15,"y":46,"z":8,"Target":target.clone(),"creaking":original.clone()},
+            {"id":"minecraft:conduit","x":dx,"y":42,"z":6,"Target":outside.clone()},
+            {"id":"custom:creaking_heart","x":dx,"y":80,"z":6,"creaking":original.clone()},
+            {"id":"custom:conduit","x":dx,"y":80,"z":8,"Target":original.clone()},
+            {"id":"minecraft:chest","x":dx,"y":80,"z":9,"extra":{"Target":original.clone()}}
+        ]})
+    };
+    // The block entities are the only links in their terrain file. Their
+    // targets live one block away, across a region and layer boundary.
+    put(&src, "region", -1, sites(-1, &original, &drowned))?;
+    put(
+        &src,
+        "region",
+        0,
+        nbt!({"DataVersion":5141,"xPos":0,"zPos":0}),
+    )?;
+    put(
+        &src,
+        "entities",
+        0,
+        nbt!({"Position":[I;0,0],"Entities":[
+            {"id":"minecraft:creaking","Pos":[0.5,80.,4.5],"UUID":original.clone(),"home_pos":[I;-1,80,4]},
+            {"id":"minecraft:drowned","Pos":[0.5,46.,8.5],"UUID":drowned.clone()}
+        ]}),
+    )?;
+    put(&dst, "region", 64, nbt!({"xPos":64,"zPos":0}))?;
+    let base = World::open(&dst)?;
+    let source = World::open(&src)?;
+    for (offset, include) in [(0, true), (-32, true), (0, false), (32, false)] {
+        let mut selection = Selection::default();
+        selection.set(-1, 0, true);
+        selection.set(0, 0, include);
+        let out = temp.path().join(format!("out{offset}-{include}"));
+        apply(&base, &selection, paste(&source, offset), &out)?;
+        let expected = if include {
+            let copies = actors(&out, offset)?;
+            assert_ne!(key(&copies[0]), &original);
+            assert_ne!(key(&copies[1]), &drowned);
+            assert_eq!(
+                get(&copies[0], "home_pos"),
+                Some(&nbt!([I;offset*16-1,80,4]))
+            );
+            sites(offset - 1, key(&copies[0]), key(&copies[1]))
+        } else {
+            sites(offset - 1, &original, &drowned)
+        };
+        assert_eq!(read_chunk(&out, "region", offset - 1)?, expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn legacy_conduit_target_preserves_both_signed_uuid_halves() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let src = temp.path().join("source");
+    let dst = temp.path().join("base");
+    let out = temp.path().join("out");
+    let old = nbt!({"M":-1i64,"L":2i64,"extra":4i8});
+    put(
+        &src,
+        "region",
+        0,
+        nbt!({"DataVersion":2230,"Level":{"xPos":0,"zPos":0,"TileEntities":[
+            {"id":"minecraft:conduit","target_uuid":old.clone()},
+            {"id":"mod:conduit","target_uuid":old.clone()}
+        ]}}),
+    )?;
+    put(
+        &src,
+        "region",
+        32,
+        nbt!({"DataVersion":2230,"Level":{"xPos":32,"zPos":0,"Entities":[
+            {"id":"minecraft:drowned","Pos":[512.0,63.0,2.0],"UUIDMost":-1i64,"UUIDLeast":2i64}
+        ]}}),
+    )?;
+    put(&dst, "region", 64, nbt!({"xPos":64,"zPos":0}))?;
+    let mut selected = Selection::default();
+    selected.set(0, 0, true);
+    selected.set(32, 0, true);
+    apply(
+        &World::open(&dst)?,
+        &selected,
+        paste(&World::open(&src)?, 0),
+        &out,
+    )?;
+    let target_chunk = read_chunk(&out, "region", 32)?;
+    let mob = &list(get(&target_chunk, "Level").unwrap(), "Entities")[0];
+    let blocks = read_chunk(&out, "region", 0)?;
+    let links = list(get(&blocks, "Level").unwrap(), "TileEntities");
+    let target = get(&links[0], "target_uuid").unwrap();
+    assert_ne!(target, &old);
+    assert_eq!(get(target, "M"), get(mob, "UUIDMost"));
+    assert_eq!(get(target, "L"), get(mob, "UUIDLeast"));
+    assert_eq!(get(target, "extra"), get(&old, "extra"));
+    assert_eq!(get(&links[1], "target_uuid"), Some(&old));
     Ok(())
 }
 
@@ -484,9 +593,6 @@ fn spawner_only_chunk_links_across_regions_even_without_an_offset() -> Result<()
     )?;
     let copy = &actors(&out, 0)?[0];
     assert_ne!(key(copy), &original);
-    let mut reader = Reader::open(&out.join("region"), Region(1, 0))?;
-    let mut bytes = vec![];
-    reader.decode(0, &mut vec![], &mut bytes)?;
-    assert_eq!(fastnbt::from_bytes::<Value>(&bytes)?, spawners(key(copy)));
+    assert_eq!(read_chunk(&out, "region", 32)?, spawners(key(copy)));
     Ok(())
 }

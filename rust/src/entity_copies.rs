@@ -255,7 +255,7 @@ impl Remap<'_> {
             "passenger nesting too deep"
         );
         self.listener(t)?;
-        self.anger(t);
+        self.combat_targets(t);
         self.pair(t, "UUIDMost", "UUIDLeast");
         for key in [
             "UUID",
@@ -292,9 +292,11 @@ impl Remap<'_> {
         Ok(())
     }
 
-    fn anger(&mut self, t: &mut Tags) {
-        // Only the entity target follows a copy. Keep the memory expiry,
-        // player relationships, suspect scores and unrelated UUIDs intact.
+    fn combat_targets(&mut self, t: &mut Tags) {
+        // Keep the elapsed ticks, player relationships and suspect scores.
+        if !entities::id(t).contains(':') {
+            self.saved_target(t, "last_hurt_by_mob");
+        }
         if let Some(target) = entities::brain_memories(t)
             .and_then(|m| entities::child(m, "minecraft:angry_at"))
             .and_then(|memory| memory.get_mut("value"))
@@ -327,14 +329,32 @@ impl Remap<'_> {
     }
 
     fn block_entity(&mut self, t: &mut Tags) -> Result<()> {
-        if entities::id(t) == "trial_spawner"
-            && let Some(Value::List(mobs)) = t.get_mut("current_mobs")
-        {
-            for value in mobs {
-                self.replace(value);
+        // Keep the zero-offset probe in terrain_actors in sync with these keys.
+        match entities::id(t) {
+            "creaking_heart" => self.saved_target(t, "creaking"),
+            "conduit" => {
+                self.saved_target(t, "Target");
+                // Before the UUID array conversion, conduits stored two longs.
+                if let Some(target) = entities::child(t, "target_uuid") {
+                    self.pair(target, "M", "L");
+                }
             }
+            "trial_spawner" => {
+                if let Some(Value::List(mobs)) = t.get_mut("current_mobs") {
+                    for value in mobs {
+                        self.replace(value);
+                    }
+                }
+            }
+            _ => return self.listener(t),
         }
-        self.listener(t)
+        Ok(())
+    }
+
+    fn saved_target(&mut self, t: &mut Tags, name: &str) {
+        if let Some(value @ Value::IntArray(_)) = t.get_mut(name) {
+            self.replace(value);
+        }
     }
 
     fn pair(&mut self, t: &mut Tags, high: &str, low: &str) {

@@ -71,7 +71,9 @@ impl Walk<'_> {
                     break;
                 }
                 match (tag, self.string()?) {
-                    (Tag::Compound, b"listener") | (Tag::List, b"current_mobs") => return Ok(true),
+                    (Tag::Compound, b"listener" | b"target_uuid")
+                    | (Tag::IntArray, b"creaking" | b"Target")
+                    | (Tag::List, b"current_mobs") => return Ok(true),
                     _ => self.skip_value(tag)?,
                 }
             }
@@ -103,6 +105,26 @@ mod tests {
             ),
             (
                 nbt!({"block_entities":[{"Items":[{"listener":{},"current_mobs":[]}]}]}),
+                true,
+                true,
+            ),
+            (
+                nbt!({"TileEntities":[{"target_uuid":{"M":1i64,"L":2i64}}]}),
+                true,
+                false,
+            ),
+            (
+                nbt!({"block_entities":[{"creaking":[I;1,2,3,4]}]}),
+                true,
+                false,
+            ),
+            (
+                nbt!({"block_entities":[{"Target":[I;1,2,3,4]}]}),
+                true,
+                false,
+            ),
+            (
+                nbt!({"block_entities":[{"Target":"other","extra":{"creaking":[I;1,2,3,4]}}]}),
                 true,
                 true,
             ),
