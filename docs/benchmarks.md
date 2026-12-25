@@ -8,6 +8,28 @@ The current `benchmark.ps1` passes both `-Threads` and `-WriteThreads` to each p
 
 Selection benchmarks use an empty application cache for each process by default. Add `-ReuseQueryCache` for repeated searches. Each program then keeps its own private cache across runs. Compare the first launch in `warmup.csv` with the later launches in `runs.csv`. Neither mode clears the Windows file cache.
 
+## Filtering after a map render
+
+The default `InhabitedTime < 1200` filter can reuse values from newly rendered tiles on NTFS. In this test each program exported all 64 regions of a generated world to PNG, then ran the filter in a new process. The two launches shared a fresh application cache. Areas that have never been rendered still require a scan.
+
+| Windows CLI | Render | First filter | Both launches | Filter peak | Filter reads |
+|---|---:|---:|---:|---:|---:|
+| [Rust with activity data](https://github.com/vetoul/mca-selector-rust/commit/b2dae9e4a7503dfb7feb9ef94356f17ad9f82d76) | 4,054 ms | 64.5 ms | 4,124 ms | 7.53 MiB | 0.11 MiB |
+| [Previous Rust](https://github.com/vetoul/mca-selector-rust/commit/99d40f88e5cd9370c0f4fec3e321dd4dd775128b) | 3,606 ms | 521.7 ms | 4,121 ms | 7.62 MiB | 256.79 MiB |
+| Java 2.9 | 44,019 ms | 5,220.2 ms | 48,947 ms | 613.84 MiB | 21.13 MiB |
+
+Medians of six rounds after one warmup, one per launch order, with one processing worker and one writer. The combined column uses the sum of the two times for each pair. All 21 maps matched at 4,096 × 4,096 pixels. All 21 selections matched the 6,562 expected slots out of 65,536. The source files retained their hashes and timestamps. Activity data added 76 KiB to the SQLite file, including page overhead.
+
+The filter improved consistently. The full PNG workflow did not. Rust render times ranged from 3.37 to 11.52 seconds in the new build and 3.37 to 7.48 seconds previously. In a separate eight-pair run with both programs restricted to the same two logical processors, median PNG export plus selection rose from 3.85 to 4.42 seconds. Replacing PNG export with `-m cache` in another eight pairs reduced the combined time from 3.67 to 3.37 seconds. Median process CPU time for generating tiles rose from 2.844 to 2.859 seconds. All 18 additional PNGs matched byte for byte and all 36 selections matched, including warmups.
+
+To reproduce the three-program comparison, generate `target/terrain8` with `-m fixture --terrain --side 8`. Set the executable and Java paths, then run in PowerShell 7 with FFmpeg and FFprobe on PATH.
+
+```powershell
+$regions = foreach ($x in -4..3) { foreach ($z in -4..3) { "$x;$z" } }
+$regions | Set-Content target/area8.csv -Encoding utf8
+./scripts/benchmark.ps1 -World target/terrain8 -RenderBeforeQuery target/area8.csv -Rust $after -BaselineRust $before -Jar $jar -JavaFxModulePath $mods -Threads 1 -WriteThreads 1 -Runs 6 -TimeoutSeconds 240
+```
+
 ## Location and stored coordinates after Preview 22
 
 On a generated 4,194,304-chunk world, the [Windows CLI](https://github.com/vetoul/mca-selector-rust/commit/21d2b36081f858d4c2e91427596ade274b42ac42) was faster on the circle and slower on the stored coordinate query. Each cell shows median time including startup and CSV output, then median peak working set.

@@ -9,6 +9,7 @@ param(
     [Parameter(ParameterSetName="World")][string]$Query = 'InhabitedTime < 1200',
     [Parameter(ParameterSetName="World")][string]$QuerySelection,
     [Parameter(ParameterSetName="World")][switch]$ReuseQueryCache,
+    [Parameter(ParameterSetName="World")][string]$RenderBeforeQuery,
     [Parameter(ParameterSetName="World")][string]$ImageSelection,
     [Parameter(ParameterSetName="World")][switch]$ActivityOverlay,
     [Parameter(ParameterSetName="World")]
@@ -24,6 +25,9 @@ param(
     [Parameter(ParameterSetName="World")][ValidateRange(0,128)][int]$Radius=0
 )
 $ErrorActionPreference='Stop'
+if ($RenderBeforeQuery -and ($ReuseQueryCache -or $ImageSelection -or $ExportSelection)) {
+    throw 'RenderBeforeQuery pairs a fresh PNG export with a single selection query'
+}
 if ($ReuseQueryCache -and ($ImageSelection -or $ExportSelection)) {
     throw 'ReuseQueryCache applies only to selection queries'
 }
@@ -91,6 +95,10 @@ if ($ChangeFixture) {
     $null=Get-Command ffmpeg,ffprobe -ErrorAction Stop
     $extension='png'
 } else {
+    if ($RenderBeforeQuery) {
+        $null=Get-Command ffmpeg,ffprobe -ErrorAction Stop
+        $mapSelection=(Resolve-Path -LiteralPath $RenderBeforeQuery).Path
+    }
     if ($QuerySelection) { $selectionPath=(Resolve-Path -LiteralPath $QuerySelection).Path }
     $extension='csv'
 }
@@ -112,7 +120,7 @@ $javaHome=(java -XshowSettings:properties -version 2>&1 | Select-String "java.ho
 $javaPath=(Resolve-Path -LiteralPath (Join-Path $javaHome "bin/java.exe")).Path
 Write-Host "Using $javaPath"
 Write-Host "Outputs in $work"
-function Measure-SelectorRun([string]$program,[string]$output) {
+function Measure-SelectorRun([string]$program,[string]$output,[string]$renderCache) {
     $info=[Diagnostics.ProcessStartInfo]::new()
     $info.UseShellExecute=$false
     $info.CreateNoWindow=$true
@@ -124,7 +132,7 @@ function Measure-SelectorRun([string]$program,[string]$output) {
         'Rust' { $rustPath }
     }
     if ($program -eq 'Java') {
-        if ($ImageSelection -and $JavaFxModulePath) {
+        if (($ImageSelection -or $renderCache) -and $JavaFxModulePath) {
             foreach ($param in @('--module-path',$JavaFxModulePath,'--add-modules','javafx.controls,javafx.swing')) {
                 $info.ArgumentList.Add($param)
             }
@@ -150,6 +158,11 @@ function Measure-SelectorRun([string]$program,[string]$output) {
     } elseif ($ExportSelection) {
         $mode=@('--mode','export','--selection',$selectionPath)
         $outputFlag='--output-world'
+    } elseif ($renderCache) {
+        $cache=New-Item -ItemType Directory -Path $renderCache
+        $info.Environment['LOCALAPPDATA']=$cache.FullName
+        $info.Environment['APPDATA']=$cache.FullName
+        $mode=@('--mode','image','--selection',$mapSelection)
     } elseif ($ImageSelection) {
         # Isolate any application caches from earlier measurements.
         $cache=New-Item -ItemType Directory -Path "$output-cache"
@@ -210,6 +223,13 @@ $rows=foreach ($i in 0..$Runs) {
         $orders[[Math]::Max(0, $i-1) % $orders.Length]
     } elseif ($i%2) {@('Rust','Java')} else {@('Java','Rust')}
     foreach ($program in $order) {
+        if ($RenderBeforeQuery) {
+            # Each pair shares only its own cache. The two process launches
+            # have separate timers and never share in-memory filter columns.
+            $render=Measure-SelectorRun $program "$work/$program-$i.png" "$work/$program-$i.csv-cache"
+            $render | Add-Member -NotePropertyName Run -NotePropertyValue $i
+            $render | Export-Csv -LiteralPath "$work/render.csv" -Append
+        }
         $result=Measure-SelectorRun $program "$work/$program-$i.$extension"
         if ($i) { $result } else { $result | Export-Csv -LiteralPath "$work/warmup.csv" -Append }
     }
@@ -228,7 +248,7 @@ $rows=foreach ($i in 0..$Runs) {
         Write-Host "Run $i matched all $($a.Count) files byte for byte"
         continue
     }
-    if ($ImageSelection) {
+    if ($ImageSelection -or $RenderBeforeQuery) {
         $a=Get-MapDigest "$work/Java-$i.png"
         $builds=if ($BaselineRust) { @('Rust','Baseline') } else { @('Rust') }
         foreach ($build in $builds) {
@@ -236,7 +256,7 @@ $rows=foreach ($i in 0..$Runs) {
             if ($a -cne $b) { throw "Pixel mismatch on run $i. Java $a vs $build $b" }
         }
         Write-Host "Run $i matched $a"
-        continue
+        if ($ImageSelection) { continue }
     }
     $a=[IO.File]::ReadAllLines("$work/Java-$i.csv")
     $b=[IO.File]::ReadAllLines("$work/Rust-$i.csv")

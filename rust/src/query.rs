@@ -70,7 +70,7 @@ impl Progress {
             .compare_exchange(Self::ACTIVE, next, Ordering::Relaxed, Ordering::Relaxed)
             .is_ok()
     }
-    /// Regions where verified X/Z values avoided at least one chunk read.
+    /// Regions where verified coordinates or activity avoided a chunk read.
     pub fn verified_regions(&self) -> usize {
         self.verified_regions.load(Ordering::Relaxed)
     }

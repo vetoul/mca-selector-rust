@@ -1,6 +1,6 @@
 //! Remember which occupied slots agree with their stored xPos and zPos.
-//! A record is useful for *any* later X/Z predicate, never as a saved
-//! selection. A miss, an unsupported volume or a busy database costs a scan.
+//! Map renders also contribute an optional compressed InhabitedTime column.
+//! Re-evaluate the current expression every time. Cache misses cost a scan.
 use super::{Expr, Fields, Mask, Phase, Test, activity, index};
 use crate::{
     selection::Region,
@@ -238,7 +238,7 @@ impl TileCheck {
     }
 }
 
-// Full regions need only a key. Sparse slot maps live just until indexing
+// Full regions need only a key for occupancy. Sparse maps live until indexing
 // finishes and are discarded together if any part of the database read fails.
 #[derive(Default)]
 struct Verified {
