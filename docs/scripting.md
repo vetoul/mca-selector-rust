@@ -107,7 +107,7 @@ You can cancel during processing. On Windows this stops the Java worker and disc
 
 ### Groovy bindings and callbacks
 
-The development build accepts callbacks declared as methods or assigned as closures. This works with the **trusted Groovy** option in the desktop and CLI. Preview 22 requires methods.
+In Preview 23, the **trusted Groovy** option in the desktop and CLI accepts callbacks declared as methods or assigned as closures. Preview 22 requires methods.
 
 For example, this filter selects generated terrain with less than one minute of inhabited time. The `before` hook sets a variable shared with the filter. The final count goes to standard error in the CLI.
 
