@@ -34,6 +34,22 @@ $common = @{ Jar = $jar; Rust = $rust; Threads = 1; WriteThreads = 1; Query = 'S
 ./scripts/benchmark.ps1 @common -World target/flat64 -FirstQuery 'InhabitedTime < 1' -Runs 2 -TimeoutSeconds 720
 ```
 
+## Total activity, find an area and total the selection
+
+On 65,536 generated terrain chunks the [Windows development build](https://github.com/vetoul/mca-selector-rust/commit/a4773b04b58b48aa6226a708b7186ea250af1540) saved 545 ms over the [previous Rust build](https://github.com/vetoul/mca-selector-rust/commit/2b3154e48f19ad9193450afb350fcb33657b4d22) across three launches. The first total took 15 ms longer and used 1.4 MiB more peak memory. Checking the saved coordinates during that pass let the search and selected total reuse the values.
+
+| Application | Total activity | Stored X/Z search | Selected total | All three |
+|---|---:|---:|---:|---:|
+| Rust | 510 ms / 7.7 MiB | 29 ms / 7.4 MiB | 29 ms / 7.3 MiB | 566 ms |
+| Previous Rust | 495 ms / 6.3 MiB | 504 ms / 7.8 MiB | 105 ms / 6.3 MiB | 1,111 ms |
+| Java 2.9 | 6,097 ms / 409.9 MiB | 3,153 ms / 332.7 MiB | 3,367 ms / 336.9 MiB | 12,939 ms |
+
+Each sequence started with an empty application cache. Each process had one worker, one writer and the same eight logical processors on Windows. Java used JDK 24, its desktop `SelectionSummer` for totals and its CLI for the search. After one warmup we timed all six launch orders. Each column reports its own median, including the total time per sequence. Memory is peak working set per process.
+
+All 21 sequences gave 393,184,320 ticks across the world and 59,214,000 ticks for the same 10,000 chunks from −32 to 67 on both axes. Terrain hashes and timestamps stayed unchanged. A [stored-coordinate search with no prior scan](#location-and-stored-coordinates-after-preview-22) still needs the original chunk data.
+
+Run `python scripts/benchmark_totals.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar totals.csv --previous OLD_CLI` with the [test dependencies](testing.md#terrain-and-overlays).
+
 ## First search on sparse terrain
 
 The [new Windows CLI](https://github.com/vetoul/mca-selector-rust/commit/70d545b5f7373441b31aeaa6ef24380b3d5b0e9d) opened each region once to check its header and read the selected chunks. With one chunk in each of 2,048 files, it used 2,048 fewer read calls and took 20% less time at the median than the [previous CLI](https://github.com/vetoul/mca-selector-rust/commit/782bece2598cba73b7f9500fe6baba7ef758661c). Both Rust builds checked the stored coordinates.
