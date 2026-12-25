@@ -210,7 +210,7 @@ def edit_selection(program, native, world, edited, csv, script, opts):
     return result
 
 
-def check_bindings(root, world, trusted, jar):
+def check_bindings(root, world, trusted, reference):
     """Match 2.9's JSR 223 binding, method precedence and closure hooks."""
     script = root / "bindings.groovy"
     script.write_text("""import javax.script.ScriptContext
@@ -245,7 +245,7 @@ apply = { ChunkData data ->
 after = { -> out.println "changed ${seq} chunks" }
 """, encoding="utf-8")
 
-    for native, program in ((True, trusted), (False, ["java", "-jar", jar])):
+    for native, program in ((True, trusted), (False, reference)):
         label = "Rust" if native else "Java"
         csv = root / (label + " closures.csv")
         opts = ["--process-threads", "1", "--write-threads", "1"]
@@ -399,10 +399,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=Path)
     parser.add_argument("jar", type=Path)
+    parser.add_argument("--reference-java", type=Path,
+                        help="Java executable for the original 2.9 CLI only, e.g. JDK 24 when testing JDK 25")
     parser.add_argument("--adapter", choices=("source", "precompiled"),
                         help="verify the build's adapter and automatic source fallback")
     args = parser.parse_args()
     exe, jar = args.exe.resolve(), args.jar.resolve()
+    reference = [args.reference_java.resolve(strict=True) if args.reference_java else "java", "-jar", jar]
     with tempfile.TemporaryDirectory(prefix="Groovy script checks ") as tmp:
         root = Path(tmp)
         world = root / "input"
@@ -454,7 +457,7 @@ void after() { assert calls.get() == 1024 }
     def root ="""))
         trusted = [exe, "--trusted-groovy-jar", jar]
         check_overlay_startup(root, world, trusted, write)
-        check_bindings(root, world, trusted, jar)
+        check_bindings(root, world, trusted, reference)
         check_float_bits(root, trusted)
         if args.adapter:
             check_startup_options(root, world, trusted)
@@ -470,7 +473,7 @@ void after() { assert calls.get() == 1024 }
         profile.mkdir()
         files = desktop_history(profile)
         before = {p: (p.stat().st_mtime_ns, p.read_bytes()) for p in files}
-        for native, program in ((True, trusted), (False, ["java", "-jar", jar])):
+        for native, program in ((True, trusted), (False, reference)):
             label = "Rust" if native else "Java"
             csv = root / (label + ".csv")
             opts = ["--process-threads", "1", "--write-threads", "1"]
@@ -513,7 +516,7 @@ void after() { assert calls.get() == 1024 }
     assert dirs.poi.name == "villager's homes"
     assert dirs.entities.name == 'mobs (1)'
 """))
-        for label, program in (("Rust", trusted), ("Java", ["java", "-jar", jar])):
+        for label, program in (("Rust", trusted), ("Java", reference)):
             result = root / (label + " overrides.csv")
             run(*program, "-m", "select", "-w", split, *overrides, "-o", result, "--script", custom, *opts)
             assert sorted(result.read_text().splitlines()) == ["0;0;2;7", "0;0;3;7"], label

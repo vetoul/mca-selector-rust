@@ -88,7 +88,7 @@ A false result skips decoding the region. A change operation copies the excluded
 
 Use this option only for a jar and scripts you have reviewed and trust. **They run with your account's permissions**, including file and network access. A script can modify files itself, even in a selection operation. Work on disposable copies with independent backups. MCA Selector can discard its own staged output if a script fails. It cannot undo the script's own side effects.
 
-The desktop and CLI use the native engine by default. To run existing standalone Groovy programs with imports, shared fields and lifecycle hooks, supply a local [MCA Selector 2.9 jar](https://github.com/Querz/mcaselector/releases/tag/2.9) and Java via `JAVA_HOME` or `PATH`. This option uses the jar's [Apache Groovy](https://groovy-lang.org/) runtime and Querz chunk API. The ZIP does not include Java or the jar.
+The desktop and CLI use the native engine by default. To run existing standalone Groovy programs with imports, shared fields and lifecycle hooks, supply a local [MCA Selector 2.9 jar](https://github.com/Querz/mcaselector/releases/tag/2.9) and Java 21 or newer via `JAVA_HOME` or `PATH`. This option uses the jar's [Apache Groovy](https://groovy-lang.org/) runtime and Querz chunk API. The ZIP does not include Java or the jar.
 
 Some builds include a [precompiled adapter](development.md#optional-groovy-precompilation) to reduce startup time. Each worker writes this one class to a fresh temporary folder and removes the folder on exit. The adapter receives the script and chunk data in memory. If the folder cannot be used, Java compiles the same adapter from source at startup.
 

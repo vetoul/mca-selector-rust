@@ -10,6 +10,7 @@ pub fn prepare() {
     println!("cargo:rustc-check-cfg=cfg(precompiled_groovy)");
     println!("cargo:rerun-if-changed=build_bridge.rs");
     println!("cargo:rerun-if-changed=src/bridge.groovy");
+    println!("cargo:rerun-if-changed=src/bridge_loader.groovy");
     println!("cargo:rerun-if-env-changed=MCA_SELECTOR_BRIDGE_JAR");
     let Some(path) = env::var_os("MCA_SELECTOR_BRIDGE_JAR").map(PathBuf::from) else {
         return;
@@ -32,7 +33,6 @@ pub fn prepare() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let work = tempfile::tempdir_in(&out).expect("create Groovy compilation directory");
     fs::write(work.path().join("reference.jar"), reference).unwrap();
-    fs::copy("src/bridge.groovy", work.path().join("bridge.groovy")).unwrap();
     let classes = work.path().join("classes");
     fs::create_dir(&classes).unwrap();
     let java = env::var_os("JAVA_HOME")
@@ -44,10 +44,10 @@ pub fn prepare() {
             "-Dgroovy.target.bytecode=21",
             "-cp",
             "reference.jar",
-            "org.codehaus.groovy.tools.FileSystemCompiler",
-            "-d",
-            "classes",
-            "bridge.groovy",
+            "groovy.ui.GroovyMain",
+            "-e",
+            include_str!("src/bridge_loader.groovy"),
+            include_str!("src/bridge.groovy"),
         ])
         .status()
         .expect("run Java 21+ to compile the Groovy adapter");

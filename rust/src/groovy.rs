@@ -387,8 +387,12 @@ fn adapter(cmd: &mut Command, jar: &Path, compiled: Option<&[u8]>) -> Option<tem
         cmd.arg(paths).arg("McaSelectorBridge");
         return Some(dir);
     }
-    cmd.arg(jar)
-        .args(["groovy.ui.GroovyMain", "-e", include_str!("bridge.groovy")]);
+    cmd.arg(jar).args([
+        "groovy.ui.GroovyMain",
+        "-e",
+        include_str!("bridge_loader.groovy"),
+        include_str!("bridge.groovy"),
+    ]);
     None
 }
 
@@ -1268,7 +1272,15 @@ mod tests {
         let jar = Path::new("editor.jar");
         let mut cmd = Command::new("java");
         assert!(adapter(&mut cmd, jar, None).is_none());
-        assert_eq!(cmd.get_args().nth(1).unwrap(), "groovy.ui.GroovyMain");
+        assert_eq!(
+            cmd.get_args().skip(1).collect::<Vec<_>>(),
+            [
+                "groovy.ui.GroovyMain",
+                "-e",
+                include_str!("bridge_loader.groovy"),
+                include_str!("bridge.groovy"),
+            ]
+        );
         let class = BRIDGE.unwrap_or(b"placeholder");
         let mut one = Command::new("java");
         let mut two = Command::new("java");

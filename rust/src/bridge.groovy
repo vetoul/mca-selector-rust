@@ -4,6 +4,7 @@ import groovy.transform.CompileDynamic
 import groovy.transform.CompileStatic
 import javax.script.ScriptContext
 import javax.script.SimpleBindings
+import org.codehaus.groovy.control.CompilerConfiguration
 import org.codehaus.groovy.jsr223.GroovyCompiledScript
 import org.codehaus.groovy.jsr223.GroovyScriptEngineImpl
 import net.querz.mcaselector.config.ConfigProvider
@@ -195,7 +196,14 @@ final class McaSelectorBridge {
     private void initialize(String source) {
         // Compile once and keep the class for signature checks, even on an
         // empty selection. JSR 223 supplies the real context, out and binding.
-        engine = new GroovyScriptEngineImpl(new GroovyClassLoader(getClass().getClassLoader()))
+        // Prefer Groovy's normal resolver on supported JDKs. On newer
+        // runtimes it can reject even java.lang.System during analysis.
+        def config = new CompilerConfiguration()
+        String feature = Integer.toString(Runtime.version().feature())
+        if (!CompilerConfiguration.JDK_TO_BYTECODE_VERSION_MAP.containsKey(feature)) {
+            config.optimizationOptions.put('asmResolving', false)
+        }
+        engine = new GroovyScriptEngineImpl(new GroovyClassLoader(getClass().getClassLoader(), config))
         engine.setBindings(new SimpleBindings(), ScriptContext.GLOBAL_SCOPE)
         Class type = engine.getClassLoader().parseClass(source, 'Script1.groovy')
         if (!Script.isAssignableFrom(type)) throw new IllegalArgumentException('Expected a Groovy script')
