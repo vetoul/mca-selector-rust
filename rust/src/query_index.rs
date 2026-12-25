@@ -1034,6 +1034,31 @@ mod tests {
     }
 
     #[test]
+    fn status_scan_seeds_activity_for_a_reopened_desktop_world() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("world");
+        crate::fixture::generate(&path, 2, false)?;
+        let new_index = || FilterIndex {
+            cache_root: Some(temp.path().to_owned()),
+            ..Default::default()
+        };
+        let status = Query::parse("Status = full")?;
+        new_index().select(
+            &status,
+            &Arc::new(World::open(&path)?),
+            None,
+            &Progress::default(),
+        )?;
+        let reopened = Arc::new(World::open(&path)?);
+        let activity = Query::parse("InhabitedTime < 1200")?;
+        let progress = Progress::default();
+        let actual = new_index().select(&activity, &reopened, None, &progress)?;
+        assert_eq!(actual, activity.run(&reopened, None)?);
+        assert_eq!(progress.verified_regions(), 4);
+        Ok(())
+    }
+
+    #[test]
     fn pruned_desktop_queries_do_not_publish_incomplete_columns() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("world");
@@ -1056,6 +1081,9 @@ mod tests {
             Ok(())
         };
         check("xPos >= -32 AND zPos < 32", 0, false)?;
+        // Simulate an older layout record without an activity column.
+        rusqlite::Connection::open(temp.path().join("MCA Selector/tiles.sqlite"))?
+            .execute_batch("UPDATE coordinate_checks SET activity=NULL")?;
         let before = index.bytes();
         check("xPos = -1 AND InhabitedTime < 1200", 4, false)?;
         check("zPos < 0 OR Status = full", 2, false)?;

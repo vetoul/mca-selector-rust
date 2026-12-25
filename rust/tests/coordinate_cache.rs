@@ -336,7 +336,9 @@ fn mixed_checks_preserve_misplaced_chunks_holes_and_layer_filters() -> Result<()
     only.set(-32, 2, true);
     let found = s.compare("!(xPos != -1 OR InhabitedTime > 600)", Some(&only), 1)?;
     assert!(found.contains(32, 0) && found.contains(-32, 2) && !found.contains(-32, 0));
-    // A tautology on both axes leaves all payloads undecided.
+    // With an old layout-only row a tautology on both axes leaves all
+    // payloads undecided.
+    Connection::open(&s.db)?.execute_batch("UPDATE coordinate_checks SET activity=NULL")?;
     s.compare("zPos >= 0 AND InhabitedTime > 400", None, 0)?;
     // A layer-wide compression test still reads the original layer headers.
     s.compare("xPos = -1 AND Compression = ZLIB", None, 0)?;
@@ -421,7 +423,9 @@ fn exception_bits_are_validated_and_are_never_used_as_positions() -> Result<()> 
         s.compare(query, None, 1)?;
         s.assert_headers(1)?;
     }
-    // No checked slot has Z=-56. Each still needs an activity read.
+    // No checked slot has Z=-56. With a layout-only row each still
+    // needs an activity read.
+    Connection::open(&s.db)?.execute_batch("UPDATE coordinate_checks SET activity=NULL")?;
     s.compare("!(zPos = -56 OR InhabitedTime < 100)", None, 0)?;
     s.assert_headers(1)?;
     let mut only = Selection::default();
@@ -615,6 +619,54 @@ fn stored_activity_rechecks_misplaced_and_external_neighbors() -> Result<()> {
     assert!(after.contains(0, 0) && after.contains(1, 0) && !after.contains(2, 0));
     let again = s.compare("InhabitedTime >= 100 AND xPos < 0", None, 1)?;
     assert!(!again.contains(0, 0) && again.contains(1, 0) && !again.contains(2, 0));
+    Ok(())
+}
+
+#[test]
+fn first_coordinate_scan_preserves_activity_for_the_next_process() -> Result<()> {
+    let s = Session::new()?;
+    let west = Region(-1, 0);
+    let east = Region(0, 0);
+    region(
+        &s.world,
+        west,
+        &[
+            (
+                0,
+                nbt!({"DataVersion":1343, "Level":{"xPos":-32, "zPos":0,"InhabitedTime":-14i32}}),
+            ),
+            (
+                1,
+                nbt!({"DataVersion":3465, "xPos":-31, "zPos":0,"InhabitedTime":i64::MAX}),
+            ),
+            // The region name does not describe this record.
+            (
+                2,
+                nbt!({"DataVersion":3465, "xPos":45, "zPos":0, "InhabitedTime":60i64}),
+            ),
+            (3, nbt!({"DataVersion":3465,"zPos":0})),
+        ],
+    )?;
+    region(&s.world, east, &[(0, chunk(0, 0)), (1, chunk(1, 0))])?;
+    let mut scope = Selection::default();
+    scope.set_mask(west, mca_selector::selection::Mask::FULL);
+    scope.set(1, 0, true);
+    // Both outcomes must come from stored fields. The two exceptional
+    // slots are inside the physical area but must be removed from its hits.
+    let inside = s.compare("xPos < 0 AND zPos = 0", Some(&scope), 0)?;
+    assert!(inside.contains(-32, 0) && inside.contains(-31, 0));
+    assert!(!inside.contains(-30, 0) && !inside.contains(-29, 0));
+    assert!(s.cli("clear-cache").output()?.status.success());
+    fs::remove_file(s.temp.path().join("scope.csv"))?;
+    let cold = s.compare("xPos >= 0 AND zPos = 0", Some(&scope), 0)?;
+    assert!(cold.contains(-30, 0) && cold.contains(1, 0));
+    assert!(!cold.contains(-29, 0) && !cold.contains(0, 0));
+    let expr = "InhabitedTime < 80";
+    let ticks = s.compare(expr, None, 1)?;
+    s.assert_headers(1)?;
+    assert!(ticks.contains(-32, 0) && ticks.contains(-30, 0) && ticks.contains(-29, 0));
+    assert!(!ticks.contains(-31, 0) && !ticks.contains(1, 0));
+    assert_eq!(s.compare(expr, None, 2)?, ticks);
     Ok(())
 }
 
@@ -915,11 +967,10 @@ fn corrupted_or_locked_database_is_a_cache_miss() -> Result<()> {
     // A read-only connection can reuse the valid entry but the attempted
     // repair cannot acquire a write lock and must leave both rows alone.
     s.compare("zPos = 0", None, 1)?;
-    s.compare("InhabitedTime < 1200", None, 0)?;
+    s.compare("InhabitedTime < 1200", None, 1)?;
     conn.execute_batch("ROLLBACK")?;
     s.compare("zPos = 0", None, 1)?;
     s.compare("zPos = 0", None, 2)?;
-    s.compare("InhabitedTime < 1200", None, 0)?;
     s.compare("InhabitedTime < 1200", None, 2)?;
     drop(conn);
     fs::write(&s.db, b"damaged database")?;
@@ -950,7 +1001,6 @@ fn failed_scan_cannot_publish_a_partially_verified_batch() -> Result<()> {
     fs::remove_file(bad)?;
     s.compare("xPos >= 0", None, 0)?;
     s.compare("xPos >= 0", None, 1)?;
-    s.compare("InhabitedTime < 1200", None, 0)?;
     s.compare("InhabitedTime < 1200", None, 1)?;
     Ok(())
 }

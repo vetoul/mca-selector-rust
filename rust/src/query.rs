@@ -1148,19 +1148,31 @@ impl Query {
                 // Both scan paths read all fields before evaluating a payload.
                 // A hit from the cache or a partial selection can leave gaps.
                 let mut ticks = (check_axes
-                    && n.activity
                     && coordinates
                         .as_ref()
-                        .is_some_and(|cache| !cache.has_activity(pos)))
+                        .is_some_and(|cache| cache.collect_activity(pos, n.activity)))
                 .then(|| Box::new([0i64; 1024]));
                 let mut observe = |i: usize, method, rec: &Record<'_>| {
-                    if check_axes && !coordinates::agrees(&rec.fields, method, rec.x, rec.z) {
+                    if !check_axes {
+                        return false;
+                    }
+                    if !coordinates::agrees(&rec.fields, method, rec.x, rec.z) {
                         exceptions.set(i, true);
-                    } else if let Some(row) = &mut ticks {
+                        return false;
+                    }
+                    if let Some(row) = &mut ticks {
                         row[i] = rec.fields.inhabited_time();
                     }
+                    true
                 };
                 if metadata {
+                    let predicted = coordinates
+                        .as_ref()
+                        .filter(|_| check_axes && capture.is_none())
+                        .and_then(|cache| cache.aligned_coordinates(pos, mask, self));
+                    if let Some(hits) = predicted {
+                        selected = selected.union(hits);
+                    }
                     // Reuse a record per region. This path reads no entity lists,
                     // sections or structures and cannot skip individual payloads.
                     let mut rec = Record::empty(world, 0, 0);
@@ -1172,7 +1184,9 @@ impl Query {
                             .decode_view(i, &mut buf, &mut nbt)
                             .with_context(|| format!("chunk {x},{z}"))?;
                         rec.fields = Fields::read(bytes)?;
-                        observe(i, method, &rec);
+                        if observe(i, method, &rec) && predicted.is_some() {
+                            continue;
+                        }
                         if let Some(rows) = &mut values {
                             rows.record(i, &rec);
                         } else {

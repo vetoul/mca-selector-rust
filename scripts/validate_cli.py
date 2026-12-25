@@ -108,21 +108,37 @@ def check_activity(exe, scale, root):
         output.unlink()
         print(f"{expr} matched {count:,} chunks in {elapsed:.3f}s with {reused:,} cached regions")
 
+    def check_stored_rows():
+        db = cache / "tiles.sqlite"
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+            columns, total, largest = conn.execute(
+                "SELECT count(activity), sum(length(activity)), max(length(activity)) FROM coordinate_checks"
+            ).fetchone()
+            assert columns == 4096 and total <= 16 * 1024**2 and largest <= 4096, (columns, total, largest)
+
     query("InhabitedTime < 1200", ticks < 1200, 0)
-    db = cache / "tiles.sqlite"
-    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
-        columns, total, largest = conn.execute(
-            "SELECT count(activity), sum(length(activity)), max(length(activity)) FROM coordinate_checks"
-        ).fetchone()
-        assert columns == 4096 and total <= 16 * 1024**2 and largest <= 4096, (columns, total, largest)
+    check_stored_rows()
     query("InhabitedTime >= 11890", ticks >= 11890, 4096)
     # Every generated chunk is full. The status clause needs a payload
     # read only for the slots that pass the activity threshold.
     query("InhabitedTime >= 11890 AND Status = full", ticks >= 11890, 4096)
     query("InhabitedTime < 1200 AND xPos >= -100 AND zPos < 200",
           (ticks < 1200) & (x >= -100) & (z < 200), 4096)
-    query("xPos >= -32 AND xPos < 68 AND zPos >= -32 AND zPos < 68",
-          (x >= -32) & (x < 68) & (z >= -32) & (z < 68), 4096)
+    coords = "xPos >= -32 AND xPos < 68 AND zPos >= -32 AND zPos < 68"
+
+    def square():
+        return (x >= -32) & (x < 68) & (z >= -32) & (z < 68)
+
+    query(coords, square(), 4096)
+    query("InhabitedTime < 1200", ticks < 1200, 4096)
+    # Start a separate cache. A full coordinate scan should also supply
+    # all activity values to the next process.
+    fresh = root / "coordinate-first"
+    fresh.mkdir()
+    cache = fresh / "MCA Selector"
+    env.update(APPDATA=str(fresh), LOCALAPPDATA=str(fresh))
+    query(coords, square(), 0)
+    check_stored_rows()
     query("InhabitedTime < 1200", ticks < 1200, 4096)
     assert before == generated(scale, 64), "Fixture size or timestamp changed"
 

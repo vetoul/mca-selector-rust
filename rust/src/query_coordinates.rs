@@ -1,5 +1,5 @@
 //! Remember which occupied slots agree with their stored xPos and zPos.
-//! Map renders and complete activity scans share compressed InhabitedTime rows.
+//! Map renders and full metadata scans share compressed InhabitedTime rows.
 //! Re-evaluate the current expression every time. Cache misses cost a scan.
 use super::{Expr, Fields, Mask, Phase, Query, Test, activity, index};
 use crate::{
@@ -360,8 +360,29 @@ impl Checks {
         Ok((world, checks))
     }
 
-    pub(super) fn has_activity(&self, pos: Region) -> bool {
-        self.known.activity.contains(pos)
+    // A complete scan already decodes activity while checking the layout.
+    // Queries without a time predicate deliberately don't load cached activity,
+    // so only populate new rows for those queries. Never overwrite an existing
+    // time column just because it wasn't requested.
+    pub(super) fn collect_activity(&self, pos: Region, requested: bool) -> bool {
+        self.last.is_none_or(|last| pos <= last)
+            && if requested {
+                !self.known.activity.contains(pos)
+            } else {
+                !self.known.positions.contains(&pos)
+            }
+    }
+
+    // Compute coordinate-only results once per region. The caller must still
+    // verify every record and evaluate exceptions from the actual fields.
+    pub(super) fn aligned_coordinates(
+        &self,
+        pos: Region,
+        occupied: Mask,
+        query: &Query,
+    ) -> Option<Mask> {
+        (self.cache_only && !query.needs.activity)
+            .then(|| index::aligned(pos, occupied, occupied, &query.expr, None))
     }
 
     pub(super) fn reused_headers(&self) -> usize {

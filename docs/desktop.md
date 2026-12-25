@@ -153,7 +153,7 @@ During a scan, the status bar shows the current operation and how many regions h
 
 To select a precise area, choose **Rectangle** in the filter builder or enter `Rectangle contains -53;-51;46;48`. This selects generated chunks from X −53 to 46 and Z −51 to 48, including both edges. Use chunk coordinates for opposite corners. Add `AND Status = full` to keep completed chunks. The rectangle follows the map even when a chunk stores incorrect coordinates. Use `xPos` and `zPos` to check the stored values themselves.
 
-On NTFS, a new map render can save the activity and verified position of each chunk. The default `InhabitedTime < 1200` filter can reuse those values even after you reopen the world. Areas you have yet to view still need a scan. Changing a region file invalidates its saved values.
+On NTFS, a new map render can save the activity and verified position of each chunk. The default `InhabitedTime < 1200` filter can reuse those values even after you reopen the world. In the development build, a complete search for saved coordinates or generation status can also save activity for areas you have yet to view. Changing a region file invalidates its saved values.
 
 For example, `xPos = -1 AND InhabitedTime < 1200` can skip chunks outside the requested column when the saved coordinates agree with their map positions. The editor still reads external records and chunks with missing or misplaced coordinates. After a full scan, adjusting the threshold can reuse the activity values in memory. [How these checks work and how to clear them](cli.md#filters-and-selection-files).
 
