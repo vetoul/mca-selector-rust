@@ -232,7 +232,12 @@ impl Rule {
             }
             Rule::Not(inner) => Expr::Not(Box::new(inner.compile(players)?)),
             Rule::Check(field, op, value) => {
-                let test = Test::compile(field.name.to_ascii_lowercase(), op, value, players)?;
+                let test = Test::compile(field.name.to_ascii_lowercase(), op, value, players)
+                    .map_err(|err| match field.name {
+                        "Circle" | "Rectangle" | "Timestamp" | "InhabitedTime" | "LastUpdate"
+                        | "Compression" => err.context(syntax::FilterInput::Value(field, op)),
+                        _ => err,
+                    })?;
                 Expr::Test(test.phase(), test)
             }
         })

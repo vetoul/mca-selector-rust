@@ -928,7 +928,7 @@ fn compact_errors_in_every_language() -> Result<()> {
         for (i, lang) in crate::language::LANGUAGES.iter().enumerate() {
             cx.update_window(handle, |root, window, cx| -> Result<()> {
                 let studio = root.downcast::<Studio>().unwrap();
-                for screen in ["map", "overlay", "nbt", "packed", "replacement"] {
+                for screen in ["map", "overlay", "nbt", "packed", "replacement", "operator"] {
                     studio.update(cx, |s, cx| {
                         ui_language::set(i);
                         s.map.style.level = 1;
@@ -970,6 +970,21 @@ fn compact_errors_in_every_language() -> Result<()> {
                             s.key(&key("enter"), window, cx);
                             assert!(s.error && s.status.contains("31"), "{}", s.status);
                             assert!(!s.inspector.as_ref().unwrap().dirty());
+                            return;
+                        }
+                        if screen == "operator" {
+                            let source = "Circle < 12";
+                            s.filter.query = source.into();
+                            s.rules(rule_builder::Edit::Open);
+                            assert!(
+                                s.error && s.status.starts_with(tr("Use one of these operators."))
+                            );
+                            assert!(
+                                s.status
+                                    .ends_with("contains  !contains\nCircle does not support <")
+                            );
+                            assert!(s.builder.is_none());
+                            assert_eq!(s.filter.query, source);
                             return;
                         }
                         s.status = if screen == "replacement" {

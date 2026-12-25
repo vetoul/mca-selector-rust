@@ -2,7 +2,73 @@
 //! message attached to the rendered button, even if a later job finishes
 //! before the user answers the native prompt.
 use super::*;
+use mca_selector::query::syntax::{FIELDS, FilterInput};
 use std::borrow::Cow;
+use std::cmp::Ordering;
+
+// Only suggest a unique, close spelling. Bound the edit-distance work
+// even when a script or file path was pasted into the field position.
+fn suggested_field(name: &str) -> Option<&'static str> {
+    if !(3..=32).contains(&name.len())
+        || !name.bytes().all(|c| c.is_ascii_alphabetic() || c == b'#')
+    {
+        return None;
+    }
+    let mut best = if name.len() >= 7 { 3 } else { 2 };
+    let mut candidate = None;
+    let name = name.to_ascii_lowercase();
+    for field in FIELDS {
+        if field.name.len().abs_diff(name.len()) > best {
+            continue;
+        }
+        let distance = strsim::osa_distance(&name, &field.name.to_ascii_lowercase());
+        match distance.cmp(&best) {
+            Ordering::Less => {
+                best = distance;
+                candidate = Some(field.name);
+            }
+            Ordering::Equal => candidate = None,
+            Ordering::Greater => {}
+        }
+    }
+    candidate
+}
+
+fn filter_hint(problem: &FilterInput) -> String {
+    match problem {
+        FilterInput::Field(name) => match suggested_field(name) {
+            Some(field) => tr("Did you mean {field}?").replace("{field}", field),
+            None => tr("Check the filter name.").to_owned(),
+        },
+        FilterInput::Comparator(field, _) | FilterInput::Unsupported(field, _) => {
+            let choices = field
+                .operators
+                .iter()
+                .map(|op| op.label())
+                .collect::<Vec<_>>()
+                .join("  ");
+            format!(
+                "{}   ·   {}   ·   {choices}",
+                tr("Use one of these operators."),
+                field.name
+            )
+        }
+        FilterInput::Value(field, op) => {
+            let example = match field.name {
+                "InhabitedTime" | "LastUpdate" => r#""1 minute""#,
+                "Timestamp" => r#""2025-01-31 12:30:00""#,
+                _ => field.initial,
+            };
+            format!(
+                "{}   ·   {}   ·   {} {} {example}",
+                tr("Invalid value"),
+                tr("Example"),
+                field.name,
+                op.label()
+            )
+        }
+    }
+}
 
 /// Only decorate known validation failures. Raw paths, scripts and nested OS
 /// messages must reach the Details dialog without substring substitution.
@@ -35,6 +101,9 @@ pub(super) fn job_error(error: &anyhow::Error) -> String {
             Duplicate(_) => "Rename the tag before moving it. That name is already in use.",
         };
         return format!("{}\n{error:#}", tr(hint));
+    }
+    if let Some(problem) = error.downcast_ref::<FilterInput>() {
+        return format!("{}\n{error:#}", filter_hint(problem));
     }
     if let Some(range) = error.downcast_ref::<mca_selector::query::FilterRange>() {
         let hint = if range.min == 0 {
@@ -211,6 +280,66 @@ mod tests {
         let short = preview(&line);
         assert!(short.ends_with('…') && short.len() <= 1206);
         assert_eq!(preview(&"a\n".repeat(60)).lines().count(), 14);
+    }
+
+    #[test]
+    fn localized_filter_hints_keep_parser_details_and_use_valid_examples() -> anyhow::Result<()> {
+        use mca_selector::query::Query;
+        assert_eq!(suggested_field("inhabietdTIME"), Some("InhabitedTime"));
+        assert_eq!(suggested_field("#TileEnitites"), Some("#TileEntities"));
+        for name in ["Pos", "x", "世界", "C:/Pos", &"Status".repeat(10_000)] {
+            assert_eq!(suggested_field(name), None);
+        }
+        for source in [
+            "InhabietdTime < 5",
+            "Pos = 0",
+            "Circle < 12",
+            "xPos equals 0",
+            "Circle contains 1;2;-1",
+            "Rectangle !contains 1;2;3",
+            r#"InhabitedTime < "2 minutess""#,
+            "LastUpdate > abc",
+            "Timestamp = abc",
+            "Compression != ZIPP",
+        ] {
+            let error = Query::parse(source)
+                .err()
+                .expect("invalid filter")
+                .context("Query failed");
+            let raw = format!("{error:#}");
+            let mut english = String::new();
+            for (index, lang) in crate::language::LANGUAGES.iter().enumerate() {
+                ui_language::set(index);
+                let display = job_error(&error);
+                let (hint, details) = display.split_once('\n').unwrap();
+                assert_eq!(details, raw);
+                assert_eq!(job_error(&anyhow::Error::msg(raw.clone())), raw);
+                if index == 0 {
+                    english = hint.to_owned();
+                } else {
+                    assert_ne!(hint, english, "{} {source}", lang.code);
+                }
+                match source {
+                    "InhabietdTime < 5" => {
+                        assert!(hint.contains("InhabitedTime") && !hint.contains("{field}"))
+                    }
+                    "Pos = 0" => assert_eq!(hint, tr("Check the filter name.")),
+                    "Circle < 12" => assert!(hint.ends_with("Circle   ·   contains  !contains")),
+                    "xPos equals 0" => assert!(hint.ends_with("xPos   ·   =  !=  <  <=  >  >=")),
+                    _ => {
+                        assert!(hint.starts_with(tr("Invalid value")));
+                        let example = hint.rsplit("   ·   ").next().unwrap();
+                        assert_eq!(
+                            source.split_whitespace().take(2).collect::<Vec<_>>(),
+                            example.split_whitespace().take(2).collect::<Vec<_>>()
+                        );
+                        Query::parse(example)?;
+                    }
+                }
+            }
+        }
+        ui_language::set(0);
+        Ok(())
     }
 
     #[test]

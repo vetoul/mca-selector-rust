@@ -66,6 +66,31 @@ pub const FIELDS: &[FieldSpec] = &[
     field("Selection", EQUALITY, ""),
     field("Custom", EQUALITY, "return true"),
 ];
+
+/// The desktop offers corrections from the same field table as the parser.
+/// The CLI and the Details dialog retain the original diagnostic.
+#[derive(Debug)]
+pub enum FilterInput {
+    Field(String),
+    Comparator(&'static FieldSpec, String),
+    Unsupported(&'static FieldSpec, Op),
+    Value(&'static FieldSpec, Op),
+}
+
+impl std::fmt::Display for FilterInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Field(name) => write!(f, "unknown filter {name}"),
+            Self::Comparator(_, op) => write!(f, "invalid comparator {op}"),
+            Self::Unsupported(field, op) => {
+                write!(f, "{} does not support {}", field.name, op.label())
+            }
+            Self::Value(field, _) => write!(f, "invalid value for {}", field.name),
+        }
+    }
+}
+impl std::error::Error for FilterInput {}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rule {
     And(Box<Rule>, Box<Rule>),
@@ -300,10 +325,9 @@ impl Parser {
         let field = FIELDS
             .iter()
             .find(|field| field.name.eq_ignore_ascii_case(&name))
-            .with_context(|| format!("unknown filter {name}"))?;
+            .ok_or(FilterInput::Field(name))?;
         let comparator = self.take()?.text;
-        let op =
-            Op::parse(&comparator).with_context(|| format!("invalid comparator {comparator}"))?;
+        let op = Op::parse(&comparator).ok_or(FilterInput::Comparator(field, comparator))?;
         // Earlier Rust previews used the set operators for CSV masks. Keep
         // loading those queries, and emit the original editor's syntax.
         let op = match (field.name, op) {
@@ -314,9 +338,7 @@ impl Parser {
         let value = self.take()?.value(field)?;
         ensure!(
             field.operators.contains(&op),
-            "{} does not support {}",
-            field.name,
-            op.label()
+            FilterInput::Unsupported(field, op)
         );
         Ok(Rule::Check(field, op, value))
     }
@@ -326,6 +348,27 @@ impl Parser {
 mod tests {
     use super::*;
     use crate::query::Query;
+
+    #[test]
+    fn filter_errors_identify_the_failed_token_without_rewriting_it() {
+        for (source, expected) in [
+            ("InhabietdTime < 5", "unknown filter InhabietdTime"),
+            ("xPos equals 0", "invalid comparator equals"),
+            ("Circle < 12", "Circle does not support <"),
+            (
+                "Circle contains 1;2;-1",
+                "invalid value for Circle: expected x;z;radius",
+            ),
+            (
+                "Compression != ZIPP",
+                "invalid value for Compression: unknown codec",
+            ),
+        ] {
+            let err = Query::parse(source).err().expect("invalid filter");
+            assert!(err.is::<FilterInput>(), "{source}");
+            assert_eq!(format!("{err:#}"), expected);
+        }
+    }
 
     #[test]
     fn round_trips_grouping_and_unresolved_external_inputs() -> Result<()> {

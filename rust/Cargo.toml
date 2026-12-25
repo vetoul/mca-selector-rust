@@ -9,7 +9,7 @@ publish = false
 default = ["desktop"]
 windowed = ["desktop"]
 package-cli = []
-desktop = ["dep:windows", "dep:semver", "dep:futures-lite", "dep:unicode-segmentation", "dep:async-channel", "dep:clipboard-win", "dep:dunce", "dep:image", "dep:gpui", "dep:gpui_platform", "dep:rfd", "dep:wgpu", "dep:pollster"]
+desktop = ["dep:windows", "dep:semver", "dep:futures-lite", "dep:unicode-segmentation", "dep:async-channel", "dep:strsim", "dep:clipboard-win", "dep:dunce", "dep:image", "dep:gpui", "dep:gpui_platform", "dep:rfd", "dep:wgpu", "dep:pollster"]
 
 [dependencies]
 async-channel = { version = "2.5", optional = true }
@@ -33,6 +33,7 @@ rayon = "1"
 rhai = { version = "1.27", features = ["sync", "only_i64", "no_module", "no_time", "no_closure", "no_custom_syntax"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde_json = "1"
+strsim = { version = "0.11", optional = true }
 sha2 = "0.11"
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"

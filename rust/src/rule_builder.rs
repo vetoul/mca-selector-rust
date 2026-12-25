@@ -248,7 +248,7 @@ impl Studio {
                 }
             }
             Err(error) => {
-                self.status = error.to_string();
+                self.status = error_details::job_error(&error);
                 self.error = true;
             }
         }
