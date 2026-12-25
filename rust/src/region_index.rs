@@ -1,7 +1,7 @@
 //! Index occupied slots without allocating a complete timestamp and sector table.
 use super::{Mask, Reader, Region, SECTOR};
-use anyhow::{Context, Result, ensure};
-use std::{fs::File, io::Read, path::Path};
+use anyhow::{Context, Result};
+use std::{fs::File, path::Path};
 
 // One bit per sector covers region files up to 64 MiB in 2 KiB of
 // scratch space. Large allocations and incomplete sectors delegate to
@@ -43,10 +43,8 @@ impl Reader {
 
     fn read_occupancy(path: &Path) -> Result<Mask> {
         let mut file = File::open(path)?;
-        let size = file.metadata()?.len();
-        ensure!(size >= (2 * SECTOR) as u64, "truncated region header");
         let mut header = [0; SECTOR * 2];
-        file.read_exact(&mut header[..SECTOR])?;
+        let size = Self::read_header_bytes(&mut file, &mut header[..SECTOR])?;
         // Keep the same location bytes on fallback. Timestamps do not
         // affect validity or the occupied slots.
         if let Some(mask) = occupancy_mask(&header[..SECTOR], size) {
@@ -59,6 +57,7 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::ensure;
     use std::path::PathBuf;
     #[test]
     #[ignore = "Read only the region headers of a named benchmark fixture"]

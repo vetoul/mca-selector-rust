@@ -266,17 +266,29 @@ fn csv_reads_the_header_for_selected_terrain_only() -> Result<()> {
     }
     assert_eq!(Selection::load(&output)?, expected);
     fs::remove_file(&output)?;
-    for expr in [
-        "Rectangle contains -1;0;1;1",
-        "Circle contains -1;0;1",
-        "Circle !contains 1;0;1",
-        "Circle contains 1;0;1 AND Status = full",
-    ] {
-        let fail = run(expr)?;
-        assert!(!fail.status.success(), "{expr}");
-        assert!(String::from_utf8(fail.stderr)?.contains("truncated region header"));
-        assert!(!output.exists());
+    // Test both a short location table and a complete location table
+    // with a truncated timestamp sector. Metadata searches use the full
+    // reader, while geometry alone can use the occupancy index.
+    for len in [9, 4096, 8191] {
+        let bytes = vec![0; len];
+        fs::write(&unrelated, &bytes)?;
+        for expr in [
+            "Rectangle contains -1;0;1;1",
+            "Circle contains -1;0;1",
+            "Circle !contains 1;0;1",
+            "Circle contains 1;0;1 AND Status = full",
+            "InhabitedTime < 1200",
+        ] {
+            let fail = run(expr)?;
+            let err = String::from_utf8(fail.stderr)?;
+            assert!(!fail.status.success(), "{len} bytes, {expr}");
+            assert!(
+                err.contains("r.-1.0.mca") && err.contains("truncated region header"),
+                "{len} bytes, {expr}: {err}"
+            );
+            assert!(!output.exists());
+        }
+        assert_eq!(fs::read(&unrelated)?, bytes);
     }
-    assert_eq!(fs::read(unrelated)?, b"truncated");
     Ok(())
 }

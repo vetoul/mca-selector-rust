@@ -229,10 +229,24 @@ impl Reader {
         Ok(Self::header(file)?.mask)
     }
 
-    fn header(file: &mut File) -> Result<Header> {
+    // Both readers require the location and timestamp sectors, even when
+    // the map needs only locations. Keep the same error if the file shrinks
+    // between the length check and the read.
+    fn read_header_bytes(file: &mut File, bytes: &mut [u8]) -> Result<u64> {
         let size = file.metadata()?.len();
+        ensure!(size >= (2 * SECTOR) as u64, "truncated region header");
+        if let Err(err) = file.read_exact(bytes) {
+            if err.kind() == std::io::ErrorKind::UnexpectedEof {
+                return Err(err).context("truncated region header");
+            }
+            return Err(err.into());
+        }
+        Ok(size)
+    }
+
+    fn header(file: &mut File) -> Result<Header> {
         let mut header = [0; SECTOR * 2];
-        file.read_exact(&mut header)?;
+        let size = Self::read_header_bytes(file, &mut header)?;
         Self::parse_header(file, size, &header)
     }
 
