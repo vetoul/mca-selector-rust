@@ -229,6 +229,8 @@ For [linked imports](cli.md#import-and-swap), the FastAnvil verifier pastes ten 
 
 For [linked swaps](cli.md#import-and-swap), the same script calculates the expected links in each destination from the original coordinates. Five swaps exercise all nine structure starts, moving 55 links. The reader checks all 88 changed neighbors outside their reference tables and compares 3,282 untouched records byte for byte across the five outputs. Run `cargo test --release --locked --test structure_links --test relocation` for negative coordinates, overlapping links, legacy structures, external records, missing terrain, invalid arrays and ordinary swaps.
 
+Run `python scripts/benchmark_totals.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar totals.csv` with a JDK on PATH. Add `--previous OLD_CLI` to compare a previous build. Each trial totals activity on 65,536 generated terrain chunks, searches stored X/Z for a 100 × 100 square and totals the matching chunks. Java uses its desktop `SelectionSummer` and CLI search. Each operation runs in its own process with one worker and one writer. The three processes share a fresh profile. Run 0 warms up the executables. The remaining trials cover all launch orders. The script checks both sums, the exact coordinates and the original terrain. On Windows the CSV includes peak working sets in MiB.
+
 Use `scripts/OverlayOracle.java` to compare sums against unmodified 2.9 on a terrain-only test fixture. With a JDK, the 2.9 JAR and JavaFX on Windows, run the following from the checkout. Use the same JavaFX module path as the image benchmarks.
 
 ```powershell
