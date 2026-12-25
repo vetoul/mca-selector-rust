@@ -300,6 +300,48 @@ impl World {
         files.index(|| Ok(()), || {})
     }
 
+    /// A newly discovered legacy sibling can change a modern dimension's
+    /// picker key. Keep its storage key stable across either layout.
+    pub fn stored_dimension(&self) -> &str {
+        let name = &self.dimensions[self.dimension].0;
+        VANILLA_FOLDERS
+            .iter()
+            .find_map(|&(id, key)| {
+                (id == name && self.root.strip_prefix(&self.base).ok() == Some(Path::new(key)))
+                    .then_some(key)
+            })
+            .unwrap_or(name)
+    }
+
+    /// Reopen a previously indexed dimension. Resolve only against freshly
+    /// discovered entries, before reading headers or applying layer overrides.
+    /// Older records without a folder must identify exactly one candidate.
+    pub fn reopen_layers(
+        base: &Path,
+        key: &str,
+        folder: Option<&Path>,
+        paths: Overrides,
+        progress: &Progress,
+    ) -> Result<Self> {
+        let list = DimensionList::read(base, paths.region.is_some(), &|| check_open(progress))?;
+        let id = dimension_id(key);
+        let mut matches = list.entries.iter().filter(|(name, path)| {
+            let found = dimension_id(name);
+            (found == id || found.strip_prefix("minecraft:") == Some(id))
+                && folder.is_none_or(|saved| path == saved)
+                && (key == id || path.strip_prefix(&list.base).ok() == Some(Path::new(key)))
+        });
+        let (name, _) = matches
+            .next()
+            .context("The world paths changed. Reopen this world.")?;
+        ensure!(
+            matches.next().is_none(),
+            "The world paths changed. Reopen this world."
+        );
+        let selected = name.clone();
+        list.open_layers(Some(&selected), paths, progress)
+    }
+
     /// Read a complete dimension index or discard it. Check between directory
     /// entries and region reads so stopping does not require draining the queue.
     pub fn open_layers_tracked(

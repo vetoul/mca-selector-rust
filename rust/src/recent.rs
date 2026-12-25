@@ -26,29 +26,62 @@ fn table(db: &Connection, name: &str) -> Result<bool> {
 pub struct Recent {
     pub path: PathBuf,
     pub dimension: String,
+    /// Present on entries recorded after folder tracking was introduced.
+    pub folder: Option<PathBuf>,
     pub inputs: InputPaths,
+}
+
+impl Recent {
+    pub fn from_world(world: &World) -> Self {
+        Self {
+            path: world.base.clone(),
+            dimension: world.stored_dimension().to_owned(),
+            folder: Some(world.root.clone()),
+            inputs: InputPaths::current(world),
+        }
+    }
+
+    pub fn open(&self, progress: &mca_selector::query::Progress) -> Result<World> {
+        World::reopen_layers(
+            &self.path,
+            &self.dimension,
+            self.folder.as_deref(),
+            self.inputs.paths(),
+            progress,
+        )
+    }
 }
 
 fn file() -> Result<PathBuf> {
     Ok(cache_path()?.with_file_name("recent.sqlite"))
 }
 
-fn has_inputs(db: &Connection) -> Result<bool> {
+fn has_column(db: &Connection, name: &str) -> Result<bool> {
     Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('recent') WHERE name='inputs')",
-        [],
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('recent') WHERE name=?1)",
+        [name],
         |row| row.get(0),
     )?)
 }
 
 fn entries(db: &Connection) -> Result<Vec<Recent>> {
     // Old databases must stay read-only until an explicit open or clear.
-    let inputs = if has_inputs(db)? { "inputs" } else { "''" };
+    let inputs = if has_column(db, "inputs")? {
+        "inputs"
+    } else {
+        "''"
+    };
+    let folder = if has_column(db, "folder")? {
+        "folder"
+    } else {
+        "NULL"
+    };
     let mut q = db.prepare(&format!(
-        "SELECT root, dimension, {inputs} FROM recent
+        "SELECT root, dimension, {inputs}, {folder} FROM recent
          WHERE octet_length(root) BETWEEN 1 AND 131072
          AND octet_length(dimension) BETWEEN 1 AND 4096
          AND octet_length({inputs}) <= ?2
+         AND ({folder} IS NULL OR octet_length({folder}) BETWEEN 1 AND 131072)
          ORDER BY id DESC LIMIT ?1",
     ))?;
     let mut rows = q.query([LIMIT as i64, InputPaths::MAX_STORED_BYTES as i64])?;
@@ -61,6 +94,11 @@ fn entries(db: &Connection) -> Result<Vec<Recent>> {
         ) else {
             continue;
         };
+        let folder = match row.get::<_, Option<String>>(3) {
+            Ok(None) => None,
+            Ok(Some(s)) if !s.contains('\0') && Path::new(&s).is_absolute() => Some(s.into()),
+            _ => continue,
+        };
         if Path::new(root).is_absolute()
             && !root.contains('\0')
             && !dimension.contains('\0')
@@ -69,6 +107,7 @@ fn entries(db: &Connection) -> Result<Vec<Recent>> {
             items.push(Recent {
                 path: root.into(),
                 dimension: dimension.into(),
+                folder,
                 inputs,
             });
         }
@@ -95,17 +134,34 @@ fn update(file: &Path, item: Option<&Recent>) -> Result<Vec<Recent>> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS recent(
         id INTEGER PRIMARY KEY,root TEXT NOT NULL,dimension TEXT NOT NULL,
-        inputs TEXT NOT NULL DEFAULT '', UNIQUE(root, dimension)) STRICT;",
+        inputs TEXT NOT NULL DEFAULT '', folder TEXT, UNIQUE(root, dimension)) STRICT;",
     )?;
-    if !has_inputs(&tx)? {
+    if !has_column(&tx, "inputs")? {
         tx.execute_batch("ALTER TABLE recent ADD COLUMN inputs TEXT NOT NULL DEFAULT '';")?;
+    }
+    if !has_column(&tx, "folder")? {
+        tx.execute_batch("ALTER TABLE recent ADD COLUMN folder TEXT;")?;
     }
     if let Some(item) = item {
         ensure!(item.path.is_absolute(), "Expected an absolute world path");
         let root = item.path.to_str().context("World path is not Unicode")?;
+        let folder = item
+            .folder
+            .as_deref()
+            .map(|path| path.to_str().context("Dimension path is not Unicode"))
+            .transpose()?;
+        // An earlier modern-only entry used the logical ID. Retire this
+        // unbound row when the exact modern folder is recorded.
+        let id = mca_selector::world::dimension_id(&item.dimension);
+        if id != item.dimension {
+            tx.execute(
+                "DELETE FROM recent WHERE root=?1 AND dimension=?2 AND folder IS NULL",
+                (root, id),
+            )?;
+        }
         tx.execute(
-            "INSERT OR REPLACE INTO recent(root,dimension,inputs) VALUES(?1,?2,?3)",
-            (root, &item.dimension, item.inputs.stored()?),
+            "INSERT OR REPLACE INTO recent(root,dimension,inputs,folder) VALUES(?1,?2,?3,?4)",
+            (root, &item.dimension, item.inputs.stored()?, folder),
         )?;
         tx.execute(
             "DELETE FROM recent WHERE id NOT IN (SELECT id FROM recent ORDER BY id DESC LIMIT ?1)",
@@ -123,14 +179,7 @@ pub fn list() -> Result<Vec<Recent>> {
     load(&file()?)
 }
 pub fn record(world: &World) -> Result<Vec<Recent>> {
-    update(
-        &file()?,
-        Some(&Recent {
-            path: world.base.clone(),
-            inputs: InputPaths::current(world),
-            dimension: world.dimensions[world.dimension].0.clone(),
-        }),
-    )
+    update(&file()?, Some(&Recent::from_world(world)))
 }
 pub fn clear() -> Result<Vec<Recent>> {
     update(&file()?, None)
@@ -139,6 +188,42 @@ pub fn clear() -> Result<Vec<Recent>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recent_worlds_remember_both_layouts_and_their_independent_layers() -> Result<()> {
+        use mca_selector::{fixture, query::Progress};
+        let temp = tempfile::tempdir()?;
+        let db = temp.path().join("history.sqlite");
+        let base = temp.path().join("地図");
+        let modern = base.join("dimensions/minecraft/the_end");
+        let legacy = base.join("DIM1");
+        let points = temp.path().join("custom POI");
+        std::fs::create_dir(&points)?;
+        std::fs::create_dir_all(modern.parent().unwrap())?;
+        fixture::generate(&modern, 1, false)?;
+        let inputs = InputPaths {
+            poi: Some(points.clone()),
+            ..Default::default()
+        };
+        let active = World::open_layers(&base, Some("the_end"), inputs.paths())?;
+        let saved = Recent::from_world(&active);
+        update(&db, Some(&saved))?;
+        fixture::generate(&legacy, 1, false)?;
+        let old = World::open_dimension(&base, Some("the_end"))?;
+        let other = Recent::from_world(&old);
+        update(&db, Some(&other))?;
+        let recent = load(&db)?;
+        assert_eq!(recent, [other.clone(), saved.clone()]);
+        let progress = Progress::default();
+        assert_eq!(recent[0].open(&progress)?.layers, old.layers);
+        assert_eq!(recent[1].open(&progress)?.layers, active.layers);
+        let again = Recent::from_world(&recent[1].open(&progress)?);
+        assert_eq!(update(&db, Some(&again))?, [saved, other]);
+        std::fs::rename(legacy, base.join("disconnected"))?;
+        assert!(load(&db)?[1].open(&progress).is_err());
+        assert_eq!(load(&db)?[0].open(&progress)?.root, active.root);
+        Ok(())
+    }
+
     #[test]
     fn legacy_history_upgrades_on_write_and_retains_custom_inputs() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -151,10 +236,10 @@ mod tests {
         )?;
         let mut item = load(&file)?.pop().unwrap();
         assert_eq!(item.inputs, InputPaths::default());
-        assert!(!has_inputs(&db)?);
+        assert!(!has_column(&db, "inputs")?);
         item.inputs.poi = Some(dir.path().join("points of interest"));
         update(&file, Some(&item))?;
-        assert!(has_inputs(&db)?);
+        assert!(has_column(&db, "inputs")?);
         assert_eq!(load(&file)?, [item]);
         db.execute("UPDATE recent SET inputs=?1", [r#"{"region":"local"}"#])?;
         assert!(load(&file)?.is_empty());
@@ -169,6 +254,7 @@ mod tests {
             path: temp.path().join("offline"),
             dimension: "minecraft:overworld".into(),
             inputs: InputPaths::default(),
+            folder: None,
         };
         update(&file, Some(&valid))?;
         let db = Connection::open(&file)?;
@@ -199,6 +285,7 @@ mod tests {
         let item = |n: usize| Recent {
             path: temp.path().join(format!("地図 {n}")),
             inputs: InputPaths::default(),
+            folder: None,
             dimension: "minecraft:overworld".into(),
         };
         for n in 0..LIMIT + 2 {

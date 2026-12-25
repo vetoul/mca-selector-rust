@@ -120,6 +120,58 @@ fn a_save_with_only_a_numeric_dimension_can_open() -> Result<()> {
 }
 
 #[test]
+fn recorded_dimension_stays_on_disk_when_its_picker_name_changes() -> Result<()> {
+    use mca_selector::query::Progress;
+    let temp = tempfile::tempdir()?;
+    for (name, old) in [
+        ("overworld", ""),
+        ("the_nether", "DIM-1"),
+        ("the_end", "DIM1"),
+    ] {
+        let base = temp.path().join(name);
+        let key = format!("dimensions/minecraft/{name}");
+        let modern = base.join(&key);
+        let legacy = base.join(old);
+        std::fs::create_dir_all(modern.parent().unwrap())?;
+        fixture::generate(&modern, 1, false)?;
+        let first = World::open_dimension(&base, Some(name))?;
+        let id = format!("minecraft:{name}");
+        assert_eq!(first.dimensions[first.dimension].0, id);
+        assert_eq!(first.stored_dimension(), key);
+        let open = |key: &str, path| {
+            World::reopen_layers(&base, key, path, Default::default(), &Progress::default())
+        };
+        assert_eq!(open(&id, None)?.root, first.root);
+        fs::create_dir_all(legacy.join("region"))?;
+        let old_region = legacy.join("region/r.0.0.mca");
+        fs::write(&old_region, b"unreadable sibling")?;
+        let second = open(first.stored_dimension(), Some(&first.root))?;
+        assert_eq!(second.root, first.root);
+        assert_eq!(second.count, 1024);
+        assert_eq!(second.dimensions[second.dimension].0, key);
+        assert_eq!(open(&key, None)?.root, first.root);
+        assert!(
+            open(&id, None)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("world paths changed")
+        );
+        fs::write(&old_region, [0; 8192])?;
+        let older = World::open_dimension(&base, Some(name))?;
+        assert_eq!(open(&id, Some(&older.root))?.count, 0);
+        assert!(open(&key, Some(&older.root)).is_err());
+        fs::rename(legacy.join("region"), legacy.join("offline"))?;
+        assert!(open(&id, Some(&older.root)).is_err());
+        assert_eq!(open(&key, Some(&first.root))?.root, first.root);
+        fs::rename(legacy.join("offline"), legacy.join("region"))?;
+        fs::rename(modern.join("region"), modern.join("offline"))?;
+        assert!(open(&key, Some(&first.root)).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn mixed_layout_keeps_both_copies_and_never_redirects_a_modern_path() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let base = temp.path().join("mixed");

@@ -401,6 +401,7 @@ mod tests {
         let recent = Recent {
             path: dir.path().join("offline"),
             dimension: "overworld".into(),
+            folder: None,
             inputs: Default::default(),
         };
         let previous = ui_language::current();

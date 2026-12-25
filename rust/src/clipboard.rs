@@ -74,7 +74,7 @@ fn save(db: &Connection, clip: &Clipboard) -> Result<(String, String)> {
         "CREATE TABLE IF NOT EXISTS clipboard(
             id INTEGER PRIMARY KEY CHECK(id=1), ticket TEXT NOT NULL,
             world TEXT NOT NULL, dimension TEXT NOT NULL, masks BLOB NOT NULL,
-            inputs TEXT NOT NULL DEFAULT '', revision BLOB
+            inputs TEXT NOT NULL DEFAULT '', revision BLOB, folder TEXT
         );",
     )?;
     let mut masks = Vec::with_capacity(clip.chunks.regions.len() * MASK_BYTES);
@@ -117,15 +117,19 @@ fn save(db: &Connection, clip: &Clipboard) -> Result<(String, String)> {
     if !has_column(&tx, "revision")? {
         tx.execute_batch("ALTER TABLE clipboard ADD COLUMN revision BLOB")?;
     }
+    if !has_column(&tx, "folder")? {
+        tx.execute_batch("ALTER TABLE clipboard ADD COLUMN folder TEXT")?;
+    }
     let ticket: String = tx.query_row(
-        "INSERT OR REPLACE INTO clipboard(id,ticket,world,dimension,masks,inputs,revision)
-        VALUES(1,lower(hex(randomblob(16))),?1,?2,?3,?4,?5) RETURNING ticket",
+        "INSERT OR REPLACE INTO clipboard(id,ticket,world,dimension,masks,inputs,revision,folder)
+        VALUES(1,lower(hex(randomblob(16))),?1,?2,?3,?4,?5,?6) RETURNING ticket",
         params![
             path,
-            clip.world.dimensions[clip.world.dimension].0,
+            clip.world.stored_dimension(),
             masks,
             inputs,
-            revision.as_slice()
+            revision.as_slice(),
+            clip.world.root.to_str().context("invalid dimension path")?
         ],
         |row| row.get(0),
     )?;
@@ -145,22 +149,35 @@ pub fn restore(token: String, progress: &Progress) -> Result<Update> {
 }
 
 fn load(db: &Connection, token: &str, progress: &Progress) -> Result<Clipboard> {
-    // Earlier builds saved the paths and masks without a revision.
-    let query = if has_column(db, "revision")? {
-        "SELECT world,dimension,masks,inputs,revision FROM clipboard WHERE id=1 AND ticket=?1"
-    } else if has_column(db, "inputs")? {
-        "SELECT world,dimension,masks,inputs,NULL FROM clipboard WHERE id=1 AND ticket=?1"
+    // A read never migrates the clipboard left by an older build.
+    let inputs = if has_column(db, "inputs")? {
+        "inputs"
     } else {
-        "SELECT world,dimension,masks,'',NULL FROM clipboard WHERE id=1 AND ticket=?1"
+        "''"
     };
-    let (path, dimension, masks, inputs, revision) = db
-        .query_row(query, [token], |row| {
+    let revision = if has_column(db, "revision")? {
+        "revision"
+    } else {
+        "NULL"
+    };
+    let folder = if has_column(db, "folder")? {
+        "folder"
+    } else {
+        "NULL"
+    };
+    let query = format!(
+        "SELECT world,dimension,masks,{inputs},{revision},{folder}
+         FROM clipboard WHERE id=1 AND ticket=?1"
+    );
+    let (path, dimension, masks, inputs, revision, folder) = db
+        .query_row(&query, [token], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, Vec<u8>>(2)?,
                 row.get::<_, String>(3)?,
                 row.get::<_, Option<Vec<u8>>>(4)?,
+                row.get::<_, Option<String>>(5)?,
             ))
         })
         .optional()?
@@ -183,9 +200,10 @@ fn load(db: &Connection, token: &str, progress: &Progress) -> Result<Clipboard> 
             "invalid clipboard mask"
         );
     }
-    let world = Arc::new(World::open_layers_tracked(
+    let world = Arc::new(World::reopen_layers(
         Path::new(&path),
-        Some(&dimension),
+        &dimension,
+        folder.as_deref().map(Path::new),
         InputPaths::parse(&inputs)?.paths(),
         progress,
     )?);
@@ -207,6 +225,39 @@ fn load(db: &Connection, token: &str, progress: &Progress) -> Result<Clipboard> 
 mod tests {
     use super::*;
     use mca_selector::fixture;
+
+    #[test]
+    fn clipboard_does_not_follow_a_reassigned_dimension_id() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let base = dir.path().join("migrating");
+        let modern = base.join("dimensions/minecraft/the_nether");
+        let legacy = base.join("DIM-1");
+        std::fs::create_dir_all(modern.parent().unwrap())?;
+        fixture::generate(&modern, 1, false)?;
+        let original = Arc::new(World::open_dimension(&base, Some("the_nether"))?);
+        let db = Connection::open_in_memory()?;
+        let mut selected = Selection::default();
+        selected.set(0, 0, true);
+        let clip = Clipboard::copy(original.clone(), &selected)?;
+        let token = ticket(&save(&db, &clip)?.1).unwrap();
+        fixture::generate(&legacy, 1, false)?;
+        let progress = Progress::default();
+        let loaded = load(&db, &token, &progress)?;
+        assert_eq!(loaded.world.root, original.root);
+        // Even without a revision, reject an old, now ambiguous record.
+        db.execute(
+            "UPDATE clipboard SET revision=NULL,folder=NULL,dimension='minecraft:the_nether'",
+            [],
+        )?;
+        assert!(load(&db, &token, &progress).is_err());
+        let older = Arc::new(World::open_dimension(&base, Some("the_nether"))?);
+        let clip = Clipboard::copy(older.clone(), &selected)?;
+        let token = ticket(&save(&db, &clip)?.1).unwrap();
+        assert_eq!(load(&db, &token, &progress)?.world.root, older.root);
+        std::fs::rename(&legacy, base.join("offline"))?;
+        assert!(load(&db, &token, &progress).is_err());
+        Ok(())
+    }
 
     #[test]
     fn custom_clipboard_uses_exact_sources_and_refuses_missing_overrides() -> Result<()> {
@@ -289,6 +340,7 @@ mod tests {
         let token = ticket(&save(&db, &clip)?.1).unwrap();
         let progress = Progress::default();
         for sql in [
+            "ALTER TABLE clipboard DROP COLUMN folder",
             "UPDATE clipboard SET revision=NULL",
             "ALTER TABLE clipboard DROP COLUMN revision",
             "ALTER TABLE clipboard DROP COLUMN inputs",

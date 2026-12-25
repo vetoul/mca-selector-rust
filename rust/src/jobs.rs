@@ -159,6 +159,10 @@ pub fn open_layers(
     finish_open(world, selection, progress)
 }
 
+pub fn open_recent(entry: &crate::recent::Recent, progress: &Progress) -> Result<Update> {
+    finish_open(entry.open(progress)?, None, progress)
+}
+
 /// A directory can disappear while the picker is open. Resolve the exact
 /// displayed folder again before reading headers or recording a recent world.
 pub fn open_picked(base: &Path, folder: &Path, progress: &Progress) -> Result<Update> {
@@ -202,10 +206,10 @@ pub fn open(path: PathBuf, progress: &Progress) -> Result<Update> {
 /// Re-index off the UI thread. Do not fall back to another dimension if
 /// the requested one has disappeared or moved since the last successful open.
 fn reload(previous: &World, progress: &Progress) -> Result<Update> {
-    let id = &previous.dimensions[previous.dimension].0;
-    let world = World::open_layers_tracked(
+    let world = World::reopen_layers(
         &previous.base,
-        Some(id),
+        previous.stored_dimension(),
+        Some(&previous.root),
         InputPaths::current(previous).paths(),
         progress,
     )?;
@@ -929,6 +933,25 @@ mod tests {
         assert_eq!(World::open(&source)?.count, world.count);
         Ok(())
     }
+    #[test]
+    fn reload_keeps_the_indexed_folder_when_a_second_layout_appears() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let base = temp.path().join("save");
+        let modern = base.join("dimensions/minecraft/the_nether");
+        std::fs::create_dir_all(modern.parent().unwrap())?;
+        fixture::generate(&modern, 1, false)?;
+        let world = World::open(&base)?;
+        fixture::generate(&base.join("DIM-1"), 1, false)?;
+        let Update::Reloaded(next, None) = reload(&world, &Progress::default())? else {
+            panic!()
+        };
+        assert_eq!(next.root, world.root);
+        assert_eq!(next.layers, world.layers);
+        std::fs::rename(&modern, base.join("offline"))?;
+        assert!(reload(&next, &Progress::default()).is_err());
+        Ok(())
+    }
+
     #[test]
     fn reload_tracks_region_and_dimension_changes_without_replacing_a_good_index_on_error()
     -> Result<()> {

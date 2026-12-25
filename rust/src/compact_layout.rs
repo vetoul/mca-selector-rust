@@ -158,7 +158,8 @@ fn help_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathBuf
         root.downcast::<Studio>().unwrap().update(cx, |s, cx| {
             s.recent.push(crate::recent::Recent {
                 path: dir,
-                dimension: world.dimensions[world.dimension].0.clone(),
+                dimension: world.stored_dimension().to_owned(),
+                folder: Some(world.root.clone()),
                 inputs: crate::input_paths::InputPaths::current(&world),
             });
             s.status = "Ready".into();
@@ -615,7 +616,8 @@ fn reset_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathBu
                 if s.recent.is_empty() {
                     s.recent.push(crate::recent::Recent {
                         path: folder.clone(),
-                        dimension: world.dimensions[world.dimension].0.clone(),
+                        dimension: world.stored_dimension().to_owned(),
+                        folder: Some(world.root.clone()),
                         inputs: crate::input_paths::InputPaths::current(&world),
                     });
                 }

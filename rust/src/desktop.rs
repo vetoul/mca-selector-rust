@@ -1057,13 +1057,7 @@ impl Studio {
             Action::OpenRecent(index) => {
                 if let Some(entry) = self.recent.get(index).cloned() {
                     self.start_scan(ScanKind::OPEN, move |progress| {
-                        jobs::open_layers(
-                            &entry.path,
-                            Some(&entry.dimension),
-                            &entry.inputs,
-                            None,
-                            progress,
-                        )
+                        jobs::open_recent(&entry, progress)
                     });
                 }
             }

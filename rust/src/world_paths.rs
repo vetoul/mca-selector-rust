@@ -44,8 +44,13 @@ fn open(
 ) -> anyhow::Result<World> {
     let mut inputs = InputPaths::current(world);
     *layer.field(&mut inputs) = dir;
-    let id = &world.dimensions[world.dimension].0;
-    World::open_layers_tracked(&world.base, Some(id), inputs.paths(), progress)
+    World::reopen_layers(
+        &world.base,
+        world.stored_dimension(),
+        Some(&world.root),
+        inputs.paths(),
+        progress,
+    )
 }
 
 fn updated(
@@ -250,6 +255,26 @@ mod tests {
             assert_eq!((app.count, app.undo.len()), (0, 0));
             app
         });
+    }
+
+    #[test]
+    fn changing_a_layer_stays_in_the_open_folder_after_a_layout_change() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let base = temp.path().join("save");
+        let modern = base.join("dimensions/minecraft/overworld");
+        std::fs::create_dir_all(modern.parent().unwrap())?;
+        fixture::generate(&modern, 1, false)?;
+        let world = World::open(&base)?;
+        let poi = temp.path().join("custom points");
+        fs::create_dir(&poi)?;
+        fs::create_dir(base.join("region"))?;
+        let selected = open(&world, Layer::Poi, Some(poi.clone()), &Progress::default())?;
+        assert_eq!(selected.root, world.root);
+        assert_eq!(selected.layers.region, world.layers.region);
+        assert_eq!(selected.layers.poi, poi.canonicalize()?);
+        fs::rename(modern.join("region"), modern.join("retired"))?;
+        assert!(open(&selected, Layer::Poi, None, &Progress::default()).is_err());
+        Ok(())
     }
 
     #[test]

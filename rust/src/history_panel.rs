@@ -42,7 +42,8 @@ impl Studio {
                                 .to_owned();
                             let current = self.world.as_ref().is_some_and(|w| {
                                 w.base == entry.path
-                                    && w.dimensions[w.dimension].0 == entry.dimension
+                                    && w.stored_dimension() == entry.dimension
+                                    && entry.folder.as_ref().is_none_or(|path| path == &w.root)
                                     && crate::input_paths::InputPaths::current(w) == entry.inputs
                             });
                             div()
