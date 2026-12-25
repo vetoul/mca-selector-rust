@@ -126,6 +126,8 @@ pub(crate) struct Fields {
     #[serde(rename = "status")]
     modern_status: Option<StatusTag>,
     pub Level: Option<Box<Fields>>,
+    #[serde(skip)]
+    fallback: bool,
 }
 
 impl Fields {
@@ -146,21 +148,11 @@ impl Fields {
         self.version_tag().numeric().unwrap_or(100)
     }
 
-    // Overlay totals decode DataVersion as i32 at both levels. Query
-    // predicates tolerate other types for layout inference. Never share
-    // totals for those inputs without the overlay's checked conversion.
+    // Only the name-based projection proves both time fields and the
+    // root version have the overlay's wire types. Serde also accepts
+    // positional structs, whose field order differs from Times.
     pub(crate) fn overlay_version(&self) -> Option<i32> {
-        if self.Level.as_ref().is_some_and(|level| {
-            level.Level.is_some()
-                || !matches!(level.DataVersion, Integer::Missing | Integer::Int(_))
-        }) {
-            return None;
-        }
-        match self.DataVersion {
-            Integer::Missing => Some(0),
-            Integer::Int(version) => Some(version),
-            _ => None,
-        }
+        (!self.fallback).then(|| self.DataVersion.exact().unwrap_or_default())
     }
 
     pub(crate) fn inhabited_time(&self) -> i64 {
@@ -208,7 +200,10 @@ impl Fields {
         let fields = match Self::project(&mut input, true)? {
             Some(fields) => fields,
             // Preserve checked conversions and duplicate field handling.
-            None => fastnbt::from_bytes(bytes)?,
+            None => Self {
+                fallback: true,
+                ..fastnbt::from_bytes(bytes)?
+            },
         };
         ensure!(
             !matches!(fields.generation_tag(), Some(StatusTag::Other)),
@@ -381,7 +376,13 @@ mod tests {
             let actual = Fields::read(&data);
             let expected = fastnbt::from_bytes::<Fields>(&data);
             assert_eq!(actual.is_ok(), expected.is_ok());
-            assert_eq!(actual.ok(), expected.ok());
+            assert_eq!(
+                actual.ok(),
+                expected.ok().map(|fields| Fields {
+                    fallback: true,
+                    ..fields
+                })
+            );
         }
         for key in [b"__fastnbt_byte_array".as_slice(), &[0xff]] {
             let mut raw = vec![10, 0, 0, 1, 0, key.len() as u8];

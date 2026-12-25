@@ -209,6 +209,23 @@ fn small_sums_reuse_only_requested_regions_across_a_file_swap() -> Result<()> {
 }
 
 #[test]
+fn positional_level_values_never_cross_between_filter_and_overlay_schemas() -> Result<()> {
+    let s = Session::new()?;
+    // Serde accepts a sequence as a struct. The first positional field
+    // is DataVersion for filters but InhabitedTime for the old sum reader.
+    let value = nbt!({"DataVersion":3465, "xPos":0, "zPos":0, "Level":[33i32, -7i32]});
+    region(&s.world, Region(0, 0), &[(0, value)])?;
+    assert!(s.compare("xPos = 0", None, 0)?.contains(0, 0));
+    for _ in 0..2 {
+        assert_eq!(s.total("InhabitedTime", None, 0)?, 33);
+        assert_eq!(s.total("LastUpdate", None, 0)?, -7);
+        assert_eq!(s.total("DataVersion", None, 0)?, 3465);
+    }
+    s.compare("xPos = 0", None, 1)?;
+    Ok(())
+}
+
+#[test]
 fn totals_honor_overlay_types_and_leave_filter_errors_visible() -> Result<()> {
     let s = Session::new()?;
     let wrong = nbt!({"DataVersion":"mod", "Level":{"xPos":1, "zPos":0, "InhabitedTime":5i64}});

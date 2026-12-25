@@ -31,8 +31,8 @@ impl Kind {
                 .chain_update(STATUS_NAMES.join("\0"))
         });
         let prefix = match self {
-            // Older rows predate the overlay's DataVersion type check.
-            Activity => Sha256::new().chain_update(b"inhabited-time-v2"),
+            // Older rows did not verify the overlay field layout.
+            Activity => Sha256::new().chain_update(b"inhabited-time-overlay-v2"),
             Status => STATUS.clone(),
         };
         prefix
