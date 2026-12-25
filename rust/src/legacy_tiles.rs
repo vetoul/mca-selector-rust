@@ -27,6 +27,8 @@ pub(crate) fn remap_state(source: u16, target: u16) -> Option<u16> {
     let metadata = match (source >> 4, target >> 4) {
         // The chest and trapped chest share the numeric-era chest record.
         (54, 146) | (146, 54) => facing,
+        // Dispensers and droppers share all six faces and the triggered bit.
+        (23, 158) | (158, 23) if facing & 7 < 6 => facing,
         // Lit and unlit furnaces have separate IDs but share their facing.
         (61 | 62, 61 | 62) | (63, 63) | (68, 68) => facing,
         // All 16 shulker box colors share the six direction values.

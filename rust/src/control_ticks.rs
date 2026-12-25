@@ -1,5 +1,5 @@
-//! A powered button or plate needs its scheduled release after a material
-//! change. Index only positions with saved block ticks. Verify the actual
+//! Keep scheduled releases and dispenser/dropper activations through a swap.
+//! Index only positions with saved block ticks. Verify the actual
 //! source block before redirecting a tick, even for simultaneous swaps.
 use super::{BlockChange, NumericRules, Point, States, Tags, Target, get, name};
 use crate::legacy;
@@ -12,10 +12,16 @@ enum Kind {
     Button,
     Plate,
     Weighted,
+    Device,
 }
 
 fn kind(id: &str) -> Option<Kind> {
-    if id.ends_with("_button") {
+    if matches!(
+        id.strip_prefix("minecraft:").unwrap_or(id),
+        "dispenser" | "dropper"
+    ) {
+        Some(Kind::Device)
+    } else if id.ends_with("_button") {
         Some(Kind::Button)
     } else if id.ends_with("_weighted_pressure_plate") {
         Some(Kind::Weighted)
@@ -38,6 +44,8 @@ enum Change {
 // Before flattening the registry used wooden_ instead of oak_.
 fn old_name(id: u16) -> Option<&'static str> {
     Some(match id {
+        23 => "dispenser",
+        158 => "dropper",
         70 => "stone_pressure_plate",
         72 => "wooden_pressure_plate",
         77 => "stone_button",
@@ -88,7 +96,10 @@ impl ControlTicks {
             for (&i, change) in slots {
                 let old = states.index(i)?;
                 if let Some((rule, _)) = rules[old]
-                    && rule.change == BlockChange::Material
+                    && matches!(
+                        rule.change,
+                        BlockChange::Material | BlockChange::Container(_)
+                    )
                     && rule.props.is_none()
                     && kind(&rule.name).is_some()
                     && let Some(from) = name(&states.palette[old])

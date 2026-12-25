@@ -87,11 +87,11 @@ pub(crate) use air_sections::clear_blocks;
 #[path = "block_change.rs"]
 mod block_change;
 use block_change::BlockChange;
-#[path = "chest_changes.rs"]
-mod chest_changes;
+#[path = "container_changes.rs"]
+mod container_changes;
 #[path = "control_ticks.rs"]
 mod control_ticks;
-use chest_changes::ChestChanges;
+use container_changes::ContainerChanges;
 
 struct Target {
     name: String,
@@ -260,7 +260,7 @@ struct Pending {
     control_ticks: control_ticks::ControlTicks,
     // Compatible changes keep the original block entity.
     preserve_entities: Affected,
-    chests: ChestChanges,
+    containers: ContainerChanges,
     affected: Affected,
     new_tiles: Vec<Value>,
     size: usize,
@@ -444,6 +444,9 @@ impl Replacements {
                 work.insert(tile, chunk, y, i)?;
             } else if compatible.is_some() {
                 preserve_entities[i / 64] |= 1 << (i % 64);
+                if let BlockChange::Container(kind) = target.change {
+                    work.containers.mark(y, i, kind, false, version);
+                }
             } else if let Some(kind) = variant {
                 if kind.keep_entity(stored) {
                     work.update_tiles.insert((y, i), kind);
@@ -560,10 +563,8 @@ impl Replacements {
                         | BlockChange::WallTorch { .. }
                 ) {
                     preserve_entities[i / 64] |= bit;
-                    if version >= 1624
-                        && let BlockChange::Chest { trapped } = rule.change
-                    {
-                        work.chests.mark(y, i, trapped, uniform);
+                    if let BlockChange::Container(kind) = rule.change {
+                        work.containers.mark(y, i, kind, uniform, version);
                     }
                 }
             }
@@ -917,7 +918,7 @@ impl Pending {
                     if matches!(key, "block_entities" | "TileEntities")
                         && self.preserve_entities.hit(chunk, x, y, z)
                     {
-                        self.chests.update(chunk, x, y, z, rec);
+                        self.containers.update(chunk, x, y, z, rec);
                         return true;
                     }
                     if key == "TileEntities"

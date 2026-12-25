@@ -1,6 +1,6 @@
 //! Block-state transitions for named palettes. Only known vanilla pairs
 //! share a block entity. A suffix alone cannot establish compatibility.
-use super::{Tags, Target, get, properties};
+use super::{Tags, Target, container_changes::Container, get, properties};
 use anyhow::{Context, Result, ensure};
 use fastnbt::Value;
 
@@ -46,7 +46,7 @@ pub(super) enum BlockChange {
     Material,
     Rail { plain: bool },
     WallTorch { redstone: bool },
-    Chest { trapped: bool },
+    Container(Container),
     Mount { wall: bool, hanging: bool },
     Replace,
 }
@@ -113,9 +113,17 @@ impl BlockChange {
             ("minecraft:water", "minecraft:lava") | ("minecraft:lava", "minecraft:water") => {
                 return Self::Material;
             }
-            ("minecraft:chest", "minecraft:trapped_chest") => return Self::Chest { trapped: true },
+            ("minecraft:chest", "minecraft:trapped_chest") => {
+                return Self::Container(Container::TrappedChest);
+            }
             ("minecraft:trapped_chest", "minecraft:chest") => {
-                return Self::Chest { trapped: false };
+                return Self::Container(Container::Chest);
+            }
+            ("minecraft:dispenser", "minecraft:dropper") => {
+                return Self::Container(Container::Dropper);
+            }
+            ("minecraft:dropper", "minecraft:dispenser") => {
+                return Self::Container(Container::Dispenser);
             }
             _ => {}
         }
@@ -254,7 +262,7 @@ impl BlockChange {
         }
         let Self::Mount { wall, hanging } = self else {
             return Ok(match self {
-                Self::Compatible | Self::Material | Self::Chest { .. } => {
+                Self::Compatible | Self::Material | Self::Container(_) => {
                     properties(original).cloned()
                 }
                 _ => None,
@@ -450,6 +458,9 @@ mod tests {
             ("minecraft:chest", "mod:trapped_chest"),
             ("minecraft:trapped_chest", "minecraft:ender_chest"),
             ("minecraft:barrel", "minecraft:chest"),
+            ("minecraft:dispenser", "mod:dropper"),
+            ("mod:dispenser", "minecraft:dropper"),
+            ("minecraft:dropper", "minecraft:hopper"),
             ("minecraft:oak_sign", "mod:oak_sign"),
             ("minecraft:unknown_sign", "minecraft:birch_sign"),
             ("minecraft:oak_sign", "minecraft:oak_hanging_sign"),
