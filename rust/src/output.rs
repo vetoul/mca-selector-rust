@@ -1,14 +1,12 @@
 //! Stage every output next to its final destination. A split export can
 //! span volumes, so finish and sync all layers before publishing any one.
 use crate::{
+    publish_directory,
     region::LAYERS,
     world::{Overrides, World},
 };
 use anyhow::{Context, Result, ensure};
-use std::{
-    fs,
-    path::{Component, Path, PathBuf},
-};
+use std::path::{Component, Path, PathBuf};
 use tempfile::TempDir;
 
 pub(crate) struct Output {
@@ -22,15 +20,6 @@ fn stage(parent: &Path) -> Result<TempDir> {
     Ok(tempfile::Builder::new()
         .prefix(".mca-stage-")
         .tempdir_in(parent)?)
-}
-
-fn publish(from: &Path, to: &Path) -> Result<()> {
-    ensure!(
-        !to.try_exists()?,
-        "destination appeared during operation: {}",
-        to.display()
-    );
-    fs::rename(from, to).with_context(|| format!("publishing {}", to.display()))
 }
 
 impl Output {
@@ -99,17 +88,17 @@ impl Output {
         let mut done = 0;
         let result = (|| {
             for (temp, dest) in &self.external {
-                publish(&temp.path().join("layer"), dest)?;
+                publish_directory(&temp.path().join("layer"), dest)?;
                 done += 1;
             }
-            publish(self.root.path(), &self.destination)
+            publish_directory(self.root.path(), &self.destination)
         })();
         if let Err(error) = result {
             // Multi-volume publication cannot be a single filesystem
             // transaction. Restore published layers if a later rename fails.
             let mut remaining = Vec::new();
             for (temp, dest) in self.external[..done].iter().rev() {
-                if fs::rename(dest, temp.path().join("layer")).is_err() {
+                if publish_directory(dest, &temp.path().join("layer")).is_err() {
                     remaining.push(dest.display().to_string());
                 }
             }
@@ -127,6 +116,7 @@ impl Output {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn destination_appearing_at_commit_restores_other_split_layers() -> Result<()> {

@@ -108,7 +108,6 @@ pub fn export_cache(
             }
             Ok(())
         })?;
-    ensure!(!output.try_exists()?, "Destination appeared during export");
-    fs::rename(stage.path(), output)?;
+    crate::publish_directory(stage.path(), output)?;
     Ok(regions.len() * levels.len())
 }

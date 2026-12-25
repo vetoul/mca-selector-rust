@@ -20,6 +20,8 @@ mod overlay_data;
 pub mod packing;
 mod palette_name;
 mod players;
+mod publish;
+pub use publish::publish_directory;
 pub mod query;
 pub mod region;
 pub mod relocate;
