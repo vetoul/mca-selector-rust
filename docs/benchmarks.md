@@ -10,17 +10,19 @@ Selection benchmarks use an empty application cache for each process by default.
 
 ## Filtering after a map render
 
-The default `InhabitedTime < 1200` filter can reuse values from newly rendered tiles on NTFS. In this test each program exported all 64 regions of a generated world to PNG, then ran the filter in a new process. The two launches shared a fresh application cache. Areas that have never been rendered still require a scan.
+On NTFS the default `InhabitedTime < 1200` filter can reuse values from rendered map tiles. Each CLI exported 64 generated regions as a PNG, then ran the filter in a second process. The two launches shared a fresh application cache. Areas that have never been rendered still require a scan.
 
-| Windows CLI | Render | First filter | Both launches | Filter peak | Filter reads |
-|---|---:|---:|---:|---:|---:|
-| [Rust with activity data](https://github.com/vetoul/mca-selector-rust/commit/b2dae9e4a7503dfb7feb9ef94356f17ad9f82d76) | 4,054 ms | 64.5 ms | 4,124 ms | 7.53 MiB | 0.11 MiB |
-| [Previous Rust](https://github.com/vetoul/mca-selector-rust/commit/99d40f88e5cd9370c0f4fec3e321dd4dd775128b) | 3,606 ms | 521.7 ms | 4,121 ms | 7.62 MiB | 256.79 MiB |
-| Java 2.9 | 44,019 ms | 5,220.2 ms | 48,947 ms | 613.84 MiB | 21.13 MiB |
+| Windows CLI | Render | First filter | Both launches | Render peak | Filter peak | Filter reads |
+|---|---:|---:|---:|---:|---:|---:|
+| [Rust with the updated renderer](https://github.com/vetoul/mca-selector-rust/commit/586aa8bce790ec0966b84ba532a6f0807600eb62) | 2,284 ms | 73.3 ms | 2,367 ms | 24.67 MiB | 7.51 MiB | 0.11 MiB |
+| [Rust before both changes](https://github.com/vetoul/mca-selector-rust/commit/99d40f88e5cd9370c0f4fec3e321dd4dd775128b) | 3,961 ms | 533.0 ms | 4,848 ms | 24.61 MiB | 7.62 MiB | 256.79 MiB |
+| Java 2.9 | 46,346 ms | 5,275.4 ms | 51,738 ms | 846.63 MiB | 607.84 MiB | 21.13 MiB |
 
-Medians of six rounds after one warmup, one per launch order, with one processing worker and one writer. The combined column uses the sum of the two times for each pair. All 21 maps matched at 4,096 × 4,096 pixels. All 21 selections matched the 6,562 expected slots out of 65,536. The source files retained their hashes and timestamps. Activity data added 76 KiB to the SQLite file, including page overhead.
+Medians of six rounds after one warmup on the same Windows PC, with all six launch orders, one processing worker and one writer. The combined column uses the sum of the two times for each pair. All 21 maps matched at 4,096 × 4,096 pixels. All 21 selections matched the 6,562 expected slots out of 65,536. Input hashes and timestamps stayed unchanged. Activity data added 76 KiB to SQLite, including page overhead.
 
-The filter improved consistently. The full PNG workflow did not. Rust render times ranged from 3.37 to 11.52 seconds in the new build and 3.37 to 7.48 seconds previously. In a separate eight-pair run with both programs restricted to the same two logical processors, median PNG export plus selection rose from 3.85 to 4.42 seconds. Replacing PNG export with `-m cache` in another eight pairs reduced the combined time from 3.67 to 3.37 seconds. Median process CPU time for generating tiles rose from 2.844 to 2.859 seconds. All 18 additional PNGs matched byte for byte and all 36 selections matched, including warmups.
+[Storing activity alone](https://github.com/vetoul/mca-selector-rust/blob/887f60538a44836cd9b606d6c26ca3184f51aba5/docs/benchmarks.md#filtering-after-a-map-render) sped up the filter but gave mixed results for the full workflow. To isolate the renderer, we also ran eight alternating pairs with activity enabled in both Rust builds and the same two logical processors available. Median PNG export fell from 3.29 to 2.51 seconds and median process CPU time fell from 3.11 to 2.15 seconds. The new renderer was faster in seven pairs. Its slowest export took 7.03 seconds, versus 3.77 seconds for the earlier renderer. All 18 additional maps and selections matched, including warmups.
+
+The [renderer](https://github.com/vetoul/conic-worldmap/commit/431b83217807791d998e84ff0b5554b0630e5877) skips transparent blocks in packed surface rows and indexes legacy block colors by numeric ID. The benefit depends on terrain and zoom. Both Windows executables matched Java across [72 maps](testing.md#public-anvil-fixtures) from Minecraft 1.8.9 through 1.21.1.
 
 To reproduce the three-program comparison, generate `target/terrain8` with `-m fixture --terrain --side 8`. Set the executable and Java paths, then run in PowerShell 7 with FFmpeg and FFprobe on PATH.
 
