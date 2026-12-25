@@ -8,6 +8,32 @@ The current `benchmark.ps1` passes both `-Threads` and `-WriteThreads` to each p
 
 Selection benchmarks use an empty application cache for each process by default. Add `-ReuseQueryCache` for repeated searches. Each program then keeps its own private cache across runs. Compare the first launch in `warmup.csv` with the later launches in `runs.csv`. Neither mode clears the Windows file cache.
 
+## First search on sparse terrain
+
+The [new Windows CLI](https://github.com/vetoul/mca-selector-rust/commit/70d545b5f7373441b31aeaa6ef24380b3d5b0e9d) opened each region once to check its header and read the selected chunks. With one chunk in each of 2,048 files, it used 2,048 fewer read calls and took 20% less time at the median than the [previous CLI](https://github.com/vetoul/mca-selector-rust/commit/782bece2598cba73b7f9500fe6baba7ef758661c). Both Rust builds checked the stored coordinates.
+
+| Windows CLI | Median time | Peak memory | Read calls | Data read |
+|---|---:|---:|---:|---:|
+| Rust, single pass | 325 ms | 9.86 MiB | 4,352 | 24.98 MiB |
+| Rust, previous | 406 ms | 10.00 MiB | 6,400 | 32.98 MiB |
+| Java 2.9 | 2,689 ms | 314.95 MiB | 3,608 | 21.13 MiB |
+
+These are medians from two sets of six timed rounds on the same Windows PC, with one warmup per set, all six launch orders, one worker, one writer and a fresh application cache for every launch. The new CLI beat the previous one in 11 of 12 rounds. Its slowest run took 2,661 ms, compared with 291–420 ms for the others. All 42 CSVs matched the 1,344 expected coordinates. The input hashes and timestamps stayed unchanged.
+
+The benefit was smaller on dense terrain. In ten alternating pairs, a first-row or first-column search on 65,536 chunks went from 498 to 474 ms on detailed terrain and from 312 to 317 ms on flat terrain. [Java can still win on large, cold coordinate searches](#location-and-stored-coordinates-after-preview-22).
+
+To reproduce the sparse comparison with PowerShell 7 and JDK 24, use new output paths and allow about 17 GiB for the generated source world. Run the last command twice.
+
+```powershell
+& $before -m fixture --side 64 -o target/scale64
+$points = foreach ($x in -32..31) {
+    foreach ($z in -16..15) { "$x;$z;$($x*32+10);$($z*32+10)" }
+}
+$points | Set-Content -Encoding utf8 target/one.csv
+& $before -m export -w target/scale64 -s target/one.csv -o target/sparse
+./scripts/benchmark.ps1 -World target/sparse -Rust $after -BaselineRust $before -Jar $jar -Threads 1 -WriteThreads 1 -Runs 6 -Query 'xPos >= -512 AND zPos < 384'
+```
+
 ## Searching by location, then by activity
 
 On 65,536 generated terrain chunks, the [Windows development build](https://github.com/vetoul/mca-selector-rust/commit/782bece2598cba73b7f9500fe6baba7ef758661c) took 45% less time than [Preview 23](https://github.com/vetoul/mca-selector-rust/releases/tag/v0.1.0-preview.23) for the two searches together. The first search checked stored coordinates and kept the activity values it had already read. The second process could then filter by activity without reading those chunks again.
