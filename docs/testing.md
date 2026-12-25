@@ -228,6 +228,10 @@ This samples every seventh region slot. All ten totals agree for 2,352 island ch
 
 ## Imports and split worlds
 
+Run `python scripts/benchmark_mob_links.py CLI JAR results.csv` with nbtlib, NumPy and the original 2.9 JAR. The test imports 4,096 generated chunks without moving them. It checks 8,192 new mob IDs and 16,384 links, including links across region boundaries. After restoring the original IDs and targets, the Rust output must match the decompressed input byte for byte. Legacy and nested references use the full remapper. Run `cargo test --locked --lib identity_patch` to check fallback and truncated inputs.
+
+Add `--previous OLDER_CLI` for a three-way comparison or `--terrain ASSETS` for a separate 1,024-chunk test with terrain from the [pinned rust-anvil sample](https://github.com/wurstmineberg/rust-anvil/tree/8e76a37d0bf1e804b7d1cd1ef5ebca0abc56daba/assets). Use a new CSV path each time. Round zero is a warmup. The six timed rounds rotate launch order and use one worker and one writer. Verification runs outside the timer. Compare the stale link counts alongside the times.
+
 Run `cargo test --release --locked --test placement` for a comparison with a per-chunk implementation across all 1,024 within-region offsets, inverted masks, clipped destinations and both overwrite modes. On Windows, `cargo test --release --locked --bin mca-selector placement_ignores_superseded_counts -- --ignored` changes the offset and destination selection while a count of 4,194,304 source chunks is in flight. Only the latest result can enable saving.
 
 The [shifted import benchmark](benchmarks.md#shifted-imports-after-preview-18) checks slot locations, timestamps and NBT independently. `cargo test --release --locked --lib terrain_position` checks byte preservation for simple horizontal moves, fallback for complex records and rejection of truncated input before either coordinate is changed.
