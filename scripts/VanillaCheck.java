@@ -1,6 +1,8 @@
 // Optional integration test using a local Java Edition client.
 // The Python runner supplies only disposable fixture copies. No game UI,
 // world session, login or server is started.
+import com.mojang.datafixers.DSL;
+import com.mojang.serialization.Dynamic;
 import com.mojang.serialization.Lifecycle;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -33,9 +35,12 @@ import net.minecraft.server.packs.PackType;
 import net.minecraft.server.packs.repository.ServerPacksSource;
 import net.minecraft.server.packs.resources.MultiPackResourceManager;
 import net.minecraft.tags.TagLoader;
+import net.minecraft.util.ProblemReporter;
 import net.minecraft.util.Util;
 import net.minecraft.util.datafix.DataFixTypes;
 import net.minecraft.util.datafix.DataFixers;
+import net.minecraft.util.datafix.fixes.References;
+import net.minecraft.world.entity.EntityReference;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.ai.Brain;
 import net.minecraft.world.entity.ai.memory.ExpirableValue;
@@ -71,6 +76,7 @@ import net.minecraft.world.level.chunk.storage.RegionStorageInfo;
 import net.minecraft.world.level.chunk.storage.SerializableChunkData;
 import net.minecraft.world.level.gameevent.vibrations.VibrationSystem;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.storage.TagValueInput;
 import net.minecraft.world.phys.Vec3;
 
 class VanillaCheck {
@@ -661,6 +667,60 @@ class VanillaCheck {
         check(scores.isEmpty(), scores);
     }
 
+    private void verifyTarget(CompoundTag tag, Block block, BlockPos pos, String field, UUID expected) {
+        var state = block.defaultBlockState();
+        check(tag.getInt("x").orElseThrow() == pos.getX() && tag.getInt("y").orElseThrow() == pos.getY()
+                && tag.getInt("z").orElseThrow() == pos.getZ(), tag);
+        var entity = BlockEntity.loadStatic(pos, state, tag, lookup);
+        check(entity != null && entity.getType().isValid(state), tag);
+        var saved = entity.saveWithFullMetadata(lookup);
+        check(saved.read(field, UUIDUtil.CODEC).orElseThrow().equals(expected), saved);
+    }
+
+    private static CompoundTag upgradeTarget(DSL.TypeReference type, CompoundTag tag, int version) {
+        var current = SharedConstants.getCurrentVersion().dataVersion().version();
+        return DataFixers.getDataFixer().update(type, new Dynamic<>(NbtOps.INSTANCE, tag), version, current)
+                .getValue().asCompound().orElseThrow();
+    }
+
+    private void verifyTargets() throws IOException {
+        for (String name : List.of("stationary", "shifted")) {
+            Path root = Path.of("targets", name);
+            var heart = name.equals("stationary") ? new BlockPos(61, 93, 122) : new BlockPos(93, 93, 74);
+            var conduit = heart.below(33);
+            var actors = NbtIo.readCompressed(root.resolve("entities.dat"), NbtAccounter.create(1 << 20))
+                    .getList("Entities").orElseThrow();
+            var tiles = NbtIo.readCompressed(root.resolve("region.dat"), NbtAccounter.create(1 << 20))
+                    .getList("block_entities").orElseThrow();
+            var creaking = actors.getCompound(0).orElseThrow();
+            var drowned = actors.getCompound(1).orElseThrow();
+            var a = creaking.read("UUID", UUIDUtil.CODEC).orElseThrow();
+            var b = drowned.read("UUID", UUIDUtil.CODEC).orElseThrow();
+            check(!a.equals(b) && !a.equals(new UUID(1, 2)) && !b.equals(new UUID(3, 4)), actors);
+            check(creaking.read("home_pos", BlockPos.CODEC).orElseThrow().equals(heart), creaking);
+            verifyTarget(tiles.getCompound(0).orElseThrow(), Blocks.CREAKING_HEART, heart, "creaking", a);
+            verifyTarget(tiles.getCompound(1).orElseThrow(), Blocks.CONDUIT, conduit, "Target", b);
+            var first = TagValueInput.create(ProblemReporter.DISCARDING, lookup, creaking);
+            var second = TagValueInput.create(ProblemReporter.DISCARDING, lookup, drowned);
+            check(EntityReference.read(first, "last_hurt_by_mob").getUUID().equals(b), creaking);
+            check(EntityReference.read(second, "last_hurt_by_mob").getUUID().equals(a), drowned);
+            check(EntityReference.read(first, "last_hurt_by_player").getUUID().equals(new UUID(5, 6)), creaking);
+            check(creaking.getInt("ticks_since_last_hurt_by_mob").orElseThrow() == 17, creaking);
+
+            var old = NbtIo.readCompressed(root.resolve("legacy.dat"), NbtAccounter.create(1 << 20));
+            int version = old.getInt("DataVersion").orElseThrow();
+            var level = old.getCompound("Level").orElseThrow();
+            var mob = upgradeTarget(References.ENTITY,
+                    level.getList("Entities").orElseThrow().getCompound(0).orElseThrow(), version);
+            var tile = upgradeTarget(References.BLOCK_ENTITY,
+                    level.getList("TileEntities").orElseThrow().getCompound(0).orElseThrow(), version);
+            var id = mob.read("UUID", UUIDUtil.CODEC).orElseThrow();
+            check(!id.equals(new UUID(-1, 2)), mob);
+            verifyTarget(tile, Blocks.CONDUIT, conduit, "Target", id);
+            System.out.println("Minecraft reloaded " + name + " creaking heart, modern and legacy conduit targets and combat links");
+        }
+    }
+
     private void verifyListeners(Path root, Vec3 expected) throws IOException {
         var ops = lookup.createSerializationContext(NbtOps.INSTANCE);
         var actors = NbtIo.readCompressed(root.resolve("entities.dat"), NbtAccounter.create(1 << 20))
@@ -765,6 +825,8 @@ class VanillaCheck {
                         Blocks.DAMAGED_ANVIL, Blocks.ANVIL));
                 return;
             }
+            test.verifyTargets();
+            if (args.length == 1 && args[0].equals("--entity-links")) return;
             String player = "00000000-0000-0002-0000-000000000003.dat";
             upgrade(DataFixTypes.PLAYER, Path.of("old/playerdata").resolve(player),
                     Path.of("upgraded/players/data").resolve(player));

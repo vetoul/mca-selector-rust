@@ -230,6 +230,44 @@ def saved_memories(pos, actor, outside):
     ]
 
 
+def generate_targets(root, exe, version):
+    """Keep the two sides of a creaking link and a conduit target in separate layers."""
+    creaking = nbt.IntArray([0, 1, 0, 2])
+    drowned = nbt.IntArray([0, 3, 0, 4])
+    player = nbt.IntArray([0, 5, 0, 6])
+    actor = nbt.Compound(id=nbt.String("minecraft:creaking"), UUID=creaking,
+                         Pos=nbt.List[nbt.Double]([62.5, 93., 122.5]),
+                         home_pos=nbt.IntArray([61, 93, 122]), last_hurt_by_mob=drowned,
+                         ticks_since_last_hurt_by_mob=nbt.Int(17), last_hurt_by_player=player)
+    target = nbt.Compound(id=nbt.String("minecraft:drowned"), UUID=drowned,
+                          Pos=nbt.List[nbt.Double]([62.5, 60., 122.5]), last_hurt_by_mob=creaking)
+    heart = nbt.Compound(id=nbt.String("minecraft:creaking_heart"), creaking=creaking,
+                         x=nbt.Int(61), y=nbt.Int(93), z=nbt.Int(122))
+    conduit = nbt.Compound(id=nbt.String("minecraft:conduit"), Target=drowned,
+                           x=nbt.Int(61), y=nbt.Int(60), z=nbt.Int(122))
+    level = terrain(*START)
+    level["DataVersion"] = nbt.Int(DATA_VERSIONS[version])
+    level["block_entities"] = nbt.List([heart, conduit])
+    mobs = nbt.File({"DataVersion": level["DataVersion"], "Position": nbt.IntArray(START),
+                     "Entities": nbt.List([actor, target])})
+
+    # Before 1.16, the same ID used two different pairs of long tags.
+    old_target = nbt.Compound(id=target["id"], Pos=target["Pos"], UUIDMost=nbt.Long(-1), UUIDLeast=nbt.Long(2))
+    old_site = nbt.Compound({k: v for k, v in conduit.items() if k != "Target"})
+    old_site["target_uuid"] = nbt.Compound(M=old_target["UUIDMost"], L=old_target["UUIDLeast"])
+    old = nbt.File({"DataVersion": nbt.Int(2230), "Level": nbt.Compound(
+        xPos=nbt.Int(START[0]), zPos=nbt.Int(START[1]), Entities=nbt.List([old_target]),
+        TileEntities=nbt.List([old_site]))})
+
+    for name, offset in [("stationary", (0, 0)), ("shifted", (2, -3))]:
+        case = root / "targets" / name
+        result = import_records(case, exe, {"region": level, "entities": mobs}, offset)
+        for layer, record in result.items():
+            record.save(case / f"{layer}.dat", gzipped=True)
+        legacy = import_records(case / "legacy", exe, {"region": old}, offset)
+        legacy["region"].save(case / "legacy.dat", gzipped=True)
+
+
 def generate_listeners(root, exe):
     """Link saved memories and block entities to an actor in the entity layer."""
     actor = nbt.IntArray([0, 1, 0, 2])
@@ -761,6 +799,9 @@ def verify(args):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         client = args.minecraft / "versions" / args.version / (args.version + ".jar")
+        if args.entity_links:
+            generate_targets(root, args.exe.resolve(), args.version)
+            return run_client(root, [*command, "--entity-links"])
         if args.biome_upgrades:
             cases = generate_biome_upgrades(root, args.exe.resolve(), args.version, args.biome_upgrades)
             run_client(root, [*command, "--biome-upgrades"])
@@ -783,6 +824,7 @@ def verify(args):
         player = generate_player(root)
         generate_entities(root, args.exe.resolve())
         generate_listeners(root, args.exe.resolve())
+        generate_targets(root, args.exe.resolve(), args.version)
         generate_grids(root, args.exe.resolve(), args.version)
         samples = [generate(root, args.exe.resolve(), shulkers, v) for v in (1343, 2230, 2730, 3465)]
         samples += [generate(root, args.exe.resolve(), chests, v) for v in (1343, 1519, 1631, 2230, 2730, 3465, 4189)]
@@ -814,6 +856,7 @@ if __name__ == "__main__":
     parser.add_argument("exe", type=Path)
     parser.add_argument("minecraft", type=Path, help="Game folder containing versions and libraries")
     fixture = parser.add_mutually_exclusive_group()
+    fixture.add_argument("--entity-links", action="store_true", help="Load and resave copied mob targets in Minecraft")
     fixture.add_argument("--biome-upgrades", type=Path, help="Compare pinned numeric registries with game upgrades")
     fixture.add_argument("--biome-names", action="store_true", help="Load each vanilla biome after an edit")
     fixture.add_argument("--chunk-status", action="store_true", help="Check status edits against the game's registry")
