@@ -529,6 +529,85 @@ fn rendered_terrain_reuses_only_checked_slots_beside_misplaced_or_external_chunk
 }
 
 #[test]
+fn stored_activity_rechecks_misplaced_and_external_neighbors() -> Result<()> {
+    let s = Session::new()?;
+    let dir = s.world.join("region");
+    fs::create_dir_all(&dir)?;
+    let mut writer = Writer::create(&dir.join("r.0.0.mca"))?;
+    writer.push(0, 3, &encode(&fastnbt::to_bytes(&chunk(0, 0))?)?)?;
+    // A wrong position and a live external file are both outside the proof.
+    writer.push(1, 3, &encode(&fastnbt::to_bytes(&chunk(-2, 0))?)?)?;
+    writer.push(2, 3, &[0, 0, 0, 1, 131])?;
+    writer.finish()?;
+    let external = dir.join("c.2.0.mcc");
+    fs::write(&external, fastnbt::to_bytes(&chunk(2, 0))?)?;
+    let expr = "InhabitedTime >= 100 AND xPos < 3";
+    let first = s.compare(expr, None, 0)?;
+    assert!(first.contains(0, 0) && first.contains(1, 0) && first.contains(2, 0));
+    let changed = nbt!({"DataVersion":3465, "xPos":2, "zPos":0, "InhabitedTime":7i64});
+    fs::write(&external, fastnbt::to_bytes(&changed)?)?;
+    let after = s.compare(expr, None, 1)?;
+    assert!(after.contains(0, 0) && after.contains(1, 0) && !after.contains(2, 0));
+    let again = s.compare("InhabitedTime >= 100 AND xPos < 0", None, 1)?;
+    assert!(!again.contains(0, 0) && again.contains(1, 0) && !again.contains(2, 0));
+    Ok(())
+}
+
+#[test]
+fn activity_scans_reuse_values_across_launches_and_repair_only_complete_rows() -> Result<()> {
+    let s = Session::new()?;
+    let west = Region(-1, 0);
+    let east = Region(0, 0);
+    let ticks = |x: i32, time: i64| {
+        nbt!({
+            "DataVersion": 3465, "xPos": x, "zPos": 0, "InhabitedTime": time
+        })
+    };
+    region(
+        &s.world,
+        west,
+        &[(0, ticks(-32, -5)), (1, ticks(-31, i64::MAX))],
+    )?;
+    let file = region(&s.world, east, &[(0, chunk(0, 0)), (1, ticks(1, 6000))])?;
+    let mut limit = Selection::default();
+    limit.set(-32, 0, true);
+    limit.set_mask(east, mca_selector::selection::Mask::FULL);
+    let query = "InhabitedTime < 1200";
+    s.compare(query, Some(&limit), 0)?;
+    let db = Connection::open(&s.db)?;
+    let rows = || -> Result<i64> {
+        Ok(db.query_row(
+            "SELECT count(*) FROM coordinate_checks WHERE activity IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )?)
+    };
+    assert_eq!(rows()?, 1);
+    let first = s.compare(query, None, 1)?;
+    assert!(first.contains(-32, 0) && first.contains(0, 0));
+    assert!(!first.contains(-31, 0) && !first.contains(1, 0));
+    assert_eq!(rows()?, 2);
+    let hits = s.compare("InhabitedTime > 5000 AND xPos < 1", None, 2)?;
+    assert!(hits.contains(-31, 0) && !hits.contains(1, 0));
+    s.assert_headers(2)?;
+
+    // Each new process validates the file stamp and the cached bytes.
+    db.execute_batch("UPDATE coordinate_checks SET activity=x'00' WHERE x=0")?;
+    assert_eq!(s.compare(query, None, 1)?, first);
+    assert_eq!(s.compare(query, None, 2)?, first);
+    let replacement = region(
+        &s.temp.path().join("new"),
+        east,
+        &[(0, ticks(0, 7000)), (1, chunk(1, 0))],
+    )?;
+    fs::copy(replacement, file)?;
+    let changed = s.compare(query, None, 1)?;
+    assert!(!changed.contains(0, 0) && changed.contains(1, 0));
+    assert_eq!(s.compare(query, None, 2)?, changed);
+    Ok(())
+}
+
+#[test]
 fn rendered_activity_survives_sparse_limits_and_rejects_damaged_or_stale_rows() -> Result<()> {
     use mca_selector::tiles::{Display, Tiles};
     let s = Session::new()?;
@@ -559,9 +638,15 @@ fn rendered_activity_survives_sparse_limits_and_rejects_damaged_or_stale_rows() 
     let reference = s.compare(expr, None, 0)?;
     assert!(reference.contains(-32, 0) && reference.contains(-1, 31));
     assert!(!reference.contains(-1, 0) && !reference.contains(1, 31));
+    assert_eq!(s.compare(expr, None, 2)?, reference);
+    // The filter itself repopulates complete rows. Clear them to exercise
+    // tile-only learning independently, including the old schema.
+    Connection::open(&s.db)?.execute_batch("ALTER TABLE coordinate_checks DROP COLUMN activity")?;
     let tiles = Tiles::open(&s.world, &s.db, Display::default())?;
     tiles.preview_at(a, None, 16)?;
     assert_eq!(s.compare(expr, None, 1)?, reference);
+    Connection::open(&s.db)?
+        .execute_batch("UPDATE coordinate_checks SET activity=NULL WHERE x=0")?;
     tiles.preview_at(b, None, 16)?;
     assert_eq!(s.compare(expr, None, 2)?, reference);
     s.assert_headers(2)?;
@@ -583,7 +668,11 @@ fn rendered_activity_survives_sparse_limits_and_rejects_damaged_or_stale_rows() 
     let db = Connection::open(&s.db)?;
     db.execute_batch("UPDATE coordinate_checks SET activity=(SELECT activity FROM coordinate_checks WHERE x=0) WHERE x=-1")?;
     assert_eq!(s.compare(expr, None, 1)?, reference);
+    // The last query repaired the transplanted row. Damage the other
+    // one, then both, and check that valid rows keep being used.
     db.execute_batch("UPDATE coordinate_checks SET activity=substr(activity,1,33) WHERE x=0")?;
+    assert_eq!(s.compare(expr, None, 1)?, reference);
+    db.execute_batch("UPDATE coordinate_checks SET activity=substr(activity,1,33)")?;
     assert_eq!(s.compare(expr, None, 0)?, reference);
     // Activity corruption must leave the independent coordinate check intact.
     s.compare("xPos < 1", None, 2)?;
@@ -761,9 +850,12 @@ fn corrupted_or_locked_database_is_a_cache_miss() -> Result<()> {
     // A read-only connection can reuse the valid entry but the attempted
     // repair cannot acquire a write lock and must leave both rows alone.
     s.compare("zPos = 0", None, 1)?;
+    s.compare("InhabitedTime < 1200", None, 0)?;
     conn.execute_batch("ROLLBACK")?;
     s.compare("zPos = 0", None, 1)?;
     s.compare("zPos = 0", None, 2)?;
+    s.compare("InhabitedTime < 1200", None, 0)?;
+    s.compare("InhabitedTime < 1200", None, 2)?;
     drop(conn);
     fs::write(&s.db, b"damaged database")?;
     s.compare("xPos = 32", None, 0)?;
@@ -779,17 +871,21 @@ fn failed_scan_cannot_publish_a_partially_verified_batch() -> Result<()> {
     writer.push(0, 7, &[0, 0, 0, 3, 2, 0, 0])?;
     writer.finish()?;
     let output = s.temp.path().join("bad.csv");
-    assert!(
-        !s.cli("select")
-            .args(["-q", "xPos >= 0", "-o"])
-            .arg(&output)
-            .output()?
-            .status
-            .success()
-    );
-    assert!(!output.exists());
+    for query in ["xPos >= 0", "InhabitedTime < 1200"] {
+        assert!(
+            !s.cli("select")
+                .args(["-q", query, "-o"])
+                .arg(&output)
+                .output()?
+                .status
+                .success()
+        );
+        assert!(!output.exists());
+    }
     fs::remove_file(bad)?;
     s.compare("xPos >= 0", None, 0)?;
     s.compare("xPos >= 0", None, 1)?;
+    s.compare("InhabitedTime < 1200", None, 0)?;
+    s.compare("InhabitedTime < 1200", None, 1)?;
     Ok(())
 }

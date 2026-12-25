@@ -1,5 +1,5 @@
 //! Remember which occupied slots agree with their stored xPos and zPos.
-//! Map renders also contribute an optional compressed InhabitedTime column.
+//! Map renders and complete activity scans share compressed InhabitedTime rows.
 //! Re-evaluate the current expression every time. Cache misses cost a scan.
 use super::{Expr, Fields, Mask, Phase, Test, activity, index};
 use crate::{
@@ -196,7 +196,7 @@ impl Layout {
             &check.token,
             (!check.exceptions.is_empty()).then_some(&check.exceptions),
         );
-        let activity = activity::encode(&token, &check.activity);
+        let activity = activity::pack(&check.activity).map(|row| activity::bind(&token, &row));
         let tx = db.unchecked_transaction()?;
         tx.prepare_cached(INSERT)?.execute(params![
             self.key,
@@ -259,13 +259,20 @@ impl Verified {
 struct Learned {
     pos: Region,
     exceptions: Option<Box<Mask>>,
+    activity: Option<Box<[u8]>>,
+}
+
+#[derive(Default)]
+struct Pending {
+    rows: Vec<Learned>,
+    activity_bytes: usize,
 }
 
 pub(super) struct Checks {
     db: PathBuf,
     layout: Layout,
     known: Verified,
-    learned: Mutex<Vec<Learned>>,
+    learned: Mutex<Pending>,
     coverage: Coverage,
     last: Option<Region>,
 }
@@ -502,20 +509,40 @@ impl Checks {
         })
     }
 
-    pub(super) fn remember(&self, pos: Region, occupied: &Mask, exceptions: &Mask) {
-        if exceptions == occupied
-            || self.last.is_some_and(|last| pos > last)
-            || self.known.positions.contains(&pos)
-        {
+    pub(super) fn remember(
+        &self,
+        pos: Region,
+        occupied: &Mask,
+        exceptions: &Mask,
+        activity: Option<&index::Row>,
+    ) {
+        if exceptions == occupied || self.last.is_some_and(|last| pos > last) {
             return;
         }
-        let mut learned = self.learned.lock().unwrap_or_else(|e| e.into_inner());
-        if learned.len() < MAX_ROWS {
-            learned.push(Learned {
-                pos,
-                exceptions: (!exceptions.is_empty()).then(|| Box::new(*exceptions)),
-            });
+        // A layout learned by earlier builds or a coordinate-only query
+        // can still lack activity. Pack outside the lock on the scan worker.
+        let packed = activity.and_then(activity::pack);
+        let known = self.known.positions.contains(&pos);
+        if packed.is_none() && known {
+            return;
         }
+        let mut pending = self.learned.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.rows.len() >= MAX_ROWS {
+            return;
+        }
+        let packed = packed.filter(|data| {
+            self.known
+                .activity
+                .reserve(&mut pending.activity_bytes, data)
+        });
+        if packed.is_none() && known {
+            return;
+        }
+        pending.rows.push(Learned {
+            pos,
+            exceptions: (!exceptions.is_empty()).then(|| Box::new(*exceptions)),
+            activity: packed,
+        });
     }
 
     /// Only called after the whole query and the final revision check succeed.
@@ -524,6 +551,7 @@ impl Checks {
         let pending = std::mem::take(self.learned.get_mut().unwrap_or_else(|e| e.into_inner()));
         // File metadata lookups must not hold the tile cache's write lock.
         let prepared = pending
+            .rows
             .into_iter()
             .filter_map(|row| self.token(world, row.pos).map(|token| (row, token)))
             .collect::<Vec<_>>();
@@ -538,15 +566,32 @@ impl Checks {
         schema(&tx)?;
         {
             let mut insert = tx.prepare(INSERT)?;
-            for (Learned { pos, exceptions }, token) in prepared {
-                insert.execute(params![
-                    self.layout.key,
-                    pos.0,
-                    pos.1,
-                    encode(&token, exceptions.as_deref()).as_ref(),
-                    slots(&world.regions[&pos]),
-                    rusqlite::types::Null
-                ])?;
+            let mut fill = tx.prepare(
+                "UPDATE coordinate_checks SET activity=?1 WHERE world=?2 AND x=?3 AND z=?4 AND token=?5"
+            )?;
+            for (row, base) in prepared {
+                let pos = row.pos;
+                let token = encode(&base, row.exceptions.as_deref());
+                let activity = row.activity.map(|data| activity::bind(&token, &data));
+                if self.known.positions.contains(&pos) {
+                    // Avoid aging out unrelated regions on a column upgrade.
+                    fill.execute(params![
+                        activity,
+                        self.layout.key,
+                        pos.0,
+                        pos.1,
+                        token.as_ref()
+                    ])?;
+                } else {
+                    insert.execute(params![
+                        self.layout.key,
+                        pos.0,
+                        pos.1,
+                        token.as_ref(),
+                        slots(&world.regions[&pos]),
+                        activity
+                    ])?;
+                }
             }
         }
         trim(&tx)?;

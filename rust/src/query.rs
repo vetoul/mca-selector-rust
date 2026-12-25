@@ -1147,6 +1147,11 @@ impl Query {
                     && !n.timestamps
                     && !n.method;
                 if metadata {
+                    // Only a complete activity scan can seed a reusable column.
+                    // A cached hit or a partial selection can leave gaps.
+                    let mut ticks = (check_axes
+                        && coordinates.as_ref().is_some_and(|c| c.uses_activity()))
+                    .then(|| Box::new([0i64; 1024]));
                     let mut rec = Record::empty(world, 0, 0);
                     for i in file.scan_order(pending) {
                         check()?;
@@ -1158,6 +1163,8 @@ impl Query {
                         rec.fields = Fields::read(bytes)?;
                         if check_axes && !coordinates::agrees(&rec.fields, method, x, z) {
                             exceptions.set(i, true);
+                        } else if let Some(row) = &mut ticks {
+                            row[i] = rec.fields.inhabited_time();
                         }
                         if let Some(rows) = &mut values {
                             rows.record(i, &rec);
@@ -1171,7 +1178,7 @@ impl Query {
                         }
                     }
                     if check_axes && let Some(cache) = &coordinates {
-                        cache.remember(pos, &mask, &exceptions);
+                        cache.remember(pos, &mask, &exceptions, ticks.as_deref());
                     }
                     if let (Some(index), Some(rows)) = (capture, values) {
                         selected = index.add(pos, mask, rows, check_axes && exceptions.is_empty());
@@ -1317,7 +1324,7 @@ impl Query {
                     }
                 }
                 if check_axes && let Some(cache) = &coordinates {
-                    cache.remember(pos, &mask, &exceptions);
+                    cache.remember(pos, &mask, &exceptions, None);
                 }
                 if let (Some(index), Some(row)) = (capture, values) {
                     selected = index.add(pos, mask, row, check_axes && exceptions.is_empty());
