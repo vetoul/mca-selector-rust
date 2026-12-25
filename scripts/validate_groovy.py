@@ -4,10 +4,13 @@ Only runs the reviewed programs below, on generated, disposable worlds.
 Requires Python 3.10+, NumPy, nbtlib and a compatible Java installation.
 """
 import argparse
+from contextlib import closing
 import io
+import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import struct
 import subprocess
 import tempfile
@@ -332,6 +335,26 @@ get = { ChunkData data ->
     print("Verified adapter loading, class path fallback and cleanup", flush=True)
 
 
+def desktop_history(root):
+    """Make empty CLI history meaningful even on a machine with no desktop profile."""
+    db = root / "MCA Selector" / "recent.sqlite"
+    db.parent.mkdir(exist_ok=True)
+    script = root / "private Ω.groovy"
+    script.write_text("throw new AssertionError('unexpected script')", encoding="utf-8")
+    folder = root / "offline" / "DIM-1"
+    catalog = json.dumps({"folder": str(folder), "dimensions": [str(folder)]})
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("CREATE TABLE recent_scripts(id INTEGER PRIMARY KEY, kind TEXT, path TEXT)")
+        conn.executemany("INSERT INTO recent_scripts VALUES(?, ?, ?)",
+                         [(1700000000000 + i, kind, str(script))
+                          for i, kind in enumerate(("filter", "change", "overlay"))])
+        conn.execute("CREATE TABLE recent(id INTEGER PRIMARY KEY, root TEXT, dimension TEXT,"
+                     " inputs TEXT, folder TEXT, catalog TEXT)")
+        conn.execute("INSERT INTO recent VALUES(?, ?, ?, '', ?, ?)",
+                     (1700000000000, str(folder.parent), "minecraft:the_nether", str(folder), catalog))
+    return db, script
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Run with assertions enabled")
@@ -362,6 +385,10 @@ def filter(ChunkData data) {
     if (calls.get() == 0) {
         def g = ConfigProvider.GLOBAL
         assert ConfigProvider.OVERLAY.getOverlays() == null
+        assert g.getRecentWorlds().isEmpty()
+        assert g.getRecentFilterScripts().isEmpty()
+        assert g.getRecentChangeScripts().isEmpty()
+        assert g.getRecentOverlayScripts().isEmpty()
         assert [g.filterScript, g.overlayScript, g.changeScript].every {
             it.file() == null && !it.saved() && it.text().isEmpty()
         }
@@ -400,6 +427,10 @@ void after() { assert calls.get() == 1024 }
         expect_failure([*trusted, "-m", "select", "-w", world, "-o", out, "-q", "xPos = 1"], out,
                        b"explicit standalone script file")
 
+        profile = root / "desktop profile"
+        profile.mkdir()
+        files = desktop_history(profile)
+        before = {p: (p.stat().st_mtime_ns, p.read_bytes()) for p in files}
         for native, program in ((True, trusted), (False, ["java", "-jar", jar])):
             label = "Rust" if native else "Java"
             csv = root / (label + ".csv")
@@ -411,11 +442,13 @@ void after() { assert calls.get() == 1024 }
             strict = root / (label + "-booleans.csv")
             # A script field initializer sees the flags before before() or
             # any callbacks. Keep the optional debug logs in this test tree.
-            env = dict(os.environ, LOCALAPPDATA=str(root), APPDATA=str(root))
+            env = dict(os.environ, LOCALAPPDATA=str(profile), APPDATA=str(profile))
             subprocess.run([*program, "-m", "select", "-w", world, "-o", strict, "--script", mixed,
                             "--process-threads", "3", "--write-threads", "2", "--debug"],
                            cwd=root, env=env, capture_output=True, timeout=90, check=True)
             assert strict.read_text().splitlines() == ["0;0;3;7"], label
+            assert {p: (p.stat().st_mtime_ns, p.read_bytes()) for p in files} == before, label
+            print(f"{label} CLI received no desktop history and left the profile intact", flush=True)
             print(f"{label} matched only Boolean true across 1024 callbacks", flush=True)
             edited = root / (label + " edited")
             edit_selection(program, native, world, edited, csv, change, opts)
