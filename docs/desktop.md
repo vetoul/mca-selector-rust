@@ -230,7 +230,11 @@ In the placement panel, a switch with its knob on the right is on. Click either 
 
 If the panel shows **Outside world limits**, move the preview inward or choose **Reset offset**. A horizontal move must keep every selected chunk between −1,875,000 and +1,874,999 on both axes. **Go to** accepts block coordinates from −30,000,000 through +29,999,999. A server can set a smaller playable area.
 
-On Windows, Ctrl+C copies a selection as CSV with a local reference for pasting between native windows. Large selections use a short summary in place of the CSV. The latest copied source path, dimension and region masks are stored in `%LOCALAPPDATA%\MCA Selector\clipboard.sqlite`. Source paths are never read from clipboard text. The source world must stay available and closed. Outside placement mode, **Tools** also lets you swap two selected chunks, apply field changes and compact a world.
+On Windows, Ctrl+C copies a selection as CSV with a local reference for pasting between native windows. Large selections use a short summary in place of the CSV. The editor stores the latest source path, dimension, region masks and a summary of file metadata in `%LOCALAPPDATA%\MCA Selector\clipboard.sqlite`. Source paths are never read from clipboard text. Keep the source world available and closed.
+
+When you paste between native windows, the editor checks for changes to the selected terrain, entity and POI region files and any external chunk files. An edit anywhere in a shared region file can trigger the warning. Reload the source world and copy again. This check uses file sizes and timestamps. Older clipboard entries lack this information.
+
+Outside placement mode, **Tools** also lets you swap two selected chunks, apply field changes and compact a world.
 
 On Windows, **Tools → Copy for Java** places a single MCA Selector 2.9 selection on the clipboard. It includes the local paths of the source dimension's region, POI and entity folders. Only use it when you intend to share those paths. In the Java editor, paste as usual. For the other direction, copy in Java and use **Tools → Paste from Java**. Select the matching source world or dimension when prompted. Rust decodes region masks and ignores all incoming path data. It bounds the selection to generated terrain, then lets you position the import. The Java format is limited to 32 MiB and 200,000 regions. Use selection CSV for other releases and larger transfers.
 

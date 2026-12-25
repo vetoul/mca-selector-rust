@@ -535,6 +535,8 @@ mod tests {
                 "Enter a radius above zero to grow the selection",
                 "No chunks matched the filter",
                 "Select exactly two existing chunks to swap",
+                "Source files changed. Reload the source world and copy the chunks again.",
+                "Clipboard entry expired. Copy the chunks again.",
                 "Swap with structure links",
                 "Update structure links",
                 "Include distant links",

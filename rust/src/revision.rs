@@ -205,6 +205,35 @@ impl Revision {
         Some(stamp.key())
     }
 
+    /// Cheap cross-window copy guard. Hash the sorted, already indexed
+    /// metadata rather than reopening any source files. A region file is
+    /// shared by all its chunks, while each external record is independent.
+    pub fn selection_stamp(&self, selected: &crate::selection::Selection) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+
+        let mut digest = Sha256::new().chain_update(b"clipboard-selection-v1");
+        for (layer, files) in self.layers.iter().enumerate() {
+            let mut add = |kind: u8, x: i32, z: i32, stamp: &Stamp| {
+                digest.update([layer as u8, kind]);
+                digest.update(x.to_be_bytes());
+                digest.update(z.to_be_bytes());
+                digest.update(stamp.key());
+                digest.update([0]);
+            };
+            for &(region, ref stamp) in &files.regions {
+                if !selected.mask(region).is_empty() {
+                    add(0, region.0, region.1, stamp);
+                }
+            }
+            for &((x, z), ref stamp) in &files.external {
+                if selected.contains(x, z) {
+                    add(1, x, z, stamp);
+                }
+            }
+        }
+        digest.finalize().into()
+    }
+
     pub(crate) fn sidecar_regions(&self) -> impl Iterator<Item = Region> + '_ {
         self.layers[1..]
             .iter()

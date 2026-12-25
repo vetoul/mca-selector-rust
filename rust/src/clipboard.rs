@@ -61,10 +61,10 @@ fn database() -> Result<Connection> {
     Ok(db)
 }
 
-fn has_inputs(db: &Connection) -> Result<bool> {
+fn has_column(db: &Connection, name: &str) -> Result<bool> {
     Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('clipboard') WHERE name='inputs')",
-        [],
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('clipboard') WHERE name=?1)",
+        [name],
         |row| row.get(0),
     )?)
 }
@@ -74,7 +74,7 @@ fn save(db: &Connection, clip: &Clipboard) -> Result<(String, String)> {
         "CREATE TABLE IF NOT EXISTS clipboard(
             id INTEGER PRIMARY KEY CHECK(id=1), ticket TEXT NOT NULL,
             world TEXT NOT NULL, dimension TEXT NOT NULL, masks BLOB NOT NULL,
-            inputs TEXT NOT NULL DEFAULT ''
+            inputs TEXT NOT NULL DEFAULT '', revision BLOB
         );",
     )?;
     let mut masks = Vec::with_capacity(clip.chunks.regions.len() * MASK_BYTES);
@@ -109,18 +109,23 @@ fn save(db: &Connection, clip: &Clipboard) -> Result<(String, String)> {
     } else {
         SPLIT_PREFIX
     };
+    let revision = clip.world.revision.selection_stamp(&clip.chunks);
     let tx = db.unchecked_transaction()?;
-    if !has_inputs(&tx)? {
+    if !has_column(&tx, "inputs")? {
         tx.execute_batch("ALTER TABLE clipboard ADD COLUMN inputs TEXT NOT NULL DEFAULT '';")?;
     }
+    if !has_column(&tx, "revision")? {
+        tx.execute_batch("ALTER TABLE clipboard ADD COLUMN revision BLOB")?;
+    }
     let ticket: String = tx.query_row(
-        "INSERT OR REPLACE INTO clipboard(id,ticket,world,dimension,masks,inputs)
-        VALUES(1,lower(hex(randomblob(16))),?1,?2,?3,?4) RETURNING ticket",
+        "INSERT OR REPLACE INTO clipboard(id,ticket,world,dimension,masks,inputs,revision)
+        VALUES(1,lower(hex(randomblob(16))),?1,?2,?3,?4,?5) RETURNING ticket",
         params![
             path,
             clip.world.dimensions[clip.world.dimension].0,
             masks,
-            inputs
+            inputs,
+            revision.as_slice()
         ],
         |row| row.get(0),
     )?;
@@ -140,14 +145,23 @@ pub fn restore(token: String, progress: &Progress) -> Result<Update> {
 }
 
 fn load(db: &Connection, token: &str, progress: &Progress) -> Result<Clipboard> {
-    let query = if has_inputs(db)? {
-        "SELECT world,dimension,masks,inputs FROM clipboard WHERE id=1 AND ticket=?1"
+    // Earlier builds saved the paths and masks without a revision.
+    let query = if has_column(db, "revision")? {
+        "SELECT world,dimension,masks,inputs,revision FROM clipboard WHERE id=1 AND ticket=?1"
+    } else if has_column(db, "inputs")? {
+        "SELECT world,dimension,masks,inputs,NULL FROM clipboard WHERE id=1 AND ticket=?1"
     } else {
-        "SELECT world,dimension,masks,'' FROM clipboard WHERE id=1 AND ticket=?1"
+        "SELECT world,dimension,masks,'',NULL FROM clipboard WHERE id=1 AND ticket=?1"
     };
-    let (path, dimension, masks, inputs): (String, String, Vec<u8>, String) = db
+    let (path, dimension, masks, inputs, revision) = db
         .query_row(query, [token], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, Option<Vec<u8>>>(4)?,
+            ))
         })
         .optional()?
         .context("Clipboard entry expired. Copy the chunks again.")?;
@@ -175,6 +189,12 @@ fn load(db: &Connection, token: &str, progress: &Progress) -> Result<Clipboard> 
         InputPaths::parse(&inputs)?.paths(),
         progress,
     )?);
+    if let Some(expected) = revision {
+        ensure!(
+            expected == world.revision.selection_stamp(&chunks),
+            "Source files changed. Reload the source world and copy the chunks again."
+        );
+    }
     let clip = Clipboard::copy(world, &chunks)?;
     ensure!(
         clip.chunks.as_ref() == &chunks,
@@ -217,6 +237,103 @@ mod tests {
         assert_eq!(restored.chunks, clip.chunks);
         std::fs::remove_dir(mobs)?;
         assert!(load(&db, &token, &Progress::default()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn restoring_a_copy_checks_sidecars_and_selected_external_payloads() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("source");
+        fixture::generate(&path, 1, false)?;
+        for layer in ["entities", "poi"] {
+            std::fs::create_dir(path.join(layer))?;
+        }
+        let db = Connection::open_in_memory()?;
+        let mut selection = Selection::default();
+        selection.set(1, 0, true);
+        let publish = || -> Result<_> {
+            let clip = Clipboard::copy(Arc::new(World::open(&path)?), &selection)?;
+            Ok(ticket(&save(&db, &clip)?.1).unwrap())
+        };
+        let progress = Progress::default();
+        for layer in ["entities", "poi", "region"] {
+            let folder = path.join(layer);
+            if layer != "region" {
+                let token = publish()?;
+                std::fs::write(folder.join("r.0.0.mca"), [0; 8192])?;
+                assert!(load(&db, &token, &progress).is_err(), "{layer}");
+            }
+            let token = publish()?;
+            std::fs::write(folder.join("c.2.0.mcc"), [0])?;
+            assert_eq!(load(&db, &token, &progress)?.count, 1);
+            let selected = folder.join("c.1.0.mcc");
+            std::fs::write(&selected, [1])?;
+            assert!(load(&db, &token, &progress).is_err(), "{layer}");
+            let token = publish()?;
+            assert_eq!(load(&db, &token, &progress)?.count, 1);
+            std::fs::remove_file(selected)?;
+            assert!(load(&db, &token, &progress).is_err(), "{layer}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn existing_clipboards_remain_readable_across_schema_upgrades() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("world");
+        fixture::generate(&path, 1, false)?;
+        let db = Connection::open_in_memory()?;
+        let mut selected = Selection::default();
+        selected.set(1, 0, true);
+        let clip = Clipboard::copy(Arc::new(World::open(&path)?), &selected)?;
+        let token = ticket(&save(&db, &clip)?.1).unwrap();
+        let progress = Progress::default();
+        for sql in [
+            "UPDATE clipboard SET revision=NULL",
+            "ALTER TABLE clipboard DROP COLUMN revision",
+            "ALTER TABLE clipboard DROP COLUMN inputs",
+        ] {
+            db.execute_batch(sql)?;
+            assert_eq!(load(&db, &token, &progress)?.chunks, clip.chunks);
+        }
+        let latest = ticket(&save(&db, &clip)?.1).unwrap();
+        assert_eq!(load(&db, &latest, &progress)?.chunks, clip.chunks);
+        db.execute_batch("UPDATE clipboard SET revision=x'ff'")?;
+        assert!(load(&db, &latest, &progress).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn same_slots_with_new_terrain_require_a_fresh_copy() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("source");
+        let replacement = tmp.path().join("other");
+        fixture::generate(&path, 2, false)?;
+        fixture::generate(&replacement, 2, true)?;
+        let db = Connection::open_in_memory()?;
+        let mut selected = Selection::default();
+        selected.set(0, 0, true);
+        let clip = Clipboard::copy(Arc::new(World::open(&path)?), &selected)?;
+        let (_, metadata) = save(&db, &clip)?;
+        let token = ticket(&metadata).unwrap();
+        let progress = Progress::default();
+        // A change in an entirely different region is irrelevant.
+        for file in ["region/r.-1.0.mca", "region/r.0.0.mca"] {
+            assert_eq!(load(&db, &token, &progress)?.count, 1);
+            std::fs::copy(replacement.join(file), path.join(file))?;
+        }
+        let current = Arc::new(World::open(&path)?);
+        assert_eq!(current.selected(&selected), selected);
+        let failure = load(&db, &token, &progress)
+            .err()
+            .expect("accepted changed terrain");
+        assert_eq!(
+            failure.to_string(),
+            "Source files changed. Reload the source world and copy the chunks again."
+        );
+        let fresh = Clipboard::copy(current, &selected)?;
+        let (_, next) = save(&db, &fresh)?;
+        assert_eq!(load(&db, &ticket(&next).unwrap(), &progress)?.count, 1);
         Ok(())
     }
 
