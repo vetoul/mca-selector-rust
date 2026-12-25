@@ -12,6 +12,9 @@ use std::{
 #[path = "recent_scripts.rs"]
 pub(crate) mod scripts;
 
+#[path = "recent_worlds.rs"]
+pub(crate) mod worlds;
+
 const LIMIT: usize = 10;
 
 fn table(db: &Connection, name: &str) -> Result<bool> {
@@ -127,20 +130,28 @@ fn load(path: &Path) -> Result<Vec<Recent>> {
     entries(&db)
 }
 
+#[cfg(test)]
 fn update(file: &Path, item: Option<&Recent>) -> Result<Vec<Recent>> {
+    write(file, item, None)
+}
+
+fn write(file: &Path, item: Option<&Recent>, world: Option<&World>) -> Result<Vec<Recent>> {
     let mut db = Connection::open(file)?;
     db.busy_timeout(Duration::from_millis(500))?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS recent(
         id INTEGER PRIMARY KEY,root TEXT NOT NULL,dimension TEXT NOT NULL,
-        inputs TEXT NOT NULL DEFAULT '', folder TEXT, UNIQUE(root, dimension)) STRICT;",
+        inputs TEXT NOT NULL DEFAULT '', folder TEXT, catalog TEXT, UNIQUE(root, dimension)) STRICT;",
     )?;
     if !has_column(&tx, "inputs")? {
         tx.execute_batch("ALTER TABLE recent ADD COLUMN inputs TEXT NOT NULL DEFAULT '';")?;
     }
     if !has_column(&tx, "folder")? {
         tx.execute_batch("ALTER TABLE recent ADD COLUMN folder TEXT;")?;
+    }
+    if !has_column(&tx, "catalog")? {
+        tx.execute_batch("ALTER TABLE recent ADD COLUMN catalog TEXT;")?;
     }
     if let Some(item) = item {
         ensure!(item.path.is_absolute(), "Expected an absolute world path");
@@ -153,15 +164,24 @@ fn update(file: &Path, item: Option<&Recent>) -> Result<Vec<Recent>> {
         // An earlier modern-only entry used the logical ID. Retire this
         // unbound row when the exact modern folder is recorded.
         let id = mca_selector::world::dimension_id(&item.dimension);
-        if id != item.dimension {
+        if id != item.dimension && world.is_some_and(|w| w.dimensions[w.dimension].0 == id) {
             tx.execute(
                 "DELETE FROM recent WHERE root=?1 AND dimension=?2 AND folder IS NULL",
                 (root, id),
             )?;
         }
+        let catalog = world.and_then(worlds::encode);
         tx.execute(
-            "INSERT OR REPLACE INTO recent(root,dimension,inputs,folder) VALUES(?1,?2,?3,?4)",
-            (root, &item.dimension, item.inputs.stored()?, folder),
+            "INSERT OR REPLACE INTO recent(id,root,dimension,inputs,folder,catalog)
+             SELECT max(?6,coalesce(max(id)+1,?6)), ?1, ?2, ?3, ?4, ?5 FROM recent",
+            (
+                root,
+                &item.dimension,
+                item.inputs.stored()?,
+                folder,
+                catalog,
+                history_key()?,
+            ),
         )?;
         tx.execute(
             "DELETE FROM recent WHERE id NOT IN (SELECT id FROM recent ORDER BY id DESC LIMIT ?1)",
@@ -178,11 +198,22 @@ fn update(file: &Path, item: Option<&Recent>) -> Result<Vec<Recent>> {
 pub fn list() -> Result<Vec<Recent>> {
     load(&file()?)
 }
+fn history_key() -> Result<i64> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    Ok(i64::try_from(
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis(),
+    )?)
+}
+
 pub fn record(world: &World) -> Result<Vec<Recent>> {
-    update(&file()?, Some(&Recent::from_world(world)))
+    let entries = write(&file()?, Some(&Recent::from_world(world)), Some(world))?;
+    worlds::changed();
+    Ok(entries)
 }
 pub fn clear() -> Result<Vec<Recent>> {
-    update(&file()?, None)
+    let entries = write(&file()?, None, None)?;
+    worlds::changed();
+    Ok(entries)
 }
 
 #[cfg(test)]

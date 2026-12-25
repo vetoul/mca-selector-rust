@@ -5,7 +5,7 @@ use anyhow::{Context, ensure};
 use mca_selector::groovy::ScriptHistory;
 use std::{
     sync::atomic::{AtomicU64, Ordering},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 fn kind(target: ScriptTarget) -> &'static str {
@@ -119,7 +119,7 @@ fn update(db: &Path, target: ScriptTarget, path: Option<&Path>) -> Result<()> {
         let text = path.to_str().context("Script path is not Unicode")?;
         // Java keys RecentFiles by epoch milliseconds. Keep pre-existing
         // sequence numbers and break ties if two opens share a clock tick.
-        let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())?;
+        let now = super::history_key()?;
         tx.execute(
             "INSERT OR REPLACE INTO recent_scripts(id,kind,path)
              SELECT max(?3, coalesce(max(id)+1, ?3)), ?1, ?2 FROM recent_scripts",

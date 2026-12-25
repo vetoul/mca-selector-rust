@@ -98,11 +98,42 @@ pub struct ScriptHistory {
     pub overlay: Vec<(i64, PathBuf)>,
 }
 
+/// Java stores the parent of the terrain directory and all dimension
+/// folders known at open time. No history lookup should walk a saved world.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RecentWorld {
+    pub folder: PathBuf,
+    pub dimensions: Vec<PathBuf>,
+}
+
+impl RecentWorld {
+    pub fn capture(world: &World) -> Self {
+        Self {
+            folder: world
+                .layers
+                .region
+                .parent()
+                .unwrap_or(&world.root)
+                .to_owned(),
+            dimensions: dimension_directories(&world.dimensions)
+                .map(Path::to_owned)
+                .collect(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorldHistory {
+    pub revision: u64,
+    pub entries: Vec<(i64, RecentWorld)>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DesktopSettings {
     pub script_file: Option<ScriptFile>,
     pub shared: Option<Arc<OpenScripts>>,
     pub history: Option<Arc<ScriptHistory>>,
+    pub worlds: Option<Arc<WorldHistory>>,
     pub presets: crate::overlay::Presets,
     pub debug: bool,
     pub smooth: bool,
@@ -472,7 +503,7 @@ fn write_view(tx: &mut impl Write, view: &ScriptView) -> std::io::Result<()> {
 
 // Java 2.9 lists the modern vanilla folders, datapacks, then legacy folders.
 // Keep the editor's stable order within each group, without walking the disk.
-fn dimension_directories(dimensions: &[(String, PathBuf)]) -> impl Iterator<Item = &Path> {
+fn dimension_directories(dimensions: &[(String, PathBuf)]) -> impl ExactSizeIterator<Item = &Path> {
     let mut entries: Vec<_> = dimensions.iter().collect();
     entries.sort_by_key(|(id, path)| match crate::world::dimension_id(id) {
         "minecraft:overworld" if path.ends_with("dimensions/minecraft/overworld") => 0,
@@ -570,11 +601,7 @@ impl Worker {
         }
         if let Some(settings) = write_config(&mut worker.tx, &hook.config)? {
             worker.presets(&settings.presets)?;
-            let count = i32::try_from(dimensions.len()).context("Too many Groovy dimensions")?;
-            worker.tx.write_all(&count.to_be_bytes())?;
-            for path in dimension_directories(dimensions) {
-                worker.path(path)?;
-            }
+            worker.directories(dimension_directories(dimensions))?;
             if let Some(folder) = settings.saves_folder.as_deref() {
                 worker.path(folder)?;
             } else {
@@ -583,6 +610,7 @@ impl Worker {
             worker.script_file(settings.script_file.as_ref())?;
             worker.drafts(settings.shared.as_deref(), hook.name())?;
             worker.script_history(settings.history.as_deref())?;
+            worker.world_history(settings.worlds.as_deref())?;
         }
         worker.text(source)?;
         worker.ack().context("Groovy startup or before() failed")?;
@@ -623,6 +651,26 @@ impl Worker {
         }
         self.tx
             .write_all(&[u8::from(file.is_some_and(|f| f.saved))])?;
+        Ok(())
+    }
+
+    fn directories<'a>(&mut self, paths: impl ExactSizeIterator<Item = &'a Path>) -> Result<()> {
+        let count = i32::try_from(paths.len()).context("Too many Groovy dimensions")?;
+        self.tx.write_all(&count.to_be_bytes())?;
+        for path in paths {
+            self.path(path)?;
+        }
+        Ok(())
+    }
+
+    fn world_history(&mut self, history: Option<&WorldHistory>) -> Result<()> {
+        let worlds = history.map_or(&[][..], |snapshot| snapshot.entries.as_slice());
+        self.tx.write_all(&[u8::try_from(worlds.len())?])?;
+        for (key, world) in worlds {
+            self.tx.write_all(&key.to_be_bytes())?;
+            self.path(&world.folder)?;
+            self.directories(world.dimensions.iter().map(PathBuf::as_path))?;
+        }
         Ok(())
     }
 

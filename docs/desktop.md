@@ -36,7 +36,7 @@ Older modded saves can have folders such as `DIM7` or `DIM-42`. Look for those n
 
 **Saves folder** on the welcome screen or under **View → World** sets the starting folder for opening worlds, importing chunks and locating the source of a Java clipboard selection. Choose **Reset** for automatic detection. If your folder is unavailable, the dialog tries `%APPDATA%\.minecraft\saves` and then the Windows default. This preference only changes where input dialogs start. It never opens a save or sets an output folder.
 
-**Open recent** (Ctrl+Shift+O or the arrow beside **Open world**) remembers the last ten opened world paths and dimensions in `%LOCALAPPDATA%\MCA Selector\recent.sqlite`. Choose **Clear** in that panel to forget the list. The app never automatically reopens the last world.
+**Open recent** (Ctrl+Shift+O or the arrow beside **Open world**) remembers the last ten opened world paths and dimensions in `%LOCALAPPDATA%\MCA Selector\recent.sqlite`. Choose **Clear** in that panel to forget the list. The app never automatically reopens the last world. It remembers each dimension list locally and shares it with a [trusted Groovy script](scripting.md#desktop-commands) only if you choose **World folders** or **Both lists**.
 
 In the development build, **Open recent**, **Reload**, layer changes and native cross-window paste keep the exact dimension folder. A save can have both `DIM-1` and `dimensions/minecraft/the_nether`. If the selected folder disappears or an older record could refer to either folder, use **Open world** to choose the intended one. Copy the chunks again for cross-window paste.
 

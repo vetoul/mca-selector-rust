@@ -632,7 +632,7 @@ impl Studio {
                             self.install_groovy_map(world, session)
                         }
                         Ok(Update::TrustedSum(selection, source, display, stats)) => {
-                            self.accept_trusted_sum(selection, source, display, stats);
+                            self.accept_trusted_sum(selection, source, *display, stats);
                         }
                         Ok(Update::Statistics(overlay, stats)) => {
                             if self.map.current().as_ref() == Some(&overlay) {

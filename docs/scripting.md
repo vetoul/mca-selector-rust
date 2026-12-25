@@ -98,7 +98,7 @@ Load a standalone script in the corresponding editor. Read the entire script bef
 
 If another script is open, **Run with drafts** starts the requested operation and shares the listed editors’ text and paths with that worker. This includes unsaved edits and a script kept in the overlay editor while you view another metric. Review the list before choosing this option. **Run once** and **Start Groovy** share only the active editor’s text.
 
-In the development build, choose **Recent script paths…** in the warning to review how many paths each editor will share. The next dialog lets you start with or without drafts, or cancel. This shares paths and history keys for this operation or live map only. The editor reads the lists from SQLite without opening those files. The trusted script can still open files itself.
+In the development build, choose **Recent paths…** to share **Script files**, **World folders** or **Both lists**. Review the counts before starting. Each list is optional and independent of **Run with drafts**. This shares paths and history keys for one operation or live map. The editor reads SQLite without visiting saved paths. A trusted script can still open files itself.
 
 | Editor | Action | Effect |
 | --- | --- | --- |
@@ -154,7 +154,9 @@ With **Run with drafts**, the other listed editors use the same `TempScript` for
 
 Changing shared text, a file path or the saved state invalidates a pending approval, stops a live map using that snapshot and invalidates its saved total. Sharing lasts for one operation or live map session.
 
-With **Recent script paths…**, `GLOBAL.getRecentFilterScripts()`, `getRecentChangeScripts()` and `getRecentOverlayScripts()` each return up to ten Java `File` entries. Use `lastEntry()` for the most recent or `descendingMap().values()` for newest first. New keys are Unix milliseconds, advanced as needed to keep the order. Older entries keep their original sequence numbers. Ordinary approvals and the CLI leave all three lists empty. Opening, saving as or clearing scripts in this editor invalidates a shared history snapshot.
+With **Script files**, `GLOBAL.getRecentFilterScripts()`, `getRecentChangeScripts()` and `getRecentOverlayScripts()` each return up to ten Java `File` entries. Use `lastEntry()` for the most recent or `descendingMap().values()` for newest first. New keys are Unix milliseconds, advanced as needed to keep the order. Older entries keep their original sequence numbers. Ordinary approvals and the CLI leave all three lists empty. Opening a script, saving it under a new name or clearing script history invalidates a shared script list.
+
+With **World folders**, `GLOBAL.getRecentWorlds()` returns Java `RecentWorld` entries. Each stores the terrain directory’s parent in `recentWorld()` and the folders known at open time in `dimensionDirectories()`. Even an offline save retains its original list. The most recent entry wins when two opens point to the same terrain folder. The list excludes older entries until you reopen them, along with directory lists that cannot be encoded as Unicode or exceed 1 MiB of JSON. Clearing world history invalidates results and approvals that use it.
 
 Each preset is a Java overlay. `isActive()` reports whether it participates in keyboard rotation. Block lists retain modded identifiers and paths use Java’s path parser. `getRawMin()` and `getRawMax()` return decimal values in the metric’s units. For a bound outside Java’s signed 32-bit range, the corresponding `min()` or `max()` returns `null` and `isValid()` is false. A script can change its own list without changing the editor. Editing the list in the desktop stops a live Groovy map and invalidates earlier totals.
 

@@ -151,10 +151,7 @@ final class McaSelectorBridge {
 
         // WorldConfig has no setter for this transient list. Its load() would
         // also read unrelated Java preferences from the user's cache.
-        int count = input.readInt()
-        List<File> dimensions = new ArrayList<>(count)
-        for (int i = 0; i < count; i++) dimensions.add(directory())
-        world.@dimensionDirectories = dimensions
+        world.@dimensionDirectories = directories()
         String saves = text()
         if (!saves.isEmpty()) global.setMcSavesDir(saves)
         try {
@@ -208,6 +205,23 @@ final class McaSelectorBridge {
         }
     }
 
+    private List<File> directories() {
+        int count = input.readInt()
+        List<File> paths = new ArrayList<>(count)
+        for (int i = 0; i < count; i++) paths.add(directory())
+        return paths
+    }
+
+    private void readWorlds() {
+        int count = input.readUnsignedByte()
+        for (int i = 0; i < count; i++) {
+            long key = input.readLong()
+            File folder = directory()
+            def entry = new GlobalConfig.RecentWorld(folder, directories())
+            ConfigProvider.GLOBAL.getRecentWorlds().put(key, entry)
+        }
+    }
+
     private GlobalConfig.TempScript draft() {
         return new GlobalConfig.TempScript(directory(), input.readBoolean(), text())
     }
@@ -250,6 +264,7 @@ final class McaSelectorBridge {
             readRecent(history.getRecentFilterScripts())
             readRecent(history.getRecentChangeScripts())
             readRecent(history.getRecentOverlayScripts())
+            readWorlds()
         }
         String source = text()
         if (config == 2) {

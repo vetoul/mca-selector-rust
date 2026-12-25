@@ -102,7 +102,9 @@ pub enum Update {
     TrustedSum(
         Arc<Selection>,
         String,
-        mca_selector::groovy::ScriptView,
+        // Only a Groovy sum needs a settings snapshot. Keep it out of
+        // the inline payload carried by every background tile message.
+        Box<mca_selector::groovy::ScriptView>,
         mca_selector::overlay::Statistics,
     ),
     GroovyMap(Arc<World>, mca_selector::overlay::MapSession),

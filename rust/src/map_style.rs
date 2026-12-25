@@ -83,6 +83,7 @@ impl Settings {
             script_file: None,
             shared: None,
             history: None,
+            worlds: None,
             presets: self.presets.clone(),
             debug,
             smooth: style.smooth,

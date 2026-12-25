@@ -53,6 +53,11 @@ fn every_language_has_a_trust_warning_and_explicit_commands() {
             drafts::EXPLAIN,
             RECENT_PATHS,
             SHARE_PATHS,
+            history::CHOOSE_LISTS,
+            history::SCRIPT_PATHS,
+            history::WORLD_PATHS,
+            history::BOTH,
+            history::SHARE_WORLDS,
         ] {
             assert_eq!(tr(key) == key, i == 0, "{} {key}", lang.code);
         }
@@ -352,6 +357,7 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
         def global = net.querz.mcaselector.config.ConfigProvider.GLOBAL
         assert global.processThreads == 6 && global.writeThreads == 3
         assert global.getDebug()
+        assert global.getRecentWorlds().isEmpty()
         assert global.getRecentFilterScripts().isEmpty()
         assert global.getRecentChangeScripts().isEmpty()
         assert global.getRecentOverlayScripts().isEmpty()

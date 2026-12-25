@@ -97,6 +97,15 @@ impl Studio {
             };
             settings.history = Some(history.clone());
         }
+        if let Some(worlds) = approved.desktop.as_ref().and_then(|s| s.worlds.as_ref()) {
+            if worlds.revision != crate::recent::worlds::revision() {
+                return false;
+            }
+            let Some(settings) = &mut current.desktop else {
+                return false;
+            };
+            settings.worlds = Some(worlds.clone());
+        }
         current == *approved
     }
 }

@@ -93,18 +93,31 @@ fn desktop_approval_shares_drafts_only_for_one_requested_run() -> Result<()> {
     std::fs::write(&file, disk)?;
     let mut app = TestAppContext::single();
     let (view, cx) = app.add_window_view(|win, cx| Studio::empty(None, win, cx));
+    // Record a save with a mixed dimension layout, then disconnect it.
+    // The Java worker must receive the original list without probing it.
+    let other = dir.path().join("離線");
+    let newer = other.join("dimensions/minecraft/the_nether");
+    let older = other.join("DIM-1");
+    std::fs::create_dir_all(newer.join("region"))?;
+    std::fs::create_dir_all(older.join("region"))?;
+    let past = World::open_dimension(&other, Some("dimensions/minecraft/the_nether"))?;
+    let hidden = dir.path().join("offline");
     let missing = dir.path().join("missing");
     recent::record(Filter, &file)?;
     recent::record(Filter, &missing.join("new.groovy"))?;
     recent::record(Change, &missing.join("change.groovy"))?;
     // Each permission is independent. The ordinary run following a shared
     // one cannot inherit paths, source text, or a worker's map mutations.
-    for (button, paths) in [
-        (drafts::WITH_DRAFTS, true),
-        (drafts::WITH_DRAFTS, false),
-        (ONCE, true),
-        (ONCE, false),
+    for (button, paths, worlds) in [
+        (drafts::WITH_DRAFTS, true, true),
+        (drafts::WITH_DRAFTS, false, false),
+        (ONCE, true, false),
+        (ONCE, false, true),
+        (ONCE, false, false),
     ] {
+        crate::recent::record(&past)?;
+        crate::recent::record(&world)?;
+        std::fs::rename(&other, &hidden)?;
         let shared = button == drafts::WITH_DRAFTS;
         recent::record(OverlayScript, &missing.join("overlay.groovy"))?;
         let (tx, rx) = async_channel::unbounded();
@@ -126,6 +139,17 @@ fn desktop_approval_shares_drafts_only_for_one_requested_run() -> Result<()> {
                 r#"{SUM_PROGRAM}
                 def g = net.querz.mcaselector.config.ConfigProvider.GLOBAL
                 assert g.overlayScript.text().startsWith('import ')
+                if ({worlds}) {{
+                    def recent = g.getRecentWorlds()
+                    assert recent.size()==2 && recent.lastKey() instanceof Long
+                    assert recent.lastEntry().value.recentWorld().name == 'Generated'
+                    def past = recent.firstEntry().value
+                    assert past.recentWorld().name == 'the_nether'
+                    assert past.dimensionDirectories()*.name == ['the_nether','DIM-1']
+                    recent.clear()
+                }} else {{
+                    assert g.getRecentWorlds().isEmpty()
+                }}
                 if ({paths}) {{
                     def filters = g.getRecentFilterScripts()
                     assert filters.descendingMap().values()*.name == ['new.groovy', '雪.groovy']
@@ -153,11 +177,24 @@ fn desktop_approval_shares_drafts_only_for_one_requested_run() -> Result<()> {
                 .unwrap()
                 .confirm(jar.clone(), s, win, cx);
         });
-        if paths {
+        if paths || worlds {
             cx.simulate_prompt_answer(RECENT_PATHS);
             cx.run_until_parked();
+            cx.simulate_prompt_answer(match (paths, worlds) {
+                (true, true) => history::BOTH,
+                (true, false) => history::SCRIPT_PATHS,
+                _ => history::WORLD_PATHS,
+            });
+            cx.run_until_parked();
             let (_, notice) = cx.pending_prompt().context("Missing history approval")?;
-            assert!(notice.contains(SHARE_PATHS) && notice.contains("Filter chunks · 2"));
+            assert_eq!(
+                notice.contains(SHARE_PATHS) && notice.contains("Filter chunks · 2"),
+                paths
+            );
+            assert_eq!(
+                notice.contains(history::SHARE_WORLDS) && notice.contains("World folders · 2"),
+                worlds
+            );
             view.read_with(cx, |s, _| assert!(!s.busy && s.scan.is_none()));
         }
         cx.simulate_prompt_answer(button);
@@ -184,15 +221,23 @@ fn desktop_approval_shares_drafts_only_for_one_requested_run() -> Result<()> {
         let settings = display.desktop.as_ref().unwrap();
         assert_eq!(settings.shared.is_some(), shared);
         assert_eq!(settings.history.is_some(), paths);
+        assert_eq!(settings.worlds.is_some(), worlds);
+        assert_eq!(crate::recent::worlds::snapshot()?.entries.len(), 2);
+        assert!(!other.exists());
+        std::fs::rename(&hidden, &other)?;
         assert_eq!(recent::list(Filter)?.len(), 2);
         view.update(cx, |s, _| {
             s.busy = false;
             s.scan = None;
-            s.accept_trusted_sum(selection, source, display, stats);
+            s.accept_trusted_sum(selection, source, *display, stats);
             assert_eq!(s.trusted_sum().unwrap().sum, 3);
         });
         recent::clear(OverlayScript)?;
         view.read_with(cx, |s, _| assert_eq!(s.trusted_sum().is_none(), paths));
+        crate::recent::clear()?;
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.trusted_sum().is_none(), paths || worlds)
+        });
         while let Ok(message) = rx.try_recv() {
             assert!(matches!(
                 message,
@@ -207,6 +252,8 @@ fn desktop_approval_shares_drafts_only_for_one_requested_run() -> Result<()> {
             .confirm(jar, s, win, cx);
     });
     cx.simulate_prompt_answer(RECENT_PATHS);
+    cx.run_until_parked();
+    cx.simulate_prompt_answer(history::SCRIPT_PATHS);
     cx.run_until_parked();
     recent::clear(Filter)?;
     cx.simulate_prompt_answer(ONCE);
