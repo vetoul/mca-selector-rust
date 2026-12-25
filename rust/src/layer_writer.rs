@@ -49,7 +49,8 @@ pub(super) fn apply(
                 program: Groovy::start(
                     &script.jar,
                     &script.source,
-                    Hook::Change(script.config.clone()),
+                    // Include coordinates with only entities or POI.
+                    Hook::change(regions.len(), selection, script.config.clone()),
                     &world.layers,
                     &world.dimensions,
                     Some(&progress.groovy),

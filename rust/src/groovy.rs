@@ -114,51 +114,72 @@ pub struct DesktopSettings {
     pub colors: [u32; 4],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Callback {
+    Filter,
+    Change,
+    Overlay,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Hook {
-    Filter {
-        region_bound: usize,
-        config: ScriptConfig,
-    },
-    Change(ScriptConfig),
-    Overlay(ScriptConfig),
+pub(crate) struct Hook {
+    callback: Callback,
+    config: ScriptConfig,
+    region_bound: Option<usize>,
 }
 
 impl Hook {
-    fn filter(regions: usize, limit: Option<&Selection>, config: ScriptConfig) -> Self {
-        // Inverted selections can reach areas absent from their exception map.
-        let region_bound = match limit {
+    fn job(
+        callback: Callback,
+        regions: usize,
+        limit: Option<&Selection>,
+        config: ScriptConfig,
+    ) -> Self {
+        // An inverted selection can visit regions absent from its exception map.
+        let bound = match limit {
             Some(mask) if !mask.inverted => regions.min(mask.regions.len()),
             _ => regions,
         };
-        Self::Filter {
-            region_bound,
+        Self {
+            callback,
             config,
+            region_bound: Some(bound),
+        }
+    }
+
+    fn filter(regions: usize, limit: Option<&Selection>, config: ScriptConfig) -> Self {
+        Self::job(Callback::Filter, regions, limit, config)
+    }
+
+    pub(crate) fn change(regions: usize, selection: &Selection, config: ScriptConfig) -> Self {
+        Self::job(Callback::Change, regions, Some(selection), config)
+    }
+
+    pub(crate) fn overlay_job(regions: usize, selection: &Selection, config: ScriptConfig) -> Self {
+        Self::job(Callback::Overlay, regions, Some(selection), config)
+    }
+
+    pub(crate) fn live_overlay(config: ScriptConfig) -> Self {
+        Self {
+            callback: Callback::Overlay,
+            config,
+            region_bound: None,
         }
     }
 
     fn name(&self) -> &'static str {
-        match self {
-            Self::Filter { .. } => "filter",
-            Self::Change(_) => "apply",
-            Self::Overlay(_) => "get",
+        match self.callback {
+            Callback::Filter => "filter",
+            Callback::Change => "apply",
+            Callback::Overlay => "get",
         }
     }
 
     fn configure(&self, cmd: &mut Command, custom_options: bool) {
-        // Short-lived filters pay for HotSpot compilation before optimized
-        // code can amortize it. Limit this hint to the measured range of
-        // <=16,384 callbacks. Preserve explicit JVM settings and leave long
-        // scans, edits and interactive overlay lifetimes alone.
-        if !custom_options
-            && matches!(
-                self,
-                Self::Filter {
-                    region_bound: 0..=16,
-                    ..
-                }
-            )
-        {
+        // For one pass over up to 16 regions (16,384 chunk callbacks),
+        // HotSpot can spend more time compiling than it saves. Preserve
+        // the JVM defaults for large jobs and repeat visits on a live map.
+        if !custom_options && matches!(self.region_bound, Some(0..=16)) {
             cmd.args([
                 "-XX:+IgnoreUnrecognizedVMOptions",
                 "-XX:TieredStopAtLevel=1",
@@ -535,10 +556,7 @@ impl Worker {
                 worker.text("")?;
             }
         }
-        let config = match &hook {
-            Hook::Filter { config, .. } | Hook::Change(config) | Hook::Overlay(config) => config,
-        };
-        if let Some(settings) = write_config(&mut worker.tx, config)? {
+        if let Some(settings) = write_config(&mut worker.tx, &hook.config)? {
             worker.presets(&settings.presets)?;
             let count = i32::try_from(dimensions.len()).context("Too many Groovy dimensions")?;
             worker.tx.write_all(&count.to_be_bytes())?;
@@ -1122,11 +1140,15 @@ mod tests {
     }
 
     #[test]
-    fn only_bounded_filters_without_user_jvm_options_use_fast_startup() {
+    fn only_bounded_one_shot_jobs_without_user_jvm_options_use_fast_startup() {
         let mut one_region = Selection::default();
         one_region.set(0, 0, true);
         let limited = Hook::filter(1000, Some(&one_region), Display::default().into());
+        let small_change = Hook::change(1000, &one_region, ScriptConfig::Defaults);
+        let small_sum = Hook::overlay_job(1000, &one_region, ScriptConfig::Defaults);
         one_region.inverted = true;
+        let change = |n| Hook::change(n, &one_region, ScriptConfig::Defaults);
+        let overlay = |n| Hook::overlay_job(n, &one_region, ScriptConfig::Defaults);
         for (hook, custom, expected) in [
             (limited.clone(), false, true),
             (limited, true, false),
@@ -1137,8 +1159,15 @@ mod tests {
             ),
             (Hook::filter(16, None, ScriptConfig::Defaults), false, true),
             (Hook::filter(17, None, ScriptConfig::Defaults), false, false),
-            (Hook::Change(ScriptConfig::Defaults), false, false),
-            (Hook::Overlay(Display::default().into()), false, false),
+            (small_change, false, true),
+            (small_sum, false, true),
+            (change(16), false, true),
+            (change(16), true, false),
+            (change(17), false, false),
+            (overlay(16), false, true),
+            (overlay(16), true, false),
+            (overlay(17), false, false),
+            (Hook::live_overlay(Display::default().into()), false, false),
         ] {
             let mut cmd = Command::new("java");
             hook.configure(&mut cmd, custom);

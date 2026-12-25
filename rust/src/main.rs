@@ -494,7 +494,7 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
         args.overlay_style.is_none() || args.mode == Some(Mode::Image),
         "--overlay-style requires image mode"
     );
-    let overlay = if let Some(metric) = args.overlay_type.as_deref() {
+    let (overlay, overlay_source) = if let Some(metric) = args.overlay_type.as_deref() {
         use mca_selector::overlay::{Metric, Overlay};
         anyhow::ensure!(
             matches!(args.mode, Some(Mode::Image | Mode::Sum)),
@@ -519,20 +519,20 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
                 style => overlay.with_smoothing(style == OverlayStyle::Smooth),
             }
         };
-        // Validate native inputs before indexing. Trusted code starts only
-        // once we know which dimension and sidecar folders it will read.
-        Some(match (args.overlay_data.as_deref(), trusted) {
+        // Validate native inputs before indexing. Leave trusted scripts
+        // dormant until the filter has finished and the output is ready.
+        match (args.overlay_data.as_deref(), trusted) {
             (Some(data), Some(jar)) if args.overlay_script.is_some() => {
-                (overlay, Some((jar, data)))
+                (Some(overlay), Some((jar, data)))
             }
-            (Some(data), _) => (overlay.with_data(data)?, None),
+            (Some(data), _) => (Some(overlay.with_data(data)?), None),
             (None, _) if overlay.metric.default_data().is_some() => {
                 anyhow::bail!("{} requires --overlay-data", overlay.metric.name())
             }
-            (None, _) => (overlay, None),
-        })
+            (None, _) => (Some(overlay), None),
+        }
     } else {
-        None
+        (None, None)
     };
     let output = || args.output.as_deref().context("--output required");
     let layers = args.inputs.paths();
@@ -605,25 +605,6 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
         shading: args.render_shade,
         water: args.render_water_shade,
         altitude: args.render_height_shade,
-    };
-    let overlay = match overlay {
-        Some((overlay, Some((jar, source)))) => {
-            // Java 2.9's image command disables slope and water shading for
-            // caves and single layers. Altitude shading is independent.
-            let mut script_view = display;
-            if args.render_caves || args.render_layer_only {
-                script_view.shading = false;
-                script_view.water = false;
-            }
-            Some(overlay.with_trusted_groovy(
-                jar,
-                source,
-                &world.layers,
-                script_config(Some(script_view)),
-            )?)
-        }
-        Some((overlay, None)) => Some(overlay),
-        None => None,
     };
     let selection = args.selection.as_deref().map(Selection::load).transpose()?;
     let (mut limit, destination) = if args.mode == Some(Mode::Import) {
@@ -727,6 +708,20 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
         selected.regions.len(),
         selected.inverted
     ));
+    let overlay_script = overlay_source.map(|(jar, source)| {
+        // Java 2.9 disables slope and water shading for caves and single
+        // layers. Altitude shading is independent.
+        let mut script_view = display;
+        if args.render_caves || args.render_layer_only {
+            script_view.shading = false;
+            script_view.water = false;
+        }
+        Script {
+            jar,
+            source,
+            config: script_config(Some(script_view)),
+        }
+    });
     let scope = LinkScope::include_distant(args.include_distant_links);
     let apply = |world: &World, selection: &Selection, edit: Edit<'_>, output: &std::path::Path| {
         apply_with_writers(world, selection, edit, output, limits.writers())
@@ -754,9 +749,17 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
             }
         }
         Some(Mode::Sum) => {
-            let stats = overlay
-                .context("--overlay-type required for sum")?
-                .statistics(&world, &selected, None)?;
+            let stats = match overlay_script {
+                Some(script) => mca_selector::overlay::Overlay::script_statistics(
+                    script,
+                    &world,
+                    &selected,
+                    &Default::default(),
+                )?,
+                None => overlay
+                    .context("--overlay-type required for sum")?
+                    .statistics(&world, &selected, None)?,
+            };
             println!("{}", stats.sum);
         }
         Some(Mode::Image) => mca_selector::tiles::PngExport {
@@ -766,12 +769,13 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
                 .blocks_per_pixel
                 .unwrap_or(mca_selector::tiles::PngScale::FULL),
         }
-        .save(
+        .save_with_script(
             &world,
             &selected,
             output()?,
             &mca_selector::tiles::cache_path()?,
             &Default::default(),
+            overlay_script,
         )?,
         Some(Mode::Select) => {
             save_selection(output()?, &selected, world.count_selected(&selected))?

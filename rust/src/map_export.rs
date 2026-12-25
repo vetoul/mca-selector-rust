@@ -6,7 +6,7 @@ use crate::{
     world::World,
     write_progress::WriteProgress,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
 use std::{
     collections::BTreeMap,
@@ -349,6 +349,20 @@ impl PngExport<'_> {
         db: &Path,
         progress: &WriteProgress,
     ) -> Result<()> {
+        self.save_with_script(world, selection, output, db, progress, None)
+    }
+
+    /// Delay approved script initialization until the output is staged
+    /// and the selection has passed the encoder's size checks.
+    pub fn save_with_script(
+        self,
+        world: &World,
+        selection: &Selection,
+        output: &Path,
+        db: &Path,
+        progress: &WriteProgress,
+        script: Option<crate::groovy::Script<'_>>,
+    ) -> Result<()> {
         let Self {
             display,
             overlay,
@@ -368,6 +382,17 @@ impl PngExport<'_> {
             let mut workers = (0..workers)
                 .map(|_| Tiles::open_world(world, db, display))
                 .collect::<Result<Vec<_>>>()?;
+            let scripted;
+            let overlay = if let Some(script) = script {
+                progress.check()?;
+                scripted = overlay
+                    .context("Expected a Script overlay")?
+                    .clone()
+                    .with_job_script(script, world, selection, &progress.groovy)?;
+                Some(&scripted)
+            } else {
+                overlay
+            };
             let mut encoder = png::Encoder::new(file, width as u32, height as u32);
             encoder.set_color(png::ColorType::Rgba);
             encoder.set_depth(png::BitDepth::Eight);

@@ -270,6 +270,43 @@ after = { -> out.println "changed ${seq} chunks" }
     print("Verified script bindings, closure callbacks, method precedence and late rollback", flush=True)
 
 
+def check_overlay_startup(root, world, trusted, write):
+    # Record script initialization itself, even when no chunk reaches get().
+    marker = root / "startup.txt"
+    trace = """import net.querz.mcaselector.config.ConfigProvider
+import groovy.transform.Field
+@Field File trace = new File(ConfigProvider.WORLD.worldDirs.region.parentFile.parentFile, 'startup.txt')
+"""
+    overlay = write("trace overlay", trace + """
+trace << 'overlay'
+int get(data) { return 1 }
+""")
+    options = [*trusted, "-w", world, "--overlay-type", "Script", "--overlay-script", overlay]
+    total = [*options, "-m", "sum"]
+    image = [*options, "-m", "image", "--overlay-min-value", "0", "--overlay-max-value", "2"]
+    bad = root / "invalid.csv"
+    bad.write_text("not coordinates\n", encoding="ascii")
+    expect_failure([*total, "-s", bad], marker)
+    expect_failure(image, marker, b"--output required")
+    expect_failure([*image, "-o", bad], marker, b"output already exists")
+    assert bad.read_bytes().strip() == b"not coordinates"
+    empty = root / "empty.png"
+    expect_failure([*image, "-q", "xPos = 999", "-o", empty], marker, b"no chunks selected")
+    assert not empty.exists()
+    failed = write("failed filter", """
+boolean filter(data) { return true }
+void after() { throw new IllegalStateException('failed filter') }
+""")
+    expect_failure([*total, "--filter-script", failed], marker, b"Groovy after() failed")
+    pick = write("trace filter", trace + """
+boolean filter(data) { return data.location().getX() == 2 }
+void after() { trace << 'filter ' }
+""")
+    result = subprocess.run([*total, "--filter-script", pick], check=True, capture_output=True, timeout=60)
+    assert result.stdout.strip() == b"1" and marker.read_bytes() == b"filter overlay"
+    print("Verified overlay startup after selection, filter completion and PNG preflight", flush=True)
+
+
 def check_adapter(root, world, trusted, script, precompiled):
     """Inspect what Java loaded, including the fallback for an unusable class path."""
     script.write_text("""import net.querz.mcaselector.io.mca.ChunkData
@@ -351,6 +388,7 @@ void after() { assert calls.get() == 1024 }
     assert !ConfigProvider.GLOBAL.getDebug()
     def root ="""))
         trusted = [exe, "--trusted-groovy-jar", jar]
+        check_overlay_startup(root, world, trusted, write)
         check_bindings(root, world, trusted, jar)
         check_float_bits(root, trusted)
         if args.adapter:

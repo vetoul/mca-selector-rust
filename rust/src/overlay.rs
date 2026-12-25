@@ -14,6 +14,7 @@ pub(crate) use edges::Tile;
 
 use crate::{
     entity_lists::EntityLists,
+    groovy::{Groovy, Hook, Interrupt, Script, ScriptConfig},
     overlay_data::Data,
     query::{duration, timestamp},
     region::Reader,
@@ -346,18 +347,38 @@ impl Overlay {
         display: impl Into<crate::groovy::ScriptConfig>,
     ) -> Result<Self> {
         ensure!(self.metric == Metric::Script, "Expected a Script overlay");
-        self.data = Some(Arc::new(Data::Trusted(Box::new(
-            crate::groovy::Groovy::start(
-                jar,
-                source,
-                crate::groovy::Hook::Overlay(display.into()),
-                layers,
-                &[],
-                None,
-            )?,
-        ))));
+        self.data = Some(Arc::new(Data::Trusted(Box::new(Groovy::start(
+            jar,
+            source,
+            Hook::live_overlay(display.into()),
+            layers,
+            &[],
+            None,
+        )?))));
         Ok(self)
     }
+    /// Bind a worker only for this sum or PNG. Live overlays have no
+    /// bound on the number of times a region may be visited.
+    pub(crate) fn with_job_script(
+        mut self,
+        script: Script<'_>,
+        world: &crate::world::World,
+        selection: &Selection,
+        interrupt: &Interrupt,
+    ) -> Result<Self> {
+        ensure!(self.metric == Metric::Script, "Expected a Script overlay");
+        let worker = Groovy::start(
+            script.jar,
+            script.source,
+            Hook::overlay_job(world.regions.len(), selection, script.config),
+            &world.layers,
+            &world.dimensions,
+            Some(interrupt),
+        )?;
+        self.data = Some(Arc::new(Data::Trusted(Box::new(worker))));
+        Ok(self)
+    }
+
     pub fn with_data(mut self, text: &str) -> Result<Self> {
         self.data = Some(Arc::new(Data::parse(self.metric, text)?));
         Ok(self)
@@ -403,22 +424,37 @@ impl Overlay {
         display: impl Into<crate::groovy::ScriptView>,
         progress: &crate::query::Progress,
     ) -> Result<Statistics> {
+        Self::script_statistics(
+            Script {
+                jar,
+                source,
+                config: ScriptConfig::View(display.into()),
+            },
+            world,
+            selection,
+            progress,
+        )
+    }
+
+    /// Run one approved overlay script against a completed selection.
+    pub fn script_statistics(
+        script: Script<'_>,
+        world: &crate::world::World,
+        selection: &Selection,
+        progress: &crate::query::Progress,
+    ) -> Result<Statistics> {
         let check = || {
             ensure!(!progress.cancelled(), "Overlay scan cancelled");
             Ok(())
         };
         check()?;
         world.check_revision_while(check)?;
-        let mut overlay = Self::parse(Metric::Script, "0", "1", None)?;
-        let program = crate::groovy::Groovy::start(
-            jar,
-            source,
-            crate::groovy::Hook::Overlay(crate::groovy::ScriptConfig::View(display.into())),
-            &world.layers,
-            &world.dimensions,
-            Some(&progress.groovy),
+        let overlay = Self::preset(Metric::Script).with_job_script(
+            script,
+            world,
+            selection,
+            &progress.groovy,
         )?;
-        overlay.data = Some(Arc::new(Data::Trusted(Box::new(program))));
         let result = overlay.statistics(world, selection, Some(progress))?;
         drop(overlay);
         world.check_revision_while(check)?;

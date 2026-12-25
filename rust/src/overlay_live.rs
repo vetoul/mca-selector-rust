@@ -79,7 +79,7 @@ impl MapSession {
         let worker = Groovy::start(
             jar,
             &source,
-            Hook::Overlay(ScriptConfig::View(display.clone())),
+            Hook::live_overlay(ScriptConfig::View(display.clone())),
             &world.layers,
             &world.dimensions,
             Some(&stop.groovy),
