@@ -7,6 +7,7 @@ param(
     [string]$Rust = "$PSScriptRoot/../target/release/mca-selector.exe",
     [string]$BaselineRust,
     [Parameter(ParameterSetName="World")][string]$Query = 'InhabitedTime < 1200',
+    [Parameter(ParameterSetName="World")][ValidateNotNullOrEmpty()][string]$FirstQuery,
     [Parameter(ParameterSetName="World")][string]$QuerySelection,
     [Parameter(ParameterSetName="World")][switch]$ReuseQueryCache,
     [Parameter(ParameterSetName="World")][string]$RenderBeforeQuery,
@@ -25,6 +26,9 @@ param(
     [Parameter(ParameterSetName="World")][ValidateRange(0,128)][int]$Radius=0
 )
 $ErrorActionPreference='Stop'
+if ($FirstQuery -and ($ReuseQueryCache -or $ImageSelection -or $ExportSelection -or $RenderBeforeQuery)) {
+    throw 'FirstQuery pairs two selection queries with a fresh cache for each pair'
+}
 if ($RenderBeforeQuery -and ($ReuseQueryCache -or $ImageSelection -or $ExportSelection)) {
     throw 'RenderBeforeQuery pairs a fresh PNG export with a single selection query'
 }
@@ -120,7 +124,8 @@ $javaHome=(java -XshowSettings:properties -version 2>&1 | Select-String "java.ho
 $javaPath=(Resolve-Path -LiteralPath (Join-Path $javaHome "bin/java.exe")).Path
 Write-Host "Using $javaPath"
 Write-Host "Outputs in $work"
-function Measure-SelectorRun([string]$program,[string]$output,[string]$renderCache) {
+function Measure-SelectorRun([string]$program,[string]$output,[string]$renderCache,
+                             [string]$filter=$Query,[string]$queryCache) {
     $info=[Diagnostics.ProcessStartInfo]::new()
     $info.UseShellExecute=$false
     $info.CreateNoWindow=$true
@@ -181,14 +186,15 @@ function Measure-SelectorRun([string]$program,[string]$output,[string]$renderCac
             $mode+=@('--overlay-type','InhabitedTime','--overlay-min-value','0','--overlay-max-value','12000')
         }
     } else {
-        # Start each selection with an empty application cache unless this
-        # comparison explicitly measures repeated queries. Even in that case
-        # use an isolated cache per program, primed by its own warmup.
-        $cacheDir=if ($ReuseQueryCache) { "$work/$program-cache" } else { "$output-cache" }
+        # Single searches use a fresh cache. A pair shares one directory
+        # for that program and round. Repeated searches keep it across rounds.
+        $cacheDir=if ($queryCache) { $queryCache }
+            elseif ($ReuseQueryCache) { "$work/$program-cache" }
+            else { "$output-cache" }
         $cache=New-Item -ItemType Directory -Path $cacheDir -Force
         $info.Environment['LOCALAPPDATA']=$cache.FullName
         $info.Environment['APPDATA']=$cache.FullName
-        $mode=@('--mode','select','--query',$Query)
+        $mode=@('--mode','select','--query',$filter)
         if ($QuerySelection) { $mode+=@('--selection',$selectionPath) }
         if ($Radius) { $mode+=@('--radius',"$Radius") }
     }
@@ -230,6 +236,11 @@ $rows=foreach ($i in 0..$Runs) {
             $render | Add-Member -NotePropertyName Run -NotePropertyValue $i
             $render | Export-Csv -LiteralPath "$work/render.csv" -Append
         }
+        if ($FirstQuery) {
+            $first=Measure-SelectorRun $program "$work/$program-$i.first.csv" -filter $FirstQuery -queryCache "$work/$program-$i.csv-cache"
+            $first | Add-Member -NotePropertyName Run -NotePropertyValue $i
+            $first | Export-Csv -LiteralPath "$work/first.csv" -Append
+        }
         $result=Measure-SelectorRun $program "$work/$program-$i.$extension"
         if ($i) { $result } else { $result | Export-Csv -LiteralPath "$work/warmup.csv" -Append }
     }
@@ -258,21 +269,23 @@ $rows=foreach ($i in 0..$Runs) {
         Write-Host "Run $i matched $a"
         if ($ImageSelection) { continue }
     }
-    $a=[IO.File]::ReadAllLines("$work/Java-$i.csv")
-    $b=[IO.File]::ReadAllLines("$work/Rust-$i.csv")
-    [Array]::Sort($a,[StringComparer]::Ordinal)
-    [Array]::Sort($b,[StringComparer]::Ordinal)
-    if (($a -join "`n") -cne ($b -join "`n")) { Write-Warning "CSV mismatch on run $i. Java $($a.Length) vs Rust $($b.Length)"; $mismatch=$true; continue }
-    if ($BaselineRust) {
-        $baseline=[IO.File]::ReadAllLines("$work/Baseline-$i.csv")
-        [Array]::Sort($baseline,[StringComparer]::Ordinal)
-        if (($a -join "`n") -cne ($baseline -join "`n")) {
-            Write-Warning "Baseline CSV mismatch on run $i"
-            $mismatch=$true
-            continue
+    $suffixes=if ($FirstQuery) { @('first.csv','csv') } else { @('csv') }
+    foreach ($suffix in $suffixes) {
+        $a=[IO.File]::ReadAllLines("$work/Java-$i.$suffix")
+        [Array]::Sort($a,[StringComparer]::Ordinal)
+        $builds=if ($BaselineRust) { @('Rust','Baseline') } else { @('Rust') }
+        $matched=$true
+        foreach ($build in $builds) {
+            $b=[IO.File]::ReadAllLines("$work/$build-$i.$suffix")
+            [Array]::Sort($b,[StringComparer]::Ordinal)
+            if (($a -join "`n") -cne ($b -join "`n")) {
+                Write-Warning "CSV mismatch on run $i ($suffix). Java $($a.Length) vs $build $($b.Length)"
+                $mismatch=$true
+                $matched=$false
+            }
         }
+        if ($matched) { Write-Host "Run $i matched all $($a.Length) CSV rows ($suffix)" }
     }
-    Write-Host "Run $i matched all $($a.Length) CSV rows"
 }
 $rows | Export-Csv -LiteralPath "$work/runs.csv"
 $rows | Format-Table
