@@ -2,6 +2,7 @@
 See https://github.com/PrismarineJS/prismarine-provider-anvil/tree/0d45bd505788405293f52dc12306a78109faf260/test/fixtures
 """
 import argparse
+import csv
 import hashlib
 import os
 from pathlib import Path
@@ -45,9 +46,29 @@ SAMPLES = {
 }
 
 
-def render(cmd, folder, name, scope, world):
+VIEWS = {
+    "below": ("--render-height", "62"),
+    "layer": ("--render-height", "51", "--render-layer-only"),
+    "caves": ("--render-height", "96", "--render-caves"),
+    "opaque": ("--render-water-shade", "false"),
+    "noalt": ("--render-height-shade", "false"),
+}
+
+
+def reference_views():
+    """SHA-256 of decoded Java 2.9 RGBA, with the same inputs as SAMPLES."""
+    with Path(__file__).with_name("provider_views.csv").open(encoding="ascii", newline="") as f:
+        rows = list(csv.DictReader(f))
+    expected = {(r["Version"], r["View"]): r["RGBA"] for r in rows}
+    assert len(expected) == len(rows)
+    assert expected.keys() == {(version, view) for version in SAMPLES for view in VIEWS}
+    return expected
+
+
+def render(cmd, folder, name, scope, world, flags=()):
     output = folder / f"{name}.png"
-    run(*cmd, "-m", "image", "-w", world, "-s", scope, "-o", output, "--process-threads", "1")
+    run(*cmd, "-m", "image", "-w", world, "-s", scope, "-o", output,
+        "--process-threads", "1", "--write-threads", "1", *flags)
     with Image.open(output) as image:
         assert image.size == (512, 512)
         return image.convert("RGBA").tobytes()
@@ -215,7 +236,7 @@ def check_generation(rust, java, world, region, raw):
     print(f"Verified {len(empty)} empty chunks, {columns} canopy heights and both biome edits")
 
 
-def check(folder, sample, rust, java):
+def check(folder, sample, rust, java, views):
     original = sample.read_bytes()
     blob = hashlib.sha1(f"blob {len(original)}\0".encode() + original).hexdigest()
     expected_blob, digest = SAMPLES[sample.parent.name]
@@ -253,6 +274,15 @@ def check(folder, sample, rust, java):
         assert sorted(rows) == sorted(wanted), (name, expr, len(rows), len(wanted))
         image = render(cmd, folder, name, scope, world)
         assert hashlib.sha256(image).hexdigest() == digest, (sample, name, "different pixels")
+        if views:
+            for view, flags in VIEWS.items():
+                # Give each set of render settings an empty application cache.
+                isolated = cache / view
+                isolated.mkdir()
+                with patch.dict(os.environ, APPDATA=str(isolated), LOCALAPPDATA=str(isolated)):
+                    image = render(cmd, isolated, name, scope, world, flags)
+                actual = hashlib.sha256(image).hexdigest()
+                assert actual == views[sample.parent.name, view], (sample, name, view, actual)
     tree_counts = {"1.8.9": 56_742, "1.9": 7_545, "1.11.2": 3_099, "1.12.2": 26_465}
     if sample.parent.name == "1.13.2":
         check_generation(rust, java, world, region, raw)
@@ -291,7 +321,10 @@ def main():
     parser.add_argument("fixtures", type=Path)
     parser.add_argument("--jar", type=Path)
     parser.add_argument("--javafx")
+    parser.add_argument("--views", action="store_true",
+                        help="Also verify height, layer, cave, water and altitude settings")
     args = parser.parse_args()
+    views = reference_views() if args.views else None
     rust = [args.exe.resolve()]
     mods = ["--module-path", args.javafx, "--add-modules", "javafx.controls,javafx.swing"] if args.javafx else []
     java = ["java", *mods, "-jar", args.jar.resolve()] if args.jar else None
@@ -299,11 +332,11 @@ def main():
     for version in SAMPLES:
         sample, = (args.fixtures / version).glob("*.mca")
         with TemporaryDirectory() as tmp, patch.dict(os.environ):
-            count, total = check(Path(tmp), sample, rust, java)
+            count, total = check(Path(tmp), sample, rust, java, views)
             edited += count
             checked += total
     print(f"Verified {edited:,} edits and {checked - edited:,} untouched records "
-          f"across {len(SAMPLES)} regions")
+          f"across {len(SAMPLES)} regions and {len(SAMPLES) + len(views or {})} maps")
 
 
 if __name__ == "__main__":
