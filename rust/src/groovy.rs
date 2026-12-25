@@ -231,6 +231,53 @@ impl Hook {
     }
 }
 
+/// A private profile or a JavaFX module path doesn't change the compiler.
+/// Recognize only simple assignments. Leave ambiguous quoting, argument
+/// files and all other VM settings to the launcher. Never rewrite the input.
+fn startup_compatible(options: &std::ffi::OsStr) -> bool {
+    let Some(mut rest) = options.to_str() else {
+        return false;
+    };
+    rest = rest.trim_ascii_start();
+    while !rest.is_empty() {
+        let Some((key, value)) = rest.split_once('=') else {
+            return false;
+        };
+        if !matches!(
+            key,
+            "-Duser.home"
+                | "-Duser.language"
+                | "-Duser.country"
+                | "-Duser.timezone"
+                | "-Djava.io.tmpdir"
+                | "-Dfile.encoding"
+                | "-DlogDir"
+                | "--module-path"
+                | "--add-modules"
+        ) {
+            return false;
+        }
+        let tail = if let Some(quoted) = value.strip_prefix('"') {
+            let Some((path, tail)) = quoted.split_once('"') else {
+                return false;
+            };
+            if path.ends_with('\\') || !tail.is_empty() && !tail.starts_with(char::is_whitespace) {
+                return false;
+            }
+            tail
+        } else {
+            let (word, tail) =
+                value.split_at(value.find(char::is_whitespace).unwrap_or(value.len()));
+            if word.contains(['"', '\'']) {
+                return false;
+            }
+            tail
+        };
+        rest = tail.trim_ascii_start();
+    }
+    true
+}
+
 fn java() -> Result<PathBuf> {
     let name = if cfg!(windows) { "java.exe" } else { "java" };
     let home = env::var_os("JAVA_HOME").map(|home| PathBuf::from(home).join("bin"));
@@ -547,7 +594,8 @@ impl Worker {
         let mut cmd = Command::new(java()?);
         let custom_options = ["JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"]
             .iter()
-            .any(|name| env::var_os(name).is_some());
+            .filter_map(env::var_os)
+            .any(|options| !startup_compatible(&options));
         hook.configure(&mut cmd, custom_options);
         #[cfg(windows)]
         {
@@ -1216,7 +1264,40 @@ mod tests {
     }
 
     #[test]
-    fn only_bounded_one_shot_jobs_without_user_jvm_options_use_fast_startup() {
+    fn profile_and_module_paths_do_not_disable_fast_startup() {
+        for options in [
+            "",
+            "  -Dfile.encoding=UTF-8  -Duser.language=de\t-Duser.country=DE ",
+            r#"-Duser.home="C:\MCA Selector\世界" -DlogDir="D:\a=b\logs""#,
+            r#"--module-path="C:\Program Files\fx.jar;D:\x.jar" --add-modules=javafx.graphics"#,
+            "-Duser.timezone=Europe/Berlin -Djava.io.tmpdir=/tmp/mca",
+        ] {
+            assert!(startup_compatible(options.as_ref()), "{options}");
+        }
+    }
+
+    #[test]
+    fn vm_flags_unknown_options_and_ambiguous_quoting_keep_user_settings() {
+        for options in [
+            "-Xint",
+            "-XX:TieredStopAtLevel=4 -Duser.home=x",
+            r#"-DlogDir="a b" -XX:-TieredCompilation"#,
+            "--module-path=fx.jar @more.args",
+            "-Djava.compiler=NONE",
+            "-Duser.home=x --enable-preview",
+            "-Duser.home=/tmp -Xmx1g -DlogDir=/tmp",
+            "-Duser.home=/tmp\n-javaagent:a.jar",
+            r#"-DlogDir="logs"@args"#,
+            r#"-Duser.home="unfinished"#,
+            r#"-Duser.home="a\" -Xint ""#,
+            "-Duser.home='a b'",
+        ] {
+            assert!(!startup_compatible(options.as_ref()), "{options}");
+        }
+    }
+
+    #[test]
+    fn only_bounded_one_shot_jobs_without_custom_vm_tuning_use_fast_startup() {
         let mut one_region = Selection::default();
         one_region.set(0, 0, true);
         let limited = Hook::filter(1000, Some(&one_region), Display::default().into());

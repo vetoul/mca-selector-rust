@@ -310,6 +310,43 @@ void after() { trace << 'filter ' }
     print("Verified overlay startup after selection, filter completion and PNG preflight", flush=True)
 
 
+def check_startup_options(root, world, trusted):
+    """Check effective launcher arguments in the child, including path quoting."""
+    home = root / "separate profile"
+    modules = root / "empty modules"
+    home.mkdir()
+    modules.mkdir()
+    script = root / "startup.groovy"
+    script.write_text("""import java.lang.management.ManagementFactory
+import net.querz.mcaselector.io.mca.ChunkData
+def options = ManagementFactory.runtimeMXBean.inputArguments
+def tiers = options.findAll {
+    it.startsWith('-XX:TieredStopAtLevel=')
+}
+assert new File(System.getProperty('user.home')).name == 'separate profile'
+// MCA Selector 2.9 resets logDir after launch. Check the original argument.
+assert options.contains('-DlogDir=' + System.getProperty('user.home'))
+assert System.getProperty('user.language') == 'en'
+int level = tiers == ['-XX:TieredStopAtLevel=1'] ? 1 :
+            tiers == ['-XX:TieredStopAtLevel=3'] ? 3 : 0
+get = { ChunkData data -> level }
+""", encoding="utf-8")
+    # Each child gets a controlled profile. One explicit compiler option in
+    # any of the three sources should suppress our own startup flag.
+    sources = dict(JAVA_TOOL_OPTIONS="-Duser.language=en", _JAVA_OPTIONS="",
+                   JDK_JAVA_OPTIONS=f'-Duser.home="{home}" -DlogDir="{home}" '
+                                    f'--module-path="{modules}" --add-modules=java.management')
+    for override in [None, *sources]:
+        env = dict(os.environ, **sources, APPDATA=str(home), LOCALAPPDATA=str(home))
+        if override:
+            env[override] += " -XX:TieredStopAtLevel=3"
+        result = subprocess.run([*trusted, "-m", "sum", "-w", world, "--overlay-type", "Script",
+                                 "--overlay-script", script], env=env, capture_output=True, timeout=90)
+        # Three chunks. Zero also catches duplicate or missing flags.
+        assert result.returncode == 0 and result.stdout.strip() == (b"9" if override else b"3"), result
+    print("Verified fast startup with profile and module paths and all three JVM overrides", flush=True)
+
+
 def check_adapter(root, world, trusted, script, precompiled):
     """Inspect what Java loaded, including the fallback for an unusable class path."""
     script.write_text("""import net.querz.mcaselector.io.mca.ChunkData
@@ -419,6 +456,7 @@ void after() { assert calls.get() == 1024 }
         check_bindings(root, world, trusted, jar)
         check_float_bits(root, trusted)
         if args.adapter:
+            check_startup_options(root, world, trusted)
             check_adapter(root, world, trusted, root / "adapter.groovy", args.adapter == "precompiled")
         out = root / "must not exist"
         # A file extension, query string or jar argument alone cannot switch
