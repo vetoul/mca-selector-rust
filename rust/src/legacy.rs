@@ -76,6 +76,18 @@ fn single_slab(state: u16) -> bool {
 
 pub(crate) fn replacement_state(source: u16, sources: &[u16], targets: &[u16]) -> Option<u16> {
     let &default = targets.first()?;
+    // A wall torch uses faces 1..=4. Only carry a face the target can
+    // represent. A standing torch uses 5 and explicit mount changes must
+    // still use the requested default. Prefer the target's lit/unlit ID.
+    if matches!(source >> 4, 50 | 75 | 76)
+        && matches!(default >> 4, 50 | 75 | 76)
+        && (1..=4).contains(&(source & 15))
+    {
+        let mounted = (default & !15) | (source & 15);
+        if targets.contains(&mounted) {
+            return Some(mounted);
+        }
+    }
     // A grouped source (wooden_slab or stone_slab2) selects both halves.
     // An explicit _top source can still request a move to the lower half.
     if single_slab(source)
@@ -149,8 +161,9 @@ fn material_state(source: u16, target: u16) -> u16 {
         // Both leaf IDs encode species in bits 0–1 and decay flags in bits 2–3.
         (18 | 161, 18 | 161) => 12,
         // Glazed terracotta stores color in the ID. Anvils store damage
-        // in bits 2–3. Both use the low two bits for facing.
-        (235..=250, 235..=250) | (145, 145) => 3,
+        // in bits 2–3. Both use the low two bits for facing, as do
+        // carved pumpkins and jack o'lanterns.
+        (235..=250, 235..=250) | (145, 145) | (86 | 91, 86 | 91) => 3,
         _ => 0,
     };
     (target & !mask) | (source & mask)
@@ -729,6 +742,32 @@ pub(crate) fn store_heights(body: &mut Tags, values: [i32; 256]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numeric_torches_keep_wall_faces_and_respect_explicit_mount_changes() {
+        let replace =
+            |state, from, to| replacement_state(state, variants(from), variants(to)).unwrap();
+        for face in 1..=4 {
+            let wall = 50 * 16 + face;
+            let lit = 76 * 16 + face;
+            let off = 75 * 16 + face;
+            assert_eq!(replace(wall, "wall_torch", "redstone_wall_torch"), lit);
+            assert_eq!(replace(wall, "wall_torch", "unlit_redstone_torch"), off);
+            for source in [lit, off] {
+                assert_eq!(replace(source, "redstone_wall_torch", "wall_torch"), wall);
+                assert_eq!(replace(source, "redstone_wall_torch", "torch"), 50 * 16 + 5);
+            }
+        }
+        for direction in 0..4 {
+            let pumpkin = 86 * 16 + direction;
+            let lantern = 91 * 16 + direction;
+            assert_eq!(
+                replace(pumpkin, "carved_pumpkin", "jack_o_lantern"),
+                lantern
+            );
+            assert_eq!(replace(lantern, "lit_pumpkin", "pumpkin"), pumpkin);
+        }
+    }
 
     #[test]
     fn fluid_swaps_retain_level_and_falling_flag_only_between_fluids() {

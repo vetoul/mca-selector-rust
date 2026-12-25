@@ -45,6 +45,7 @@ pub(super) enum BlockChange {
     // Keep the shape and placement, never an unrelated block entity.
     Material,
     Rail { plain: bool },
+    WallTorch { redstone: bool },
     Chest { trapped: bool },
     Mount { wall: bool, hanging: bool },
     Replace,
@@ -118,6 +119,20 @@ impl BlockChange {
             }
             _ => {}
         }
+        let wall_torch = |id: &str| {
+            matches!(
+                id,
+                "minecraft:wall_torch"
+                    | "minecraft:redstone_wall_torch"
+                    | "minecraft:soul_wall_torch"
+                    | "minecraft:copper_wall_torch"
+            )
+        };
+        if wall_torch(from) && wall_torch(to) {
+            return Self::WallTorch {
+                redstone: to == "minecraft:redstone_wall_torch",
+            };
+        }
         let input_rail =
             |id: &str| matches!(id, "minecraft:powered_rail" | "minecraft:activator_rail");
         let rail =
@@ -136,7 +151,12 @@ impl BlockChange {
                 "minecraft:anvil" | "minecraft:chipped_anvil" | "minecraft:damaged_anvil"
             )
         };
-        if (anvil(from) && anvil(to)) || (double_plant(from) && double_plant(to)) {
+        let pumpkin =
+            |id: &str| matches!(id, "minecraft:carved_pumpkin" | "minecraft:jack_o_lantern");
+        if (anvil(from) && anvil(to))
+            || (double_plant(from) && double_plant(to))
+            || (pumpkin(from) && pumpkin(to))
+        {
             return Self::Material;
         }
         // A candle on a cake carries only the flame. It cannot inherit
@@ -183,6 +203,27 @@ impl BlockChange {
     }
 
     pub(super) fn inherited(self, original: &Value) -> Result<Option<Value>> {
+        if let Self::WallTorch { redstone } = self {
+            // A changed facing can leave the torch with no supporting block.
+            // Only a redstone target understands the lit property.
+            let props = match properties(original) {
+                Some(Value::Compound(props)) => props,
+                None => return Ok(None),
+                _ => anyhow::bail!("invalid wall torch properties"),
+            };
+            let mut state = Tags::new();
+            if let Some(facing) = props.get("facing") {
+                ensure!(
+                    matches!(facing.as_str(), Some("north" | "east" | "south" | "west")),
+                    "invalid wall torch facing"
+                );
+                state.insert("facing".into(), facing.clone());
+            }
+            if redstone {
+                state.insert("lit".into(), Value::String("true".into()));
+            }
+            return Ok(Some(Value::Compound(state)));
+        }
         if let Self::Rail { plain } = self {
             let props = match properties(original) {
                 Some(Value::Compound(props)) => props,
@@ -325,6 +366,34 @@ mod tests {
     use fastnbt::nbt;
 
     #[test]
+    fn wall_torches_transfer_the_mount_but_only_redstone_has_power() -> Result<()> {
+        let redstone = "minecraft:redstone_wall_torch";
+        for name in [
+            "minecraft:wall_torch",
+            "minecraft:soul_wall_torch",
+            "minecraft:copper_wall_torch",
+        ] {
+            let normal = BlockChange::between(redstone, name);
+            let powered = BlockChange::between(name, redstone);
+            for face in ["north", "south", "east", "west"] {
+                let off = nbt!({"Properties": {"facing": face, "lit": "false"}});
+                assert_eq!(normal.inherited(&off)?, Some(nbt!({"facing": face})));
+                let wall = nbt!({"properties": {"facing": face}});
+                assert_eq!(
+                    powered.inherited(&wall)?,
+                    Some(nbt!({"facing": face, "lit": "true"}))
+                );
+            }
+            assert!(
+                normal
+                    .inherited(&nbt!({"Properties": {"facing": "up"}}))
+                    .is_err()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn only_matching_vanilla_families_share_data() {
         for (a, b) in [
             ("minecraft:glass_pane", "mod:glass_pane"),
@@ -368,6 +437,10 @@ mod tests {
             ("minecraft:oak_leaves", "mod:birch_leaves"),
             ("minecraft:oak_leaves", "minecraft:oak_log"),
             ("minecraft:fake_leaves", "minecraft:oak_leaves"),
+            ("minecraft:wall_torch", "minecraft:torch"),
+            ("minecraft:wall_torch", "mod:wall_torch"),
+            ("minecraft:soul_wall_torch", "minecraft:fake_wall_torch"),
+            ("minecraft:pumpkin", "minecraft:jack_o_lantern"),
             ("minecraft:anvil", "minecraft:custom_anvil"),
             ("minecraft:chipped_anvil", "mod:damaged_anvil"),
             (

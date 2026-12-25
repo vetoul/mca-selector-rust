@@ -50,7 +50,9 @@ SLABS = {f"{name}_slab": (single, double, meta)
 FLUIDS = dict(flowing_water=8, water=9, flowing_lava=10, lava=11)
 CONTROLS = dict(stone_button=77, oak_button=143, stone_pressure_plate=70, oak_pressure_plate=72,
                 light_weighted_pressure_plate=147, heavy_weighted_pressure_plate=148)
-IDS = CONTROLS | FLUIDS | DOORS | STAIRS | GATES | HATCHES | LOGS | PILLARS | LEAVES | GLAZED | ANVILS
+PUMPKINS = dict(carved_pumpkin=86, jack_o_lantern=91)
+TORCHES = dict(wall_torch=50, redstone_wall_torch=76)
+IDS = PUMPKINS | TORCHES | CONTROLS | FLUIDS | DOORS | STAIRS | GATES | HATCHES | LOGS | PILLARS | LEAVES | GLAZED | ANVILS
 MATERIAL_BITS = {name: i % 4 for group in (LOGS, LEAVES) for i, name in enumerate(group)}
 MATERIAL_BITS.update({name: i * 4 for i, name in enumerate(ANVILS)})
 
@@ -105,6 +107,20 @@ def pillars(version):
     return names
 
 
+def wall_torches(version):
+    names = list(TORCHES)
+    if version >= 2730:
+        names.append("soul_wall_torch")
+    if version >= 5141:
+        names.append("copper_wall_torch")
+    return names
+
+
+def torch_props(target, facing):
+    # Only a redstone torch has a lit property. New ones start lit.
+    return dict(facing=facing, lit="true") if target == "redstone_wall_torch" else dict(facing=facing)
+
+
 def placements(version):
     # Use every combination of persistence and pending decay in numeric sections.
     for name in leaves(version):
@@ -118,7 +134,10 @@ def placements(version):
                 if water is not None:
                     props["waterlogged"] = flag(water)
                 yield name, props, 0
-    for name in (*GLAZED, *ANVILS):
+    for name in wall_torches(version):
+        for face, direction in enumerate(("east", "west", "south", "north"), 1):
+            yield name, torch_props(name, direction), face
+    for name in (*GLAZED, *ANVILS, *PUMPKINS):
         for facing, direction in enumerate(("south", "west", "north", "east")):
             yield name, dict(facing=direction), facing
 
@@ -306,6 +325,8 @@ def make_section(version, y, mapping, entries):
                     bits = {"y": 2, "x": 3, "z": 4}[props["axis"]]
             metadata[i // 2] |= (bits | meta) << (4 * (i % 2))
         else:
+            if source in wall_torches(version):
+                props = torch_props(name, props["facing"])
             block = n.String("minecraft:" + name)
             attrs = n.Compound({k: n.String(v) for k, v in props.items()})
             indices[i] = len(palette)
@@ -327,7 +348,7 @@ def make_section(version, y, mapping, entries):
 def replacements(version):
     rules = {}
     for group in (DOORS, STAIRS, GATES, HATCHES, LOGS, leaves(version), GLAZED, ANVILS,
-                  *named_families(version), *candles(version), *controls(version)):
+                  PUMPKINS, wall_torches(version), *named_families(version), *candles(version), *controls(version)):
         names = list(group)
         rules.update(zip(names, names[1:] + names[:1]))
     if version == 1343:
@@ -371,9 +392,13 @@ def materials(version):
         if version < 2730 and name.endswith("_wall"):
             props = {k: ("low" if v == "true" else "none") if k in FACING else v for k, v in props.items()}
         check_props = version != 1343 or "type" in props or "axis" in props or name in DOUBLE_PLANTS or name in FLUIDS
-        before[pos] = (upgraded(name), props if check_props else {})
-        after[pos] = (upgraded(rules[name]), before[pos][1])
-    expected = {1343: 1002, 1631: 2126, 2230: 2126, 2730: 3026, 3465: 3316, 4189: 3382, 5141: 3795}
+        if name in wall_torches(version):
+            before[pos] = (upgraded(name), props)
+            after[pos] = (upgraded(rules[name]), torch_props(rules[name], props["facing"]))
+        else:
+            before[pos] = (upgraded(name), props if check_props or name in PUMPKINS else {})
+            after[pos] = (upgraded(rules[name]), before[pos][1])
+    expected = {1343: 1018, 1631: 2142, 2230: 2142, 2730: 3046, 3465: 3336, 4189: 3402, 5141: 3819}
     assert len(before) == len(entries) == expected[version], (version, len(before), len(entries))
     return bytes(fixture(buf.getvalue(), 0, 0)), rules, before, after
 
@@ -423,15 +448,16 @@ def public_region(exe, root, fixture_path, digest, region):
     (src / region).parent.mkdir(parents=True)
     (src / region).write_bytes(data)
     rules = replacements(3465)
-    rules.update(smooth_stone_slab="quartz_slab", prismarine_brick_slab="quartz_slab",
+    rules.update(redstone_wall_torch="wall_torch",
+                 smooth_stone_slab="quartz_slab", prismarine_brick_slab="quartz_slab",
                  mossy_stone_brick_slab="stone_brick_slab", mossy_stone_brick_wall="cobblestone_wall")
     for old, new in list(rules.items()):
         if old in LOGS:
             rules[old.replace("_log", "_wood")] = new.replace("_log", "_wood")
     if region.name == "r.11.-5.mca":
-        # Preserve the whole-region negative control before editing the oak fences.
+        # Preserve the whole-region negative control before editing fences and torches.
         control = root / "unmatched"
-        other = ",".join(f"{k}={v}" for k, v in rules.items() if k != "oak_fence")
+        other = ",".join(f"{k}={v}" for k, v in rules.items() if k not in {"oak_fence", "wall_torch"})
         run(exe, "-m", "change", "-w", src, "-o", control, "--fields", f'ReplaceBlocks="{other}"')
         assert list(records(control / region)) == list(records(src / region))
     fields = ",".join(f"{old}={new}" for old, new in rules.items())
@@ -440,10 +466,11 @@ def public_region(exe, root, fixture_path, digest, region):
     names = {"minecraft:" + old: "minecraft:" + new for old, new in rules.items()}
     expected = {
         "r.0.0.mca": (43, dict(log=405, stairs=132, door=2, trapdoor=11, fence=202, wall=19,
-                              slab_bottom=19, slab_top=3, leaves=3912)),
-        "r.8.-9.mca": (560, dict(log=2849, stairs=402, gate=18, trapdoor=64, fence=4225,
-                                 slab_bottom=8573, slab_top=40, slab_double=978, leaves=55677, anvil=2)),
-        "r.11.-5.mca": (176, dict(fence=3535)),
+                              slab_bottom=19, slab_top=3, leaves=3912, torch=2)),
+        "r.8.-9.mca": (681, dict(log=2849, stairs=402, gate=18, trapdoor=64, fence=4225,
+                                 slab_bottom=8573, slab_top=40, slab_double=978, leaves=55677, anvil=2,
+                                 torch=1513, pumpkin=2)),
+        "r.11.-5.mca": (176, dict(fence=3535, torch=8)),
     }
     counts = Counter()
     changed = 0
@@ -471,6 +498,12 @@ def public_region(exe, root, fixture_path, digest, region):
                         counts[kind] += int(amount)
                 for state in palette:
                     if state["Name"] in names:
+                        # Compare with a direct edit of the original palette, keeping
+                        # the facing even when the source torch was switched off.
+                        if state["Name"] == "minecraft:wall_torch":
+                            state["Properties"]["lit"] = n.String("true")
+                        elif state["Name"] == "minecraft:redstone_wall_torch":
+                            del state["Properties"]["lit"]
                         state["Name"] = n.String(names[state["Name"]])
             if original != edited or touched:
                 assert np.array_equal(palette_values(a), palette_values(b)), (original[0], a["Y"])
@@ -489,12 +522,13 @@ def compare_materials(exe, root, jar, version):
              "light_weighted_pressure_plate": "heavy_weighted_pressure_plate",
              "oak_door": "birch_door", "oak_leaves": "acacia_leaves",
              "quartz_pillar": "purpur_pillar", "hay_block": "bone_block",
-             "water": "lava",
+             "water": "lava", "carved_pumpkin": "jack_o_lantern",
              "white_glazed_terracotta": "red_glazed_terracotta", "damaged_anvil": "anvil"}
     # Java 2.9 applies numeric rules in sequence. Use one direction for
     # both programs here. The independent round trip tests both directions.
     if version == 3465:
         rules.update(candle="blue_candle", red_candle_cake="candle_cake",
+                     redstone_wall_torch="wall_torch",
                      oak_slab="birch_slab", oak_fence="spruce_fence",
                      glass_pane="blue_stained_glass_pane", cobblestone_wall="mossy_cobblestone_wall")
     changes = ",".join(f"{a}={b}" for a, b in rules.items())
@@ -541,13 +575,18 @@ def compare_materials(exe, root, jar, version):
             else:
                 state = json.loads(section[i])
                 assert state["Name"] == "minecraft:" + rules[name], (app, version, pos, state)
-                matches = state.get("Properties") == before[pos][1]
+                wanted = before[pos][1]
+                if name == "redstone_wall_torch":
+                    wanted = dict(facing=wanted["facing"])
+                matches = state.get("Properties") == wanted
             counts[name] += 1
             kept[name] += int(matches)
         assert counts["oak_door"] == 64
         assert counts["quartz_pillar"] == counts["hay_block"] == 3
         assert counts["water"] == 16
-        assert sum(counts.values()) == (128 if version == 1343 else 571)
+        assert counts["carved_pumpkin"] == 4
+        assert counts["redstone_wall_torch"] == (0 if version == 1343 else 4)
+        assert sum(counts.values()) == (132 if version == 1343 else 579)
         print(f"{app} {version} retained properties: " +
               ", ".join(f"{name} {kept[name]}/{count}" for name, count in counts.items()))
         if app == "Rust":

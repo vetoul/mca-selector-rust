@@ -291,7 +291,17 @@ class VanillaCheck {
         for (var pos : control.keySet()) {
             var before = control.get(pos);
             var after = edited.get(pos);
-            check(properties(before).equals(properties(after)), root + " " + pos + " " + before + " -> " + after);
+            var originalProps = properties(before);
+            var editedProps = properties(after);
+            // Only the redstone member of the wall torch family carries power.
+            // Both the input and the new redstone targets in this fixture are lit.
+            if (before.getBlock() == Blocks.REDSTONE_WALL_TORCH) {
+                check("true".equals(originalProps.remove("lit")), before);
+            }
+            if (after.getBlock() == Blocks.REDSTONE_WALL_TORCH) {
+                check("true".equals(editedProps.remove("lit")), after);
+            }
+            check(originalProps.equals(editedProps), root + " " + pos + " " + before + " -> " + after);
         }
         check(chunk.blockEntities().isEmpty(), root);
         var resaved = Files.createDirectory(root.resolve("resaved"));

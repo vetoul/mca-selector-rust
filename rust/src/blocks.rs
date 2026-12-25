@@ -554,7 +554,10 @@ impl Replacements {
                     work.insert(tile, chunk, y, i)?;
                 } else if !matches!(
                     rule.change,
-                    BlockChange::Replace | BlockChange::Material | BlockChange::Rail { .. }
+                    BlockChange::Replace
+                        | BlockChange::Material
+                        | BlockChange::Rail { .. }
+                        | BlockChange::WallTorch { .. }
                 ) {
                     preserve_entities[i / 64] |= bit;
                     if version >= 1624
