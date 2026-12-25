@@ -108,6 +108,6 @@ pub fn export_cache(
             }
             Ok(())
         })?;
-    crate::publish_directory(stage.path(), output)?;
+    crate::publish_directory(stage, output)?;
     Ok(regions.len() * levels.len())
 }

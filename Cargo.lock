@@ -3181,6 +3181,7 @@ dependencies = [
  "rfd",
  "rhai",
  "rusqlite",
+ "same-file",
  "semver",
  "serde",
  "serde_json",

@@ -105,7 +105,7 @@ pub fn export(path: &Path) -> Result<()> {
     for lang in LANGUAGES {
         std::fs::write(tmp.path().join(format!("{}.txt", lang.code)), lang.text)?;
     }
-    mca_selector::publish_directory(tmp.path(), path)
+    mca_selector::publish_directory(tmp, path)
 }
 
 #[cfg(test)]

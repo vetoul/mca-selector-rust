@@ -4,7 +4,14 @@ use std::{io, path::Path};
 
 /// Move a staged directory to a new name. On Windows the destination check
 /// and rename are a single operation, including on every retry.
-pub fn publish_directory(from: &Path, to: &Path) -> Result<()> {
+pub fn publish_directory(staged: tempfile::TempDir, to: &Path) -> Result<()> {
+    move_directory(staged.path(), to)?;
+    // The staging name is free again. Don't remove a new arrival on drop.
+    let _ = staged.keep();
+    Ok(())
+}
+
+pub(crate) fn move_directory(from: &Path, to: &Path) -> Result<()> {
     #[cfg(windows)]
     let result = move_new(from, to, std::thread::sleep);
     #[cfg(not(windows))]
@@ -153,10 +160,10 @@ mod tests {
         fs::create_dir_all(&root)?;
         let stage = root.join("stage");
         fs::create_dir(&stage)?;
-        assert!(publish_directory(&stage, &root.join("copy\0other")).is_err());
+        assert!(move_directory(&stage, &root.join("copy\0other")).is_err());
         let target = root.join("copy 🌍");
         assert!(!root.join("copy").exists());
-        publish_directory(&stage, &target)?;
+        move_directory(&stage, &target)?;
         assert!(target.is_dir());
         assert!(!stage.exists());
         Ok(())

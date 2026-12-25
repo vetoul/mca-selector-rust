@@ -9,6 +9,9 @@ use anyhow::{Context, Result, ensure};
 use std::path::{Component, Path, PathBuf};
 use tempfile::TempDir;
 
+#[path = "rollback.rs"]
+mod rollback;
+
 pub(crate) struct Output {
     pub root: TempDir,
     destination: PathBuf,
@@ -85,29 +88,37 @@ impl Output {
     }
 
     pub fn finish(self) -> Result<()> {
+        // Record all external layers before exposing the first one.
+        let layers = self
+            .external
+            .into_iter()
+            .map(rollback::Layer::prepare)
+            .collect::<Result<Vec<_>>>()?;
         let mut done = 0;
         let result = (|| {
-            for (temp, dest) in &self.external {
-                publish_directory(&temp.path().join("layer"), dest)?;
+            for layer in &layers {
+                layer.publish()?;
                 done += 1;
             }
-            publish_directory(self.root.path(), &self.destination)
+            publish_directory(self.root, &self.destination)
         })();
         if let Err(error) = result {
-            // Multi-volume publication cannot be a single filesystem
-            // transaction. Restore published layers if a later rename fails.
-            let mut remaining = Vec::new();
-            for (temp, dest) in self.external[..done].iter().rev() {
-                if publish_directory(dest, &temp.path().join("layer")).is_err() {
-                    remaining.push(dest.display().to_string());
-                }
-            }
+            let remaining = layers
+                .into_iter()
+                .take(done)
+                .rev()
+                .filter_map(rollback::Layer::rollback)
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>();
             ensure!(
                 remaining.is_empty(),
                 "{error:#}. Could not roll back: {}",
                 remaining.join(", ")
             );
             return Err(error);
+        }
+        for layer in layers {
+            layer.complete();
         }
         Ok(())
     }
