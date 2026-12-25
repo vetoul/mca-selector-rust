@@ -1,6 +1,6 @@
 //! Evaluate the position phase on 32 × 32 regions. Every definite match is
 //! also a possible match. Only their difference needs to be read from disk.
-use super::{Expr, Phase, Rule, Test};
+use super::{Expr, Phase, Rule, Test, columns::Decoded};
 use crate::selection::{Mask, Region};
 
 /// Compile a CSV selection that depends only on region names and chunk
@@ -98,7 +98,7 @@ impl CsvQuery {
         }
         // Avoid opening external sources or running scripts during planning.
         if every(&rule, |name| {
-            !matches!(name, "xPos" | "zPos" | "InhabitedTime")
+            !matches!(name, "xPos" | "zPos" | "InhabitedTime" | "Status")
         }) || !every(&rule, |name| {
             !matches!(
                 name,
@@ -186,7 +186,7 @@ impl Bounds {
 
 impl Expr {
     pub(super) fn positions(&self, region: Region, terrain: Mask, within: Mask) -> (Mask, Mask) {
-        self.classify::<false>(region, terrain, within, None)
+        self.classify::<false>(region, terrain, within, &Decoded::default())
     }
 
     /// Only occupied slots in a checked region can treat stored X/Z as
@@ -196,10 +196,10 @@ impl Expr {
         region: Region,
         terrain: Mask,
         within: Mask,
-        activity: Option<&super::index::Row>,
+        cached: &Decoded,
     ) -> (Mask, Mask) {
         debug_assert_eq!(within.intersect(terrain), within);
-        self.classify::<true>(region, terrain, within, activity)
+        self.classify::<true>(region, terrain, within, cached)
     }
 
     fn classify<const VERIFIED: bool>(
@@ -207,9 +207,9 @@ impl Expr {
         region: Region,
         terrain: Mask,
         within: Mask,
-        activity: Option<&super::index::Row>,
+        cached: &Decoded,
     ) -> (Mask, Mask) {
-        let bounds = self.bounds::<VERIFIED>(region, &terrain, activity);
+        let bounds = self.bounds::<VERIFIED>(region, &terrain, cached);
         let selected = within
             .intersect(bounds.definite)
             .intersect(bounds.pending_lists.inverted());
@@ -223,9 +223,18 @@ impl Expr {
         &self,
         region: Region,
         terrain: &Mask,
-        activity: Option<&super::index::Row>,
+        cached: &Decoded,
     ) -> Bounds {
-        if let Some(row) = activity
+        if let Some(row) = &cached.status
+            && let Self::Test(Phase::Metadata, Test::Stages(stages)) = self
+        {
+            let mut hits = Mask::default();
+            for i in terrain.indices() {
+                hits.set(i, stages.matches(row[i]));
+            }
+            return Bounds::exact(true, hits);
+        }
+        if let Some(row) = &cached.activity
             && let Self::Test(Phase::Metadata, Test::Number(name, op, threshold)) = self
             && name == "inhabitedtime"
         {
@@ -261,7 +270,7 @@ impl Expr {
             {
                 Bounds::exact(
                     true,
-                    super::index::aligned(region, *terrain, *terrain, self, None),
+                    super::index::aligned(region, *terrain, *terrain, self, Decoded::default()),
                 )
             }
             Self::Test(_, test) => Bounds {
@@ -274,7 +283,7 @@ impl Expr {
                 },
             },
             Self::Not(child) => {
-                let inner = child.bounds::<VERIFIED>(region, terrain, activity);
+                let inner = child.bounds::<VERIFIED>(region, terrain, cached);
                 Bounds {
                     definite: inner.possible.inverted(),
                     possible: inner.definite.inverted(),
@@ -282,11 +291,11 @@ impl Expr {
                 }
             }
             Self::And(left, right) => {
-                let a = left.bounds::<VERIFIED>(region, terrain, activity);
+                let a = left.bounds::<VERIFIED>(region, terrain, cached);
                 if a.possible.is_empty() {
                     return a;
                 }
-                let b = right.bounds::<VERIFIED>(region, terrain, activity);
+                let b = right.bounds::<VERIFIED>(region, terrain, cached);
                 Bounds {
                     definite: a.definite.intersect(b.definite),
                     possible: a.possible.intersect(b.possible),
@@ -294,11 +303,11 @@ impl Expr {
                 }
             }
             Self::Or(left, right) => {
-                let a = left.bounds::<VERIFIED>(region, terrain, activity);
+                let a = left.bounds::<VERIFIED>(region, terrain, cached);
                 if a.definite == Mask::FULL {
                     return a;
                 }
-                let b = right.bounds::<VERIFIED>(region, terrain, activity);
+                let b = right.bounds::<VERIFIED>(region, terrain, cached);
                 Bounds {
                     definite: a.definite.union(b.definite),
                     possible: a.possible.union(b.possible),
@@ -460,16 +469,27 @@ mod tests {
                     terrain,
                     terrain.intersect(Mask([0x58e7_9253_1d8a_f63b; 16])),
                 ] {
-                    for activity in [None, Some(&ticks)] {
+                    for flags in 0..4 {
+                        let cached = super::Decoded {
+                            activity: (flags & 1 != 0).then(|| Box::new(ticks)),
+                            status: (flags & 2 != 0)
+                                .then(|| Box::new(std::array::from_fn(|i| (i % 4) as i64))),
+                        };
                         let (hits, pending) =
-                            expr.verified_positions(region, terrain, active, activity);
+                            expr.verified_positions(region, terrain, active, &cached);
                         for i in 0..1024 {
                             let (x, z) = region.chunk(i);
                             let expected = expr
                                 .resolve(&|phase, test| {
                                     Ok(match test {
                                         Test::Number(name, op, n) if name == "inhabitedtime" => {
-                                            activity.map(|row| op.compare(row[i], *n))
+                                            cached
+                                                .activity
+                                                .as_ref()
+                                                .map(|row| op.compare(row[i], *n))
+                                        }
+                                        Test::Stages(stages) => {
+                                            cached.status.as_ref().map(|row| stages.matches(row[i]))
                                         }
                                         Test::Number(name, op, n) if name == "xpos" => {
                                             Some(op.compare(x.into(), *n))

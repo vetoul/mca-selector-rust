@@ -659,22 +659,128 @@ fn cached_activity_limits_mixed_queries_without_hiding_unknown_slots() -> Result
     let skipped = s.compare("InhabitedTime < 500 OR #ProtoEntities = 1", None, 2)?;
     assert!(!reached.contains(0, 0) && skipped.contains(0, 0));
 
-    // Every checked slot still needs the status here. A full scan should
-    // not republish the same cached values or take the database write lock.
+    // A full scan for a literal custom status should not rewrite activity.
+    // Built-in statuses can answer the same comparison from the two columns.
     let db = Connection::open(&s.db)?;
     db.execute_batch(
         "CREATE TABLE writes(x);
         CREATE TRIGGER changed AFTER UPDATE ON coordinate_checks
         BEGIN INSERT INTO writes VALUES (new.x); END;",
     )?;
-    s.compare("InhabitedTime >= -50 AND Status = full", None, 0)?;
+    s.compare("InhabitedTime >= -50 AND Status = 'mod:unknown'", None, 0)?;
+    s.compare("InhabitedTime >= -50 AND Status = full", None, 2)?;
     assert_eq!(
         db.query_row("SELECT count(*) FROM writes", [], |r| r.get::<_, i64>(0))?,
         0
     );
-    db.execute_batch("UPDATE coordinate_checks SET activity=x'00' WHERE x=0")?;
+    // Simulate a broken activity row in a pre-status database. With a
+    // valid status row the mixed expression could still prune the region.
+    db.execute_batch("UPDATE coordinate_checks SET status=NULL,activity=x'00' WHERE x=0")?;
     assert_eq!(s.compare(expr, None, 1)?, first);
     assert_eq!(s.compare(expr, None, 2)?, first);
+    Ok(())
+}
+
+#[test]
+fn shared_status_preserves_namespaces_versions_and_exceptions() -> Result<()> {
+    let s = Session::new()?;
+    region(
+        &s.world,
+        Region(0, 0),
+        &[
+            (
+                0,
+                nbt!({"DataVersion":3465,"xPos":0,"zPos":0,"Status":"full"}),
+            ),
+            (
+                1,
+                nbt!({"DataVersion":3465,"xPos":1,"zPos":0,"Status":"minecraft:full"}),
+            ),
+            (
+                2,
+                nbt!({"DataVersion":3465,"xPos":2,"zPos":0,"Status":"mod:custom"}),
+            ),
+            (
+                3,
+                nbt!({"DataVersion":2200,"Level":{"xPos":3,"zPos":0,"Status":"full"}}),
+            ),
+            (
+                4,
+                nbt!({"DataVersion":5116,"xPos":4,"zPos":0,"Status":"empty","status":"minecraft:full"}),
+            ),
+            // A record in the wrong slot must still override the cached codes.
+            (
+                5,
+                nbt!({"DataVersion":3465,"xPos":-500,"zPos":0,"Status":"full"}),
+            ),
+            (6, chunk(6, 0)),
+            (
+                7,
+                nbt!({"DataVersion":1343,"Level":{"xPos":7,"zPos":0,"Status":"full"}}),
+            ),
+        ],
+    )?;
+    s.compare("xPos = 0", None, 0)?;
+    for (expr, slots, reused) in [
+        ("Status = full", &[0, 1, 3, 4, 5][..], 1),
+        ("Status = 'full'", &[0, 3, 5], 1),
+        ("Status = 'minecraft:full'", &[1, 4], 1),
+        ("Status = 'mod:custom'", &[2], 0),
+        ("Status = full AND xPos < 0", &[5], 1),
+        ("Status = full AND InhabitedTime = 0", &[0, 1, 3, 4, 5], 1),
+    ] {
+        let hits = s.compare(expr, None, reused)?;
+        for x in 0..8 {
+            assert_eq!(hits.contains(x, 0), slots.contains(&x), "{expr} at {x}");
+        }
+    }
+    s.compare("!(Status = empty OR xPos > 4)", None, 1)?;
+    let mut only = Selection::default();
+    only.set(5, 0, true);
+    assert!(s.compare("Status = full", Some(&only), 0)?.contains(5, 0));
+    Ok(())
+}
+
+#[test]
+fn stage_cache_migrates_and_recovers_without_losing_activity() -> Result<()> {
+    let s = Session::new()?;
+    for x in [-32, 0] {
+        let status = if x == 0 { "full" } else { "empty" };
+        region(
+            &s.world,
+            Region(x / 32, 0),
+            &[(
+                0,
+                nbt!({"DataVersion":3465,"xPos":x,"zPos":0,"Status":status,"InhabitedTime":50i64}),
+            )],
+        )?;
+    }
+    let query = "Status = full";
+    let wanted = s.compare(query, None, 0)?;
+    assert!(wanted.contains(0, 0) && !wanted.contains(-32, 0));
+    assert_eq!(s.compare(query, None, 2)?, wanted);
+    let db = Connection::open(&s.db)?;
+    db.execute_batch("ALTER TABLE coordinate_checks DROP COLUMN status")?;
+    s.compare("InhabitedTime = 50", None, 2)?;
+    assert_eq!(s.compare(query, None, 0)?, wanted);
+    assert!(
+        db.execute("UPDATE coordinate_checks SET status=42", [])
+            .is_err()
+    );
+    for damage in [
+        "(SELECT status FROM coordinate_checks WHERE x=-1)",
+        "substr(status,1,33)",
+        "activity",
+        "NULL",
+        "x'2a'",
+    ] {
+        db.execute_batch(&format!(
+            "UPDATE coordinate_checks SET status={damage} WHERE x=0"
+        ))?;
+        assert_eq!(s.compare(query, None, 1)?, wanted);
+        assert_eq!(s.compare(query, None, 2)?, wanted);
+        s.compare("InhabitedTime = 50", None, 2)?;
+    }
     Ok(())
 }
 
@@ -694,8 +800,12 @@ fn stored_activity_rechecks_misplaced_and_external_neighbors() -> Result<()> {
     let expr = "InhabitedTime >= 100 AND xPos < 3";
     let first = s.compare(expr, None, 0)?;
     assert!(first.contains(0, 0) && first.contains(1, 0) && first.contains(2, 0));
-    let changed = nbt!({"DataVersion":3465, "xPos":2, "zPos":0, "InhabitedTime":7i64});
+    assert!(!s.compare("Status = full", None, 1)?.contains(2, 0));
+    let changed =
+        nbt!({"DataVersion":3465, "xPos":2, "zPos":0, "InhabitedTime":7i64, "Status":"full"});
     fs::write(&external, fastnbt::to_bytes(&changed)?)?;
+    let stages = s.compare("Status = full AND InhabitedTime < 100", None, 1)?;
+    assert!(stages.contains(2, 0) && !stages.contains(0, 0) && !stages.contains(1, 0));
     let after = s.compare(expr, None, 1)?;
     assert!(after.contains(0, 0) && after.contains(1, 0) && !after.contains(2, 0));
     let again = s.compare("InhabitedTime >= 100 AND xPos < 0", None, 1)?;
@@ -861,7 +971,7 @@ fn rendered_activity_survives_sparse_limits_and_rejects_damaged_or_stale_rows() 
         None,
         2,
     )?;
-    s.compare("InhabitedTime < 500 AND Status = full", None, 1)?;
+    s.compare("InhabitedTime < 500 AND Status = full", None, 2)?;
 
     let db = Connection::open(&s.db)?;
     db.execute_batch("UPDATE coordinate_checks SET activity=(SELECT activity FROM coordinate_checks WHERE x=0) WHERE x=-1")?;

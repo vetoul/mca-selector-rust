@@ -1,5 +1,6 @@
 //! Keep recent compressed columns for the open desktop world. Never reuse results
 //! across reloads or run a wider scan just to populate this index.
+use super::columns::Decoded;
 use super::syntax::STATUS_NAMES;
 use super::{Expr, Mask, Op, Phase, Progress, Query, Region, Selection, Test, World};
 use anyhow::{Result, ensure};
@@ -532,16 +533,17 @@ pub(super) fn aligned(
     mask: Mask,
     active: Mask,
     expr: &Expr,
-    activity: Option<Box<Row>>,
+    cached: Decoded,
 ) -> Mask {
-    let activity = activity.map(|row| Column::pack(mask, row));
+    let cached = cached.map(|row| Column::pack(mask, row));
     let (x, z) = region.chunk(0);
     let x = Column::X(i64::from(x));
     let z = Column::Z(i64::from(z));
     Column::evaluate(region, mask, active, expr, &|field| match field {
         "xpos" => &x,
         "zpos" => &z,
-        "inhabitedtime" => activity.as_ref().expect("checked activity"),
+        "inhabitedtime" => cached.activity.as_ref().expect("checked activity"),
+        "status" => cached.status.as_ref().expect("checked status"),
         _ => unreachable!("only checked tile fields"),
     })
 }
@@ -558,15 +560,13 @@ impl Capture<'_> {
         region: Region,
         occupied: Mask,
         pending: Mask,
-        mut activity: Option<Box<Row>>,
+        mut cached: Decoded,
     ) -> Rows<'_> {
         // When only exceptional slots need reading, seed the other entries
         // from verified tile data. record() always overwrites the exceptions.
         let mut rows = Vec::with_capacity(self.fields.len());
         for &name in self.fields {
-            if name == "inhabitedtime"
-                && let Some(values) = activity.take()
-            {
+            if let Some(values) = cached.take(name) {
                 rows.push((name, values, Mask::default()));
                 continue;
             }
@@ -600,12 +600,7 @@ impl Capture<'_> {
         self.add_packed(region, mask, packed)
     }
 
-    pub(super) fn add_aligned(
-        &self,
-        region: Region,
-        mask: Mask,
-        mut activity: Option<Box<Row>>,
-    ) -> Mask {
+    pub(super) fn add_aligned(&self, region: Region, mask: Mask, mut cached: Decoded) -> Mask {
         let (x, z) = region.chunk(0);
         let packed = self
             .fields
@@ -616,8 +611,8 @@ impl Capture<'_> {
                     match name {
                         "xpos" => Column::X(i64::from(x)),
                         "zpos" => Column::Z(i64::from(z)),
-                        "inhabitedtime" => {
-                            Column::pack(mask, activity.take().expect("checked activity"))
+                        "inhabitedtime" | "status" => {
+                            Column::pack(mask, cached.take(name).expect("checked column"))
                         }
                         _ => unreachable!("only checked tile fields"),
                     },
@@ -1028,7 +1023,7 @@ mod tests {
         )?;
         check(&second, "xPos = 0 AND zPos = 0", 0, true)?;
         let third = new_index();
-        check(&third, "InhabitedTime < 1200 AND Status = full", 0, false)?;
+        check(&third, "InhabitedTime < 1200 AND Status = full", 4, false)?;
         check(&third, "Status != empty OR InhabitedTime >= 6000", 0, true)?;
         Ok(())
     }
@@ -1081,15 +1076,17 @@ mod tests {
             Ok(())
         };
         check("xPos >= -32 AND zPos < 32", 0, false)?;
-        // Simulate an older layout record without an activity column.
+        // Simulate an older layout record without any metadata columns.
         rusqlite::Connection::open(temp.path().join("MCA Selector/tiles.sqlite"))?
-            .execute_batch("UPDATE coordinate_checks SET activity=NULL")?;
+            .execute_batch("UPDATE coordinate_checks SET activity=NULL, status=NULL")?;
         let before = index.bytes();
         check("xPos = -1 AND InhabitedTime < 1200", 4, false)?;
         check("zPos < 0 OR Status = full", 2, false)?;
         assert_eq!(index.bytes(), before);
         check("InhabitedTime >= 0", 0, false)?;
-        check("Status != empty", 0, false)?;
+        // Only the two regions not decided by zPos had a complete
+        // status scan. The others still need reading before indexing.
+        check("Status != empty", 2, false)?;
         check(
             "zPos > -5 AND (InhabitedTime > 200 OR Status = empty)",
             0,

@@ -70,7 +70,7 @@ impl Progress {
             .compare_exchange(Self::ACTIVE, next, Ordering::Relaxed, Ordering::Relaxed)
             .is_ok()
     }
-    /// Regions where verified coordinates or activity avoided a chunk read.
+    /// Regions where verified metadata avoided a chunk read.
     pub fn verified_regions(&self) -> usize {
         self.verified_regions.load(Ordering::Relaxed)
     }
@@ -83,12 +83,12 @@ impl Progress {
     }
 }
 
-#[path = "query_activity.rs"]
-mod activity;
 #[path = "query_biomes.rs"]
 mod biomes;
 #[path = "query_border.rs"]
 mod border;
+#[path = "query_columns.rs"]
+mod columns;
 #[path = "query_coordinates.rs"]
 pub(crate) mod coordinates;
 #[path = "query_palettes.rs"]
@@ -172,6 +172,7 @@ struct Needs {
     positions: bool,
     stored_axes: bool,
     activity: bool,
+    status: bool,
     surrounded: Option<bool>,
     neighbors: bool,
     timestamps: bool,
@@ -901,6 +902,7 @@ impl Expr {
             Self::Test(Phase::Metadata, t) => {
                 n.fields = true;
                 n.neighbors |= matches!(t, Test::Number(name, ..) if name == "border");
+                n.status |= matches!(t, Test::Stages(_));
                 n.activity |= matches!(t, Test::Number(name, ..) if name == "inhabitedtime");
                 n.stored_axes |=
                     matches!(t, Test::Number(name, ..) if matches!(name.as_str(), "xpos" | "zpos"));
@@ -1026,7 +1028,7 @@ impl Query {
         Self::check_cancelled(progress)?;
         let n = &self.needs;
         let checks = if n.metadata_only()
-            || ((n.stored_axes || n.activity) && !n.script && !n.layer_methods)
+            || ((n.stored_axes || n.activity || n.status) && !n.script && !n.layer_methods)
         {
             cache_root.and_then(|parent| coordinates::Checks::open(world, self, parent))
         } else {
@@ -1153,10 +1155,10 @@ impl Query {
                     )?);
                 }
                 let mut pending = mask.intersect(undecided);
-                let mut activity = None;
+                let mut cached = columns::Decoded::default();
                 if !pending.is_empty()
                     && let Some(cache) = coordinates
-                    && (n.stored_axes || n.activity)
+                    && (n.stored_axes || n.activity || n.status)
                     && let Some(result) = cache.narrow(pos, mask, pending, self, &mut capture)
                 {
                     if let Some(state) = progress {
@@ -1164,7 +1166,7 @@ impl Query {
                     }
                     selected = selected.union(result.hits);
                     pending = result.rest;
-                    activity = result.activity;
+                    cached = result.columns;
                 }
                 if pending.is_empty() {
                     return Ok(selected);
@@ -1181,7 +1183,7 @@ impl Query {
                 ensure!(file.mask == mask, "Region changed. Reload the world first.");
                 let (mut buf, mut nbt) = (Vec::new(), Vec::new());
                 let mut entity_nbt = Vec::new();
-                let mut values = capture.map(|index| index.rows(pos, mask, pending, activity));
+                let mut values = capture.map(|index| index.rows(pos, mask, pending, cached));
                 // A complete in-memory column can also use the layout on
                 // filesystems where persistent checks are unavailable.
                 let mut exceptions = Mask::default();
@@ -1192,9 +1194,10 @@ impl Query {
                     && !n.method;
                 // Both scan paths read all fields before evaluating a payload.
                 // A hit from the cache or a partial selection can leave gaps.
-                let mut ticks = (check_axes
-                    && coordinates.is_some_and(|cache| cache.collect_activity(pos, n.activity)))
-                .then(|| Box::new([0i64; 1024]));
+                let mut learned = coordinates
+                    .filter(|_| check_axes)
+                    .map(|cache| cache.collect_columns(pos, n))
+                    .unwrap_or_default();
                 let mut observe = |i: usize, method, rec: &Record<'_>| {
                     if !check_axes {
                         return false;
@@ -1203,9 +1206,7 @@ impl Query {
                         exceptions.set(i, true);
                         return false;
                     }
-                    if let Some(row) = &mut ticks {
-                        row[i] = rec.fields.inhabited_time();
-                    }
+                    learned.record(i, &rec.fields);
                     true
                 };
                 if metadata {
@@ -1241,7 +1242,7 @@ impl Query {
                         }
                     }
                     if check_axes && let Some(cache) = coordinates {
-                        cache.remember(pos, &mask, &exceptions, ticks.as_deref());
+                        cache.remember(pos, &mask, &exceptions, learned);
                     }
                     if let (Some(index), Some(rows)) = (capture, values) {
                         selected = index.add(pos, mask, rows, check_axes && exceptions.is_empty());
@@ -1385,7 +1386,7 @@ impl Query {
                     }
                 }
                 if check_axes && let Some(cache) = coordinates {
-                    cache.remember(pos, &mask, &exceptions, ticks.as_deref());
+                    cache.remember(pos, &mask, &exceptions, learned);
                 }
                 if let (Some(index), Some(row)) = (capture, values) {
                     selected = index.add(pos, mask, row, check_axes && exceptions.is_empty());
