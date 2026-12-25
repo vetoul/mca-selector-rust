@@ -83,6 +83,8 @@ impl Progress {
     }
 }
 
+#[path = "query_activity.rs"]
+mod activity;
 #[path = "query_biomes.rs"]
 mod biomes;
 #[path = "query_border.rs"]
@@ -578,7 +580,7 @@ impl<'a> Record<'a> {
             // every signed byte, including the four external codec IDs.
             "compression" if self.mixed || self.method == 0 => 128,
             "compression" => self.method as i8 as i64,
-            "inhabitedtime" => f.InhabitedTime,
+            "inhabitedtime" => self.fields.inhabited_time(),
             "lastupdate" => f.LastUpdate,
             "dataversion" => self.fields.data_version()?.into(),
             "lightpopulated" => {
@@ -1106,17 +1108,18 @@ impl Query {
                     )?);
                 }
                 let mut pending = mask.intersect(undecided);
-                if n.stored_axes
-                    && !pending.is_empty()
+                let mut activity = None;
+                if !pending.is_empty()
                     && let Some(cache) = &coordinates
-                    && let Some((hits, rest)) =
-                        cache.narrow(pos, mask, pending, &self.expr, &mut capture)
+                    && (n.stored_axes || cache.uses_activity())
+                    && let Some(result) = cache.narrow(pos, mask, pending, &self.expr, &mut capture)
                 {
                     if let Some(state) = progress {
                         state.verified_regions.fetch_add(1, Ordering::Relaxed);
                     }
-                    selected = selected.union(hits);
-                    pending = rest;
+                    selected = selected.union(result.hits);
+                    pending = result.rest;
+                    activity = result.activity;
                 }
                 if pending.is_empty() {
                     return Ok((pos, selected));
@@ -1130,7 +1133,7 @@ impl Query {
                 ensure!(file.mask == mask, "Region changed. Reload the world first.");
                 let (mut buf, mut nbt) = (Vec::new(), Vec::new());
                 let mut entity_nbt = Vec::new();
-                let mut values = capture.map(|index| index.rows(pos, mask, pending));
+                let mut values = capture.map(|index| index.rows(pos, mask, pending, activity));
                 // This scan never materializes entity lists, sections or structures.
                 // Reuse one record per region and keep the larger general-purpose
                 // decoder out of the inner loop. Earlier phases can still skip

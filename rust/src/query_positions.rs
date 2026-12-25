@@ -97,7 +97,8 @@ impl CsvQuery {
             return Ok(Some(Self(CsvPlan::Positions(CoordinateQuery(expr)))));
         }
         // Avoid opening external sources or running scripts during planning.
-        if every(&rule, |name| !matches!(name, "xPos" | "zPos"))
+        let activity_only = every(&rule, |name| is_position(name) || name == "InhabitedTime");
+        if (!activity_only && every(&rule, |name| !matches!(name, "xPos" | "zPos")))
             || !every(&rule, |name| {
                 !matches!(
                     name,
@@ -218,7 +219,7 @@ impl Expr {
             {
                 Bounds::exact(
                     true,
-                    super::index::aligned(region, *terrain, *terrain, self),
+                    super::index::aligned(region, *terrain, *terrain, self, None),
                 )
             }
             Self::Test(_, test) => Bounds {

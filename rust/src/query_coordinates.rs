@@ -1,7 +1,7 @@
 //! Remember which occupied slots agree with their stored xPos and zPos.
 //! A record is useful for *any* later X/Z predicate, never as a saved
 //! selection. A miss, an unsupported volume or a busy database costs a scan.
-use super::{Expr, Fields, Mask, Phase, Test, index};
+use super::{Expr, Fields, Mask, Phase, Test, activity, index};
 use crate::{
     selection::Region,
     tiles::cache_prefix,
@@ -18,24 +18,34 @@ use std::{
 
 const MAX_ROWS: usize = 65_536;
 
-fn only_coordinates(expr: &Expr) -> bool {
+// A compound filter requires the strongest of its branches. Mixed
+// predicates can still use verified axes to narrow the payload scan.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Coverage {
+    Coordinates,
+    Activity,
+    Mixed,
+}
+
+fn coverage(expr: &Expr) -> Coverage {
     match expr {
-        Expr::Test(Phase::Position, _) => true,
-        Expr::Test(Phase::Metadata, Test::Number(name, ..)) => {
-            matches!(name.as_str(), "xpos" | "zpos")
-        }
-        Expr::Not(a) => only_coordinates(a),
-        Expr::And(a, b) | Expr::Or(a, b) => only_coordinates(a) && only_coordinates(b),
-        _ => false,
+        Expr::Test(Phase::Position, _) => Coverage::Coordinates,
+        Expr::Test(Phase::Metadata, Test::Number(name, ..)) => match name.as_str() {
+            "xpos" | "zpos" => Coverage::Coordinates,
+            "inhabitedtime" => Coverage::Activity,
+            _ => Coverage::Mixed,
+        },
+        Expr::Not(a) => coverage(a),
+        Expr::And(a, b) | Expr::Or(a, b) => coverage(a).max(coverage(b)),
+        _ => Coverage::Mixed,
     }
 }
 
 const CREATE: &str = "CREATE TABLE IF NOT EXISTS coordinate_checks(
     id INTEGER PRIMARY KEY, world TEXT NOT NULL, x INTEGER NOT NULL,
-    z INTEGER NOT NULL, token BLOB NOT NULL, slots BLOB, UNIQUE(world,x,z)
+    z INTEGER NOT NULL, token BLOB NOT NULL, slots BLOB, activity BLOB, UNIQUE(world,x,z)
 ) STRICT;";
-const INSERT: &str =
-    "INSERT OR REPLACE INTO coordinate_checks(world,x,z,token,slots) VALUES(?1,?2,?3,?4,?5)";
+const INSERT: &str = "INSERT OR REPLACE INTO coordinate_checks(world,x,z,token,slots,activity) VALUES(?1,?2,?3,?4,?5,?6)";
 
 fn schema(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(CREATE)?;
@@ -45,6 +55,12 @@ fn schema(db: &Connection) -> rusqlite::Result<()> {
     {
         db.prepare("SELECT id,world,x,z,token FROM coordinate_checks LIMIT 0")?;
         db.execute_batch("ALTER TABLE coordinate_checks ADD COLUMN slots BLOB")?;
+    }
+    if db
+        .prepare("SELECT activity FROM coordinate_checks LIMIT 0")
+        .is_err()
+    {
+        db.execute_batch("ALTER TABLE coordinate_checks ADD COLUMN activity BLOB")?;
     }
     Ok(())
 }
@@ -150,7 +166,7 @@ impl Layout {
         }
         let token = self.token(pos, &mask, stamp);
         let mut query = db
-            .prepare_cached("SELECT token FROM coordinate_checks WHERE world=?1 AND x=?2 AND z=?3")
+            .prepare_cached("SELECT token FROM coordinate_checks WHERE world=?1 AND x=?2 AND z=?3 AND activity IS NOT NULL")
             .ok()?;
         let mut rows = query.query(params![self.key, pos.0, pos.1]).ok()?;
         let known = rows.next().ok()?.is_some_and(|row| {
@@ -160,7 +176,8 @@ impl Layout {
                 .and_then(|stored| verify(&token, &mask, stored))
                 .is_some()
         });
-        (!known).then_some(TileCheck {
+        (!known).then(|| TileCheck {
+            activity: Box::new([0; 1024]),
             pos,
             token,
             occupied: mask,
@@ -175,17 +192,19 @@ impl Layout {
         if !check.remaining.is_empty() || check.exceptions == check.occupied {
             return Ok(());
         }
+        let token = encode(
+            &check.token,
+            (!check.exceptions.is_empty()).then_some(&check.exceptions),
+        );
+        let activity = activity::encode(&token, &check.activity);
         let tx = db.unchecked_transaction()?;
         tx.prepare_cached(INSERT)?.execute(params![
             self.key,
             check.pos.0,
             check.pos.1,
-            encode(
-                &check.token,
-                (!check.exceptions.is_empty()).then_some(&check.exceptions)
-            )
-            .as_ref(),
-            slots(&check.occupied)
+            token.as_ref(),
+            slots(&check.occupied),
+            activity
         ])?;
         trim(&tx)?;
         tx.commit()
@@ -193,6 +212,7 @@ impl Layout {
 }
 
 pub(crate) struct TileCheck {
+    activity: Box<index::Row>,
     pos: Region,
     token: [u8; 32],
     occupied: Mask,
@@ -210,6 +230,8 @@ impl TileCheck {
         };
         if !agrees(&fields, method, x, z) {
             self.exceptions.set(i, true);
+        } else {
+            self.activity[i] = fields.inhabited_time();
         }
         self.remaining.set(i, false);
         true
@@ -223,6 +245,7 @@ struct Verified {
     positions: HashSet<Region>,
     sparse: HashMap<Region, Mask>,
     exceptions: HashMap<Region, Mask>,
+    activity: activity::Store,
 }
 
 impl Verified {
@@ -243,7 +266,7 @@ pub(super) struct Checks {
     layout: Layout,
     known: Verified,
     learned: Mutex<Vec<Learned>>,
-    can_answer: bool,
+    coverage: Coverage,
     last: Option<Region>,
 }
 
@@ -252,7 +275,18 @@ pub(super) fn cache_root() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
 }
 
+pub(super) struct Narrowed {
+    pub(super) hits: Mask,
+    pub(super) rest: Mask,
+    // Seed the desktop column if it still needs exceptional records.
+    pub(super) activity: Option<Box<index::Row>>,
+}
+
 impl Checks {
+    pub(super) fn uses_activity(&self) -> bool {
+        self.coverage == Coverage::Activity
+    }
+
     fn prepare(
         base: &Path,
         root: &Path,
@@ -280,7 +314,7 @@ impl Checks {
             layout: Layout::new(&layers.region, &prefix)?,
             known: Verified::default(),
             learned: Mutex::default(),
-            can_answer: only_coordinates(expr),
+            coverage: coverage(expr),
             // Keep a stable subset on worlds larger than the table limit.
             // Otherwise parallel completions would churn the cache on every run.
             last: revision.regions("region").nth(MAX_ROWS - 1),
@@ -350,11 +384,18 @@ impl Checks {
         conn.busy_timeout(Duration::ZERO)?;
         // Old versions stored the digest alone. It proves a full region
         // without extra data. A sparse one needs the actual header on a miss.
-        let mut query = conn
-            .prepare("SELECT x,z,token,slots FROM coordinate_checks WHERE world=?1 LIMIT ?2")
-            .or_else(|_| {
-                conn.prepare("SELECT x,z,token,NULL FROM coordinate_checks WHERE world=?1 LIMIT ?2")
-            })?;
+        const LAYOUT: &str =
+            "SELECT x,z,token,slots,NULL FROM coordinate_checks WHERE world=?1 LIMIT ?2";
+        const ACTIVITY: &str =
+            "SELECT x,z,token,slots,activity FROM coordinate_checks WHERE world=?1 LIMIT ?2";
+        const LEGACY: &str =
+            "SELECT x,z,token,NULL,NULL FROM coordinate_checks WHERE world=?1 LIMIT ?2";
+        let mut query = if self.uses_activity() {
+            conn.prepare(ACTIVITY).or_else(|_| conn.prepare(LAYOUT))
+        } else {
+            conn.prepare(LAYOUT)
+        }
+        .or_else(|_| conn.prepare(LEGACY))?;
         let mut rows = query.query(params![self.layout.key, MAX_ROWS as i64])?;
         let mut known = Verified::default();
         while let Some(row) = rows.next()? {
@@ -377,12 +418,12 @@ impl Checks {
                 }
             };
             let expected = self.layout.token(pos, &occupied, &stamp);
-            if let Some(exceptions) = row
-                .get_ref(2)?
-                .as_blob()
-                .ok()
-                .and_then(|bytes| verify(&expected, &occupied, bytes))
+            if let ValueRef::Blob(token) = row.get_ref(2)?
+                && let Some(exceptions) = verify(&expected, &occupied, token)
             {
+                if let ValueRef::Blob(blob) = row.get_ref(4)? {
+                    known.activity.insert(pos, token, blob);
+                }
                 if !exceptions.is_empty() {
                     known.exceptions.insert(pos, exceptions);
                 }
@@ -408,7 +449,7 @@ impl Checks {
         pending: Mask,
         expr: &Expr,
         capture: &mut Option<&index::Capture<'_>>,
-    ) -> Option<(Mask, Mask)> {
+    ) -> Option<Narrowed> {
         if !self.known.positions.contains(&region) {
             return None;
         }
@@ -421,20 +462,29 @@ impl Checks {
         if checked.is_empty() {
             return None;
         }
-        if self.can_answer {
+        let activity = self.known.activity.get(region);
+        if self.coverage == Coverage::Coordinates || activity.is_some() {
             let hits = match capture {
                 Some(index) => {
                     debug_assert_eq!(pending, occupied);
                     if !unchecked.is_empty() {
                         // Capture::rows supplies the checked slots. The scan
                         // fills in the rest before evaluating the full column.
-                        return Some((Mask::default(), unchecked));
+                        return Some(Narrowed {
+                            hits: Mask::default(),
+                            rest: unchecked,
+                            activity,
+                        });
                     }
-                    index.add_aligned(region, occupied)
+                    index.add_aligned(region, occupied, activity)
                 }
-                None => index::aligned(region, occupied, checked, expr),
+                None => index::aligned(region, occupied, checked, expr, activity),
             };
-            return Some((hits, unchecked));
+            return Some(Narrowed {
+                hits,
+                rest: unchecked,
+                activity: None,
+            });
         }
         let (hits, rest) = expr.verified_positions(region, occupied, checked);
         if rest == checked {
@@ -445,7 +495,11 @@ impl Checks {
         if let Some(batch) = capture.take() {
             batch.discard();
         }
-        Some((hits, rest.union(unchecked)))
+        Some(Narrowed {
+            hits,
+            rest: rest.union(unchecked),
+            activity: None,
+        })
     }
 
     pub(super) fn remember(&self, pos: Region, occupied: &Mask, exceptions: &Mask) {
@@ -490,7 +544,8 @@ impl Checks {
                     pos.0,
                     pos.1,
                     encode(&token, exceptions.as_deref()).as_ref(),
-                    slots(&world.regions[&pos])
+                    slots(&world.regions[&pos]),
+                    rusqlite::types::Null
                 ])?;
             }
         }

@@ -61,7 +61,7 @@ impl Stages {
 
 const LIMIT: usize = 32 * 1024 * 1024;
 const SLOT_BITS: u32 = 10;
-type Row = [i64; 1 << SLOT_BITS];
+pub(super) type Row = [i64; 1 << SLOT_BITS];
 
 #[derive(Default)]
 pub struct FilterIndex {
@@ -527,14 +527,22 @@ impl Rows<'_> {
     }
 }
 
-pub(super) fn aligned(region: Region, mask: Mask, active: Mask, expr: &Expr) -> Mask {
+pub(super) fn aligned(
+    region: Region,
+    mask: Mask,
+    active: Mask,
+    expr: &Expr,
+    activity: Option<Box<Row>>,
+) -> Mask {
+    let activity = activity.map(|row| Column::pack(mask, row));
     let (x, z) = region.chunk(0);
     let x = Column::X(i64::from(x));
     let z = Column::Z(i64::from(z));
     Column::evaluate(region, mask, active, expr, &|field| match field {
         "xpos" => &x,
         "zpos" => &z,
-        _ => unreachable!("only checked coordinate predicates"),
+        "inhabitedtime" => activity.as_ref().expect("checked activity"),
+        _ => unreachable!("only checked tile fields"),
     })
 }
 
@@ -545,12 +553,23 @@ impl Capture<'_> {
         *self.data.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
-    pub(super) fn rows(&self, region: Region, occupied: Mask, pending: Mask) -> Rows<'_> {
-        // Only a pure coordinate query can skip slots while still building
-        // complete columns. Fill verified entries from their positions and
-        // let record() supply actual values or missing bits for exceptions.
+    pub(super) fn rows(
+        &self,
+        region: Region,
+        occupied: Mask,
+        pending: Mask,
+        mut activity: Option<Box<Row>>,
+    ) -> Rows<'_> {
+        // When only exceptional slots need reading, seed the other entries
+        // from verified tile data. record() always overwrites the exceptions.
         let mut rows = Vec::with_capacity(self.fields.len());
         for &name in self.fields {
+            if name == "inhabitedtime"
+                && let Some(values) = activity.take()
+            {
+                rows.push((name, values, Mask::default()));
+                continue;
+            }
             let mut values = Box::new([0; 1024]);
             if pending != occupied {
                 for slot in occupied.intersect(pending.inverted()).indices() {
@@ -581,7 +600,12 @@ impl Capture<'_> {
         self.add_packed(region, mask, packed)
     }
 
-    pub(super) fn add_aligned(&self, region: Region, mask: Mask) -> Mask {
+    pub(super) fn add_aligned(
+        &self,
+        region: Region,
+        mask: Mask,
+        mut activity: Option<Box<Row>>,
+    ) -> Mask {
         let (x, z) = region.chunk(0);
         let packed = self
             .fields
@@ -592,7 +616,10 @@ impl Capture<'_> {
                     match name {
                         "xpos" => Column::X(i64::from(x)),
                         "zpos" => Column::Z(i64::from(z)),
-                        _ => unreachable!("only checked coordinate predicates"),
+                        "inhabitedtime" => {
+                            Column::pack(mask, activity.take().expect("checked activity"))
+                        }
+                        _ => unreachable!("only checked tile fields"),
                     },
                 )
             })
@@ -936,6 +963,70 @@ mod tests {
         let found = cache.select(&neighbor, &changed, None, &progress)?;
         assert!(progress.used_index() && found.contains(1, 0) && !found.contains(0, 0));
         assert_eq!(found, neighbor.run(&changed, None)?);
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(any(windows, unix))]
+    fn rendered_activity_and_scanned_exceptions_form_complete_desktop_columns() -> Result<()> {
+        use crate::{
+            fixture,
+            region::{Writer, encode},
+            tiles::{Display, Tiles},
+        };
+        use fastnbt::nbt;
+
+        let scratch = tempfile::tempdir()?;
+        let path = scratch.path().join("generated");
+        fixture::generate(&path, 2, false)?;
+        let folder = scratch.path().join("MCA Selector");
+        std::fs::create_dir(&folder)?;
+        // Three aligned dense regions and one sparse region with a
+        // misplaced entry. Its saved X and activity must both win.
+        let mut writer = Writer::create(&scratch.path().join("sparse.mca"))?;
+        let moved = nbt!({"DataVersion":3465,"xPos":-777,"zPos":-2,"InhabitedTime":70000i64});
+        writer.push(0, 0, &encode(&fastnbt::to_bytes(&moved)?)?)?;
+        writer.push(1, 0, &fixture::chunk(1, 0, false)?)?;
+        writer.push(1023, 0, &fixture::chunk(31, 31, false)?)?;
+        writer.finish()?;
+        std::fs::copy(
+            scratch.path().join("sparse.mca"),
+            path.join("region/r.0.0.mca"),
+        )?;
+        let world = Arc::new(World::open(&path)?);
+        let tiles = Tiles::open(&path, &folder.join("tiles.sqlite"), Display::default())?;
+        for &pos in world.regions.keys() {
+            tiles.preview_at(pos, None, 16)?;
+        }
+        let new_index = || FilterIndex {
+            cache_root: Some(scratch.path().to_owned()),
+            ..Default::default()
+        };
+        let check = |index: &FilterIndex, expr, reused, indexed| -> Result<Selection> {
+            let query = Query::parse(expr)?;
+            let progress = Progress::default();
+            let found = index.select(&query, &world, None, &progress)?;
+            assert_eq!(found, query.run(&world, None)?, "{expr}");
+            assert_eq!(progress.verified_regions(), reused, "{expr}");
+            assert_eq!(progress.used_index(), indexed, "{expr}");
+            Ok(found)
+        };
+        let first = new_index();
+        check(&first, "InhabitedTime < 1200", 4, false)?;
+        let active = check(&first, "InhabitedTime > 60000", 0, true)?;
+        assert!(active.contains(0, 0) && !active.contains(1, 0));
+        // The mixed world cannot infer all stored axes from a time column.
+        let expr = "xPos = -777 AND zPos = -2 AND InhabitedTime > 60000";
+        assert_eq!(check(&first, expr, 4, false)?, active);
+        let second = new_index();
+        assert_eq!(check(&second, expr, 4, false)?, active);
+        check(
+            &second,
+            "InhabitedTime < 1000 AND (xPos > 0 OR zPos < -8)",
+            0,
+            true,
+        )?;
+        check(&second, "xPos = 0 AND zPos = 0", 0, true)?;
         Ok(())
     }
 

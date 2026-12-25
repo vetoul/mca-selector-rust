@@ -146,6 +146,10 @@ impl Fields {
         self.version_tag().numeric().unwrap_or(100)
     }
 
+    pub(crate) fn inhabited_time(&self) -> i64 {
+        self.Level.as_deref().unwrap_or(self).InhabitedTime
+    }
+
     pub(crate) fn coordinate(&self, name: &str) -> Option<i32> {
         let body = match self.layout_version() {
             ..100 => return None,

@@ -507,6 +507,11 @@ fn rendered_terrain_reuses_only_checked_slots_beside_misplaced_or_external_chunk
     let hits = s.compare("xPos < -40", None, 4)?;
     assert!(hits.contains(63, 31) && hits.contains(64, 0));
     s.compare("xPos < -40 AND InhabitedTime > 0", None, 4)?;
+    let changed = nbt!({"DataVersion":3465, "xPos":64, "zPos":0, "InhabitedTime":5000i64});
+    fs::write(&external, fastnbt::to_bytes(&changed)?)?;
+    let active = s.compare("InhabitedTime >= 5000", None, 4)?;
+    assert!(active.contains(64, 0) && !active.contains(65, 0));
+    fs::write(&external, fastnbt::to_bytes(&chunk(-76, 0))?)?;
     assert!(s.cli("clear-cache").output()?.status.success());
     assert!(ids()?.is_empty());
     assert_eq!(hits, s.compare("xPos < -40", None, 0)?);
@@ -520,6 +525,93 @@ fn rendered_terrain_reuses_only_checked_slots_beside_misplaced_or_external_chunk
         .arg(&out)
         .output()?;
     assert!(!error.status.success() && !out.exists());
+    Ok(())
+}
+
+#[test]
+fn rendered_activity_survives_sparse_limits_and_rejects_damaged_or_stale_rows() -> Result<()> {
+    use mca_selector::tiles::{Display, Tiles};
+    let s = Session::new()?;
+    let a = Region(-1, 0);
+    let b = Region(0, 0);
+    let file = region(
+        &s.world,
+        a,
+        &[
+            (
+                0,
+                nbt!({"DataVersion":1343,"Level":{"xPos":-32,"zPos":0,"InhabitedTime":-9i32}}),
+            ),
+            (
+                31,
+                nbt!({"DataVersion":3465,"xPos":-1,"zPos":0,"InhabitedTime": i64::MAX}),
+            ),
+            (1023, nbt!({"DataVersion":3465,"xPos":-1,"zPos":31})),
+        ],
+    )?;
+    region(&s.world, b, &[(0, chunk(0, 0)), (993, chunk(1, 31))])?;
+
+    // Migrate a database written before activity was recorded. An existing
+    // coordinate proof alone must not answer the first activity filter.
+    s.compare("xPos > -5", None, 0)?;
+    Connection::open(&s.db)?.execute_batch("ALTER TABLE coordinate_checks DROP COLUMN activity")?;
+    let expr = "InhabitedTime < 1";
+    let reference = s.compare(expr, None, 0)?;
+    assert!(reference.contains(-32, 0) && reference.contains(-1, 31));
+    assert!(!reference.contains(-1, 0) && !reference.contains(1, 31));
+    let tiles = Tiles::open(&s.world, &s.db, Display::default())?;
+    tiles.preview_at(a, None, 16)?;
+    assert_eq!(s.compare(expr, None, 1)?, reference);
+    tiles.preview_at(b, None, 16)?;
+    assert_eq!(s.compare(expr, None, 2)?, reference);
+    s.assert_headers(2)?;
+    let mut omit = Selection {
+        inverted: true,
+        ..Selection::default()
+    };
+    omit.set(-32, 0, false);
+    let mixed = "!(zPos > 0 OR InhabitedTime <= 500) OR xPos = 1";
+    let hits = s.compare(mixed, Some(&omit), 2)?;
+    assert!(hits.contains(-1, 0) && hits.contains(1, 31) && !hits.contains(-32, 0));
+    s.compare(
+        "Rectangle contains -32;0;0;3 AND InhabitedTime > 0",
+        None,
+        2,
+    )?;
+    s.compare("InhabitedTime < 500 AND Status = full", None, 0)?;
+
+    let db = Connection::open(&s.db)?;
+    db.execute_batch("UPDATE coordinate_checks SET activity=(SELECT activity FROM coordinate_checks WHERE x=0) WHERE x=-1")?;
+    assert_eq!(s.compare(expr, None, 1)?, reference);
+    db.execute_batch("UPDATE coordinate_checks SET activity=substr(activity,1,33) WHERE x=0")?;
+    assert_eq!(s.compare(expr, None, 0)?, reference);
+    // Activity corruption must leave the independent coordinate check intact.
+    s.compare("xPos < 1", None, 2)?;
+    db.execute_batch("UPDATE coordinate_checks SET activity=NULL")?;
+    tiles.tile(a)?;
+    tiles.tile(b)?;
+    assert_eq!(s.compare(expr, None, 2)?, reference);
+    let old = file.metadata()?;
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    let updated = region(
+        &s.temp.path().join("changed"),
+        a,
+        &[
+            (0, chunk(-32, 0)),
+            (31, chunk(-1, 0)),
+            (1023, chunk(-1, 31)),
+        ],
+    )?;
+    fs::copy(updated, &file)?;
+    fs::File::options()
+        .write(true)
+        .open(&file)?
+        .set_modified(old.modified()?)?;
+    assert_eq!(old.len(), file.metadata()?.len());
+    let after = s.compare(expr, None, 1)?;
+    assert!(!after.contains(-32, 0) && !after.contains(-1, 31));
+    assert!(s.cli("clear-cache").output()?.status.success());
+    assert_eq!(s.compare(expr, None, 0)?, after);
     Ok(())
 }
 
