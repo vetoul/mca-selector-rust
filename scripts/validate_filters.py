@@ -9,6 +9,7 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import random
 import struct
 import subprocess
 import tempfile
@@ -211,6 +212,67 @@ def fingerprint(world):
             for file in world.rglob("*") if file.is_file()}
 
 
+def mixed_activity_cases(filters, slots):
+    """Combine independent sets of expected coordinates, including negative predicates."""
+    rng = random.Random(279)
+    fields = [(expr, {p for p in slots if check(*p)}) for expr, check in filters
+              if "Custom" not in expr and "InhabitedTime" not in expr]
+    activity = [(f"InhabitedTime < {n}", {(x, z) for x, z in slots if x * 100 + z < n})
+                for n in (1, 207, 1200, 1690, 2830, 3130)]
+
+    def combine(left, right, op):
+        expected = left[1] & right[1] if op == "AND" else left[1] | right[1]
+        return f"({left[0]} {op} {right[0]})", expected
+
+    def negate(case):
+        return f"!({case[0]})", slots - case[1]
+
+    # Start with an empty cache and exercise the block palette scan.
+    sand = next(field for field in fields if field[0] == "Palette contains sand")
+    yield combine(activity[1], sand, "AND")
+    for field in fields:
+        threshold = rng.choice(activity)
+        for op in ("AND", "OR"):
+            yield combine(threshold, field, op)
+            yield negate(combine(field, threshold, op))
+        for _ in range(8):
+            terms = [field, rng.choice(activity), rng.choice(activity), rng.choice(fields)]
+            order = rng.sample(terms, len(terms))
+            case = order.pop()
+            while order:
+                case = combine(case, order.pop(), rng.choice(("AND", "OR")))
+                if rng.random() < 0.5:
+                    case = negate(case)
+            yield case
+
+
+def check_mixed_activity(exe, world, filters, root):
+    slots = {(x, z) for x in range(32) for z in range(32)}
+    env = dict(os.environ, LOCALAPPDATA=str(root), APPDATA=str(root))
+    output = root / "mixed.csv"
+    log = root / "MCA Selector" / "cli.log"
+    skipped = 0
+    total = 0
+    for expr, expected in mixed_activity_cases(filters, slots):
+        result = subprocess.run([exe, "-m", "select", "-w", world, "-d", "--process-threads", "1",
+                                 "--write-threads", "1", "-q", expr, "-o", output],
+                                env=env, capture_output=True, timeout=45)
+        assert result.returncode == 0, (expr, result.stderr[-240:])
+        rows = output.read_text(encoding="utf-8-sig").splitlines()
+        output.unlink()
+        # The fixture fills one region, so its complete selection has a short form.
+        if rows == ["0;0"]:
+            assert expected == slots, expr
+        else:
+            assert sorted(rows) == sorted(f"0;0;{x};{z}" for x, z in expected), expr
+        stats = next(line for line in reversed(log.read_text(encoding="utf8").splitlines())
+                     if "verified_coordinate_regions=" in line)
+        skipped += stats.endswith("verified_coordinate_regions=1")
+        total += 1
+    assert skipped, "No cached searches detected. Use a temporary folder on NTFS."
+    print(f"Matched {total} mixed filters. {skipped} avoided at least one chunk read.")
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Run with assertions enabled")
@@ -218,6 +280,8 @@ def main():
     parser.add_argument("exe", type=Path)
     parser.add_argument("jar", type=Path, nargs="?")
     parser.add_argument("--javafx", help="JavaFX module path for the reference JAR")
+    parser.add_argument("--mixed", action="store_true",
+                        help="Also check mixed activity filters across Rust launches on NTFS")
     args = parser.parse_args()
     tools = {"Rust": [args.exe.resolve()]}
     if args.jar:
@@ -226,11 +290,15 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp)
         world = path / "Generated World"
-        checks = [(world, *case) for case in cases(*make_world(world))]
+        filters = cases(*make_world(world))
+        checks = [(world, *case) for case in filters]
         mixed = path / "Mixed metadata"
         make_world(mixed, mixed_metadata)
         checks.extend((mixed, *case) for case in metadata_cases())
         before = {folder: fingerprint(folder) for folder in (world, mixed)}
+        if args.mixed:
+            with tempfile.TemporaryDirectory(dir=path) as cache:
+                check_mixed_activity(tools["Rust"][0], world, filters, Path(cache))
         check_exclusions(tools, world, path)
         failures = []
         exceptions = 0

@@ -8,6 +8,22 @@ The current `benchmark.ps1` passes both `-Threads` and `-WriteThreads` to each p
 
 Selection benchmarks use an empty application cache for each process by default. Add `-ReuseQueryCache` for repeated searches. Each program then keeps its own private cache across runs. Compare the first launch in `warmup.csv` with the later launches in `runs.csv`. Neither mode clears the Windows file cache.
 
+## Combining activity and generation status
+
+For `InhabitedTime < 1200 AND Status = full`, [Preview 23](https://github.com/vetoul/mca-selector-rust/releases/tag/v0.1.0-preview.23) skipped status reads for chunks already ruled out by activity. The [previous development CLI](https://github.com/vetoul/mca-selector-rust/commit/19a8885f327f7e61e39d0739f41b65e95996f328) could only reuse activity across launches for searches limited to activity and location.
+
+| Windows CLI | First launch | Repeat launch | Repeat peak | Repeat reads |
+|---|---:|---:|---:|---:|
+| Rust Preview 23 | 559 ms | 114.3 ms | 7.70 MiB | 26.24 MiB |
+| Previous Rust | 531 ms | 518.1 ms | 7.54 MiB | 256.79 MiB |
+| Java 2.9 | 4,260 ms | 4,321.8 ms | 608.13 MiB | 21.14 MiB |
+
+The first launch took 28 ms longer than the previous Rust build in this run. Subsequent launches took 78% less time at the median. The benefit depends on how many chunks the activity threshold rules out. The desktop can still read all statuses to keep a complete in-memory index for later edits to the filter.
+
+Each program started with a separate empty application cache. Repeat columns show medians across six runs per program in all six orders. The Windows PC allowed eight logical processors, with one processing worker and one writer per program. Every CSV matched the 6,562 expected coordinates out of 65,536 generated chunks. All 65 input files kept their hashes and timestamps.
+
+Use the same fixture and command as the [activity test](#repeating-an-activity-search) below with `-Query 'InhabitedTime < 1200 AND Status = full'`.
+
 ## Repeating an activity search
 
 A complete search for `InhabitedTime < 1200` can now populate the activity cache without first rendering a map. On 65,536 generated terrain chunks, the [updated Windows CLI](https://github.com/vetoul/mca-selector-rust/commit/0d013703d031a96f6475d3f120d40361e7fdaa57) read 0.11 MiB on repeat launches. The [previous CLI](https://github.com/vetoul/mca-selector-rust/commit/2c246ba5c682c55711d7efd8ca08fb48043140f9) reread 256.54 MiB.
