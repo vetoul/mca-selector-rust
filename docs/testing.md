@@ -32,7 +32,7 @@ To compare command names and translation exports with Java, set `$checkout` to t
 python scripts/validate_cli.py $exe $checkout $jar --javafx $mods --scale target/scale64
 ```
 
-The optional `--scale` check starts eight Rust processes. Six share a temporary cache and repeat one activity threshold with a status condition that still requires reading matching chunks. The last two share a fresh cache to check that a stored-coordinate query can supply activity to the next process. It calculates the expected matches from the fixture’s coordinates, checks the CSV including whole-region rows, verifies reuse across all 4,096 regions and checks that input sizes and timestamps stayed unchanged. It prints individual timings for diagnosis. Use the [benchmark procedure](benchmarks.md) for comparisons.
+The optional `--scale` check runs eleven searches in separate processes. Eight share a cache built by an activity search. Three use a fresh cache built by a coordinate search. Both sequences check reuse across all 4,096 regions, including queries that combine activity, generation status or coordinates. The test distinguishes literal `'minecraft:full'` from `'full'`, checks the packed columns against their 16 MiB budget and verifies the CSV against the fixture coordinates, including whole-region rows. It also checks input sizes and timestamps. Use the [benchmark procedure](benchmarks.md) to compare timings.
 
 ## Desktop workflows
 

@@ -8,6 +8,32 @@ The current `benchmark.ps1` passes both `-Threads` and `-WriteThreads` to each p
 
 Selection benchmarks use an empty application cache for each process by default. Add `-ReuseQueryCache` for repeated searches. Each program then keeps its own private cache across runs. Compare the first launch in `warmup.csv` with the later launches in `runs.csv`. Neither mode clears the Windows file cache.
 
+## Finding fully generated chunks after an activity search
+
+The [Windows development build](https://github.com/vetoul/mca-selector-rust/commit/c280650da76feb2056bbe842ce7ad300ef7b7ae5) saves built-in generation stages during an activity scan. On 65,536 detailed chunks, the next process read 0.11 MiB to find all fully generated chunks. The [previous Rust build](https://github.com/vetoul/mca-selector-rust/commit/0dd60a9351be40bfcbaafe7f420030d364ba8b0e) read 257 MiB.
+
+| Generated chunks | CLI | First activity search | Follow-up `Status = full` | Both searches | Peak memory during follow-up |
+|---|---|---:|---:|---:|---:|
+| 65,536 detailed | Rust | 522 ms | 48 ms | 577 ms | 7.49 MiB |
+| 65,536 detailed | Previous Rust | 536 ms | 557 ms | 1,116 ms | 7.56 MiB |
+| 65,536 detailed | Java 2.9 | 5,136 ms | 5,474 ms | 11,989 ms | 611 MiB |
+| 4,194,304 flat | Rust | 20.98 s | 0.139 s | 21.12 s | 10.33 MiB |
+| 4,194,304 flat | Java 2.9 | 70.56 s | 64.47 s | 135.04 s | 1,602 MiB |
+
+Each pair started with an empty application cache and used two processes on the same Windows PC with one worker, one writer and access to the same eight logical processors. We left the Windows file cache intact. After one warmup per program, we timed all six launch orders on detailed terrain and two alternating rounds on flat terrain. Each column reports its own median, including the total time per pair. The larger test gives a two-run estimate for this specific sequence.
+
+The first search matched 6,562 detailed chunks or 347 flat chunks. Every chunk matched the second search. All 54 CSVs matched the expected coordinates, including warmups. Input hashes and timestamps stayed unchanged.
+
+To repeat with PowerShell 7 and JDK 24, set `$jar`, `$rust` and `$before` to the [Java 2.9 JAR](https://github.com/Querz/mcaselector/releases/tag/2.9) and the CLIs built from the two Rust revisions above. Use fresh fixture directories.
+
+```powershell
+& $rust -m fixture --side 8 --terrain -o target/detailed8
+& $rust -m fixture --side 64 -o target/flat64
+$common = @{ Jar = $jar; Rust = $rust; Threads = 1; WriteThreads = 1; Query = 'Status = full' }
+./scripts/benchmark.ps1 @common -World target/detailed8 -FirstQuery 'InhabitedTime < 1200' -BaselineRust $before -Runs 6 -TimeoutSeconds 180
+./scripts/benchmark.ps1 @common -World target/flat64 -FirstQuery 'InhabitedTime < 1' -Runs 2 -TimeoutSeconds 720
+```
+
 ## First search on sparse terrain
 
 The [new Windows CLI](https://github.com/vetoul/mca-selector-rust/commit/70d545b5f7373441b31aeaa6ef24380b3d5b0e9d) opened each region once to check its header and read the selected chunks. With one chunk in each of 2,048 files, it used 2,048 fewer read calls and took 20% less time at the median than the [previous CLI](https://github.com/vetoul/mca-selector-rust/commit/782bece2598cba73b7f9500fe6baba7ef758661c). Both Rust builds checked the stored coordinates.
