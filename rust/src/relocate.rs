@@ -250,11 +250,27 @@ impl<'a> Transfer<'a> {
 
 #[derive(Clone, Copy)]
 struct Offset<'a> {
+    mapping: Mapping,
     dimensions: Option<(&'a str, &'a str)>,
     chunks: Coord,
     blocks: Coord,
     dy: i32,
 }
+
+fn chunk_delta(from: Coord, to: Coord) -> Result<Coord> {
+    Ok((
+        to.0.checked_sub(from.0).context("X offset overflow")?,
+        to.1.checked_sub(from.1).context("Z offset overflow")?,
+    ))
+}
+
+fn block_delta((x, z): Coord) -> Result<Coord> {
+    Ok((
+        x.checked_mul(16).context("X offset overflow")?,
+        z.checked_mul(16).context("Z offset overflow")?,
+    ))
+}
+
 fn add(n: &mut i32, d: i32) -> Result<()> {
     *n = n.checked_add(d).context("absolute coordinate overflow")?;
     Ok(())
@@ -329,7 +345,7 @@ fn each(
     Ok(())
 }
 impl Offset<'_> {
-    fn structure(&self, t: &mut Tags, mapping: Mapping) -> Result<()> {
+    fn structure(&self, t: &mut Tags) -> Result<()> {
         for key in ["References", "references"] {
             let Some(Value::Compound(refs)) = t.get_mut(key) else {
                 continue;
@@ -337,7 +353,7 @@ impl Offset<'_> {
             for value in refs.values_mut() {
                 if let Value::LongArray(a) = value {
                     for coord in a.iter_mut() {
-                        *coord = mapping.reference(*coord)?;
+                        *coord = self.mapping.reference(*coord)?;
                     }
                 }
             }
@@ -398,7 +414,7 @@ impl Offset<'_> {
         })?;
         Ok(())
     }
-    fn terrain(&self, t: &mut Tags, to: Coord, mapping: Mapping) -> Result<()> {
+    fn terrain(&self, t: &mut Tags, to: Coord) -> Result<()> {
         t.insert("xPos".into(), Value::Int(to.0));
         t.insert("zPos".into(), Value::Int(to.1));
         for list in ["TileEntities", "block_entities"] {
@@ -416,7 +432,7 @@ impl Offset<'_> {
         }
         for name in ["Structures", "structures"] {
             if let Some(Value::Compound(s)) = t.get_mut(name) {
-                self.structure(s, mapping)?;
+                self.structure(s)?;
             }
         }
         Ok(())
@@ -462,20 +478,15 @@ pub(crate) fn transfer_record(
     transfer: Option<&Transfer<'_>>,
 ) -> Result<()> {
     let structures = transfer.and_then(|tr| tr.structures.as_ref());
-    let chunks = (
-        to.0.checked_sub(from.0).context("offset overflow")?,
-        to.1.checked_sub(from.1).context("offset overflow")?,
-    );
+    let chunks = chunk_delta(from, to)?;
     let shift = Offset {
+        mapping: transfer.map_or(Mapping::Translate(chunks), |plan| plan.mapping),
         dimensions: transfer
             .and_then(|tr| tr.dimensions.as_ref())
             .map(|(a, b)| (a.as_str(), b.as_str())),
         chunks,
         dy: sections.map_or(0, |s| s.shift * 16),
-        blocks: (
-            chunks.0.checked_mul(16).context("X offset overflow")?,
-            chunks.1.checked_mul(16).context("Z offset overflow")?,
-        ),
+        blocks: block_delta(chunks)?,
     };
     if layer == "region" && sections.is_none() && crate::nbt_wire::move_plain_terrain(data, to)? {
         return Ok(());
@@ -509,8 +520,7 @@ pub(crate) fn transfer_record(
             if let Some(plan) = transfer {
                 plan.copies.update(body)?;
             }
-            let mapping = transfer.map_or(Mapping::Translate(chunks), |plan| plan.mapping);
-            shift.terrain(body, to, mapping)?;
+            shift.terrain(body, to)?;
         }
         "entities" => {
             root.insert(

@@ -244,7 +244,9 @@ On Windows, **Tools → Copy for Java** places a single MCA Selector 2.9 selecti
 
 **Update structure links** in the import panel also updates references in nearby chunks in the saved copy. For example, if you paste a village start near a selection edge, an existing chunk just outside the selection can receive a link to that village. Its blocks stay in place. The option starts off for each placement. Use **Include structure pieces** before copying to bring the buildings too.
 
-For a two-chunk swap, **Ctrl+M** changes only the selected chunks. **Tools → Swap with structure links** also updates references in neighboring chunks in the new copy. Blocks in those neighbors stay in place. To move an entire build, use **Include structure pieces**, check the selection and copy the chunks together.
+For a two-chunk swap, **Ctrl+M** changes only the selected chunks. In the development build, a villager in one of those chunks remembers the new location of a job site in the other. A job site outside the pair keeps its old coordinates. This also applies to lodestone compasses stored in the two chunks. [Check swaps from earlier previews](cli.md#check-older-edits).
+
+**Tools → Swap with structure links** also updates references in neighboring chunks in the new copy. Blocks in those neighbors stay in place. To move an entire build, use **Include structure pieces**, check the selection and copy the chunks together.
 
 For modded structures that span more than eight chunks in either direction, turn on **Include distant links**. In **Tools → World copies**, this affects **Swap with structure links** and **Remove chunks and links**. For an import, turn on **Update structure links** first. Each new placement starts with both switches off.
 

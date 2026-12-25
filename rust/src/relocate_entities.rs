@@ -2,8 +2,10 @@
 //! Never walk arbitrary compounds looking for coordinate-like key names.
 //! Nested inventories, passenger trees and spawn templates can refer to each
 //! other, so every recursive descent shares the same depth limit.
-use super::{Offset, Tags, each, height, pair, vec3};
-use anyhow::{Result, ensure};
+use super::{
+    Coord, Mapping, Offset, Tags, block_delta, chunk_delta, each, height, pair, swapped, vec3,
+};
+use anyhow::{Context, Result, ensure};
 use fastnbt::Value;
 
 pub(super) const MAX_DEPTH: usize = 32;
@@ -51,6 +53,29 @@ pub(super) fn vibrations(
     Ok(())
 }
 
+// A swap can move a link's destination in either direction or leave it
+// in place. Arithmetic shifts put blocks -1 and -16 in the same chunk.
+fn target_chunk(pos: &Value) -> Option<Coord> {
+    fn axis(value: &Value) -> Option<i32> {
+        let block = value.as_f64()?.floor();
+        (f64::from(i32::MIN)..=f64::from(i32::MAX))
+            .contains(&block)
+            .then_some((block as i32) >> 4)
+    }
+    match pos {
+        Value::IntArray(v) if v.len() == 3 => Some((v[0] >> 4, v[2] >> 4)),
+        Value::List(v) if v.len() == 3 => Some((axis(&v[0])?, axis(&v[2])?)),
+        Value::Compound(t) => {
+            let (x, z) = t
+                .get("X")
+                .zip(t.get("Z"))
+                .or_else(|| t.get("x").zip(t.get("z")))?;
+            Some((axis(x)?, axis(z)?))
+        }
+        _ => None,
+    }
+}
+
 impl Offset<'_> {
     fn positions_at(&self, tags: &mut Tags, names: &[&str]) -> Result<()> {
         for &name in names {
@@ -79,6 +104,15 @@ impl Offset<'_> {
             if from != to {
                 *name = to.to_owned();
             }
+        }
+        if let Mapping::Swap(a, b) = self.mapping {
+            let value = target.get_mut(pos).context("missing global position")?;
+            let from = target_chunk(value).context("invalid global position")?;
+            let to = swapped(from, a, b);
+            if from != to {
+                vec3(value, block_delta(chunk_delta(from, to)?)?, 0)?;
+            }
+            return Ok(());
         }
         self.positions_at(target, &[pos])
     }

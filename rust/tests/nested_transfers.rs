@@ -11,10 +11,15 @@ use mca_selector::{
 use std::{fs, path::Path};
 
 fn write(path: &Path, layer: &str, value: Value) -> Result<()> {
+    write_at(path, layer, (0, 0), value)
+}
+
+fn write_at(path: &Path, layer: &str, (x, z): (i32, i32), value: Value) -> Result<()> {
     let dir = path.join(layer);
     fs::create_dir_all(&dir)?;
-    let mut writer = Writer::create(&dir.join("r.0.0.mca"))?;
-    writer.push(0, 998, &encode(&fastnbt::to_bytes(&value)?)?)?;
+    let (region, slot) = Region::at(x, z);
+    let mut writer = Writer::create(&dir.join(region.name()))?;
+    writer.push(slot, 998, &encode(&fastnbt::to_bytes(&value)?)?)?;
     writer.finish()
 }
 
@@ -367,6 +372,69 @@ fn snapshot_compass(x: i32, y: i32, z: i32, dim: &str) -> Value {
         "minecraft:lodestone_target":{"dimension":dim,"pos":[I;x,y,z],"tracked":0i8},
         "minecraft:custom_data":{"minecraft:lodestone_target":{"pos":[I;3,10,8]}}
     }})
+}
+
+fn linked_villager(owner: i32, home: (i32, i32), job: (i32, i32)) -> Value {
+    let (x, z) = (home.0 * 16 + 15, home.1 * 16);
+    let (jx, jz) = (job.0 * 16 + 15, job.1 * 16);
+    let local = "minecraft:overworld";
+    let work = nbt!({"dimension":local,"pos":[I;jx,75,jz]});
+    let remote = nbt!({"dimension":"minecraft:the_end","pos":[I;-513,75,-16]});
+    let fixed = nbt!({"dimension":local,"pos":[I;-1,75,-1]});
+    let memories = nbt!({
+        "minecraft:home":{"value":{"dimension":local,"pos":[I;x,75,z]}},
+        "minecraft:job_site":{"value":work.clone()},
+        "minecraft:meeting_point":{"value":fixed.clone()},
+        "minecraft:potential_job_site":{"value":remote.clone()},
+        "minecraft:secondary_job_site":{"value":[work,remote,fixed]}
+    });
+    let old = nbt!({"id":"minecraft:compass","tag":{
+        "LodestonePos":{"X":jx,"Y":75,"Z":jz},"LodestoneDimension":local
+    }});
+    let list = nbt!({"id":"minecraft:compass","components":{
+        "minecraft:lodestone_tracker":{"target":{"dimension":local,"pos":[jx,75,jz]}}
+    }});
+    nbt!({"DataVersion":3953,"Position":[I;home.0,home.1],"Entities":[{
+        "id":"minecraft:villager","Pos":[x as f64,75.0,z as f64],"marker":owner,
+        "Brain":{"memories":memories},"Inventory":[old,list,stack(jx,75,jz,local),
+            snapshot_compass(x,75,z,local),snapshot_compass(-1,75,-1,local)]
+    }]})
+}
+
+#[test]
+fn swaps_follow_global_targets_in_both_chunks_and_preserve_outside_sites() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let origin = temp.path().join("source");
+    let pair = [(-33, -1), (31, 33)];
+    let mut selection = Selection::default();
+    for (i, (x, z)) in pair.into_iter().enumerate() {
+        selection.set(x, z, true);
+        write_at(
+            &origin,
+            "region",
+            (x, z),
+            nbt!({"DataVersion":3953,"xPos":x,"zPos":z}),
+        )?;
+        let person = linked_villager(i as i32, (x, z), pair[1 - i]);
+        write_at(&origin, "entities", (x, z), person)?;
+    }
+    let check = |path: &Path, swapped: bool| -> Result<()> {
+        for (i, (x, z)) in pair.into_iter().enumerate() {
+            let owner = if swapped { 1 - i } else { i };
+            let expected = linked_villager(owner as i32, (x, z), pair[1 - i]);
+            assert_eq!(read(path, "entities", x, z)?, expected);
+        }
+        Ok(())
+    };
+    // A second swap can hide a bad translation by applying its inverse.
+    let moved = temp.path().join("moved");
+    let back = temp.path().join("back");
+    apply(&World::open(&origin)?, &selection, Edit::Swap, &moved)?;
+    check(&moved, true)?;
+    apply(&World::open(&moved)?, &selection, Edit::Swap, &back)?;
+    check(&back, false)?;
+    check(&origin, false)?;
+    check(&moved, true)
 }
 
 #[test]
