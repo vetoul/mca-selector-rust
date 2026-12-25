@@ -8,9 +8,30 @@ The current `benchmark.ps1` passes both `-Threads` and `-WriteThreads` to each p
 
 Selection benchmarks use an empty application cache for each process by default. Add `-ReuseQueryCache` for repeated searches. Each program then keeps its own private cache across runs. Compare the first launch in `warmup.csv` with the later launches in `runs.csv`. Neither mode clears the Windows file cache.
 
+## Repeating an activity search
+
+A complete search for `InhabitedTime < 1200` can now populate the activity cache without first rendering a map. On 65,536 generated terrain chunks, the [updated Windows CLI](https://github.com/vetoul/mca-selector-rust/commit/0d013703d031a96f6475d3f120d40361e7fdaa57) read 0.11 MiB on repeat launches. The [previous CLI](https://github.com/vetoul/mca-selector-rust/commit/2c246ba5c682c55711d7efd8ca08fb48043140f9) reread 256.54 MiB.
+
+| Windows CLI | First launch | Repeat launch | Repeat peak | Repeat reads |
+|---|---:|---:|---:|---:|
+| Rust with activity reuse | 530 ms | 44.4 ms | 7.45 MiB | 0.11 MiB |
+| Previous Rust | 547 ms | 528.3 ms | 7.56 MiB | 256.54 MiB |
+| Java 2.9 | 4,967 ms | 4,301.9 ms | 603.55 MiB | 21.13 MiB |
+
+The first column of times is one launch per program with an empty application cache. The remaining columns are medians over six more launches per program in all six orders. The test used the same Windows PC, eight logical processors available, one processing worker and one writer. All 21 CSVs matched the 6,562 expected coordinates. All 65 input files kept their original hashes and timestamps. The 64 activity rows used 61,162 bytes before SQLite overhead. These results apply to this filter and fixture. Cold stored-coordinate searches can still be [slower than Java](#location-and-stored-coordinates-after-preview-22).
+
+To repeat with the extracted CLIs and the original Java 2.9 JAR on JDK 24, generate a new world and run in PowerShell 7.
+
+```powershell
+& $after -m fixture --terrain --side 8 -o target/terrain8
+./scripts/benchmark.ps1 -World target/terrain8 -Rust $after -BaselineRust $before -Jar $jar -Threads 1 -WriteThreads 1 -Runs 6 -ReuseQueryCache -Query 'InhabitedTime < 1200'
+```
+
+The [larger test](testing.md#run-the-optional-windows-tests) changes thresholds and adds coordinate limits across separate launches on 4,194,304 chunks.
+
 ## Filtering after a map render
 
-On NTFS the default `InhabitedTime < 1200` filter can reuse values from rendered map tiles. Each CLI exported 64 generated regions as a PNG, then ran the filter in a second process. The two launches shared a fresh application cache. Areas that have never been rendered still require a scan.
+On NTFS the default `InhabitedTime < 1200` filter can reuse values from rendered map tiles. Each CLI exported 64 generated regions as a PNG, then ran the filter in a second process. The two launches shared a fresh application cache. On these builds, areas that had never been rendered still required a scan.
 
 | Windows CLI | Render | First filter | Both launches | Render peak | Filter peak | Filter reads |
 |---|---:|---:|---:|---:|---:|---:|

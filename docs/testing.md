@@ -26,6 +26,14 @@ The runner checks the JAR digest and the twelve sample files, copies the sample 
 
 Add `--live` to include the anonymous GitHub update check. Without it the report marks this test skipped. To repeat a subset in a **new** results directory, add one or more name fragments such as `--only compact_imports --only search_radius`. Every fragment must match. Use `--threads` to adjust the Rayon worker count from its default of 12.
 
+To compare command names and translation exports with Java, set `$checkout` to the [2.9 source tree](https://github.com/Querz/mcaselector/tree/88884a9b41dc834189eb90a872388fb226d77985). Run the following on Windows with the generated NTFS fixture above.
+
+```powershell
+python scripts/validate_cli.py $exe $checkout $jar --javafx $mods --scale target/scale64
+```
+
+The optional `--scale` check starts five Rust processes with a shared temporary cache. It calculates the expected matches from the fixture’s coordinates, checks the CSV including whole-region rows, verifies reuse across all 4,096 regions and checks that input sizes and timestamps stayed unchanged. It prints individual timings for diagnosis. Use the [benchmark procedure](benchmarks.md) for comparisons.
+
 ## Desktop workflows
 
 Run `cargo test --locked --bin mca-selector drop_cannot_move` to simulate a GPUI array drag interrupted by a deletion. The drop must leave the remaining values in order. A new drag must succeed, and two undo steps must restore the original array.
