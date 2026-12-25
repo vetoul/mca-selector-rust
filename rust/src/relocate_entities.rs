@@ -193,6 +193,15 @@ impl Offset<'_> {
                     self.block_entity(data, depth + 1)?;
                 }
             }
+            "arrow" | "spectral_arrow" | "trident" => {
+                self.item_at(t, "weapon", depth + 1)?;
+                if id(t) == "trident" {
+                    self.item_at(t, "Trident", depth + 1)?;
+                }
+            }
+            "firework_rocket" | "FireworksRocketEntity" => {
+                self.item_at(t, "FireworksItem", depth + 1)?;
+            }
             "spawner_minecart" | "MinecartSpawner" => self.spawner(t, depth + 1)?,
             "villager" | "wandering_trader" | "zombie_villager" | "Villager" => {
                 // A cured zombie restores its old offers. Item costs can match
@@ -235,6 +244,19 @@ impl Offset<'_> {
                         }
                         Ok(())
                     })?;
+                }
+            }
+            "lectern" => self.item_at(t, "Book", depth + 1)?,
+            "jukebox" | "RecordPlayer" => self.item_at(t, "RecordItem", depth + 1)?,
+            "vault" => {
+                if let Some(config) = child(t, "config") {
+                    self.item_at(config, "key_item", depth + 1)?;
+                }
+                if let Some(shared) = child(t, "shared_data") {
+                    self.item_at(shared, "display_item", depth + 1)?;
+                }
+                if let Some(server) = child(t, "server_data") {
+                    each(server, "items_to_eject", |item| self.item(item, depth + 1))?;
                 }
             }
             "trial_spawner" => self.trial_spawner(t, depth + 1)?,
@@ -284,6 +306,13 @@ impl Offset<'_> {
         Ok(())
     }
 
+    fn item_at(&self, parent: &mut Tags, key: &str, depth: usize) -> Result<()> {
+        if let Some(stack) = child(parent, key) {
+            self.item(stack, depth)?;
+        }
+        Ok(())
+    }
+
     fn inventory(&self, t: &mut Tags, depth: usize) -> Result<()> {
         for key in [
             "Item",
@@ -293,9 +322,7 @@ impl Offset<'_> {
             "DecorItem",
             "body_armor_item",
         ] {
-            if let Some(item) = child(t, key) {
-                self.item(item, depth)?;
-            }
+            self.item_at(t, key, depth)?;
         }
         for key in ["Items", "Inventory", "HandItems", "ArmorItems", "Equipment"] {
             each(t, key, |item| self.item(item, depth))?;
@@ -335,24 +362,28 @@ impl Offset<'_> {
             }
         }
         if let Some(parts) = child(item, "components") {
-            if compass
-                && let Some(target) = child(parts, "minecraft:lodestone_tracker")
+            if compass {
+                // 24w09a stored the global position directly. From 24w10a
+                // onward an unbound tracker can omit its target entirely.
+                if let Some(target) = child(parts, "minecraft:lodestone_target") {
+                    self.global(target, "pos", "dimension")?;
+                }
+                if let Some(target) = child(parts, "minecraft:lodestone_tracker")
                     .and_then(|tracker| child(tracker, "target"))
-            {
-                self.global(target, "pos", "dimension")?;
+                {
+                    self.global(target, "pos", "dimension")?;
+                }
             }
             each(parts, "minecraft:container", |slot| {
-                if let Some(stack) = child(slot, "item") {
-                    self.item(stack, depth + 1)?;
-                }
-                Ok(())
+                self.item_at(slot, "item", depth + 1)
             })?;
             for key in ["minecraft:bundle_contents", "minecraft:charged_projectiles"] {
                 each(parts, key, |stack| self.item(stack, depth + 1))?;
             }
-            if let Some(stack) = child(parts, "minecraft:use_remainder") {
-                self.item(stack, depth + 1)?;
+            if let Some(food) = child(parts, "minecraft:food") {
+                self.item_at(food, "using_converts_to", depth + 1)?;
             }
+            self.item_at(parts, "minecraft:use_remainder", depth + 1)?;
         }
         Ok(())
     }

@@ -80,7 +80,24 @@ fn tiles(x: i32, y: i32, z: i32, dim: &str) -> Value {
     let chest = nbt!({"id":"minecraft:chest","x":x,"y":y,"z":z,"Items":[stack(x,y,z,dim)]});
     let structure = nbt!({"id":"minecraft:structure_block","x":x,"y":y,"z":z,
         "posX":3,"posY":10,"posZ":8,"metadata":"3 10 8"});
-    nbt!([hive, spawner, chest, structure])
+    let local = stack(x, y, z, dim);
+    let fixed = stack(3, 10, 8, "minecraft:overworld");
+    let vault = nbt!({"id":"minecraft:vault","x":x,"y":y,"z":z,
+        "config":{"key_item":local.clone()},"shared_data":{"display_item":local.clone()},
+        "server_data":{"items_to_eject":[local.clone(),local.clone()],"total_ejections_needed":2}});
+    let custom = nbt!({"id":"mod:vault","x":x,"y":y,"z":z,
+        "config":{"key_item":fixed.clone()},"shared_data":{"display_item":fixed.clone()},
+        "server_data":{"items_to_eject":[fixed.clone()]}});
+    let lectern = nbt!({"id":"minecraft:lectern","x":x,"y":y,"z":z,"Book":local.clone()});
+    let jukebox = nbt!({"id":"minecraft:jukebox","x":x,"y":y,"z":z,"RecordItem":local});
+    let old = nbt!({"id":"minecraft:chest","x":x,"y":y,"z":z,"Items":[
+        snapshot_compass(x,y,z,dim),snapshot_compass(3,10,8,"minecraft:the_end"),
+        {"id":"mod:compass","components":{"minecraft:lodestone_target":{"pos":[I;3,10,8]}}},
+        {"id":"minecraft:compass","components":{"minecraft:lodestone_tracker":{"tracked":0i8}}}
+    ]});
+    nbt!([
+        hive, spawner, chest, structure, vault, custom, lectern, jukebox, old
+    ])
 }
 
 fn one() -> Selection {
@@ -345,6 +362,35 @@ fn anchor_positions_are_specific_to_phantoms_and_reject_damaged_data() -> Result
     Ok(())
 }
 
+fn snapshot_compass(x: i32, y: i32, z: i32, dim: &str) -> Value {
+    nbt!({"id":"minecraft:compass","count":1,"components":{
+        "minecraft:lodestone_target":{"dimension":dim,"pos":[I;x,y,z],"tracked":0i8},
+        "minecraft:custom_data":{"minecraft:lodestone_target":{"pos":[I;3,10,8]}}
+    }})
+}
+
+#[test]
+fn item_targets_follow_only_their_vanilla_holders() -> Result<()> {
+    let payload = |x: i32, z: i32| {
+        let moved = stack(x, 10, z, "minecraft:overworld");
+        let fixed = stack(3, 10, 8, "minecraft:overworld");
+        let food = nbt!({"id":"minecraft:apple","components":{
+            "minecraft:food":{"using_converts_to":moved.clone()},
+            "mod:food":{"using_converts_to":fixed.clone()}
+        }});
+        nbt!({"DataVersion":3953,"Position":[I;x>>4,z>>4],"Entities":[
+            {"id":"minecraft:item","Item":food},
+            {"id":"minecraft:arrow","weapon":moved.clone(),"Trident":fixed.clone()},
+            {"id":"spectral_arrow","weapon":moved.clone()},
+            {"id":"minecraft:trident","Trident":moved.clone(),"weapon":moved.clone()},
+            {"id":"minecraft:firework_rocket","FireworksItem":moved},
+            {"id":"mod:arrow","weapon":fixed.clone()},
+            {"id":"minecraft:pig","FireworksItem":fixed.clone(),"weapon":fixed}
+        ]})
+    };
+    check_entity_items(3953, payload)
+}
+
 #[test]
 fn nested_trade_items_move_only_in_known_offers() -> Result<()> {
     let offers = |x, z| {
@@ -362,13 +408,17 @@ fn nested_trade_items_move_only_in_known_offers() -> Result<()> {
             {"id":"minecraft:villager","custom":{"Offers":offers(3,8)}}
         ]})
     };
+    check_entity_items(5023, payload)
+}
+
+fn check_entity_items(version: i32, payload: impl Fn(i32, i32) -> Value) -> Result<()> {
     let temp = tempfile::tempdir()?;
     let source = temp.path().join("world");
     let out = temp.path().join("copy");
     write(
         &source,
         "region",
-        nbt!({"DataVersion":5023,"xPos":0,"zPos":0}),
+        nbt!({"DataVersion":version,"xPos":0,"zPos":0}),
     )?;
     write(&source, "entities", payload(3, 8))?;
     let world = World::open(&source)?;

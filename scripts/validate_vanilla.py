@@ -192,6 +192,51 @@ def move_entities(root, exe, entities, points):
     return moved["entities"], moved["poi"]
 
 
+def generate_compasses(root, exe, release):
+    """Read every result through Minecraft's item upgrade path or vault codecs."""
+    def compass(version, dimension, pos):
+        target = nbt.Compound(dimension=nbt.String("minecraft:" + dimension), pos=nbt.IntArray(pos))
+        if version == 3819:
+            target["tracked"] = nbt.Byte(0)
+            parts = {"minecraft:lodestone_target": target}
+        else:
+            parts = {"minecraft:lodestone_tracker": nbt.Compound(target=target, tracked=nbt.Byte(0))}
+        item = nbt.Compound(id=nbt.String("minecraft:compass"), count=nbt.Int(1), components=nbt.Compound(parts))
+        if version != 3953:
+            return item
+        food = nbt.Compound(nutrition=nbt.Int(1), saturation=nbt.Float(0.5), using_converts_to=item)
+        return nbt.Compound(id=nbt.String("minecraft:apple"), count=nbt.Int(1),
+                            components=nbt.Compound({"minecraft:food": food}))
+
+    current = DATA_VERSIONS[release]
+
+    def tile(version, pos):
+        x, y, z = map(nbt.Int, pos)
+        local = compass(version, "overworld", pos)
+        remote = compass(version, "the_end", original)
+        if version == current:
+            return nbt.Compound(id=nbt.String("minecraft:vault"), x=x, y=y, z=z,
+                                config=nbt.Compound(key_item=local),
+                                shared_data=nbt.Compound(display_item=local),
+                                server_data=nbt.Compound(items_to_eject=nbt.List([local, remote]),
+                                                         total_ejections_needed=nbt.Int(2)))
+        local["Slot"], remote["Slot"] = nbt.Byte(0), nbt.Byte(1)
+        return nbt.Compound(id=nbt.String("minecraft:chest"), x=x, y=y, z=z,
+                            Items=nbt.List([local, remote]))
+
+    original = (61, 93, 122)
+    for name, delta, dest in [("copy", (0, 0), original), ("shift", (2, -3), (93, 93, 74))]:
+        for version in (3819, 3821, 3953, current):
+            level = terrain(*START)
+            level["DataVersion"] = nbt.Int(version)
+            level["block_entities"] = nbt.List([tile(version, original)])
+            case = root / name / ("vault" if version == current else str(version))
+            moved = import_records(case, exe, {"region": level}, delta)["region"]
+            actual, = moved["block_entities"]
+            assert canonical(actual) == canonical(tile(version, dest)), (name, version, actual)
+            nbt.File(actual).save(case / "tile.dat", gzipped=True)
+
+
 def trader(pos):
     def stack(name, component, data):
         return nbt.Compound({"id": nbt.String("minecraft:" + name), "count": nbt.Int(1),
@@ -799,6 +844,9 @@ def verify(args):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         client = args.minecraft / "versions" / args.version / (args.version + ".jar")
+        if args.compasses:
+            generate_compasses(root, args.exe.resolve(), args.version)
+            return run_client(root, [*command, "--compasses"])
         if args.entity_links:
             generate_targets(root, args.exe.resolve(), args.version)
             return run_client(root, [*command, "--entity-links"])
@@ -824,6 +872,7 @@ def verify(args):
         player = generate_player(root)
         generate_entities(root, args.exe.resolve())
         generate_listeners(root, args.exe.resolve())
+        generate_compasses(root, args.exe.resolve(), args.version)
         generate_targets(root, args.exe.resolve(), args.version)
         generate_grids(root, args.exe.resolve(), args.version)
         samples = [generate(root, args.exe.resolve(), shulkers, v) for v in (1343, 2230, 2730, 3465)]
@@ -856,6 +905,7 @@ if __name__ == "__main__":
     parser.add_argument("exe", type=Path)
     parser.add_argument("minecraft", type=Path, help="Game folder containing versions and libraries")
     fixture = parser.add_mutually_exclusive_group()
+    fixture.add_argument("--compasses", action="store_true", help="Upgrade stored compass targets and read vault rewards")
     fixture.add_argument("--entity-links", action="store_true", help="Load and resave copied mob targets in Minecraft")
     fixture.add_argument("--biome-upgrades", type=Path, help="Compare pinned numeric registries with game upgrades")
     fixture.add_argument("--biome-names", action="store_true", help="Load each vanilla biome after an edit")

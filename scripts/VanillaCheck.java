@@ -51,6 +51,7 @@ import net.minecraft.world.entity.ai.village.poi.PoiTypes;
 import net.minecraft.world.entity.monster.warden.AngerManagement;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.component.LodestoneTracker;
 import net.minecraft.world.item.trading.MerchantOffers;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
@@ -67,6 +68,9 @@ import net.minecraft.world.level.block.entity.SignTextSlot;
 import net.minecraft.world.level.block.entity.SkullBlockEntity;
 import net.minecraft.world.level.block.entity.trialspawner.TrialSpawnerConfig;
 import net.minecraft.world.level.block.entity.trialspawner.TrialSpawnerStateData;
+import net.minecraft.world.level.block.entity.vault.VaultConfig;
+import net.minecraft.world.level.block.entity.vault.VaultServerData;
+import net.minecraft.world.level.block.entity.vault.VaultSharedData;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Property;
 import net.minecraft.world.level.chunk.LevelChunkSection;
@@ -731,6 +735,47 @@ class VanillaCheck {
         }
     }
 
+    private static void checkCompass(LodestoneTracker tracker, GlobalPos expected) {
+        check(tracker != null && !tracker.tracked() && tracker.target().orElseThrow().equals(expected), expected);
+    }
+
+    private void verifyCompasses() throws IOException {
+        var ops = lookup.createSerializationContext(NbtOps.INSTANCE);
+        var origin = new BlockPos(61, 93, 122);
+        var remote = GlobalPos.of(Level.END, origin);
+        for (String name : List.of("copy", "shift")) {
+            var local = GlobalPos.of(Level.OVERWORLD, name.equals("copy") ? origin : origin.offset(32, 0, -48));
+            for (int version : new int[]{3819, 3821, 3953}) {
+                var chest = NbtIo.readCompressed(Path.of(name, Integer.toString(version), "tile.dat"),
+                        NbtAccounter.create(1 << 20));
+                var items = chest.getList("Items").orElseThrow();
+                for (int slot = 0; slot < 2; slot++) {
+                    var raw = items.getCompound(slot).orElseThrow();
+                    var upgraded = upgradeTarget(References.ITEM_STACK, raw, version);
+                    var stack = ItemStack.CODEC.parse(ops, upgraded).getOrThrow();
+                    var tracker = version == 3953
+                            ? stack.get(DataComponents.USE_REMAINDER).convertInto().get(DataComponents.LODESTONE_TRACKER)
+                            : stack.get(DataComponents.LODESTONE_TRACKER);
+                    checkCompass(tracker, slot == 0 ? local : remote);
+                }
+            }
+            var vault = NbtIo.readCompressed(Path.of(name, "vault", "tile.dat"), NbtAccounter.create(1 << 20));
+            var key = vault.read("config", VaultConfig.CODEC, ops).orElseThrow().keyItem();
+            var display = vault.read("shared_data", VaultSharedData.CODEC, ops).orElseThrow().getDisplayItem();
+            var server = vault.read("server_data", VaultServerData.CODEC, ops).orElseThrow();
+            var rewards = VaultServerData.CODEC.encodeStart(ops, server).getOrThrow().asCompound()
+                    .orElseThrow().getList("items_to_eject").orElseThrow();
+            check(rewards.size() == 2, rewards);
+            var first = ItemStack.CODEC.parse(ops, rewards.get(0)).getOrThrow();
+            var second = ItemStack.CODEC.parse(ops, rewards.get(1)).getOrThrow();
+            for (var stack : List.of(key, display, first)) {
+                checkCompass(stack.get(DataComponents.LODESTONE_TRACKER), local);
+            }
+            checkCompass(second.get(DataComponents.LODESTONE_TRACKER), remote);
+        }
+        System.out.println("Minecraft verified 20 local and remote compass targets after copies and offset imports");
+    }
+
     private void verifyListeners(Path root, Vec3 expected) throws IOException {
         var ops = lookup.createSerializationContext(NbtOps.INSTANCE);
         var actors = NbtIo.readCompressed(root.resolve("entities.dat"), NbtAccounter.create(1 << 20))
@@ -835,6 +880,10 @@ class VanillaCheck {
                         Blocks.DAMAGED_ANVIL, Blocks.ANVIL));
                 return;
             }
+            if (args.length == 1 && args[0].equals("--compasses")) {
+                test.verifyCompasses();
+                return;
+            }
             test.verifyTargets();
             if (args.length == 1 && args[0].equals("--entity-links")) return;
             String player = "00000000-0000-0002-0000-000000000003.dat";
@@ -850,6 +899,7 @@ class VanillaCheck {
             test.verifyBiomeNames(Path.of("biome-names"));
             test.verifyStatuses(Path.of("statuses"));
             test.verifyRetrogen();
+            test.verifyCompasses();
             test.verifyListeners(Path.of("copy"), new Vec3(61.5, 93.25, 122.75));
             test.verifyListeners(Path.of("shift"), new Vec3(93.5, 93.25, 74.75));
             System.out.println("Minecraft decoded copied and shifted memories, anger, listeners, impact positions, trades and trial spawners");

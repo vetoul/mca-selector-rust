@@ -110,6 +110,8 @@ To remove the rest of a structure as well, use **Include structure pieces** and 
 
 ### Check older edits
 
+**Preview 23 and earlier** can leave a lodestone compass pointing at its old location after moving chunks. Check compasses saved in [24w09a](https://www.minecraft.net/en-us/article/minecraft-snapshot-24w09a), inside [food conversion items](https://www.minecraft.net/en-us/article/minecraft-java-edition-1-21), or in a vault’s key, display or pending rewards. The development build moves targets in the source dimension and leaves other dimensions alone. For affected imports, repeat the operation from an untouched backup.
+
 **Preview 22 and earlier** can reset candle counts, waterlogging and flames during recoloring. Changing wall torch types or swapping carved pumpkins and jack o’lanterns can reset their facing. A wall torch may lose its support. Changing button or pressure plate materials can also reset the mount or signal and clear pending updates. Check affected builds against a backup. Repeat those edits on a fresh copy with a build that includes the fixes.
 
 If you imported or pasted chunks in **Preview 22 or earlier**, a creaking heart, conduit or mob’s attack record may still point to the original entity. This can happen even at zero offset. In the NBT editor, compare the heart’s `creaking`, the conduit’s `Target` or the mob’s `last_hurt_by_mob` with the copied target’s `UUID`. For a mismatch, repeat the import on a fresh copy of the backup with both chunks selected and a build containing the fix.
