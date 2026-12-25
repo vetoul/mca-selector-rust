@@ -55,13 +55,14 @@ pub(super) fn vibrations(
 
 // A swap can move a link's destination in either direction or leave it
 // in place. Arithmetic shifts put blocks -1 and -16 in the same chunk.
+fn axis(value: &Value) -> Option<i32> {
+    let block = value.as_f64()?.floor();
+    (f64::from(i32::MIN)..=f64::from(i32::MAX))
+        .contains(&block)
+        .then_some((block as i32) >> 4)
+}
+
 fn target_chunk(pos: &Value) -> Option<Coord> {
-    fn axis(value: &Value) -> Option<i32> {
-        let block = value.as_f64()?.floor();
-        (f64::from(i32::MIN)..=f64::from(i32::MAX))
-            .contains(&block)
-            .then_some((block as i32) >> 4)
-    }
     match pos {
         Value::IntArray(v) if v.len() == 3 => Some((v[0] >> 4, v[2] >> 4)),
         Value::List(v) if v.len() == 3 => Some((axis(&v[0])?, axis(&v[2])?)),
@@ -86,6 +87,36 @@ impl Offset<'_> {
         Ok(())
     }
 
+    // Imports translate all local targets together. During a swap only
+    // links to one of the two displaced chunks have a new destination.
+    fn link_delta(&self, locate: impl FnOnce() -> Option<Coord>) -> Result<Option<Coord>> {
+        let Mapping::Swap(a, b) = self.mapping else {
+            return Ok(Some(self.blocks));
+        };
+        let from = locate().context("invalid linked block position")?;
+        let to = swapped(from, a, b);
+        if from == to {
+            return Ok(None);
+        }
+        Ok(Some(block_delta(chunk_delta(from, to)?)?))
+    }
+
+    fn link(&self, value: &mut Value) -> Result<()> {
+        if let Some(delta) = self.link_delta(|| target_chunk(value))? {
+            vec3(value, delta, self.dy)?;
+        }
+        Ok(())
+    }
+
+    fn links_at(&self, tags: &mut Tags, names: &[&str]) -> Result<()> {
+        for &name in names {
+            if let Some(value) = tags.get_mut(name) {
+                self.link(value)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Villager memories and lodestone trackers may refer to a remote
     /// dimension. A transfer moves only targets in its source dimension.
     fn global(&self, target: &mut Tags, pos: &str, dimension: &str) -> Result<()> {
@@ -105,16 +136,7 @@ impl Offset<'_> {
                 *name = to.to_owned();
             }
         }
-        if let Mapping::Swap(a, b) = self.mapping {
-            let value = target.get_mut(pos).context("missing global position")?;
-            let from = target_chunk(value).context("invalid global position")?;
-            let to = swapped(from, a, b);
-            if from != to {
-                vec3(value, block_delta(chunk_delta(from, to)?)?, 0)?;
-            }
-            return Ok(());
-        }
-        self.positions_at(target, &[pos])
+        self.links_at(target, &[pos])
     }
 
     fn memories(&self, tags: &mut Tags) -> Result<()> {
@@ -157,44 +179,51 @@ impl Offset<'_> {
 
     pub(super) fn entity(&self, t: &mut Tags, depth: usize) -> Result<()> {
         nested(depth)?;
+        // Move a mob's body and movement anchors with it. References to
+        // other blocks, including beds and hives, follow those blocks.
         self.positions_at(
             t,
             &[
                 "Pos",
+                "block_pos",
                 "WanderTarget",
                 "wander_target",
+                "bound_pos",
+                "PatrolTarget",
+                "patrol_target",
+            ],
+        )?;
+        self.links_at(
+            t,
+            &[
                 "BeamTarget",
                 "beam_target",
                 "HomePos",
+                "home_pos",
                 "SleepingPos",
                 "sleeping_pos",
-                "block_pos",
-                "home_pos",
-                "bound_pos",
                 "treasure_pos",
                 "hive_pos",
                 "flower_pos",
                 "HivePos",
                 "FlowerPos",
-                "PatrolTarget",
-                "patrol_target",
             ],
         )?;
         for key in ["Leash", "leash"] {
             if let Some(pos) = t.get_mut(key) {
-                // Four ints identify another entity. Three ints identify a fence.
-                if matches!(&*pos, Value::IntArray(a) if a.len() == 4) {
+                // A UUID leash has no block target. Older saves use a
+                // compound for both entity UUIDs and fence positions.
+                if matches!(&*pos, Value::IntArray(a) if a.len() == 4)
+                    || matches!(&*pos, Value::Compound(c) if !c.contains_key("X") && !c.contains_key("x"))
+                {
                     continue;
                 }
-                vec3(pos, self.blocks, self.dy)?;
+                self.link(pos)?;
             }
         }
         for (x, y, z) in [
             ("xTile", "yTile", "zTile"),
             ("TileX", "TileY", "TileZ"),
-            ("SleepingX", "SleepingY", "SleepingZ"),
-            ("TreasurePosX", "TreasurePosY", "TreasurePosZ"),
-            ("HomePosX", "HomePosY", "HomePosZ"),
             ("TravelPosX", "TravelPosY", "TravelPosZ"),
             ("BoundX", "BoundY", "BoundZ"),
             ("AX", "AY", "AZ"),
@@ -202,6 +231,20 @@ impl Offset<'_> {
         ] {
             pair(t, x, z, self.blocks)?;
             height(t, y, self.dy)?;
+        }
+        for (x, y, z) in [
+            ("SleepingX", "SleepingY", "SleepingZ"),
+            ("TreasurePosX", "TreasurePosY", "TreasurePosZ"),
+            ("HomePosX", "HomePosY", "HomePosZ"),
+        ] {
+            if matches!(self.mapping, Mapping::Swap(..)) && !t.contains_key(x) && !t.contains_key(z)
+            {
+                continue;
+            }
+            if let Some(delta) = self.link_delta(|| Some((axis(t.get(x)?)?, axis(t.get(z)?)?)))? {
+                pair(t, x, z, delta)?;
+                height(t, y, self.dy)?;
+            }
         }
         self.memories(t)?;
         if !id(t).contains(':')
@@ -266,11 +309,11 @@ impl Offset<'_> {
         nested(depth)?;
         pair(t, "x", "z", self.blocks)?;
         height(t, "y", self.dy)?;
-        self.positions_at(t, &["ExitPortal", "exit_portal"])?;
+        self.links_at(t, &["ExitPortal", "exit_portal"])?;
         vibrations(t, |event| self.positions_at(event, &["pos"]))?;
         match id(t) {
             "bee_nest" | "beehive" => {
-                self.positions_at(t, &["FlowerPos", "flower_pos"])?;
+                self.links_at(t, &["FlowerPos", "flower_pos"])?;
                 for (list, name) in [("Bees", "EntityData"), ("bees", "entity_data")] {
                     each(t, list, |entry| {
                         if let Some(bee) = child(entry, name) {

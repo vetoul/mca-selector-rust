@@ -437,6 +437,87 @@ fn swaps_follow_global_targets_in_both_chunks_and_preserve_outside_sites() -> Re
     check(&moved, true)
 }
 
+fn linked_sites(body: (i32, i32), target: (i32, i32)) -> Value {
+    let (x, z) = (body.0 * 16 + 9, body.1 * 16 + 4);
+    let (tx, tz) = (target.0 * 16 + 15, target.1 * 16);
+    let pos = nbt!([x as f64 + 0.5, 74.0, z as f64 + 0.5]);
+    let site = nbt!([I;tx,75,tz]);
+    let fixed = nbt!([I;-1,66,-1]);
+    let old = nbt!({"X":tx,"Y":75,"Z":tz});
+    let bee = nbt!({"id":"minecraft:bee","hive_pos":site.clone(),"flower_pos":fixed.clone()});
+    nbt!({"DataVersion":5141,"Position":[I;body.0,body.1],"Entities":[
+        {"id":"minecraft:creaking","Pos":pos.clone(),"home_pos":site.clone()},
+        {"id":"minecraft:bee","Pos":pos.clone(),"HivePos":old.clone(),"FlowerPos":fixed.clone()},
+        {"id":"minecraft:villager","Pos":pos.clone(),"sleeping_pos":site.clone()},
+        {"id":"minecraft:cow","Pos":pos.clone(),"leash":site.clone()},
+        {"id":"minecraft:goat","Pos":pos.clone(),"Leash":old.clone()},
+        {"id":"minecraft:pig","Pos":pos.clone(),"Leash":{"UUIDMost":-1i64,"UUIDLeast":4i64}},
+        {"id":"minecraft:pig","Pos":pos.clone(),"leash":[I;1,2,3,4]},
+        {"id":"minecraft:turtle","Pos":pos.clone(),"HomePosX":tx,"HomePosY":75,"HomePosZ":tz,
+         "TravelPosX":x,"TravelPosY":71,"TravelPosZ":z},
+        {"id":"minecraft:dolphin","Pos":pos.clone(),"TreasurePosX":-1,"TreasurePosY":66,"TreasurePosZ":-1},
+        {"id":"minecraft:end_crystal","Pos":pos.clone(),"beam_target":site.clone()},
+        {"id":"minecraft:falling_block","Pos":pos.clone(),"TileEntityData":{
+            "id":"minecraft:end_gateway","x":x,"y":74,"z":z,"ExitPortal":old}},
+        {"id":"minecraft:falling_block","Pos":pos,"TileEntityData":{
+            "id":"minecraft:beehive","x":x,"y":74,"z":z,"flower_pos":site,
+            "bees":[{"entity_data":bee}]}}
+    ]})
+}
+
+fn site_pair(src: &Path, a: (i32, i32), b: (i32, i32)) -> Result<Selection> {
+    let mut pair = Selection::default();
+    for (x, z) in [a, b] {
+        pair.set(x, z, true);
+        write_at(
+            src,
+            "region",
+            (x, z),
+            nbt!({"DataVersion":5141,"xPos":x,"zPos":z}),
+        )?;
+    }
+    Ok(pair)
+}
+
+#[test]
+fn swap_moves_linked_sites_separately_from_their_owners() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let src = temp.path().join("source");
+    let dst = temp.path().join("swapped");
+    let a = (-2, 32);
+    let b = (32, -2);
+    let pair = site_pair(&src, a, b)?;
+    write_at(&src, "entities", a, linked_sites(a, b))?;
+    apply(&World::open(&src)?, &pair, Edit::Swap, &dst)?;
+    assert_eq!(read(&dst, "entities", b.0, b.1)?, linked_sites(b, a));
+    assert_eq!(read(&src, "entities", a.0, a.1)?, linked_sites(a, b));
+    Ok(())
+}
+
+#[test]
+fn malformed_swapped_site_leaves_no_partial_world() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let src = temp.path().join("source");
+    let dst = temp.path().join("swapped");
+    let a = (0, 0);
+    let b = (-1, 0);
+    let pair = site_pair(&src, a, b)?;
+    let bad = nbt!({"DataVersion":5141,"Position":[I;-1,0],"Entities":[
+        {"id":"minecraft:bee","Pos":[-1.0,70.0,0.0],"hive_pos":[I;1,2]}
+    ]});
+    write_at(&src, "entities", a, linked_sites(a, b))?;
+    write_at(&src, "entities", b, bad.clone())?;
+    let err = apply(&World::open(&src)?, &pair, Edit::Swap, &dst).unwrap_err();
+    assert!(
+        format!("{err:#}").contains("invalid linked block position"),
+        "{err:#}"
+    );
+    assert!(!dst.exists());
+    assert_eq!(read(&src, "entities", a.0, a.1)?, linked_sites(a, b));
+    assert_eq!(read(&src, "entities", b.0, b.1)?, bad);
+    Ok(())
+}
+
 #[test]
 fn item_targets_follow_only_their_vanilla_holders() -> Result<()> {
     let payload = |x: i32, z: i32| {
