@@ -594,6 +594,15 @@ fn dimension_directories(dimensions: &[(String, PathBuf)]) -> impl ExactSizeIter
     entries.into_iter().map(|(_, path)| path.as_path())
 }
 
+// Java 21 keeps the verbatim prefix on canonical Windows paths. File.equals
+// then disagrees with ordinary paths from the file picker. Simplify only
+// unambiguous drive paths, without opening a draft or probing a saved folder.
+fn script_path(path: &Path) -> Result<&str> {
+    #[cfg(windows)]
+    let path = dunce::simplified(path);
+    path.to_str().context("Groovy requires Unicode paths")
+}
+
 impl Worker {
     fn start(
         jar: &Path,
@@ -667,7 +676,7 @@ impl Worker {
         #[cfg(not(windows))]
         let _ = pid;
         // Indexing resolves layer overrides and dimension paths. Send those
-        // exact inputs as data, never as Groovy source or JVM arguments.
+        // inputs as data, never as Groovy source or JVM arguments.
         worker.path(&layers.region)?;
         for dir in [&layers.poi, &layers.entities] {
             if dir.try_exists()? && dir.is_dir() {
@@ -800,7 +809,7 @@ impl Worker {
     }
 
     fn path(&mut self, path: &Path) -> Result<()> {
-        self.text(path.to_str().context("Groovy requires Unicode paths")?)
+        self.text(script_path(path)?)
     }
 
     fn text(&mut self, value: &str) -> Result<()> {
@@ -1171,6 +1180,26 @@ pub fn filter_script(
 mod tests {
     use super::*;
     use fastnbt::{IntArray, nbt};
+
+    #[cfg(windows)]
+    #[test]
+    fn script_paths_match_the_picker_without_rewriting_special_windows_paths() -> Result<()> {
+        let picked = r"C:\Worlds\雪 山 $script.groovy";
+        let resolved = Path::new(r"\\?\C:\Worlds\雪 山 $script.groovy");
+        assert_eq!(script_path(resolved)?, picked);
+        assert_eq!(script_path(Path::new(picked))?, picked);
+        let long = format!(r"\\?\C:\{}region", r"nested\".repeat(40));
+        for path in [
+            r"\\?\C:\Worlds\CON.txt",
+            r"\\?\C:\Worlds\trailing.",
+            r"\\?\UNC\server\share\Worlds",
+            r"\\server\share\Worlds",
+            &long,
+        ] {
+            assert_eq!(script_path(Path::new(path))?, path);
+        }
+        Ok(())
+    }
 
     #[test]
     fn preserve_zero_signs_after_edits_and_compare_nan_payloads() {

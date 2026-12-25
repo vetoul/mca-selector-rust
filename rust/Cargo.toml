@@ -9,7 +9,7 @@ publish = false
 default = ["desktop"]
 windowed = ["desktop"]
 package-cli = []
-desktop = ["dep:windows", "dep:semver", "dep:futures-lite", "dep:unicode-segmentation", "dep:async-channel", "dep:strsim", "dep:clipboard-win", "dep:dunce", "dep:image", "dep:gpui", "dep:gpui_platform", "dep:rfd", "dep:wgpu", "dep:pollster"]
+desktop = ["dep:windows", "dep:semver", "dep:futures-lite", "dep:unicode-segmentation", "dep:async-channel", "dep:strsim", "dep:clipboard-win", "dep:image", "dep:gpui", "dep:gpui_platform", "dep:rfd", "dep:wgpu", "dep:pollster"]
 
 [dependencies]
 async-channel = { version = "2.5", optional = true }
@@ -56,7 +56,7 @@ semver = { version = "1", optional = true }
 futures-lite = { version = "2", optional = true }
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Threading"] }
 clipboard-win = { version = "5.5", features = ["std"], optional = true }
-dunce = { version = "1", optional = true }
+dunce = "1"
 
 [build-dependencies]
 embed-resource = "3"
