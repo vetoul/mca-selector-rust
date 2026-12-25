@@ -8,6 +8,9 @@ use mca_selector::{
 };
 use std::path::Path;
 
+#[path = "trusted_drafts.rs"]
+mod drafts;
+
 #[cfg(test)]
 #[path = "trusted_scripts_tests.rs"]
 mod tests;
@@ -92,7 +95,7 @@ impl Request {
                 .is_some_and(|w| Arc::ptr_eq(w, &self.world))
             && Arc::ptr_eq(&studio.selected, &self.selection)
             && self.run.source(studio) == Some(self.source.as_str())
-            && studio.script_view(self.run.target()) == self.display
+            && studio.matches_script_view(self.run.target(), &self.display)
             && (!matches!(self.run, Run::Filter)
                 || (studio.filter.radius == self.filter.radius
                     && studio.filter.mode == self.filter.mode
@@ -134,25 +137,39 @@ impl Request {
                 description.push_str(&format!("\n{} · {}", tr("Saves folder"), folder.display()));
             }
         }
+        let offered = studio.offer_drafts(self.run.target(), &mut description);
+        let mut buttons = vec![
+            PromptButton::cancel(tr("Cancel")),
+            PromptButton::ok(tr(if live { START } else { ONCE })),
+        ];
+        if offered.is_some() {
+            buttons.push(PromptButton::new(tr(drafts::WITH_DRAFTS)));
+        }
         let answer = win.prompt(
             PromptLevel::Warning,
             &self.run.title(),
             Some(&description),
-            &[
-                PromptButton::cancel(tr("Cancel")),
-                PromptButton::ok(tr(if live { START } else { ONCE })),
-            ],
+            &buttons,
             cx,
         );
         cx.spawn_in(win, async move |this, cx| {
-            if answer.await == Ok(1) {
-                let _ = this.update(cx, |studio, cx| {
-                    if self.current(studio) {
-                        self.start(jar, studio);
-                        cx.notify();
-                    }
-                });
+            let mut request = self;
+            match answer.await {
+                Ok(1) => (),
+                Ok(2) if offered.is_some() => {
+                    let Some(settings) = &mut request.display.desktop else {
+                        return;
+                    };
+                    settings.shared = offered;
+                }
+                _ => return,
             }
+            let _ = this.update(cx, |studio, cx| {
+                if request.current(studio) {
+                    request.start(jar, studio);
+                    cx.notify();
+                }
+            });
         })
         .detach();
     }
@@ -262,7 +279,7 @@ impl Studio {
         if let Some(style) = &mut original.desktop {
             style.smooth_overlays = self.map.overlay.smooth;
         }
-        original == self.script_view(ScriptTarget::Overlay)
+        self.matches_script_view(ScriptTarget::Overlay, &original)
     }
 
     /// Opening the JVM may take seconds. Only install it if the same
@@ -294,7 +311,7 @@ impl Studio {
             .as_ref()
             .is_some_and(|current| Arc::ptr_eq(&world, current))
             || Run::Map.source(self) != Some(session.source())
-            || session.script_view() != self.script_view(ScriptTarget::Overlay)
+            || !self.matches_script_view(ScriptTarget::Overlay, &session.script_view())
             || self.scripts.map_session.is_some()
         {
             self.status = "Overlay changed".into();
@@ -390,7 +407,7 @@ impl Studio {
 
     pub(super) fn trusted_sum(&self) -> Option<Statistics> {
         let (source, display, stats) = self.scripts.total.as_ref()?;
-        (self.script_view(ScriptTarget::Overlay) == *display
+        (self.matches_script_view(ScriptTarget::Overlay, display)
             && Run::Sum.source(self) == Some(source.as_str()))
         .then_some(*stats)
     }
@@ -402,7 +419,7 @@ impl Studio {
         display: ScriptView,
         stats: Statistics,
     ) {
-        if self.script_view(ScriptTarget::Overlay) == display
+        if self.matches_script_view(ScriptTarget::Overlay, &display)
             && Arc::ptr_eq(&selection, &self.selected)
             && Run::Sum.source(self) == Some(source.as_str())
         {

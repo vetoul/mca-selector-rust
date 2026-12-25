@@ -96,6 +96,8 @@ Some builds include a [precompiled adapter](development.md#optional-groovy-preco
 
 Load a standalone script in the corresponding editor. Read the entire script before running it. Choose a JAR for each operation. Check the JAR, terrain folder, script path and any custom saves folder shown in the warning. **Run once** authorizes a single operation. **Start Groovy** authorizes a live map session. Opening a file, viewing history, pressing Enter and applying a normal overlay never start Java.
 
+If another script is open, **Run with drafts** starts the requested operation and shares the listed editors’ text and paths with that worker. This includes unsaved edits and a script kept in the overlay editor while you view another metric. Review the list before choosing this option. **Run once** and **Start Groovy** share only the active editor.
+
 | Editor | Action | Effect |
 | --- | --- | --- |
 | Filter options | **Filter with Groovy…** | Runs `filter` with the current search scope, radius and selection mode. |
@@ -146,7 +148,9 @@ Desktop filters, edits, sums and live maps can read the current settings from `n
 
 The active editor is available through `GLOBAL.getFilterScript()`, `getChangeScript()` or `getOverlayScript()`. The returned `TempScript` contains the approved editor text in `text()` and the associated Java `File` in `file()`, or `null` for a new draft. The editor sends the text in memory. It never reopens the file to run it. `saved()` means that text matches the last snapshot opened or saved in the editor. It cannot detect an external edit on disk.
 
-The other two editors keep empty defaults in this worker. The CLI keeps all three empty. Changing the active script path or saved state cancels pending approval and stops a live overlay using that script.
+With **Run with drafts**, the other listed editors use the same `TempScript` format. For example, a filter can read `GLOBAL.getChangeScript().text()`. The bridge compiles only the active script. The active script can still run code it reads. Unshared editors have empty text, a null file and `saved() == false`. The CLI keeps all three empty.
+
+Changing shared text, a file path or the saved state invalidates a pending approval, stops a live map using that snapshot and invalidates its saved total. Sharing lasts for one operation or live map session.
 
 Each preset is a Java overlay. `isActive()` reports whether it participates in keyboard rotation. Block lists retain modded identifiers and paths use Java’s path parser. `getRawMin()` and `getRawMax()` return decimal values in the metric’s units. For a bound outside Java’s signed 32-bit range, the corresponding `min()` or `max()` returns `null` and `isValid()` is false. A script can change its own list without changing the editor. Editing the list in the desktop stops a live Groovy map and invalidates earlier totals.
 

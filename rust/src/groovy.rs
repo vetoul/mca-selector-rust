@@ -71,9 +71,26 @@ pub struct ScriptFile {
     pub saved: bool,
 }
 
+/// Inert editor text shared by explicit choice in the desktop trust prompt.
+/// The file association is metadata only, including for a saved script.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScriptDraft {
+    pub file: Option<ScriptFile>,
+    pub text: String,
+}
+
+/// Only the other editors belong here. The active script is sent separately.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OpenScripts {
+    pub filter: Option<ScriptDraft>,
+    pub change: Option<ScriptDraft>,
+    pub overlay: Option<ScriptDraft>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DesktopSettings {
     pub script_file: Option<ScriptFile>,
+    pub shared: Option<Arc<OpenScripts>>,
     pub presets: crate::overlay::Presets,
     pub debug: bool,
     pub smooth: bool,
@@ -518,10 +535,10 @@ impl Worker {
                 worker.text("")?;
             }
         }
-        let config = match hook {
+        let config = match &hook {
             Hook::Filter { config, .. } | Hook::Change(config) | Hook::Overlay(config) => config,
         };
-        if let Some(settings) = write_config(&mut worker.tx, &config)? {
+        if let Some(settings) = write_config(&mut worker.tx, config)? {
             worker.presets(&settings.presets)?;
             let count = i32::try_from(dimensions.len()).context("Too many Groovy dimensions")?;
             worker.tx.write_all(&count.to_be_bytes())?;
@@ -533,13 +550,8 @@ impl Worker {
             } else {
                 worker.text("")?;
             }
-            if let Some(file) = &settings.script_file {
-                worker.path(&file.path)?;
-                worker.tx.write_all(&[u8::from(file.saved)])?;
-            } else {
-                worker.text("")?;
-                worker.tx.write_all(&[0])?;
-            }
+            worker.script_file(settings.script_file.as_ref())?;
+            worker.drafts(settings.shared.as_deref(), hook.name())?;
         }
         worker.text(source)?;
         worker.ack().context("Groovy startup or before() failed")?;
@@ -567,6 +579,50 @@ impl Worker {
                     .map(crate::blocks::id)
                     .collect::<Result<Vec<_>>>()?;
                 self.text(&ids.join(","))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn script_file(&mut self, file: Option<&ScriptFile>) -> Result<()> {
+        if let Some(file) = file {
+            self.path(&file.path)?;
+        } else {
+            self.text("")?;
+        }
+        self.tx
+            .write_all(&[u8::from(file.is_some_and(|f| f.saved))])?;
+        Ok(())
+    }
+
+    fn drafts(&mut self, shared: Option<&OpenScripts>, active: &str) -> Result<()> {
+        // Match the fixed filter/change/overlay order in readDrafts. No path
+        // or source bytes are sent for the ordinary, single-editor approval.
+        let Some(shared) = shared else {
+            self.tx.write_all(&[0])?;
+            return Ok(());
+        };
+        let entries = [
+            ("filter", &shared.filter),
+            ("apply", &shared.change),
+            ("get", &shared.overlay),
+        ];
+        let mut mask = 0_u8;
+        for (index, (name, draft)) in entries.iter().enumerate() {
+            if let Some(draft) = draft {
+                ensure!(*name != active, "Duplicate active Groovy editor");
+                ensure!(
+                    !draft.text.trim().is_empty() && draft.text.len() <= 65536,
+                    "Expected a script up to 64 KiB"
+                );
+                mask |= 1 << index;
+            }
+        }
+        self.tx.write_all(&[mask])?;
+        for (_, draft) in entries {
+            if let Some(draft) = draft {
+                self.script_file(draft.file.as_ref())?;
+                self.text(&draft.text)?;
             }
         }
         Ok(())

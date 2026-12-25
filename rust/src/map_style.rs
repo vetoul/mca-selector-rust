@@ -81,6 +81,7 @@ impl Settings {
         let colors = style.highlights();
         mca_selector::groovy::DesktopSettings {
             script_file: None,
+            shared: None,
             presets: self.presets.clone(),
             debug,
             smooth: style.smooth,

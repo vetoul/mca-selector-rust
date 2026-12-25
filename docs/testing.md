@@ -339,11 +339,13 @@ For the optional Java checks, set `MCA_SELECTOR_REFERENCE_JAR` to a trusted loca
 ```powershell
 cargo test --release --locked --test groovy_jobs -- --include-ignored --nocapture
 cargo test --release --locked --bin mca-selector trusted_desktop_operations -- --ignored
+cargo test --release --locked --bin mca-selector desktop_approval_shares -- --ignored
 cargo test --release --locked --bin mca-selector live_groovy_map_on_a_real -- --ignored
 cargo test --release --locked --bin mca-selector compact_trusted_scripts -- --ignored
 ```
 
 * **Jobs** cover cancellation during callbacks and JVM shutdown, a blocked reader, an exception at the start of a batch, signed sums, selected PNGs and 279,552 pixels at three scales.
+* **Draft sharing** checks the ordinary and opt-in trust prompts, edits made while a prompt is open, a script file whose contents changed on disk, and shared text that would throw if executed. A live map must stop after a shared draft changes.
 * **Desktop operations** check search radius, signed totals and edits to a selection or a whole dimension. At startup, each script checks the legacy folder order, a Unicode dimension path, a custom saves folder containing spaces and a dollar sign, the French locale, layer −30, five view flags, map settings, grid switches, coordinate style and thread counts. The scripts inspect all nine preset types, including disabled entries, a modded block ID, a Unicode path and a range wider than Java’s integer fields. Each clears its local list so the next worker can check that the editor’s copy survived.
 * **Live map** opens the Nether in the newer folder layout in a hidden Windows GPU window. It checks the active folder, hover values, restyling and recovery after a script exception. Smoothing and paging through presets keep the worker running. Toggling a preset or changing missing-region visibility, the region grid, coordinate labels, the saves folder or the script path stops it and invalidates readers. The approval tests cover a path change with unchanged text and a saved-state change with an unchanged path. The desktop worker tests check all three script editors, including a Unicode filename whose contents differ from the approved text.
 * **Compact layout** checks all 19 desktop languages without a JAR.
@@ -355,6 +357,7 @@ $previous = $env:JDK_JAVA_OPTIONS
 try {
     $env:JDK_JAVA_OPTIONS = '--module-path="' + $mods + '" --add-modules=javafx.graphics'
     cargo test --release --locked --bin mca-selector trusted_desktop_operations -- --ignored
+    cargo test --release --locked --bin mca-selector desktop_approval_shares -- --ignored
 } finally {
     $env:JDK_JAVA_OPTIONS = $previous
 }

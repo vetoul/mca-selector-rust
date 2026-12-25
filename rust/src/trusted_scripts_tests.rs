@@ -2,6 +2,9 @@ use super::*;
 use anyhow::{Context as _, Result, ensure};
 use mca_selector::{fixture, query::Query};
 
+#[path = "trusted_drafts_tests.rs"]
+mod sharing;
+
 const FILTER_PROGRAM: &str = "import net.querz.mcaselector.io.mca.ChunkData
 boolean filter(ChunkData c) {
     assert c.selected()
@@ -34,7 +37,20 @@ fn every_language_has_a_trust_warning_and_explicit_commands() {
     for (i, lang) in crate::language::LANGUAGES.iter().enumerate() {
         ui_language::set(i);
         for key in [
-            FILTER, CHANGE, SUM, CHOOSE, WARNING, ONCE, MAP, START, STOP, STARTING, STOPPED, NOTICE,
+            FILTER,
+            CHANGE,
+            SUM,
+            CHOOSE,
+            WARNING,
+            ONCE,
+            MAP,
+            START,
+            STOP,
+            STARTING,
+            STOPPED,
+            NOTICE,
+            drafts::WITH_DRAFTS,
+            drafts::EXPLAIN,
         ] {
             assert_eq!(tr(key) == key, i == 0, "{} {key}", lang.code);
         }
@@ -51,7 +67,7 @@ fn cancelled_or_stale_trust_prompts_cannot_start_a_job(cx: &mut TestAppContext) 
     let world = Arc::new(World::open(&path).unwrap());
     let (view, cx) = cx.add_window_view(|win, cx| Studio::empty(None, win, cx));
     let jar = dir.path().join("never-loaded.jar");
-    for case in 0..=32 {
+    for case in 0..=37 {
         view.update_in(cx, |s, win, cx| {
             s.accept_index(world.clone());
             s.camera.scale = viewport::TERRAIN_SCALE / 2.;
@@ -66,9 +82,9 @@ fn cancelled_or_stale_trust_prompts_cannot_start_a_job(cx: &mut TestAppContext) 
             s.map.overlay = Overlay::preset(Metric::Script);
             s.map.data = SUM_PROGRAM.into();
             let run = match case {
-                5 | 6 | 15 | 30 => Run::Change(ChangeScope::Dimension),
-                7 | 8 | 13 => Run::Sum,
-                9..=12 | 16..=20 | 31 => Run::Map,
+                5 | 6 | 15 | 30 | 34 => Run::Change(ChangeScope::Dimension),
+                7 | 8 | 13 | 35 => Run::Sum,
+                9..=12 | 16..=20 | 31 | 36 => Run::Map,
                 _ => Run::Filter,
             };
             if case >= 29 {
@@ -120,6 +136,16 @@ fn cancelled_or_stale_trust_prompts_cannot_start_a_job(cx: &mut TestAppContext) 
                 27 => s.tools.saves_folder = Some(Arc::from(dir.path())),
                 28 => s.set_timing(Some(crate::trace::Trace::open(false).unwrap())),
                 32 => s.control(Control::Toggle(0)),
+                33 => s.tools.fields.push(' '),
+                34 => s.map.data.clear(),
+                35 => s.filter.query.clear(),
+                36 => s.finish_script(
+                    ScriptTarget::Change,
+                    CHANGE_PROGRAM.into(),
+                    dir.path().join("shared.groovy"),
+                    Ok(()),
+                ),
+                37 => s.tools.fields = "InhabitedTime=23".into(),
                 29 | 31 => s.finish_script(
                     run.target(),
                     run.source(s).unwrap().to_owned(),
@@ -137,6 +163,7 @@ fn cancelled_or_stale_trust_prompts_cannot_start_a_job(cx: &mut TestAppContext) 
         });
         cx.simulate_prompt_answer(match case {
             0 | 9 => "Cancel",
+            33..=37 => drafts::WITH_DRAFTS,
             10..=12 | 16..=20 | 31 => START,
             _ => ONCE,
         });
@@ -158,6 +185,8 @@ fn cancelled_or_stale_trust_prompts_cannot_start_a_job(cx: &mut TestAppContext) 
         s.apply(Arc::new(strip()));
         let request = Request::capture(s, Run::Filter).unwrap();
         request.confirm(jar, s, win, cx);
+        // The normal approval must not depend on unrelated editors.
+        s.map.data.push(' ');
     });
     cx.simulate_prompt_answer(ONCE);
     cx.run_until_parked();
@@ -200,6 +229,16 @@ fn a_groovy_total_belongs_to_one_script_selection_and_world(cx: &mut TestAppCont
             max: 6,
         };
         let original = s.script_view(ScriptTarget::Overlay);
+        s.tools.fields = format!("Script: {CHANGE_PROGRAM}");
+        let mut shared = original.clone();
+        shared.desktop.as_mut().unwrap().shared =
+            s.offer_drafts(ScriptTarget::Overlay, &mut String::new());
+        s.accept_trusted_sum(old.clone(), SUM_PROGRAM.into(), shared.clone(), stats);
+        assert_eq!(s.trusted_sum(), Some(stats));
+        s.tools.fields.push(' ');
+        assert_eq!(s.trusted_sum(), None);
+        s.accept_trusted_sum(old.clone(), SUM_PROGRAM.into(), shared, stats);
+        assert_eq!(s.trusted_sum(), None);
         s.display.view = VerticalView::Caves(-15);
         s.accept_trusted_sum(old.clone(), SUM_PROGRAM.into(), original.clone(), stats);
         assert_eq!(s.trusted_sum(), None);
@@ -483,6 +522,37 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
             writers: 2,
             progress: Arc::default(),
         };
+        let program = if matches!(scope, ChangeScope::Dimension) {
+            use mca_selector::groovy::{OpenScripts, ScriptDraft, ScriptFile};
+            let shared = OpenScripts {
+                filter: Some(ScriptDraft {
+                    text: "throw new AssertionError('inert draft')".into(),
+                    file: Some(ScriptFile {
+                        path: dir.path().join("雪 山 $script.groovy").into(),
+                        saved: false,
+                    }),
+                }),
+                overlay: Some(ScriptDraft {
+                    text: "  // 絵\nnot a program".into(),
+                    file: None,
+                }),
+                change: None,
+            };
+            view.desktop.as_mut().unwrap().shared = Some(Arc::new(shared));
+            format!(
+                r#"{CHANGE_PROGRAM}
+                def g = net.querz.mcaselector.config.ConfigProvider.GLOBAL
+                assert g.filterScript.file().name == '雪 山 $script.groovy'
+                assert !g.filterScript.saved()
+                assert g.filterScript.text() == "throw new AssertionError('inert draft')"
+                assert g.overlayScript.file() == null && !g.overlayScript.saved()
+                assert g.overlayScript.text() == '  // 絵\nnot a program'
+                assert g.changeScript.text().endsWith('// active')
+                // active"#
+            )
+        } else {
+            format!("{CHANGE_PROGRAM}\n{CHECK_VIEW}\n// change 雪")
+        };
         let update = change(
             &job,
             &world,
@@ -490,7 +560,7 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
             scope,
             Script {
                 jar: &jar,
-                source: &format!("{CHANGE_PROGRAM}\n{CHECK_VIEW}\n// change 雪"),
+                source: &program,
                 config: ScriptConfig::View(view.clone()),
             },
             &output,
@@ -660,6 +730,7 @@ fn live_groovy_map_on_a_real_gpui_window() -> Result<()> {
                 "saves",
                 "timing",
                 "script path",
+                "shared draft",
                 "preset",
                 "failure",
             ] {
@@ -741,7 +812,21 @@ fn live_groovy_map_on_a_real_gpui_window() -> Result<()> {
                         }
                         s.map.low = "-2".into();
                         s.map.high = "29".into();
-                        let request = Request::capture(s, Run::Map).unwrap();
+                        if scenario == "shared draft" {
+                            s.filter.query = "Script:   filter draft 雪".into();
+                            s.tools.fields = "Script: throw new Exception()".into();
+                            s.map.data.push_str("
+                                def g = net.querz.mcaselector.config.ConfigProvider.GLOBAL
+                                assert g.filterScript.text() == '  filter draft 雪'
+                                assert g.changeScript.text() == 'throw new Exception()'
+                                assert g.overlayScript.text().startsWith('import ')
+                            ");
+                        }
+                        let mut request = Request::capture(s, Run::Map).unwrap();
+                        if scenario == "shared draft" {
+                            request.display.desktop.as_mut().unwrap().shared =
+                                s.offer_drafts(ScriptTarget::Overlay, &mut String::new());
+                        }
                         assert!(request.current(s));
                         request.start(jar.clone(), s);
                         assert!(s.busy && s.scan.is_some());
@@ -802,6 +887,10 @@ fn live_groovy_map_on_a_real_gpui_window() -> Result<()> {
                         }
                         "edit" => {
                             s.map.data.push(' ');
+                            cx.notify();
+                        }
+                        "shared draft" => {
+                            s.filter.query.push(' ');
                             cx.notify();
                         }
                         "script path" => {

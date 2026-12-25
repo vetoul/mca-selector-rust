@@ -195,6 +195,20 @@ final class McaSelectorBridge {
         gate = mode != 'get' && callback('matchesRegion', Integer, Integer)
     }
 
+    private GlobalConfig.TempScript draft() {
+        return new GlobalConfig.TempScript(directory(), input.readBoolean(), text())
+    }
+
+    @CompileDynamic
+    private void readDrafts() {
+        int mask = input.readUnsignedByte()
+        if (mask > 7) throw new IOException('Unknown editor mask')
+        // Never pass companion text to the compiler or open the associated files.
+        if ((mask & 1) != 0) ConfigProvider.GLOBAL.setFilterScript(draft())
+        if ((mask & 2) != 0) ConfigProvider.GLOBAL.setChangeScript(draft())
+        if ((mask & 4) != 0) ConfigProvider.GLOBAL.setOverlayScript(draft())
+    }
+
     @CompileDynamic
     private void start(String name) {
         mode = name
@@ -218,10 +232,11 @@ final class McaSelectorBridge {
             readDesktop()
             file = directory()
             saved = input.readBoolean()
+            readDrafts()
         }
         String source = text()
         if (config == 2) {
-            // Expose only the currently approved editor, before user code runs.
+            // The active editor always receives the exact source that will run.
             def active = new GlobalConfig.TempScript(file, saved, source)
             switch (name) {
                 case 'filter': ConfigProvider.GLOBAL.setFilterScript(active); break
