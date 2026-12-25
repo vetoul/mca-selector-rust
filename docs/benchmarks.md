@@ -8,7 +8,30 @@ The current `benchmark.ps1` passes both `-Threads` and `-WriteThreads` to each p
 
 Selection benchmarks use an empty application cache for each process by default. Add `-ReuseQueryCache` for repeated searches. Each program then keeps its own private cache across runs. Compare the first launch in `warmup.csv` with the later launches in `runs.csv`. Neither mode clears the Windows file cache.
 
-Use `-FirstQuery 'xPos >= -32 AND xPos < 68 AND zPos >= -32 AND zPos < 68' -Query 'InhabitedTime < 1200'` to measure two different searches in sequence. Each pair shares a fresh application cache, including the warmup pair. The first search writes its timings to `first.csv` with run 0 for warmup. The second writes to `warmup.csv` and `runs.csv`. Both searches use the same selection and radius options, and the script checks both CSVs against Java.
+## Searching by location, then by activity
+
+On 65,536 generated terrain chunks, the [Windows development build](https://github.com/vetoul/mca-selector-rust/commit/782bece2598cba73b7f9500fe6baba7ef758661c) took 45% less time than [Preview 23](https://github.com/vetoul/mca-selector-rust/releases/tag/v0.1.0-preview.23) for the two searches together. The first search checked stored coordinates and kept the activity values it had already read. The second process could then filter by activity without reading those chunks again.
+
+| Windows CLI | Coordinates | Activity | Both searches | Activity peak | Activity reads |
+|---|---:|---:|---:|---:|---:|
+| Rust development build | 573 ms | 55 ms | 640 ms | 7.53 MiB | 0.11 MiB |
+| Rust Preview 23 | 566 ms | 567 ms | 1,157 ms | 7.83 MiB | 256.66 MiB |
+| Java 2.9 | 3,272 ms | 4,495 ms | 8,485 ms | 613.60 MiB | 21.13 MiB |
+
+The first search took 7 ms longer than Preview 23 at the median. The pair was faster in all six rounds, including the four where Preview 23 finished in under 1.3 seconds. [Some cold coordinate searches](#location-and-stored-coordinates-after-preview-22) still favor Java.
+
+A separate test isolated the first search. It selected the first row or column of each region using `xPos` and `zPos`. With one logical processor, ten alternating pairs and a fresh cache each time, median runtime changed from 339 to 305 ms on flat terrain, 494 to 497 ms on detailed terrain and 124 to 125 ms on the two [rust-anvil samples](testing.md#public-anvil-fixtures). The change mainly helps a subsequent activity search.
+
+Each pair in the table started with its own empty application cache. Both searches ran in separate processes on the same Windows PC with eight logical processors available, one worker and one writer. After one warmup per program, the six rounds covered all six launch orders. The combined column is the median of the six sums. All 42 CSVs matched the expected coordinates, 10,000 for the first query and 6,562 for the second. All 65 input files kept their hashes and timestamps.
+
+To reproduce with the extracted CLIs and Java 2.9 on JDK 24, generate a new terrain fixture and run in PowerShell 7.
+
+```powershell
+& $after -m fixture --terrain --side 8 -o target/terrain8
+./scripts/benchmark.ps1 -World target/terrain8 -Rust $after -BaselineRust $before -Jar $jar -Threads 1 -WriteThreads 1 -Runs 6 -FirstQuery 'xPos >= -32 AND xPos < 68 AND zPos >= -32 AND zPos < 68' -Query 'InhabitedTime < 1200'
+```
+
+With `-FirstQuery`, match `first.csv` and `runs.csv` by `Program` and `Run`. The latter reports the second launch and the sum in `PairMilliseconds`. Run 0 is the warmup. Its second launch goes to `warmup.csv`. Both searches use the same selection and radius options. The script checks both outputs against Java.
 
 ## Combining activity and generation status
 
