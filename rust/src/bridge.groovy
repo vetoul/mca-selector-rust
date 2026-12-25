@@ -8,6 +8,7 @@ import org.codehaus.groovy.jsr223.GroovyCompiledScript
 import org.codehaus.groovy.jsr223.GroovyScriptEngineImpl
 import net.querz.mcaselector.config.ConfigProvider
 import net.querz.mcaselector.config.GlobalConfig
+import net.querz.mcaselector.config.WorldConfig
 import net.querz.mcaselector.io.WorldDirectories
 import net.querz.mcaselector.io.mca.*
 import net.querz.mcaselector.overlay.Overlay
@@ -62,8 +63,7 @@ final class McaSelectorBridge {
         return path.isEmpty() ? null : new File(path)
     }
 
-    private void readView() {
-        def world = ConfigProvider.WORLD
+    private void readView(WorldConfig world) {
         world.setRenderHeight(input.readInt())
         world.setRenderCaves(input.readBoolean())
         world.setRenderLayerOnly(input.readBoolean())
@@ -113,18 +113,39 @@ final class McaSelectorBridge {
     }
 
     @CompileDynamic
-    private void readDesktop() {
-        def world = ConfigProvider.WORLD
-        def global = ConfigProvider.GLOBAL
+    private void readStyle(WorldConfig world, boolean graphics) {
         world.setSmoothRendering(input.readBoolean())
         world.setSmoothOverlays(input.readBoolean())
         world.setShowNonexistentRegions(input.readBoolean())
-        global.setShowChunkGrid(input.readBoolean())
-        global.setShowRegionGrid(input.readBoolean())
         world.setStructureIconSize(input.readUnsignedByte())
         world.setStructureIconBorderSize(input.readUnsignedByte())
         world.setRenderHeaderOnlyZoomLevel(input.readUnsignedByte())
         world.setTileMapBackground(text())
+        int detail = input.readInt()
+        if (graphics) world.setZoomLevelLODColor(color(detail))
+    }
+
+    @CompileDynamic
+    private void readDesktop() {
+        def world = ConfigProvider.WORLD
+        def global = ConfigProvider.GLOBAL
+        boolean graphics = true
+        try {
+            Class.forName('javafx.scene.paint.Color', false, getClass().getClassLoader())
+        } catch (ClassNotFoundException ignored) {
+            graphics = false
+        }
+        readStyle(world, graphics)
+        if (input.readBoolean()) {
+            // A saved default is an independent view. Never open preferences
+            // from the Java installation or attach the active world's paths.
+            def saved = new WorldConfig()
+            readView(saved)
+            readStyle(saved, graphics)
+            ConfigProvider.DEFAULT_WORLD = saved
+        }
+        global.setShowChunkGrid(input.readBoolean())
+        global.setShowRegionGrid(input.readBoolean())
         Locale locale = Locale.forLanguageTag(text().replace('_', '-'))
         String coordinates = text()
         global.setShowCoordinates(!coordinates.isEmpty())
@@ -133,7 +154,6 @@ final class McaSelectorBridge {
         global.setWriteThreads(input.readInt())
         // Match the flag without enabling another logger in the JVM.
         global.@debug = input.readBoolean()
-        int detail = input.readInt()
         int chunk = input.readInt()
         int region = input.readInt()
         int paste = input.readInt()
@@ -154,14 +174,11 @@ final class McaSelectorBridge {
         world.@dimensionDirectories = directories()
         String saves = text()
         if (!saves.isEmpty()) global.setMcSavesDir(saves)
-        try {
-            Class.forName('javafx.scene.paint.Color', false, getClass().getClassLoader())
-        } catch (ClassNotFoundException ignored) {
+        if (!graphics) {
             // setLocale also loads the JavaFX translation classes.
             global.@locale = locale
             return
         }
-        world.setZoomLevelLODColor(color(detail))
         global.setChunkSelectionColor(color(chunk))
         global.setRegionSelectionColor(color(region))
         global.setPasteChunksColor(color(paste))
@@ -252,7 +269,7 @@ final class McaSelectorBridge {
             if (config > 1) throw new IOException('Invalid CLI view')
         }
         if (config > 2) throw new IOException('Unknown view configuration')
-        if (config != 0) readView()
+        if (config != 0) readView(ConfigProvider.WORLD)
         File file = null
         boolean saved = false
         if (config == 2) {

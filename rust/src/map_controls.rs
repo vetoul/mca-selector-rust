@@ -427,8 +427,7 @@ impl Studio {
             Control::Save => {
                 match Defaults::capture(&self.map, self.display, self.height, self.grid) {
                     Ok(defaults) => self.start("Saving view defaults…", move || {
-                        defaults.save()?;
-                        Ok(Update::Done("View defaults saved".into()))
+                        defaults.save().map(Update::WorldDefaults)
                     }),
                     Err(e) => self.view_error(e),
                 }

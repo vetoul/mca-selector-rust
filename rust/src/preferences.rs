@@ -5,6 +5,7 @@ use super::{Grid, Settings, Studio, VerticalView, coordinates::Coordinates};
 use crate::threads::Limits;
 use anyhow::{Context, Result, bail, ensure};
 use mca_selector::{
+    groovy::WorldDefaults,
     overlay::Metric,
     tiles::{Display, cache_path},
 };
@@ -12,6 +13,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -193,7 +195,10 @@ impl Snapshot {
             .view()
             .and_then(|view| view.map(Defaults::restore).transpose())
         {
-            Ok(Some(view)) => (studio.map, studio.display, studio.height, studio.grid) = view,
+            Ok(Some(view)) => {
+                (studio.map, studio.display, studio.height, studio.grid) = view;
+                studio.world_defaults = Some(studio.map.script_defaults(studio.display));
+            }
             Ok(None) => {}
             Err(err) => self.issues.push(format!("map-v1: {err:#}")),
         }
@@ -321,10 +326,14 @@ impl Defaults {
             &serde_json::to_string(&limits.validate()?)?,
         )
     }
-    fn write(&self, path: &Path) -> Result<()> {
-        let body = serde_json::to_string(self)?;
+    fn write(self, path: &Path) -> Result<Arc<WorldDefaults>> {
+        let body = serde_json::to_string(&self)?;
         ensure!(body.len() <= 65536, "Too many saved filters");
-        Self::store(path, "map-v1", &body)
+        // Use the same validated view as a future launch. The UI may have
+        // changed by the time SQLite commits this snapshot.
+        let (map, display, _, _) = self.restore()?;
+        Self::store(path, "map-v1", &body)?;
+        Ok(map.script_defaults(display))
     }
     fn store(path: &Path, key: &str, body: &str) -> Result<()> {
         Self::upsert(path, key, body).context(SaveFailure::Database)
@@ -367,7 +376,7 @@ impl Defaults {
     pub fn save_language(code: &str) -> Result<()> {
         Self::store(&Self::save_path()?, "language", code)
     }
-    pub fn save(&self) -> Result<()> {
+    pub fn save(self) -> Result<Arc<WorldDefaults>> {
         self.write(&Self::save_path()?)
     }
 }
@@ -376,6 +385,46 @@ impl Defaults {
 mod tests {
     use super::*;
     use mca_selector::overlay::Overlay;
+    #[gpui::test]
+    fn scripts_see_only_committed_view_defaults(cx: &mut gpui::TestAppContext) {
+        use crate::jobs::{Message, Update};
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("settings.sqlite");
+        let (view, cx) = cx.add_window_view(|win, cx| Studio::empty(None, win, cx));
+        view.update(cx, |s, cx| {
+            assert!(s.world_defaults.is_none());
+            let mut map = Settings::default();
+            map.style.level = 8;
+            let terrain = Display {
+                view: VerticalView::Caves(-21),
+                ..Display::default()
+            };
+            let captured = Defaults::capture(&map, terrain, -21, s.grid).unwrap();
+            let saved = captured.write(&db).unwrap();
+            assert_eq!(saved, map.script_defaults(terrain));
+
+            // A different view is active when the write completes.
+            s.display.view = VerticalView::Layer(100);
+            s.inbox
+                .push_back(Message::Job(Ok(Update::WorldDefaults(saved.clone()))));
+            s.poll(cx);
+            assert_eq!(s.world_defaults.as_ref(), Some(&saved));
+            assert_eq!(s.display.view, VerticalView::Layer(100));
+
+            let next = Defaults::capture(&s.map, s.display, 100, s.grid).unwrap();
+            let failed = next.write(dir.path()).map(Update::WorldDefaults);
+            assert!(failed.is_err());
+            s.inbox.push_back(Message::Job(failed));
+            s.poll(cx);
+            assert!(s.error);
+            assert_eq!(s.world_defaults.as_ref(), Some(&saved));
+            let snapshot = Snapshot::read(&db).unwrap().view().unwrap().unwrap();
+            let (map, display, _, _) = snapshot.restore().unwrap();
+            assert_eq!(map.script_defaults(display), saved);
+        });
+    }
+
     #[gpui::test]
     fn launch_uses_the_snapshot_after_the_file_moves(cx: &mut gpui::TestAppContext) {
         use super::super::{Launch, ui_language};
@@ -423,6 +472,10 @@ mod tests {
             assert_eq!(s.recent, [recent]);
             assert_eq!(s.tools.saves_folder.as_deref(), Some(dir.path()));
             assert_eq!(s.height, 72);
+            assert_eq!(
+                s.world_defaults.as_ref().unwrap(),
+                &s.map.script_defaults(s.display)
+            );
             assert!(s.grid == Grid::both(false));
             assert_eq!(s.processing.process, "5");
             assert_eq!(s.processing.writers, 2);
@@ -531,7 +584,10 @@ mod tests {
         )
         .unwrap();
         map.metric = "unsupported".into();
-        map.write(&db).unwrap();
+        let body = serde_json::to_string(&map).unwrap();
+        assert!(map.write(&db).is_err());
+        assert!(!db.exists());
+        Defaults::store(&db, "map-v1", &body).unwrap();
         Defaults::store(&db, "language", "fr_FR").unwrap();
         Defaults::write_folder(&db, Some(dir.path())).unwrap();
         let data = Snapshot::read(&db).unwrap();
@@ -545,6 +601,7 @@ mod tests {
                 .unwrap_err();
             assert!(err.to_string().contains("map-v1"));
             assert_eq!(s.height, height);
+            assert!(s.world_defaults.is_none());
             assert!(s.grid == grid);
             assert_eq!(s.tools.saves_folder.as_deref(), Some(dir.path()));
             assert_eq!(

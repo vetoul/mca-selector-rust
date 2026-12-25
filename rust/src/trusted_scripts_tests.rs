@@ -74,7 +74,7 @@ fn cancelled_or_stale_trust_prompts_cannot_start_a_job(cx: &mut TestAppContext) 
     let world = Arc::new(World::open(&path).unwrap());
     let (view, cx) = cx.add_window_view(|win, cx| Studio::empty(None, win, cx));
     let jar = dir.path().join("never-loaded.jar");
-    for case in 0..=37 {
+    for case in 0..=38 {
         view.update_in(cx, |s, win, cx| {
             s.accept_index(world.clone());
             s.camera.scale = viewport::TERRAIN_SCALE / 2.;
@@ -153,6 +153,7 @@ fn cancelled_or_stale_trust_prompts_cannot_start_a_job(cx: &mut TestAppContext) 
                     Ok(()),
                 ),
                 37 => s.tools.fields = "InhabitedTime=23".into(),
+                38 => s.world_defaults = Some(Settings::default().script_defaults(s.display)),
                 29 | 31 => s.finish_script(
                     run.target(),
                     run.source(s).unwrap().to_owned(),
@@ -255,6 +256,10 @@ fn a_groovy_total_belongs_to_one_script_selection_and_world(cx: &mut TestAppCont
         assert_eq!(s.trusted_sum(), None);
         s.display = original.terrain;
         assert_eq!(s.trusted_sum(), Some(stats));
+        s.world_defaults = Some(Settings::default().script_defaults(s.display));
+        assert_eq!(s.trusted_sum(), None);
+        s.world_defaults = None;
+        assert_eq!(s.trusted_sum(), Some(stats));
         s.tools.saves_folder = Some(Arc::from(world.root.as_path()));
         assert_eq!(s.trusted_sum(), None);
         s.tools.saves_folder = None;
@@ -342,6 +347,18 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
     // Top-level code runs before before(), region gates and chunk callbacks.
     const CHECK_VIEW: &str = "
         def view = net.querz.mcaselector.config.ConfigProvider.WORLD
+        def saved = net.querz.mcaselector.config.ConfigProvider.DEFAULT_WORLD
+        assert saved != null && !saved.is(view)
+        assert saved.worldDirs == null && saved.regionDir == null
+        assert saved.worldUUID == null && saved.dimensionDirectories == null
+        assert saved.cacheDir == null && saved.cacheDBDir == null
+        assert saved.renderHeight == 91 && saved.renderCaves && !saved.renderLayerOnly
+        assert saved.shade && !saved.shadeWater && saved.shadeAltitude
+        assert !saved.smoothRendering && saved.smoothOverlays && saved.showNonexistentRegions
+        assert saved.structureIconSize == 37 && saved.structureIconBorderSize == 2
+        assert saved.renderHeaderOnlyZoomLevel == 4
+        assert saved.tileMapBackground == 'PURPLE_CHECKERBOARD'
+        saved.setRenderHeight(111)
         def dimensions = view.getDimensionDirectories()
         assert dimensions*.name == ['overworld', 'the_nether', 'the_end', '雪 山',
                                      'Generated', 'DIM-1', 'DIM1', 'DIM-42', 'DIM7']
@@ -382,6 +399,7 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
         assert !global.showChunkGrid() && global.showRegionGrid()
         assert global.showCoordinates() && global.getCoordinateStyle() == 'EDGE'
         if (ModuleLayer.boot().findModule('javafx.graphics').isPresent()) {
+            assert saved.zoomLevelLODColor.toInt() == (int)0xff123456L
             assert view.zoomLevelLODColor.toInt() == (int)0xff010203L
             assert global.chunkSelectionColor.toInt() == 0x04112233
             assert global.regionSelectionColor.toInt() == 0x55010203
@@ -476,6 +494,20 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
             altitude: false,
         },
     };
+    let mut defaults = Settings::default();
+    defaults.style.level = 4;
+    defaults.style.marker = markers::MarkerStyle {
+        size: 37,
+        border: 2,
+    };
+    defaults.style.background = viewport::Backdrop::Purple;
+    defaults.style.color = "#123456".into();
+    defaults.overlay.smooth = true;
+    view.desktop.as_mut().unwrap().defaults = Some(defaults.script_defaults(Display {
+        view: VerticalView::Caves(91),
+        water: false,
+        ..Display::default()
+    }));
     // Simulate a file replaced after opening. Its contents must never
     // override the text approved in the prompt.
     let file = dir.path().join("雪 山 $script.groovy");

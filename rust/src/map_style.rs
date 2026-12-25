@@ -67,6 +67,38 @@ impl Default for Style {
 }
 
 impl Settings {
+    pub(super) fn script_defaults(
+        &self,
+        terrain: Display,
+    ) -> Arc<mca_selector::groovy::WorldDefaults> {
+        Arc::new(mca_selector::groovy::WorldDefaults {
+            terrain,
+            style: self.script_style(),
+        })
+    }
+
+    fn script_style(&self) -> mca_selector::groovy::WorldStyle {
+        let style = &self.style;
+        mca_selector::groovy::WorldStyle {
+            smooth: style.smooth,
+            smooth_overlays: self.overlay.smooth,
+            show_missing: style.show_missing,
+            icon_size: style.marker.size,
+            icon_border: style.marker.border,
+            // Java's slider stops at 64, above its largest tile zoom (32).
+            header_level: if style.level == 0 { 64 } else { style.level },
+            background: match style.background {
+                Backdrop::Slate | Backdrop::Black => "BLACK",
+                Backdrop::Grey => "GREY",
+                Backdrop::White => "WHITE",
+                Backdrop::Checks => "GREY_CHECKERBOARD",
+                Backdrop::Purple => "PURPLE_CHECKERBOARD",
+                Backdrop::Blue => "BLUE_CHECKERBOARD",
+            },
+            detail_rgba: style.rgb().unwrap_or(DEFAULT_COLOR) << 8 | 0xff,
+        }
+    }
+
     pub(super) fn script_settings(
         &self,
         grid: Grid,
@@ -86,8 +118,8 @@ impl Settings {
             worlds: None,
             presets: self.presets.clone(),
             debug,
-            smooth: style.smooth,
-            smooth_overlays: self.overlay.smooth,
+            style: self.script_style(),
+            defaults: None,
             chunk_grid: grid.chunks,
             region_grid: grid.regions,
             coordinates: match self.coordinates {
@@ -96,30 +128,12 @@ impl Settings {
                 Coordinates::Edge => Some("EDGE"),
                 Coordinates::Grid => Some("GRID"),
             },
-            show_missing: style.show_missing,
-            icon_size: style.marker.size,
-            icon_border: style.marker.border,
             hidden_groups: self.hidden_groups,
-            // Java's slider stops at 64, above its largest tile zoom (32).
-            header_level: if style.level == 0 { 64 } else { style.level },
-            background: match style.background {
-                Backdrop::Slate | Backdrop::Black => "BLACK",
-                Backdrop::Grey => "GREY",
-                Backdrop::White => "WHITE",
-                Backdrop::Checks => "GREY_CHECKERBOARD",
-                Backdrop::Purple => "PURPLE_CHECKERBOARD",
-                Backdrop::Blue => "BLUE_CHECKERBOARD",
-            },
             locale,
             saves_folder,
             process_threads: workers as u32,
             write_threads: writers as u32,
-            colors: [
-                style.rgb().unwrap_or(DEFAULT_COLOR) << 8 | 0xff,
-                colors.chunk,
-                colors.region,
-                colors.paste,
-            ],
+            colors: [colors.chunk, colors.region, colors.paste],
         }
     }
 }
@@ -402,21 +416,20 @@ mod tests {
         ] {
             map.style.background = background;
             let settings = map.script_settings(Grid::both(true), "pt_BR", None, 5, 2, false);
-            assert_eq!(settings.background, name);
+            assert_eq!(settings.style.background, name);
+            assert_eq!(settings.style.detail_rgba, 0xabcd00ff);
             assert_eq!(
                 settings.colors,
-                [
-                    0xabcd00ff,
-                    map.style.highlights().chunk,
-                    0x04ab0612,
-                    0x070809ff
-                ]
+                [map.style.highlights().chunk, 0x04ab0612, 0x070809ff]
             );
         }
         for level in LEVELS {
             map.style.level = level;
             let settings = map.script_settings(Grid::both(false), "en_GB", None, 1, 1, false);
-            assert_eq!(settings.header_level, if level == 0 { 64 } else { level });
+            assert_eq!(
+                settings.style.header_level,
+                if level == 0 { 64 } else { level }
+            );
         }
     }
 

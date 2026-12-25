@@ -120,6 +120,7 @@ pub enum Update {
         Result<Option<Box<crate::desktop::DimensionView>>>,
     ),
     DimensionView(bool),
+    WorldDefaults(Arc<mca_selector::groovy::WorldDefaults>),
     History(Vec<crate::recent::Recent>),
     Reloaded(Arc<World>, Option<Result<Vec<crate::recent::Recent>>>),
     Selection(Arc<Selection>, Selection),

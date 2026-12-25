@@ -128,6 +128,26 @@ pub struct WorldHistory {
     pub entries: Vec<(i64, RecentWorld)>,
 }
 
+/// The view settings Java persists in WorldConfig, separate from its paths
+/// and transient cache. Active and saved views use the same field layout.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorldStyle {
+    pub smooth: bool,
+    pub smooth_overlays: bool,
+    pub show_missing: bool,
+    pub icon_size: u8,
+    pub icon_border: u8,
+    pub header_level: u8,
+    pub background: &'static str,
+    pub detail_rgba: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorldDefaults {
+    pub terrain: Display,
+    pub style: WorldStyle,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DesktopSettings {
     pub script_file: Option<ScriptFile>,
@@ -136,25 +156,20 @@ pub struct DesktopSettings {
     pub worlds: Option<Arc<WorldHistory>>,
     pub presets: crate::overlay::Presets,
     pub debug: bool,
-    pub smooth: bool,
-    pub smooth_overlays: bool,
-    pub show_missing: bool,
+    pub style: WorldStyle,
+    pub defaults: Option<Arc<WorldDefaults>>,
     pub chunk_grid: bool,
     pub region_grid: bool,
     /// Java style name when coordinate labels are enabled.
     pub coordinates: Option<&'static str>,
-    pub icon_size: u8,
-    pub icon_border: u8,
     pub hidden_groups: crate::structures::HiddenGroups,
-    pub header_level: u8,
-    pub background: &'static str,
     pub locale: &'static str,
     /// Explicit desktop picker override. None keeps the JAR's platform default.
     pub saves_folder: Option<Arc<Path>>,
     pub process_threads: u32,
     pub write_threads: u32,
-    /// RGBA, in the order low detail terrain, chunks, regions, paste.
-    pub colors: [u32; 4],
+    /// RGBA, in the order chunks, regions, paste.
+    pub colors: [u32; 3],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -492,9 +507,7 @@ fn write_config<'a>(
     }
 }
 
-fn write_view(tx: &mut impl Write, view: &ScriptView) -> std::io::Result<()> {
-    tx.write_all(&[if view.desktop.is_some() { 2 } else { 1 }])?;
-    let display = view.terrain;
+fn write_terrain(tx: &mut impl Write, display: Display) -> std::io::Result<()> {
     let (height, caves, layer) = match display.view {
         VerticalView::Surface => (319, false, false),
         VerticalView::Below(y) => (y, false, false),
@@ -511,23 +524,35 @@ fn write_view(tx: &mut impl Write, view: &ScriptView) -> std::io::Result<()> {
             display.altitude,
         ]
         .map(u8::from),
-    )?;
+    )
+}
+
+fn write_style(tx: &mut impl Write, style: &WorldStyle) -> std::io::Result<()> {
+    tx.write_all(&[
+        u8::from(style.smooth),
+        u8::from(style.smooth_overlays),
+        u8::from(style.show_missing),
+        style.icon_size,
+        style.icon_border,
+        style.header_level,
+    ])?;
+    tx.write_all(&(style.background.len() as u32).to_be_bytes())?;
+    tx.write_all(style.background.as_bytes())?;
+    tx.write_all(&style.detail_rgba.to_be_bytes())
+}
+
+fn write_view(tx: &mut impl Write, view: &ScriptView) -> std::io::Result<()> {
+    tx.write_all(&[if view.desktop.is_some() { 2 } else { 1 }])?;
+    write_terrain(tx, view.terrain)?;
     if let Some(map) = &view.desktop {
-        tx.write_all(&[
-            u8::from(map.smooth),
-            u8::from(map.smooth_overlays),
-            u8::from(map.show_missing),
-            u8::from(map.chunk_grid),
-            u8::from(map.region_grid),
-            map.icon_size,
-            map.icon_border,
-            map.header_level,
-        ])?;
-        for name in [
-            map.background,
-            map.locale,
-            map.coordinates.unwrap_or_default(),
-        ] {
+        write_style(tx, &map.style)?;
+        tx.write_all(&[u8::from(map.defaults.is_some())])?;
+        if let Some(saved) = &map.defaults {
+            write_terrain(tx, saved.terrain)?;
+            write_style(tx, &saved.style)?;
+        }
+        tx.write_all(&[u8::from(map.chunk_grid), u8::from(map.region_grid)])?;
+        for name in [map.locale, map.coordinates.unwrap_or_default()] {
             tx.write_all(&(name.len() as u32).to_be_bytes())?;
             tx.write_all(name.as_bytes())?;
         }

@@ -137,6 +137,7 @@ fn desktop_approval_shares_drafts_only_for_one_requested_run() -> Result<()> {
             s.map.overlay = Overlay::preset(Metric::Script);
             s.map.data = format!(
                 r#"{SUM_PROGRAM}
+                assert net.querz.mcaselector.config.ConfigProvider.DEFAULT_WORLD == null
                 def g = net.querz.mcaselector.config.ConfigProvider.GLOBAL
                 assert g.overlayScript.text().startsWith('import ')
                 if ({worlds}) {{

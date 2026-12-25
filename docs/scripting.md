@@ -148,6 +148,8 @@ Desktop filters, edits, sums and live maps can read the current settings from `n
 | `OVERLAY` | `getOverlays()` returns saved presets in list order, including disabled entries. It returns `null` with no presets and on the command line. |
 | With JavaFX graphics loaded | `WORLD.zoomLevelLODColor` and the `GLOBAL` properties `chunkSelectionColor`, `regionSelectionColor` and `pasteChunksColor` |
 
+`DEFAULT_WORLD` holds the most recent **Save view defaults** settings loaded or saved successfully in this window. It is `null` before the first save and in the CLI. It has the same terrain and rendering fields as `WORLD`, including the low-detail color when JavaFX is available. It has no dimension list, world paths, UUID or cache directories. Changing the active map or saving a dimension’s own view leaves these defaults alone. Modifying them in a script affects only that worker.
+
 The active editor is available through `GLOBAL.getFilterScript()`, `getChangeScript()` or `getOverlayScript()`. The returned `TempScript` contains the approved editor text in `text()` and the associated Java `File` in `file()`, or `null` for a new draft. The editor sends the text in memory. It never reopens the file to run it. `saved()` means that text matches the last snapshot opened or saved in the editor. It cannot detect an external edit on disk.
 
 With **Run with drafts**, the other listed editors use the same `TempScript` format. For example, a filter can read `GLOBAL.getChangeScript().text()`. The bridge compiles only the active script. The active script can still run code it reads. Unshared editors have empty text, a null file and `saved() == false`. The CLI keeps all three empty.

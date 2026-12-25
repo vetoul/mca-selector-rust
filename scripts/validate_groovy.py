@@ -32,6 +32,7 @@ import java.util.concurrent.atomic.AtomicInteger
 void before() {
     assert dirs != null
     assert ConfigProvider.WORLD.getDimensionDirectories() == null
+    assert ConfigProvider.DEFAULT_WORLD == null
     assert [dirs.region, dirs.entities, dirs.poi].every { it.isDirectory() }
     assert ConfigProvider.WORLD.worldUUID == UUID.nameUUIDFromBytes(dirs.region.absolutePath.bytes)
     assert calls.compareAndSet(-1, 0)

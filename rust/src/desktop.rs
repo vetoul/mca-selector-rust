@@ -376,6 +376,7 @@ struct Studio {
     grid: Grid,
     map: Settings,
     views: preferences::Views,
+    world_defaults: Option<Arc<mca_selector::groovy::WorldDefaults>>,
     processing: processing::Panel,
     display: Display,
     height: i32,
@@ -500,6 +501,7 @@ impl Studio {
             reveal_groups: Default::default(),
             map: Default::default(),
             views: preferences::Views::default(),
+            world_defaults: None,
             processing: processing::Panel::new(Limits::default()),
             display: Display::default(),
             height: map_controls::DEFAULT_HEIGHT,
@@ -834,6 +836,10 @@ impl Studio {
                         Ok(Update::SavesFolder(dir)) => {
                             self.tools.saves_folder = dir.map(Into::into);
                             self.status = "Ready".into();
+                        }
+                        Ok(Update::WorldDefaults(defaults)) => {
+                            self.world_defaults = Some(defaults);
+                            self.status = "View defaults saved".into();
                         }
                         Ok(Update::DimensionView(saved)) => self.view_saved(saved),
                         Ok(Update::Done(msg)) => self.status = msg,

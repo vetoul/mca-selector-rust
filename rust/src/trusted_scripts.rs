@@ -290,6 +290,7 @@ impl Studio {
             self.processing.writers,
             self.timing.is_some(),
         );
+        settings.defaults = self.world_defaults.clone();
         settings.script_file = self.scripts.groovy_file(target, self.script_field(target));
         ScriptView {
             terrain: self.display,
@@ -301,8 +302,8 @@ impl Studio {
         let mut original = session.script_view();
         // Smooth overlay colors are a presentation control while the map is
         // running. get() keeps its startup value, even after a restyle.
-        if let Some(style) = &mut original.desktop {
-            style.smooth_overlays = self.map.overlay.smooth;
+        if let Some(settings) = &mut original.desktop {
+            settings.style.smooth_overlays = self.map.overlay.smooth;
         }
         self.matches_script_view(ScriptTarget::Overlay, &original)
     }
