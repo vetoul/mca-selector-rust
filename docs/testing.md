@@ -280,6 +280,8 @@ The [status verifier](#block-edits-and-minecraft-compatibility) also checks that
 
 Run `python scripts/validate_layer_filters.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar` with nbtlib. It checks 25 filters against explicit coordinates across two synthetic regions, including one with only entity and POI records. Eight filters run again inside an 18-position CSV to exercise short reads across all three layers.
 
+Run `python scripts/validate_sparse.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar` to check 2,179 chunks across 12 generated regions. The test compares seven selections and their generated chunk counts with independently calculated results. Five also run in Java. The two Rust-only searches check stored coordinates that disagree with their region filenames. Omit the JAR to run just the Rust checks.
+
 Both CLIs run with one processing worker. Java 2.9 predates the [parallel selection merge fix](https://github.com/Querz/mcaselector/pull/636) and can omit a whole region when multiple workers finish together. The test also runs Rust with 12 workers and verifies the original files byte for byte.
 
 Six checks compare generation status, including exact spellings, a custom namespace, missing tags and vacant slots. Four checks compare player locations and personal spawn points on terrain, empty slots and sidecar-only chunks. The 12-worker run uses `@world` for the same player files. Run `cargo test --release --locked --test compression` for cached comparisons, external streams, selective decoding of malformed terrain and entity payloads, and direct edit scope. The tests exercise both clause orders for compound filters.
