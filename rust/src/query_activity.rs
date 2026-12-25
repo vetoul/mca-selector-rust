@@ -77,6 +77,10 @@ impl Store {
         }
     }
 
+    pub(super) fn contains(&self, pos: Region) -> bool {
+        self.rows.contains_key(&pos)
+    }
+
     pub(super) fn get(&self, pos: Region) -> Option<Box<Row>> {
         let payload = self.rows.get(&pos)?;
         let mut planes = [0; size_of::<Row>()];

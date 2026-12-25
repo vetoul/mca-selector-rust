@@ -116,6 +116,9 @@ def check_activity(exe, scale, root):
         ).fetchone()
         assert columns == 4096 and total <= 16 * 1024**2 and largest <= 4096, (columns, total, largest)
     query("InhabitedTime >= 11890", ticks >= 11890, 4096)
+    # Every generated chunk is full. The status clause needs a payload
+    # read only for the slots that pass the activity threshold.
+    query("InhabitedTime >= 11890 AND Status = full", ticks >= 11890, 4096)
     query("InhabitedTime < 1200 AND xPos >= -100 AND zPos < 200",
           (ticks < 1200) & (x >= -100) & (z < 200), 4096)
     query("xPos >= -32 AND xPos < 68 AND zPos >= -32 AND zPos < 68",

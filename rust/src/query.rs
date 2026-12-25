@@ -168,6 +168,7 @@ enum Phase {
 struct Needs {
     positions: bool,
     stored_axes: bool,
+    activity: bool,
     surrounded: Option<bool>,
     timestamps: bool,
     method: bool,
@@ -880,6 +881,7 @@ impl Expr {
             }
             Self::Test(Phase::Metadata, t) => {
                 n.fields = true;
+                n.activity |= matches!(t, Test::Number(name, ..) if name == "inhabitedtime");
                 n.stored_axes |=
                     matches!(t, Test::Number(name, ..) if matches!(name.as_str(), "xpos" | "zpos"));
             }
@@ -1002,7 +1004,7 @@ impl Query {
         cache_root: Option<&Path>,
     ) -> Result<Selection> {
         self.run_checked(world, limit, all_slots, progress, capture, || {
-            cache_root.and_then(|parent| coordinates::Checks::open(world, &self.expr, parent))
+            cache_root.and_then(|parent| coordinates::Checks::open(world, self, parent))
         })
     }
 
@@ -1033,11 +1035,12 @@ impl Query {
             && payload == Payload::None;
         // Scripts can have side effects. Layer-wide compression predicates
         // must still validate entity and POI headers before reading terrain.
-        let coordinates = if metadata || (n.stored_axes && !n.script && !n.layer_methods) {
-            open_checks()
-        } else {
-            None
-        };
+        let coordinates =
+            if metadata || ((n.stored_axes || n.activity) && !n.script && !n.layer_methods) {
+                open_checks()
+            } else {
+                None
+            };
         let projection = palettes::Projection::for_query(self);
         let extra = if all_slots
             && (self.needs.positions
@@ -1111,8 +1114,8 @@ impl Query {
                 let mut activity = None;
                 if !pending.is_empty()
                     && let Some(cache) = &coordinates
-                    && (n.stored_axes || cache.uses_activity())
-                    && let Some(result) = cache.narrow(pos, mask, pending, &self.expr, &mut capture)
+                    && (n.stored_axes || n.activity)
+                    && let Some(result) = cache.narrow(pos, mask, pending, self, &mut capture)
                 {
                     if let Some(state) = progress {
                         state.verified_regions.fetch_add(1, Ordering::Relaxed);
@@ -1134,10 +1137,6 @@ impl Query {
                 let (mut buf, mut nbt) = (Vec::new(), Vec::new());
                 let mut entity_nbt = Vec::new();
                 let mut values = capture.map(|index| index.rows(pos, mask, pending, activity));
-                // This scan never materializes entity lists, sections or structures.
-                // Reuse one record per region and keep the larger general-purpose
-                // decoder out of the inner loop. Earlier phases can still skip
-                // payloads, so leave timestamp and codec queries on the path below.
                 // A complete in-memory column can also use the layout on
                 // filesystems where persistent checks are unavailable.
                 let mut exceptions = Mask::default();
@@ -1146,12 +1145,24 @@ impl Query {
                     && pending == mask
                     && !n.timestamps
                     && !n.method;
+                // Both scan paths read all fields before evaluating a payload.
+                // A hit from the cache or a partial selection can leave gaps.
+                let mut ticks = (check_axes
+                    && n.activity
+                    && coordinates
+                        .as_ref()
+                        .is_some_and(|cache| !cache.has_activity(pos)))
+                .then(|| Box::new([0i64; 1024]));
+                let mut observe = |i: usize, method, rec: &Record<'_>| {
+                    if check_axes && !coordinates::agrees(&rec.fields, method, rec.x, rec.z) {
+                        exceptions.set(i, true);
+                    } else if let Some(row) = &mut ticks {
+                        row[i] = rec.fields.inhabited_time();
+                    }
+                };
                 if metadata {
-                    // Only a complete activity scan can seed a reusable column.
-                    // A cached hit or a partial selection can leave gaps.
-                    let mut ticks = (check_axes
-                        && coordinates.as_ref().is_some_and(|c| c.uses_activity()))
-                    .then(|| Box::new([0i64; 1024]));
+                    // Reuse a record per region. This path reads no entity lists,
+                    // sections or structures and cannot skip individual payloads.
                     let mut rec = Record::empty(world, 0, 0);
                     for i in file.scan_order(pending) {
                         check()?;
@@ -1161,11 +1172,7 @@ impl Query {
                             .decode_view(i, &mut buf, &mut nbt)
                             .with_context(|| format!("chunk {x},{z}"))?;
                         rec.fields = Fields::read(bytes)?;
-                        if check_axes && !coordinates::agrees(&rec.fields, method, x, z) {
-                            exceptions.set(i, true);
-                        } else if let Some(row) = &mut ticks {
-                            row[i] = rec.fields.inhabited_time();
-                        }
+                        observe(i, method, &rec);
                         if let Some(rows) = &mut values {
                             rows.record(i, &rec);
                         } else {
@@ -1219,9 +1226,7 @@ impl Query {
                         };
                     if n.fields {
                         rec.fields = Fields::read(bytes)?;
-                        if check_axes && !coordinates::agrees(&rec.fields, method, x, z) {
-                            exceptions.set(i, true);
-                        }
+                        observe(i, method, &rec);
                     }
                     if !n.counts
                         && let Some(rows) = &mut values
@@ -1324,7 +1329,7 @@ impl Query {
                     }
                 }
                 if check_axes && let Some(cache) = &coordinates {
-                    cache.remember(pos, &mask, &exceptions, None);
+                    cache.remember(pos, &mask, &exceptions, ticks.as_deref());
                 }
                 if let (Some(index), Some(row)) = (capture, values) {
                     selected = index.add(pos, mask, row, check_axes && exceptions.is_empty());

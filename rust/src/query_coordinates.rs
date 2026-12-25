@@ -1,7 +1,7 @@
 //! Remember which occupied slots agree with their stored xPos and zPos.
 //! Map renders and complete activity scans share compressed InhabitedTime rows.
 //! Re-evaluate the current expression every time. Cache misses cost a scan.
-use super::{Expr, Fields, Mask, Phase, Test, activity, index};
+use super::{Expr, Fields, Mask, Phase, Query, Test, activity, index};
 use crate::{
     selection::Region,
     tiles::cache_prefix,
@@ -18,26 +18,17 @@ use std::{
 
 const MAX_ROWS: usize = 65_536;
 
-// A compound filter requires the strongest of its branches. Mixed
-// predicates can still use verified axes to narrow the payload scan.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Coverage {
-    Coordinates,
-    Activity,
-    Mixed,
-}
-
-fn coverage(expr: &Expr) -> Coverage {
+// Only these expressions can be evaluated entirely from aligned columns.
+// Other predicates can still benefit from partial decisions.
+fn cache_only(expr: &Expr) -> bool {
     match expr {
-        Expr::Test(Phase::Position, _) => Coverage::Coordinates,
-        Expr::Test(Phase::Metadata, Test::Number(name, ..)) => match name.as_str() {
-            "xpos" | "zpos" => Coverage::Coordinates,
-            "inhabitedtime" => Coverage::Activity,
-            _ => Coverage::Mixed,
-        },
-        Expr::Not(a) => coverage(a),
-        Expr::And(a, b) | Expr::Or(a, b) => coverage(a).max(coverage(b)),
-        _ => Coverage::Mixed,
+        Expr::Test(Phase::Position, _) => true,
+        Expr::Test(Phase::Metadata, Test::Number(name, ..)) => {
+            matches!(name.as_str(), "xpos" | "zpos" | "inhabitedtime")
+        }
+        Expr::Not(a) => cache_only(a),
+        Expr::And(a, b) | Expr::Or(a, b) => cache_only(a) && cache_only(b),
+        _ => false,
     }
 }
 
@@ -273,7 +264,7 @@ pub(super) struct Checks {
     layout: Layout,
     known: Verified,
     learned: Mutex<Pending>,
-    coverage: Coverage,
+    cache_only: bool,
     last: Option<Region>,
 }
 
@@ -290,16 +281,12 @@ pub(super) struct Narrowed {
 }
 
 impl Checks {
-    pub(super) fn uses_activity(&self) -> bool {
-        self.coverage == Coverage::Activity
-    }
-
     fn prepare(
         base: &Path,
         root: &Path,
         layers: &Layers,
         revision: &Revision,
-        expr: &Expr,
+        query: &Query,
         parent: &Path,
     ) -> Option<Self> {
         if !parent.is_absolute() {
@@ -321,44 +308,47 @@ impl Checks {
             layout: Layout::new(&layers.region, &prefix)?,
             known: Verified::default(),
             learned: Mutex::default(),
-            coverage: coverage(expr),
+            cache_only: cache_only(&query.expr),
             // Keep a stable subset on worlds larger than the table limit.
             // Otherwise parallel completions would churn the cache on every run.
             last: revision.regions("region").nth(MAX_ROWS - 1),
         })
     }
 
-    pub(super) fn open(world: &World, expr: &Expr, parent: &Path) -> Option<Self> {
+    pub(super) fn open(world: &World, query: &Query, parent: &Path) -> Option<Self> {
         let mut checks = Self::prepare(
             &world.base,
             &world.root,
             &world.layers,
             &world.revision,
-            expr,
+            query,
             parent,
         )?;
         checks.known = checks
-            .read(&world.revision, Some(&world.regions))
+            .read(&world.revision, Some(&world.regions), query.needs.activity)
             .unwrap_or_default();
         Some(checks)
     }
 
     /// Only CSV queries may derive header occupancy from a previous scan.
     /// Edits and ordinary world opens always read the actual region headers.
-    pub(super) fn for_csv(files: WorldFiles, expr: &Expr) -> anyhow::Result<(World, Option<Self>)> {
+    pub(super) fn for_csv(
+        files: WorldFiles,
+        query: &Query,
+    ) -> anyhow::Result<(World, Option<Self>)> {
         let mut checks = cache_root().and_then(|parent| {
             Self::prepare(
                 &files.base,
                 &files.root,
                 &files.layers,
                 &files.revision,
-                expr,
+                query,
                 &parent,
             )
         });
         let verified = checks
             .as_ref()
-            .and_then(|cache| cache.read(&files.revision, None).ok())
+            .and_then(|cache| cache.read(&files.revision, None, query.needs.activity).ok())
             .unwrap_or_default();
         let world = files.index_with(|| Ok(()), || {}, |pos| verified.occupancy(pos))?;
         if let Some(cache) = &mut checks {
@@ -368,6 +358,10 @@ impl Checks {
             };
         }
         Ok((world, checks))
+    }
+
+    pub(super) fn has_activity(&self, pos: Region) -> bool {
+        self.known.activity.contains(pos)
     }
 
     pub(super) fn reused_headers(&self) -> usize {
@@ -385,6 +379,7 @@ impl Checks {
         &self,
         revision: &Revision,
         indexed: Option<&BTreeMap<Region, Mask>>,
+        activity: bool,
     ) -> rusqlite::Result<Verified> {
         use rusqlite::types::ValueRef;
         let conn = Connection::open_with_flags(&self.db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -397,7 +392,7 @@ impl Checks {
             "SELECT x,z,token,slots,activity FROM coordinate_checks WHERE world=?1 LIMIT ?2";
         const LEGACY: &str =
             "SELECT x,z,token,NULL,NULL FROM coordinate_checks WHERE world=?1 LIMIT ?2";
-        let mut query = if self.uses_activity() {
+        let mut query = if activity {
             conn.prepare(ACTIVITY).or_else(|_| conn.prepare(LAYOUT))
         } else {
             conn.prepare(LAYOUT)
@@ -447,14 +442,14 @@ impl Checks {
         Ok(known)
     }
 
-    /// A verified layout makes X/Z tests exact even in a compound filter.
+    /// Use verified coordinates and activity even in a compound filter.
     /// Return the definite hits and the slots that still need payloads.
     pub(super) fn narrow(
         &self,
         region: Region,
         occupied: Mask,
         pending: Mask,
-        expr: &Expr,
+        query: &Query,
         capture: &mut Option<&index::Capture<'_>>,
     ) -> Option<Narrowed> {
         if !self.known.positions.contains(&region) {
@@ -469,8 +464,15 @@ impl Checks {
         if checked.is_empty() {
             return None;
         }
-        let activity = self.known.activity.get(region);
-        if self.coverage == Coverage::Coordinates || activity.is_some() {
+        let expr = &query.expr;
+        // Desktop captures need complete columns. For mixed predicates
+        // pruning on activity could leave gaps in status or counts.
+        let activity = if self.cache_only || capture.is_none() {
+            self.known.activity.get(region)
+        } else {
+            None
+        };
+        if self.cache_only && (!query.needs.activity || activity.is_some()) {
             let hits = match capture {
                 Some(index) => {
                     debug_assert_eq!(pending, occupied);
@@ -493,7 +495,10 @@ impl Checks {
                 activity: None,
             });
         }
-        let (hits, rest) = expr.verified_positions(region, occupied, checked);
+        if !query.needs.stored_axes && activity.is_none() {
+            return None;
+        }
+        let (hits, rest) = expr.verified_positions(region, occupied, checked, activity.as_deref());
         if rest == checked {
             return None;
         }

@@ -529,6 +529,71 @@ fn rendered_terrain_reuses_only_checked_slots_beside_misplaced_or_external_chunk
 }
 
 #[test]
+fn cached_activity_limits_mixed_queries_without_hiding_unknown_slots() -> Result<()> {
+    let s = Session::new()?;
+    let tick = |x: i32, time: i64, status: &str| nbt!({"DataVersion":3465, "xPos":x, "zPos":0, "InhabitedTime":time, "Status":status});
+    for pos in [Region(-1, 0), Region(0, 0)] {
+        let x = pos.chunk(0).0;
+        region(
+            &s.world,
+            pos,
+            &[
+                (0, tick(x, -50, "full")),
+                (1, tick(x + 1, 400, "empty")),
+                (2, tick(x + 2, 1200, "full")),
+                (3, tick(x + 3, i64::MAX, "empty")),
+                // Its position is wrong, so this slot must always be read.
+                (4, tick(-88, 6, "full")),
+            ],
+        )?;
+    }
+    let expr = "InhabitedTime < 1200 AND Status = full";
+    let first = s.compare(expr, None, 0)?;
+    assert!(first.contains(0, 0) && first.contains(4, 0));
+    assert!(!first.contains(1, 0) && !first.contains(2, 0));
+    assert_eq!(s.compare(expr, None, 2)?, first);
+    s.assert_headers(2)?;
+    for expr in [
+        "InhabitedTime >= 1200 OR Status = full",
+        "!(Status = empty OR InhabitedTime >= 400)",
+        "(InhabitedTime > 10 AND InhabitedTime <= 1200) OR DataVersion < 1",
+        "InhabitedTime < 0 AND Palette contains stone",
+        "InhabitedTime > 100 AND #Entities = 0",
+        "InhabitedTime < 1200 AND Timestamp >= 0",
+        "InhabitedTime < 0 OR (Status = empty AND xPos < -30)",
+    ] {
+        s.compare(expr, None, 2)?;
+    }
+    let mut scope = Selection::default();
+    for x in [0, 1, 2, 4] {
+        scope.set(x, 0, true);
+    }
+    s.compare("Status = full AND InhabitedTime >= 1200", Some(&scope), 1)?;
+    // A missing entity list invalidates the slot only if it was reached.
+    let reached = s.compare("#ProtoEntities = 1 OR InhabitedTime < 500", None, 0)?;
+    let skipped = s.compare("InhabitedTime < 500 OR #ProtoEntities = 1", None, 2)?;
+    assert!(!reached.contains(0, 0) && skipped.contains(0, 0));
+
+    // Every checked slot still needs the status here. A full scan should
+    // not republish the same cached values or take the database write lock.
+    let db = Connection::open(&s.db)?;
+    db.execute_batch(
+        "CREATE TABLE writes(x);
+        CREATE TRIGGER changed AFTER UPDATE ON coordinate_checks
+        BEGIN INSERT INTO writes VALUES (new.x); END;",
+    )?;
+    s.compare("InhabitedTime >= -50 AND Status = full", None, 0)?;
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM writes", [], |r| r.get::<_, i64>(0))?,
+        0
+    );
+    db.execute_batch("UPDATE coordinate_checks SET activity=x'00' WHERE x=0")?;
+    assert_eq!(s.compare(expr, None, 1)?, first);
+    assert_eq!(s.compare(expr, None, 2)?, first);
+    Ok(())
+}
+
+#[test]
 fn stored_activity_rechecks_misplaced_and_external_neighbors() -> Result<()> {
     let s = Session::new()?;
     let dir = s.world.join("region");
@@ -663,7 +728,7 @@ fn rendered_activity_survives_sparse_limits_and_rejects_damaged_or_stale_rows() 
         None,
         2,
     )?;
-    s.compare("InhabitedTime < 500 AND Status = full", None, 0)?;
+    s.compare("InhabitedTime < 500 AND Status = full", None, 1)?;
 
     let db = Connection::open(&s.db)?;
     db.execute_batch("UPDATE coordinate_checks SET activity=(SELECT activity FROM coordinate_checks WHERE x=0) WHERE x=-1")?;

@@ -97,15 +97,14 @@ impl CsvQuery {
             return Ok(Some(Self(CsvPlan::Positions(CoordinateQuery(expr)))));
         }
         // Avoid opening external sources or running scripts during planning.
-        let activity_only = every(&rule, |name| is_position(name) || name == "InhabitedTime");
-        if (!activity_only && every(&rule, |name| !matches!(name, "xPos" | "zPos")))
-            || !every(&rule, |name| {
-                !matches!(
-                    name,
-                    "PlayerLocation" | "PlayerSpawn" | "Custom" | "Compression"
-                )
-            })
-        {
+        if every(&rule, |name| {
+            !matches!(name, "xPos" | "zPos" | "InhabitedTime")
+        }) || !every(&rule, |name| {
+            !matches!(
+                name,
+                "PlayerLocation" | "PlayerSpawn" | "Custom" | "Compression"
+            )
+        }) {
             return Ok(None);
         }
         let query = super::Query::from_expr(rule.compile(&mut super::Sources::default())?)?;
@@ -129,7 +128,7 @@ impl CsvQuery {
             }
             CsvPlan::Stored(query) => {
                 let files = crate::world::WorldFiles::resolve(path, dimension, paths, &|| Ok(()))?;
-                let (world, checks) = Checks::for_csv(files, &query.expr)?;
+                let (world, checks) = Checks::for_csv(files, query)?;
                 let reused = checks.as_ref().map_or(0, Checks::reused_headers);
                 let selected = query
                     .run_checked(&world, limit, true, Some(progress), None, || checks)?
@@ -161,7 +160,7 @@ impl Bounds {
 
 impl Expr {
     pub(super) fn positions(&self, region: Region, terrain: Mask, within: Mask) -> (Mask, Mask) {
-        self.classify::<false>(region, terrain, within)
+        self.classify::<false>(region, terrain, within, None)
     }
 
     /// Only occupied slots in a checked region can treat stored X/Z as
@@ -171,9 +170,10 @@ impl Expr {
         region: Region,
         terrain: Mask,
         within: Mask,
+        activity: Option<&super::index::Row>,
     ) -> (Mask, Mask) {
         debug_assert_eq!(within.intersect(terrain), within);
-        self.classify::<true>(region, terrain, within)
+        self.classify::<true>(region, terrain, within, activity)
     }
 
     fn classify<const VERIFIED: bool>(
@@ -181,8 +181,9 @@ impl Expr {
         region: Region,
         terrain: Mask,
         within: Mask,
+        activity: Option<&super::index::Row>,
     ) -> (Mask, Mask) {
-        let bounds = self.bounds::<VERIFIED>(region, &terrain);
+        let bounds = self.bounds::<VERIFIED>(region, &terrain, activity);
         let selected = within
             .intersect(bounds.definite)
             .intersect(bounds.pending_lists.inverted());
@@ -192,7 +193,22 @@ impl Expr {
         (selected, pending)
     }
 
-    fn bounds<const VERIFIED: bool>(&self, region: Region, terrain: &Mask) -> Bounds {
+    fn bounds<const VERIFIED: bool>(
+        &self,
+        region: Region,
+        terrain: &Mask,
+        activity: Option<&super::index::Row>,
+    ) -> Bounds {
+        if let Some(row) = activity
+            && let Self::Test(Phase::Metadata, Test::Number(name, op, threshold)) = self
+            && name == "inhabitedtime"
+        {
+            let mut hits = Mask::default();
+            for i in terrain.indices() {
+                hits.set(i, op.compare(row[i], *threshold));
+            }
+            return Bounds::exact(true, hits);
+        }
         match self {
             Self::Test(_, Test::Selection(on, selection)) => {
                 Bounds::exact(*on, selection.mask(region))
@@ -232,7 +248,7 @@ impl Expr {
                 },
             },
             Self::Not(child) => {
-                let inner = child.bounds::<VERIFIED>(region, terrain);
+                let inner = child.bounds::<VERIFIED>(region, terrain, activity);
                 Bounds {
                     definite: inner.possible.inverted(),
                     possible: inner.definite.inverted(),
@@ -240,11 +256,11 @@ impl Expr {
                 }
             }
             Self::And(left, right) => {
-                let a = left.bounds::<VERIFIED>(region, terrain);
+                let a = left.bounds::<VERIFIED>(region, terrain, activity);
                 if a.possible.is_empty() {
                     return a;
                 }
-                let b = right.bounds::<VERIFIED>(region, terrain);
+                let b = right.bounds::<VERIFIED>(region, terrain, activity);
                 Bounds {
                     definite: a.definite.intersect(b.definite),
                     possible: a.possible.intersect(b.possible),
@@ -252,11 +268,11 @@ impl Expr {
                 }
             }
             Self::Or(left, right) => {
-                let a = left.bounds::<VERIFIED>(region, terrain);
+                let a = left.bounds::<VERIFIED>(region, terrain, activity);
                 if a.definite == Mask::FULL {
                     return a;
                 }
-                let b = right.bounds::<VERIFIED>(region, terrain);
+                let b = right.bounds::<VERIFIED>(region, terrain, activity);
                 Bounds {
                     definite: a.definite.union(b.definite),
                     possible: a.possible.union(b.possible),
@@ -400,7 +416,11 @@ mod tests {
     #[test]
     fn verified_axes_only_decide_slots_independent_of_unread_data() {
         let terrain = Mask([0x8234_750e_db75_9120; 16]);
+        let ticks: super::super::index::Row = std::array::from_fn(|i| i as i64 * 5 - 725);
         for source in [
+            "InhabitedTime < 0 AND Status = full",
+            "!(Status = full OR InhabitedTime >= 0)",
+            "InhabitedTime < 20 OR (Palette contains stone AND InhabitedTime > 600)",
             "xPos > -20 AND InhabitedTime < 600",
             "zPos != 2 OR (Palette contains stone AND xPos = -1)",
             "!(Status != full OR (xPos <= -12 AND zPos < 6))",
@@ -414,33 +434,39 @@ mod tests {
                     terrain,
                     terrain.intersect(Mask([0x58e7_9253_1d8a_f63b; 16])),
                 ] {
-                    let (hits, pending) = expr.verified_positions(region, terrain, active);
-                    for i in 0..1024 {
-                        let (x, z) = region.chunk(i);
-                        let expected = expr
-                            .resolve(&|phase, test| {
-                                Ok(match test {
-                                    Test::Number(name, op, n) if name == "xpos" => {
-                                        Some(op.compare(x.into(), *n))
-                                    }
-                                    Test::Number(name, op, n) if name == "zpos" => {
-                                        Some(op.compare(z.into(), *n))
-                                    }
-                                    _ if phase == Phase::Position => Some(test.position(x, z)),
-                                    _ => None,
+                    for activity in [None, Some(&ticks)] {
+                        let (hits, pending) =
+                            expr.verified_positions(region, terrain, active, activity);
+                        for i in 0..1024 {
+                            let (x, z) = region.chunk(i);
+                            let expected = expr
+                                .resolve(&|phase, test| {
+                                    Ok(match test {
+                                        Test::Number(name, op, n) if name == "inhabitedtime" => {
+                                            activity.map(|row| op.compare(row[i], *n))
+                                        }
+                                        Test::Number(name, op, n) if name == "xpos" => {
+                                            Some(op.compare(x.into(), *n))
+                                        }
+                                        Test::Number(name, op, n) if name == "zpos" => {
+                                            Some(op.compare(z.into(), *n))
+                                        }
+                                        _ if phase == Phase::Position => Some(test.position(x, z)),
+                                        _ => None,
+                                    })
                                 })
-                            })
-                            .unwrap();
-                        assert_eq!(
-                            hits.contains(i),
-                            active.contains(i) && expected == Some(true),
-                            "{source} at {x},{z}"
-                        );
-                        assert_eq!(
-                            pending.contains(i),
-                            active.contains(i) && expected.is_none(),
-                            "{source} at {x},{z}"
-                        );
+                                .unwrap();
+                            assert_eq!(
+                                hits.contains(i),
+                                active.contains(i) && expected == Some(true),
+                                "{source} at {x},{z}"
+                            );
+                            assert_eq!(
+                                pending.contains(i),
+                                active.contains(i) && expected.is_none(),
+                                "{source} at {x},{z}"
+                            );
+                        }
                     }
                 }
             }

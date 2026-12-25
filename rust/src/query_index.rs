@@ -1027,6 +1027,9 @@ mod tests {
             true,
         )?;
         check(&second, "xPos = 0 AND zPos = 0", 0, true)?;
+        let third = new_index();
+        check(&third, "InhabitedTime < 1200 AND Status = full", 0, false)?;
+        check(&third, "Status != empty OR InhabitedTime >= 6000", 0, true)?;
         Ok(())
     }
 
