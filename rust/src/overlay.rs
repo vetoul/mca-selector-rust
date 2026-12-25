@@ -222,18 +222,32 @@ impl Metric {
                         counts.blocks
                     }
                 }
-                _ => {
-                    let fields: Times = fastnbt::from_bytes(bytes)?;
-                    let body = fields.level.as_deref().unwrap_or(&fields);
-                    match self {
-                        Self::InhabitedTime => body.ticks,
-                        Self::LastUpdate => body.updated,
-                        _ => fields.version.into(),
-                    }
-                }
+                _ => self.time(bytes, None)?,
             }
         }
         Ok(values)
+    }
+
+    fn time(self, bytes: &[u8], projected: Option<&crate::nbt_wire::Fields>) -> Result<i64> {
+        if let Some(fields) = projected
+            && let Some(version) = fields.overlay_version()
+        {
+            let body = fields.Level.as_deref().unwrap_or(fields);
+            return Ok(match self {
+                Self::InhabitedTime => body.InhabitedTime,
+                Self::LastUpdate => body.LastUpdate,
+                Self::DataVersion => version.into(),
+                _ => unreachable!(),
+            });
+        }
+        let fields: Times = fastnbt::from_bytes(bytes)?;
+        let body = fields.level.as_deref().unwrap_or(&fields);
+        Ok(match self {
+            Self::InhabitedTime => body.ticks,
+            Self::LastUpdate => body.updated,
+            Self::DataVersion => fields.version.into(),
+            _ => unreachable!(),
+        })
     }
 }
 #[derive(Deserialize, Default)]
@@ -469,6 +483,24 @@ impl Overlay {
     ) -> Result<Statistics> {
         use anyhow::Context;
         use rayon::prelude::*;
+        Scope {
+            progress,
+            ..Default::default()
+        }
+        .check()?;
+        let totals = match self.metric {
+            Metric::InhabitedTime | Metric::DataVersion | Metric::LastUpdate
+                if self.data.is_none() =>
+            {
+                crate::query::coordinates::Totals::open(
+                    world,
+                    selection,
+                    self.metric == Metric::InhabitedTime,
+                    progress,
+                )
+            }
+            _ => None,
+        };
         let stats = world
             .regions
             .par_iter()
@@ -482,9 +514,13 @@ impl Overlay {
                 scope.check()?;
                 let mut stats = Statistics::default();
                 if !mask.is_empty() {
-                    let data = self
-                        .read_scoped(&world.layers, r, scope)
-                        .with_context(|| r.name())?;
+                    let data = match &totals {
+                        Some(cache) => {
+                            cache.read(r, mask, |bytes, fields| self.metric.time(bytes, fields))
+                        }
+                        None => self.read_scoped(&world.layers, r, scope),
+                    }
+                    .with_context(|| r.name())?;
                     for i in mask.indices() {
                         stats.add(data[i]);
                     }
@@ -499,6 +535,9 @@ impl Overlay {
             !progress.is_some_and(crate::query::Progress::cancelled),
             "Overlay scan cancelled"
         );
+        if let Some(cache) = totals {
+            cache.finish()?;
+        }
         Ok(stats)
     }
     pub fn color(&self, value: i64) -> u32 {

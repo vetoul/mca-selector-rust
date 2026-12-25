@@ -20,6 +20,10 @@ use std::{
     time::Duration,
 };
 
+#[path = "query_totals.rs"]
+mod totals;
+pub(crate) use totals::Totals;
+
 const MAX_ROWS: usize = 65_536;
 
 // Only indexed stages can use the shared codes. Literal custom names
@@ -298,7 +302,7 @@ impl Checks {
         root: &Path,
         layers: &Layers,
         revision: &Revision,
-        query: &Query,
+        cache_only: bool,
         parent: &Path,
     ) -> Option<Self> {
         if !parent.is_absolute() {
@@ -320,7 +324,7 @@ impl Checks {
             layout: Layout::new(&layers.region, &prefix)?,
             known: Verified::default(),
             learned: Mutex::default(),
-            cache_only: cache_only(&query.expr),
+            cache_only,
             // Keep a stable subset on worlds larger than the table limit.
             // Otherwise parallel completions would churn the cache on every run.
             last: revision.regions("region").nth(MAX_ROWS - 1),
@@ -333,11 +337,17 @@ impl Checks {
             &world.root,
             &world.layers,
             &world.revision,
-            query,
+            cache_only(&query.expr),
             parent,
         )?;
         checks.known = checks
-            .read(&world.revision, Some(&world.regions), &query.needs)
+            .read(
+                &world.revision,
+                Some(&world.regions),
+                &query.needs,
+                None,
+                None,
+            )
             .unwrap_or_default();
         Some(checks)
     }
@@ -350,11 +360,11 @@ impl Checks {
             &files.root,
             &files.layers,
             &files.revision,
-            query,
+            cache_only(&query.expr),
             &cache_root()?,
         )?;
         checks.known = checks
-            .read(&files.revision, None, &query.needs)
+            .read(&files.revision, None, &query.needs, None, None)
             .unwrap_or_default();
         Some(checks)
     }
@@ -403,6 +413,8 @@ impl Checks {
         revision: &Revision,
         indexed: Option<&BTreeMap<Region, Mask>>,
         needs: &Needs,
+        selection: Option<&super::Selection>,
+        progress: Option<&super::Progress>,
     ) -> rusqlite::Result<Verified> {
         use rusqlite::types::ValueRef;
         let conn = Connection::open_with_flags(&self.db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -420,54 +432,80 @@ impl Checks {
                 "NULL"
             }
         };
-        let mut query = conn.prepare(&format!(
-            "SELECT x,z,token,{},{},{} FROM coordinate_checks WHERE world=?1 LIMIT ?2",
+        let sql = format!(
+            "SELECT x,z,token,{},{},{} FROM coordinate_checks WHERE world=?1",
             column("slots", indexed.is_none()),
             column("activity", needs.activity),
             column("status", needs.status),
-        ))?;
-        let mut rows = query.query(params![self.layout.key, MAX_ROWS as i64])?;
+        );
         let mut known = Verified::default();
-        while let Some(row) = rows.next()? {
-            let pos = Region(row.get(0)?, row.get(1)?);
-            let Some(stamp) = revision.terrain_stamp(&self.layout.region, pos) else {
-                continue;
-            };
-            let occupied = if let Some(regions) = indexed {
-                let Some(&mask) = regions.get(&pos) else {
+        let mut collect = |mut rows: rusqlite::Rows<'_>| -> rusqlite::Result<()> {
+            while let Some(row) = rows.next()? {
+                if progress.is_some_and(super::Progress::cancelled) {
+                    break;
+                }
+                let pos = Region(row.get(0)?, row.get(1)?);
+                if selection.is_some_and(|s| s.mask(pos).is_empty()) {
+                    continue;
+                }
+                let Some(stamp) = revision.terrain_stamp(&self.layout.region, pos) else {
                     continue;
                 };
-                mask
-            } else {
-                match row.get_ref(3)? {
-                    ValueRef::Null => Mask::FULL,
-                    ValueRef::Blob(bytes) if bytes.len() == size_of::<[u64; 16]>() => {
-                        Mask(bytemuck::pod_read_unaligned(bytes))
+                let occupied = if let Some(regions) = indexed {
+                    let Some(&mask) = regions.get(&pos) else {
+                        continue;
+                    };
+                    mask
+                } else {
+                    match row.get_ref(3)? {
+                        ValueRef::Null => Mask::FULL,
+                        ValueRef::Blob(bytes) if bytes.len() == size_of::<[u64; 16]>() => {
+                            Mask(bytemuck::pod_read_unaligned(bytes))
+                        }
+                        _ => continue,
                     }
-                    _ => continue,
-                }
-            };
-            let expected = self.layout.token(pos, &occupied, &stamp);
-            if let ValueRef::Blob(token) = row.get_ref(2)?
-                && let Some(exceptions) = verify(&expected, &occupied, token)
-            {
-                for (index, kind) in [(4, Kind::Activity), (5, Kind::Status)] {
-                    if let ValueRef::Blob(blob) = row.get_ref(index)? {
-                        known.columns.insert(pos, kind, token, blob);
+                };
+                let expected = self.layout.token(pos, &occupied, &stamp);
+                if let ValueRef::Blob(token) = row.get_ref(2)?
+                    && let Some(exceptions) = verify(&expected, &occupied, token)
+                {
+                    for (index, kind) in [(4, Kind::Activity), (5, Kind::Status)] {
+                        if let ValueRef::Blob(blob) = row.get_ref(index)? {
+                            known.columns.insert(pos, kind, token, blob);
+                        }
                     }
-                }
-                if !exceptions.is_empty() {
-                    known.exceptions.insert(pos, exceptions);
-                }
-                if !known.positions.insert(pos) {
-                    // The schema requires unique positions. Treat a malformed
-                    // table as a miss instead of combining conflicting rows.
-                    return Err(rusqlite::Error::InvalidQuery);
-                }
-                if indexed.is_none() && occupied != Mask::FULL {
-                    known.sparse.insert(pos, occupied);
+                    if !exceptions.is_empty() {
+                        known.exceptions.insert(pos, exceptions);
+                    }
+                    if !known.positions.insert(pos) {
+                        // The schema requires unique positions. Treat a malformed
+                        // table as a miss instead of combining conflicting rows.
+                        return Err(rusqlite::Error::InvalidQuery);
+                    }
+                    if indexed.is_none() && occupied != Mask::FULL {
+                        known.sparse.insert(pos, occupied);
+                    }
                 }
             }
+            Ok(())
+        };
+        // On a large save, a small selection should not page every cached
+        // column into SQLite. Seek on the unique (world, x, z) index instead.
+        if let Some(selected) = selection.filter(|s| {
+            !s.inverted
+                && s.regions.len() <= MAX_ROWS
+                && indexed.is_some_and(|all| s.regions.len() < all.len() / 4)
+        }) {
+            let mut query = conn.prepare(&format!("{sql} AND x=?2 AND z=?3 LIMIT 2"))?;
+            for &Region(x, z) in selected.regions.keys() {
+                if progress.is_some_and(super::Progress::cancelled) {
+                    break;
+                }
+                collect(query.query(params![self.layout.key, x, z])?)?;
+            }
+        } else {
+            let mut query = conn.prepare(&format!("{sql} LIMIT ?2"))?;
+            collect(query.query(params![self.layout.key, MAX_ROWS as i64])?)?;
         }
         Ok(known)
     }

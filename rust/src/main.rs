@@ -756,9 +756,17 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
                     &selected,
                     &Default::default(),
                 )?,
-                None => overlay
-                    .context("--overlay-type required for sum")?
-                    .statistics(&world, &selected, None)?,
+                None => {
+                    let progress = mca_selector::query::Progress::default();
+                    let stats = overlay
+                        .context("--overlay-type required for sum")?
+                        .statistics(&world, &selected, Some(&progress))?;
+                    log.event(format_args!(
+                        "verified_activity_regions={}",
+                        progress.verified_regions()
+                    ));
+                    stats
+                }
             };
             println!("{}", stats.sum);
         }

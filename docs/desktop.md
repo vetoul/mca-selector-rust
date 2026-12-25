@@ -223,6 +223,8 @@ For a trusted Groovy map, choose **View → Overlay → Script → Map with Groo
 
 For **Sum selection**, select chunks, enable **Activity**, then open **View → Overlay**. Choose an overlay and apply any changes. The sum uses raw values before the gradient is applied and shows the minimum, maximum and number of generated chunks. **Copy total** copies the decimal integer. Press **Esc** to cancel a scan. Changing the selection discards the result. The CLI prints only the total. Omit both the query and CSV to cover the whole dimension. Negative values and totals beyond 64 bits are supported. Errors decoding selected data stop the scan.
 
+In the development build, **InhabitedTime** totals can reuse values checked by a previous map render, filter or total. On NTFS this works across launches. You can narrow a selection and sum it again. The editor rereads changed regions and checks external chunks separately.
+
 ## Copy and import chunks
 
 Use **Tools → Import folder** to load chunks at their original coordinates. To center a copied selection on the map, press **Ctrl+V**. The placement panel shows the source world and chunk count. The gold outline covers the whole source selection. **Chunks to import** counts only eligible destinations after applying overwrite protection and the destination selection. **Empty locations** shows how many destinations have no terrain. With **Overwrite** off, **Skipped (occupied)** counts protected destinations. Turn it on to see **To overwrite** and include those destinations in the total. A nonzero overwrite count appears in amber. These counts cover horizontal positions within the destination selection when that limit is on. The editor checks section contents when it saves.

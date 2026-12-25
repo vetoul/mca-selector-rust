@@ -146,6 +146,23 @@ impl Fields {
         self.version_tag().numeric().unwrap_or(100)
     }
 
+    // Overlay totals decode DataVersion as i32 at both levels. Query
+    // predicates tolerate other types for layout inference. Never share
+    // totals for those inputs without the overlay's checked conversion.
+    pub(crate) fn overlay_version(&self) -> Option<i32> {
+        if self.Level.as_ref().is_some_and(|level| {
+            level.Level.is_some()
+                || !matches!(level.DataVersion, Integer::Missing | Integer::Int(_))
+        }) {
+            return None;
+        }
+        match self.DataVersion {
+            Integer::Missing => Some(0),
+            Integer::Int(version) => Some(version),
+            _ => None,
+        }
+    }
+
     pub(crate) fn inhabited_time(&self) -> i64 {
         self.Level.as_deref().unwrap_or(self).InhabitedTime
     }

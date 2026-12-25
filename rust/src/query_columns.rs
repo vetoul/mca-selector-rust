@@ -31,7 +31,8 @@ impl Kind {
                 .chain_update(STATUS_NAMES.join("\0"))
         });
         let prefix = match self {
-            Activity => Sha256::new().chain_update(b"inhabited-time-v1"),
+            // Older rows predate the overlay's DataVersion type check.
+            Activity => Sha256::new().chain_update(b"inhabited-time-v2"),
             Status => STATUS.clone(),
         };
         prefix
@@ -101,7 +102,11 @@ impl Decoded {
 
     pub(super) fn record(&mut self, i: usize, fields: &Fields) {
         if let Some(row) = &mut self.activity {
-            row[i] = fields.inhabited_time();
+            if fields.overlay_version().is_some() {
+                row[i] = fields.inhabited_time();
+            } else {
+                self.activity = None;
+            }
         }
         if let Some(row) = &mut self.status {
             row[i] = fields.status().and_then(index::status_code).unwrap_or(0);
@@ -216,7 +221,7 @@ impl Store {
         Some(row)
     }
 
-    fn activity(&self, pos: Region) -> Option<Box<Row>> {
+    pub(super) fn activity(&self, pos: Region) -> Option<Box<Row>> {
         let payload = self.rows.get(&(pos, Activity))?;
         let mut planes = [0; size_of::<Row>()];
         if decompress_into(payload, &mut planes).ok()? != planes.len() {

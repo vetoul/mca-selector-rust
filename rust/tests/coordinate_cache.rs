@@ -57,6 +57,36 @@ impl Session {
         cmd
     }
 
+    fn total(&self, metric: &str, limit: Option<&Selection>, reused: usize) -> Result<i128> {
+        let mut cmd = self.cli("sum");
+        cmd.args(["-d", "--overlay-type", metric]);
+        if let Some(part) = limit {
+            let path = self.temp.path().join("part.csv");
+            if path.exists() {
+                fs::remove_file(&path)?;
+            }
+            part.save_csv(&path, &Default::default())?;
+            cmd.arg("-s").arg(path);
+        }
+        let output = cmd.output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let events = fs::read_to_string(self.db.with_file_name("cli.log"))?;
+        let line = events
+            .lines()
+            .rev()
+            .find(|s| s.contains("verified_activity_regions="))
+            .unwrap();
+        assert!(
+            line.ends_with(&format!("verified_activity_regions={reused}")),
+            "{line}"
+        );
+        Ok(String::from_utf8(output.stdout)?.trim().parse()?)
+    }
+
     fn assert_headers(&self, count: usize) -> Result<()> {
         let events = fs::read_to_string(self.db.with_file_name("cli.log"))?;
         let line = events
@@ -104,6 +134,157 @@ impl Session {
         assert_eq!(actual, reference, "{expr}");
         Ok(actual)
     }
+}
+
+#[test]
+fn totals_share_only_complete_checked_regions_with_searches() -> Result<()> {
+    for (first, expected) in [
+        ("DataVersion", 4808),
+        ("LastUpdate", 17),
+        ("InhabitedTime", -1),
+    ] {
+        let s = Session::new()?;
+        let a = nbt!({"DataVersion":3465, "xPos":0, "zPos":0, "Status":"full",
+                     "LastUpdate":19i64, "InhabitedTime":i64::MAX});
+        let b = nbt!({"DataVersion":1343, "Level":{"xPos":1, "zPos":0,
+                     "LastUpdate":-2, "InhabitedTime":i64::MIN}});
+        let file = region(&s.world, Region(0, 0), &[(0, a), (1, b)])?;
+        let before = fs::read(&file)?;
+        let mut part = Selection::default();
+        part.set(0, 0, true);
+        assert_eq!(
+            s.total("InhabitedTime", Some(&part), 0)?,
+            i128::from(i64::MAX)
+        );
+        assert!(!s.db.exists());
+        assert_eq!(s.total(first, None, 0)?, expected);
+        let hit = s.compare("xPos = 0 AND Status = full AND InhabitedTime > 0", None, 1)?;
+        assert!(hit.contains(0, 0) && !hit.contains(1, 0));
+        assert_eq!(s.total("InhabitedTime", None, 1)?, -1);
+        assert_eq!(
+            s.total("InhabitedTime", Some(&part), 1)?,
+            i128::from(i64::MAX)
+        );
+        assert_eq!(fs::read(&file)?, before);
+    }
+    Ok(())
+}
+
+#[test]
+fn small_sums_reuse_only_requested_regions_across_a_file_swap() -> Result<()> {
+    let s = Session::new()?;
+    for x in -8..8 {
+        region(
+            &s.world,
+            Region(x, 0),
+            &[(0, chunk(32 * x, 0)), (1, chunk(32 * x + 1, 0))],
+        )?;
+    }
+    assert_eq!(s.total("InhabitedTime", None, 0)?, 3200);
+    let mut selected = Selection::default();
+    selected.set(-256, 0, true);
+    selected.set(225, 0, true);
+    assert_eq!(s.total("InhabitedTime", Some(&selected), 2)?, 200);
+
+    let old = s.world.join("region/r.-8.0.mca");
+    let replacement = region(
+        &s.temp.path().join("new"),
+        Region(-8, 0),
+        &[
+            (
+                0,
+                nbt!({"DataVersion":3465, "xPos":-256, "zPos":0, "InhabitedTime":-22i64}),
+            ),
+            (1, chunk(-255, 0)),
+        ],
+    )?;
+    fs::rename(replacement, old)?;
+    // A row for one selected chunk cannot stand in for the other one.
+    assert_eq!(s.total("InhabitedTime", Some(&selected), 1)?, 78);
+    selected.inverted = true;
+    assert_eq!(s.total("InhabitedTime", Some(&selected), 15)?, 3000);
+    assert_eq!(s.total("InhabitedTime", None, 15)?, 3078);
+    assert_eq!(s.total("InhabitedTime", None, 16)?, 3078);
+    Ok(())
+}
+
+#[test]
+fn totals_honor_overlay_types_and_leave_filter_errors_visible() -> Result<()> {
+    let s = Session::new()?;
+    let wrong = nbt!({"DataVersion":"mod", "Level":{"xPos":1, "zPos":0, "InhabitedTime":5i64}});
+    region(&s.world, Region(0, 0), &[(0, chunk(0, 0)), (1, wrong)])?;
+    let sum = || {
+        s.cli("sum")
+            .args(["--overlay-type", "InhabitedTime"])
+            .output()
+    };
+    assert!(!sum()?.status.success());
+    assert!(!s.db.exists());
+    s.compare("xPos = 1", None, 0)?;
+    assert!(!sum()?.status.success());
+
+    let s = Session::new()?;
+    let bad_stage = nbt!({"DataVersion":3465, "xPos":1, "zPos":0, "Status":7, "InhabitedTime":12});
+    region(&s.world, Region(0, 0), &[(0, chunk(0, 0)), (1, bad_stage)])?;
+    assert_eq!(s.total("InhabitedTime", None, 0)?, 112);
+    assert_eq!(s.total("InhabitedTime", None, 1)?, 112);
+    let output = s.temp.path().join("invalid.csv");
+    let failed = s
+        .cli("select")
+        .args(["-q", "xPos = 1", "-o"])
+        .arg(&output)
+        .output()?;
+    assert!(!failed.status.success() && !output.exists());
+    Ok(())
+}
+
+#[test]
+fn sums_reread_exceptions_and_recover_from_old_or_damaged_columns() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let s = Session::new()?;
+    let dir = s.world.join("region");
+    fs::create_dir_all(&dir)?;
+    let mut writer = Writer::create(&dir.join("r.0.0.mca"))?;
+    writer.push(0, 3, &encode(&fastnbt::to_bytes(&chunk(0, 0))?)?)?;
+    writer.push(1, 3, &encode(&fastnbt::to_bytes(&chunk(-7, 0))?)?)?;
+    writer.push(2, 3, &[0, 0, 0, 1, 131])?;
+    writer.finish()?;
+    let external = dir.join("c.2.0.mcc");
+    fs::write(&external, fastnbt::to_bytes(&chunk(2, 0))?)?;
+    assert!(s.compare("xPos = -7", None, 0)?.contains(1, 0));
+    assert_eq!(s.total("InhabitedTime", None, 1)?, 300);
+    let changed = nbt!({"DataVersion":3465, "xPos":2, "zPos":0, "InhabitedTime":7i64});
+    fs::write(&external, fastnbt::to_bytes(&changed)?)?;
+    assert_eq!(s.total("InhabitedTime", None, 1)?, 207);
+    let db = Connection::open(&s.db)?;
+    let (token, mut blob): (Vec<u8>, Vec<u8>) =
+        db.query_row("SELECT token,activity FROM coordinate_checks", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+    let old = Sha256::new()
+        .chain_update(b"inhabited-time-v1")
+        .chain_update(token)
+        .chain_update(&blob[32..])
+        .finalize();
+    blob[..32].copy_from_slice(&old);
+    for bytes in [blob, vec![0]] {
+        db.execute("UPDATE coordinate_checks SET activity=?1", [bytes])?;
+        assert_eq!(s.total("InhabitedTime", None, 0)?, 207);
+        assert_eq!(s.total("InhabitedTime", None, 1)?, 207);
+    }
+    fs::write(&external, b"broken")?;
+    let mut limit = Selection::default();
+    limit.set(0, 0, true);
+    limit.set(1, 0, true);
+    assert_eq!(s.total("InhabitedTime", Some(&limit), 1)?, 200);
+    assert!(
+        !s.cli("sum")
+            .args(["--overlay-type", "InhabitedTime"])
+            .output()?
+            .status
+            .success()
+    );
+    Ok(())
 }
 
 #[test]
