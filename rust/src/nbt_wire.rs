@@ -23,6 +23,9 @@ pub(crate) use terrain_position::move_plain_terrain;
 #[path = "terrain_actors.rs"]
 mod terrain_actors;
 pub(crate) use terrain_actors::skip_terrain_actors;
+#[path = "identity_patch.rs"]
+mod identity_patch;
+pub(crate) use identity_patch::{ACTOR_REFERENCES, patch_identities};
 #[path = "array_payload.rs"]
 mod array_payload;
 pub(crate) use array_payload::array_payload;

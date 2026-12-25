@@ -5,7 +5,7 @@
 use super::{Mapping, Tags, Transfer, entities};
 use crate::{
     entity_lists::Entries,
-    nbt_wire::{skip_terrain_actors, uuid},
+    nbt_wire::{ACTOR_REFERENCES, patch_identities, skip_terrain_actors, uuid},
     operations::{WriteProgress, maybe_open},
     sections::{self, Sections},
     selection::{Mask, Region, Selection},
@@ -174,12 +174,16 @@ impl Transfer<'_> {
         }
     }
 
-    pub(crate) fn remap_identities(&self, payload: &[u8]) -> Result<Option<Vec<u8>>> {
-        let mut root: Value = fastnbt::from_bytes(payload)?;
-        if self.copies.update(sections::body(&mut root)?)? {
-            return Ok(Some(crate::nbt_wire::encode(&root, payload)?));
+    pub(crate) fn remap_identities(&self, payload: &mut Vec<u8>) -> Result<bool> {
+        if let Some(changed) = patch_identities(payload, &self.copies.replacements)? {
+            return Ok(changed);
         }
-        Ok(None)
+        let mut root: Value = fastnbt::from_bytes(payload)?;
+        if !self.copies.update(sections::body(&mut root)?)? {
+            return Ok(false);
+        }
+        *payload = crate::nbt_wire::encode(&root, payload)?;
+        Ok(true)
     }
 }
 
@@ -249,6 +253,7 @@ struct Remap<'a> {
 }
 
 impl Remap<'_> {
+    // New nested references must also trigger fallback in identity_patch.
     fn actor(&mut self, t: &mut Tags, depth: usize) -> Result<()> {
         ensure!(
             depth < super::entities::MAX_DEPTH,
@@ -257,23 +262,7 @@ impl Remap<'_> {
         self.listener(t)?;
         self.combat_targets(t);
         self.pair(t, "UUIDMost", "UUIDLeast");
-        for key in [
-            "UUID",
-            "Owner",
-            "OwnerUUID",
-            "owner",
-            "Thrower",
-            "thrower",
-            "AngryAt",
-            "angry_at",
-            "LoveCause",
-            "love_cause",
-            "HurtBy",
-            "ConversionPlayer",
-            "Target",
-            "Leash",
-            "leash",
-        ] {
+        for key in ACTOR_REFERENCES {
             if let Some(value) = t.get_mut(key) {
                 self.reference(value);
             }
@@ -329,7 +318,7 @@ impl Remap<'_> {
     }
 
     fn block_entity(&mut self, t: &mut Tags) -> Result<()> {
-        // Keep the zero-offset probe in terrain_actors in sync with these keys.
+        // Keep terrain_actors and identity_patch in sync with these keys.
         match entities::id(t) {
             "creaking_heart" => self.saved_target(t, "creaking"),
             "conduit" => {
@@ -394,5 +383,60 @@ impl Remap<'_> {
             Value::String(text) => *text = new.to_string(),
             _ => unreachable!(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fastnbt::nbt;
+
+    #[test]
+    fn direct_patches_match_the_full_remapper() -> Result<()> {
+        let old = nbt!([I;-7,2,-3,4]);
+        let new = nbt!([I;32,-1,78,-97]);
+        let mut plan = Plan::default();
+        plan.replacements
+            .insert(uuid(&old).unwrap(), uuid(&new).unwrap());
+        for kind in ["", "minecraft:drowned", "creaking", "mod:creaking"] {
+            let mut actor = nbt!({
+                "id": kind,
+                "last_hurt_by_mob": old.clone(),
+                "last_hurt_by_player": old.clone(),
+                "ticks_since_last_hurt_by_mob": 17,
+                "Items": [{"UUID":old.clone()}]
+            });
+            for (i, name) in ACTOR_REFERENCES.iter().enumerate() {
+                sections::body(&mut actor)?.insert(
+                    (*name).into(),
+                    if i % 3 == 1 {
+                        nbt!([I;0,0,0,1])
+                    } else {
+                        old.clone()
+                    },
+                );
+            }
+            let blocks = nbt!([
+                {"id":"minecraft:conduit","Target":old.clone()},
+                {"id":"creaking_heart","creaking":old.clone()},
+                {"id":"mod:conduit","Target":old.clone()},
+                {"id":"other","creaking":old.clone()},
+                {"id":"minecraft:chest","Items":[{"Target":old.clone()}]}
+            ]);
+            for mut doc in [
+                nbt!({"Entities":[actor.clone()], "block_entities":blocks.clone()}),
+                nbt!({"entities":[actor], "TileEntities":blocks}),
+                nbt!({"block_entities":[{"id":"mod:creaking_heart","creaking":old.clone()}]}),
+            ] {
+                let mut input = fastnbt::to_bytes(&doc)?;
+                let changed = plan.update(sections::body(&mut doc)?)?;
+                assert_eq!(
+                    patch_identities(&mut input, &plan.replacements)?,
+                    Some(changed)
+                );
+                assert_eq!(fastnbt::from_bytes::<Value>(&input)?, doc);
+            }
+        }
+        Ok(())
     }
 }

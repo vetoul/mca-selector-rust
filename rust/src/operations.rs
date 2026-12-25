@@ -425,13 +425,10 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
                     transfer,
                 )?;
                 new_record = true;
-            } else if update_ids
-                && let Some(rewritten) = transfer
+            } else if update_ids {
+                new_record = transfer
                     .context("missing entity identity plan")?
-                    .remap_identities(&nbt)?
-            {
-                nbt = rewritten;
-                new_record = true;
+                    .remap_identities(&mut nbt)?;
             }
             if let Some(plan) = links {
                 new_record |= plan.apply(destination, &mut nbt)?;
