@@ -332,32 +332,23 @@ impl Checks {
 
     /// Only CSV queries may derive header occupancy from a previous scan.
     /// Edits and ordinary world opens always read the actual region headers.
-    pub(super) fn for_csv(
-        files: WorldFiles,
-        query: &Query,
-    ) -> anyhow::Result<(World, Option<Self>)> {
-        let mut checks = cache_root().and_then(|parent| {
-            Self::prepare(
-                &files.base,
-                &files.root,
-                &files.layers,
-                &files.revision,
-                query,
-                &parent,
-            )
-        });
-        let verified = checks
-            .as_ref()
-            .and_then(|cache| cache.read(&files.revision, None, query.needs.activity).ok())
+    pub(super) fn for_csv(files: &WorldFiles, query: &Query) -> Option<Self> {
+        let mut checks = Self::prepare(
+            &files.base,
+            &files.root,
+            &files.layers,
+            &files.revision,
+            query,
+            &cache_root()?,
+        )?;
+        checks.known = checks
+            .read(&files.revision, None, query.needs.activity)
             .unwrap_or_default();
-        let world = files.index_with(|| Ok(()), || {}, |pos| verified.occupancy(pos))?;
-        if let Some(cache) = &mut checks {
-            cache.known = Verified {
-                sparse: HashMap::new(),
-                ..verified
-            };
-        }
-        Ok((world, checks))
+        Some(checks)
+    }
+
+    pub(super) fn occupancy(&self, pos: Region) -> Option<Mask> {
+        self.known.occupancy(pos)
     }
 
     // A complete scan already decodes activity while checking the layout.

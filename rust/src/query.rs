@@ -10,7 +10,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::Value;
-use rayon::prelude::*;
+use scan::{ScanInput, ScanWorld};
 use std::sync::Arc;
 use std::{
     collections::HashSet,
@@ -97,6 +97,9 @@ mod palettes;
 mod positions;
 pub use positions::{CoordinateQuery, CsvQuery};
 
+#[path = "query_scan.rs"]
+mod scan;
+
 #[path = "query_layers.rs"]
 mod layers;
 
@@ -170,6 +173,7 @@ struct Needs {
     stored_axes: bool,
     activity: bool,
     surrounded: Option<bool>,
+    neighbors: bool,
     timestamps: bool,
     method: bool,
     layer_methods: bool,
@@ -195,6 +199,15 @@ enum Payload {
 }
 
 impl Needs {
+    fn metadata_only(&self) -> bool {
+        self.fields
+            && !self.timestamps
+            && !self.method
+            && !self.starts
+            && !self.references
+            && self.payload() == Payload::None
+    }
+
     fn payload(&self) -> Payload {
         if self.script {
             return Payload::Full;
@@ -485,6 +498,7 @@ fn list(v: Option<&Value>) -> &[Value] {
         _ => &[],
     }
 }
+
 struct Record<'a> {
     x: i32,
     z: i32,
@@ -501,10 +515,10 @@ struct Record<'a> {
     starts: Vec<String>,
     legacy_blocks: Option<crate::legacy::Palette>,
     legacy_biomes: Option<biomes::Ids>,
-    world: &'a World,
+    world: ScanWorld<'a>,
 }
 impl<'a> Record<'a> {
-    fn empty(world: &'a World, x: i32, z: i32) -> Self {
+    fn empty(world: ScanWorld<'a>, x: i32, z: i32) -> Self {
         Self {
             x,
             z,
@@ -618,7 +632,7 @@ impl<'a> Record<'a> {
                 }) {
                     return Some(9);
                 }
-                border::missing_neighbors(&self.world.regions, self.x, self.z)
+                border::missing_neighbors(self.world.neighbors(), self.x, self.z)
             }
             _ => unreachable!(),
         })
@@ -886,6 +900,7 @@ impl Expr {
             }
             Self::Test(Phase::Metadata, t) => {
                 n.fields = true;
+                n.neighbors |= matches!(t, Test::Number(name, ..) if name == "border");
                 n.activity |= matches!(t, Test::Number(name, ..) if name == "inhabitedtime");
                 n.stored_axes |=
                     matches!(t, Test::Number(name, ..) if matches!(name.as_str(), "xpos" | "zpos"));
@@ -960,7 +975,7 @@ impl Query {
     fn from_expr(expr: Expr) -> Result<Self> {
         let mut needs = Needs::default();
         expr.needs(&mut needs);
-        if needs.fields && !needs.script {
+        if needs.neighbors && !needs.script {
             needs.surrounded = border::surrounded_result(&expr)?;
         }
         Ok(Self { expr, needs })
@@ -1008,44 +1023,65 @@ impl Query {
         capture: Option<&index::Capture>,
         cache_root: Option<&Path>,
     ) -> Result<Selection> {
-        self.run_checked(world, limit, all_slots, progress, capture, || {
+        Self::check_cancelled(progress)?;
+        let n = &self.needs;
+        let checks = if n.metadata_only()
+            || ((n.stored_axes || n.activity) && !n.script && !n.layer_methods)
+        {
             cache_root.and_then(|parent| coordinates::Checks::open(world, self, parent))
-        })
+        } else {
+            None
+        };
+        let selected = self.run_checked(
+            ScanInput::Indexed(world),
+            limit,
+            all_slots,
+            progress,
+            capture,
+            checks.as_ref(),
+        )?;
+        if checks.is_some() {
+            Self::publish_checks(world, progress, checks)?;
+        }
+        Ok(selected)
+    }
+
+    fn publish_checks(
+        world: &World,
+        progress: Option<&Progress>,
+        checks: Option<coordinates::Checks>,
+    ) -> Result<()> {
+        world.check_revision_while(|| Self::check_cancelled(progress))?;
+        Self::check_cancelled(progress)?;
+        if let Some(cache) = checks {
+            let _ = cache.save(world);
+        }
+        Ok(())
+    }
+
+    fn check_cancelled(progress: Option<&Progress>) -> Result<()> {
+        ensure!(
+            !progress.is_some_and(Progress::cancelled),
+            "Filter cancelled"
+        );
+        Ok(())
     }
 
     fn run_checked(
         &self,
-        world: &World,
+        input: ScanInput<'_>,
         limit: Option<&Selection>,
         all_slots: bool,
         progress: Option<&Progress>,
         capture: Option<&index::Capture>,
-        open_checks: impl FnOnce() -> Option<coordinates::Checks>,
+        coordinates: Option<&coordinates::Checks>,
     ) -> Result<Selection> {
-        let check = || -> Result<()> {
-            ensure!(
-                !progress.is_some_and(Progress::cancelled),
-                "Filter cancelled"
-            );
-            Ok(())
-        };
+        let check = || Self::check_cancelled(progress);
         check()?;
         let payload = self.needs.payload();
         let n = &self.needs;
-        let metadata = n.fields
-            && !n.timestamps
-            && !n.method
-            && !n.starts
-            && !n.references
-            && payload == Payload::None;
-        // Scripts can have side effects. Layer-wide compression predicates
-        // must still validate entity and POI headers before reading terrain.
-        let coordinates =
-            if metadata || ((n.stored_axes || n.activity) && !n.script && !n.layer_methods) {
-                open_checks()
-            } else {
-                None
-            };
+        let metadata = n.metadata_only();
+        let world = input.view();
         let projection = palettes::Projection::for_query(self);
         let extra = if all_slots
             && (self.needs.positions
@@ -1055,12 +1091,13 @@ impl Query {
         } else {
             Default::default()
         };
-        let hits = world
-            .regions
-            .par_iter()
-            .map(|(&pos, &mask)| (pos, mask))
-            .chain(extra.par_iter().map(|&pos| (pos, Mask::default())))
-            .map(|(pos, mask)| -> Result<_> {
+        input.select(
+            extra,
+            limit,
+            !n.timestamps && !n.positions,
+            coordinates,
+            progress,
+            |pos, mask, opened| {
                 check()?;
                 let within = limit.map_or(Mask::FULL, |l| l.mask(pos));
                 let within = if all_slots {
@@ -1081,7 +1118,7 @@ impl Query {
                     && !mask.is_empty()
                 {
                     let resolved =
-                        border::surrounded(&world.regions, pos, &mask).intersect(undecided);
+                        border::surrounded(world.neighbors(), pos, &mask).intersect(undecided);
                     if !resolved.is_empty() {
                         if matches {
                             selected = selected.union(resolved);
@@ -1095,7 +1132,7 @@ impl Query {
                     }
                 }
                 if undecided.is_empty() {
-                    return Ok((pos, selected));
+                    return Ok(selected);
                 }
                 // Only standalone scripts can declare this callback. An inline
                 // Custom clause is never allowed to suppress other OR branches.
@@ -1103,7 +1140,7 @@ impl Query {
                     && !mask.intersect(within).is_empty()
                     && !program.matches_region(pos)?
                 {
-                    return Ok((pos, selected));
+                    return Ok(selected);
                 }
                 let mut sidecar = layers::Sidecar::new(world, pos, "entities", &undecided);
                 let mut poi_file = layers::Sidecar::new(world, pos, "poi", &undecided);
@@ -1118,7 +1155,7 @@ impl Query {
                 let mut pending = mask.intersect(undecided);
                 let mut activity = None;
                 if !pending.is_empty()
-                    && let Some(cache) = &coordinates
+                    && let Some(cache) = coordinates
                     && (n.stored_axes || n.activity)
                     && let Some(result) = cache.narrow(pos, mask, pending, self, &mut capture)
                 {
@@ -1130,14 +1167,17 @@ impl Query {
                     activity = result.activity;
                 }
                 if pending.is_empty() {
-                    return Ok((pos, selected));
+                    return Ok(selected);
                 }
-                let mut file = Reader::open_for_scan(
-                    &world.layers.region,
-                    pos,
-                    &pending,
-                    pending == mask && !n.timestamps,
-                )?;
+                let mut file = match opened {
+                    Some(file) => file.reader(&pending),
+                    None => Reader::open_for_scan(
+                        &world.layers.region,
+                        pos,
+                        &pending,
+                        pending == mask && !n.timestamps,
+                    )?,
+                };
                 ensure!(file.mask == mask, "Region changed. Reload the world first.");
                 let (mut buf, mut nbt) = (Vec::new(), Vec::new());
                 let mut entity_nbt = Vec::new();
@@ -1153,9 +1193,7 @@ impl Query {
                 // Both scan paths read all fields before evaluating a payload.
                 // A hit from the cache or a partial selection can leave gaps.
                 let mut ticks = (check_axes
-                    && coordinates
-                        .as_ref()
-                        .is_some_and(|cache| cache.collect_activity(pos, n.activity)))
+                    && coordinates.is_some_and(|cache| cache.collect_activity(pos, n.activity)))
                 .then(|| Box::new([0i64; 1024]));
                 let mut observe = |i: usize, method, rec: &Record<'_>| {
                     if !check_axes {
@@ -1172,7 +1210,6 @@ impl Query {
                 };
                 if metadata {
                     let predicted = coordinates
-                        .as_ref()
                         .filter(|_| check_axes && capture.is_none())
                         .and_then(|cache| cache.aligned_coordinates(pos, mask, self));
                     if let Some(hits) = predicted {
@@ -1203,13 +1240,13 @@ impl Query {
                             );
                         }
                     }
-                    if check_axes && let Some(cache) = &coordinates {
+                    if check_axes && let Some(cache) = coordinates {
                         cache.remember(pos, &mask, &exceptions, ticks.as_deref());
                     }
                     if let (Some(index), Some(rows)) = (capture, values) {
                         selected = index.add(pos, mask, rows, check_axes && exceptions.is_empty());
                     }
-                    return Ok((pos, selected));
+                    return Ok(selected);
                 }
                 for i in file.scan_order(pending) {
                     check()?;
@@ -1347,31 +1384,14 @@ impl Query {
                         selected.set(i, self.test_record(rec)?);
                     }
                 }
-                if check_axes && let Some(cache) = &coordinates {
+                if check_axes && let Some(cache) = coordinates {
                     cache.remember(pos, &mask, &exceptions, ticks.as_deref());
                 }
                 if let (Some(index), Some(row)) = (capture, values) {
                     selected = index.add(pos, mask, row, check_axes && exceptions.is_empty());
                 }
-                Ok((pos, selected))
-            })
-            .inspect(|result| {
-                if result.is_ok()
-                    && let Some(state) = progress
-                {
-                    state.finish_region();
-                }
-            })
-            .collect::<Result<Vec<_>>>()?;
-        check()?;
-        if let Some(cache) = coordinates {
-            world.check_revision_while(check)?;
-            check()?;
-            let _ = cache.save(world);
-        }
-        Ok(Selection {
-            regions: hits.into_iter().filter(|(_, m)| !m.is_empty()).collect(),
-            inverted: false,
-        })
+                Ok(selected)
+            },
+        )
     }
 }

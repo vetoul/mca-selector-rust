@@ -127,12 +127,38 @@ impl CsvQuery {
                 Ok((selection, count, 0))
             }
             CsvPlan::Stored(query) => {
-                let files = crate::world::WorldFiles::resolve(path, dimension, paths, &|| Ok(()))?;
-                let (world, checks) = Checks::for_csv(files, query)?;
+                let check = || super::Query::check_cancelled(Some(progress));
+                let files = crate::world::WorldFiles::resolve(path, dimension, paths, &check)?;
+                let checks = Checks::for_csv(&files, query);
                 let reused = checks.as_ref().map_or(0, Checks::reused_headers);
-                let selected = query
-                    .run_checked(&world, limit, true, Some(progress), None, || checks)?
-                    .expand_within(radius, limit)?;
+                let (world, selected) = if query.needs.neighbors
+                    || reused == files.revision.regions("region").len()
+                {
+                    let world =
+                        files.index_with(check, || {}, |pos| checks.as_ref()?.occupancy(pos))?;
+                    let selected = query.run_checked(
+                        super::ScanInput::Indexed(&world),
+                        limit,
+                        true,
+                        Some(progress),
+                        None,
+                        checks.as_ref(),
+                    )?;
+                    (world, selected)
+                } else {
+                    let mut regions = Default::default();
+                    let selected = query.run_checked(
+                        super::ScanInput::Csv(&files, &mut regions),
+                        limit,
+                        true,
+                        Some(progress),
+                        None,
+                        checks.as_ref(),
+                    )?;
+                    (files.with_index(regions), selected)
+                };
+                super::Query::publish_checks(&world, Some(progress), checks)?;
+                let selected = selected.expand_within(radius, limit)?;
                 let present = world.count_selected(&selected);
                 Ok((selected, present, reused))
             }

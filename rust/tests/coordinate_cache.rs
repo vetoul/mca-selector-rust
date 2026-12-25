@@ -212,6 +212,87 @@ fn csv_never_reuses_a_region_changed_through_another_hard_link() -> Result<()> {
     Ok(())
 }
 
+fn neighborhood(s: &Session, pos: Region) -> Result<()> {
+    let mut entries = Vec::new();
+    for x in -2..=0 {
+        for z in 0..=2 {
+            let (region, slot) = Region::at(x, z);
+            if region == pos {
+                let value = nbt!({"DataVersion":3465,"xPos":x,"zPos":z,"InhabitedTime":100i64,"Status":"full"});
+                entries.push((slot, value));
+            }
+        }
+    }
+    region(&s.world, pos, &entries)?;
+    Ok(())
+}
+
+#[test]
+fn mixed_cached_and_new_headers_count_radius_across_a_region_edge() -> Result<()> {
+    let s = Session::new()?;
+    neighborhood(&s, Region(-1, 0))?;
+    let expr = "xPos = -1 AND zPos = 1";
+    let seed = s.compare(expr, None, 0)?;
+    neighborhood(&s, Region(0, 0))?;
+    // Both searches select one seed from the cached region, but the
+    // generated count must include its neighbor in the newly added file.
+    for reused in [1, 2] {
+        let path = s.temp.path().join(format!("radius-{reused}.csv"));
+        let result = s
+            .cli("select")
+            .args(["-d", "-q", expr, "--radius", "1", "-o"])
+            .arg(&path)
+            .output()?;
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(String::from_utf8(result.stdout)?.trim(), "5 chunks");
+        assert_eq!(Selection::load(&path)?, seed.expand(1)?);
+        s.assert_headers(reused)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn border_reads_neighbors_outside_the_limit_with_a_partially_cached_world() -> Result<()> {
+    let s = Session::new()?;
+    neighborhood(&s, Region(-1, 0))?;
+    let seed = s.compare("xPos = -1 AND zPos = 1", None, 0)?;
+    neighborhood(&s, Region(0, 0))?;
+    let actual = s.compare("InhabitedTime > 0 AND Border = 0", Some(&seed), 0)?;
+    s.assert_headers(1)?;
+    assert!(actual.contains(-1, 1));
+    assert_eq!(actual, seed);
+    Ok(())
+}
+
+#[test]
+fn excluded_regions_still_require_valid_headers_but_no_payloads() -> Result<()> {
+    let s = Session::new()?;
+    region(&s.world, Region(0, 0), &[(0, chunk(0, 0))])?;
+    let ignored = region(&s.world, Region(1, 0), &[(0, chunk(32, 0))])?;
+    let mut scope = Selection::default();
+    scope.set(0, 0, true);
+    let mut bytes = fs::read(&ignored)?;
+    bytes[8196] = 99;
+    fs::write(&ignored, &bytes)?;
+    assert_eq!(s.compare("xPos = 0", Some(&scope), 0)?, scope);
+    fs::write(&ignored, &bytes[..8191])?;
+    let out = s.temp.path().join("invalid.csv");
+    let cmd = s
+        .cli("select")
+        .args(["-q", "xPos = 0", "-s"])
+        .arg(s.temp.path().join("scope.csv"))
+        .arg("-o")
+        .arg(&out)
+        .output()?;
+    assert!(!cmd.status.success());
+    assert!(!out.exists());
+    Ok(())
+}
+
 #[test]
 fn changed_headers_are_reread_even_outside_the_requested_coordinates() -> Result<()> {
     let s = Session::new()?;

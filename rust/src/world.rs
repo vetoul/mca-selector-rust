@@ -371,40 +371,38 @@ impl WorldFiles {
         finish: impl Fn() + Sync,
         verified: impl Fn(Region) -> Option<Mask> + Sync,
     ) -> Result<World> {
-        let Self {
-            base,
-            dimension,
-            dimensions,
-            root,
-            layers,
-            revision,
-        } = self;
         check()?;
-        let positions = revision.terrain().collect::<Vec<_>>();
+        let positions = self.revision.terrain().collect::<Vec<_>>();
         let regions = positions
             .par_iter()
             .map(|&r| {
                 check()?;
                 let mask = match verified(r) {
                     Some(mask) => mask,
-                    None => Reader::occupancy(&layers.region, r)?,
+                    None => Reader::occupancy(&self.layers.region, r)?,
                 };
                 finish();
                 Ok((r, mask))
             })
             .collect::<Result<BTreeMap<_, _>>>()?;
-        let count = regions.values().map(|m| m.len() as u64).sum();
         check()?;
-        Ok(World {
-            base,
-            dimension,
-            dimensions,
-            root,
-            layers,
-            revision,
+        Ok(self.with_index(regions))
+    }
+
+    /// Only finish a world once all terrain headers have been validated.
+    pub(crate) fn with_index(self, regions: BTreeMap<Region, Mask>) -> World {
+        debug_assert_eq!(regions.len(), self.revision.terrain().len());
+        let count = regions.values().map(|m| m.len() as u64).sum();
+        World {
+            base: self.base,
+            dimension: self.dimension,
+            dimensions: self.dimensions,
+            root: self.root,
+            layers: self.layers,
+            revision: self.revision,
             regions,
             count,
-        })
+        }
     }
 
     pub(crate) fn resolve(

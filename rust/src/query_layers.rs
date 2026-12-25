@@ -1,19 +1,19 @@
 //! A Java selection CSV can include coordinates without terrain. Load the
 //! other Anvil layers lazily and share each reader with the terrain scan.
-use super::{Mask, Op, Phase, Reader, Record, Region, Test, World};
+use super::{Mask, Op, Phase, Reader, Record, Region, ScanWorld, Test};
 use anyhow::{Context, Result};
 use std::collections::BTreeSet;
 
-pub(super) fn extra_regions(world: &World) -> BTreeSet<Region> {
+pub(super) fn extra_regions(world: ScanWorld<'_>) -> BTreeSet<Region> {
     world
         .revision
         .sidecar_regions()
-        .filter(|r| !world.regions.contains_key(r))
+        .filter(|r| !world.revision.has_region("region", *r))
         .collect()
 }
 
 pub(super) struct Sidecar<'a> {
-    world: &'a World,
+    world: ScanWorld<'a>,
     region: Region,
     name: &'static str,
     within: &'a Mask,
@@ -22,7 +22,7 @@ pub(super) struct Sidecar<'a> {
 
 impl<'a> Sidecar<'a> {
     pub(super) fn new(
-        world: &'a World,
+        world: ScanWorld<'a>,
         region: Region,
         name: &'static str,
         within: &'a Mask,

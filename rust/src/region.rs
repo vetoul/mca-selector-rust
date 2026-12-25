@@ -133,6 +133,58 @@ pub(crate) enum Timestamps<'a> {
     Set(&'a Mask, u32),
 }
 
+/// A validated location table and its original handle. Delay buffer planning
+/// until the query knows which occupied slots still require payloads.
+pub(crate) struct ScanFile {
+    pos: Region,
+    path: PathBuf,
+    file: File,
+    header: Header,
+}
+
+impl ScanFile {
+    pub(crate) fn open(dir: &Path, pos: Region, sequential: bool) -> Result<Self> {
+        let path = dir.join(pos.name());
+        let (file, header) = Reader::read_header(&path, sequential)
+            .with_context(|| format!("reading {}", path.display()))?;
+        Ok(Self {
+            pos,
+            path,
+            file,
+            header,
+        })
+    }
+
+    pub(crate) fn mask(&self) -> Mask {
+        self.header.mask
+    }
+
+    pub(crate) fn reader(self, within: &Mask) -> Reader {
+        let Self {
+            pos,
+            path,
+            file,
+            mut header,
+        } = self;
+        let capacity = header.plan_reads(within);
+        let file = WindowedFile {
+            file,
+            limit: capacity,
+        };
+        let Header { mask, slots, order } = header;
+        Reader {
+            pos,
+            path,
+            mask,
+            slots,
+            order,
+            file: std::io::BufReader::with_capacity(capacity, file),
+            cursor: 8192,
+            decoder: Inflate::default(),
+        }
+    }
+}
+
 impl Reader {
     pub fn open(dir: &Path, pos: Region) -> Result<Self> {
         Self::open_for_scan(dir, pos, &Mask::FULL, false)
@@ -153,25 +205,7 @@ impl Reader {
         within: &Mask,
         sequential: bool,
     ) -> Result<Self> {
-        let path = dir.join(pos.name());
-        let (file, mut header) = Self::read_header(&path, sequential)
-            .with_context(|| format!("reading {}", path.display()))?;
-        let capacity = header.plan_reads(within);
-        let file = WindowedFile {
-            file,
-            limit: capacity,
-        };
-        let Header { mask, slots, order } = header;
-        Ok(Self {
-            pos,
-            path,
-            mask,
-            slots,
-            order,
-            file: std::io::BufReader::with_capacity(capacity, file),
-            cursor: 8192,
-            decoder: Inflate::default(),
-        })
+        Ok(ScanFile::open(dir, pos, sequential)?.reader(within))
     }
 
     fn read_header(path: &Path, sequential: bool) -> Result<(File, Header)> {
