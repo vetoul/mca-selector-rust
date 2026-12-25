@@ -2,7 +2,11 @@
 use super::{Connection, LIMIT, OpenFlags, Path, PathBuf, Result, TransactionBehavior, file};
 use crate::jobs::ScriptTarget;
 use anyhow::{Context, ensure};
-use std::time::Duration;
+use mca_selector::groovy::ScriptHistory;
+use std::{
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 fn kind(target: ScriptTarget) -> &'static str {
     match target {
@@ -16,32 +20,82 @@ pub(crate) fn list(target: ScriptTarget) -> Result<Vec<PathBuf>> {
     load(&file()?, target)
 }
 
+// A live Groovy map checks the generation when it redraws. Never open
+// SQLite from a frame callback, or consult a script path on disk.
+static REVISION: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn revision() -> u64 {
+    REVISION.load(Ordering::Acquire)
+}
+
 pub(crate) fn record(target: ScriptTarget, path: &Path) -> Result<()> {
-    update(&file()?, target, Some(path))
+    update(&file()?, target, Some(path))?;
+    REVISION.fetch_add(1, Ordering::Release);
+    Ok(())
 }
 
 pub(crate) fn clear(target: ScriptTarget) -> Result<()> {
-    update(&file()?, target, None)
+    update(&file()?, target, None)?;
+    REVISION.fetch_add(1, Ordering::Release);
+    Ok(())
 }
 
-fn load(db: &Path, target: ScriptTarget) -> Result<Vec<PathBuf>> {
-    if !db.try_exists()? {
-        return Ok(Vec::new());
+fn open(path: &Path) -> Result<Option<Connection>> {
+    if !path.try_exists()? {
+        return Ok(None);
     }
-    let db = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    if !super::table(&db, "recent_scripts")? {
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.busy_timeout(Duration::from_millis(100))?;
+    Ok(super::table(&db, "recent_scripts")?.then_some(db))
+}
+
+fn load(path: &Path, target: ScriptTarget) -> Result<Vec<PathBuf>> {
+    let Some(db) = open(path)? else {
         return Ok(Vec::new());
-    }
+    };
+    Ok(entries(&db, target)?
+        .into_iter()
+        .map(|(_, path)| path)
+        .collect())
+}
+
+pub(crate) fn snapshot() -> Result<ScriptHistory> {
+    read_history(&file()?)
+}
+
+fn read_history(path: &Path) -> Result<ScriptHistory> {
+    let revision = revision();
+    let Some(mut db) = open(path)? else {
+        return Ok(ScriptHistory {
+            revision,
+            ..Default::default()
+        });
+    };
+    let tx = db.transaction()?;
+    let history = ScriptHistory {
+        revision,
+        filter: entries(&tx, ScriptTarget::Filter)?,
+        change: entries(&tx, ScriptTarget::Change)?,
+        overlay: entries(&tx, ScriptTarget::Overlay)?,
+    };
+    tx.commit()?;
+    Ok(history)
+}
+
+fn entries(db: &Connection, target: ScriptTarget) -> Result<Vec<(i64, PathBuf)>> {
     let mut q = db.prepare(
-        "SELECT path FROM recent_scripts WHERE kind=?1
+        "SELECT id, path FROM recent_scripts WHERE kind=?1
         AND length(CAST(path AS BLOB)) BETWEEN 1 AND 131072 ORDER BY id DESC LIMIT ?2",
     )?;
-    let rows = q.query_map((kind(target), LIMIT as i64), |r| r.get::<_, String>(0))?;
+    let mut rows = q.query((kind(target), LIMIT as i64))?;
     let mut paths = Vec::new();
-    for row in rows {
-        let path = PathBuf::from(row?);
-        if path.is_absolute() && path.file_name().is_some() {
-            paths.push(path);
+    while let Some(row) = rows.next()? {
+        let path = row.get_ref(1)?.as_str()?;
+        if !path.contains('\0')
+            && Path::new(path).is_absolute()
+            && Path::new(path).file_name().is_some()
+        {
+            paths.push((row.get(0)?, PathBuf::from(path)));
         }
     }
     Ok(paths)
@@ -63,9 +117,13 @@ fn update(db: &Path, target: ScriptTarget, path: Option<&Path>) -> Result<()> {
     if let Some(path) = path {
         ensure!(path.is_absolute(), "Expected an absolute script path");
         let text = path.to_str().context("Script path is not Unicode")?;
+        // Java keys RecentFiles by epoch milliseconds. Keep pre-existing
+        // sequence numbers and break ties if two opens share a clock tick.
+        let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())?;
         tx.execute(
-            "INSERT OR REPLACE INTO recent_scripts(kind,path) VALUES(?1,?2)",
-            (key, text),
+            "INSERT OR REPLACE INTO recent_scripts(id,kind,path)
+             SELECT max(?3, coalesce(max(id)+1, ?3)), ?1, ?2 FROM recent_scripts",
+            (key, text, now),
         )?;
         tx.execute(
             "DELETE FROM recent_scripts WHERE kind=?1 AND id NOT IN
@@ -83,6 +141,55 @@ fn update(db: &Path, target: ScriptTarget, path: Option<&Path>) -> Result<()> {
 mod tests {
     use super::*;
     use ScriptTarget::{Change, Filter, Overlay};
+
+    #[test]
+    fn script_history_keeps_old_keys_and_does_not_open_script_paths() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let db = temp.path().join("recent.sqlite");
+        let old = temp.path().join("missing/old.groovy");
+        let new = temp.path().join("missing/雪 山 $script.groovy");
+        assert!(read_history(&db)?.filter.is_empty());
+        assert!(!db.exists());
+        let conn = Connection::open(&db)?;
+        conn.execute_batch(
+            "CREATE TABLE recent_scripts(
+                id INTEGER PRIMARY KEY, kind TEXT NOT NULL, path TEXT NOT NULL,
+                UNIQUE(kind, path)) STRICT;",
+        )?;
+        conn.execute(
+            "INSERT INTO recent_scripts VALUES(1,'filter',?1),(2,'filter','relative.groovy')",
+            [old.to_str().unwrap()],
+        )?;
+        let before = std::fs::read(&db)?;
+        assert_eq!(read_history(&db)?.filter, [(1, old.clone())]);
+        assert_eq!(std::fs::read(&db)?, before);
+        update(&db, Filter, Some(&new))?;
+        update(&db, Change, Some(&old))?;
+        update(&db, Overlay, Some(&new))?;
+        let approved = read_history(&db)?;
+        assert_eq!(approved.filter.len(), 2);
+        assert_eq!(approved.filter[0].1, new);
+        assert!(approved.filter[0].0 > 1_000_000_000_000);
+        assert_eq!(approved.filter[1], (1, old.clone()));
+        assert!(approved.change[0].0 > approved.filter[0].0);
+        assert_eq!(approved.change[0].1, old);
+        assert_eq!(approved.overlay[0].1, new);
+
+        // Simulate a clock rollback. A later open must still sort first.
+        let future = approved.overlay[0].0 + 86_400_000;
+        conn.execute(
+            "UPDATE recent_scripts SET id=?1 WHERE kind='overlay'",
+            [future],
+        )?;
+        update(&db, Filter, Some(&old))?;
+        update(&db, Change, None)?;
+        let next = read_history(&db)?;
+        assert_eq!(next.filter[0], (future + 1, old));
+        assert!(next.change.is_empty());
+        assert_eq!(approved.change.len(), 1);
+        assert!(!new.parent().unwrap().exists());
+        Ok(())
+    }
 
     #[test]
     fn history_is_bounded_independent_and_does_not_visit_saved_paths() -> Result<()> {

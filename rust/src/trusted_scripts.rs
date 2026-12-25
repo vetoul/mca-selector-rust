@@ -21,6 +21,8 @@ const SUM: &str = "Sum with Groovy…";
 const CHOOSE: &str = "Choose the MCA Selector 2.9 JAR";
 const WARNING: &str = "The JAR and script can access your files and network. Run only if you trust both. Cancelling cannot undo their actions.";
 const ONCE: &str = "Run once";
+const RECENT_PATHS: &str = "Recent script paths…";
+const SHARE_PATHS: &str = "This run will share recent script paths and last-use times. The editor will not open those files.";
 const MAP: &str = "Map with Groovy…";
 const NOTICE: &str = "Java stays active for this map. Panning, sums and PNG exports can run the script again. Use Stop Groovy to end the session.";
 const START: &str = "Start Groovy";
@@ -145,6 +147,26 @@ impl Request {
         if offered.is_some() {
             buttons.push(PromptButton::new(tr(drafts::WITH_DRAFTS)));
         }
+        let history_button = if let Some(history) = self
+            .display
+            .desktop
+            .as_ref()
+            .and_then(|s| s.history.as_ref())
+        {
+            description.push_str(&format!("\n\n{}", tr(SHARE_PATHS)));
+            for (label, count) in [
+                ("Filter chunks", history.filter.len()),
+                ("Edit fields", history.change.len()),
+                ("Overlay", history.overlay.len()),
+            ] {
+                description.push_str(&format!("\n{} · {count}", tr(label)));
+            }
+            None
+        } else {
+            let index = buttons.len();
+            buttons.push(PromptButton::new(tr(RECENT_PATHS)));
+            Some(index)
+        };
         let answer = win.prompt(
             PromptLevel::Warning,
             &self.run.title(),
@@ -161,6 +183,32 @@ impl Request {
                         return;
                     };
                     settings.shared = offered;
+                }
+                Ok(i) if history_button == Some(i) => {
+                    // This button only requests a preview. No JVM can start
+                    // until the user confirms the specific snapshot.
+                    let history = cx
+                        .background_executor()
+                        .spawn(async { crate::recent::scripts::snapshot() })
+                        .await;
+                    let _ = this.update_in(cx, |studio, win, cx| {
+                        if !request.current(studio) {
+                            return;
+                        }
+                        match history {
+                            Ok(history) => {
+                                if let Some(settings) = &mut request.display.desktop {
+                                    settings.history = Some(Arc::new(history));
+                                    request.confirm(jar, studio, win, cx);
+                                }
+                            }
+                            Err(error) => {
+                                studio.view_error(error);
+                                cx.notify();
+                            }
+                        }
+                    });
+                    return;
                 }
                 _ => return,
             }

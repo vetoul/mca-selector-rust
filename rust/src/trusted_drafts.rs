@@ -88,6 +88,15 @@ impl Studio {
             };
             settings.shared = Some(shared.clone());
         }
+        if let Some(history) = approved.desktop.as_ref().and_then(|s| s.history.as_ref()) {
+            if history.revision != crate::recent::scripts::revision() {
+                return false;
+            }
+            let Some(settings) = &mut current.desktop else {
+                return false;
+            };
+            settings.history = Some(history.clone());
+        }
         current == *approved
     }
 }

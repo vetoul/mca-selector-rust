@@ -51,6 +51,8 @@ fn every_language_has_a_trust_warning_and_explicit_commands() {
             NOTICE,
             drafts::WITH_DRAFTS,
             drafts::EXPLAIN,
+            RECENT_PATHS,
+            SHARE_PATHS,
         ] {
             assert_eq!(tr(key) == key, i == 0, "{} {key}", lang.code);
         }
@@ -350,6 +352,9 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
         def global = net.querz.mcaselector.config.ConfigProvider.GLOBAL
         assert global.processThreads == 6 && global.writeThreads == 3
         assert global.getDebug()
+        assert global.getRecentFilterScripts().isEmpty()
+        assert global.getRecentChangeScripts().isEmpty()
+        assert global.getRecentOverlayScripts().isEmpty()
         def editors = [global.filterScript, global.changeScript, global.overlayScript]
         def active = editors.findAll { !it.text().isEmpty() }
         assert active.size() == 1

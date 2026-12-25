@@ -195,6 +195,19 @@ final class McaSelectorBridge {
         gate = mode != 'get' && callback('matchesRegion', Integer, Integer)
     }
 
+    // Populate the original sorted maps before script initialization. Calling
+    // addRecentFile here would collapse paths received in the same millisecond.
+    private void readRecent(Map<Long, File> files) {
+        int count = input.readUnsignedByte()
+        for (int i = 0; i < count; i++) {
+            long key = input.readLong()
+            File file = directory()
+            if (file == null || files.put(key, file) != null) {
+                throw new IOException('Invalid recent script entry')
+            }
+        }
+    }
+
     private GlobalConfig.TempScript draft() {
         return new GlobalConfig.TempScript(directory(), input.readBoolean(), text())
     }
@@ -233,6 +246,10 @@ final class McaSelectorBridge {
             file = directory()
             saved = input.readBoolean()
             readDrafts()
+            def history = ConfigProvider.GLOBAL
+            readRecent(history.getRecentFilterScripts())
+            readRecent(history.getRecentChangeScripts())
+            readRecent(history.getRecentOverlayScripts())
         }
         String source = text()
         if (config == 2) {

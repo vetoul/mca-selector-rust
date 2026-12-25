@@ -53,6 +53,33 @@ fn only_disclosed_drafts_are_part_of_a_trusted_view(cx: &mut TestAppContext) {
 #[test]
 #[ignore = "requires a trusted local MCA Selector 2.9 JAR and Java"]
 fn desktop_approval_shares_drafts_only_for_one_requested_run() -> Result<()> {
+    use crate::recent::scripts as recent;
+    use ScriptTarget::{Change, Filter, Overlay as OverlayScript};
+
+    // Keep script history in an isolated child, even when run outside the
+    // optional-test harness. No existing databases are opened or cleared.
+    const CHILD: &str = "MCA_SELECTOR_HISTORY_TEST_DIR";
+    let Some(profile) = std::env::var_os(CHILD) else {
+        let tmp = tempfile::tempdir()?;
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--ignored",
+                "--nocapture",
+                "desktop_approval_shares_drafts_only_for_one_requested_run",
+            ])
+            .env("LOCALAPPDATA", tmp.path())
+            .env("APPDATA", tmp.path())
+            .env(CHILD, tmp.path())
+            .status()?;
+        ensure!(status.success() && tmp.path().join("MCA Selector/recent.sqlite").is_file());
+        return Ok(());
+    };
+    ensure!(Some(profile.clone()) == std::env::var_os("LOCALAPPDATA"));
+    ensure!(
+        !PathBuf::from(profile)
+            .join("MCA Selector/recent.sqlite")
+            .exists()
+    );
     let jar = PathBuf::from(
         std::env::var_os("MCA_SELECTOR_REFERENCE_JAR").context("Specify the trusted 2.9 JAR")?,
     );
@@ -66,9 +93,20 @@ fn desktop_approval_shares_drafts_only_for_one_requested_run() -> Result<()> {
     std::fs::write(&file, disk)?;
     let mut app = TestAppContext::single();
     let (view, cx) = app.add_window_view(|win, cx| Studio::empty(None, win, cx));
-    // Make two approvals against the same editor. The second run must not
-    // inherit any of the first worker's shared text or file associations.
-    for (button, shared) in [(drafts::WITH_DRAFTS, true), (ONCE, false)] {
+    let missing = dir.path().join("missing");
+    recent::record(Filter, &file)?;
+    recent::record(Filter, &missing.join("new.groovy"))?;
+    recent::record(Change, &missing.join("change.groovy"))?;
+    // Each permission is independent. The ordinary run following a shared
+    // one cannot inherit paths, source text, or a worker's map mutations.
+    for (button, paths) in [
+        (drafts::WITH_DRAFTS, true),
+        (drafts::WITH_DRAFTS, false),
+        (ONCE, true),
+        (ONCE, false),
+    ] {
+        let shared = button == drafts::WITH_DRAFTS;
+        recent::record(OverlayScript, &missing.join("overlay.groovy"))?;
         let (tx, rx) = async_channel::unbounded();
         view.update_in(cx, |s, win, cx| {
             ui_language::set(0);
@@ -88,6 +126,18 @@ fn desktop_approval_shares_drafts_only_for_one_requested_run() -> Result<()> {
                 r#"{SUM_PROGRAM}
                 def g = net.querz.mcaselector.config.ConfigProvider.GLOBAL
                 assert g.overlayScript.text().startsWith('import ')
+                if ({paths}) {{
+                    def filters = g.getRecentFilterScripts()
+                    assert filters.descendingMap().values()*.name == ['new.groovy', '雪.groovy']
+                    assert filters.lastKey() instanceof Long && filters.lastKey() > 1000000000000L
+                    assert g.getRecentChangeScripts().values()*.name == ['change.groovy']
+                    assert g.getRecentOverlayScripts().values()*.name == ['overlay.groovy']
+                    filters.clear()
+                }} else {{
+                    assert g.getRecentFilterScripts().isEmpty()
+                    assert g.getRecentChangeScripts().isEmpty()
+                    assert g.getRecentOverlayScripts().isEmpty()
+                }}
                 if ({shared}) {{
                     assert g.filterScript.text() == '  throw new AssertionError()'
                     assert g.filterScript.saved() && g.filterScript.file().name == '雪.groovy'
@@ -103,6 +153,13 @@ fn desktop_approval_shares_drafts_only_for_one_requested_run() -> Result<()> {
                 .unwrap()
                 .confirm(jar.clone(), s, win, cx);
         });
+        if paths {
+            cx.simulate_prompt_answer(RECENT_PATHS);
+            cx.run_until_parked();
+            let (_, notice) = cx.pending_prompt().context("Missing history approval")?;
+            assert!(notice.contains(SHARE_PATHS) && notice.contains("Filter chunks · 2"));
+            view.read_with(cx, |s, _| assert!(!s.busy && s.scan.is_none()));
+        }
         cx.simulate_prompt_answer(button);
         cx.run_until_parked();
         let start = std::time::Instant::now();
@@ -124,13 +181,18 @@ fn desktop_approval_shares_drafts_only_for_one_requested_run() -> Result<()> {
         let Update::TrustedSum(selection, source, display, stats) = result? else {
             anyhow::bail!("Expected an overlay sum");
         };
-        assert_eq!(display.desktop.as_ref().unwrap().shared.is_some(), shared);
+        let settings = display.desktop.as_ref().unwrap();
+        assert_eq!(settings.shared.is_some(), shared);
+        assert_eq!(settings.history.is_some(), paths);
+        assert_eq!(recent::list(Filter)?.len(), 2);
         view.update(cx, |s, _| {
             s.busy = false;
             s.scan = None;
             s.accept_trusted_sum(selection, source, display, stats);
             assert_eq!(s.trusted_sum().unwrap().sum, 3);
         });
+        recent::clear(OverlayScript)?;
+        view.read_with(cx, |s, _| assert_eq!(s.trusted_sum().is_none(), paths));
         while let Ok(message) = rx.try_recv() {
             assert!(matches!(
                 message,
@@ -138,6 +200,19 @@ fn desktop_approval_shares_drafts_only_for_one_requested_run() -> Result<()> {
             ));
         }
     }
+    // Approval after the displayed snapshot changed must be discarded.
+    view.update_in(cx, |s, win, cx| {
+        Request::capture(s, Run::Sum)
+            .unwrap()
+            .confirm(jar, s, win, cx);
+    });
+    cx.simulate_prompt_answer(RECENT_PATHS);
+    cx.run_until_parked();
+    recent::clear(Filter)?;
+    cx.simulate_prompt_answer(ONCE);
+    cx.run_until_parked();
+    view.read_with(cx, |s, _| assert!(!s.busy && s.scan.is_none()));
+    assert!(!missing.exists());
     app.quit();
     assert_eq!(std::fs::read(terrain.join("region/r.0.0.mca"))?, original);
     assert_eq!(std::fs::read_to_string(file)?, disk);

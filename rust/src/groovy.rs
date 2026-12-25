@@ -87,10 +87,22 @@ pub struct OpenScripts {
     pub overlay: Option<ScriptDraft>,
 }
 
+/// Paths approved for a single desktop operation. A snapshot keeps the
+/// SQLite order keys so that Java's RecentFiles.lastEntry() is the newest.
+/// The revision belongs to the editor and never crosses the process boundary.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScriptHistory {
+    pub revision: u64,
+    pub filter: Vec<(i64, PathBuf)>,
+    pub change: Vec<(i64, PathBuf)>,
+    pub overlay: Vec<(i64, PathBuf)>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DesktopSettings {
     pub script_file: Option<ScriptFile>,
     pub shared: Option<Arc<OpenScripts>>,
+    pub history: Option<Arc<ScriptHistory>>,
     pub presets: crate::overlay::Presets,
     pub debug: bool,
     pub smooth: bool,
@@ -570,6 +582,7 @@ impl Worker {
             }
             worker.script_file(settings.script_file.as_ref())?;
             worker.drafts(settings.shared.as_deref(), hook.name())?;
+            worker.script_history(settings.history.as_deref())?;
         }
         worker.text(source)?;
         worker.ack().context("Groovy startup or before() failed")?;
@@ -610,6 +623,21 @@ impl Worker {
         }
         self.tx
             .write_all(&[u8::from(file.is_some_and(|f| f.saved))])?;
+        Ok(())
+    }
+
+    fn script_history(&mut self, history: Option<&ScriptHistory>) -> Result<()> {
+        let Some(history) = history else {
+            self.tx.write_all(&[0; 3])?;
+            return Ok(());
+        };
+        for files in [&history.filter, &history.change, &history.overlay] {
+            self.tx.write_all(&[u8::try_from(files.len())?])?;
+            for (key, path) in files {
+                self.tx.write_all(&key.to_be_bytes())?;
+                self.path(path)?;
+            }
+        }
         Ok(())
     }
 
