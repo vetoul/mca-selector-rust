@@ -1,15 +1,18 @@
 """Time two searches in separate processes sharing one fresh profile.
 
 Generate temporary terrain, then mark one quarter of its chunks with an
-older DataVersion. Check both results against the layout before reporting.
+older DataVersion. With --legacy-region the other chunks have no version.
+Check both results against the layout before reporting.
 """
 import argparse
 import csv
 from hashlib import sha256
+import io
 from itertools import permutations
 import os
 from pathlib import Path
 from statistics import median
+import struct
 import subprocess
 from tempfile import TemporaryDirectory
 
@@ -18,6 +21,7 @@ from benchmark_misplaced import snapshot
 from benchmark_totals import measure, ticks
 from validate_anvil import parse, records
 from validate_layer_filters import coordinates
+from validate_versions import fixture as single_chunk
 from verify_optional import JAVA_SHA256
 
 
@@ -48,8 +52,57 @@ def fixture(cli, root, side):
     return world, [("InhabitedTime < 1200", active), ("DataVersion < 3465", older)]
 
 
+def legacy_fixture(source, root, side):
+    """Repeat PrismarineJS 1.8.9 terrain for read tests only. This is not a playable save."""
+    import nbtlib as nbt
+
+    if sha256(source.read_bytes()).hexdigest() != "89e240819a754a59f07487e0ea8f0f372ba5bb3c4a1cda4a6ba72fd9d1dc06c5":
+        raise ValueError("Expected the pinned PrismarineJS 1.8.9 r.-1.0.mca")
+    chunks = [(i, parse(raw)) for i, _, raw in records(source)]
+    assert len(chunks) == 300
+    for _, chunk in chunks:
+        assert "DataVersion" not in chunk and "DataVersion" not in chunk["Level"]
+    world = root / "legacy"
+    region = world / "region"
+    region.mkdir(parents=True)
+    active, tagged = set(), set()
+    for rx in range(-side // 2, side // 2):
+        for rz in range(-side // 2, side // 2):
+            data = bytearray(8192)
+            for ordinal, (i, chunk) in enumerate(chunks):
+                x, z = 32 * rx + i % 32, 32 * rz + i // 32
+                chunk["Level"].update(xPos=nbt.Int(x), zPos=nbt.Int(z))
+                if ordinal % 4 == 0:
+                    chunk["DataVersion"] = nbt.Int(1343)
+                    tagged.add((x, z))
+                # Empty slots compare as zero activity on sparse CSV scans.
+                if chunk["Level"]["InhabitedTime"] > 0:
+                    active.add((x, z))
+                buf = io.BytesIO()
+                chunk.write(buf)
+                record = single_chunk(buf.getvalue(), i % 32, i // 32)[8192:]
+                sectors = len(record) // 4096
+                assert 0 < sectors <= 255
+                struct.pack_into(">I", data, 4 * i, (len(data) // 4096 << 8) | sectors)
+                data.extend(record)
+            path = region / f"r.{rx}.{rz}.mca"
+            path.write_bytes(data)
+            for i, _, raw in records(path):
+                chunk = parse(raw)
+                point = rx * 32 + i % 32, rz * 32 + i // 32
+                assert (chunk["Level"]["xPos"], chunk["Level"]["zPos"]) == point
+                assert chunk.get("DataVersion") == (1343 if point in tagged else None)
+    assert len(active) == 189 * side ** 2 and len(tagged) == 75 * side ** 2
+    return world, [("InhabitedTime > 0", active), ("DataVersion != 0", tagged)]
+
+
 def benchmark(args, root, writer):
-    world, queries = fixture(args.cli, root, args.side)
+    if args.legacy_region:
+        world, queries = legacy_fixture(args.legacy_region, root, args.side)
+    else:
+        world, queries = fixture(args.cli, root, args.side)
+    for expr, expected in queries:
+        print(expr, len(expected), "expected matches")
     before = snapshot(world)
     apps = {"current": [args.cli], "previous": [args.previous],
             "java": [java_runtime(), "-Xmx2g", "-jar", args.jar]}
@@ -93,6 +146,7 @@ def main():
     parser.add_argument("jar", type=Path)
     parser.add_argument("csv", type=Path)
     parser.add_argument("--side", type=int, choices=(2, 4, 8, 16), default=8)
+    parser.add_argument("--legacy-region", type=Path, help="PrismarineJS test/fixtures/1.8.9/r.-1.0.mca")
     args = parser.parse_args()
     for key in ("cli", "previous", "jar"):
         setattr(args, key, getattr(args, key).resolve(strict=True))

@@ -229,6 +229,16 @@ impl Column {
         }
     }
 
+    fn from_cache(
+        cached: &mut Decoded,
+        name: &str,
+        region: Region,
+        occupied: Mask,
+    ) -> Option<Self> {
+        let (row, missing) = cached.take(name)?;
+        Some(Self::pack_present(name, region, occupied, missing, row))
+    }
+
     fn pack_present(
         field: &str,
         region: Region,
@@ -533,18 +543,20 @@ pub(super) fn aligned(
     mask: Mask,
     active: Mask,
     expr: &Expr,
-    cached: Decoded,
+    mut cached: Decoded,
 ) -> Mask {
-    let cached = cached.map(|row| Column::pack(mask, row));
+    let activity = Column::from_cache(&mut cached, "inhabitedtime", region, mask);
+    let status = Column::from_cache(&mut cached, "status", region, mask);
+    let version = Column::from_cache(&mut cached, "dataversion", region, mask);
     let (x, z) = region.chunk(0);
     let x = Column::X(i64::from(x));
     let z = Column::Z(i64::from(z));
     Column::evaluate(region, mask, active, expr, &|field| match field {
         "xpos" => &x,
         "zpos" => &z,
-        "inhabitedtime" => cached.activity.as_ref().expect("checked activity"),
-        "status" => cached.status.as_ref().expect("checked status"),
-        "dataversion" => cached.data_version.as_ref().expect("checked data version"),
+        "inhabitedtime" => activity.as_ref().expect("checked activity"),
+        "status" => status.as_ref().expect("checked status"),
+        "dataversion" => version.as_ref().expect("checked data version"),
         _ => unreachable!("only checked tile fields"),
     })
 }
@@ -567,8 +579,10 @@ impl Capture<'_> {
         // from verified tile data. record() always overwrites the exceptions.
         let mut rows = Vec::with_capacity(self.fields.len());
         for &name in self.fields {
-            if let Some(values) = cached.take(name) {
-                rows.push((name, values, Mask::default()));
+            if let Some((values, missing)) = cached.take(name) {
+                // Only seed verified slots. A newly read exception may have
+                // a stored value even if its neighbours have none.
+                rows.push((name, values, missing.intersect(pending.inverted())));
                 continue;
             }
             let mut values = Box::new([0; 1024]);
@@ -613,7 +627,8 @@ impl Capture<'_> {
                         "xpos" => Column::X(i64::from(x)),
                         "zpos" => Column::Z(i64::from(z)),
                         "inhabitedtime" | "status" | "dataversion" => {
-                            Column::pack(mask, cached.take(name).expect("checked column"))
+                            Column::from_cache(&mut cached, name, region, mask)
+                                .expect("checked column")
                         }
                         _ => unreachable!("only checked tile fields"),
                     },
@@ -1030,6 +1045,65 @@ mod tests {
         let located = check(&versions, "DataVersion = 3465 AND xPos = -777", 4, false)?;
         assert_eq!(located, active);
         check(&versions, "DataVersion != 3465 OR xPos = 1", 0, true)?;
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(any(windows, unix))]
+    fn desktop_versions_retain_missing_slots_beside_misplaced_chunks() -> Result<()> {
+        use crate::region::{Writer, encode};
+        use fastnbt::nbt;
+
+        let scratch = tempfile::tempdir()?;
+        let path = scratch.path().join("generated");
+        let dir = path.join("region");
+        std::fs::create_dir_all(&dir)?;
+        // One fully aligned region, one with a saved version in a misplaced
+        // slot, and one pre-version region. All three have missing tags.
+        for r in 0..3 {
+            let mut writer = Writer::create(&dir.join(Region(r, 0).name()))?;
+            let x = 32 * r;
+            let old = nbt!({"Level":{"xPos":x,"zPos":0}});
+            writer.push(0, 0, &encode(&fastnbt::to_bytes(&old)?)?)?;
+            if r != 2 {
+                let stored = if r == 0 { 1 } else { -777 };
+                let versioned = nbt!({"DataVersion":100,"Level":{"xPos":stored,"zPos":0}});
+                writer.push(1, 0, &encode(&fastnbt::to_bytes(&versioned)?)?)?;
+            }
+            if r == 1 {
+                // Version zero compares as zero, but has no recognized
+                // coordinate layout. It must be read as an exception.
+                let zero = nbt!({"DataVersion":0,"Level":{"xPos":34,"zPos":0}});
+                writer.push(2, 0, &encode(&fastnbt::to_bytes(&zero)?)?)?;
+            }
+            writer.finish()?;
+        }
+        let world = Arc::new(World::open(&path)?);
+        let open = || FilterIndex {
+            cache_root: Some(scratch.path().to_owned()),
+            ..Default::default()
+        };
+        let select = |index: &FilterIndex, text, reused, indexed| -> Result<Selection> {
+            let query = Query::parse(text)?;
+            let progress = Progress::default();
+            let result = index.select(&query, &world, None, &progress)?;
+            assert_eq!(result, query.run(&world, None)?, "{text}");
+            assert_eq!(progress.verified_regions(), reused, "{text}");
+            assert_eq!(progress.used_index(), indexed, "{text}");
+            Ok(result)
+        };
+        select(&open(), "xPos >= 0", 0, false)?;
+        let index = open();
+        let hits = select(&index, "DataVersion = 100 AND xPos < 2", 3, false)?;
+        assert!(hits.contains(1, 0) && hits.contains(33, 0));
+        assert!(!hits.contains(0, 0) && !hits.contains(32, 0) && !hits.contains(64, 0));
+        select(&index, "DataVersion != 7 AND xPos = -777", 0, true)?;
+        let zero = select(&index, "DataVersion = 0", 0, true)?;
+        assert!(zero.contains(34, 0) && !zero.contains(32, 0));
+        select(&index, "DataVersion = 0 AND xPos < 50", 0, true)?;
+        let absent = select(&index, "!(DataVersion >= 0)", 0, true)?;
+        assert!(absent.contains(0, 0) && absent.contains(32, 0) && absent.contains(64, 0));
+        assert!(!absent.contains(1, 0) && !absent.contains(33, 0));
         Ok(())
     }
 

@@ -982,9 +982,11 @@ fn cached_data_versions_require_exact_tags_and_follow_level_precedence() -> Resu
             |row| row.get::<_, bool>(0),
         )
     };
-    assert!(present(-1)? && !present(0)?);
-    assert_eq!(s.compare("DataVersion != 100", None, 1)?, first);
+    assert!(present(-1)? && present(0)?);
+    assert_eq!(s.compare("DataVersion != 100", None, 2)?, first);
     s.assert_headers(2)?;
+    let inverted = s.compare("!(DataVersion = 100)", None, 2)?;
+    assert!(!inverted.contains(-32, 0) && inverted.contains(1, 0) && inverted.contains(2, 0));
     // Both regions have verified stages. The short version tag uses
     // the fallback reader, which cannot prove the overlay time layout.
     s.compare("Status = full", None, 2)?;
@@ -994,7 +996,7 @@ fn cached_data_versions_require_exact_tags_and_follow_level_precedence() -> Resu
         |row| row.get::<_, bool>(0),
     )?);
     s.compare("InhabitedTime < 1200", None, 1)?;
-    let legacy = s.compare("DataVersion = 100", None, 1)?;
+    let legacy = s.compare("DataVersion = 100", None, 2)?;
     assert!(legacy.contains(-32, 0) && !legacy.contains(-31, 0) && !legacy.contains(2, 0));
     let mut part = Selection::default();
     part.set(-31, 0, true);
@@ -1002,6 +1004,50 @@ fn cached_data_versions_require_exact_tags_and_follow_level_precedence() -> Resu
     let limited = s.compare("DataVersion >= 3000 AND xPos <= -30", Some(&part), 1)?;
     assert!(limited.contains(-30, 0) && !limited.contains(-31, 0));
     assert_eq!(before, (fs::read(old)?, fs::read(other)?));
+    Ok(())
+}
+
+#[test]
+fn legacy_versions_keep_absent_tags_distinct_from_zero_after_reopening() -> Result<()> {
+    let s = Session::new()?;
+    let absent = |x: i32| nbt!({"Level":{"xPos":x, "zPos":0, "InhabitedTime":15i64}});
+    let old = region(
+        &s.world,
+        Region(-1, 0),
+        &[(0, absent(-32)), (31, absent(-1))],
+    )?;
+    let mixed = region(
+        &s.world,
+        Region(0, 0),
+        &[
+            (0, absent(0)),
+            (1, nbt!({"DataVersion":0, "Level":{"xPos":1, "zPos":0}})),
+            (2, nbt!({"DataVersion":-1, "Level":{"xPos":2, "zPos":0}})),
+            (3, nbt!({"DataVersion":"0", "Level":{"xPos":3, "zPos":0}})),
+            (4, nbt!({"DataVersion":3465, "xPos":4, "zPos":0})),
+        ],
+    )?;
+    let before = (fs::read(&old)?, fs::read(&mixed)?);
+    s.compare("xPos >= 0", None, 0)?;
+    let eq = s.compare("DataVersion = 0", None, 2)?;
+    assert!(eq.contains(1, 0) && !eq.contains(3, 0) && !eq.contains(-1, 0));
+    let ne = s.compare("DataVersion != 0", None, 2)?;
+    assert!(ne.contains(2, 0) && ne.contains(4, 0) && !ne.contains(-32, 0) && !ne.contains(0, 0));
+    let neg = s.compare("!(DataVersion != 0)", None, 2)?;
+    assert!(neg.contains(-1, 0) && neg.contains(0, 0) && neg.contains(3, 0) && !neg.contains(4, 0));
+    let mut part = Selection::default();
+    for x in [-1, 0, 1, 2, 3] {
+        part.set(x, 0, true);
+    }
+    s.compare("DataVersion < 1 OR xPos = 0", Some(&part), 2)?;
+    let db = Connection::open(&s.db)?;
+    db.execute(
+        "UPDATE coordinate_checks SET data_version=substr(data_version,1,35) WHERE x=0",
+        [],
+    )?;
+    assert_eq!(s.compare("DataVersion = 0", None, 1)?, eq);
+    assert_eq!(s.compare("DataVersion = 0", None, 2)?, eq);
+    assert_eq!(before, (fs::read(old)?, fs::read(mixed)?));
     Ok(())
 }
 
