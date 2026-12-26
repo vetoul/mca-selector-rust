@@ -111,12 +111,13 @@ def check_activity(exe, scale, root):
     def check_stored_rows():
         db = cache / "tiles.sqlite"
         with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
-            activity, stages, versions, total, largest = conn.execute(
-                "SELECT count(activity), count(status), count(data_version), "
-                "sum(length(activity) + length(status) + length(data_version)), "
-                "max(max(length(activity), length(status), length(data_version))) FROM coordinate_checks"
+            activity, stages, versions, updates, total, largest = conn.execute(
+                "SELECT count(activity), count(status), count(data_version), count(last_update), "
+                "sum(length(activity) + length(status) + length(data_version) + length(last_update)), "
+                "max(max(length(activity), length(status), length(data_version), length(last_update))) "
+                "FROM coordinate_checks"
             ).fetchone()
-            assert activity == stages == versions == 4096, (activity, stages, versions)
+            assert activity == stages == versions == updates == 4096, (activity, stages, versions, updates)
             # Every fixture region is full and has one common version, stored
             # as a signed integer plus the 32-byte layout and payload digest.
             assert conn.execute("SELECT count(*) FROM coordinate_checks WHERE length(data_version)=36").fetchone()[0] == 4096
@@ -125,6 +126,8 @@ def check_activity(exe, scale, root):
     query("InhabitedTime < 1200", ticks < 1200, 0)
     check_stored_rows()
     query("InhabitedTime >= 11890", ticks >= 11890, 4096)
+    query("LastUpdate < 1234667", ticks < 100, 4096)
+    query("LastUpdate >= 1246457 AND Status = full AND DataVersion = 3465", ticks >= 11890, 4096)
     # Every generated chunk uses the namespaced spelling. The shared
     # column must distinguish the literal forms across separate launches.
     query("Status = 'minecraft:full'", np.ones(ticks.shape, dtype=bool), 4096)
@@ -152,6 +155,18 @@ def check_activity(exe, scale, root):
     query("InhabitedTime < 1200", ticks < 1200, 4096)
     query("Status = full AND xPos >= -32 AND xPos < 68 AND zPos >= -32 AND zPos < 68", square(), 4096)
     query("DataVersion = 3465 AND " + coords, square(), 4096)
+    query("LastUpdate > 1234567 AND " + coords, square() & (ticks > 0), 4096)
+    result = subprocess.run(
+        [exe, "-m", "sum", "-d", "-w", scale, "--overlay-type", "LastUpdate",
+         "--process-threads", "4", "--write-threads", "1"],
+        check=True, timeout=600, env=env, stdout=subprocess.PIPE, text=True,
+    )
+    expected = int(ticks.sum(dtype=np.int64)) + 1234567 * ticks.size
+    assert int(result.stdout.strip()) == expected, result.stdout
+    log = (cache / "cli.log").read_text(encoding="utf8").splitlines()
+    stats = next(line for line in reversed(log) if "verified_activity_regions=" in line)
+    assert stats.endswith("verified_activity_regions=4096"), stats
+    print(f"LastUpdate sum {expected} verified across 4,096 cached regions")
     assert before == generated(scale, 64), "Fixture size or timestamp changed"
 
 

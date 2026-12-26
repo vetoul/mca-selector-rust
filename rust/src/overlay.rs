@@ -492,12 +492,7 @@ impl Overlay {
             Metric::InhabitedTime | Metric::DataVersion | Metric::LastUpdate
                 if self.data.is_none() =>
             {
-                crate::query::coordinates::Totals::open(
-                    world,
-                    selection,
-                    self.metric == Metric::InhabitedTime,
-                    progress,
-                )
+                crate::query::coordinates::Totals::open(world, selection, self.metric, progress)
             }
             _ => None,
         };

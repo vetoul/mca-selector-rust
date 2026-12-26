@@ -100,7 +100,7 @@ impl CsvQuery {
         if every(&rule, |name| {
             !matches!(
                 name,
-                "xPos" | "zPos" | "InhabitedTime" | "Status" | "DataVersion"
+                "xPos" | "zPos" | "InhabitedTime" | "LastUpdate" | "Status" | "DataVersion"
             )
         }) || !every(&rule, |name| {
             !matches!(
@@ -239,9 +239,12 @@ impl Expr {
         }
         if let Self::Test(Phase::Metadata, Test::Number(name, op, threshold)) = self {
             let mut hits = Mask::default();
-            if name == "inhabitedtime"
-                && let Some(row) = &cached.activity
-            {
+            let ticks = match name.as_str() {
+                "inhabitedtime" => cached.activity.as_ref(),
+                "lastupdate" => cached.last_update.as_ref(),
+                _ => None,
+            };
+            if let Some(row) = ticks {
                 for i in terrain.indices() {
                     hits.set(i, op.compare(row[i], *threshold));
                 }
@@ -466,6 +469,7 @@ mod tests {
         let ticks: super::super::index::Row = std::array::from_fn(|i| i as i64 * 5 - 725);
         for source in [
             "InhabitedTime < 0 AND Status = full",
+            "!(LastUpdate > 300 OR (InhabitedTime < 100 AND Palette contains stone))",
             "DataVersion >= 3000 AND (xPos < 0 OR Palette contains stone)",
             "!(DataVersion != 3000 AND (InhabitedTime > 0 OR Status = full))",
             "!(Status = full OR InhabitedTime >= 0)",
@@ -486,6 +490,7 @@ mod tests {
                     for flags in 0..12 {
                         let cached = super::Decoded {
                             activity: (flags & 1 != 0).then(|| Box::new(ticks)),
+                            last_update: (flags & 2 != 0).then(|| Box::new(ticks.map(|v| -v))),
                             data_version: (flags >= 4).then(|| {
                                 let mut versions = super::super::columns::Versions::new();
                                 for i in 0..1024 {
@@ -510,6 +515,10 @@ mod tests {
                                                 .as_ref()
                                                 .map(|row| op.compare(row[i], *n))
                                         }
+                                        Test::Number(name, op, n) if name == "lastupdate" => cached
+                                            .last_update
+                                            .as_ref()
+                                            .map(|row| op.compare(row[i], *n)),
                                         Test::Number(name, op, n) if name == "dataversion" => {
                                             (flags >= 4).then(|| {
                                                 (flags < 8 || i % 3 != 0)

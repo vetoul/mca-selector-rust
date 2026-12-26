@@ -161,11 +161,59 @@ fn totals_share_only_complete_checked_regions_with_searches() -> Result<()> {
         let hit = s.compare("xPos = 0 AND Status = full AND InhabitedTime > 0", None, 1)?;
         assert!(hit.contains(0, 0) && !hit.contains(1, 0));
         assert_eq!(s.total("InhabitedTime", None, 1)?, -1);
+        assert_eq!(s.total("LastUpdate", None, 1)?, 17);
+        assert_eq!(s.total("LastUpdate", Some(&part), 1)?, 19);
+        let recent = s.compare("LastUpdate > 0 AND Status = full", None, 1)?;
+        assert!(recent.contains(0, 0) && !recent.contains(1, 0));
         assert_eq!(
             s.total("InhabitedTime", Some(&part), 1)?,
             i128::from(i64::MAX)
         );
         assert_eq!(fs::read(&file)?, before);
+    }
+    Ok(())
+}
+
+#[test]
+fn last_update_shares_exact_ticks_and_repairs_only_changed_columns() -> Result<()> {
+    let s = Session::new()?;
+    for (x, time) in [(-32, i64::MIN), (0, i64::MAX)] {
+        let a = nbt!({"DataVersion":3465,"xPos":x,"zPos":0,"LastUpdate":time,"Status":"full"});
+        let b = nbt!({"DataVersion":1343,"LastUpdate":19i64,
+                      "Level":{"xPos":(x + 1),"zPos":0,"LastUpdate":-8}});
+        region(
+            &s.world,
+            Region(x / 32, 0),
+            &[(0, a), (1, b), (2, chunk(x + 2, 0))],
+        )?;
+    }
+    s.compare("InhabitedTime > 0", None, 0)?;
+    let q = "LastUpdate > 0";
+    let expected = s.compare(q, None, 2)?;
+    assert!(expected.contains(0, 0) && !expected.contains(-32, 0));
+    assert_eq!(s.total("LastUpdate", None, 2)?, -17);
+    let db = Connection::open(&s.db)?;
+    db.execute_batch("ALTER TABLE coordinate_checks DROP COLUMN last_update")?;
+    s.compare("Status = full AND DataVersion >= 1343", None, 2)?;
+    assert_eq!(s.total("LastUpdate", None, 0)?, -17);
+    assert_eq!(s.compare(q, None, 2)?, expected);
+    for damage in [
+        "(SELECT last_update FROM coordinate_checks WHERE x=-1)",
+        "activity",
+        "data_version",
+        "substr(last_update,1,33)",
+        "NULL",
+    ] {
+        db.execute_batch(&format!(
+            "UPDATE coordinate_checks SET last_update={damage} WHERE x=0"
+        ))?;
+        assert_eq!(s.compare(q, None, 1)?, expected);
+        assert_eq!(s.total("LastUpdate", None, 2)?, -17);
+        s.compare(
+            "Status = full AND InhabitedTime = 0 AND DataVersion >= 1343",
+            None,
+            2,
+        )?;
     }
     Ok(())
 }
@@ -270,9 +318,12 @@ fn sums_reread_exceptions_and_recover_from_old_or_damaged_columns() -> Result<()
     fs::write(&external, fastnbt::to_bytes(&chunk(2, 0))?)?;
     assert!(s.compare("xPos = -7", None, 0)?.contains(1, 0));
     assert_eq!(s.total("InhabitedTime", None, 1)?, 300);
-    let changed = nbt!({"DataVersion":3465, "xPos":2, "zPos":0, "InhabitedTime":7i64});
+    let changed =
+        nbt!({"DataVersion":3465, "xPos":2, "zPos":0, "InhabitedTime":7i64, "LastUpdate":71i64});
     fs::write(&external, fastnbt::to_bytes(&changed)?)?;
     assert_eq!(s.total("InhabitedTime", None, 1)?, 207);
+    assert_eq!(s.total("LastUpdate", None, 1)?, 71);
+    assert!(s.compare("LastUpdate > 70", None, 1)?.contains(2, 0));
     let db = Connection::open(&s.db)?;
     let (token, mut blob): (Vec<u8>, Vec<u8>) =
         db.query_row("SELECT token,activity FROM coordinate_checks", [], |row| {
@@ -1323,7 +1374,7 @@ fn rendered_activity_survives_sparse_limits_and_rejects_damaged_or_stale_rows() 
         &[
             (
                 0,
-                nbt!({"DataVersion":1343,"Level":{"xPos":-32,"zPos":0,"InhabitedTime":-9i32}}),
+                nbt!({"DataVersion":1343,"Level":{"xPos":-32,"zPos":0,"InhabitedTime":-9i32,"LastUpdate":91}}),
             ),
             (
                 31,
@@ -1345,14 +1396,22 @@ fn rendered_activity_survives_sparse_limits_and_rejects_damaged_or_stale_rows() 
     assert_eq!(s.compare(expr, None, 2)?, reference);
     // The filter itself repopulates complete rows. Clear them to exercise
     // tile-only learning independently, including the old schema.
-    Connection::open(&s.db)?.execute_batch("ALTER TABLE coordinate_checks DROP COLUMN activity")?;
+    Connection::open(&s.db)?.execute_batch(
+        "ALTER TABLE coordinate_checks DROP COLUMN activity;
+         ALTER TABLE coordinate_checks DROP COLUMN last_update",
+    )?;
     let tiles = Tiles::open(&s.world, &s.db, Display::default())?;
     tiles.preview_at(a, None, 16)?;
+    let mut within = Selection::default();
+    within.set(-32, 0, true);
+    assert_eq!(s.total("LastUpdate", Some(&within), 1)?, 91);
     assert_eq!(s.compare(expr, None, 1)?, reference);
     Connection::open(&s.db)?
         .execute_batch("UPDATE coordinate_checks SET activity=NULL WHERE x=0")?;
     tiles.preview_at(b, None, 16)?;
     assert_eq!(s.compare(expr, None, 2)?, reference);
+    assert_eq!(s.total("LastUpdate", None, 2)?, 91);
+    assert!(s.compare("LastUpdate = 91", None, 2)?.contains(-32, 0));
     s.assert_headers(2)?;
     let mut omit = Selection {
         inverted: true,

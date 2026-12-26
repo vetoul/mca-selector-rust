@@ -176,6 +176,7 @@ struct Needs {
     positions: bool,
     stored_axes: bool,
     activity: bool,
+    last_update: bool,
     status: bool,
     data_version: bool,
     surrounded: Option<bool>,
@@ -206,7 +207,7 @@ enum Payload {
 
 impl Needs {
     fn shared_columns(&self) -> bool {
-        self.activity || self.status || self.data_version
+        self.activity || self.last_update || self.status || self.data_version
     }
 
     fn uses_layout(&self) -> bool {
@@ -918,6 +919,7 @@ impl Expr {
                 n.neighbors |= matches!(t, Test::Number(name, ..) if name == "border");
                 n.status |= matches!(t, Test::Stages(_));
                 n.activity |= matches!(t, Test::Number(name, ..) if name == "inhabitedtime");
+                n.last_update |= matches!(t, Test::Number(name, ..) if name == "lastupdate");
                 n.data_version |= matches!(t, Test::Number(name, ..) if name == "dataversion");
                 n.stored_axes |=
                     matches!(t, Test::Number(name, ..) if matches!(name.as_str(), "xpos" | "zpos"));

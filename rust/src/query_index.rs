@@ -563,6 +563,7 @@ pub(super) fn aligned(
     mut cached: Decoded,
 ) -> Mask {
     let activity = Column::from_cache(&mut cached, "inhabitedtime", region, mask);
+    let last_update = Column::from_cache(&mut cached, "lastupdate", region, mask);
     let status = Column::from_cache(&mut cached, "status", region, mask);
     let version = Column::from_cache(&mut cached, "dataversion", region, mask);
     let (x, z) = region.chunk(0);
@@ -572,6 +573,7 @@ pub(super) fn aligned(
         "xpos" => &x,
         "zpos" => &z,
         "inhabitedtime" => activity.as_ref().expect("checked activity"),
+        "lastupdate" => last_update.as_ref().expect("checked last update"),
         "status" => status.as_ref().expect("checked status"),
         "dataversion" => version.as_ref().expect("checked data version"),
         _ => unreachable!("only checked tile fields"),
@@ -643,7 +645,7 @@ impl Capture<'_> {
                     match name {
                         "xpos" => Column::X(i64::from(x)),
                         "zpos" => Column::Z(i64::from(z)),
-                        "inhabitedtime" | "status" | "dataversion" => {
+                        "inhabitedtime" | "lastupdate" | "status" | "dataversion" => {
                             Column::from_cache(&mut cached, name, region, mask)
                                 .expect("checked column")
                         }
@@ -931,6 +933,20 @@ mod tests {
         assert_eq!(progress.verified_regions(), 0);
         assert_eq!(active.bytes(), bytes);
         let opened = Arc::new(World::open(&path)?);
+        let updates = new_index();
+        for (query, reused) in [
+            ("LastUpdate > 1234600 AND xPos < 5", 4),
+            ("LastUpdate = 1234567 OR xPos != -7", 0),
+        ] {
+            let query = Query::parse(query)?;
+            let progress = Progress::default();
+            assert_eq!(
+                updates.select(&query, &opened, None, &progress)?,
+                query.run(&opened, None)?
+            );
+            assert_eq!(progress.verified_regions(), reused);
+            assert_eq!(progress.used_index(), reused == 0);
+        }
         let cache = new_index();
         let progress = Progress::default();
         let found = cache.select(&coords, &opened, None, &progress)?;

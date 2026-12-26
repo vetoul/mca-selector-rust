@@ -17,6 +17,7 @@ const SLOTS: usize = 1024;
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
 pub(super) enum Kind {
     Activity,
+    LastUpdate,
     Status,
     DataVersion,
 }
@@ -34,6 +35,7 @@ impl Kind {
         let prefix = match self {
             // Older rows did not verify the overlay field layout.
             Activity => Sha256::new().chain_update(b"inhabited-time-overlay-v2"),
+            LastUpdate => Sha256::new().chain_update(b"last-update-overlay-deltas-v1"),
             Status => STATUS.clone(),
             DataVersion => Sha256::new().chain_update(b"data-version-i32-v1"),
         };
@@ -54,6 +56,7 @@ impl Kind {
 
 pub(super) struct Columns<T, S = T, V = T> {
     pub(super) activity: Option<T>,
+    pub(super) last_update: Option<T>,
     pub(super) status: Option<S>,
     pub(super) data_version: Option<V>,
 }
@@ -62,6 +65,7 @@ impl<T, S, V> Default for Columns<T, S, V> {
     fn default() -> Self {
         Self {
             activity: None,
+            last_update: None,
             status: None,
             data_version: None,
         }
@@ -70,7 +74,10 @@ impl<T, S, V> Default for Columns<T, S, V> {
 
 impl<T, S, V> Columns<T, S, V> {
     pub(super) fn is_empty(&self) -> bool {
-        self.activity.is_none() && self.status.is_none() && self.data_version.is_none()
+        self.activity.is_none()
+            && self.last_update.is_none()
+            && self.status.is_none()
+            && self.data_version.is_none()
     }
 }
 
@@ -122,20 +129,22 @@ pub(super) type Packed = Columns<Box<[u8]>>;
 
 impl Decoded {
     pub(super) fn all() -> Self {
-        Self::new(true, true, true)
+        Self::new(|_| true)
     }
 
-    fn new(activity: bool, status: bool, data_version: bool) -> Self {
+    fn new(wanted: impl Fn(Kind) -> bool) -> Self {
         Self {
-            activity: activity.then(|| Box::new([0; SLOTS])),
-            status: status.then(|| Box::new([0; SLOTS])),
-            data_version: data_version.then(Versions::new),
+            activity: wanted(Activity).then(|| Box::new([0; SLOTS])),
+            last_update: wanted(LastUpdate).then(|| Box::new([0; SLOTS])),
+            status: wanted(Status).then(|| Box::new([0; SLOTS])),
+            data_version: wanted(DataVersion).then(Versions::new),
         }
     }
 
     pub(super) fn take(&mut self, name: &str) -> Option<(Box<Row>, Mask)> {
         let row = match name {
             "inhabitedtime" => self.activity.take()?,
+            "lastupdate" => self.last_update.take()?,
             "status" => {
                 let codes = self.status.take()?;
                 Box::new(std::array::from_fn(|i| i64::from(codes[i])))
@@ -148,17 +157,24 @@ impl Decoded {
 
     pub(super) fn complete(&self, needs: &Needs) -> bool {
         (!needs.activity || self.activity.is_some())
+            && (!needs.last_update || self.last_update.is_some())
             && (!needs.status || self.status.is_some())
             && (!needs.data_version || self.data_version.is_some())
     }
 
     pub(super) fn record(&mut self, i: usize, fields: &Fields) {
-        if let Some(row) = &mut self.activity {
-            if fields.overlay_version().is_some() {
+        // Positional NBT may have different meanings in a filter and a sum.
+        // Never let either time column hide that difference on a later read.
+        if fields.overlay_version().is_some() {
+            if let Some(row) = &mut self.activity {
                 row[i] = fields.inhabited_time();
-            } else {
-                self.activity = None;
             }
+            if let Some(row) = &mut self.last_update {
+                row[i] = fields.Level.as_deref().unwrap_or(fields).LastUpdate;
+            }
+        } else {
+            self.activity = None;
+            self.last_update = None;
         }
         // Missing and mistyped tags never match a comparison (including !=).
         // Never substitute a default or a layout hint for a stored TAG_Int.
@@ -172,7 +188,15 @@ impl Decoded {
 
     pub(super) fn pack(self) -> Packed {
         Columns {
-            activity: self.activity.as_deref().and_then(pack_activity),
+            activity: self.activity.as_deref().and_then(pack_ticks),
+            last_update: self.last_update.and_then(|mut row| {
+                // Nearby chunks often share a save tick or differ by a small
+                // amount. Use modular differences to preserve all signed values.
+                for i in (1..SLOTS).rev() {
+                    row[i] = row[i].wrapping_sub(row[i - 1]);
+                }
+                pack_ticks(&row)
+            }),
             data_version: self.data_version.as_ref().and_then(pack_versions),
             status: self
                 .status
@@ -188,6 +212,10 @@ impl Packed {
                 .activity
                 .as_deref()
                 .map(|payload| Activity.bind(token, payload)),
+            last_update: self
+                .last_update
+                .as_deref()
+                .map(|payload| LastUpdate.bind(token, payload)),
             status: self
                 .status
                 .as_deref()
@@ -218,7 +246,7 @@ fn pack_versions(row: &Versions) -> Option<Box<[u8]>> {
 
 // Put bytes of equal significance together. Even a busy region normally
 // has several completely zero planes. Preserve signed ticks exactly.
-fn pack_activity(values: &Row) -> Option<Box<[u8]>> {
+fn pack_ticks(values: &Row) -> Option<Box<[u8]>> {
     let mut planes = [0; size_of::<Row>()];
     for (i, value) in values.iter().enumerate() {
         for (plane, byte) in value.to_le_bytes().into_iter().enumerate() {
@@ -250,6 +278,7 @@ impl Store {
             &mut packed.activity,
             &mut packed.status,
             &mut packed.data_version,
+            &mut packed.last_update,
         ] {
             if let Some(data) = part {
                 let size = 32 + data.len();
@@ -276,7 +305,7 @@ impl Store {
     }
 
     pub(super) fn remove(&mut self, pos: Region) {
-        for kind in [Activity, Status, DataVersion] {
+        for kind in [Activity, LastUpdate, Status, DataVersion] {
             if let Some(payload) = self.rows.remove(&(pos, kind)) {
                 // insert charges the checksum as well as the stored payload.
                 self.bytes -= 32 + payload.len();
@@ -285,16 +314,21 @@ impl Store {
     }
 
     pub(super) fn missing(&self, pos: Region, needs: &Needs) -> Decoded {
-        Decoded::new(
-            needs.activity && !self.rows.contains_key(&(pos, Activity)),
-            needs.status && !self.rows.contains_key(&(pos, Status)),
-            needs.data_version && !self.rows.contains_key(&(pos, DataVersion)),
-        )
+        Decoded::new(|kind| {
+            let requested = match kind {
+                Activity => needs.activity,
+                LastUpdate => needs.last_update,
+                Status => needs.status,
+                DataVersion => needs.data_version,
+            };
+            requested && !self.rows.contains_key(&(pos, kind))
+        })
     }
 
     pub(super) fn get(&self, pos: Region) -> Decoded {
         Decoded {
             activity: self.activity(pos),
+            last_update: self.last_update(pos),
             status: self.status(pos),
             data_version: self.versions(pos),
         }
@@ -334,7 +368,19 @@ impl Store {
     }
 
     pub(super) fn activity(&self, pos: Region) -> Option<Box<Row>> {
-        let payload = self.rows.get(&(pos, Activity))?;
+        self.ticks(pos, Activity)
+    }
+
+    pub(super) fn last_update(&self, pos: Region) -> Option<Box<Row>> {
+        let mut row = self.ticks(pos, LastUpdate)?;
+        for i in 1..SLOTS {
+            row[i] = row[i].wrapping_add(row[i - 1]);
+        }
+        Some(row)
+    }
+
+    fn ticks(&self, pos: Region, kind: Kind) -> Option<Box<Row>> {
+        let payload = self.rows.get(&(pos, kind))?;
         let mut planes = [0; size_of::<Row>()];
         if decompress_into(payload, &mut planes).ok()? != planes.len() {
             return None;
@@ -353,7 +399,7 @@ mod tests {
 
     #[test]
     fn loaded_and_pending_columns_share_the_same_budget() {
-        let payload = pack_activity(&[12; SLOTS]).unwrap();
+        let payload = pack_ticks(&[12; SLOTS]).unwrap();
         let size = Activity.bind(b"one", &payload).len();
         let store = Store {
             bytes: BUDGET - 2 * size,
@@ -362,12 +408,13 @@ mod tests {
         let mut queued = 0;
         let mut packed = Columns {
             activity: Some(payload.clone()),
+            last_update: Some(payload.clone()),
             status: Some(payload.clone()),
             data_version: Some(payload),
         };
         store.reserve(&mut queued, &mut packed);
         assert!(packed.activity.is_some() && packed.status.is_some());
-        assert!(packed.data_version.is_none());
+        assert!(packed.data_version.is_none() && packed.last_update.is_none());
         store.reserve(&mut queued, &mut packed);
         assert!(packed.is_empty());
         assert_eq!(queued, 2 * size);
@@ -379,7 +426,7 @@ mod tests {
             state ^= state << 17;
             state as i64
         });
-        assert!(pack_activity(&noisy).is_none());
+        assert!(pack_ticks(&noisy).is_none());
     }
 
     #[test]
@@ -387,18 +434,39 @@ mod tests {
         let mut store = Store::default();
         let stale = Region(-1, 0);
         let kept = Region(0, -1);
-        for kind in [Activity, Status, DataVersion] {
+        for kind in [Activity, LastUpdate, Status, DataVersion] {
             let blob = kind.bind(b"stamp", &[42; 9]);
             for pos in [stale, kept] {
                 store.insert(pos, kind, b"stamp", &blob);
             }
         }
-        assert_eq!(store.bytes, 6 * (32 + 9));
+        assert_eq!(store.bytes, 8 * (32 + 9));
         store.remove(stale);
         store.remove(stale);
-        assert_eq!(store.bytes, 3 * (32 + 9));
-        assert_eq!(store.rows.len(), 3);
+        assert_eq!(store.bytes, 4 * (32 + 9));
+        assert_eq!(store.rows.len(), 4);
         assert!(store.rows.keys().all(|(pos, _)| *pos == kept));
+    }
+
+    #[test]
+    fn update_deltas_wrap_signed_extremes_and_never_decode_as_activity() {
+        let pos = Region(2, -1);
+        let values: Row = std::array::from_fn(|i| [i64::MIN, i64::MAX, -1, 0, 101][i % 5]);
+        let input = Decoded {
+            last_update: Some(Box::new(values)),
+            ..Default::default()
+        };
+        let blob = input.pack().bind(b"one").last_update.unwrap();
+        let mut store = Store::default();
+        store.insert(pos, Activity, b"one", &blob);
+        store.insert(pos, LastUpdate, b"two", &blob);
+        assert!(store.rows.is_empty());
+        store.insert(pos, LastUpdate, b"one", &blob);
+        assert_eq!(*store.last_update(pos).unwrap(), values);
+        store
+            .rows
+            .insert((pos, LastUpdate), compress(&[1; SLOTS]).into());
+        assert!(store.last_update(pos).is_none());
     }
 
     #[test]
@@ -407,7 +475,7 @@ mod tests {
         let mut values: Row = std::array::from_fn(|i| (i as i64 * 993) % 8571 - 3400);
         values[0] = i64::MIN;
         values[1023] = i64::MAX;
-        let blob = Activity.bind(b"one", &pack_activity(&values).unwrap());
+        let blob = Activity.bind(b"one", &pack_ticks(&values).unwrap());
         let mut store = Store::default();
         store.insert(pos, Activity, b"two", &blob);
         store.insert(pos, Activity, b"one", &blob[..blob.len() - 1]);

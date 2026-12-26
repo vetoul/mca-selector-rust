@@ -1,14 +1,14 @@
 //! Share metadata already decoded for overlay totals with the query cache.
 //! A partial sum may consume a complete column but must never create one.
 use super::{Checks, Fields, Mask, Needs, Region, World, agrees, cache_root};
-use crate::{query::Progress, region::Reader, selection::Selection};
+use crate::{overlay::Metric, query::Progress, region::Reader, selection::Selection};
 use anyhow::{Result, ensure};
 use std::sync::atomic::Ordering;
 
 pub(crate) struct Totals<'a> {
     checks: Checks,
     world: &'a World,
-    activity: bool,
+    needs: Needs,
     progress: Option<&'a Progress>,
 }
 
@@ -16,7 +16,7 @@ impl<'a> Totals<'a> {
     pub(crate) fn open(
         world: &'a World,
         selection: &Selection,
-        activity: bool,
+        metric: Metric,
         progress: Option<&'a Progress>,
     ) -> Option<Self> {
         let mut checks = Checks::prepare(
@@ -27,11 +27,14 @@ impl<'a> Totals<'a> {
             false,
             &cache_root()?,
         )?;
-        if activity {
-            let needs = Needs {
-                activity: true,
-                ..Default::default()
-            };
+        // A DataVersion sum uses the root value only. A version filter
+        // also accepts legacy Level tags, so do not reuse it for a sum.
+        let needs = Needs {
+            activity: metric == Metric::InhabitedTime,
+            last_update: metric == Metric::LastUpdate,
+            ..Default::default()
+        };
+        if needs.shared_columns() {
             checks.known = checks
                 .read(
                     &world.revision,
@@ -45,7 +48,7 @@ impl<'a> Totals<'a> {
         Some(Self {
             checks,
             world,
-            activity,
+            needs,
             progress,
         })
     }
@@ -66,9 +69,15 @@ impl<'a> Totals<'a> {
     ) -> Result<Box<[i64; 1024]>> {
         let occupied = self.world.regions[&pos];
         let mut pending = selected;
-        let mut values = if self.activity
-            && let Some(row) = self.checks.known.columns.activity(pos)
-        {
+        let cached = &self.checks.known.columns;
+        let ticks = if self.needs.activity {
+            cached.activity(pos)
+        } else if self.needs.last_update {
+            cached.last_update(pos)
+        } else {
+            None
+        };
+        let mut values = if let Some(row) = ticks {
             pending = self
                 .checks
                 .known
@@ -95,13 +104,7 @@ impl<'a> Totals<'a> {
             "Region changed. Reload the world first."
         );
         let mut columns = if complete {
-            self.checks.collect_columns(
-                pos,
-                &Needs {
-                    activity: true,
-                    ..Default::default()
-                },
-            )
+            self.checks.collect_columns(pos, &self.needs)
         } else {
             Default::default()
         };
