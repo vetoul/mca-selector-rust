@@ -111,11 +111,15 @@ def check_activity(exe, scale, root):
     def check_stored_rows():
         db = cache / "tiles.sqlite"
         with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
-            activity, stages, total, largest = conn.execute(
-                "SELECT count(activity), count(status), sum(length(activity) + length(status)), "
-                "max(max(length(activity), length(status))) FROM coordinate_checks"
+            activity, stages, versions, total, largest = conn.execute(
+                "SELECT count(activity), count(status), count(data_version), "
+                "sum(length(activity) + length(status) + length(data_version)), "
+                "max(max(length(activity), length(status), length(data_version))) FROM coordinate_checks"
             ).fetchone()
-            assert activity == stages == 4096, (activity, stages)
+            assert activity == stages == versions == 4096, (activity, stages, versions)
+            # Every fixture region is full and has one common version, stored
+            # as a signed integer plus the 32-byte layout and payload digest.
+            assert conn.execute("SELECT count(*) FROM coordinate_checks WHERE length(data_version)=36").fetchone()[0] == 4096
             assert total <= 16 * 1024**2 and largest <= 4096, (total, largest)
 
     query("InhabitedTime < 1200", ticks < 1200, 0)
@@ -125,6 +129,8 @@ def check_activity(exe, scale, root):
     # column must distinguish the literal forms across separate launches.
     query("Status = 'minecraft:full'", np.ones(ticks.shape, dtype=bool), 4096)
     query("Status = 'full'", np.zeros(ticks.shape, dtype=bool), 4096)
+    query("DataVersion != 3465", np.zeros(ticks.shape, dtype=bool), 4096)
+    query("DataVersion >= 3000 AND Status = full AND InhabitedTime < 50", ticks < 50, 4096)
     query("InhabitedTime >= 11890 AND Status = full", ticks >= 11890, 4096)
     query("InhabitedTime < 1200 AND xPos >= -100 AND zPos < 200",
           (ticks < 1200) & (x >= -100) & (z < 200), 4096)
@@ -145,6 +151,7 @@ def check_activity(exe, scale, root):
     check_stored_rows()
     query("InhabitedTime < 1200", ticks < 1200, 4096)
     query("Status = full AND xPos >= -32 AND xPos < 68 AND zPos >= -32 AND zPos < 68", square(), 4096)
+    query("DataVersion = 3465 AND " + coords, square(), 4096)
     assert before == generated(scale, 64), "Fixture size or timestamp changed"
 
 

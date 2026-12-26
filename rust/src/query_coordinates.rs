@@ -1,5 +1,5 @@
 //! Remember which occupied slots agree with their stored xPos and zPos.
-//! Map renders and full scans share compressed activity and generation stages.
+//! Map renders and full scans share activity, generation stages and data versions.
 //! Re-evaluate the current expression every time. Cache misses cost a scan.
 use super::{
     Expr, Fields, Mask, Needs, Phase, Query, Test,
@@ -33,7 +33,10 @@ fn cache_only(expr: &Expr) -> bool {
     match expr {
         Expr::Test(Phase::Position, _) | Expr::Test(Phase::Metadata, Test::Stages(_)) => true,
         Expr::Test(Phase::Metadata, Test::Number(name, ..)) => {
-            matches!(name.as_str(), "xpos" | "zpos" | "inhabitedtime")
+            matches!(
+                name.as_str(),
+                "xpos" | "zpos" | "inhabitedtime" | "dataversion"
+            )
         }
         Expr::Not(a) => cache_only(a),
         Expr::And(a, b) | Expr::Or(a, b) => cache_only(a) && cache_only(b),
@@ -43,9 +46,12 @@ fn cache_only(expr: &Expr) -> bool {
 
 const CREATE: &str = "CREATE TABLE IF NOT EXISTS coordinate_checks(
     id INTEGER PRIMARY KEY, world TEXT NOT NULL, x INTEGER NOT NULL,
-    z INTEGER NOT NULL, token BLOB NOT NULL, slots BLOB, activity BLOB, status BLOB, UNIQUE(world,x,z)
+    z INTEGER NOT NULL, token BLOB NOT NULL, slots BLOB, activity BLOB, status BLOB,
+    data_version BLOB, UNIQUE(world,x,z)
 ) STRICT;";
-const INSERT: &str = "INSERT OR REPLACE INTO coordinate_checks(world,x,z,token,slots,activity,status) VALUES(?1,?2,?3,?4,?5,?6,?7)";
+const INSERT: &str =
+    "INSERT OR REPLACE INTO coordinate_checks(world,x,z,token,slots,activity,status,data_version)
+    VALUES(?1,?2,?3,?4,?5,?6,?7,?8)";
 
 fn schema(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(CREATE)?;
@@ -56,17 +62,15 @@ fn schema(db: &Connection) -> rusqlite::Result<()> {
         db.prepare("SELECT id,world,x,z,token FROM coordinate_checks LIMIT 0")?;
         db.execute_batch("ALTER TABLE coordinate_checks ADD COLUMN slots BLOB")?;
     }
-    if db
-        .prepare("SELECT activity FROM coordinate_checks LIMIT 0")
-        .is_err()
-    {
-        db.execute_batch("ALTER TABLE coordinate_checks ADD COLUMN activity BLOB")?;
-    }
-    if db
-        .prepare("SELECT status FROM coordinate_checks LIMIT 0")
-        .is_err()
-    {
-        db.execute_batch("ALTER TABLE coordinate_checks ADD COLUMN status BLOB")?;
+    for name in ["activity", "status", "data_version"] {
+        if db
+            .prepare(&format!("SELECT {name} FROM coordinate_checks LIMIT 0"))
+            .is_err()
+        {
+            db.execute_batch(&format!(
+                "ALTER TABLE coordinate_checks ADD COLUMN {name} BLOB"
+            ))?;
+        }
     }
     Ok(())
 }
@@ -172,7 +176,7 @@ impl Layout {
         }
         let token = self.token(pos, &mask, stamp);
         let mut query = db
-            .prepare_cached("SELECT token FROM coordinate_checks WHERE world=?1 AND x=?2 AND z=?3 AND activity IS NOT NULL AND status IS NOT NULL")
+            .prepare_cached("SELECT token FROM coordinate_checks WHERE world=?1 AND x=?2 AND z=?3 AND activity IS NOT NULL AND status IS NOT NULL AND data_version IS NOT NULL")
             .ok()?;
         let mut rows = query.query(params![self.key, pos.0, pos.1]).ok()?;
         let known = rows.next().ok()?.is_some_and(|row| {
@@ -183,7 +187,7 @@ impl Layout {
                 .is_some()
         });
         (!known).then(|| TileCheck {
-            columns: Decoded::new(true, true),
+            columns: Decoded::all(),
             pos,
             token,
             occupied: mask,
@@ -211,7 +215,8 @@ impl Layout {
             token.as_ref(),
             slots(&check.occupied),
             columns.activity,
-            columns.status
+            columns.status,
+            columns.data_version
         ])?;
         trim(&tx)?;
         tx.commit()
@@ -373,7 +378,7 @@ impl Checks {
         self.known.occupancy(pos)
     }
 
-    // New proofs collect both fields while the chunks are already decoded.
+    // New proofs collect all shared fields while the chunks are already decoded.
     // For a known layout we load and repair only the requested columns.
     pub(super) fn collect_columns(&self, pos: Region, needs: &Needs) -> Decoded {
         if self.last.is_some_and(|last| pos > last) {
@@ -381,7 +386,7 @@ impl Checks {
         } else if self.known.positions.contains(&pos) {
             self.known.columns.missing(pos, needs)
         } else {
-            Decoded::new(true, true)
+            Decoded::all()
         }
     }
 
@@ -393,7 +398,7 @@ impl Checks {
         occupied: Mask,
         query: &Query,
     ) -> Option<Mask> {
-        (self.cache_only && !query.needs.activity && !query.needs.status)
+        (self.cache_only && !query.needs.shared_columns())
             .then(|| index::aligned(pos, occupied, occupied, &query.expr, Decoded::default()))
     }
 
@@ -433,10 +438,11 @@ impl Checks {
             }
         };
         let sql = format!(
-            "SELECT x,z,token,{},{},{} FROM coordinate_checks WHERE world=?1",
+            "SELECT x,z,token,{},{},{},{} FROM coordinate_checks WHERE world=?1",
             column("slots", indexed.is_none()),
             column("activity", needs.activity),
             column("status", needs.status),
+            column("data_version", needs.data_version),
         );
         let mut known = Verified::default();
         let mut collect = |mut rows: rusqlite::Rows<'_>| -> rusqlite::Result<()> {
@@ -469,7 +475,11 @@ impl Checks {
                 if let ValueRef::Blob(token) = row.get_ref(2)?
                     && let Some(exceptions) = verify(&expected, &occupied, token)
                 {
-                    for (index, kind) in [(4, Kind::Activity), (5, Kind::Status)] {
+                    for (index, kind) in [
+                        (4, Kind::Activity),
+                        (5, Kind::Status),
+                        (6, Kind::DataVersion),
+                    ] {
                         if let ValueRef::Blob(blob) = row.get_ref(index)? {
                             known.columns.insert(pos, kind, token, blob);
                         }
@@ -510,7 +520,7 @@ impl Checks {
         Ok(known)
     }
 
-    /// Use verified coordinates, activity and stages even in a compound filter.
+    /// Use verified coordinates and metadata even in a compound filter.
     /// Return the definite hits and the slots that still need payloads.
     pub(super) fn narrow(
         &self,
@@ -570,8 +580,8 @@ impl Checks {
         if rest == checked {
             return None;
         }
-        // A later query can widen the area. Do not publish an activity
-        // or status column with values missing outside this selection.
+        // A later query can widen the area. Never publish a column
+        // with values missing outside this selection.
         if let Some(batch) = capture.take() {
             batch.discard();
         }
@@ -637,7 +647,8 @@ impl Checks {
         {
             let mut insert = tx.prepare(INSERT)?;
             let mut fill = tx.prepare(
-                "UPDATE coordinate_checks SET activity=coalesce(?1,activity), status=coalesce(?2,status) WHERE world=?3 AND x=?4 AND z=?5 AND token=?6"
+                "UPDATE coordinate_checks SET activity=coalesce(?1,activity), status=coalesce(?2,status),
+                 data_version=coalesce(?3,data_version) WHERE world=?4 AND x=?5 AND z=?6 AND token=?7"
             )?;
             for (row, base) in prepared {
                 let pos = row.pos;
@@ -648,6 +659,7 @@ impl Checks {
                     fill.execute(params![
                         columns.activity,
                         columns.status,
+                        columns.data_version,
                         self.layout.key,
                         pos.0,
                         pos.1,
@@ -661,7 +673,8 @@ impl Checks {
                         token.as_ref(),
                         slots(&world.regions[&pos]),
                         columns.activity,
-                        columns.status
+                        columns.status,
+                        columns.data_version
                     ])?;
                 }
             }

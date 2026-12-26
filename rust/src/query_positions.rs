@@ -98,7 +98,10 @@ impl CsvQuery {
         }
         // Avoid opening external sources or running scripts during planning.
         if every(&rule, |name| {
-            !matches!(name, "xPos" | "zPos" | "InhabitedTime" | "Status")
+            !matches!(
+                name,
+                "xPos" | "zPos" | "InhabitedTime" | "Status" | "DataVersion"
+            )
         }) || !every(&rule, |name| {
             !matches!(
                 name,
@@ -234,9 +237,12 @@ impl Expr {
             }
             return Bounds::exact(true, hits);
         }
-        if let Some(row) = &cached.activity
-            && let Self::Test(Phase::Metadata, Test::Number(name, op, threshold)) = self
-            && name == "inhabitedtime"
+        if let Self::Test(Phase::Metadata, Test::Number(name, op, threshold)) = self
+            && let Some(row) = match name.as_str() {
+                "inhabitedtime" => cached.activity.as_deref(),
+                "dataversion" => cached.data_version.as_deref(),
+                _ => None,
+            }
         {
             let mut hits = Mask::default();
             for i in terrain.indices() {
@@ -454,6 +460,8 @@ mod tests {
         let ticks: super::super::index::Row = std::array::from_fn(|i| i as i64 * 5 - 725);
         for source in [
             "InhabitedTime < 0 AND Status = full",
+            "DataVersion >= 3000 AND (xPos < 0 OR Palette contains stone)",
+            "!(DataVersion != 3000 AND (InhabitedTime > 0 OR Status = full))",
             "!(Status = full OR InhabitedTime >= 0)",
             "InhabitedTime < 20 OR (Palette contains stone AND InhabitedTime > 600)",
             "xPos > -20 AND InhabitedTime < 600",
@@ -469,9 +477,11 @@ mod tests {
                     terrain,
                     terrain.intersect(Mask([0x58e7_9253_1d8a_f63b; 16])),
                 ] {
-                    for flags in 0..4 {
+                    for flags in 0..8 {
                         let cached = super::Decoded {
                             activity: (flags & 1 != 0).then(|| Box::new(ticks)),
+                            data_version: (flags & 4 != 0)
+                                .then(|| Box::new(std::array::from_fn(|i| 2998 + (i % 5) as i64))),
                             status: (flags & 2 != 0)
                                 .then(|| Box::new(std::array::from_fn(|i| (i % 4) as i64))),
                         };
@@ -485,6 +495,12 @@ mod tests {
                                         Test::Number(name, op, n) if name == "inhabitedtime" => {
                                             cached
                                                 .activity
+                                                .as_ref()
+                                                .map(|row| op.compare(row[i], *n))
+                                        }
+                                        Test::Number(name, op, n) if name == "dataversion" => {
+                                            cached
+                                                .data_version
                                                 .as_ref()
                                                 .map(|row| op.compare(row[i], *n))
                                         }

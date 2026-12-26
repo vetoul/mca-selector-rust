@@ -544,6 +544,7 @@ pub(super) fn aligned(
         "zpos" => &z,
         "inhabitedtime" => cached.activity.as_ref().expect("checked activity"),
         "status" => cached.status.as_ref().expect("checked status"),
+        "dataversion" => cached.data_version.as_ref().expect("checked data version"),
         _ => unreachable!("only checked tile fields"),
     })
 }
@@ -611,7 +612,7 @@ impl Capture<'_> {
                     match name {
                         "xpos" => Column::X(i64::from(x)),
                         "zpos" => Column::Z(i64::from(z)),
-                        "inhabitedtime" | "status" => {
+                        "inhabitedtime" | "status" | "dataversion" => {
                             Column::pack(mask, cached.take(name).expect("checked column"))
                         }
                         _ => unreachable!("only checked tile fields"),
@@ -1025,6 +1026,10 @@ mod tests {
         let third = new_index();
         check(&third, "InhabitedTime < 1200 AND Status = full", 4, false)?;
         check(&third, "Status != empty OR InhabitedTime >= 6000", 0, true)?;
+        let versions = new_index();
+        let located = check(&versions, "DataVersion = 3465 AND xPos = -777", 4, false)?;
+        assert_eq!(located, active);
+        check(&versions, "DataVersion != 3465 OR xPos = 1", 0, true)?;
         Ok(())
     }
 

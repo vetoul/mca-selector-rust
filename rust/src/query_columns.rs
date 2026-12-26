@@ -18,6 +18,7 @@ const SLOTS: usize = 1024;
 pub(super) enum Kind {
     Activity,
     Status,
+    DataVersion,
 }
 use Kind::*;
 
@@ -34,6 +35,7 @@ impl Kind {
             // Older rows did not verify the overlay field layout.
             Activity => Sha256::new().chain_update(b"inhabited-time-overlay-v2"),
             Status => STATUS.clone(),
+            DataVersion => Sha256::new().chain_update(b"data-version-i32-v1"),
         };
         prefix
             .chain_update(token)
@@ -53,6 +55,7 @@ impl Kind {
 pub(super) struct Columns<T> {
     pub(super) activity: Option<T>,
     pub(super) status: Option<T>,
+    pub(super) data_version: Option<T>,
 }
 
 impl<T> Default for Columns<T> {
@@ -60,19 +63,21 @@ impl<T> Default for Columns<T> {
         Self {
             activity: None,
             status: None,
+            data_version: None,
         }
     }
 }
 
 impl<T> Columns<T> {
     pub(super) fn is_empty(&self) -> bool {
-        self.activity.is_none() && self.status.is_none()
+        self.activity.is_none() && self.status.is_none() && self.data_version.is_none()
     }
 
     pub(super) fn map<U>(self, mut f: impl FnMut(T) -> U) -> Columns<U> {
         Columns {
             activity: self.activity.map(&mut f),
-            status: self.status.map(f),
+            status: self.status.map(&mut f),
+            data_version: self.data_version.map(f),
         }
     }
 }
@@ -81,10 +86,15 @@ pub(super) type Decoded = Columns<Box<Row>>;
 pub(super) type Packed = Columns<Box<[u8]>>;
 
 impl Decoded {
-    pub(super) fn new(activity: bool, status: bool) -> Self {
+    pub(super) fn all() -> Self {
+        Self::new(true, true, true)
+    }
+
+    fn new(activity: bool, status: bool, data_version: bool) -> Self {
         Self {
             activity: activity.then(|| Box::new([0; SLOTS])),
             status: status.then(|| Box::new([0; SLOTS])),
+            data_version: data_version.then(|| Box::new([0; SLOTS])),
         }
     }
 
@@ -92,12 +102,15 @@ impl Decoded {
         match name {
             "inhabitedtime" => self.activity.take(),
             "status" => self.status.take(),
+            "dataversion" => self.data_version.take(),
             _ => None,
         }
     }
 
     pub(super) fn complete(&self, needs: &Needs) -> bool {
-        (!needs.activity || self.activity.is_some()) && (!needs.status || self.status.is_some())
+        (!needs.activity || self.activity.is_some())
+            && (!needs.status || self.status.is_some())
+            && (!needs.data_version || self.data_version.is_some())
     }
 
     pub(super) fn record(&mut self, i: usize, fields: &Fields) {
@@ -108,6 +121,15 @@ impl Decoded {
                 self.activity = None;
             }
         }
+        // Missing and mistyped tags never match a comparison (including !=).
+        // Never substitute a default or a layout hint for a stored TAG_Int.
+        if let Some(row) = &mut self.data_version {
+            if let Some(version) = fields.data_version() {
+                row[i] = version.into();
+            } else {
+                self.data_version = None;
+            }
+        }
         if let Some(row) = &mut self.status {
             row[i] = fields.status().and_then(index::status_code).unwrap_or(0);
         }
@@ -116,6 +138,7 @@ impl Decoded {
     pub(super) fn pack(self) -> Packed {
         Columns {
             activity: self.activity.as_deref().and_then(pack_activity),
+            data_version: self.data_version.as_deref().and_then(pack_versions),
             status: self.status.map(|row| {
                 let codes: [u8; SLOTS] = std::array::from_fn(|i| row[i] as u8);
                 compress(&codes).into_boxed_slice()
@@ -135,8 +158,25 @@ impl Packed {
                 .status
                 .as_deref()
                 .map(|payload| Status.bind(token, payload)),
+            data_version: self
+                .data_version
+                .as_deref()
+                .map(|payload| DataVersion.bind(token, payload)),
         }
     }
+}
+
+// Most dense regions have a single version. Four bytes always mean a
+// constant. A compressed 4096-byte row cannot fit into four bytes.
+fn pack_versions(values: &Row) -> Option<Box<[u8]>> {
+    if values.iter().all(|v| *v == values[0]) {
+        return Some(Box::new(i32::try_from(values[0]).ok()?.to_le_bytes()));
+    }
+    let mut bytes = [0; SLOTS * 4];
+    for (dest, &v) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(values) {
+        *dest = i32::try_from(v).ok()?.to_le_bytes();
+    }
+    bounded_payload(&bytes)
 }
 
 // Put bytes of equal significance together. Even a busy region normally
@@ -148,7 +188,11 @@ fn pack_activity(values: &Row) -> Option<Box<[u8]>> {
             planes[plane * SLOTS + i] = byte;
         }
     }
-    let payload = compress(&planes);
+    bounded_payload(&planes)
+}
+
+fn bounded_payload(bytes: &[u8]) -> Option<Box<[u8]>> {
+    let payload = compress(bytes);
     if payload.len() + 32 > MAX_BLOB {
         return None;
     }
@@ -165,7 +209,11 @@ impl Store {
     // Reserve space for each compressed column independently. A busy
     // region can have incompressible activity and still supply its stages.
     pub(super) fn reserve(&self, pending: &mut usize, packed: &mut Packed) {
-        for part in [&mut packed.activity, &mut packed.status] {
+        for part in [
+            &mut packed.activity,
+            &mut packed.status,
+            &mut packed.data_version,
+        ] {
             if let Some(data) = part {
                 let size = 32 + data.len();
                 if self.bytes + *pending + size > BUDGET {
@@ -194,6 +242,7 @@ impl Store {
         Decoded::new(
             needs.activity && !self.rows.contains_key(&(pos, Activity)),
             needs.status && !self.rows.contains_key(&(pos, Status)),
+            needs.data_version && !self.rows.contains_key(&(pos, DataVersion)),
         )
     }
 
@@ -201,7 +250,25 @@ impl Store {
         Decoded {
             activity: self.activity(pos),
             status: self.status(pos),
+            data_version: self.versions(pos),
         }
+    }
+
+    fn versions(&self, pos: Region) -> Option<Box<Row>> {
+        let payload = self.rows.get(&(pos, DataVersion))?;
+        if let Ok(bytes) = payload.as_ref().try_into() {
+            let version = i32::from_le_bytes(bytes);
+            return Some(Box::new([i64::from(version); SLOTS]));
+        }
+        let mut bytes = [0; SLOTS * 4];
+        if decompress_into(payload, &mut bytes).ok()? != bytes.len() {
+            return None;
+        }
+        let mut row = Box::new([0; SLOTS]);
+        for (value, bytes) in row.iter_mut().zip(bytes.as_chunks::<4>().0) {
+            *value = i64::from(i32::from_le_bytes(*bytes));
+        }
+        Some(row)
     }
 
     fn status(&self, pos: Region) -> Option<Box<Row>> {
@@ -250,10 +317,12 @@ mod tests {
         let mut queued = 0;
         let mut packed = Columns {
             activity: Some(payload.clone()),
-            status: Some(payload),
+            status: Some(payload.clone()),
+            data_version: Some(payload),
         };
         store.reserve(&mut queued, &mut packed);
         assert!(packed.activity.is_some() && packed.status.is_some());
+        assert!(packed.data_version.is_none());
         store.reserve(&mut queued, &mut packed);
         assert!(packed.is_empty());
         assert_eq!(queued, 2 * size);
@@ -293,6 +362,34 @@ mod tests {
                 .insert((pos, Activity), compress(&vec![0; len]).into());
             assert!(store.activity(pos).is_none());
         }
+    }
+
+    #[test]
+    fn version_rows_preserve_signed_ints_and_reject_invalid_lengths_and_kinds() {
+        let pos = Region(-3, 5);
+        let mut mixed = std::array::from_fn(|i| if i % 8 == 0 { 1343 } else { 3465 });
+        mixed[0] = i64::from(i32::MIN);
+        mixed[1023] = i64::from(i32::MAX);
+        for values in [mixed, [3465; SLOTS], [-1; SLOTS]] {
+            let payload = pack_versions(&values).unwrap();
+            assert_eq!(payload.len() == 4, values[0] == values[1]);
+            let blob = DataVersion.bind(b"saved", &payload);
+            let mut store = Store::default();
+            store.insert(pos, Status, b"saved", &blob);
+            store.insert(pos, Activity, b"saved", &blob);
+            store.insert(pos, DataVersion, b"changed", &blob);
+            assert!(store.rows.is_empty());
+            store.insert(pos, DataVersion, b"saved", &blob);
+            assert_eq!(*store.versions(pos).unwrap(), values);
+        }
+        let mut store = Store::default();
+        for len in [0, 31, SLOTS * 4 - 1, SLOTS * 4 + 1] {
+            store
+                .rows
+                .insert((pos, DataVersion), compress(&vec![0; len]).into());
+            assert!(store.versions(pos).is_none());
+        }
+        assert!(pack_versions(&[i64::MAX; SLOTS]).is_none());
     }
 
     #[test]

@@ -173,6 +173,7 @@ struct Needs {
     stored_axes: bool,
     activity: bool,
     status: bool,
+    data_version: bool,
     surrounded: Option<bool>,
     neighbors: bool,
     timestamps: bool,
@@ -200,6 +201,14 @@ enum Payload {
 }
 
 impl Needs {
+    fn shared_columns(&self) -> bool {
+        self.activity || self.status || self.data_version
+    }
+
+    fn uses_layout(&self) -> bool {
+        self.stored_axes || self.shared_columns()
+    }
+
     fn metadata_only(&self) -> bool {
         self.fields
             && !self.timestamps
@@ -904,6 +913,7 @@ impl Expr {
                 n.neighbors |= matches!(t, Test::Number(name, ..) if name == "border");
                 n.status |= matches!(t, Test::Stages(_));
                 n.activity |= matches!(t, Test::Number(name, ..) if name == "inhabitedtime");
+                n.data_version |= matches!(t, Test::Number(name, ..) if name == "dataversion");
                 n.stored_axes |=
                     matches!(t, Test::Number(name, ..) if matches!(name.as_str(), "xpos" | "zpos"));
             }
@@ -1027,9 +1037,7 @@ impl Query {
     ) -> Result<Selection> {
         Self::check_cancelled(progress)?;
         let n = &self.needs;
-        let checks = if n.metadata_only()
-            || ((n.stored_axes || n.activity || n.status) && !n.script && !n.layer_methods)
-        {
+        let checks = if n.metadata_only() || (n.uses_layout() && !n.script && !n.layer_methods) {
             cache_root.and_then(|parent| coordinates::Checks::open(world, self, parent))
         } else {
             None
@@ -1158,7 +1166,7 @@ impl Query {
                 let mut cached = columns::Decoded::default();
                 if !pending.is_empty()
                     && let Some(cache) = coordinates
-                    && (n.stored_axes || n.activity || n.status)
+                    && n.uses_layout()
                     && let Some(result) = cache.narrow(pos, mask, pending, self, &mut capture)
                 {
                     if let Some(state) = progress {

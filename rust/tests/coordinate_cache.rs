@@ -790,8 +790,12 @@ fn rendered_terrain_reuses_only_checked_slots_beside_misplaced_or_external_chunk
     let hits = s.compare("xPos < -40", None, 4)?;
     assert!(hits.contains(63, 31) && hits.contains(64, 0));
     s.compare("xPos < -40 AND InhabitedTime > 0", None, 4)?;
-    let changed = nbt!({"DataVersion":3465, "xPos":64, "zPos":0, "InhabitedTime":5000i64});
+    let old = s.compare("DataVersion < 2000", None, 4)?;
+    assert!(old.contains(-1, 31) && !old.contains(64, 0));
+    let changed = nbt!({"DataVersion":4189, "xPos":64, "zPos":0, "InhabitedTime":5000i64});
     fs::write(&external, fastnbt::to_bytes(&changed)?)?;
+    let updated = s.compare("DataVersion = 4189", None, 4)?;
+    assert!(updated.contains(64, 0) && !updated.contains(65, 0));
     let active = s.compare("InhabitedTime >= 5000", None, 4)?;
     assert!(active.contains(64, 0) && !active.contains(65, 0));
     fs::write(&external, fastnbt::to_bytes(&chunk(-76, 0))?)?;
@@ -936,6 +940,107 @@ fn shared_status_preserves_namespaces_versions_and_exceptions() -> Result<()> {
     let mut only = Selection::default();
     only.set(5, 0, true);
     assert!(s.compare("Status = full", Some(&only), 0)?.contains(5, 0));
+    Ok(())
+}
+
+#[test]
+fn cached_data_versions_require_exact_tags_and_follow_level_precedence() -> Result<()> {
+    let s = Session::new()?;
+    let old = region(
+        &s.world,
+        Region(-1, 0),
+        &[
+            (0, nbt!({"Level":{"DataVersion":100,"xPos":-32,"zPos":0}})),
+            (
+                1,
+                nbt!({"DataVersion":1343,"Level":{"DataVersion":100,"xPos":-31,"zPos":0}}),
+            ),
+            (2, chunk(-30, 0)),
+        ],
+    )?;
+    let other = region(
+        &s.world,
+        Region(0, 0),
+        &[
+            (0, chunk(0, 0)),
+            (1, nbt!({"Level":{"xPos":1,"zPos":0}})),
+            (
+                2,
+                nbt!({"DataVersion":1343i16,"Level":{"DataVersion":100,"xPos":2,"zPos":0}}),
+            ),
+        ],
+    )?;
+    let before = (fs::read(&old)?, fs::read(&other)?);
+    let first = s.compare("DataVersion != 100", None, 0)?;
+    assert!(!first.contains(-32, 0) && first.contains(-31, 0) && first.contains(-30, 0));
+    assert!(first.contains(0, 0) && !first.contains(1, 0) && !first.contains(2, 0));
+    let db = Connection::open(&s.db)?;
+    let present = |x: i32| {
+        db.query_row(
+            "SELECT data_version IS NOT NULL FROM coordinate_checks WHERE x=?1",
+            [x],
+            |row| row.get::<_, bool>(0),
+        )
+    };
+    assert!(present(-1)? && !present(0)?);
+    assert_eq!(s.compare("DataVersion != 100", None, 1)?, first);
+    s.assert_headers(2)?;
+    // Both regions have verified stages. The short version tag uses
+    // the fallback reader, which cannot prove the overlay time layout.
+    s.compare("Status = full", None, 2)?;
+    assert!(db.query_row(
+        "SELECT activity IS NULL AND status IS NOT NULL FROM coordinate_checks WHERE x=0",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?);
+    s.compare("InhabitedTime < 1200", None, 1)?;
+    let legacy = s.compare("DataVersion = 100", None, 1)?;
+    assert!(legacy.contains(-32, 0) && !legacy.contains(-31, 0) && !legacy.contains(2, 0));
+    let mut part = Selection::default();
+    part.set(-31, 0, true);
+    part.set(-30, 0, true);
+    let limited = s.compare("DataVersion >= 3000 AND xPos <= -30", Some(&part), 1)?;
+    assert!(limited.contains(-30, 0) && !limited.contains(-31, 0));
+    assert_eq!(before, (fs::read(old)?, fs::read(other)?));
+    Ok(())
+}
+
+#[test]
+fn version_cache_migrates_and_repairs_only_the_damaged_region() -> Result<()> {
+    let s = Session::new()?;
+    for (x, version) in [(-32, 3465), (0, 4189)] {
+        region(
+            &s.world,
+            Region(x / 32, 0),
+            &[(
+                0,
+                nbt!({"DataVersion":version, "xPos":x, "zPos":0, "Status":"full"}),
+            )],
+        )?;
+    }
+    s.compare("Status = full", None, 0)?;
+    let query = "DataVersion >= 4000";
+    let expected = s.compare(query, None, 2)?;
+    assert!(!expected.contains(-32, 0) && expected.contains(0, 0));
+    let db = Connection::open(&s.db)?;
+    db.execute_batch("ALTER TABLE coordinate_checks DROP COLUMN data_version")?;
+    s.compare("Status = full", None, 2)?;
+    assert_eq!(s.compare(query, None, 0)?, expected);
+    s.assert_headers(2)?;
+    for damage in [
+        "(SELECT data_version FROM coordinate_checks WHERE x=-1)",
+        "activity",
+        "status",
+        "substr(data_version,1,33)",
+        "NULL",
+    ] {
+        db.execute_batch(&format!(
+            "UPDATE coordinate_checks SET data_version={damage} WHERE x=0"
+        ))?;
+        assert_eq!(s.compare(query, None, 1)?, expected);
+        assert_eq!(s.compare(query, None, 2)?, expected);
+        s.compare("Status = full AND InhabitedTime = 0", None, 2)?;
+    }
     Ok(())
 }
 
