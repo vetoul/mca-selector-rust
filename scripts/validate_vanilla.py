@@ -22,6 +22,7 @@ import validate_biome_grids as grids
 from validate_anvil import REGION, parse, records
 from validate_inventories import DEVICE_VERSIONS, chests, devices
 from validate_materials import VERSIONS as MATERIAL_VERSIONS, materials
+from validate_storage import VERSIONS as STORAGE_VERSIONS, storage
 from validate_layer_filters import coordinates, create
 import validate_mounts as mounts
 import validate_shulkers as boxes
@@ -867,6 +868,12 @@ def verify(args):
             return fastanvil(root, args.exe.resolve(), args.fastanvil, command)
         if args.rust_anvil:
             return rust_anvil(root, args.exe.resolve(), args.rust_anvil, command)
+        samples = [generate(root, args.exe.resolve(), storage, v)
+                   for v in STORAGE_VERSIONS if v <= DATA_VERSIONS[args.version]]
+        if args.storage:
+            log = run_client(root, [*command, "--storage", *samples])
+            assert log.count("Verified storage-") == len(samples)
+            return
         generate_biome_names(root / "biome-names", args.exe.resolve(), args.version, client)
         generate_statuses(root / "statuses", args.exe.resolve(), args.version)
         player = generate_player(root)
@@ -875,7 +882,7 @@ def verify(args):
         generate_compasses(root, args.exe.resolve(), args.version)
         generate_targets(root, args.exe.resolve(), args.version)
         generate_grids(root, args.exe.resolve(), args.version)
-        samples = [generate(root, args.exe.resolve(), shulkers, v) for v in (1343, 2230, 2730, 3465)]
+        samples += [generate(root, args.exe.resolve(), shulkers, v) for v in (1343, 2230, 2730, 3465)]
         samples += [generate(root, args.exe.resolve(), chests, v) for v in (1343, 1519, 1631, 2230, 2730, 3465, 4189)]
         samples += [generate(root, args.exe.resolve(), devices, v) for v in DEVICE_VERSIONS]
         samples += [generate(root, args.exe.resolve(), mounted, v) for v in (1631, 2230, 2730, 3465)]
@@ -906,6 +913,7 @@ if __name__ == "__main__":
     parser.add_argument("exe", type=Path)
     parser.add_argument("minecraft", type=Path, help="Game folder containing versions and libraries")
     fixture = parser.add_mutually_exclusive_group()
+    fixture.add_argument("--storage", action="store_true", help="Load and resave storage material swaps")
     fixture.add_argument("--compasses", action="store_true", help="Upgrade stored compass targets and read vault rewards")
     fixture.add_argument("--entity-links", action="store_true", help="Load and resave copied mob targets in Minecraft")
     fixture.add_argument("--biome-upgrades", type=Path, help="Compare pinned numeric registries with game upgrades")

@@ -59,10 +59,16 @@ import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.EntityBlock;
+import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
 import net.minecraft.world.level.block.entity.BannerBlockEntity;
+import net.minecraft.world.level.block.entity.BeehiveBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.CampfireBlockEntity;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
+import net.minecraft.world.level.block.entity.CopperGolemStatueBlockEntity;
 import net.minecraft.world.level.block.entity.DispenserBlockEntity;
+import net.minecraft.world.level.block.entity.ShelfBlockEntity;
 import net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity;
 import net.minecraft.world.level.block.entity.SignBlockEntity;
 import net.minecraft.world.level.block.entity.SignTextSlot;
@@ -220,6 +226,14 @@ class VanillaCheck {
             case ShulkerBoxBlockEntity box -> verifyInventory(box.getItem(2), pos);
             case ChestBlockEntity chest -> verifyInventory(chest.getItem(2), pos);
             case DispenserBlockEntity device -> verifyInventory(device.getItem(2), pos);
+            case AbstractFurnaceBlockEntity oven -> verifyInventory(oven.getItem(2), pos);
+            case ShelfBlockEntity shelf -> verifyInventory(shelf.getItems().get(2), pos);
+            case CampfireBlockEntity fire -> verifyInventory(fire.getItems().get(2), pos);
+            case BeehiveBlockEntity hive -> check(hive.getOccupantCount() == 1, pos);
+            case CopperGolemStatueBlockEntity statue -> {
+                var data = statue.components().get(DataComponents.CUSTOM_DATA);
+                check(data != null && data.copyTag().getIntOr("mark", -1) == x, pos);
+            }
             case SignBlockEntity sign -> {
                 var front = sign.getText(SignTextSlot.FRONT);
                 String line = "世界 " + x + "," + y;
@@ -350,6 +364,16 @@ class VanillaCheck {
         var live = inspect(expected, chunk, version);
         if (root.getFileName().toString().startsWith("mounted-") && version >= 2230) verifyBedClaims(root, chunk);
         boolean devices = root.getFileName().toString().startsWith("devices-");
+        if (root.getFileName().toString().startsWith("storage-")) {
+            // Ask the target block which entity it creates. The entity ID is
+            // the only part of each saved payload that may have changed.
+            for (var entry : states(expected, chunk).entrySet()) {
+                var state = entry.getValue();
+                var entity = ((EntityBlock) state.getBlock()).newBlockEntity(entry.getKey(), state);
+                var id = BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(entity.getType());
+                control.get(entry.getKey()).putString("id", id.toString());
+            }
+        }
         if (devices || root.getFileName().toString().startsWith("chests-")) {
             // Compare the complete saved inventory after changing just the expected type.
             for (var tile : control.values()) {
@@ -872,6 +896,13 @@ class VanillaCheck {
             SharedConstants.tryDetectVersion();
             Bootstrap.bootStrap();
             var test = new VanillaCheck();
+            if (args.length > 1 && args[0].equals("--storage")) {
+                for (int i = 1; i < args.length; i++) {
+                    check(args[i].matches("storage-[0-9]{4}"), args[i]);
+                    test.verify(Path.of(args[i]), Integer.parseInt(args[i].substring(8)));
+                }
+                return;
+            }
             if (args.length == 1 && args[0].equals("--biome-upgrades")) {
                 test.verifyBiomeUpgrades();
                 return;
@@ -927,7 +958,7 @@ class VanillaCheck {
             test.verifyListeners(Path.of("shift"), new Vec3(93.5, 93.25, 74.75));
             System.out.println("Minecraft decoded copied and shifted memories, anger, listeners, impact positions, trades and trial spawners");
             for (String sample : args) {
-                check(sample.matches("(shulkers|chests|devices|mounted|materials|air)-[0-9]{3,4}"), sample);
+                check(sample.matches("(shulkers|chests|devices|storage|mounted|materials|air)-[0-9]{3,4}"), sample);
                 int version = Integer.parseInt(sample.split("-")[1]);
                 if (sample.startsWith("air-")) test.verifyAir(Path.of(sample), version);
                 else if (sample.startsWith("materials-")) test.verifyMaterials(Path.of(sample));
