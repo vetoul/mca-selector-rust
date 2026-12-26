@@ -1730,7 +1730,15 @@ impl Render for Studio {
         let status = if let Some(status) = self.save_status() {
             status
         } else if let Some(scan) = &self.scan {
-            scan.status(regions)
+            if !scan.progress.cancelled() && scene.tiles.iter().any(|t| t.provisional) {
+                scan_status::region_progress(
+                    "Selection preview",
+                    scan.progress.completed(),
+                    regions,
+                )
+            } else {
+                scan.status(regions)
+            }
         } else if !overview
             && self.ready_tiles < scene.tiles.len()
             && !self.pending.is_empty()

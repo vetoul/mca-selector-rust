@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) enum ScanInput<'a> {
     Indexed(&'a World),
+    Preview(&'a World, &'a super::preview::Preview),
     Csv(&'a WorldFiles, &'a mut BTreeMap<Region, Mask>),
 }
 
@@ -32,7 +33,7 @@ impl ScanWorld<'_> {
 impl<'a> ScanInput<'a> {
     pub(super) fn view(&self) -> ScanWorld<'a> {
         match self {
-            ScanInput::Indexed(index) => ScanWorld {
+            ScanInput::Indexed(index) | ScanInput::Preview(index, _) => ScanWorld {
                 layers: &index.layers,
                 revision: &index.revision,
                 regions: Some(&index.regions),
@@ -63,6 +64,9 @@ impl<'a> ScanInput<'a> {
             Ok((pos, hits))
         };
         let mut hits = match self {
+            ScanInput::Preview(index, preview) => {
+                preview.scan(&index.regions, |pos, mask| run(pos, mask, None))?
+            }
             ScanInput::Indexed(index) => index
                 .regions
                 .par_iter()

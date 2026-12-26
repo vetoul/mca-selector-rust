@@ -292,10 +292,19 @@ impl Studio {
                 }
             }
             let mask = self.selected.mask(r);
+            // Drawing always starts from the committed selection. A filter
+            // preview may be incomplete or disappear after cancellation.
+            let preview = self
+                .scan
+                .as_ref()
+                .filter(|_| self.stroke.is_none() && self.drag.is_none())
+                .and_then(|s| s.progress.preview_mask(r, mask));
             tiles.push(Tile {
                 region: r,
                 present,
-                selected: self.stroke.as_ref().map_or(mask, |s| s.preview(r, mask)),
+                selected: preview
+                    .unwrap_or_else(|| self.stroke.as_ref().map_or(mask, |s| s.preview(r, mask))),
+                provisional: preview.is_some(),
                 image,
             });
         }

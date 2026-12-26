@@ -36,6 +36,12 @@ The optional `--scale` check runs fourteen searches in separate processes. Ten s
 
 ## Desktop workflows
 
+Run `cargo test --locked --lib query::preview` to check center-first scheduling, inverted selections, restricted searches, a damaged region and world changes. The GPUI test `cargo test --locked --bin mca-selector provisional_highlights` checks cancellation, errors, simultaneous selection edits and undo history.
+
+To measure the time to the first visible result, add `--only search_stored_coordinates` to the optional test runner above. Its log reports the first draw with the center region ready, the time until the complete selection appears and ten subsequent searches. An indexed search may finish before a preview frame. The test checks the selection against the generated world and compares map pixels after undo and redo.
+
+For a separate visual check, set `MCA_SELECTOR_BENCH_WORLD` to the absolute path of the generated 64 × 64 region world and `MCA_SELECTOR_FILTER_FRAMES` to an empty output folder. Run `cargo test --locked --release --bin mca-selector search_stored_coordinates -- --ignored --nocapture`. Capturing images adds work to the timed search.
+
 Run `cargo test --locked --bin mca-selector drop_cannot_move` to simulate a GPUI array drag interrupted by a deletion. The drop must leave the remaining values in order. A new drag must succeed, and two undo steps must restore the original array.
 
 Run `cargo test --release --locked --bin mca-selector viewport::brush` to check painting across gaps and changing zoom during a drag. Add `-- --ignored --nocapture` to time a single stroke across 3,600,001 chunk coordinates in a synthetic world with 227 stored regions. Every pair must produce identical selection masks. After one warmup and six alternating pairs, median traversal time was 130.24 ms walking the entire line and 15.35 µs visiting stored regions. This measures a long movement between distant outposts and excludes drawing. Short strokes still use the direct walk.

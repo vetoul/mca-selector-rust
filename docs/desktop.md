@@ -145,6 +145,10 @@ The world name and selection count stay visible as you scroll the filter control
 
 Choose a mode before running a filter or loading a CSV. **Replace** starts over with the new results. **Add** includes them in your selection. **Subtract** removes them. **Intersect** keeps only positions in both sets. All four modes preserve inverted selections. Undo reverses a change in one step.
 
+In the development build, a long filter search can show a **Selection preview**. The editor starts near the center of the visible map. As it finishes each region, a lighter highlight shows what the selection there will look like. Other regions keep their previous highlights. The selection count and undo history update together when the full search succeeds. Press **Esc** to discard the preview.
+
+The preview covers the terrain or occupied chunks visible when you start the search. It applies to native filters with radius zero. Scripts, radius expansion, the region coverage overview and direct exports or edits wait for the complete result.
+
 To compare maps, save a selection from the same dimension in a second world. Open a copy of your first world, select an area, choose **Intersect** and load the second world’s CSV. The editor compares chunk coordinates. It does not check the seed or dimension. Review the overlap and use **Save CSV** or **Export chunks**. The separate **Export matches** and **Save copy without matches** actions use the filter results directly.
 
 While a CSV loads, the status bar shows the percentage read. Press **Esc** to cancel and keep your current selection and undo history. **Options** lets you restrict the search to selected chunks or expand matches by a radius. **Grow current selection** expands the existing generated chunks without running the filter.

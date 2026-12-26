@@ -13,7 +13,7 @@ pub use background::Backdrop;
 mod coverage;
 pub use coverage::{Coverage, CoverageCache};
 
-pub const MAX_TERRAIN: usize = 8192;
+pub const MAX_TERRAIN: usize = mca_selector::query::MAX_PREVIEW_REGIONS;
 pub const TERRAIN_SCALE: f64 = 0.25;
 
 #[path = "grid.rs"]
@@ -239,6 +239,7 @@ pub struct Tile {
     pub region: Region,
     pub present: Mask,
     pub selected: Mask,
+    pub provisional: bool,
     pub image: Option<Arc<RenderImage>>,
 }
 #[path = "selection_edit.rs"]
@@ -342,6 +343,10 @@ fn border_color(fill: u32) -> u32 {
     let [r, g, b, a] = fill.to_be_bytes();
     let lighten = |c: u8| c + (255 - c) / 3;
     u32::from_be_bytes([lighten(r), lighten(g), lighten(b), a.saturating_mul(2)])
+}
+
+fn preview_tint(color: u32) -> u32 {
+    (color & !255) | (color & 255).div_ceil(2)
 }
 
 pub struct Scene {
@@ -498,12 +503,24 @@ impl Scene {
                 continue;
             }
             if mask == Mask::FULL {
-                quad(win, x, y, edge, edge, colors.region);
-                outline(win, x, y, edge, edge, border_color(colors.region));
-            } else if s < 4. {
-                masks.paint(win, bounds, mask, Layer::Highlight(colors.chunk), s);
+                let color = if tile.provisional {
+                    preview_tint(colors.region)
+                } else {
+                    colors.region
+                };
+                quad(win, x, y, edge, edge, color);
+                outline(win, x, y, edge, edge, border_color(color));
             } else {
-                runs(win, mask, colors.chunk, s > 6.);
+                let color = if tile.provisional {
+                    preview_tint(colors.chunk)
+                } else {
+                    colors.chunk
+                };
+                if s < 4. {
+                    masks.paint(win, bounds, mask, Layer::Highlight(color), s);
+                } else {
+                    runs(win, mask, color, s > 6.);
+                }
             }
         }
         self.grid.paint(win, cam, (left, top), (width, height));

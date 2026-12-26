@@ -102,10 +102,19 @@ impl Studio {
         kind: ScanKind,
         work: impl FnOnce(&Progress) -> anyhow::Result<Update> + Send + 'static,
     ) {
+        self.start_scan_with(kind, Progress::default(), work);
+    }
+
+    pub(super) fn start_scan_with(
+        &mut self,
+        kind: ScanKind,
+        progress: Progress,
+        work: impl FnOnce(&Progress) -> anyhow::Result<Update> + Send + 'static,
+    ) {
         if self.busy {
             return;
         }
-        let progress = Arc::new(Progress::default());
+        let progress = Arc::new(progress);
         self.scan = Some(Scan {
             kind,
             progress: progress.clone(),

@@ -22,6 +22,7 @@ use std::{
 #[derive(Default)]
 pub struct Progress {
     pub(crate) groovy: crate::groovy::Interrupt,
+    preview: Option<Box<preview::Preview>>,
     state: AtomicU8,
     regions: AtomicUsize,
     finished: AtomicUsize,
@@ -97,8 +98,11 @@ mod palettes;
 mod positions;
 pub use positions::{CoordinateQuery, CsvQuery};
 
+#[path = "query_preview.rs"]
+mod preview;
 #[path = "query_scan.rs"]
 mod scan;
+pub use preview::MAX_PREVIEW_REGIONS;
 
 #[path = "query_layers.rs"]
 mod layers;
@@ -1042,15 +1046,20 @@ impl Query {
         } else {
             None
         };
-        let selected = self.run_checked(
-            ScanInput::Indexed(world),
-            limit,
-            all_slots,
-            progress,
-            capture,
-            checks.as_ref(),
-        )?;
-        if checks.is_some() {
+        // A script can observe traversal order. Keep its existing schedule,
+        // and never put output or vacant-slot queries in the preview path.
+        let input = match progress.and_then(|p| p.preview.as_deref()) {
+            Some(preview) if !all_slots && !n.script => ScanInput::Preview(world, preview),
+            _ => ScanInput::Indexed(world),
+        };
+        // A captured desktop column has its own revision check before
+        // publication. Other previews still need a final check even when
+        // this query cannot use the persistent coordinate cache.
+        let validate =
+            checks.is_some() || (capture.is_none() && matches!(input, ScanInput::Preview(..)));
+        let selected =
+            self.run_checked(input, limit, all_slots, progress, capture, checks.as_ref())?;
+        if validate {
             Self::publish_checks(world, progress, checks)?;
         }
         Ok(selected)

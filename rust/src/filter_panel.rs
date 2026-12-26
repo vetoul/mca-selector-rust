@@ -115,6 +115,21 @@ impl Filter {
     }
 }
 impl Studio {
+    fn filter_progress(&mut self, world: &Arc<World>, purpose: Purpose) -> Progress {
+        // Expansion depends on neighbors outside the view. Output jobs
+        // ignore the combine mode and must never preview an edit scope.
+        if purpose == Purpose::Select
+            && self.filter.radius.trim().parse::<i32>() == Ok(0)
+            && self.camera.scale >= viewport::TERRAIN_SCALE
+        {
+            let visible = self.visible.get(self.camera, world);
+            if visible.len() <= viewport::MAX_TERRAIN {
+                return Progress::with_preview(self.filter.mode, visible.iter().map(|&(r, _)| r));
+            }
+        }
+        Progress::default()
+    }
+
     pub(super) fn run_filter(&mut self, purpose: Purpose) {
         if self.busy {
             return;
@@ -125,12 +140,14 @@ impl Studio {
         let filter = self.filter.clone();
         let trace = self.timing.as_ref().map(|t| t.trace());
         let selection = self.selected.clone();
-        self.start_scan(
+        let progress = self.filter_progress(&world, purpose);
+        self.start_scan_with(
             if purpose == Purpose::Grow {
                 ScanKind::Grow
             } else {
                 ScanKind::Filter
             },
+            progress,
             move |progress| {
                 let start = std::time::Instant::now();
                 let found = filter.execute(&world, &selection, progress, purpose)?;
@@ -289,6 +306,106 @@ mod tests {
     use anyhow::Result;
     use mca_selector::fixture;
     use std::sync::Arc;
+    #[gpui::test]
+    fn provisional_highlights_never_change_history_or_edit_scope(cx: &mut gpui::TestAppContext) {
+        use super::{Message, Scan, ScanKind, Studio, Update};
+        use mca_selector::query::FilterIndex;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample");
+        fixture::generate(&path, 1, false).unwrap();
+        let world = Arc::new(World::open(&path).unwrap());
+        let (view, cx) = cx.add_window_view(|win, cx| Studio::empty(None, win, cx));
+        view.update(cx, |s, cx| {
+            s.accept_index(world.clone());
+            s.camera.fit(&world);
+            s.filter.index = Arc::new(FilterIndex::default());
+            s.filter.query = "InhabitedTime >= 0".into();
+            let mut initial = Selection::default();
+            initial.set(0, 0, true);
+            s.apply(Arc::new(initial));
+            let original = s.selected.clone();
+            for (purpose, radius) in [
+                (Purpose::Grow, "0"),
+                (Purpose::Export, "0"),
+                (Purpose::Trim, "0"),
+                (Purpose::Select, "1"),
+            ] {
+                s.filter.radius = radius.into();
+                let progress = s.filter_progress(&world, purpose);
+                s.filter
+                    .execute(&world, &original, &progress, Purpose::Select)
+                    .unwrap();
+                assert!(
+                    progress
+                        .preview_mask(super::Region(0, 0), Default::default())
+                        .is_none()
+                );
+                s.filter.index.clear();
+            }
+
+            s.filter.radius = "0".into();
+            for outcome in ["cancel", "error", "edit", "accept"] {
+                s.filter.index.clear();
+                let progress = Arc::new(s.filter_progress(&world, Purpose::Select));
+                let matches = s
+                    .filter
+                    .execute(&world, &original, &progress, Purpose::Select)
+                    .unwrap();
+                s.busy = true;
+                s.scan = Some(Scan {
+                    kind: ScanKind::Filter,
+                    progress: progress.clone(),
+                });
+                let tiles = s.preview_tiles(true).0;
+                assert_eq!(tiles.len(), 1);
+                assert!(tiles[0].provisional);
+                assert_eq!(tiles[0].selected, matches.mask(tiles[0].region));
+                assert!(Arc::ptr_eq(&s.selected, &original));
+                assert_eq!(s.count, 1);
+                assert!(s.undo.is_empty());
+                if outcome == "cancel" {
+                    progress.cancel();
+                    let tiles = s.preview_tiles(true).0;
+                    assert!(!tiles[0].provisional);
+                    assert_eq!(tiles[0].selected, original.mask(tiles[0].region));
+                } else if outcome == "edit" {
+                    let mut new = Selection::default();
+                    new.set(1, 1, true);
+                    s.change(new);
+                    assert!(progress.cancelled());
+                }
+                s.inbox.push_back(Message::Job(if outcome == "error" {
+                    Err(anyhow::anyhow!("Region changed during search"))
+                } else {
+                    Ok(Update::Selection(original.clone(), matches))
+                }));
+                s.poll(cx);
+                assert!(s.scan.is_none() && !s.busy);
+                let tiles = s.preview_tiles(true).0;
+                assert!(!tiles[0].provisional);
+                assert_eq!(tiles[0].selected, s.selected.mask(tiles[0].region));
+                match outcome {
+                    "edit" => {
+                        assert!(s.selected.contains(1, 1));
+                        assert_eq!(s.undo.len(), 1);
+                        let mut undo = s.undo.pop_back().unwrap();
+                        s.swap_selection(&mut undo);
+                        assert!(Arc::ptr_eq(&s.selected, &original));
+                    }
+                    "accept" => {
+                        assert_eq!(s.count, world.count);
+                        assert_eq!(s.undo.len(), 1);
+                    }
+                    _ => {
+                        assert!(Arc::ptr_eq(&s.selected, &original));
+                        assert!(s.undo.is_empty());
+                    }
+                }
+            }
+        });
+    }
+
     #[test]
     fn scope_survives_radius_and_cancellation() -> Result<()> {
         let tmp = tempfile::tempdir()?;

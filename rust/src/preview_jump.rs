@@ -582,14 +582,45 @@ async fn filter_searches(
             ensure!(s.busy && s.builder.is_none(), "{}", s.status);
             Ok::<_, anyhow::Error>((start, s.scan.as_ref().unwrap().progress.clone()))
         })??;
+        let mut first_preview = None;
         let bytes = loop {
             ensure!(changes.recv().await.is_ok(), "Filter did not finish");
-            if let Some(bytes) = cx.update_window(handle, |root, win, cx| {
+            // Only report a draw that started after the central mask was
+            // available. A warm query can finish before any progress frame.
+            let center = Region(0, 0);
+            let early = if run == 0 && first_preview.is_none() {
+                progress.preview_mask(center, Default::default())
+            } else {
+                None
+            };
+            if let Some(bytes) = cx.update_window(handle, |root, win, cx| -> Result<_> {
                 win.draw(cx).clear(cx);
                 let studio = root.downcast::<Studio>().unwrap();
                 let s = studio.read(cx);
-                (!s.busy).then(|| s.filter.index.bytes())
-            })? {
+                if s.busy
+                    && let Some(mask) = early
+                {
+                    let ms = start.elapsed().as_secs_f64() * 1000.;
+                    ensure!(!expanding && s.count == 0 && s.undo.is_empty());
+                    let expected = if subset {
+                        expected_mask.mask(center)
+                    } else {
+                        mca_selector::selection::Mask::FULL
+                    };
+                    ensure!(mask == expected, "Wrong center preview");
+                    println!(
+                        "Center preview at {ms:.2} ms after {} regions",
+                        progress.completed()
+                    );
+                    first_preview = Some(ms);
+                    if let Some(path) = std::env::var_os("MCA_SELECTOR_FILTER_FRAMES") {
+                        let frame = win.render_to_image()?;
+                        ensure!(s.map_checksum(win, &frame)? != empty, "Preview not visible");
+                        frame.save(PathBuf::from(path).join("preview.png"))?;
+                    }
+                }
+                Ok((!s.busy).then(|| s.filter.index.bytes()))
+            })?? {
                 break bytes;
             }
         };
