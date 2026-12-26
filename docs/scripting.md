@@ -98,7 +98,7 @@ Load a standalone script in the corresponding editor. Read the entire script bef
 
 If another script is open, **Run with drafts** starts the requested operation and shares the listed editors’ text and paths with that worker. This includes unsaved edits and a script kept in the overlay editor while you view another metric. Review the list before choosing this option. **Run once** and **Start Groovy** share only the active editor’s text.
 
-In the development build, choose **Recent paths…** to share **Script files**, **World folders** or **Both lists**. Review the counts before starting. Each list is optional and independent of **Run with drafts**. This shares paths and history keys for one operation or live map. The editor reads SQLite without visiting saved paths. A trusted script can still open files itself.
+In Preview 24, choose **Recent paths…** to share **Script files**, **World folders** or **Both lists**. Review the counts before starting. Each list is optional and independent of **Run with drafts**. This shares paths and history keys for one operation or live map. The editor reads SQLite without visiting saved paths. A trusted script can still open files itself.
 
 | Editor | Action | Effect |
 | --- | --- | --- |
@@ -111,7 +111,7 @@ You can cancel during processing. On Windows this stops the Java worker and disc
 
 ### Groovy bindings and callbacks
 
-In Preview 23, the **trusted Groovy** option in the desktop and CLI accepts callbacks declared as methods or assigned as closures. Preview 22 requires methods.
+Since Preview 23, the **trusted Groovy** option in the desktop and CLI accepts callbacks declared as methods or assigned as closures. Preview 22 requires methods.
 
 For example, this filter selects generated terrain with less than one minute of inhabited time. The `before` hook sets a variable shared with the filter. The final count goes to standard error in the CLI.
 

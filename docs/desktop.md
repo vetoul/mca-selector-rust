@@ -38,7 +38,7 @@ Older modded saves can have folders such as `DIM7` or `DIM-42`. Look for those n
 
 **Open recent** (Ctrl+Shift+O or the arrow beside **Open world**) remembers the last ten opened world paths and dimensions in `%LOCALAPPDATA%\MCA Selector\recent.sqlite`. Choose **Clear** in that panel to forget the list. The app never automatically reopens the last world. It remembers each dimension list locally and shares it with a [trusted Groovy script](scripting.md#desktop-commands) only if you choose **World folders** or **Both lists**.
 
-In the development build, **Open recent**, **Reload**, layer changes and native cross-window paste keep the exact dimension folder. A save can have both `DIM-1` and `dimensions/minecraft/the_nether`. If the selected folder disappears or an older record could refer to either folder, use **Open world** to choose the intended one. Copy the chunks again for cross-window paste.
+In Preview 24, **Open recent**, **Reload**, layer changes and native cross-window paste keep the exact dimension folder. A save can have both `DIM-1` and `dimensions/minecraft/the_nether`. If the selected folder disappears or an older record could refer to either folder, use **Open world** to choose the intended one. Copy the chunks again for cross-window paste.
 
 When using Preview 23 or earlier, check the terrain path before editing a save that changed layouts. Reopen it through **Open world** if necessary. If you edited the wrong dimension, repeat the operation on a fresh copy of the original backup.
 
@@ -145,7 +145,7 @@ The world name and selection count stay visible as you scroll the filter control
 
 Choose a mode before running a filter or loading a CSV. **Replace** starts over with the new results. **Add** includes them in your selection. **Subtract** removes them. **Intersect** keeps only positions in both sets. All four modes preserve inverted selections. Undo reverses a change in one step.
 
-In the development build, a long filter search can show a **Selection preview**. The editor starts near the center of the visible map. As it finishes each region, a lighter highlight shows what the selection there will look like. Other regions keep their previous highlights. The selection count and undo history update together when the full search succeeds. Press **Esc** to discard the preview.
+In Preview 24, a long filter search can show a **Selection preview**. The editor starts near the center of the visible map. As it finishes each region, a lighter highlight shows what the selection there will look like. Other regions keep their previous highlights. The selection count and undo history update together when the full search succeeds. Press **Esc** to discard the preview.
 
 The preview covers the terrain or occupied chunks visible when you start the search. It applies to native filters with radius zero. Scripts, radius expansion, the region coverage overview and direct exports or edits wait for the complete result.
 
@@ -161,7 +161,7 @@ During a scan, the status bar shows the current operation and how many regions h
 
 To select a precise area, choose **Rectangle** in the filter builder or enter `Rectangle contains -53;-51;46;48`. This selects generated chunks from X −53 to 46 and Z −51 to 48, including both edges. Use chunk coordinates for opposite corners. Add `AND Status = full` to keep completed chunks. The rectangle follows the map even when a chunk stores incorrect coordinates. Use `xPos` and `zPos` to check the stored values themselves.
 
-On NTFS, the development build can save each chunk’s activity, generation stage, data version and verified position when it renders a map or scans a region for any of these fields. After a full `InhabitedTime < 1200` search, try `Status = full AND DataVersion < 3465` to find completed chunks saved before Java Edition 1.20.1. The editor can reuse the saved values even after you reopen the world. Changing a region file invalidates its saved values.
+On NTFS, Preview 24 can save each chunk’s activity, generation stage, data version and verified position when it renders a map or scans a region for any of these fields. After a full `InhabitedTime < 1200` search, try `Status = full AND DataVersion < 3465` to find completed chunks saved before Java Edition 1.20.1. The editor can reuse the saved values even after you reopen the world. Changing a region file invalidates its saved values.
 
 For example, `xPos = -1 AND InhabitedTime < 1200` can skip chunks outside the requested column when the saved coordinates agree with their map positions. The editor still reads external records and chunks with missing or misplaced coordinates. After a full scan, adjusting the threshold can reuse the activity values in memory. [How these checks work and how to clear them](cli.md#filters-and-selection-files).
 
@@ -227,7 +227,7 @@ For a trusted Groovy map, choose **View → Overlay → Script → Map with Groo
 
 For **Sum selection**, select chunks, enable **Activity**, then open **View → Overlay**. Choose an overlay and apply any changes. The sum uses raw values before the gradient is applied and shows the minimum, maximum and number of generated chunks. **Copy total** copies the decimal integer. Press **Esc** to cancel a scan. Changing the selection discards the result. The CLI prints only the total. Omit both the query and CSV to cover the whole dimension. Negative values and totals beyond 64 bits are supported. Errors decoding selected data stop the scan.
 
-In the development build, **InhabitedTime** totals can reuse values checked by a previous map render, filter or total. On NTFS this works across launches. You can narrow a selection and sum it again. The editor rereads changed regions and checks external chunks separately.
+In Preview 24, **InhabitedTime** totals can reuse values checked by a previous map render, filter or total. On NTFS this works across launches. You can narrow a selection and sum it again. The editor rereads changed regions and checks external chunks separately.
 
 ## Copy and import chunks
 
@@ -254,7 +254,7 @@ On Windows, **Tools → Copy for Java** places a single MCA Selector 2.9 selecti
 
 **Update structure links** in the import panel also updates references in nearby chunks in the saved copy. For example, if you paste a village start near a selection edge, an existing chunk just outside the selection can receive a link to that village. Its blocks stay in place. The option starts off for each placement. Use **Include structure pieces** before copying to bring the buildings too.
 
-For a two-chunk swap, **Ctrl+M** changes only the selected chunks. In the development build, a villager in one of those chunks remembers the new location of a job site in the other. A job site outside the pair keeps its old coordinates. The same rule applies to lodestone compasses, bees’ hive and flower locations, and fence leashes in the two chunks. [Check swaps from earlier previews](cli.md#check-older-edits).
+For a two-chunk swap, **Ctrl+M** changes only the selected chunks. In Preview 24, a villager in one of those chunks remembers the new location of a job site in the other. A job site outside the pair keeps its old coordinates. The same rule applies to lodestone compasses, bees’ hive and flower locations, and fence leashes in the two chunks. [Check swaps from earlier previews](cli.md#check-older-edits).
 
 **Tools → Swap with structure links** also updates references in neighboring chunks in the new copy. Blocks in those neighbors stay in place. To move an entire build, use **Include structure pieces**, check the selection and copy the chunks together.
 
@@ -294,7 +294,7 @@ Preview 14 and earlier could apply a `smooth_stone` rule to ordinary stone or tr
 
 **ForceBlend** changes the version number of chunks with DataVersion 4317–4323 to 4189. This [compatibility workaround](cli.md#field-changes-and-compaction) does not convert their data. If you also need to edit `DataVersion`, do it in a separate operation from `ForceBlend`, `Status` or `FixStatus`.
 
-An inline `Custom` script runs between two groups of field changes. Within each group, the last `ForceBlend` setting wins. A `ForceBlend=0` after the script cannot undo a version change that the script already saw. The development build warns if either group enables blending. `CustomEntities` and `CustomPOI` stay in their current group.
+An inline `Custom` script runs between two groups of field changes. Within each group, the last `ForceBlend` setting wins. A `ForceBlend=0` after the script cannot undo a version change that the script already saw. Preview 24 warns if either group enables blending. `CustomEntities` and `CustomPOI` stay in their current group.
 
 **Edit chunk NBT** opens terrain and any available POI and entity records. Double-click a tag name to rename it and press Enter to stage the change. Double-click the value column to open a container or edit a scalar. The editor shows 10 entries at a time. Edit scalars using SNBT syntax such as `123L`, `1b`, or `"minecraft:full"`. Use **Set value** to stage a change. You can add, rename and delete named tags, and append or reorder indexed items.
 

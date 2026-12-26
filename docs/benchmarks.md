@@ -107,7 +107,7 @@ $points | Set-Content -Encoding utf8 target/one.csv
 
 ## Searching by location, then by activity
 
-On 65,536 generated terrain chunks, the [Windows development build](https://github.com/vetoul/mca-selector-rust/commit/782bece2598cba73b7f9500fe6baba7ef758661c) took 45% less time than [Preview 23](https://github.com/vetoul/mca-selector-rust/releases/tag/v0.1.0-preview.23) for the two searches together. The first search checked stored coordinates and kept the activity values it had already read. The second process could then filter by activity without reading those chunks again.
+On 65,536 generated terrain chunks, the [Windows development build](https://github.com/vetoul/mca-selector-rust/commit/782bece2598cba73b7f9500fe6baba7ef758661c) took 45% less time than [Preview 23](https://github.com/vetoul/mca-selector-rust/tree/v0.1.0-preview.23) for the two searches together. The first search checked stored coordinates and kept the activity values it had already read. The second process could then filter by activity without reading those chunks again.
 
 | Windows CLI | Coordinates | Activity | Both searches | Activity peak | Activity reads |
 |---|---:|---:|---:|---:|---:|
@@ -132,7 +132,7 @@ With `-FirstQuery`, match `first.csv` and `runs.csv` by `Program` and `Run`. The
 
 ## Combining activity and generation status
 
-For `InhabitedTime < 1200 AND Status = full`, [Preview 23](https://github.com/vetoul/mca-selector-rust/releases/tag/v0.1.0-preview.23) skipped status reads for chunks already ruled out by activity. The [previous development CLI](https://github.com/vetoul/mca-selector-rust/commit/19a8885f327f7e61e39d0739f41b65e95996f328) could only reuse activity across launches for searches limited to activity and location.
+For `InhabitedTime < 1200 AND Status = full`, [Preview 23](https://github.com/vetoul/mca-selector-rust/tree/v0.1.0-preview.23) skipped status reads for chunks already ruled out by activity. The [previous development CLI](https://github.com/vetoul/mca-selector-rust/commit/19a8885f327f7e61e39d0739f41b65e95996f328) could only reuse activity across launches for searches limited to activity and location.
 
 | Windows CLI | First launch | Repeat launch | Repeat peak | Repeat reads |
 |---|---:|---:|---:|---:|
