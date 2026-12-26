@@ -69,6 +69,7 @@ struct Storage<'a> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Projection<'a> {
     Biomes,
+    Blocks,
     Full,
     Single { id: i8, name: &'a str },
 }
@@ -78,6 +79,9 @@ impl<'a> Projection<'a> {
         use super::{Expr, Op, Test};
         if !query.needs.palette {
             return Self::Biomes;
+        }
+        if query.needs.biomes {
+            return Self::Full;
         }
         if let Expr::Test(_, Test::Names(_, Op::All | Op::Any | Op::None, names)) = &query.expr
             && let [name] = names.as_slice()
@@ -90,7 +94,7 @@ impl<'a> Projection<'a> {
                 name,
             }
         } else {
-            Self::Full
+            Self::Blocks
         }
     }
 }
@@ -117,6 +121,21 @@ impl<'a> Palettes<'a> {
     // An unsupported or malformed projection falls back to the full
     // decoder so invalid arrays still report the original chunk error.
     pub fn read(bytes: &'a [u8], projection: Projection<'_>, lists: Lists) -> Option<Self> {
+        if matches!(projection, Projection::Blocks | Projection::Single { .. })
+            && lists != Lists::Names
+            && let Some(raw) = crate::nbt_wire::BlockNames::read(bytes)
+        {
+            return Some(Self {
+                version: raw.version,
+                blocks: raw.blocks,
+                lists: (lists == Lists::Counts).then_some(raw.lists),
+                ..Self::default()
+            });
+        }
+        Self::decode_palettes(bytes, projection, lists)
+    }
+
+    fn decode_palettes(bytes: &'a [u8], projection: Projection<'_>, lists: Lists) -> Option<Self> {
         let mut out = Self::default();
         if projection == Projection::Biomes {
             for section in out.sections::<BiomeSection>(bytes, lists)? {
@@ -262,19 +281,75 @@ mod tests {
             "Palette contains redstone_torch",
             "Palette contains flower_pot",
             "Palette contains skull",
-            "Palette contains stone AND Biome contains forest",
+            "Palette contains stone AND #TileEntities > 0",
             "Palette contains granite OR Palette contains stone",
         ] {
             assert_eq!(
                 Projection::for_query(&Query::parse(text)?),
-                Projection::Full,
+                Projection::Blocks,
                 "{text}"
             );
         }
         assert_eq!(
+            Projection::for_query(&Query::parse(
+                "Palette contains stone AND Biome contains forest"
+            )?),
+            Projection::Full
+        );
+        assert_eq!(
             Projection::for_query(&Query::parse("Biome contains forest")?),
             Projection::Biomes
         );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the MCWorldLib copy at MCA_SELECTOR_ENTITY_FIXTURE"]
+    fn compare_named_block_projection() -> anyhow::Result<()> {
+        use super::super::{get, list, short};
+        use crate::{region::Reader, world::World};
+
+        let path = std::env::var_os("MCA_SELECTOR_ENTITY_FIXTURE").unwrap();
+        let world = World::open(path.as_ref())?;
+        let (mut buf, mut nbt) = (Vec::new(), Vec::new());
+        let (mut checked, mut hits) = (0, 0);
+        for (&pos, mask) in &world.regions {
+            let mut file = Reader::open(&world.layers.region, pos)?;
+            for slot in mask.indices() {
+                file.decode(slot, &mut buf, &mut nbt)?;
+                let full: Value = fastnbt::from_bytes(&nbt)?;
+                let body = get(&full, "Level").unwrap_or(&full);
+                let sections = list(get(body, "sections").or_else(|| get(body, "Sections")));
+                let expected = sections.iter().flat_map(|section| {
+                    let palette = get(section, "block_states")
+                        .and_then(|s| get(s, "palette"))
+                        .or_else(|| get(section, "Palette"));
+                    list(palette).iter().filter_map(crate::blocks::name)
+                });
+                let actual = Palettes::read(&nbt, Projection::Blocks, Lists::Counts)
+                    .expect("sample contains only named sections");
+                assert!(
+                    actual.blocks.iter().map(Name::as_str).eq(expected),
+                    "{pos:?} {slot}"
+                );
+                let lists = actual.lists.unwrap();
+                let reference = EntityLists::terrain(&nbt, false)?;
+                assert_eq!(lists.entities, reference.entities);
+                assert_eq!(lists.accepts_sidecar(), reference.accepts_sidecar());
+                assert_eq!(lists.blocks, reference.blocks);
+                assert_eq!(lists.proto, reference.proto);
+                if lists.blocks > 0
+                    && actual
+                        .blocks
+                        .iter()
+                        .any(|name| short(name.as_str()) == "stone")
+                {
+                    hits += 1;
+                }
+                checked += 1;
+            }
+        }
+        assert_eq!((checked, hits), (1967, 81));
         Ok(())
     }
 

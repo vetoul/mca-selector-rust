@@ -10,7 +10,11 @@ use std::{borrow::Cow, fmt};
 #[derive(Debug)]
 pub(crate) struct Name<'a>(Cow<'a, str>);
 
-impl Name<'_> {
+impl<'a> Name<'a> {
+    pub(crate) fn from_nbt(bytes: &'a [u8]) -> Option<Self> {
+        cesu8::from_java_cesu8(bytes).ok().map(Self)
+    }
+
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }

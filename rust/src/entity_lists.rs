@@ -181,11 +181,22 @@ impl EntityLists {
             None => (Some(0), Vec::new()),
         };
         Self {
-            source: LiveSource::Unversioned,
-            entities: count,
-            blocks: blocks.unwrap_or_default().len() as i64,
-            proto: proto.map(|list| list.len() as i64),
             names: names(entities),
+            ..Self::counts(
+                count,
+                blocks.unwrap_or_default().len() as i64,
+                proto.map(|list| list.len() as i64),
+            )
+        }
+    }
+
+    pub(crate) fn counts(entities: Option<i64>, blocks: i64, proto: Option<i64>) -> Self {
+        Self {
+            source: LiveSource::Unversioned,
+            entities,
+            blocks,
+            proto,
+            names: Vec::new(),
         }
     }
 }
