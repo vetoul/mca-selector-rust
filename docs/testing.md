@@ -262,6 +262,8 @@ The [MCWorldLib sample](https://github.com/MestreLion/mcworldlib/tree/f9d8970049
 
 The same script derives [mixed filter](benchmarks.md#mixed-entity-and-terrain-filters-after-preview-17) results directly from the NBT. `Biome contains "deep_ocean"` finds four chunks with biome ID 24. All four lack the root `entities` list. Adding `AND #ProtoEntities = 0` now gives zero matches, consistent with the [Java 2.9 filter](https://github.com/Querz/mcaselector/blob/2.9/src/main/java/net/querz/mcaselector/filter/filters/ProtoEntityAmountFilter.java). Preview 22 treated a missing list as empty.
 
+Use the optional Windows runner with `--only compare_named_block_projection` to compare every block palette entry in the 1,967 sample chunks against a full NBT decode. The test also checks the entity counts used by filters and map overlays against the decoder that reads entity names. Exactly 81 chunks match `Palette contains stone AND #TileEntities > 0`.
+
 The same sample has 41 sections that retain five or six bits per block after a palette change. An independent reader checks 2,686,976 block states in their chunks, the overlay total of 450,057 stone blocks, all replacements and the unchanged records outside the selection.
 
 Add `--javafx MODULE_PATH` and install Pillow to compare eight 1,536 × 1,024 PNGs with Java 2.9. The surface, entity overlay, layer at Y=61, caves below Y=96, height limit at Y=62 and three shading variations match in all four channels. These checks include selected slots outside the generated terrain.

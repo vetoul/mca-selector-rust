@@ -333,11 +333,14 @@ mod tests {
                     "{pos:?} {slot}"
                 );
                 let lists = actual.lists.unwrap();
-                let reference = EntityLists::terrain(&nbt, false)?;
-                assert_eq!(lists.entities, reference.entities);
-                assert_eq!(lists.accepts_sidecar(), reference.accepts_sidecar());
-                assert_eq!(lists.blocks, reference.blocks);
-                assert_eq!(lists.proto, reference.proto);
+                // Request names to force the independent Serde decoder.
+                let reference = EntityLists::terrain(&nbt, true)?;
+                for counts in [&lists, &EntityLists::terrain(&nbt, false)?] {
+                    assert_eq!(counts.entities, reference.entities);
+                    assert_eq!(counts.accepts_sidecar(), reference.accepts_sidecar());
+                    assert_eq!(counts.blocks, reference.blocks);
+                    assert_eq!(counts.proto, reference.proto);
+                }
                 if lists.blocks > 0
                     && actual
                         .blocks

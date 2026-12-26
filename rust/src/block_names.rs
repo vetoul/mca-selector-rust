@@ -19,6 +19,14 @@ struct Body<'a> {
 
 impl<'a> BlockNames<'a> {
     pub(crate) fn read(bytes: &'a [u8]) -> Option<Self> {
+        Self::scan::<true>(bytes)
+    }
+
+    pub(crate) fn counts(bytes: &'a [u8]) -> Option<EntityLists> {
+        Self::scan::<false>(bytes).map(|p| p.lists)
+    }
+
+    fn scan<const BLOCKS: bool>(bytes: &'a [u8]) -> Option<Self> {
         let (mut input, _) = Walk::new(bytes).ok()?;
         let mut version = None;
         let mut proto = None;
@@ -49,11 +57,11 @@ impl<'a> BlockNames<'a> {
                             break;
                         }
                         let name = input.string().ok()?;
-                        body.field(&mut input, name, tag)?;
+                        body.field::<BLOCKS>(&mut input, name, tag)?;
                     }
                     level = Some(body);
                 }
-                name => flat.field(&mut input, name, tag)?,
+                name => flat.field::<BLOCKS>(&mut input, name, tag)?,
             }
         }
         let body = level.unwrap_or(flat);
@@ -72,11 +80,19 @@ impl<'a> BlockNames<'a> {
 }
 
 impl<'a> Body<'a> {
-    fn field(&mut self, input: &mut Walk<'a>, name: &[u8], tag: Tag) -> Option<()> {
+    fn field<const BLOCKS: bool>(
+        &mut self,
+        input: &mut Walk<'a>,
+        name: &[u8],
+        tag: Tag,
+    ) -> Option<()> {
         match name {
+            // Only a nested Level reaches these arms. Keep the Serde reader's
+            // type checks for unexpected copies of root-only fields.
+            b"DataVersion" | b"entities" | b"Level" => None,
             b"Entities" => count(input, tag, &mut self.entities),
             b"block_entities" | b"TileEntities" => count(input, tag, &mut self.tiles),
-            b"sections" | b"Sections" => {
+            b"sections" | b"Sections" if BLOCKS => {
                 if self.sections.is_some() || tag != Tag::List {
                     return None;
                 }
@@ -92,9 +108,18 @@ impl<'a> Body<'a> {
                 self.sections = Some(names);
                 Some(())
             }
-            _ => input.skip_value(tag).ok(),
+            _ => skip_field(input, name, tag),
         }
     }
+}
+
+// Serde checks the spelling of visited keys, including unrequested ones.
+// Defer modified UTF-8 and reserved array tokens to its exact checks.
+fn skip_field(input: &mut Walk<'_>, key: &[u8], tag: Tag) -> Option<()> {
+    if !key.is_ascii() || key.starts_with(b"__") {
+        return None;
+    }
+    input.skip_value(tag).ok()
 }
 
 // Keep a missing proto list distinct from an empty one. A legacy spawn
@@ -129,21 +154,22 @@ fn section<'a>(input: &mut Walk<'a>, names: &mut Vec<Name<'a>>) -> Option<()> {
                     if kind == Tag::End {
                         break;
                     }
-                    if input.string().ok()? == b"palette" {
+                    let key = input.string().ok()?;
+                    if key == b"palette" {
                         if found || kind != Tag::List {
                             return None;
                         }
                         palette(input, names)?;
                         found = true;
                     } else {
-                        input.skip_value(kind).ok()?;
+                        skip_field(input, key, kind)?;
                     }
                 }
             }
             // A section with both layouts needs the full precedence rules.
             b"Palette" | b"block_states" => return None,
-            _ => {
-                input.skip_value(tag).ok()?;
+            key => {
+                skip_field(input, key, tag)?;
                 continue;
             }
         }
@@ -172,7 +198,7 @@ fn palette<'a>(input: &mut Walk<'a>, names: &mut Vec<Name<'a>>) -> Option<()> {
                             }
                             id = Some(input.string().ok()?);
                         }
-                        _ => input.skip_value(tag).ok()?,
+                        key => skip_field(input, key, tag)?,
                     }
                 }
                 id?
@@ -232,8 +258,7 @@ mod tests {
                 "Biomes":IntArray::new(vec![1;1024]),
                 "Sections":[{"Palette":[{"Name":"minecraft:chest"}]}],
                 "Entities":[{"id":"minecraft:pig","Passengers":[{},{}]}],
-                "TileEntities":[{}],
-                "entities":[{},{}]
+                "TileEntities":[{}]
             },
             "sections":[{"Palette":["ignore"]}],
             "Entities":[], "block_entities":[{},{}], "entities":[]
@@ -245,8 +270,11 @@ mod tests {
         assert!(!p.lists.accepts_sidecar());
         assert_eq!(p.lists.blocks, 1);
         assert_eq!(p.lists.proto, Some(0));
-        let missing = fastnbt::to_bytes(&nbt!({"Level":{"entities":[{}]}}))?;
+        let missing = fastnbt::to_bytes(&nbt!({"Level":{}}))?;
         assert_eq!(BlockNames::read(&missing).unwrap().lists.proto, None);
+        let nested = fastnbt::to_bytes(&nbt!({"Level":{"entities":[{}]}}))?;
+        assert!(BlockNames::counts(&nested).is_none());
+        assert_eq!(EntityLists::terrain(&nested, false)?.proto, None);
         Ok(())
     }
 
@@ -267,6 +295,19 @@ mod tests {
                 "{value:?}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn key_validation_matches_the_checked_reader() -> anyhow::Result<()> {
+        let invalid = [10, 0, 0, 1, 0, 1, 0xff, 1, 0];
+        assert!(BlockNames::counts(&invalid).is_none());
+        assert!(EntityLists::terrain(&invalid, false).is_err());
+        let valid = fastnbt::to_bytes(&nbt!({"世界":"🧱","block_entities":[{}]}))?;
+        assert_eq!(EntityLists::terrain(&valid, false)?.blocks, 1);
+        let mut reserved = fastnbt::to_bytes(&nbt!({"_xfastnbt_int_array":1}))?;
+        reserved[7] = b'_';
+        assert!(EntityLists::terrain(&reserved, false).is_err());
         Ok(())
     }
 

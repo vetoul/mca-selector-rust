@@ -97,6 +97,9 @@ pub(crate) struct EntityLists {
 
 impl EntityLists {
     pub fn terrain(bytes: &[u8], names: bool) -> Result<Self> {
+        if !names && let Some(counts) = crate::nbt_wire::BlockNames::counts(bytes) {
+            return Ok(counts);
+        }
         Self::read(bytes, names, true)
     }
 
@@ -198,5 +201,60 @@ impl EntityLists {
             proto,
             names: Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fastnbt::{ByteArray, LongArray, nbt};
+
+    #[test]
+    fn terrain_count_scan_matches_checked_lists_and_placeholders() -> Result<()> {
+        let numeric = nbt!({"Blocks":ByteArray::new(vec![1;4096])});
+        for version in [0, 100, 2680, 2681, 5141] {
+            for live in [
+                nbt!([]),
+                nbt!([{"id":"sheep","Passengers":[{},{}]},{"id":"pig"}]),
+                nbt!(LongArray::new(Vec::new())),
+            ] {
+                for data in [
+                    nbt!({"DataVersion":version,"Entities":live.clone(),"entities":[{},{}],
+                        "block_entities":[{"Items":[{},{}]}]}),
+                    nbt!({"DataVersion":version,"Level":{"Sections":[numeric.clone()],
+                        "TileEntities":[{},{}],"Entities":live.clone()},"entities":[]}),
+                    nbt!({"DataVersion":version,"Level":{"Entities":live.clone(),"entities":[{}]}}),
+                ] {
+                    let bytes = fastnbt::to_bytes(&data)?;
+                    let expected = EntityLists::read(&bytes, false, true)?;
+                    let actual = EntityLists::terrain(&bytes, false)?;
+                    assert_eq!(actual.accepts_sidecar(), expected.accepts_sidecar());
+                    assert_eq!(actual.entities, expected.entities);
+                    assert_eq!(actual.blocks, expected.blocks);
+                    assert_eq!(actual.proto, expected.proto);
+                    assert!(actual.names.is_empty());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn count_scan_rejects_ambiguous_or_damaged_lists() -> Result<()> {
+        for data in [
+            nbt!({"Level":{"Entities":LongArray::new(vec![1])}}),
+            nbt!({"block_entities":[],"TileEntities":[]}),
+            nbt!({"entities":"invalid"}),
+            nbt!({"Level":{"entities":123}}),
+        ] {
+            let bytes = fastnbt::to_bytes(&data)?;
+            assert!(EntityLists::read(&bytes, false, true).is_err());
+            assert!(EntityLists::terrain(&bytes, false).is_err());
+        }
+        let bytes = fastnbt::to_bytes(&nbt!({"Entities":[{"item":{"components":[1,2,3]}}]}))?;
+        for end in 0..bytes.len() {
+            assert!(EntityLists::terrain(&bytes[..end], false).is_err(), "{end}");
+        }
+        Ok(())
     }
 }
