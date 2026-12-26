@@ -32,7 +32,7 @@ To compare command names and translation exports with Java, set `$checkout` to t
 python scripts/validate_cli.py $exe $checkout $jar --javafx $mods --scale target/scale64
 ```
 
-The optional `--scale` check runs eleven searches in separate processes. Eight share a cache built by an activity search. Three use a fresh cache built by a coordinate search. Both sequences check reuse across all 4,096 regions, including queries that combine activity, generation status or coordinates. The test distinguishes literal `'minecraft:full'` from `'full'`, checks the packed columns against their 16 MiB budget and verifies the CSV against the fixture coordinates, including whole-region rows. It also checks input sizes and timestamps. Use the [benchmark procedure](benchmarks.md) to compare timings.
+The optional `--scale` check runs fourteen searches in separate processes. Ten share a cache built by an activity search. Four use a fresh cache built by a coordinate search. Both sequences check reuse across all 4,096 regions, including queries that combine activity, generation status, data version or coordinates. The test distinguishes literal `'minecraft:full'` from `'full'`, checks the packed columns against their 16 MiB budget and verifies the CSV against the fixture coordinates, including whole-region rows. It also checks input sizes and timestamps. Use the [benchmark procedure](benchmarks.md) to compare timings.
 
 ## Desktop workflows
 
@@ -284,7 +284,9 @@ For a Windows clipboard format check, set `$env:MCA_SELECTOR_REFERENCE_JAR` to t
 
 ## Filters and versioned data
 
-Run `cargo test --locked --test coordinate_cache` on NTFS to check read-only CSV searches across processes. The tests cover partial and full regions, old and damaged SQLite entries, and edits through a hard link that retain the length and last-write time. If the file inventory changes during a scan, the command must leave no CSV. A fresh search must see the new coordinates.
+Run `cargo test --locked --test coordinate_cache` on NTFS to check read-only CSV searches across processes. The tests cover partial and full regions, old and damaged SQLite entries, and edits through a hard link that retain the length and last-write time. Version checks include old `Level` tags, conflicting root values, missing or mistyped tags and a changed external chunk. If the file inventory changes during a scan, the command must leave no CSV. A fresh search must see the new coordinates.
+
+Run `python scripts/benchmark_versions.py NEW_CLI PREVIOUS_CLI JAR results.csv` to time an activity search followed by a data version search against Java 2.9. Each pair uses a fresh profile. The script generates 65,536 chunks and changes only the version label on one quarter of them to create a mixed test input. It verifies the input with nbtlib, checks every CSV coordinate and compares the input hashes and timestamps after all six launch orders. Use a new output path. The first run is a warmup.
 
 Use `python scripts/benchmark_misplaced.py NEW_CLI OLD_CLI JAR RESULTS` on Windows with PowerShell 7, Java 21+ and the trusted Java 2.9 JAR. Choose a new results directory. The benchmark generates 256 regions in a temporary folder and swaps the first and last location entries of each region. It compares all 21 selections with the expected physical slots, checks input hashes and timestamps, and keeps the timings and CSVs. Allow about 1 GiB for the generated world.
 
