@@ -35,7 +35,7 @@ impl Kind {
         let prefix = match self {
             // Older rows did not verify the overlay field layout.
             Activity => Sha256::new().chain_update(b"inhabited-time-overlay-v2"),
-            LastUpdate => Sha256::new().chain_update(b"last-update-overlay-deltas-v1"),
+            LastUpdate => Sha256::new().chain_update(b"last-update-overlay-deltas-v2"),
             Status => STATUS.clone(),
             DataVersion => Sha256::new().chain_update(b"data-version-i32-v1"),
         };
@@ -189,14 +189,7 @@ impl Decoded {
     pub(super) fn pack(self) -> Packed {
         Columns {
             activity: self.activity.as_deref().and_then(pack_ticks),
-            last_update: self.last_update.and_then(|mut row| {
-                // Nearby chunks often share a save tick or differ by a small
-                // amount. Use modular differences to preserve all signed values.
-                for i in (1..SLOTS).rev() {
-                    row[i] = row[i].wrapping_sub(row[i - 1]);
-                }
-                pack_ticks(&row)
-            }),
+            last_update: self.last_update.as_deref().and_then(pack_updates),
             data_version: self.data_version.as_ref().and_then(pack_versions),
             status: self
                 .status
@@ -254,6 +247,64 @@ fn pack_ticks(values: &Row) -> Option<Box<[u8]>> {
         }
     }
     bounded_payload(&planes)
+}
+
+// Chunks in adjacent rows often share a save tick. Predict from the
+// same X in the preceding row, or the left neighbor on the first row.
+fn previous_update(row: &Row, i: usize) -> i64 {
+    match i {
+        0 => 0,
+        1..32 => row[i - 1],
+        _ => row[i - 32],
+    }
+}
+
+// Keep the 1024 short differences contiguous for LZ4. Each i16::MIN
+// marks one full-width difference in the tail, in slot order. Modular
+// arithmetic preserves even transitions between the signed extremes.
+const SHORT_BYTES: usize = SLOTS * size_of::<i16>();
+const UPDATE_BYTES: usize = SHORT_BYTES + size_of::<Row>();
+
+fn pack_updates(row: &Row) -> Option<Box<[u8]>> {
+    let mut bytes = [0; UPDATE_BYTES];
+    let (shorts, tail) = bytes.split_at_mut(SHORT_BYTES);
+    let mut wide = tail.as_chunks_mut::<8>().0.iter_mut();
+    for (i, short) in shorts.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+        let delta = row[i].wrapping_sub(previous_update(row, i));
+        let code = i16::try_from(delta).unwrap_or(i16::MIN);
+        *short = code.to_le_bytes();
+        if code == i16::MIN {
+            *wide.next()? = delta.to_le_bytes();
+        }
+    }
+    let used = UPDATE_BYTES - wide.len() * 8;
+    bounded_payload(&bytes[..used])
+}
+
+fn unpack_updates(payload: &[u8]) -> Option<Box<Row>> {
+    let mut bytes = [0; UPDATE_BYTES];
+    let n = decompress_into(payload, &mut bytes).ok()?;
+    let (shorts, tail) = bytes[..n].split_at_checked(SHORT_BYTES)?;
+    let (wide, extra) = tail.as_chunks::<8>();
+    if !extra.is_empty() {
+        return None;
+    }
+    let mut wide = wide.iter();
+    let mut row = Box::new([0; SLOTS]);
+    for (i, &short) in shorts.as_chunks::<2>().0.iter().enumerate() {
+        let delta = match i16::from_le_bytes(short) {
+            i16::MIN => {
+                let value = i64::from_le_bytes(*wide.next()?);
+                if i16::try_from(value).is_ok_and(|v| v != i16::MIN) {
+                    return None;
+                }
+                value
+            }
+            value => i64::from(value),
+        };
+        row[i] = previous_update(&row, i).wrapping_add(delta);
+    }
+    (wide.len() == 0).then_some(row)
 }
 
 fn bounded_payload(bytes: &[u8]) -> Option<Box<[u8]>> {
@@ -368,19 +419,7 @@ impl Store {
     }
 
     pub(super) fn activity(&self, pos: Region) -> Option<Box<Row>> {
-        self.ticks(pos, Activity)
-    }
-
-    pub(super) fn last_update(&self, pos: Region) -> Option<Box<Row>> {
-        let mut row = self.ticks(pos, LastUpdate)?;
-        for i in 1..SLOTS {
-            row[i] = row[i].wrapping_add(row[i - 1]);
-        }
-        Some(row)
-    }
-
-    fn ticks(&self, pos: Region, kind: Kind) -> Option<Box<Row>> {
-        let payload = self.rows.get(&(pos, kind))?;
+        let payload = self.rows.get(&(pos, Activity))?;
         let mut planes = [0; size_of::<Row>()];
         if decompress_into(payload, &mut planes).ok()? != planes.len() {
             return None;
@@ -390,6 +429,10 @@ impl Store {
             *value = i64::from_le_bytes(std::array::from_fn(|p| planes[p * SLOTS + i]));
         }
         Some(row)
+    }
+
+    pub(super) fn last_update(&self, pos: Region) -> Option<Box<Row>> {
+        unpack_updates(self.rows.get(&(pos, LastUpdate))?)
     }
 }
 
@@ -427,6 +470,7 @@ mod tests {
             state as i64
         });
         assert!(pack_ticks(&noisy).is_none());
+        assert!(pack_updates(&noisy).is_none());
     }
 
     #[test]
@@ -446,6 +490,77 @@ mod tests {
         assert_eq!(store.bytes, 4 * (32 + 9));
         assert_eq!(store.rows.len(), 4);
         assert!(store.rows.keys().all(|(pos, _)| *pos == kept));
+    }
+
+    #[test]
+    fn save_tick_format_uses_the_chunk_above_and_keeps_wide_values_in_slot_order() {
+        let mut row = [100_000; SLOTS];
+        row[31] = 100_020;
+        row[32] = 100_030;
+        row[33] = 1;
+        let packed = pack_updates(&row).unwrap();
+        let mut encoded = [0; UPDATE_BYTES];
+        let n = decompress_into(&packed, &mut encoded).unwrap();
+        let (shorts, tail) = encoded[..n].split_at(SHORT_BYTES);
+        let mut expected = [0i16; SLOTS];
+        expected[0] = i16::MIN;
+        expected[31] = 20;
+        expected[32] = 30;
+        expected[33] = i16::MIN;
+        expected[63] = -20;
+        expected[64] = -30;
+        expected[65] = i16::MIN;
+        assert_eq!(shorts, expected.map(i16::to_le_bytes).as_flattened());
+        assert_eq!(
+            tail,
+            [100_000i64, -99_999, 99_999]
+                .map(i64::to_le_bytes)
+                .as_flattened()
+        );
+        assert_eq!(*unpack_updates(&packed).unwrap(), row);
+
+        // A blob signed for the older byte planes must be a cache miss.
+        let old = pack_ticks(&[0; SLOTS]).unwrap();
+        let mut blob = Sha256::new()
+            .chain_update(b"last-update-overlay-deltas-v1")
+            .chain_update(b"stamp")
+            .chain_update(&old)
+            .finalize()
+            .to_vec();
+        blob.extend_from_slice(&old);
+        let mut store = Store::default();
+        store.insert(Region(0, 0), LastUpdate, b"stamp", &blob);
+        assert!(store.rows.is_empty());
+    }
+
+    #[test]
+    fn save_ticks_use_canonical_escapes_and_exact_lengths() {
+        let mut row = [0; SLOTS];
+        for i in 0..SLOTS {
+            let d = [-32769, -32768, -32767, 32767, 32768, 0][i % 6];
+            row[i] = previous_update(&row, i).wrapping_add(d);
+        }
+        let packed = pack_updates(&row).unwrap();
+        assert_eq!(*unpack_updates(&packed).unwrap(), row);
+        // Every difference escapes, including the first and last.
+        for i in 0..SLOTS {
+            row[i] = previous_update(&row, i).wrapping_add(i64::MIN);
+        }
+        assert_eq!(*unpack_updates(&pack_updates(&row).unwrap()).unwrap(), row);
+        let mut bytes = [0; UPDATE_BYTES + 1];
+        for size in [
+            SHORT_BYTES - 1,
+            SHORT_BYTES + 1,
+            SHORT_BYTES + 8,
+            UPDATE_BYTES + 1,
+        ] {
+            assert!(unpack_updates(&compress(&bytes[..size])).is_none());
+        }
+        bytes[SHORT_BYTES - 2..SHORT_BYTES].copy_from_slice(&i16::MIN.to_le_bytes());
+        for extra in 0..=8 {
+            // The escape is truncated, or encodes zero noncanonically.
+            assert!(unpack_updates(&compress(&bytes[..SHORT_BYTES + extra])).is_none());
+        }
     }
 
     #[test]
