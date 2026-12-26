@@ -17,6 +17,13 @@ foreach ($pkg in ($metadata.packages | Sort-Object name, version)) {
     $names=$pkg.authors | ForEach-Object { $_ -replace ' *<.*?>','' }
     [void]$out.AppendLine(($names -join ', '))
     $files=@(Get-ChildItem -LiteralPath $dir -File | Where-Object Name -Match '^(LICENSE|LICENCE|COPYING|NOTICE|COPYRIGHT|UNLICENSE|UNLICENCE)([._-].*)?$')
+    # The Windows adapter and consumer share the workspace's licenses.
+    if ($pkg.name -eq 'accesskit' -and $pkg.source -like 'git+https://github.com/vetoul/accesskit*') {
+        [void]$out.AppendLine("Windows thread shutdown fix: $($pkg.source)")
+        foreach ($name in 'LICENSE-APACHE', 'LICENSE-MIT', 'LICENSE.chromium') {
+            $files+=Get-Item -LiteralPath (Join-Path $dir "../$name")
+        }
+    }
     if ($pkg.name -eq 'libdeflate-sys') {
         $files+=Get-Item -LiteralPath (Join-Path $dir 'libdeflate/COPYING')
     }

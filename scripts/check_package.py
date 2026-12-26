@@ -150,6 +150,9 @@ def check(archive, tested):
         notices = z.read(PREFIX + "THIRD-PARTY.txt").decode("utf8")
         refs = set(re.findall(r"^See (licenses/[\w.-]+\.txt)\.", notices, re.M))
         require(refs and "gpui " in notices and "plotters " in notices, "Incomplete notices")
+        require("accesskit_windows " in notices and "LICENSE.chromium" in notices
+                and "Copyright 2015 The Chromium Authors" in notices,
+                "Missing AccessKit or Chromium attribution")
         require("licenses/minecraft-data.txt" in refs and "PrismarineJS minecraft-data " in notices,
                 "Missing minecraft-data attribution")
         sources = {"README.md", "LICENSE", "licenses/conic-worldmap.txt",

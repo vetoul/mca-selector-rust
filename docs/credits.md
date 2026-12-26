@@ -44,6 +44,10 @@ We used the following format references for pre-1.13 block entities. The editor 
 
 The desktop uses [GPUI 0.3.0](https://github.com/zed-industries/gpui/tree/531fd5df2f7fb9c6f8406f885c5254dfa5755ba9) by Zed Industries under the Apache License 2.0. Our [GPUI fork](https://github.com/vetoul/gpui/commit/7593799ef8148040cb7a5371408726e1b74f030b) adds per-image sampling so terrain can show sharp block edges while controls keep their standard filtering. The Windows build uses the Direct3D 11 renderer. The ZIP includes GPUI’s license and copyright notice.
 
+## AccessKit
+
+GPUI uses [AccessKit](https://github.com/AccessKit/accesskit/tree/c88605b96d04431f9c3c792464a0f2f253480e94) for Windows accessibility. Our [Windows adapter patch](https://github.com/vetoul/accesskit/commit/7ae24cfa6487356b19401bee201e860ee605493d) lets a late focus event use a fresh text buffer during shutdown. The package includes AccessKit’s MIT and Apache 2.0 licenses and the notice for code derived from Chromium in `THIRD-PARTY.txt`.
+
 ## Clipboard and licenses
 
 Windows clipboard access uses [clipboard-win](https://github.com/DoumanAsh/clipboard-win/tree/a71229f8eab05000491982a0e6b4b3e66b3e0c6c) under the [Boost Software License](../licenses/BSL-1.0.txt). See the [Querz](../licenses/mca-selector.txt) and [Conic](../licenses/conic-worldmap.txt) MIT notices. The package includes third-party dependency notices.
