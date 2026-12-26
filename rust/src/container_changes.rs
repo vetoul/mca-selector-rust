@@ -1,34 +1,105 @@
 //! Keep compatible container payloads at their original positions. Track
-//! the target once per position so simultaneous swaps cannot retag twice.
+//! both ends of a swap so cycles cannot retag the same record twice.
 use super::{Affected, Point};
 use fastnbt::Value;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(super) enum Container {
+enum Container {
     Chest,
     TrappedChest,
     Dispenser,
     Dropper,
+    Furnace,
+    BlastFurnace,
+    Smoker,
+}
+
+impl Container {
+    fn block(id: &str) -> Option<Self> {
+        Some(match id {
+            "minecraft:chest" => Self::Chest,
+            "minecraft:trapped_chest" => Self::TrappedChest,
+            "minecraft:dispenser" => Self::Dispenser,
+            "minecraft:dropper" => Self::Dropper,
+            "minecraft:furnace" => Self::Furnace,
+            "minecraft:blast_furnace" => Self::BlastFurnace,
+            "minecraft:smoker" => Self::Smoker,
+            // Wax and oxidation change the block, but the entity is a chest.
+            _ if id.ends_with("copper_chest") && crate::heights::known_block(id) => Self::Chest,
+            _ => return None,
+        })
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Chest => "minecraft:chest",
+            Self::TrappedChest => "minecraft:trapped_chest",
+            Self::Dispenser => "minecraft:dispenser",
+            Self::Dropper => "minecraft:dropper",
+            Self::Furnace => "minecraft:furnace",
+            Self::BlastFurnace => "minecraft:blast_furnace",
+            Self::Smoker => "minecraft:smoker",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) struct ContainerChange {
+    source: Container,
+    target: Container,
+}
+
+impl ContainerChange {
+    pub(super) fn between(from: &str, to: &str) -> Option<Self> {
+        use Container::*;
+        let source = Container::block(from)?;
+        let target = Container::block(to)?;
+        match (source, target) {
+            (Chest | TrappedChest, Chest | TrappedChest)
+            | (Dispenser | Dropper, Dispenser | Dropper)
+            | (Furnace | BlastFurnace | Smoker, Furnace | BlastFurnace | Smoker) => {
+                Some(Self { source, target })
+            }
+            _ => None,
+        }
+    }
+
+    fn replacement(self, id: &str) -> Option<&'static str> {
+        // Pre-1.11 records use the original, case-sensitive device names.
+        match (self.source, id) {
+            (Container::Dispenser, "Trap") => Some("Dropper"),
+            (Container::Dropper, "Dropper") => Some("Trap"),
+            _ if self.source.id() == id
+                || self.source.id().strip_prefix("minecraft:") == Some(id) =>
+            {
+                Some(self.target.id())
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Default)]
-pub(super) struct ContainerChanges(BTreeMap<Container, Affected>);
+pub(super) struct ContainerChanges(BTreeMap<ContainerChange, Affected>);
 
 impl ContainerChanges {
     pub(super) fn mark(
         &mut self,
         y: i32,
         i: usize,
-        target: Container,
+        change: ContainerChange,
         uniform: bool,
         version: i64,
     ) {
         // Both kinds of chest used a shared block entity until the 1624 migration.
-        if version < 1624 && matches!(target, Container::Chest | Container::TrappedChest) {
+        if change.source == change.target
+            || (version < 1624
+                && matches!(change.target, Container::Chest | Container::TrappedChest))
+        {
             return;
         }
-        let sites = self.0.entry(target).or_default();
+        let sites = self.0.entry(change).or_default();
         let bits = sites.0.entry(y).or_insert_with(|| [0; 64]);
         if uniform {
             bits.fill(u64::MAX);
@@ -45,23 +116,13 @@ impl ContainerChanges {
         let Some(Value::String(id)) = t.get_mut("id") else {
             return;
         };
-        // Match the source block entity as well as the physical block.
-        // Keep the pre-1.11 spelling in chunks that still use it.
-        let (target, new_id) = match id.as_str() {
-            "minecraft:chest" | "chest" => (Container::TrappedChest, "minecraft:trapped_chest"),
-            "minecraft:trapped_chest" | "trapped_chest" => (Container::Chest, "minecraft:chest"),
-            "minecraft:dispenser" | "dispenser" => (Container::Dropper, "minecraft:dropper"),
-            "minecraft:dropper" | "dropper" => (Container::Dispenser, "minecraft:dispenser"),
-            "Trap" => (Container::Dropper, "Dropper"),
-            "Dropper" => (Container::Dispenser, "Trap"),
-            _ => return,
-        };
-        if self
-            .0
-            .get(&target)
-            .is_some_and(|sites| sites.hit(chunk, x, y, z))
-        {
-            new_id.clone_into(id);
+        for (change, sites) in &self.0 {
+            if sites.hit(chunk, x, y, z) {
+                if let Some(new_id) = change.replacement(id) {
+                    new_id.clone_into(id);
+                }
+                return;
+            }
         }
     }
 }
@@ -71,6 +132,156 @@ mod tests {
     use super::super::{Records, Replacements, States, name, properties};
     use super::*;
     use fastnbt::{LongArray, nbt};
+
+    #[test]
+    fn furnace_cycle_preserves_payloads_and_only_retags_the_matching_record() -> anyhow::Result<()>
+    {
+        let rules =
+            Replacements::parse("furnace=smoker,smoker=blast_furnace,blast_furnace=furnace")?;
+        let tile = |x: i32, id: &str| {
+            nbt!({"x":x,"y":0,"z":0,"id":id,"CookTime":12i16,"BurnTime":37i16,
+            "Items":[{"Slot":2i8,"id":"minecraft:diamond","Count":x+1}],
+            "RecipesUsed":{"minecraft:iron_ingot":7},"custom":{"note":"銅"}})
+        };
+        let state = |name: &str| nbt!({"Name":name,"Properties":{"facing":"south","lit":"true"}});
+        let mut words = vec![0_i64; 256];
+        // Three normal records, one foreign record and one mismatched vanilla ID.
+        words[0] = 0x21321;
+        let data = Value::LongArray(LongArray::new(words));
+        let Value::Compound(mut body) = nbt!({
+            "sections":[{"Y":0i8,"block_states":{"palette":[{"Name":"minecraft:air"},
+                state("minecraft:furnace"),state("minecraft:smoker"),state("minecraft:blast_furnace")],
+                "data":data}}],
+            "block_entities":[tile(2,"minecraft:blast_furnace"),tile(1,"smoker"),tile(0,"minecraft:furnace"),
+                tile(3,"mod:furnace"),tile(4,"minecraft:furnace")]
+        }) else {
+            unreachable!()
+        };
+        assert!(rules.replace(
+            &mut body,
+            3465,
+            (0, 0),
+            false,
+            &mut Records::default(),
+            None
+        )?);
+        assert_eq!(
+            body["block_entities"],
+            nbt!([
+                tile(2, "minecraft:furnace"),
+                tile(1, "minecraft:blast_furnace"),
+                tile(0, "minecraft:smoker"),
+                tile(3, "mod:furnace"),
+                tile(4, "minecraft:furnace")
+            ])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn copper_chest_pairs_preserve_loot_and_use_the_shared_chest_id() -> anyhow::Result<()> {
+        let props = nbt!({"facing":"east","waterlogged":"true","type":"left"});
+        let tile = |id: &str| {
+            nbt!({"x":-1,"y":-3,"z":-15,"id":id,"LootTable":"minecraft:chests/ancient_city",
+                "LootTableSeed":42i64,"components":{"example:tag":"keep"}})
+        };
+        let state = |name: &str| nbt!({"Y":-1i8,"block_states":{"palette":[{"Name":name,"Properties":props.clone()}]}});
+        let mut from = "minecraft:chest";
+        let Value::Compound(mut body) = nbt!({
+            "sections":[state(from)],"block_entities":[tile(from)]
+        }) else {
+            unreachable!()
+        };
+        for to in [
+            "minecraft:copper_chest",
+            "minecraft:waxed_oxidized_copper_chest",
+            "minecraft:trapped_chest",
+            "minecraft:weathered_copper_chest",
+            "minecraft:chest",
+        ] {
+            let rules = Replacements::parse(&format!("{from}={to}"))?;
+            assert!(rules.replace(
+                &mut body,
+                4554,
+                (-1, -1),
+                false,
+                &mut Records::default(),
+                None
+            )?);
+            let id = if to == "minecraft:trapped_chest" {
+                to
+            } else {
+                "minecraft:chest"
+            };
+            assert_eq!(body["sections"], nbt!([state(to)]));
+            assert_eq!(body["block_entities"], nbt!([tile(id)]));
+            from = to;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn storage_overrides_change_only_the_requested_state_or_entity() -> anyhow::Result<()> {
+        for (from, to, original_id, target_id) in [
+            ("trapped_chest", "copper_chest", "trapped_chest", "chest"),
+            ("copper_chest", "waxed_copper_chest", "chest", "chest"),
+            ("furnace", "smoker", "furnace", "smoker"),
+            ("acacia_shelf", "oak_shelf", "shelf", "shelf"),
+            ("campfire", "soul_campfire", "campfire", "campfire"),
+            ("bee_nest", "beehive", "beehive", "beehive"),
+            (
+                "copper_golem_statue",
+                "oxidized_copper_golem_statue",
+                "copper_golem_statue",
+                "copper_golem_statue",
+            ),
+        ] {
+            for reset in [false, true] {
+                let mut words = vec![0_i64; 256];
+                words[0] = 1;
+                let source = format!("minecraft:{from}");
+                let entity = |id: &str, label: &str| nbt!({"x":0,"y":0,"z":0,"id":format!("minecraft:{id}"),"label":label});
+                let Value::Compound(mut body) = nbt!({
+                    "sections":[{"Y":0i8,"block_states":{"palette":[{"Name":"minecraft:air"},
+                        {"Name":source,"Properties":{"facing":"south"}}],
+                        "data":LongArray::new(words)}}],
+                    "block_entities":[entity(original_id,"saved")]
+                }) else {
+                    unreachable!()
+                };
+                let replacement = if reset {
+                    format!("{from}={to};{{id:'minecraft:{target_id}',label:'new'}}")
+                } else {
+                    format!("{from}={{Name:'minecraft:{to}',Properties:{{facing:'east'}}}}")
+                };
+                assert!(Replacements::parse(&replacement)?.replace(
+                    &mut body,
+                    4554,
+                    (0, 0),
+                    false,
+                    &mut Records::default(),
+                    None,
+                )?);
+                let tile = entity(target_id, if reset { "new" } else { "saved" });
+                assert_eq!(body["block_entities"], nbt!([tile]), "{replacement}");
+                let Value::List(sections) = &body["sections"] else {
+                    unreachable!()
+                };
+                let Value::Compound(section) = &sections[0] else {
+                    unreachable!()
+                };
+                let states = States::read(section)?.unwrap();
+                let state = &states.palette[states.index(0)?];
+                let facing = if reset { "south" } else { "east" };
+                assert_eq!(
+                    properties(state),
+                    Some(&nbt!({"facing":facing})),
+                    "{replacement}"
+                );
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn numeric_devices_redirect_only_valid_vanilla_updates() -> anyhow::Result<()> {

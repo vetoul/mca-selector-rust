@@ -1,12 +1,16 @@
 //! Block-state transitions for named palettes. Only known vanilla pairs
 //! share a block entity. A suffix alone cannot establish compatibility.
-use super::{Tags, Target, container_changes::Container, get, properties};
+use super::{Tags, Target, container_changes::ContainerChange, get, properties};
 use anyhow::{Context, Result, ensure};
 use fastnbt::Value;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Family<'a> {
     Shulker,
+    Shelf,
+    Campfire,
+    Hive,
+    CopperStatue,
     Bed,
     Banner,
     Sign,
@@ -18,6 +22,14 @@ fn family(id: &str) -> Option<(Family<'_>, bool)> {
     let name = id.strip_prefix("minecraft:")?;
     let kind = if name == "shulker_box" || name.ends_with("_shulker_box") {
         Family::Shulker
+    } else if name.ends_with("_shelf") {
+        Family::Shelf
+    } else if matches!(name, "campfire" | "soul_campfire") {
+        Family::Campfire
+    } else if matches!(name, "beehive" | "bee_nest") {
+        Family::Hive
+    } else if name.ends_with("copper_golem_statue") {
+        Family::CopperStatue
     } else if name.ends_with("_bed")
         && matches!(super::Variant::named(name), Some(super::Variant::Bed(_)))
     {
@@ -46,7 +58,7 @@ pub(super) enum BlockChange {
     Material,
     Rail { plain: bool },
     WallTorch { redstone: bool },
-    Container(Container),
+    Container(ContainerChange),
     Mount { wall: bool, hanging: bool },
     Replace,
 }
@@ -108,24 +120,15 @@ impl BlockChange {
         if from == to {
             return Self::Same;
         }
-        match (from, to) {
-            // A missing level defaults to a source, including for falling fluid.
-            ("minecraft:water", "minecraft:lava") | ("minecraft:lava", "minecraft:water") => {
-                return Self::Material;
-            }
-            ("minecraft:chest", "minecraft:trapped_chest") => {
-                return Self::Container(Container::TrappedChest);
-            }
-            ("minecraft:trapped_chest", "minecraft:chest") => {
-                return Self::Container(Container::Chest);
-            }
-            ("minecraft:dispenser", "minecraft:dropper") => {
-                return Self::Container(Container::Dropper);
-            }
-            ("minecraft:dropper", "minecraft:dispenser") => {
-                return Self::Container(Container::Dispenser);
-            }
-            _ => {}
+        if let Some(change) = ContainerChange::between(from, to) {
+            return Self::Container(change);
+        }
+        // A missing level defaults to a source, including for falling fluid.
+        if matches!(
+            (from, to),
+            ("minecraft:water", "minecraft:lava") | ("minecraft:lava", "minecraft:water")
+        ) {
+            return Self::Material;
         }
         let wall_torch = |id: &str| {
             matches!(
@@ -456,6 +459,20 @@ mod tests {
                 "minecraft:white_terracotta",
             ),
             ("minecraft:chest", "mod:trapped_chest"),
+            ("minecraft:copper_chest", "minecraft:ender_chest"),
+            ("minecraft:chest", "minecraft:fake_copper_chest"),
+            ("mod:copper_chest", "minecraft:copper_chest"),
+            ("minecraft:chest", "minecraft:smoker"),
+            ("minecraft:blast_furnace", "minecraft:dispenser"),
+            ("minecraft:smoker", "minecraft:campfire"),
+            ("minecraft:oak_shelf", "minecraft:chiseled_bookshelf"),
+            ("minecraft:oak_shelf", "minecraft:fake_shelf"),
+            ("minecraft:campfire", "mod:soul_campfire"),
+            ("minecraft:beehive", "mod:bee_nest"),
+            (
+                "minecraft:copper_golem_statue",
+                "minecraft:fake_copper_golem_statue",
+            ),
             ("minecraft:trapped_chest", "minecraft:ender_chest"),
             ("minecraft:barrel", "minecraft:chest"),
             ("minecraft:dispenser", "mod:dropper"),
