@@ -237,22 +237,24 @@ impl Expr {
             }
             return Bounds::exact(true, hits);
         }
-        if let Self::Test(Phase::Metadata, Test::Number(name, op, threshold)) = self
-            && let Some((row, missing)) = match name.as_str() {
-                "inhabitedtime" => cached.activity.as_ref().map(|row| (row, None)),
-                "dataversion" => cached
-                    .data_version
-                    .as_ref()
-                    .map(|v| (&v.values, v.missing.as_deref())),
-                _ => None,
-            }
-        {
+        if let Self::Test(Phase::Metadata, Test::Number(name, op, threshold)) = self {
             let mut hits = Mask::default();
-            let present = missing.map_or(*terrain, |m| terrain.intersect(m.inverted()));
-            for i in present.indices() {
-                hits.set(i, op.compare(row[i], *threshold));
+            if name == "inhabitedtime"
+                && let Some(row) = &cached.activity
+            {
+                for i in terrain.indices() {
+                    hits.set(i, op.compare(row[i], *threshold));
+                }
+                return Bounds::exact(true, hits);
             }
-            return Bounds::exact(true, hits);
+            if name == "dataversion"
+                && let Some(row) = &cached.data_version
+            {
+                for i in terrain.indices() {
+                    hits.set(i, row.get(i).is_some_and(|n| op.compare(n, *threshold)));
+                }
+                return Bounds::exact(true, hits);
+            }
         }
         match self {
             Self::Test(_, Test::Selection(on, selection)) => {
@@ -484,10 +486,13 @@ mod tests {
                     for flags in 0..12 {
                         let cached = super::Decoded {
                             activity: (flags & 1 != 0).then(|| Box::new(ticks)),
-                            data_version: (flags >= 4).then(|| super::super::columns::Versions {
-                                values: Box::new(std::array::from_fn(|i| 2998 + (i % 5) as i64)),
-                                missing: (flags >= 8)
-                                    .then(|| Box::new(Mask([0x1234_7800_1234_abcd; 16]))),
+                            data_version: (flags >= 4).then(|| {
+                                let mut versions = super::super::columns::Versions::new();
+                                for i in 0..1024 {
+                                    let present = flags < 8 || i % 3 != 0;
+                                    versions.record(i, present.then_some(2998 + (i % 5) as i32));
+                                }
+                                versions
                             }),
                             status: (flags & 2 != 0)
                                 .then(|| Box::new(std::array::from_fn(|i| (i % 4) as i64))),
@@ -506,9 +511,9 @@ mod tests {
                                                 .map(|row| op.compare(row[i], *n))
                                         }
                                         Test::Number(name, op, n) if name == "dataversion" => {
-                                            cached.data_version.as_ref().map(|v| {
-                                                !v.missing.as_ref().is_some_and(|m| m.contains(i))
-                                                    && op.compare(v.values[i], *n)
+                                            (flags >= 4).then(|| {
+                                                (flags < 8 || i % 3 != 0)
+                                                    && op.compare(2998 + (i % 5) as i64, *n)
                                             })
                                         }
                                         Test::Stages(stages) => {
