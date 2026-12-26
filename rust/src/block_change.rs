@@ -123,6 +123,10 @@ impl BlockChange {
         if let Some(change) = ContainerChange::between(from, to) {
             return Self::Container(change);
         }
+        // Both archaeology blocks store the same hidden item or loot table.
+        if super::control_ticks::brushable(from) && super::control_ticks::brushable(to) {
+            return Self::Compatible;
+        }
         // A missing level defaults to a source, including for falling fluid.
         if matches!(
             (from, to),
@@ -459,6 +463,9 @@ mod tests {
                 "minecraft:white_terracotta",
             ),
             ("minecraft:chest", "mod:trapped_chest"),
+            ("minecraft:suspicious_sand", "minecraft:sand"),
+            ("minecraft:gravel", "minecraft:suspicious_gravel"),
+            ("mod:suspicious_sand", "minecraft:suspicious_gravel"),
             ("minecraft:copper_chest", "minecraft:ender_chest"),
             ("minecraft:chest", "minecraft:fake_copper_chest"),
             ("mod:copper_chest", "minecraft:copper_chest"),

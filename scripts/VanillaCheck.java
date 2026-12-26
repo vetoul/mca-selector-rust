@@ -64,6 +64,7 @@ import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
 import net.minecraft.world.level.block.entity.BannerBlockEntity;
 import net.minecraft.world.level.block.entity.BeehiveBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.BrushableBlockEntity;
 import net.minecraft.world.level.block.entity.CampfireBlockEntity;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.entity.CopperGolemStatueBlockEntity;
@@ -230,6 +231,10 @@ class VanillaCheck {
             case ShelfBlockEntity shelf -> verifyInventory(shelf.getItems().get(2), pos);
             case CampfireBlockEntity fire -> verifyInventory(fire.getItems().get(2), pos);
             case BeehiveBlockEntity hive -> check(hive.getOccupantCount() == 1, pos);
+            case BrushableBlockEntity soil -> {
+                if (x % 4 == 0) verifyInventory(soil.getItem(), pos);
+                else check(soil.getItem().isEmpty(), pos);
+            }
             case CopperGolemStatueBlockEntity statue -> {
                 var data = statue.components().get(DataComponents.CUSTOM_DATA);
                 check(data != null && data.copyTag().getIntOr("mark", -1) == x, pos);
@@ -349,7 +354,12 @@ class VanillaCheck {
             var entity = BlockEntity.loadStatic(pos, state, tag, lookup);
             check(entity != null && entity.getType().isValid(state), tag);
             verifyEntity(entity, pos, version);
-            check(live.put(pos, entity.saveWithFullMetadata(lookup)) == null, pos);
+            var saved = entity.saveWithFullMetadata(lookup);
+            if (entity instanceof BrushableBlockEntity && pos.getX() % 4 != 0) {
+                check("minecraft:archaeology/desert_pyramid".equals(saved.getStringOr("LootTable", "")), saved);
+                check(saved.getLongOr("LootTableSeed", 0L) == (1L << 33) + pos.getX(), saved);
+            }
+            check(live.put(pos, saved) == null, pos);
         }
         // 26.3 upgrades beds to block states without a block entity.
         check(!live.isEmpty() && live.size() + beds == states.size(), expected);
@@ -397,6 +407,12 @@ class VanillaCheck {
         }
         var saved = read(roundTrip, false);
         var reloaded = inspect(expected, saved, version);
+        if (root.getFileName().toString().startsWith("storage-") && version >= 3465) {
+            var updates = controlTicks(original, states(root.resolve("before.tsv"), original));
+            check(updates.size() == 8, root + " original brushable block updates " + updates);
+            check(updates.equals(controlTicks(chunk, states(expected, chunk))), root + " edited updates");
+            check(updates.equals(controlTicks(saved, states(expected, saved))), root + " resaved updates");
+        }
         if (devices) {
             var updates = controlTicks(original, states(root.resolve("before.tsv"), original));
             // The game's pre-1.13 upgrade can omit the zero packed position

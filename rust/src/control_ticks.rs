@@ -1,4 +1,4 @@
-//! Keep scheduled releases and dispenser/dropper activations through a swap.
+//! Keep scheduled releases, device activations and brushable block updates.
 //! Index only positions with saved block ticks. Verify the actual
 //! source block before redirecting a tick, even for simultaneous swaps.
 use super::{BlockChange, NumericRules, Point, States, Tags, Target, get, name};
@@ -13,6 +13,14 @@ enum Kind {
     Plate,
     Weighted,
     Device,
+    Brushable,
+}
+
+pub(super) fn brushable(id: &str) -> bool {
+    matches!(
+        id.strip_prefix("minecraft:").unwrap_or(id),
+        "suspicious_sand" | "suspicious_gravel"
+    )
 }
 
 fn kind(id: &str) -> Option<Kind> {
@@ -21,6 +29,8 @@ fn kind(id: &str) -> Option<Kind> {
         "dispenser" | "dropper"
     ) {
         Some(Kind::Device)
+    } else if brushable(id) {
+        Some(Kind::Brushable)
     } else if id.ends_with("_button") {
         Some(Kind::Button)
     } else if id.ends_with("_weighted_pressure_plate") {
@@ -98,7 +108,7 @@ impl ControlTicks {
                 if let Some((rule, _)) = rules[old]
                     && matches!(
                         rule.change,
-                        BlockChange::Material | BlockChange::Container(_)
+                        BlockChange::Material | BlockChange::Container(_) | BlockChange::Compatible
                     )
                     && rule.props.is_none()
                     && kind(&rule.name).is_some()
@@ -170,6 +180,62 @@ mod tests {
     use super::super::{Records, Replacements};
     use super::*;
     use fastnbt::{ByteArray, nbt};
+
+    #[test]
+    fn brushable_swaps_keep_loot_and_redirect_only_matching_updates() -> Result<()> {
+        let sand = "minecraft:suspicious_sand";
+        let gravel = "minecraft:suspicious_gravel";
+        let state = |id: &str| nbt!({"Name":id,"Properties":{"dusted":"2"}});
+        let tick = |x: i32, id: &str| nbt!({"i":id,"x":x,"y":-1,"z":15,"t":7,"p":-1});
+        let tiles = nbt!([
+            {"id":"minecraft:brushable_block","x":-2,"y":-1,"z":15,
+             "LootTable":"minecraft:archaeology/desert_pyramid","LootTableSeed":4294967299i64},
+            {"id":"minecraft:brushable_block","x":-1,"y":-1,"z":15,
+             "item":{"id":"minecraft:diamond","count":1}}
+        ]);
+        let mut words = vec![0i64; 256];
+        words[255] = 0x2100_0000_0000_0000;
+        let Value::Compound(mut body) = nbt!({
+            "sections":[{"Y":-1i8,"block_states":{
+                "palette":[{"Name":"minecraft:air"},state(sand),state(gravel)],
+                "data":fastnbt::LongArray::new(words)
+            }}],
+            "block_entities":tiles.clone(),
+            "block_ticks":[tick(-2,"suspicious_sand"),tick(-2,gravel),tick(-1,gravel),tick(-1,"mod:suspicious_gravel"),tick(-3,sand)]
+        }) else {
+            unreachable!()
+        };
+        let swap = Replacements::parse(
+            "suspicious_sand=suspicious_gravel,suspicious_gravel=suspicious_sand",
+        )?;
+        for (first, second) in [(gravel, sand), (sand, gravel)] {
+            assert!(swap.replace(
+                &mut body,
+                4189,
+                (-1, 0),
+                false,
+                &mut Records::default(),
+                None
+            )?);
+            assert_eq!(body["block_entities"], tiles);
+            assert_eq!(
+                body["block_ticks"],
+                nbt!([tick(-2, first), tick(-1, second), tick(-3, sand)])
+            );
+        }
+        let plain = Replacements::parse("suspicious_sand=sand,suspicious_gravel=gravel")?;
+        assert!(plain.replace(
+            &mut body,
+            4189,
+            (-1, 0),
+            false,
+            &mut Records::default(),
+            None
+        )?);
+        assert_eq!(body["block_ticks"], nbt!([tick(-3, sand)]));
+        assert!(matches!(&body["block_entities"], Value::List(tiles) if tiles.is_empty()));
+        Ok(())
+    }
 
     #[test]
     fn only_the_original_control_can_redirect_a_tick() -> Result<()> {

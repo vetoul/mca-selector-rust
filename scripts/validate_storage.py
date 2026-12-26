@@ -17,6 +17,7 @@ VERSIONS = (1976, 2230, 2730, 3465, 4189, 4554, 5141)
 FURNACES = ["furnace", "blast_furnace", "smoker"]
 HIVES = ["bee_nest", "beehive"]
 FIRES = ["campfire", "soul_campfire"]
+BRUSHABLE = ["suspicious_sand", "suspicious_gravel"]
 COPPER = [wax + age + "copper" for age in ("", "exposed_", "weathered_", "oxidized_")
           for wax in ("", "waxed_")]
 CHESTS = ["chest", "trapped_chest"] + [c + "_chest" for c in COPPER]
@@ -30,6 +31,8 @@ def families(version):
         yield HIVES
     if version >= 2730:
         yield FIRES
+    if version >= 3465:
+        yield BRUSHABLE
     if version >= 4554:
         yield CHESTS
         yield STATUES
@@ -46,6 +49,8 @@ def entity_id(block):
         return "beehive"
     if block in FIRES:
         return "campfire"
+    if block in BRUSHABLE:
+        return "brushable_block"
     if block.endswith("_shelf"):
         return "shelf"
     assert block in FURNACES
@@ -63,6 +68,14 @@ def entity(version, pos, block):
                         cooking_time_spent=n.Int(13), cooking_total_time=n.Int(200))
     elif kind == "campfire":
         tile.update(CookingTimes=n.IntArray([0, 0, 14, 0]), CookingTotalTimes=n.IntArray([0, 0, 600, 0]))
+    elif kind == "brushable_block":
+        item = tile.pop("Items")[0]
+        del item["Slot"]
+        if pos[0] % 4 == 0:
+            tile["item"] = item
+        else:
+            tile.update(LootTable=n.String("minecraft:archaeology/desert_pyramid"),
+                        LootTableSeed=n.Long(2**33 + pos[0]))
     elif kind == "beehive":
         del tile["Items"]
         bee = n.Compound(id=n.String("minecraft:bee"), HasNectar=n.Byte(1))
@@ -99,10 +112,21 @@ def placements(block):
             props.update(lit="true", signal_fire=wet, waterlogged="false")
         elif block in HIVES:
             props.update(honey_level=str(2 + i))
+        elif block in BRUSHABLE:
+            props = dict(dusted=str(i))
         else:
             props.update(powered="true", side_chain=("left", "center", "right", "unconnected")[i],
                          waterlogged=wet)
         yield x, props
+
+
+def updates(states):
+    ticks = n.List[n.Compound]()
+    for (x, y, z), (name, _) in states.items():
+        if name.removeprefix("minecraft:") in BRUSHABLE:
+            ticks.append(n.Compound(x=n.Int(x), y=n.Int(y), z=n.Int(z), i=n.String(name),
+                                    t=n.Int(2 + x), p=n.Int(x // 2 - 1)))
+    return ticks
 
 
 def storage(version):
@@ -140,7 +164,7 @@ def storage(version):
         body.update(Status=n.String("full"), Sections=sections, TileEntities=tiles)
         body = n.Compound(Level=body)
     else:
-        body.update(sections=sections, block_entities=tiles, yPos=n.Int(-4))
+        body.update(sections=sections, block_entities=tiles, block_ticks=updates(before), yPos=n.Int(-4))
         body["status" if modern else "Status"] = n.String("minecraft:full")
     buf = io.BytesIO()
     n.File(dict(body, DataVersion=n.Int(version))).write(buf)
@@ -156,10 +180,12 @@ def check_region(path, entry, version, before, rules):
     sections = {int(s["Y"]): s for s in body.get("sections", body.get("Sections"))}
     tiles = body.get("block_entities", body.get("TileEntities"))
     assert len(tiles) == len(before), (path, len(tiles), len(before))
+    wanted = {}
     for tile, (pos, (source, props)) in zip(tiles, before.items(), strict=True):
         x, y, z = pos
         block = source.removeprefix("minecraft:")
         target = rules.get(block, block)
+        wanted[pos] = "minecraft:" + target, props
         section = sections[y // 16]
         table = section.get("block_states", section)
         words = table.get("data", table.get("BlockStates"))
@@ -170,6 +196,8 @@ def check_region(path, entry, version, before, rules):
         expected = entity(version, pos, target)
         assert canonical(tile) == canonical(expected), (pos, tile, expected)
         assert tile["history"].subtype == n.Long
+    if version >= 3465:
+        assert canonical(body["block_ticks"]) == canonical(updates(wanted)), path
 
 
 def verify(exe, root, version):
