@@ -34,6 +34,8 @@ python scripts/validate_cli.py $exe $checkout $jar --javafx $mods --scale target
 
 The optional `--scale` check runs fourteen searches in separate processes. Ten share a cache built by an activity search. Four use a fresh cache built by a coordinate search. Both sequences check reuse across all 4,096 regions, including queries that combine activity, generation status, data version or coordinates. The test distinguishes literal `'minecraft:full'` from `'full'`, checks the packed columns against their 16 MiB budget and verifies the CSV against the fixture coordinates, including whole-region rows. It also checks input sizes and timestamps. Use the [benchmark procedure](benchmarks.md) to compare timings.
 
+Run `cargo test --locked --test coordinate_cache` to check that a search can read an older profile and that the next write adds the covering index for coordinate queries. On NTFS, `cargo test --locked --lib stale_inventory` changes a temporary region through a hard link after indexing. The file check must discard that region’s cached slots, exceptions and activity while keeping the other 95 regions.
+
 ## Desktop workflows
 
 Run `cargo test --locked --lib query::preview` to check center-first scheduling, inverted selections, restricted searches, a damaged region and world changes. The GPUI test `cargo test --locked --bin mca-selector provisional_highlights` checks cancellation, errors, simultaneous selection edits and undo history.

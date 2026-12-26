@@ -162,6 +162,26 @@ pub struct Revision {
     layers: [Files; 3],
 }
 
+/// The directory key can rule out a cache hit. On NTFS it cannot confirm
+/// one on its own because changes through another link can be missing.
+pub(crate) struct TerrainStamp<'a> {
+    pub(crate) region: Region,
+    stamp: &'a Stamp,
+}
+
+impl TerrainStamp<'_> {
+    pub(crate) fn key(&self) -> String {
+        self.stamp.key()
+    }
+
+    pub(crate) fn current(&self, _dir: &Path) -> bool {
+        #[cfg(windows)]
+        return self.stamp.current(&_dir.join(self.region.name()));
+        #[cfg(not(windows))]
+        true
+    }
+}
+
 impl Revision {
     pub(super) fn read(
         base: &Path,
@@ -194,15 +214,15 @@ impl Revision {
         None
     }
 
-    pub(crate) fn terrain_stamp(&self, _dir: &Path, region: Region) -> Option<String> {
+    pub(crate) fn terrain_stamp(&self, region: Region) -> Option<TerrainStamp<'_>> {
         let files = &self.layers[0].regions;
         let i = files.binary_search_by_key(&region, |(r, _)| *r).ok()?;
         let stamp = &files[i].1;
         #[cfg(windows)]
-        if !stamp.persistent() || !stamp.current(&_dir.join(region.name())) {
+        if !stamp.persistent() {
             return None;
         }
-        Some(stamp.key())
+        Some(TerrainStamp { region, stamp })
     }
 
     /// Cheap cross-window copy guard. Hash the sorted, already indexed

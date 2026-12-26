@@ -273,6 +273,15 @@ impl Store {
         }
     }
 
+    pub(super) fn remove(&mut self, pos: Region) {
+        for kind in [Activity, Status, DataVersion] {
+            if let Some(payload) = self.rows.remove(&(pos, kind)) {
+                // insert charges the checksum as well as the stored payload.
+                self.bytes -= 32 + payload.len();
+            }
+        }
+    }
+
     pub(super) fn missing(&self, pos: Region, needs: &Needs) -> Decoded {
         Decoded::new(
             needs.activity && !self.rows.contains_key(&(pos, Activity)),
@@ -373,6 +382,25 @@ mod tests {
             state as i64
         });
         assert!(pack_activity(&noisy).is_none());
+    }
+
+    #[test]
+    fn invalidated_regions_release_only_their_own_columns() {
+        let mut store = Store::default();
+        let stale = Region(-1, 0);
+        let kept = Region(0, -1);
+        for kind in [Activity, Status, DataVersion] {
+            let blob = kind.bind(b"stamp", &[42; 9]);
+            for pos in [stale, kept] {
+                store.insert(pos, kind, b"stamp", &blob);
+            }
+        }
+        assert_eq!(store.bytes, 6 * (32 + 9));
+        store.remove(stale);
+        store.remove(stale);
+        assert_eq!(store.bytes, 3 * (32 + 9));
+        assert_eq!(store.rows.len(), 3);
+        assert!(store.rows.keys().all(|(pos, _)| *pos == kept));
     }
 
     #[test]

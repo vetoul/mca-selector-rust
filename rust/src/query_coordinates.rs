@@ -11,6 +11,7 @@ use crate::{
     tiles::cache_prefix,
     world::{Layers, Revision, World, WorldFiles},
 };
+use rayon::prelude::*;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::{
@@ -413,9 +414,12 @@ impl Checks {
 
     // Recompute the complete lookup token from the current inventory.
     fn token(&self, world: &World, pos: Region) -> Option<[u8; 32]> {
-        let stamp = world.revision.terrain_stamp(&self.layout.region, pos)?;
+        let stamp = world.revision.terrain_stamp(pos)?;
+        if !stamp.current(&self.layout.region) {
+            return None;
+        }
         let occupied = world.regions.get(&pos)?;
-        Some(self.layout.token(pos, occupied, &stamp))
+        Some(self.layout.token(pos, occupied, &stamp.key()))
     }
 
     fn read(
@@ -450,6 +454,7 @@ impl Checks {
             column("data_version", needs.data_version),
         );
         let mut known = Verified::default();
+        let mut candidates = Vec::new();
         let mut collect = |mut rows: rusqlite::Rows<'_>| -> rusqlite::Result<()> {
             while let Some(row) = rows.next()? {
                 if progress.is_some_and(super::Progress::cancelled) {
@@ -459,7 +464,7 @@ impl Checks {
                 if selection.is_some_and(|s| s.mask(pos).is_empty()) {
                     continue;
                 }
-                let Some(stamp) = revision.terrain_stamp(&self.layout.region, pos) else {
+                let Some(stamp) = revision.terrain_stamp(pos) else {
                     continue;
                 };
                 let occupied = if let Some(regions) = indexed {
@@ -476,7 +481,7 @@ impl Checks {
                         _ => continue,
                     }
                 };
-                let expected = self.layout.token(pos, &occupied, &stamp);
+                let expected = self.layout.token(pos, &occupied, &stamp.key());
                 if let ValueRef::Blob(token) = row.get_ref(2)?
                     && let Some(exceptions) = verify(&expected, &occupied, token)
                 {
@@ -500,6 +505,9 @@ impl Checks {
                     if indexed.is_none() && occupied != Mask::FULL {
                         known.sparse.insert(pos, occupied);
                     }
+                    if cfg!(windows) {
+                        candidates.push(stamp);
+                    }
                 }
             }
             Ok(())
@@ -521,6 +529,25 @@ impl Checks {
         } else {
             let mut query = conn.prepare(&format!("{sql} LIMIT ?2"))?;
             collect(query.query(params![self.layout.key, MAX_ROWS as i64])?)?;
+        }
+        // End the SQLite read before checking the files. Only matching
+        // directory entries need an NTFS lookup. Discard every part of
+        // a stale row, including the activity used directly by sums.
+        drop(conn);
+        let stale: Vec<_> = candidates
+            .into_par_iter()
+            .with_min_len(32)
+            .filter_map(|stamp| {
+                (progress.is_some_and(super::Progress::cancelled)
+                    || !stamp.current(&self.layout.region))
+                .then_some(stamp.region)
+            })
+            .collect();
+        for pos in stale {
+            known.positions.remove(&pos);
+            known.sparse.remove(&pos);
+            known.exceptions.remove(&pos);
+            known.columns.remove(pos);
         }
         Ok(known)
     }
@@ -640,7 +667,8 @@ impl Checks {
         // File metadata lookups must not hold the tile cache's write lock.
         let prepared = pending
             .rows
-            .into_iter()
+            .into_par_iter()
+            .with_min_len(32)
             .filter_map(|row| self.token(world, row.pos).map(|token| (row, token)))
             .collect::<Vec<_>>();
         if prepared.is_empty() {
@@ -705,4 +733,52 @@ fn redirected(path: &Path) -> bool {
         Ok(meta) => meta.is_symlink(),
         Err(err) => err.kind() != std::io::ErrorKind::NotFound,
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn stale_inventory_cannot_supply_occupancy_exceptions_or_totals() -> anyhow::Result<()> {
+    use crate::region::{Writer, encode};
+    use fastnbt::nbt;
+    use std::fs;
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("world");
+    let dir = root.join("region");
+    fs::create_dir_all(&dir)?;
+    for x in -48..48 {
+        let mut writer = Writer::create(&dir.join(Region(x, 0).name()))?;
+        let data = encode(&fastnbt::to_bytes(&nbt!({
+            "DataVersion":3465, "xPos":32*x, "zPos":0, "InhabitedTime":15i64, "Status":"full"
+        }))?)?;
+        writer.push(0, 7, &data)?;
+        // A second record with the same coordinates is an exception.
+        writer.push(1, 7, &data)?;
+        writer.finish()?;
+    }
+    let changed = Region(-4, 0);
+    let other = temp.path().join("alias.mca");
+    fs::hard_link(dir.join(changed.name()), &other)?;
+    let world = World::open(&root)?;
+    let query = Query::parse("InhabitedTime > 0 AND DataVersion = 3465 AND Status = full")?;
+    query.run_inner(&world, None, true, None, None, Some(temp.path()))?;
+    let checks = Checks::open(&world, &query, temp.path()).unwrap();
+    let read = || checks.read(&world.revision, None, &query.needs, None, None);
+    let before = read()?;
+    assert_eq!(before.positions.len(), 96);
+    assert!(before.sparse.contains_key(&changed));
+    assert!(before.exceptions[&changed].contains(1));
+    assert_eq!(before.columns.activity(changed).unwrap()[0], 15);
+
+    // Keep the original inventory so the database key still matches.
+    // Only the per-file check can see a write through this other link.
+    fs::write(other, [0; 8192])?;
+    let after = read()?;
+    assert_eq!(after.positions.len(), 95);
+    assert!(after.occupancy(changed).is_none());
+    assert!(!after.sparse.contains_key(&changed));
+    assert!(!after.exceptions.contains_key(&changed));
+    assert!(after.columns.get(changed).is_empty());
+    assert_eq!(after.columns.activity(Region(-3, 0)).unwrap()[0], 15);
+    Ok(())
 }
