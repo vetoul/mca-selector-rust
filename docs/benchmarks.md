@@ -8,6 +8,18 @@ The current `benchmark.ps1` passes both `-Threads` and `-WriteThreads` to each p
 
 Selection benchmarks use an empty application cache for each process by default. Add `-ReuseQueryCache` for repeated searches. Each program then keeps its own private cache across runs. Compare the first launch in `warmup.csv` with the later launches in `runs.csv`. Neither mode clears the Windows file cache.
 
+## Finding older chunks after an activity search
+
+On 65,536 generated chunks, the [updated CLI](https://github.com/vetoul/mca-selector-rust/commit/5b7e4750df3dbbdbe7df84e9fb890d050e94b815) saved the data versions it read during the activity search. The first search took 13 ms longer at the median. The two searches together took 45% less time than the [previous Rust build](https://github.com/vetoul/mca-selector-rust/commit/8d5351fb581bb145712feba05e86463dc22587a8). These results require an unchanged world on NTFS.
+
+| Search | Matches | Updated Rust | Previous Rust | Java 2.9 |
+|---|---:|---:|---:|---:|
+| `InhabitedTime < 1200` | 6,562 | 493.3 ms / 7.69 MiB | 480.6 ms / 7.79 MiB | 5,384 ms / 619 MiB |
+| `DataVersion < 3465` | 16,384 | 24 ms / 7.40 MiB | 453 ms / 7.53 MiB | 4,564 ms / 616 MiB |
+| Median of each pair’s total time | | 516 ms | 938 ms | 9,524 ms |
+
+The [benchmark](https://github.com/vetoul/mca-selector-rust/blob/233592bfefa5bd5a9d0a4380a880f6d1097f945e/scripts/benchmark_versions.py) ran each pair in two processes with one fresh profile, one processing thread and one writer. Both Rust builds used the same release settings. All three programs had access to the same eight logical processors. Java used JDK 24.0.2 with a 2 GiB heap limit. The Windows file cache stayed enabled. The table shows medians for launch-to-exit time and peak working set across all six program orders after warmup. All 42 CSVs matched the expected coordinates. Input hashes and timestamps stayed unchanged.
+
 ## Block searches and entity counts
 
 The [Windows development build](https://github.com/vetoul/mca-selector-rust/commit/cb102998415de3ab89245686225382b92fdecb6d) reads named block palettes and list lengths together. A block search can skip the biome grid. A count alone can skip both palettes. Each cell shows median time from launch to exit and median peak working set.
@@ -462,6 +474,22 @@ Build both CLIs using `cargo build --release --locked --no-default-features`. Ru
 
 ```powershell
 python scripts/benchmark_radius.py $before $after radius.csv --cycles 6
+```
+
+## Keeping crops mature during block replacements
+
+We changed 58 wheat plants to carrots and 56 melon and pumpkin stems to potatoes in a [public region](testing.md#public-anvil-fixtures) with 1,024 chunks. Every target started at age 7. All three programs changed all 114 names. Only the [updated Rust build](https://github.com/vetoul/mca-selector-rust/commit/8d5351fb581bb145712feba05e86463dc22587a8) also preserved the ages.
+
+| CLI | Median time | Range | Median peak working set | Complete states |
+|---|---:|---:|---:|---:|
+| Updated Rust | 335 ms | 303–346 ms | 11.74 MiB | 114/114 |
+| [Previous Rust](https://github.com/vetoul/mca-selector-rust/commit/cb102998415de3ab89245686225382b92fdecb6d) | 330 ms | 305–351 ms | 11.64 MiB | 0/114 |
+| Java 2.9 | 140.7 s | 132.2–142.9 s | 879.89 MiB | 0/114 |
+
+The two Rust timing ranges overlap. The [benchmark](https://github.com/vetoul/mca-selector-rust/blob/8d5351fb581bb145712feba05e86463dc22587a8/scripts/benchmark_materials.py) checks the exact output states after each run, outside the timed interval. Each program ran once for warmup and three times in rotating order on identical temporary copies, using one processing thread, one writer and the same eight logical processors. Java used JDK 24.0.2 with a 2 GiB heap limit and edited its copy in place. The packaged Rust CLIs wrote new worlds. The timings include startup and writing.
+
+```powershell
+python scripts/benchmark_materials.py $cli $jar $assets crops.csv --previous $previous --crops
 ```
 
 ## Slab and fence edits after Preview 19
