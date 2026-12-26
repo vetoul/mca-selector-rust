@@ -605,6 +605,7 @@ impl<'a> Record<'a> {
             .status()
             .and_then(index::status_code)
             .unwrap_or(0)
+            .into()
     }
     fn number(&self, name: &str) -> Option<i64> {
         let f = self.fields.Level.as_deref().unwrap_or(&self.fields);

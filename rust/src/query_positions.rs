@@ -233,7 +233,7 @@ impl Expr {
         {
             let mut hits = Mask::default();
             for i in terrain.indices() {
-                hits.set(i, stages.matches(row[i]));
+                hits.set(i, stages.matches(i64::from(row[i])));
             }
             return Bounds::exact(true, hits);
         }
@@ -495,7 +495,7 @@ mod tests {
                                 versions
                             }),
                             status: (flags & 2 != 0)
-                                .then(|| Box::new(std::array::from_fn(|i| (i % 4) as i64))),
+                                .then(|| Box::new(std::array::from_fn(|i| (i % 4) as u8))),
                         };
                         let (hits, pending) =
                             expr.verified_positions(region, terrain, active, &cached);
@@ -516,9 +516,10 @@ mod tests {
                                                     && op.compare(2998 + (i % 5) as i64, *n)
                                             })
                                         }
-                                        Test::Stages(stages) => {
-                                            cached.status.as_ref().map(|row| stages.matches(row[i]))
-                                        }
+                                        Test::Stages(stages) => cached
+                                            .status
+                                            .as_ref()
+                                            .map(|row| stages.matches(i64::from(row[i]))),
                                         Test::Number(name, op, n) if name == "xpos" => {
                                             Some(op.compare(x.into(), *n))
                                         }

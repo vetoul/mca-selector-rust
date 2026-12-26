@@ -16,16 +16,16 @@ use std::sync::{
 // would have to distinguish them.
 const _: () = assert!(2 * STATUS_NAMES.len() < u64::BITS as usize);
 
-fn bare_code(name: &str) -> Option<i64> {
+fn bare_code(name: &str) -> Option<u8> {
     STATUS_NAMES
         .iter()
         .position(|&s| s == name)
-        .map(|i| 2 * i as i64 + 1)
+        .map(|i| 2 * i as u8 + 1)
 }
 
-pub(super) fn status_code(name: &str) -> Option<i64> {
+pub(super) fn status_code(name: &str) -> Option<u8> {
     let bare = super::short(name);
-    Some(bare_code(bare)? + i64::from(name != bare))
+    Some(bare_code(bare)? + u8::from(name != bare))
 }
 
 /// A bit per stored code. Compile the match once for direct scans and cached rows.
@@ -161,6 +161,8 @@ enum Column {
 }
 
 impl Column {
+    const MAX_SPARSE_FULL: usize = 128;
+
     // Dense offsets count present slots in the original mask. Sparse
     // entries carry their own slot. Neither uses the search limit.
     fn pack(mask: Mask, row: Box<Row>) -> Self {
@@ -186,7 +188,7 @@ impl Column {
         // regions allow direct lookup, so cap their lists at 128 entries
         // to keep searches inside small selections fast.
         let sparse_enough = if mask == Mask::FULL {
-            nonzero <= 128
+            nonzero <= Self::MAX_SPARSE_FULL
         } else {
             nonzero * 4 < mask.len() as usize
         };
@@ -235,6 +237,21 @@ impl Column {
         region: Region,
         occupied: Mask,
     ) -> Option<Self> {
+        // On a full region the slot numbers already are dense offsets.
+        // Keep the original packing rules for holes and rare nonzero codes.
+        if name == "status" && occupied == Mask::FULL {
+            let codes = cached.status.as_ref()?;
+            let first = codes[0];
+            if codes.iter().all(|&code| code == first) {
+                cached.status = None;
+                return Some(Self::Constant(first.into()));
+            }
+            if !codes.contains(&0)
+                || codes.iter().filter(|&&code| code != 0).count() > Self::MAX_SPARSE_FULL
+            {
+                return Some(Self::Bytes(0, cached.status.take()?));
+            }
+        }
         let (row, missing) = cached.take(name)?;
         Some(Self::pack_present(name, region, occupied, missing, row))
     }
@@ -1233,7 +1250,7 @@ mod tests {
             stored.extend([stage.to_string(), format!("minecraft:{stage}")]);
         }
         for (i, name) in stored.iter().enumerate() {
-            assert_eq!(status_code(name).unwrap_or(0), i as i64);
+            assert_eq!(status_code(name).unwrap_or(0), i as u8);
             for op in [Op::Eq, Op::Ne] {
                 for exact in [false, true] {
                     let target = if exact {
@@ -1254,6 +1271,49 @@ mod tests {
                             (op == Op::Eq) == (value == target)
                         );
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cached_stages_reuse_dense_bytes_and_respect_holes_and_zero_codes() {
+        let dense = Box::new(std::array::from_fn(|i| (i % 5) as u8));
+        let original = dense.as_ptr();
+        let mut cached = Decoded {
+            status: Some(dense),
+            ..Default::default()
+        };
+        let full = Column::from_cache(&mut cached, "status", Region(1, -1), Mask::FULL).unwrap();
+        assert!(cached.status.is_none());
+        assert!(matches!(&full, Column::Bytes(0, row) if row.as_ptr() == original));
+        let mut sparse = [0; 1024];
+        sparse[1023] = 2;
+        for (values, occupied, expected_bytes) in [
+            ([2; 1024], Mask::FULL, 0),
+            ([0; 1024], Mask::FULL, 0),
+            (sparse, Mask::FULL, 2),
+            (
+                std::array::from_fn(|i| (i % 5) as u8),
+                Mask([0x8821; 16]),
+                64,
+            ),
+        ] {
+            cached.status = Some(Box::new(values));
+            let column =
+                Column::from_cache(&mut cached, "status", Region(1, -1), occupied).unwrap();
+            assert!(cached.status.is_none());
+            assert_eq!(column.heap_bytes(), expected_bytes);
+            for active in [occupied, occupied.intersect(Mask([0x8020; 16]))] {
+                for code in 0..5 {
+                    let mut expected = Mask::default();
+                    for slot in active.indices() {
+                        expected.set(slot, values[slot] == code);
+                    }
+                    assert_eq!(
+                        column.matching(occupied, active, |v| v == i64::from(code)),
+                        expected
+                    );
                 }
             }
         }

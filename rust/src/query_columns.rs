@@ -52,13 +52,13 @@ impl Kind {
     }
 }
 
-pub(super) struct Columns<T, V = T> {
+pub(super) struct Columns<T, S = T, V = T> {
     pub(super) activity: Option<T>,
-    pub(super) status: Option<T>,
+    pub(super) status: Option<S>,
     pub(super) data_version: Option<V>,
 }
 
-impl<T, V> Default for Columns<T, V> {
+impl<T, S, V> Default for Columns<T, S, V> {
     fn default() -> Self {
         Self {
             activity: None,
@@ -68,7 +68,7 @@ impl<T, V> Default for Columns<T, V> {
     }
 }
 
-impl<T, V> Columns<T, V> {
+impl<T, S, V> Columns<T, S, V> {
     pub(super) fn is_empty(&self) -> bool {
         self.activity.is_none() && self.status.is_none() && self.data_version.is_none()
     }
@@ -117,7 +117,7 @@ impl Versions {
     }
 }
 
-pub(super) type Decoded = Columns<Box<Row>, Versions>;
+pub(super) type Decoded = Columns<Box<Row>, Box<[u8; SLOTS]>, Versions>;
 pub(super) type Packed = Columns<Box<[u8]>>;
 
 impl Decoded {
@@ -136,7 +136,10 @@ impl Decoded {
     pub(super) fn take(&mut self, name: &str) -> Option<(Box<Row>, Mask)> {
         let row = match name {
             "inhabitedtime" => self.activity.take()?,
-            "status" => self.status.take()?,
+            "status" => {
+                let codes = self.status.take()?;
+                Box::new(std::array::from_fn(|i| i64::from(codes[i])))
+            }
             "dataversion" => return Some(self.data_version.take()?.expand()),
             _ => return None,
         };
@@ -171,10 +174,9 @@ impl Decoded {
         Columns {
             activity: self.activity.as_deref().and_then(pack_activity),
             data_version: self.data_version.as_ref().and_then(pack_versions),
-            status: self.status.map(|row| {
-                let codes: [u8; SLOTS] = std::array::from_fn(|i| row[i] as u8);
-                compress(&codes).into_boxed_slice()
-            }),
+            status: self
+                .status
+                .map(|row| compress(row.as_ref()).into_boxed_slice()),
         }
     }
 }
@@ -318,21 +320,17 @@ impl Store {
         Some(row)
     }
 
-    fn status(&self, pos: Region) -> Option<Box<Row>> {
+    fn status(&self, pos: Region) -> Option<Box<[u8; SLOTS]>> {
         let payload = self.rows.get(&(pos, Status))?;
-        let mut codes = [0; SLOTS];
-        if decompress_into(payload, &mut codes).ok()? != SLOTS
+        let mut codes = Box::new([0; SLOTS]);
+        if decompress_into(payload, codes.as_mut()).ok()? != SLOTS
             || codes
                 .iter()
                 .any(|&code| usize::from(code) > 2 * STATUS_NAMES.len())
         {
             return None;
         }
-        let mut row = Box::new([0; SLOTS]);
-        for (value, code) in row.iter_mut().zip(codes) {
-            *value = i64::from(code);
-        }
-        Some(row)
+        Some(codes)
     }
 
     pub(super) fn activity(&self, pos: Region) -> Option<Box<Row>> {
@@ -514,12 +512,13 @@ mod tests {
     #[test]
     fn stage_rows_require_correct_kind_range_length_and_layout() {
         let pos = Region(-2, 3);
-        let source = std::array::from_fn(|i| (i % (2 * STATUS_NAMES.len() + 1)) as i64);
+        let source = std::array::from_fn(|i| (i % (2 * STATUS_NAMES.len() + 1)) as u8);
         let input = Decoded {
             status: Some(Box::new(source)),
             ..Default::default()
         };
         let blob = input.pack().bind(b"one").status.unwrap();
+        assert_eq!(&blob[32..], compress(&source));
         let mut store = Store::default();
         store.insert(pos, Activity, b"one", &blob);
         store.insert(pos, Status, b"two", &blob);
