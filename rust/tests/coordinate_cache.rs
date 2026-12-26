@@ -343,7 +343,10 @@ fn cached_headers_match_signed_edges_and_recover_from_legacy_or_invalid_slots() 
     assert_eq!(lengths()?, [None, Some(128)]);
     // The old schema's digest still proves full occupancy. The other
     // region requires a fresh scan before the new column can be filled.
-    db.execute_batch("ALTER TABLE coordinate_checks DROP COLUMN slots")?;
+    db.execute_batch(
+        "DROP INDEX coordinate_layout;
+         ALTER TABLE coordinate_checks DROP COLUMN slots",
+    )?;
     assert_eq!(s.compare("xPos = 1", None, 1)?, first);
     s.assert_headers(1)?;
     assert_eq!(lengths()?, [None, Some(128)]);
@@ -357,6 +360,50 @@ fn cached_headers_match_signed_edges_and_recover_from_legacy_or_invalid_slots() 
         s.assert_headers(2)?;
         assert!(last.contains(-1, 31) && last.contains(1, 31) && !last.contains(-1, 30));
     }
+    Ok(())
+}
+
+#[test]
+fn coordinate_scans_upgrade_the_index_only_when_saving_new_results() -> Result<()> {
+    let s = Session::new()?;
+    for x in [1, -1, 0] {
+        for z in [0, 1, -1] {
+            region(&s.world, Region(x, z), &[(0, chunk(x * 32, z * 32))])?;
+        }
+    }
+    let query = "xPos < 1 AND zPos >= 0";
+    let first = s.compare(query, None, 0)?;
+    let db = Connection::open(&s.db)?;
+    let positions = db
+        .prepare("SELECT x,z FROM coordinate_checks ORDER BY id")?
+        .query_map([], |row| Ok(Region(row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    assert_eq!(positions.len(), 9);
+    assert!(positions.is_sorted());
+    let covering = || -> rusqlite::Result<bool> {
+        // Inspect the plan a fresh CLI process will see after schema
+        // changes committed by other connections.
+        let db = Connection::open(&s.db)?;
+        let plan: String = db.query_row(
+            "EXPLAIN QUERY PLAN SELECT x,z,token,slots,NULL,NULL,NULL
+             FROM coordinate_checks WHERE world=?1 LIMIT ?2",
+            rusqlite::params!["sample", 65536],
+            |row| row.get(3),
+        )?;
+        Ok(plan.contains("COVERING INDEX coordinate_layout"))
+    };
+    assert!(covering()?);
+    // Simulate a complete profile from before the covering index.
+    db.execute_batch("DROP INDEX coordinate_layout")?;
+    assert_eq!(s.compare(query, None, 9)?, first);
+    s.assert_headers(9)?;
+    assert!(!covering()?);
+    region(&s.world, Region(-2, 0), &[(1, chunk(-63, 0))])?;
+    let added = s.compare(query, None, 9)?;
+    assert!(added.contains(-63, 0));
+    assert!(covering()?);
+    assert_eq!(s.compare(query, None, 10)?, added);
+    s.assert_headers(10)?;
     Ok(())
 }
 

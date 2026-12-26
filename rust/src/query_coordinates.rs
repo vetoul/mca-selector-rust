@@ -72,7 +72,12 @@ fn schema(db: &Connection) -> rusqlite::Result<()> {
             ))?;
         }
     }
-    Ok(())
+    // Let SQLite answer coordinate searches without fetching the much
+    // larger metadata rows. Older profiles acquire slots above before
+    // the index is created on their next write.
+    db.execute_batch(
+        "CREATE INDEX IF NOT EXISTS coordinate_layout ON coordinate_checks(world,x,z,token,slots)",
+    )
 }
 
 fn slots(mask: &Mask) -> Option<&[u8]> {
@@ -628,7 +633,10 @@ impl Checks {
     /// Only called after the whole query and the final revision check succeed.
     /// No SQLite connection or write lock is held while decoding terrain.
     pub(super) fn save(mut self, world: &World) -> anyhow::Result<()> {
-        let pending = std::mem::take(self.learned.get_mut().unwrap_or_else(|e| e.into_inner()));
+        let mut pending = std::mem::take(self.learned.get_mut().unwrap_or_else(|e| e.into_inner()));
+        // Store each batch in the same order as metadata scans through
+        // the (world,x,z) index, independent of worker completion order.
+        pending.rows.sort_unstable_by_key(|row| row.pos);
         // File metadata lookups must not hold the tile cache's write lock.
         let prepared = pending
             .rows
