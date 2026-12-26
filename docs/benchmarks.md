@@ -8,6 +8,23 @@ The current `benchmark.ps1` passes both `-Threads` and `-WriteThreads` to each p
 
 Selection benchmarks use an empty application cache for each process by default. Add `-ReuseQueryCache` for repeated searches. Each program then keeps its own private cache across runs. Compare the first launch in `warmup.csv` with the later launches in `runs.csv`. Neither mode clears the Windows file cache.
 
+## Block searches and entity counts
+
+The [Windows development build](https://github.com/vetoul/mca-selector-rust/commit/cb102998415de3ab89245686225382b92fdecb6d) reads named block palettes and list lengths together. A block search can skip the biome grid. A count alone can skip both palettes. Each cell shows median time from launch to exit and median peak working set.
+
+| Filter | Matches | Rust | [Previous Rust](https://github.com/vetoul/mca-selector-rust/commit/a312020b7208258b95fa8ed5300fe8ffb47d86d6) | Java 2.9 |
+|---|---:|---:|---:|---:|
+| `Palette contains stone AND #TileEntities > 0` | 81 | 154 ms / 6.82 MiB | 184 ms / 7.64 MiB | 2,738 ms / 393.67 MiB |
+| `#TileEntities > 0` | 81 | 140 ms / 6.59 MiB | 144 ms / 6.67 MiB | 3,563 ms / 382.55 MiB |
+| `#Entities > 0` | 201 | 153 ms / 6.94 MiB | 147 ms / 6.92 MiB | 2,779 ms / 387.43 MiB |
+| `Palette contains "glow_lichen"` | 2,912 | 405 ms / 7.11 MiB | 638 ms / 7.66 MiB | 5,013 ms / 621.33 MiB |
+
+The first three searches used a copy of the [1,967-chunk MCWorldLib sample](testing.md#imports-and-split-worlds). The last used 16 copies of a [FastAnvil region](https://github.com/owengage/fastnbt/blob/60c7ee0de70c7ce6bfffc553fe372f834c3b32e9/fastanvil/resources/1.19.4.mca) with adjusted chunk coordinates, totaling 10,816 chunks. All 168 CSVs including warmups matched coordinates decoded independently with nbtlib. Input hashes and timestamps stayed unchanged.
+
+We ran `scripts/benchmark.ps1` twice per filter with `-BaselineRust`, `-Threads 1 -WriteThreads 1 -Runs 6` and a fresh application cache per launch. Each session included a warmup and all six launch orders. The three CLIs had access to the same eight logical processors on one Windows PC. Java used JDK 24.
+
+In a separate rotation with the two Rust builds above and [an earlier build](https://github.com/vetoul/mca-selector-rust/commit/4d0985d5b51499a03c58e8139b00c9fd3140bf48), the new build finished the combined search first against each of the others in 35 of 36 comparisons. The live entity count gave mixed results. It took 6 ms longer than the previous Rust build in the table, but 4 ms less in a 60-round Rust-only follow-up.
+
 ## Finding fully generated chunks after an activity search
 
 The [Windows development build](https://github.com/vetoul/mca-selector-rust/commit/c280650da76feb2056bbe842ce7ad300ef7b7ae5) saves built-in generation stages during an activity scan. On 65,536 detailed chunks, the next process read 0.11 MiB to find all fully generated chunks. The [previous Rust build](https://github.com/vetoul/mca-selector-rust/commit/0dd60a9351be40bfcbaafe7f420030d364ba8b0e) read 257 MiB.
