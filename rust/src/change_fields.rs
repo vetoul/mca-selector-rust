@@ -68,19 +68,39 @@ pub const FIELDS: &[Field] = &[
 ];
 
 pub const BLEND_NOTICE: &str = "ForceBlend resets DataVersion 4317–4323 to 4189.";
+pub const BLEND_CONFLICT: &str =
+    "ForceBlend can change DataVersion. Apply these fields separately.";
+pub const STATUS_CONFLICT: &str =
+    "Status and FixStatus depend on DataVersion. Apply these fields separately.";
 
-/// Show the warning for typed commands without compiling user scripts on the UI thread.
+/// Preview version changes without compiling user scripts on the UI thread.
 pub fn blend_notice(input: &str) -> bool {
-    if input.trim_start().starts_with("Script:") {
+    if input.trim_start().starts_with("Script:")
+        || memchr::memchr2(b'F', b'f', input.as_bytes()).is_none()
+    {
         return false;
     }
     split(input, ',').is_ok_and(|parts| {
-        parts
-            .into_iter()
-            .filter_map(|clause| assignment(clause).ok())
-            .rfind(|(name, _)| name.eq_ignore_ascii_case("ForceBlend"))
-            .is_some_and(|(_, v)| super::flag(v).unwrap_or(false))
+        blends(
+            parts
+                .into_iter()
+                .filter_map(|clause| assignment(clause).ok()),
+        )
     })
+}
+
+fn blends<'a>(fields: impl Iterator<Item = (&'a str, &'a str)>) -> bool {
+    let mut enabled = false;
+    for (name, value) in fields {
+        if name.eq_ignore_ascii_case("ForceBlend") {
+            enabled = super::flag(value).unwrap_or(false);
+        } else if enabled && name.eq_ignore_ascii_case("Custom") {
+            // Only Custom starts a new batch. A later ForceBlend=0 cannot
+            // cancel the version change applied before the script.
+            return true;
+        }
+    }
+    enabled
 }
 
 impl Field {
@@ -117,6 +137,11 @@ impl std::fmt::Display for InvalidRow {
 }
 
 impl Row {
+    /// Keep the warning visible while another field is selected in the draft.
+    pub fn blend_notice(rows: &[Self]) -> bool {
+        blends(rows.iter().map(|row| (row.field.name, row.value.as_str())))
+    }
+
     pub fn parse(input: &str) -> Result<Vec<Row>> {
         if input.trim().is_empty() {
             return Ok(Vec::new());

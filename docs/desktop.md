@@ -288,7 +288,9 @@ For worlds saved before 1.13, check the [numeric block rules](cli.md#field-chang
 
 Preview 14 and earlier could apply a `smooth_stone` rule to ordinary stone or treat a mob skull as a player head. Review older edited copies against your backup.
 
-**ForceBlend** changes the version number of chunks with DataVersion 4317–4323 to 4189. This [compatibility workaround](cli.md#field-changes-and-compaction) does not convert their data.
+**ForceBlend** changes the version number of chunks with DataVersion 4317–4323 to 4189. This [compatibility workaround](cli.md#field-changes-and-compaction) does not convert their data. If you also need to edit `DataVersion`, do it in a separate operation from `ForceBlend`, `Status` or `FixStatus`.
+
+An inline `Custom` script runs between two groups of field changes. Within each group, the last `ForceBlend` setting wins. A `ForceBlend=0` after the script cannot undo a version change that the script already saw. The development build warns if either group enables blending. `CustomEntities` and `CustomPOI` stay in their current group.
 
 **Edit chunk NBT** opens terrain and any available POI and entity records. Double-click a tag name to rename it and press Enter to stage the change. Double-click the value column to open a container or edit a scalar. The editor shows 10 entries at a time. Edit scalars using SNBT syntax such as `123L`, `1b`, or `"minecraft:full"`. Use **Set value** to stage a change. You can add, rename and delete named tags, and append or reorder indexed items.
 

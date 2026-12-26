@@ -605,8 +605,12 @@ mod tests {
             ("Field command exceeds 64 KiB", &["64 KiB"][..]),
             ("Use the text editor for more than 128 fields", &["128"][..]),
             (
-                "ForceBlend can change DataVersion. Apply these fields separately.",
+                mca_selector::changes::fields::BLEND_CONFLICT,
                 &["ForceBlend", "DataVersion"][..],
+            ),
+            (
+                mca_selector::changes::fields::STATUS_CONFLICT,
+                &["Status", "FixStatus", "DataVersion"][..],
             ),
             ("VALUE IN SNBT", &["SNBT"][..]),
             ("expected a byte such as 1b", &["1b"][..]),

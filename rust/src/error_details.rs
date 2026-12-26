@@ -126,6 +126,15 @@ pub(super) fn job_error(error: &anyhow::Error) -> String {
         };
         return format!("{}\n{error:#}", tr(hint));
     }
+    if let Some(conflict) = error.downcast_ref::<mca_selector::changes::VersionConflict>() {
+        let hint = tr(conflict.message());
+        let details = format!("{error:#}");
+        return if hint == details {
+            details
+        } else {
+            format!("{hint}\n{details}")
+        };
+    }
     if let Some(problem) = error.downcast_ref::<mca_selector::changes::FieldError>() {
         use mca_selector::changes::FieldError::*;
         let hint = match problem {
@@ -456,6 +465,47 @@ mod tests {
             }
             let plain = anyhow::anyhow!("invalid SNBT");
             assert_eq!(job_error(&plain), plain.to_string());
+        }
+        ui_language::set(0);
+    }
+
+    #[test]
+    fn version_conflicts_preserve_command_details_across_script_boundaries() {
+        use mca_selector::changes::{Changes, fields};
+
+        for (command, message) in [
+            ("DataVersion=4317,ForceBlend=1", fields::BLEND_CONFLICT),
+            (
+                "ForceBlend=1,Custom=1,DataVersion=4317,ForceBlend=0",
+                fields::BLEND_CONFLICT,
+            ),
+            ("Status=full,DataVersion=3465", fields::STATUS_CONFLICT),
+            (
+                "FixStatus=1,Custom=1,DataVersion=3465,FixStatus=0",
+                fields::STATUS_CONFLICT,
+            ),
+        ] {
+            let error = Changes::parse(command, false)
+                .err()
+                .expect("conflicting fields");
+            assert_eq!(error.to_string(), message);
+            let contextual = Changes::parse(command, false)
+                .err()
+                .unwrap()
+                .context("世界 / region");
+            let details = format!("{contextual:#}");
+            for (index, lang) in crate::language::LANGUAGES.iter().enumerate() {
+                ui_language::set(index);
+                let hint = tr(message);
+                assert_eq!(hint == message, index == 0, "{}", lang.code);
+                if index == 0 {
+                    assert_eq!(job_error(&error), message);
+                } else {
+                    assert_eq!(job_error(&error), format!("{hint}\n{message}"));
+                }
+                assert_eq!(job_error(&contextual), format!("{hint}\n{details}"));
+                assert_eq!(job_error(&anyhow::Error::msg(details.clone())), details);
+            }
         }
         ui_language::set(0);
     }

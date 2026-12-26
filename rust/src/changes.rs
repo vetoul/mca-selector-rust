@@ -23,6 +23,30 @@ pub mod fields;
 
 type Tags = HashMap<String, Value>;
 
+/// These errors involve more than one row. Keep the whole draft editable.
+#[derive(Debug, Clone, Copy)]
+pub enum VersionConflict {
+    Blend,
+    Status,
+}
+
+impl VersionConflict {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Blend => fields::BLEND_CONFLICT,
+            Self::Status => fields::STATUS_CONFLICT,
+        }
+    }
+}
+
+impl std::fmt::Display for VersionConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl std::error::Error for VersionConflict {}
+
 /// Classify a rejected assignment for the native editor while keeping the
 /// command-line diagnostic and its chain of causes intact.
 #[derive(Debug)]
@@ -264,12 +288,12 @@ impl Changes {
             |batch: &Batch| batch.fields.iter().any(|(name, _)| *name == "DataVersion");
         ensure!(
             !changes.forces_blending() || !changes.any_batch(version_change),
-            "ForceBlend can change DataVersion. Apply these fields separately."
+            VersionConflict::Blend
         );
         ensure!(
             !changes.any_batch(|b| b.status.is_some() || b.fix_status)
                 || !changes.any_batch(version_change),
-            "Status and FixStatus depend on DataVersion. Apply these fields separately."
+            VersionConflict::Status
         );
         Ok(changes)
     }

@@ -351,6 +351,43 @@ fn inline_change_reads_prior_fields_and_precedes_later_fields() -> Result<()> {
 }
 
 #[test]
+fn blend_warning_matches_the_version_seen_by_inline_scripts_and_saved_to_disk() -> Result<()> {
+    use mca_selector::changes::fields::{Row, blend_notice};
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("input");
+    fs::create_dir_all(src.join("region"))?;
+    let path = src.join("region/r.0.0.mca");
+    let mut writer = Writer::create(&path)?;
+    let root = nbt!({"DataVersion":4317,"xPos":0,"zPos":0,"sections":[],"keep":123i64});
+    writer.push(0, 812, &encode(&fastnbt::to_bytes(&root)?)?)?;
+    writer.finish()?;
+    let original = fs::read(&path)?;
+    let world = World::open(&src)?;
+    let mut selected = Selection::default();
+    selected.set(0, 0, true);
+    let script = r#"Custom="region.putInt(\"seen\",region.getInt(\"DataVersion\"))""#;
+    for (before, after, seen, saved) in [
+        ("1", "0", 4189, 4189),
+        ("0", "1", 4317, 4189),
+        ("1,ForceBlend=0", "0", 4317, 4317),
+    ] {
+        let command = format!("ForceBlend={before},{script},ForceBlend={after}");
+        let changes = Changes::parse(&command, false)?;
+        let out = tmp.path().join(format!("copy-{seen}-{saved}"));
+        apply(&world, &selected, Edit::Change(&changes), &out)?;
+        let written = load(&out, "region")?;
+        assert_eq!(
+            written,
+            nbt!({"DataVersion":saved,"xPos":0,"zPos":0,"sections":[],"keep":123i64,"seen":seen})
+        );
+        assert_eq!(blend_notice(&command), saved != 4317);
+        assert_eq!(Row::blend_notice(&Row::parse(&command)?), saved != 4317);
+        assert_eq!(fs::read(&path)?, original);
+    }
+    Ok(())
+}
+
+#[test]
 fn inline_failure_discards_prior_edits_and_all_three_staged_layers() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let w = create(&tmp.path().join("src"))?;

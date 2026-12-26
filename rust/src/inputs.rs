@@ -539,8 +539,10 @@ mod tests {
                 std::fs::create_dir(temp.path().join("region"))?;
                 let world = Arc::new(super::World::open(temp.path())?);
                 let bad = "bad\nvalue\nwith\nseveral\nlines\nto\ncorrect";
+                // The first page enables ForceBlend. Its warning must fit above
+                // the correction on page two, even with a multiline value.
                 let original = format!(
-                    "LastUpdate=0,Status=full,FixStatus=1,DeleteEntities=0,InhabitedTime=1,LightPopulated=1,Biome=plains,FixHeightmaps=1,Timestamp=123,DataVersion={bad}"
+                    "LastUpdate=0,ForceBlend=1,FixStatus=1,DeleteEntities=0,InhabitedTime=1,LightPopulated=1,Biome=plains,FixHeightmaps=1,Timestamp=123,DataVersion={bad}"
                 );
                 for (index, lang) in crate::language::LANGUAGES.iter().enumerate() {
                     cx.update_window(handle, |root, win, cx| -> anyhow::Result<()> {

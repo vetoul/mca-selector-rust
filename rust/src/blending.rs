@@ -53,7 +53,10 @@ pub(super) fn apply(body: &mut Tags, legacy: bool) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Changes, fields::blend_notice};
+    use super::super::{
+        Changes,
+        fields::{Row, blend_notice},
+    };
     use anyhow::Result;
     use fastnbt::{Value, nbt};
 
@@ -108,10 +111,24 @@ mod tests {
             (r#"ForceBlend="1",Status=full"#, true),
             ("ForceBlend=0", false),
             ("ForceBlend=true,forceblend=false", false),
+            ("ForceBlend=1,cUsToM=1,ForceBlend=0", true),
+            ("ForceBlend=0,Custom=1,ForceBlend=true", true),
+            ("ForceBlend=1,ForceBlend=0,Custom=1,ForceBlend=0", false),
+            ("ForceBlend=1,CustomPOI=1,ForceBlend=0", false),
+            ("ForceBlend=1,CustomEntities=1,ForceBlend=0", false),
+            (
+                r#"ForceBlend=1,Status="'x,Custom=1,y'",ForceBlend=0"#,
+                false,
+            ),
             (r#"Status="'unused,ForceBlend=true,unused'""#, false),
         ] {
-            assert_eq!(blend_notice(text), expected);
-            assert_eq!(Changes::parse(text, false)?.forces_blending(), expected);
+            assert_eq!(
+                Changes::parse(text, false)?.forces_blending(),
+                expected,
+                "{text}"
+            );
+            assert_eq!(blend_notice(text), expected, "{text}");
+            assert_eq!(Row::blend_notice(&Row::parse(text)?), expected, "{text}");
         }
         assert!(!blend_notice(
             r#"Script: region.putString("notes","ForceBlend=true")"#

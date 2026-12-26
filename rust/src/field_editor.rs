@@ -322,14 +322,17 @@ impl Draft {
                 studio.count == 1 && Current::supports(selected.field.name),
                 |d| d.child(studio.stored_value(selected.field.name, cx)),
             )
-            .when(selected.field.name == "ForceBlend", |d| {
-                d.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(rgb(0xf4c766))
-                        .child(tr(BLEND_NOTICE)),
-                )
-            })
+            .when(
+                selected.field.name == "ForceBlend" || Row::blend_notice(&self.rows),
+                |d| {
+                    d.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(0xf4c766))
+                            .child(tr(BLEND_NOTICE)),
+                    )
+                },
+            )
             .child(studio.reveal_input(value, Field::ChangeValue, &self.scroll))
     }
 
@@ -395,6 +398,8 @@ impl Studio {
                         tr("Example"),
                         field.example
                     );
+                } else if error.is::<mca_selector::changes::VersionConflict>() {
+                    self.status = error_details::job_error(&error);
                 } else {
                     let raw = format!("{error:#}");
                     let translated = tr(&raw);
@@ -456,6 +461,39 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn version_conflicts_leave_both_rows_editable(cx: &mut gpui::TestAppContext) {
+        use mca_selector::changes::fields::{BLEND_CONFLICT, STATUS_CONFLICT};
+        let (view, cx) = cx.add_window_view(|window, cx| Studio::empty(None, window, cx));
+        for (locale, lang) in crate::language::LANGUAGES.iter().enumerate() {
+            ui_language::set(locale);
+            for (field, message) in [
+                ("Status=full", STATUS_CONFLICT),
+                ("FixStatus=1", STATUS_CONFLICT),
+                ("ForceBlend=1", BLEND_CONFLICT),
+            ] {
+                let original = format!("{field},DataVersion=4317");
+                view.update_in(cx, |s, win, cx| {
+                    s.tools.fields.clone_from(&original);
+                    s.act(Action::Fields(Edit::Open), win, cx);
+                    s.act(Action::Fields(Edit::Select(1)), win, cx);
+                    s.act(Action::Fields(Edit::Use), win, cx);
+                    assert!(s.error && !s.busy && s.editing.is_none());
+                    assert_eq!(s.status.lines().next(), Some(tr(message)), "{}", lang.code);
+                    assert!(s.status.ends_with(message));
+                    assert_eq!(s.tools.fields, original);
+                    assert_eq!(s.changes.as_ref().unwrap().value(), "4317");
+                    s.act(Action::Fields(Edit::Remove), win, cx);
+                    assert_eq!(s.tools.fields, original);
+                    s.act(Action::Fields(Edit::Use), win, cx);
+                    assert!(!s.error && s.changes.is_none(), "{}", s.status);
+                    assert_eq!(s.tools.fields, field);
+                });
+            }
+        }
+        ui_language::set(0);
+    }
 
     #[test]
     fn status_choices_only_replace_the_active_status_row() -> anyhow::Result<()> {
