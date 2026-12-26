@@ -220,6 +220,63 @@ def check_aliases(exe, mapping, table):
     print(f"Verified {count} alias directions on {count * 16} numeric states and as many Add controls")
 
 
+def check_diodes(exe, names):
+    """Swap both old redstone ID pairs, then reverse the edit on the saved region."""
+    opposite = {93: 94, 94: 93, 149: 150, 150: 149}
+    rules = ",".join(f"{names[a]}={names[b]}" for a, b in opposite.items())
+
+    def number(value):
+        return value if value < 128 else value - 256
+
+    def chunk(swapped):
+        blocks, data, high = [0] * 4096, [0] * 2048, [0] * 2048
+        tiles, ticks = [], []
+        for row, original in enumerate(list(opposite) * 2):
+            # Repeat each row with the upper ID nibble set as a modded control.
+            extended = row >= 4
+            block = opposite[original] if swapped and not extended else original
+            for x in range(16):
+                slot = row * 16 + x
+                blocks[slot] = number(block)
+                data[slot // 2] |= x << (4 * (x % 2))
+                if extended:
+                    high[slot // 2] = 17
+                    # Known opaque roof so height repair never needs a mod's opacity.
+                    blocks[slot + 256] = 1
+                pos = dict(x=nbt.Int(x), y=nbt.Int(48), z=nbt.Int(row))
+                if original in (149, 150):
+                    tiles.append(nbt.Compound(**pos, id=nbt.String("minecraft:comparator"),
+                                              OutputSignal=nbt.Int(x), extra=nbt.Long(2**40 + slot)))
+                tick = nbt.Int(block) if x % 2 else nbt.String("minecraft:" + names[block])
+                ticks.append(nbt.Compound(**pos, i=tick, t=nbt.Int(slot + 1), p=nbt.Int(-2)))
+        section = nbt.Compound(Y=nbt.Byte(3), Blocks=nbt.ByteArray(blocks),
+                               Data=nbt.ByteArray(list(map(number, data))), Add=nbt.ByteArray(high))
+        return nbt.Compound(xPos=nbt.Int(0), zPos=nbt.Int(0), Sections=nbt.List([section]),
+                            TileEntities=nbt.List(tiles), TileTicks=nbt.List(ticks))
+
+    with TemporaryDirectory() as tmp:
+        world = Path(tmp) / "input"
+        src = world / REGION
+        src.parent.mkdir(parents=True)
+        buf = io.BytesIO()
+        nbt.File({"DataVersion": nbt.Int(1343), "Level": chunk(False)}).write(buf)
+        original = fixture(buf.getvalue(), 0, 0)
+        src.write_bytes(original)
+        for folder, swapped in (("changed", True), ("restored", False)):
+            dst = Path(tmp) / folder
+            run(exe, "-m", "change", "-w", world, "--fields", f'ReplaceBlocks="{rules}"', "-o", dst)
+            [(slot, time, raw)] = records(dst / REGION)
+            assert slot == 0 and int.from_bytes(time, "big") == 1700000000
+            result = parse(raw)
+            assert result["DataVersion"] == 1343
+            expected = chunk(swapped)
+            for key, value in expected.items():
+                assert canonical(result["Level"][key]) == canonical(value), (folder, key)
+            assert src.read_bytes() == original
+            world = dst
+    print("Swapped and restored 64 redstone states with 64 Add controls, 64 records and 128 ticks")
+
+
 def check_original(exe, mapping, blocks, client, classpath):
     original = json.loads(checked(blocks, "4ff204c27ac0d8486ad126615ac19a1609e2df41"))
     table = Path(__file__).resolve().parents[1] / "rust/data/legacy.txt"
@@ -234,6 +291,7 @@ def check_original(exe, mapping, blocks, client, classpath):
     else:
         defaults = {18: 8, 36: 2, 64: 3, 67: 3, 75: 5, 91: 2, 93: 2, 94: 2,
                     107: 2, 143: 4, 149: 2, 150: 2, 161: 8, 227: 1, 243: 2}
+    check_diodes(exe, names)
     aliases = {number: name for number, name in names.items() if name not in current}
     assert len(aliases) == 58
     # Check all four-bit patterns. Reserved values are negative controls.

@@ -1,4 +1,4 @@
-//! Keep scheduled releases, device activations and brushable block updates.
+//! Keep scheduled releases, device activations, diode and brushable block updates.
 //! Index only positions with saved block ticks. Verify the actual
 //! source block before redirecting a tick, even for simultaneous swaps.
 use super::{BlockChange, NumericRules, Point, States, Tags, Target, get, name};
@@ -13,6 +13,8 @@ enum Kind {
     Plate,
     Weighted,
     Device,
+    Repeater,
+    Comparator,
     Brushable,
 }
 
@@ -24,21 +26,15 @@ pub(super) fn brushable(id: &str) -> bool {
 }
 
 fn kind(id: &str) -> Option<Kind> {
-    if matches!(
-        id.strip_prefix("minecraft:").unwrap_or(id),
-        "dispenser" | "dropper"
-    ) {
-        Some(Kind::Device)
-    } else if brushable(id) {
-        Some(Kind::Brushable)
-    } else if id.ends_with("_button") {
-        Some(Kind::Button)
-    } else if id.ends_with("_weighted_pressure_plate") {
-        Some(Kind::Weighted)
-    } else if id.ends_with("_pressure_plate") {
-        Some(Kind::Plate)
-    } else {
-        None
+    match id.strip_prefix("minecraft:").unwrap_or(id) {
+        "dispenser" | "dropper" => Some(Kind::Device),
+        "repeater" | "powered_repeater" | "unpowered_repeater" => Some(Kind::Repeater),
+        "comparator" | "powered_comparator" | "unpowered_comparator" => Some(Kind::Comparator),
+        _ if brushable(id) => Some(Kind::Brushable),
+        _ if id.ends_with("_button") => Some(Kind::Button),
+        _ if id.ends_with("_weighted_pressure_plate") => Some(Kind::Weighted),
+        _ if id.ends_with("_pressure_plate") => Some(Kind::Plate),
+        _ => None,
     }
 }
 
@@ -59,9 +55,13 @@ fn old_name(id: u16) -> Option<&'static str> {
         70 => "stone_pressure_plate",
         72 => "wooden_pressure_plate",
         77 => "stone_button",
+        93 => "unpowered_repeater",
+        94 => "powered_repeater",
         143 => "wooden_button",
         147 => "light_weighted_pressure_plate",
         148 => "heavy_weighted_pressure_plate",
+        149 => "unpowered_comparator",
+        150 => "powered_comparator",
         _ => return None,
     })
 }
@@ -152,10 +152,10 @@ impl ControlTicks {
                 *id = i32::from(*to);
             }
             (Change::Numeric { from, to }, Some(Value::String(id))) => {
-                if legacy::variants(id)
-                    .first()
-                    .is_none_or(|state| state >> 4 != *from)
-                {
+                // A filter group like "repeater" covers two numeric IDs.
+                // Its placement default cannot identify an old scheduled tick.
+                let variants = legacy::variants(id);
+                if variants.is_empty() || variants.iter().any(|state| state >> 4 != *from) {
                     return false;
                 }
                 let Some(target) = old_name(*to) else {
@@ -276,6 +276,97 @@ mod tests {
             None
         )?);
         assert_eq!(body["block_ticks"], nbt!([neighbor]));
+        Ok(())
+    }
+
+    #[test]
+    fn numeric_diode_swaps_keep_settings_records_and_matching_ticks() -> Result<()> {
+        let mut blocks = vec![0i8; 4096];
+        blocks[..4].copy_from_slice(&[93, 94, 149u8 as i8, 150u8 as i8]);
+        // Delay 4 and delay 2, then subtract mode with both flag values.
+        let mut data = vec![0i8; 2048];
+        data[..2].copy_from_slice(&[0x7d, 0xf4u8 as i8]);
+        let section = |ids| nbt!([{"Y":0i8,"Blocks":ByteArray::new(ids),"Data":ByteArray::new(data.clone())}]);
+        let tile = |x: i32| nbt!({"x":x,"y":0,"z":0,"id":"minecraft:comparator","OutputSignal":x+5,"extra":23i64});
+        let tiles = nbt!([tile(-14), tile(-13)]);
+        let tick = |x: i32, id: Value| nbt!({"x":x,"y":0,"z":0,"i":id,"t":4,"p":-2});
+        let named = |x, id: &str| tick(x, Value::String(format!("minecraft:{id}")));
+        let Value::Compound(mut body) = nbt!({
+            "Sections":section(blocks.clone()),"TileEntities":tiles.clone(),
+            "TileTicks":[tick(-16,Value::Int(93)),named(-15,"powered_repeater"),
+                named(-14,"unpowered_comparator"),tick(-13,Value::Int(150)),
+                tick(-16,Value::Int(94)),named(-14,"powered_comparator"),
+                named(-16,"repeater"),named(-14,"comparator"),
+                tick(-13,Value::String("mod:powered_comparator".into()))]
+        }) else {
+            unreachable!()
+        };
+        let swap = Replacements::parse(
+            "unpowered_repeater=powered_repeater,powered_repeater=unpowered_repeater,\
+             unpowered_comparator=powered_comparator,powered_comparator=unpowered_comparator",
+        )?;
+        for (first, second, third, fourth) in [
+            (94, "unpowered_repeater", "powered_comparator", 149),
+            (93, "powered_repeater", "unpowered_comparator", 150),
+        ] {
+            assert!(swap.replace(
+                &mut body,
+                1343,
+                (-1, 0),
+                true,
+                &mut Records::default(),
+                None
+            )?);
+            blocks.swap(0, 1);
+            blocks.swap(2, 3);
+            assert_eq!(body["Sections"], section(blocks.clone()));
+            assert_eq!(body["TileEntities"], tiles);
+            assert_eq!(
+                body["TileTicks"],
+                nbt!([
+                    tick(-16, Value::Int(first)),
+                    named(-15, second),
+                    named(-14, third),
+                    tick(-13, Value::Int(fourth))
+                ])
+            );
+        }
+        let grouped =
+            Replacements::parse("repeater=powered_repeater,comparator=unpowered_comparator")?;
+        assert!(grouped.replace(
+            &mut body,
+            1343,
+            (-1, 0),
+            true,
+            &mut Records::default(),
+            None
+        )?);
+        blocks[0] = 94;
+        blocks[3] = 149u8 as i8;
+        assert_eq!(body["Sections"], section(blocks));
+        assert_eq!(body["TileEntities"], tiles);
+        assert_eq!(
+            body["TileTicks"],
+            nbt!([
+                tick(-16, Value::Int(94)),
+                named(-15, "powered_repeater"),
+                named(-14, "unpowered_comparator"),
+                tick(-13, Value::Int(149))
+            ])
+        );
+
+        // An unrelated circuit element cannot inherit the old device's scheduled tick.
+        let other = Replacements::parse("repeater=stone,comparator=powered_repeater")?;
+        assert!(other.replace(
+            &mut body,
+            1343,
+            (-1, 0),
+            true,
+            &mut Records::default(),
+            None
+        )?);
+        assert_eq!(body["TileEntities"], nbt!([]));
+        assert_eq!(body["TileTicks"], nbt!([]));
         Ok(())
     }
 

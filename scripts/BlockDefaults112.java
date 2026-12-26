@@ -1,10 +1,20 @@
 // Test helper for an optional, locally supplied Minecraft 1.12.2 client.
 // Compiled in memory by the JDK source launcher. No save is opened.
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+
 public final class BlockDefaults112 {
+    private record StoredState(int metadata, Map<?, ?> properties) {}
+
     public static void main(String[] args) {
         // The game installs its own log streams during registry initialization.
         java.io.PrintStream output = System.out;
         ni.c();
+        // One stored metadata value may represent several runtime states.
+        // A repeater's locked property, for example, depends on its neighbors.
+        Map<Integer, Set<StoredState>> diodes = new HashMap<>();
         for (aow block : aow.h) {
             int id = aow.h.a(block);
             int metadata = block.e(block.t());
@@ -12,12 +22,23 @@ public final class BlockDefaults112 {
             // light opacity. Check that an ID-only lookup works for every state.
             int opacity = block.t().c();
             for (awt state : block.s().a()) {
+                if (id == 93 || id == 94 || id == 149 || id == 150) {
+                    diodes.computeIfAbsent(id, key -> new HashSet<>())
+                          .add(new StoredState(block.e(state), state.t()));
+                }
                 if ((state.c() == 0) != (opacity == 0)) {
                     throw new AssertionError("State-dependent light opacity for " + state);
                 }
             }
             output.println("BLOCK " + id + " " + aow.h.b(block) + " " + metadata
                     + " " + opacity + " " + block.s().a().size());
+        }
+        for (int id : new int[]{93, 149}) {
+            var states = diodes.get(id);
+            if (states.stream().map(StoredState::metadata).distinct().count() != 16
+                    || !states.equals(diodes.get(id + 1))) {
+                throw new AssertionError("Incompatible diode metadata for ID " + id);
+            }
         }
     }
 }

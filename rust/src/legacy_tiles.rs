@@ -31,6 +31,9 @@ pub(crate) fn remap_state(source: u16, target: u16) -> Option<u16> {
         (23, 158) | (158, 23) if facing & 7 < 6 => facing,
         // Lit and unlit furnaces have separate IDs but share their facing.
         (61 | 62, 61 | 62) | (63, 63) | (68, 68) => facing,
+        // Both comparator IDs register all 16 combinations of direction,
+        // mode and the separate powered flag. OutputSignal lives in the tile.
+        (149 | 150, 149 | 150) => facing,
         // All 16 shulker box colors share the six direction values.
         (219..=234, 219..=234) if facing < 6 => facing,
         // Standing signs count 16 steps clockwise from south. Round to

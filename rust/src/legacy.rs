@@ -147,6 +147,8 @@ fn material_state(source: u16, target: u16) -> u16 {
         // Still and flowing water and lava all encode the level in the
         // entire nibble, including the high bit for falling fluid.
         (8..=11, 8..=11) => 15,
+        // Both repeater IDs store facing and delay in the same four bits.
+        (93 | 94, 93 | 94) => 15,
         // Powered and activator rails share both shape and input power.
         // Detector power comes from a cart. Ordinary rails use 6..=9
         // for bends, so masking their high bit could turn a bend into
