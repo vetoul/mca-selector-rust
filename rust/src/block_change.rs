@@ -115,6 +115,28 @@ fn double_plant(id: &str) -> bool {
     )
 }
 
+// Only these plants share a complete state layout. A beetroot stops at
+// age 3, bamboo saplings have no stage, and propagules can hang in water.
+#[derive(PartialEq)]
+enum PlantState {
+    Age0To7,
+    SaplingStage,
+    AttachedFacing,
+}
+
+fn plant_state(id: &str) -> Option<PlantState> {
+    match id.strip_prefix("minecraft:")? {
+        "wheat" | "carrots" | "potatoes" | "melon_stem" | "pumpkin_stem" => {
+            Some(PlantState::Age0To7)
+        }
+        "oak_sapling" | "spruce_sapling" | "birch_sapling" | "jungle_sapling"
+        | "acacia_sapling" | "dark_oak_sapling" | "cherry_sapling" | "pale_oak_sapling"
+        | "poplar_sapling" => Some(PlantState::SaplingStage),
+        "attached_melon_stem" | "attached_pumpkin_stem" => Some(PlantState::AttachedFacing),
+        _ => None,
+    }
+}
+
 impl BlockChange {
     pub(super) fn between(from: &str, to: &str) -> Self {
         if from == to {
@@ -170,6 +192,7 @@ impl BlockChange {
             |id: &str| matches!(id, "minecraft:carved_pumpkin" | "minecraft:jack_o_lantern");
         if (anvil(from) && anvil(to))
             || (double_plant(from) && double_plant(to))
+            || plant_state(from).is_some_and(|state| plant_state(to) == Some(state))
             || (pumpkin(from) && pumpkin(to))
         {
             return Self::Material;
@@ -446,6 +469,16 @@ mod tests {
             ("minecraft:lava_cauldron", "minecraft:lava"),
             ("minecraft:water", "minecraft:bubble_column"),
             ("minecraft:peony", "minecraft:pitcher_crop"),
+            ("minecraft:wheat", "minecraft:beetroots"),
+            ("minecraft:potatoes", "minecraft:torchflower_crop"),
+            ("minecraft:melon_stem", "minecraft:attached_pumpkin_stem"),
+            ("minecraft:melon_stem", "minecraft:warped_stem"),
+            ("minecraft:pumpkin_stem", "minecraft:oak_sapling"),
+            ("minecraft:wheat", "mod:carrots"),
+            ("minecraft:oak_sapling", "minecraft:bamboo_sapling"),
+            ("minecraft:oak_sapling", "minecraft:potted_birch_sapling"),
+            ("minecraft:oak_sapling", "minecraft:mangrove_propagule"),
+            ("minecraft:oak_sapling", "mod:birch_sapling"),
             ("minecraft:large_fern", "minecraft:small_dripleaf"),
             ("minecraft:tall_grass", "minecraft:short_grass"),
             ("minecraft:lilac", "mod:sunflower"),
@@ -539,6 +572,12 @@ mod tests {
             ("blue_candle_cake", "green_candle_cake"),
             ("water", "lava"),
             ("lilac", "peony"),
+            ("wheat", "carrots"),
+            ("potatoes", "pumpkin_stem"),
+            ("melon_stem", "wheat"),
+            ("attached_melon_stem", "attached_pumpkin_stem"),
+            ("oak_sapling", "cherry_sapling"),
+            ("pale_oak_sapling", "poplar_sapling"),
             ("large_fern", "pitcher_plant"),
             ("stripped_warped_hyphae", "crimson_stem"),
             ("stripped_bamboo_block", "muddy_mangrove_roots"),
@@ -563,6 +602,28 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn explicit_crop_age_overrides_inherited_growth() -> Result<()> {
+        use super::super::Format;
+        let mut target = Target {
+            name: "minecraft:carrots".into(),
+            change: BlockChange::between("minecraft:wheat", "minecraft:carrots"),
+            props: None,
+            tile: None,
+        };
+        let mature = nbt!({"id":"minecraft:wheat","properties":{"age":"7"}});
+        assert_eq!(
+            target.value(Format::Modern, &mature)?,
+            nbt!({"id":"minecraft:carrots","properties":{"age":"7"}})
+        );
+        target.props = Some(nbt!({"age":"0"}));
+        assert_eq!(
+            target.value(Format::Modern, &mature)?,
+            nbt!({"id":"minecraft:carrots","properties":{"age":"0"}})
+        );
+        Ok(())
     }
 
     #[test]

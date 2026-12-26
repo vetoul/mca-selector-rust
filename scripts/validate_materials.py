@@ -37,6 +37,9 @@ LOGS = family(WOODS, "log", (17, 17, 17, 17, 162, 162))
 PILLARS = dict(quartz_pillar=155, purpur_pillar=202, bone_block=216, hay_block=170)
 DOUBLE_PLANTS = ("sunflower", "lilac", "tall_grass", "large_fern", "rose_bush", "peony")
 LEAVES = family(WOODS, "leaves", (18, 18, 18, 18, 161, 161))
+SAPLINGS = dict.fromkeys((f"{wood}_sapling" for wood in WOODS), 6)
+CROPS = dict(wheat=59, carrots=141, potatoes=142, pumpkin_stem=104, melon_stem=105)
+ATTACHED = ("attached_pumpkin_stem", "attached_melon_stem")
 GLAZED = family(COLORS, "glazed_terracotta", range(235, 251))
 ANVILS = dict.fromkeys(("anvil", "chipped_anvil", "damaged_anvil"), 145)
 # Each legacy slab has two physical IDs. Use ordinary doubles here so
@@ -52,8 +55,10 @@ CONTROLS = dict(stone_button=77, oak_button=143, stone_pressure_plate=70, oak_pr
                 light_weighted_pressure_plate=147, heavy_weighted_pressure_plate=148)
 PUMPKINS = dict(carved_pumpkin=86, jack_o_lantern=91)
 TORCHES = dict(wall_torch=50, redstone_wall_torch=76)
-IDS = PUMPKINS | TORCHES | CONTROLS | FLUIDS | DOORS | STAIRS | GATES | HATCHES | LOGS | PILLARS | LEAVES | GLAZED | ANVILS
+IDS = (PUMPKINS | TORCHES | CONTROLS | FLUIDS | DOORS | STAIRS | GATES | HATCHES
+       | LOGS | PILLARS | LEAVES | GLAZED | ANVILS | SAPLINGS | CROPS)
 MATERIAL_BITS = {name: i % 4 for group in (LOGS, LEAVES) for i, name in enumerate(group)}
+MATERIAL_BITS.update({name: i for i, name in enumerate(SAPLINGS)})
 MATERIAL_BITS.update({name: i * 4 for i, name in enumerate(ANVILS)})
 
 
@@ -119,6 +124,25 @@ def wall_torches(version):
 def torch_props(target, facing):
     # Only a redstone torch has a lit property. New ones start lit.
     return dict(facing=facing, lit="true") if target == "redstone_wall_torch" else dict(facing=facing)
+
+
+def saplings(version):
+    names = list(SAPLINGS)
+    for wood, since in (("cherry", 3465), ("pale_oak", 4189), ("poplar", 5141)):
+        if version >= since:
+            names.append(wood + "_sapling")
+    return names
+
+
+def growth(version):
+    for name, age in product(CROPS, range(8)):
+        yield name, dict(age=str(age)), age
+    for name, stage in product(saplings(version), range(2)):
+        yield name, dict(stage=str(stage)), stage << 3
+    # Numeric stems carry an age. Minecraft derives attachment from neighbors.
+    if version != 1343:
+        for name, facing in product(ATTACHED, FACING):
+            yield name, dict(facing=facing), 0
 
 
 def placements(version):
@@ -275,6 +299,8 @@ def layout(version):
                 slot += 1
 
     if version == 1343:
+        for i, (name, props, bits) in enumerate(growth(version)):
+            yield (i % 16, 37, i // 16), name, props, bits
         for i, (name, props, bits) in enumerate(control_states(version)):
             yield (i % 16, 36, i // 16), name, props, bits
         for i, (name, props, bits) in enumerate(placements(version)):
@@ -294,6 +320,7 @@ def layout(version):
     states.extend((fluid, dict(level=str(level))) for fluid in ("water", "lava") for level in range(16))
     states.extend((name, dict(axis=axis)) for name in pillars(version) if name not in LOGS for axis in "yxz")
     states.extend((name, props) for name, props, _ in placements(version))
+    states.extend((name, props) for name, props, _ in growth(version))
     count = (len(states) + 254) // 255
     for index, (name, props) in enumerate(states):
         slot, section = divmod(index, count)
@@ -364,7 +391,9 @@ def materials(version):
     rules.update(water="lava", lava="water")
     if version == 1343:
         rules.update(flowing_water="flowing_lava", flowing_lava="flowing_water")
-    for names in (pillars(version), double_plants(version)):
+    if version != 1343:
+        rules.update(zip(ATTACHED, reversed(ATTACHED), strict=True))
+    for names in (pillars(version), double_plants(version), saplings(version), list(CROPS)):
         rules.update(zip(names, names[1:] + names[:1], strict=True))
     entries = list(layout(version))
     ys = sorted({pos[1] // 16 for pos, *_ in entries})
@@ -391,14 +420,15 @@ def materials(version):
         # Let the game's data fixer derive the full states from numeric metadata.
         if version < 2730 and name.endswith("_wall"):
             props = {k: ("low" if v == "true" else "none") if k in FACING else v for k, v in props.items()}
-        check_props = version != 1343 or "type" in props or "axis" in props or name in DOUBLE_PLANTS or name in FLUIDS
+        check_props = (version != 1343 or "type" in props or "axis" in props or name in DOUBLE_PLANTS
+                       or name in FLUIDS or name in CROPS or name in SAPLINGS)
         if name in wall_torches(version):
             before[pos] = (upgraded(name), props)
             after[pos] = (upgraded(rules[name]), torch_props(rules[name], props["facing"]))
         else:
             before[pos] = (upgraded(name), props if check_props or name in PUMPKINS else {})
             after[pos] = (upgraded(rules[name]), before[pos][1])
-    expected = {1343: 1018, 1631: 2142, 2230: 2142, 2730: 3046, 3465: 3336, 4189: 3402, 5141: 3819}
+    expected = {1343: 1070, 1631: 2202, 2230: 2202, 2730: 3106, 3465: 3398, 4189: 3466, 5141: 3885}
     assert len(before) == len(entries) == expected[version], (version, len(before), len(entries))
     return bytes(fixture(buf.getvalue(), 0, 0)), rules, before, after
 
@@ -448,7 +478,8 @@ def public_region(exe, root, fixture_path, digest, region):
     (src / region).parent.mkdir(parents=True)
     (src / region).write_bytes(data)
     rules = replacements(3465)
-    rules.update(redstone_wall_torch="wall_torch",
+    rules.update(redstone_wall_torch="wall_torch", wheat="carrots",
+                 pumpkin_stem="melon_stem", melon_stem="pumpkin_stem",
                  smooth_stone_slab="quartz_slab", prismarine_brick_slab="quartz_slab",
                  mossy_stone_brick_slab="stone_brick_slab", mossy_stone_brick_wall="cobblestone_wall")
     for old, new in list(rules.items()):
@@ -469,7 +500,7 @@ def public_region(exe, root, fixture_path, digest, region):
                               slab_bottom=19, slab_top=3, leaves=3912, torch=2)),
         "r.8.-9.mca": (681, dict(log=2849, stairs=402, gate=18, trapdoor=64, fence=4225,
                                  slab_bottom=8573, slab_top=40, slab_double=978, leaves=55677, anvil=2,
-                                 torch=1513, pumpkin=2)),
+                                 torch=1513, pumpkin=2, wheat=58, stem=56)),
         "r.11.-5.mca": (176, dict(fence=3535, torch=8)),
     }
     counts = Counter()
@@ -492,7 +523,7 @@ def public_region(exe, root, fixture_path, digest, region):
                     name = state["Name"]
                     if name in names:
                         touched = True
-                        kind = name.rsplit("_", 1)[-1]
+                        kind = name.removeprefix("minecraft:").rsplit("_", 1)[-1]
                         if kind == "slab":
                             kind += "_" + state["Properties"]["type"]
                         counts[kind] += int(amount)
@@ -519,6 +550,7 @@ def compare_materials(exe, root, jar, version):
     """Run identical rules on two disposable copies. Java edits its input in place."""
     original, _, before, _ = materials(version)
     rules = {"stone_button": "oak_button", "oak_pressure_plate": "stone_pressure_plate",
+             "wheat": "carrots", "pumpkin_stem": "melon_stem", "oak_sapling": "dark_oak_sapling",
              "light_weighted_pressure_plate": "heavy_weighted_pressure_plate",
              "oak_door": "birch_door", "oak_leaves": "acacia_leaves",
              "quartz_pillar": "purpur_pillar", "hay_block": "bone_block",
@@ -528,6 +560,7 @@ def compare_materials(exe, root, jar, version):
     # both programs here. The independent round trip tests both directions.
     if version == 3465:
         rules.update(candle="blue_candle", red_candle_cake="candle_cake",
+                     attached_pumpkin_stem="attached_melon_stem",
                      redstone_wall_torch="wall_torch",
                      oak_slab="birch_slab", oak_fence="spruce_fence",
                      glass_pane="blue_stained_glass_pane", cobblestone_wall="mossy_cobblestone_wall")
@@ -571,7 +604,7 @@ def compare_materials(exe, root, jar, version):
                     assert (block, bits) == (IDS[name], meta)
                 else:
                     assert block == IDS[rules[name]], (app, name, meta, block)
-                matches = not skipped and bits == meta
+                matches = not skipped and bits == (meta | MATERIAL_BITS.get(rules[name], 0))
             else:
                 state = json.loads(section[i])
                 assert state["Name"] == "minecraft:" + rules[name], (app, version, pos, state)
@@ -586,7 +619,9 @@ def compare_materials(exe, root, jar, version):
         assert counts["water"] == 16
         assert counts["carved_pumpkin"] == 4
         assert counts["redstone_wall_torch"] == (0 if version == 1343 else 4)
-        assert sum(counts.values()) == (132 if version == 1343 else 579)
+        assert counts["wheat"] == counts["pumpkin_stem"] == 8 and counts["oak_sapling"] == 2
+        assert counts["attached_pumpkin_stem"] == (0 if version == 1343 else 4)
+        assert sum(counts.values()) == (150 if version == 1343 else 601)
         print(f"{app} {version} retained properties: " +
               ", ".join(f"{name} {kept[name]}/{count}" for name, count in counts.items()))
         if app == "Rust":

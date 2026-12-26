@@ -912,6 +912,13 @@ class VanillaCheck {
             SharedConstants.tryDetectVersion();
             Bootstrap.bootStrap();
             var test = new VanillaCheck();
+            if (args.length > 1 && args[0].equals("--materials")) {
+                for (int i = 1; i < args.length; i++) {
+                    check(args[i].matches("materials-[0-9]{4}"), args[i]);
+                    test.verifyMaterials(Path.of(args[i]));
+                }
+                return;
+            }
             if (args.length > 1 && args[0].equals("--storage")) {
                 for (int i = 1; i < args.length; i++) {
                     check(args[i].matches("storage-[0-9]{4}"), args[i]);
@@ -940,7 +947,10 @@ class VanillaCheck {
                 return;
             }
             if (args.length == 1 && args[0].equals("--rust-anvil")) {
-                test.verifyRegion("rust-anvil", 8, -9, 1024, 69495, Map.of(
+                test.verifyRegion("rust-anvil", 8, -9, 1024, 69609, Map.of(
+                        Blocks.WHEAT, Blocks.CARROTS,
+                        Blocks.MELON_STEM, Blocks.PUMPKIN_STEM,
+                        Blocks.PUMPKIN_STEM, Blocks.MELON_STEM,
                         Blocks.SMOOTH_STONE_SLAB, Blocks.QUARTZ_SLAB,
                         Blocks.PRISMARINE_BRICK_SLAB, Blocks.QUARTZ_SLAB,
                         Blocks.OAK_FENCE, Blocks.SPRUCE_FENCE,

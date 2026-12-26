@@ -140,6 +140,10 @@ fn material_state(source: u16, target: u16) -> u16 {
         53, 67, 108, 109, 114, 128, 134, 135, 136, 156, 163, 164, 180, 203,
     ];
     let mask = match (source >> 4, target >> 4) {
+        // Saplings store the species in bits 0–2 and the growth stage in
+        // bit 3. Only these five farmland crops share the full age range.
+        (6, 6) => 8,
+        (59 | 104 | 105 | 141 | 142, 59 | 104 | 105 | 141 | 142) => 7,
         // Still and flowing water and lava all encode the level in the
         // entire nibble, including the high bit for falling fluid.
         (8..=11, 8..=11) => 15,
@@ -800,6 +804,33 @@ mod tests {
         }
         for source in [155 * 16, 155 * 16 + 1, 17 * 16 + 12, 18 * 16 + 8] {
             assert_eq!(material_state(source, 202 * 16), 202 * 16);
+        }
+    }
+
+    #[test]
+    fn growth_survives_numeric_replacements_without_changing_the_target_species() {
+        for from in 0..6 {
+            for to in 0..6 {
+                for stage in [0, 8] {
+                    let source = 6 * 16 + from + stage;
+                    let target = 6 * 16 + to;
+                    assert_eq!(material_state(source, target), target + stage);
+                }
+            }
+        }
+        let crops = [59, 104, 105, 141, 142];
+        for from in crops {
+            for age in 0..8 {
+                let source = from * 16 + age;
+                for to in crops {
+                    assert_eq!(material_state(source, to * 16), to * 16 + age);
+                }
+                // Beetroots use only ages 0–3.
+                for other in [6, 207] {
+                    assert_eq!(material_state(source, other * 16), other * 16);
+                    assert_eq!(material_state(other * 16 + 1, from * 16), from * 16);
+                }
+            }
         }
     }
 

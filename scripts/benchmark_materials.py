@@ -1,4 +1,4 @@
-"""Measure slab and fence edits on disposable copies of the pinned rust-anvil region.
+"""Measure building material or crop edits on copies of the pinned rust-anvil region.
 
 Requires Python 3.10+, nbtlib, NumPy and a trusted MCA Selector 2.9 JAR.
 Time includes startup and writing. Check all target positions outside the timed interval.
@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 from statistics import median
 import tempfile
+from typing import NamedTuple
 
 import numpy as np
 
@@ -19,16 +20,26 @@ from validate_anvil import parse, records, states
 from validate_rust_anvil import SAMPLES
 
 
-RULES = {"smooth_stone_slab": "quartz_slab", "prismarine_brick_slab": "quartz_slab",
-         "oak_fence": "spruce_fence"}
-FIELDS = 'ReplaceBlocks="' + ",".join(f"{a}={b}" for a, b in RULES.items()) + '"'
-TOTAL = 13_816
 JAVA_SHA256 = "8e35eaa6a5119ce711b53530c22aaac531332e8fdffda2357d16eb6f52327267"
 
 
-def expected_positions(source):
+class Workload(NamedTuple):
+    rules: dict[str, str]
+    total: int
+
+    def fields(self):
+        return 'ReplaceBlocks="' + ",".join(f"{a}={b}" for a, b in self.rules.items()) + '"'
+
+
+BUILDING = Workload({"smooth_stone_slab": "quartz_slab", "prismarine_brick_slab": "quartz_slab",
+                     "oak_fence": "spruce_fence"}, 13_816)
+# Use distinct source and target sets. Java can apply overlapping rules in sequence.
+CROPS = Workload({"wheat": "carrots", "melon_stem": "potatoes", "pumpkin_stem": "potatoes"}, 114)
+
+
+def expected_positions(source, workload):
     """Group the target positions by original state, including every property."""
-    targets = {"minecraft:" + a: "minecraft:" + b for a, b in RULES.items()}
+    targets = {"minecraft:" + a: "minecraft:" + b for a, b in workload.rules.items()}
     points = {}
     for slot, _, raw in records(source):
         for section in parse(raw)["sections"]:
@@ -40,13 +51,15 @@ def expected_positions(source):
                 state = json.loads(item)
                 if state["Name"] in targets:
                     indices, = np.where(data == item)
+                    if workload == CROPS:
+                        assert state["Properties"] == {"age": "7"}
                     state["Name"] = targets[state["Name"]]
                     points.setdefault(slot, []).append((int(section["Y"]), indices, state))
-    assert sum(len(indices) for rows in points.values() for _, indices, _ in rows) == TOTAL
+    assert sum(len(indices) for rows in points.values() for _, indices, _ in rows) == workload.total
     return points
 
 
-def verify(path, points):
+def verify(path, points, total):
     """Require all substitutions, count those that also retain the original properties."""
     count = changed = exact = 0
     for slot, _, raw in records(path):
@@ -63,28 +76,28 @@ def verify(path, points):
                 state = json.loads(item)
                 changed += state["Name"] == expected["Name"]
                 exact += state == expected
-    assert count == 1024 and changed == TOTAL, (path, count, changed)
+    assert count == 1024 and changed == total, (path, count, changed)
     return exact
 
 
-def trial(name, command, source, payload, points):
+def trial(name, command, source, payload, points, workload):
     relative = Path("region") / source.name
     with tempfile.TemporaryDirectory(prefix="MCA materials ") as tmp:
         world = Path(tmp) / "input"
         (world / relative).parent.mkdir(parents=True)
         (world / relative).write_bytes(payload)
         dest = world if name == "java" else Path(tmp) / "output"
-        cmd = [*command, "-m", "change", "-w", world, "--fields", FIELDS,
+        cmd = [*command, "-m", "change", "-w", world, "--fields", workload.fields(),
                "--process-threads", "1", "--write-threads", "1"]
         if dest != world:
             cmd.extend(["-o", dest])
         ms, peak = timed(cmd, tmp, timeout=900)
         if dest != world:
             assert (world / relative).read_bytes() == payload
-        exact = verify(dest / relative, points)
+        exact = verify(dest / relative, points, workload.total)
         assert source.read_bytes() == payload
         if name == "rust":
-            assert exact == TOTAL, (name, exact, TOTAL)
+            assert exact == workload.total, (name, exact, workload.total)
         return ms, peak, exact
 
 
@@ -104,18 +117,19 @@ def compare(args):
     commands["java"] = [java_runtime(), "-Xmx2g", "-jar", jar]
     order = list(commands)
     samples = {name: [] for name in order}
-    points = expected_positions(source)
+    workload = CROPS if args.crops else BUILDING
+    points = expected_positions(source, workload)
     with args.csv.open("x", encoding="utf-8", newline="") as out:
         writer = csv.writer(out)
         writer.writerow(["run", "order", "engine", "ms", "peak_MiB", "total", "exact"])
         for turn in range(1 + len(order) * args.cycles):
             for position, name in enumerate(order):
                 print(f"Starting {name} run {turn}, position {position + 1}", flush=True)
-                ms, peak, exact = trial(name, commands[name], source, payload, points)
+                ms, peak, exact = trial(name, commands[name], source, payload, points, workload)
                 memory = round(peak, 3) if peak is not None else None
-                writer.writerow([turn, position, name, round(ms, 3), memory, TOTAL, exact])
+                writer.writerow([turn, position, name, round(ms, 3), memory, workload.total, exact])
                 out.flush()
-                print(f"{ms:.1f} ms, {exact}/{TOTAL} complete states preserved", flush=True)
+                print(f"{ms:.1f} ms, {exact}/{workload.total} complete states preserved", flush=True)
                 if turn:
                     samples[name].append(ms)
             order = order[1:] + order[:1]
@@ -132,6 +146,7 @@ if __name__ == "__main__":
     parser.add_argument("assets", type=Path, help="Pinned rust-anvil assets directory")
     parser.add_argument("csv", type=Path, help="New output file, run 0 is a warm-up")
     parser.add_argument("--previous", type=Path)
+    parser.add_argument("--crops", action="store_true", help="Replace 114 mature crops and stems")
     parser.add_argument("--cycles", type=int, default=1, help="Complete rotations after warm-up")
     args = parser.parse_args()
     if args.cycles < 1:

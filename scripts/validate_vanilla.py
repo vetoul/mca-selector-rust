@@ -825,12 +825,13 @@ def rust_anvil(root, exe, assets, command):
     (root / "full.txt").write_text("".join(f"{i}\n" for i in slots), encoding="ascii")
     fields = ('ReplaceBlocks="smooth_stone_slab=quartz_slab,prismarine_brick_slab=quartz_slab,'
               'oak_fence=spruce_fence,oak_leaves=dark_oak_leaves,acacia_leaves=dark_oak_leaves,'
+              'wheat=carrots,melon_stem=pumpkin_stem,pumpkin_stem=melon_stem,'
               'chipped_anvil=anvil,damaged_anvil=anvil"')
     run(exe, "-m", "change", "-w", source, "--fields", fields, "-o", root / "edited")
     edited = root / "edited" / relative
     before = edited.read_bytes()
     log = run_client(root, [*command, "--rust-anvil"])
-    assert "rust-anvil verified 1024 chunks, 69495 replacements" in log
+    assert "rust-anvil verified 1024 chunks, 69609 replacements" in log
     assert (source / relative).read_bytes() == original == (assets / relative.name).read_bytes()
     assert edited.read_bytes() == before
 
@@ -868,6 +869,12 @@ def verify(args):
             return fastanvil(root, args.exe.resolve(), args.fastanvil, command)
         if args.rust_anvil:
             return rust_anvil(root, args.exe.resolve(), args.rust_anvil, command)
+        if args.materials:
+            samples = [generate(root, args.exe.resolve(), materials, v)
+                       for v in MATERIAL_VERSIONS if v <= DATA_VERSIONS[args.version]]
+            log = run_client(root, [*command, "--materials", *samples])
+            assert log.count("Verified materials-") == len(samples)
+            return
         samples = [generate(root, args.exe.resolve(), storage, v)
                    for v in STORAGE_VERSIONS if v <= DATA_VERSIONS[args.version]]
         if args.storage:
@@ -913,6 +920,7 @@ if __name__ == "__main__":
     parser.add_argument("exe", type=Path)
     parser.add_argument("minecraft", type=Path, help="Game folder containing versions and libraries")
     fixture = parser.add_mutually_exclusive_group()
+    fixture.add_argument("--materials", action="store_true", help="Load and resave block state replacements")
     fixture.add_argument("--storage", action="store_true", help="Load and resave storage material swaps")
     fixture.add_argument("--compasses", action="store_true", help="Upgrade stored compass targets and read vault rewards")
     fixture.add_argument("--entity-links", action="store_true", help="Load and resave copied mob targets in Minecraft")
