@@ -445,8 +445,13 @@ impl Batch {
             return Ok(None);
         }
         let mut records = crate::nbt_wire::Records::default();
-        let (root, changed) =
-            self.edit(fastnbt::from_bytes(nbt)?, layer, chunk, sites, &mut records)?;
+        let (root, changed) = self.edit(
+            crate::nbt_wire::editable(nbt)?,
+            layer,
+            chunk,
+            sites,
+            &mut records,
+        )?;
         changed.then(|| records.encode(&root, nbt)).transpose()
     }
 

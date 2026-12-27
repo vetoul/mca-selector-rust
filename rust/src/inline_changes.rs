@@ -179,8 +179,9 @@ impl Changes {
                         .as_ref()
                         .is_some_and(|inline| inline.layers[i] || inline.before.needs_nbt(layer)))
             {
-                slot.values[i] =
-                    Some(fastnbt::from_bytes(bytes).with_context(|| format!("Reading {layer}"))?);
+                slot.values[i] = Some(
+                    crate::nbt_wire::editable(bytes).with_context(|| format!("Reading {layer}"))?,
+                );
             }
         }
         if let Some(inline) = &self.inline {

@@ -40,8 +40,19 @@ pub(crate) use reference_table::{ReferenceTable, References};
 #[path = "counters.rs"]
 mod counters;
 pub(crate) use counters::{NumberEdit, edit_numbers};
+#[path = "editable_nbt.rs"]
+mod editable_nbt;
+pub(crate) use editable_nbt::editable;
 #[path = "verify_nbt.rs"]
 mod verify;
+
+// Serde interprets these names as wrappers, not ordinary compound keys.
+fn array_marker(key: &str) -> bool {
+    matches!(
+        key,
+        "__fastnbt_byte_array" | "__fastnbt_int_array" | "__fastnbt_long_array"
+    )
+}
 
 /// Java stores UUIDs as four signed, big-endian words or a string.
 pub(crate) fn uuid(value: &Value) -> Option<Uuid> {
@@ -325,6 +336,10 @@ mod tests {
             "long_arrays": [LongArray::new(vec![5, 6]), LongArray::new(vec![7])],
         });
         let bytes = fastnbt::to_bytes(&value)?;
+        assert!(same_tags(&editable(&bytes)?, &value));
+        for n in 0..bytes.len() {
+            assert!(editable(&bytes[..n]).is_err(), "truncated at {n}");
+        }
         let read = |data: &[u8], track| -> Result<()> {
             let (mut reader, _) = Walk::new(data)?;
             if track {
@@ -346,6 +361,7 @@ mod tests {
                 nested.extend([1, 0, 0, 42]);
                 nested.resize(nested.len() + depth, 0);
                 assert_eq!(read(&nested, track).is_ok(), depth == 256);
+                assert_eq!(editable(&nested).is_ok(), depth == 256);
             }
         }
         Ok(())
@@ -409,7 +425,8 @@ mod tests {
             \x09\x00\x01b\x09\x00\x00\x00\x02\
             \x08\x00\x00\x00\x00\x04\x00\x00\x00\x00\
             \x00";
-        let mut value: Value = fastnbt::from_bytes(original)?;
+        let mut value = editable(original)?;
+        assert!(same_tags(&value, &fastnbt::from_bytes(original)?));
         let Value::Compound(root) = &mut value else {
             unreachable!()
         };

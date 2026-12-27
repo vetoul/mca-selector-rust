@@ -59,10 +59,7 @@ fn matches_value(cursor: &mut Walk<'_>, tag: Tag, value: &Value, depth: usize) -
                 // fastnbt reserves these map keys for typed array wrappers.
                 if kind == Tag::End
                     || !text(cursor.string()?, key)
-                    || matches!(
-                        key.as_str(),
-                        "__fastnbt_byte_array" | "__fastnbt_int_array" | "__fastnbt_long_array"
-                    )
+                    || super::array_marker(key)
                     || !matches_value(cursor, kind, child, depth + 1)?
                 {
                     return Ok(false);
@@ -180,6 +177,7 @@ mod tests {
             bytes.extend(name.as_bytes());
             bytes.extend([0, 0]);
             let expected = Value::Compound([(name.to_string(), Value::Byte(0))].into());
+            assert!(crate::nbt_wire::editable(&bytes).is_err());
             assert!(fastnbt::from_bytes::<Value>(&bytes).is_err());
             assert!(encoded(&bytes, b"", &expected).is_err());
         }
