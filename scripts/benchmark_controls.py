@@ -13,7 +13,7 @@ from benchmark_import import java_runtime
 from benchmark_layer_edits import timed
 from benchmark_materials import JAVA_SHA256
 from validate_anvil import REGION, parse, records, states
-from validate_materials import layout, make_section, materials, scheduled_controls
+from validate_materials import layout, make_section, materials, scheduled_controls, scheduled_water
 from validate_versions import repeat_terrain
 
 VERSION = 3465
@@ -28,7 +28,25 @@ def generate(folder, count):
     path = folder / REGION
     path.parent.mkdir()
     path.write_bytes(raw)
-    return repeat_terrain(parse(next(records(path))[2]), count)
+    payload = repeat_terrain(parse(next(records(path))[2]), count)
+    # Validate every copy outside the timer. Checking the output alone
+    # cannot detect a runner that copied stale positions into each chunk.
+    path.write_bytes(payload)
+    entries = list(layout(VERSION))
+    expected = {
+        "block_ticks": local_ticks(scheduled_controls(VERSION, entries, {}), 0, 0),
+        "fluid_ticks": local_ticks(scheduled_water(entries), 0, 0),
+    }
+    seen = 0
+    for slot, _, raw in records(path):
+        chunk = parse(raw)
+        x, z = slot % 32, slot // 32
+        assert slot == seen and (chunk["xPos"], chunk["zPos"]) == (x, z)
+        for key, ticks in expected.items():
+            assert ticks and local_ticks(chunk[key], x, z) == ticks, (slot, key)
+        seen += 1
+    assert seen == count
+    return payload
 
 
 def expected():
@@ -42,10 +60,10 @@ def expected():
     ticks = scheduled_controls(VERSION, entries, RULES)
     # Count by source position. Some destinations already occur in the same chunk.
     changed = {pos for pos, name, *_ in entries if name in RULES}
-    all_ticks = Counter(tick_key(t, 0, 0) for t in ticks)
+    all_ticks = local_ticks(ticks, 0, 0)
     scheduled = Counter({key: n for key, n in all_ticks.items() if key[:3] in changed})
     assert sum(len(indices) for indices in slots.values()) == 56 and scheduled.total() == 28
-    return targets, scheduled, all_ticks
+    return targets, scheduled, all_ticks, local_ticks(scheduled_water(entries), 0, 0)
 
 
 def tick_key(tick, x, z):
@@ -53,7 +71,11 @@ def tick_key(tick, x, z):
             str(tick["i"]), int(tick["t"]), int(tick["p"]))
 
 
-def verify(path, count, targets, scheduled, all_ticks, strict):
+def local_ticks(records, x, z):
+    return Counter(tick_key(t, x, z) for t in records)
+
+
+def verify(path, count, targets, scheduled, all_ticks, water, strict):
     exact = updates = seen = 0
     for slot, stamp, raw in records(path):
         chunk = parse(raw)
@@ -67,10 +89,11 @@ def verify(path, count, targets, scheduled, all_ticks, strict):
             for a, b in zip(actual, wanted, strict=True):
                 assert json.loads(a)["Name"] == json.loads(b)["Name"], (slot, y, a, b)
                 exact += int(a == b)
-        ticks = Counter(tick_key(t, x, z) for t in chunk.get("block_ticks", []))
+        ticks = local_ticks(chunk.get("block_ticks", []), x, z)
         updates += (ticks & scheduled).total()
         if strict:
             assert ticks == all_ticks and stamp == struct.pack(">I", 1700000000)
+            assert local_ticks(chunk["fluid_ticks"], x, z) == water, (slot, "water updates")
         else:
             assert not (all_ticks - scheduled - ticks), (slot, "lost unrelated ticks")
         seen += 1

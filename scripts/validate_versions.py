@@ -47,15 +47,16 @@ def fixture(data, x, z):
 
 
 def repeat_terrain(chunk, count):
-    """Lay out a generated modern terrain template and its block ticks in region 0,0."""
+    """Lay out modern terrain and its scheduled block and fluid ticks in region 0,0."""
     assert 1 <= count <= 1024
     data = bytearray(8192)
     for i in range(count):
         x, z = i % 32, i // 32
         chunk["xPos"], chunk["zPos"] = nbt.Int(x), nbt.Int(z)
-        for tick in chunk.get("block_ticks", ()):
-            tick["x"] = nbt.Int(16 * x + (tick["x"] & 15))
-            tick["z"] = nbt.Int(16 * z + (tick["z"] & 15))
+        for key in ("block_ticks", "fluid_ticks"):
+            for tick in chunk.get(key, ()):
+                tick["x"] = nbt.Int(16 * x + (tick["x"] & 15))
+                tick["z"] = nbt.Int(16 * z + (tick["z"] & 15))
         buf = io.BytesIO()
         chunk.write(buf)
         one = fixture(buf.getvalue(), x, z)
