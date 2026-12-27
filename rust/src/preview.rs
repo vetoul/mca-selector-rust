@@ -166,8 +166,7 @@ impl Demand {
     /// Discard prepared terrain, metric rows and detail readers on reload or cache clear.
     pub(super) fn clear_rows(&mut self) {
         self.cancel();
-        self.release_sources();
-        self.rows = Default::default();
+        self.rows = Arc::new(self.rows.renewed());
         self.detail = Default::default();
     }
 

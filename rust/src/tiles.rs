@@ -123,7 +123,7 @@ struct Preview<'a> {
     unreadable: Unreadable,
     session: &'a PreviewSession,
     stamp: Option<String>,
-    recording: Option<preview_terrain::Terrain>,
+    recording: Option<preview_terrain::Recording>,
 }
 
 impl Tiles {
@@ -438,7 +438,11 @@ impl Tiles {
             .filter(|_| !coarse)
             .and_then(|p| p.session.rows.terrain.slot(r));
         let mut check = None;
-        let pixels = if let Some(hit) = slot.as_ref().and_then(|s| s.get(&self.prefix, &stamp)) {
+        let (hit, estimate) = slot
+            .as_ref()
+            .map(|s| s.lookup(&self.prefix, &stamp))
+            .unwrap_or_default();
+        let pixels = if let Some(hit) = hit {
             // No NBT is read on a hit, so never issue a coordinate check.
             let mut levels = render_prepared(
                 &region_request(r),
@@ -454,11 +458,12 @@ impl Tiles {
             if slot.is_some()
                 && let Some(p) = preview.as_mut()
             {
-                p.recording =
-                    p.session
-                        .rows
-                        .terrain
-                        .begin(&self.prefix, &stamp, reader.mask.len() as usize);
+                p.recording = p.session.rows.terrain.begin(
+                    &self.prefix,
+                    &stamp,
+                    reader.mask.len() as usize,
+                    estimate,
+                );
             }
             check = self
                 .layout
@@ -612,10 +617,8 @@ fn render_levels_inner(
             Ok(())
         },
         |chunk| {
-            if let Some(terrain) = &mut recording
-                && !terrain.push(chunk)
-            {
-                recording = None;
+            if let Some(terrain) = &mut recording {
+                terrain.push(chunk);
             }
         },
     )?;
@@ -680,15 +683,9 @@ mod tests {
             assert!(preview.unreadable.slots.is_empty());
             assert!(preview.stamp.is_none());
             let stamp = fingerprint(&root.join("region").join(region.name()))?;
-            assert!(
-                session
-                    .rows
-                    .terrain
-                    .slot(region)
-                    .unwrap()
-                    .get(&tiles.prefix, &stamp)
-                    .is_none()
-            );
+            let slot = session.rows.terrain.slot(region).unwrap();
+            let (hit, estimate) = slot.lookup(&tiles.prefix, &stamp);
+            assert!(hit.is_none() && estimate == 0);
             assert_eq!(count()?, 0);
             // A cancelled stream never supplies evidence for a subsequent
             // filter. A different zoom may have verified it previously.

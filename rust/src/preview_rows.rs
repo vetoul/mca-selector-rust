@@ -42,6 +42,15 @@ pub struct PreviewSession {
 }
 
 impl PreviewRows {
+    /// Start a new dimension or reload without reusing prior results.
+    /// Workers retiring the old view still count toward the same byte cap.
+    pub fn renewed(&self) -> Self {
+        Self {
+            values: Mutex::new(LruCache::new(ROWS)),
+            terrain: self.terrain.renewed(),
+        }
+    }
+
     /// Choose which nearby regions may retain prepared terrain for a new
     /// vertical view. Empty by default, including for one-shot previews.
     pub fn focus_sources(&self, nearest: &[(Region, crate::selection::Mask)]) {
