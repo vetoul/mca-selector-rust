@@ -30,12 +30,22 @@ def checked(path, digest):
 # similar block, including ordinary stone mistaken for smooth stone.
 DISTINCT = {1, 17, 27, 28, 43, 44, 50, 66, 75, 76, 99, 100, 125, 126, 157, 162, 181, 182, 204, 205}
 
+LEGACY_NAMES = {8: "flowing_water", 10: "flowing_lava", 26: "bed", 144: "skull",
+                176: "standing_banner", 177: "wall_banner"}
 
-def distinct_name(registry, state):
+
+def registry_name(registry, state):
     block, meta = divmod(state, 16)
     value = registry.get(f"{block}:{meta}")
     if not value:
         return None
+    # The original editor distinguishes flowing fluids, wet farmland and
+    # upper slabs. Bed colors, skull types and banner designs need a block
+    # entity, so these ID-only fixtures use their pre-flattening names.
+    if block == 60 and meta == 7:
+        return "farmland_moist"
+    if block in LEGACY_NAMES:
+        return LEGACY_NAMES[block]
     name = value.partition("[")[0].removeprefix("minecraft:")
     return name + "_top" if "type=top" in value else name
 
@@ -44,14 +54,38 @@ def check_distinct(root, args):
     registry = json.loads(args.mapping.read_text(encoding="utf8"))["blocks"]
     # All 16 nibbles per block, including unused states, plus Add controls.
     states = [16 * block + meta for block in sorted(DISTINCT) for meta in range(16)]
+    expected = check_names(root, args, registry, states)
+    print(f"Verified {len(expected)} distinct names over {len(states)} states and {len(states)} Add controls")
+
+
+def check_registry(root, args):
+    """Cover every registered ID and metadata pair, including Add controls."""
+    registry = json.loads(args.mapping.read_text(encoding="utf8"))["blocks"]
+    states = []
+    for key in registry:
+        block, meta = map(int, key.split(":"))
+        states.append(16 * block + meta)
+    states.sort()
+    assert len(set(states)) == len(states) == 1682
+    # A region has room for 512 ordinary slots plus their extended-ID twins.
+    names = set()
+    for start in range(0, len(states), 512):
+        group = states[start:start + 512]
+        names.update(check_names(root / f"registry-{start}", args, registry, group))
+    assert len(names) == 466
+    print(f"Verified {len(names)} legacy names over {len(states)} registered states "
+          f"and {len(states)} Add controls")
+
+
+def check_names(root, args, registry, states):
     expected = {}
     for i, state in enumerate(states):
-        name = distinct_name(registry, state)
+        name = registry_name(registry, state)
         if name:
             expected.setdefault(name, set()).add(i)
     world = root / "distinct"
     (world / REGION).parent.mkdir(parents=True)
-    source = make_region(states)
+    source = make_region(states, pair_plants=True)
     (world / REGION).write_bytes(source)
     cmd = [args.exe, "-w", world]
     for name, matches in expected.items():
@@ -68,10 +102,15 @@ def check_distinct(root, args):
     colors = "white orange magenta light_blue yellow lime pink gray light_gray cyan purple blue brown green red black".split()
     rules, changed = [], {}
     for i, (name, matches) in enumerate(expected.items()):
-        color = colors[i % 16]
-        rules.append(name + "=" + color + "_wool")
+        # Leave air as a control. Never replace wool with itself.
+        if name == "air":
+            continue
+        color = i % len(colors)
+        if name == colors[color] + "_wool":
+            color = (color + 1) % len(colors)
+        rules.append(name + "=" + colors[color] + "_wool")
         for slot in matches:
-            changed[slot] = i % 16
+            changed[slot] = color
     dst = root / "colored"
     run(*cmd, "-m", "change", "--fields", 'ReplaceBlocks="' + ",".join(rules) + '"', "-o", dst)
     for old, new in zip(records(world / REGION), records(dst / REGION), strict=True):
@@ -83,7 +122,7 @@ def check_distinct(root, args):
         assert bytes(section["Blocks"]) == bytes([35]) * 4096
         assert bytes(section["Data"]) == bytes([17 * changed[old[0]]]) * 2048
     assert source == (world / REGION).read_bytes()
-    print(f"Verified {len(expected)} distinct names over {len(states)} states and {len(states)} Add controls")
+    return expected
 
 
 def additions(checkout, mapping):
@@ -106,7 +145,7 @@ def additions(checkout, mapping):
             actual = registry[f"140:{state % 16}"].split("[")[0]
             if actual != "minecraft:" + name:
                 obsolete.add((name, state))
-        if state // 16 in DISTINCT and name != "log" and name != distinct_name(registry, state):
+        if state // 16 in DISTINCT and name != "log" and name != registry_name(registry, state):
             obsolete.add((name, state))
         if name in {"player_head", "player_wall_head"} and state // 16 == 144:
             obsolete.add((name, state))
@@ -321,6 +360,7 @@ def main():
         root = Path(tmp)
         check_sandstone(root, args)
         check_distinct(root, args)
+        check_registry(root, args)
         check_slab_materials(root, args)
         check_rails(root, args)
         world = root / "generated"
