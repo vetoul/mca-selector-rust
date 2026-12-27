@@ -29,6 +29,11 @@ from verify_optional import JAVA_SHA256
 ORE = "minecraft:diamond_ore"
 FIELDS = 'ReplaceBlocks="diamond_ore=gold_ore"'
 
+# Java 2.9 raises both motion heightmaps above dry glow lichen in these
+# columns when replacing ore underground. The extended check includes both
+# chunks on the Rust side before timing the common, strictly verified scope.
+DRY_LICHEN = {(-3, 21), (4, 20)}
+
 
 def count_ore(chunk):
     total = 0
@@ -39,12 +44,15 @@ def count_ore(chunk):
     return total
 
 
-def selection(terrain):
+def selection(terrain, full=False):
     # Derive the selection from occupied positions, not just palette membership.
-    # Spread the same 128 chunks across the sample on every machine.
     counts = {point: count_ore(parse(raw)) for point, (_, raw) in terrain.items()}
     hits = sorted(point for point, count in counts.items() if count)
     assert len(hits) == 964 and sum(counts.values()) == 3669
+    if full:
+        assert all(counts[point] == 3 for point in DRY_LICHEN)
+        return hits
+    # Spread the same 128 chunks across the sample on every machine.
     points = [hits[i * len(hits) // 128] for i in range(128)]
     assert len(set(points)) == 128 and sum(counts[p] for p in points) == 505
     return points
@@ -97,26 +105,34 @@ def verify_ore(output, terrain, entities, expected):
         for y, states in blocks.items():
             assert np.array_equal(states, wanted[y]), (point, y)
             checked += len(states)
-    assert checked == 8_388_608
+    assert checked == len(expected) * 16 * 4096
 
 
 class OreSwap:
     description = "8,388,608 blocks and 505 swaps"
 
-    def __init__(self, source):
+    def __init__(self, source, full=False):
         self.source = source
         sample(source)
         self.terrain = slots(source, "region")
         self.entities = slots(source, "entities")
         assert len(self.terrain) == 1967 and len(self.entities) == 201
-        points = selection(self.terrain)
-        self.scope = "".join(f"{x // 32};{z // 32};{x};{z}\n" for x, z in points)
+        points = selection(self.terrain, full)
         self.expected = {p: contents(self.terrain[p][1], original=True) for p in points}
+        if full:
+            self.description = "63,176,704 blocks and 3,669 swaps"
+
+    def restrict_to_matching_heights(self):
+        assert len(self.expected) == 964
+        for point in DRY_LICHEN:
+            del self.expected[point]
+        self.description = "63,045,632 blocks and 3,663 swaps"
 
     def stage(self, world):
         sample(self.source, world)
         selected = world.parent / "selection.csv"
-        selected.write_text(self.scope, encoding="ascii")
+        rows = (f"{x // 32};{z // 32};{x};{z}\n" for x, z in self.expected)
+        selected.write_text("".join(rows), encoding="ascii")
         return ["-s", selected, "--fields", FIELDS]
 
     def verify(self, world, dest):
@@ -228,6 +244,21 @@ class NumericEdit:
         assert count == self.count
 
 
+def run_edit(workload, program, *, in_place=False):
+    with TemporaryDirectory(prefix="MCA writes ") as tmp:
+        root = Path(tmp)
+        world = root / "source"
+        flags = workload.stage(world)
+        dest = world if in_place else root / "output"
+        cmd = [*program, "-m", "change", "-w", world, *flags,
+               "--process-threads", "1", "--write-threads", "1"]
+        if world != dest:
+            cmd.extend(["-o", dest])
+        result = timed(cmd, root, timeout=300)
+        workload.verify(world, dest)
+        return result
+
+
 def compare(args):
     jar = args.jar.resolve(strict=True)
     if sha256(jar.read_bytes()).hexdigest() != JAVA_SHA256:
@@ -243,6 +274,13 @@ def compare(args):
             source = Path(tmp) / "source"
             workload.stage(source)
             workload.check_sections(source, workload.input_ids, workload.input_data)
+    elif args.extended_sample:
+        workload = OreSwap(args.extended_sample, full=True)
+        for name in ("current", "previous"):
+            run_edit(workload, programs[name])
+            print(f"{name} verified all 964 chunks including dry glow lichen", flush=True)
+        print(f"Timing 962 chunks. Java 2.9 changes motion heights in {sorted(DRY_LICHEN)}.")
+        workload.restrict_to_matching_heights()
     else:
         workload = OreSwap(args.sample)
     samples = defaultdict(list)
@@ -251,17 +289,7 @@ def compare(args):
         writer.writerow(["trial", "order", "engine", "ms", "peak_MiB", "verified"])
         for trial, order in enumerate([tuple(programs), *permutations(programs)]):
             for i, name in enumerate(order):
-                with TemporaryDirectory(prefix="MCA writes ") as tmp:
-                    root = Path(tmp)
-                    world = root / "source"
-                    flags = workload.stage(world)
-                    dest = world if name == "java" else root / "output"
-                    cmd = [*programs[name], "-m", "change", "-w", world, *flags,
-                           "--process-threads", "1", "--write-threads", "1"]
-                    if world != dest:
-                        cmd.extend(["-o", dest])
-                    ms, peak = timed(cmd, root, timeout=300)
-                    workload.verify(world, dest)
+                ms, peak = run_edit(workload, programs[name], in_place=name == "java")
                 writer.writerow([trial, i, name, round(ms, 3), peak, workload.description])
                 log.flush()
                 print(f"{trial} {name} {ms:.2f} ms, {workload.description} verified", flush=True)
@@ -280,6 +308,8 @@ if __name__ == "__main__":
     parser.add_argument("jar", type=Path)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--sample", type=Path, help="Pinned MCWorldLib New World folder")
+    mode.add_argument("--extended-sample", type=Path,
+                      help="Verify all 964 ore chunks with Rust, then time 962 with matching heights")
     mode.add_argument("--large-arrays", action="store_true", help="Generate one large chunk")
     mode.add_argument("--numeric", action="store_true", help="Replace repeaters in 512 generated 1.12 chunks")
     parser.add_argument("csv", type=Path, help="New CSV file. Trial zero is the warmup")

@@ -10,22 +10,29 @@ Selection benchmarks use an empty application cache for each process by default.
 
 ## Verifying edited chunks
 
-The [updated writer](https://github.com/vetoul/mca-selector-rust/commit/9c08ea0e43e81b7bd5a041e7dfceed293eaa41ad) checks serialized NBT against the edited tags as it reads the output. The [previous writer](https://github.com/vetoul/mca-selector-rust/commit/475f5bce1315de568d6a71682883d78aed838349) built a second complete tree for this check.
+The [current writer](https://github.com/vetoul/mca-selector-rust/commit/b7ad79ed11826e328ce2505f4232a0f24c87dd60) reads editable NBT directly into fastnbt values and unpacks aligned block indices a word at a time. The [previous build](https://github.com/vetoul/mca-selector-rust/commit/86305e5090b25216b2fdbf27430fadc312109c51) already updates existing numeric fields in place. Both check the result before saving.
 
-| Edit | Updated Rust | Previous Rust | Java 2.9 |
+| Edit | Current Rust | Previous Rust | Java 2.9 |
 | --- | ---: | ---: | ---: |
-| Generated chunk with 24 MiB of arrays | 111.19 ms / 102.56 MiB | 138.65 ms / 118.66 MiB | 1,817.79 ms / 181.77 MiB |
-| 505 ore blocks in 128 selected chunks | 117.24 ms / 8.40 MiB | 134.16 ms / 9.10 MiB | 6,579.24 ms / 979.49 MiB |
+| Generated chunk with 24 MiB of arrays | 42.44 ms / 62.39 MiB | 43.10 ms / 62.32 MiB | 873.99 ms / 184.96 MiB |
+| 33,554,432 numeric blocks | 105.83 ms / 7.96 MiB | 110.42 ms / 7.96 MiB | 1,374.22 ms / 289.43 MiB |
+| 505 ore swaps in 128 chunks | 59.67 ms / 8.35 MiB | 62.86 ms / 8.44 MiB | 3,422.44 ms / 981.73 MiB |
+| 3,663 ore swaps in 962 chunks | 280.93 ms / 9.57 MiB | 337.89 ms / 9.57 MiB | 16,611.31 ms / 944.54 MiB |
 
-Each cell gives median elapsed time and median peak working set. Each CLI used one worker and one writer on the same Windows PC. The Java CLI used JDK 24.0.2 with a 2 GiB heap limit. After one warmup per executable, the runner tried all six launch orders. Times include process startup and writing. Java edited a temporary copy in place. Rust read an identical temporary copy and wrote a new output. The runner verified each result outside the timer. The updated Rust build finished first among the two Rust versions in four of six array runs and five of six ore runs.
+Each cell gives median elapsed time and peak working set over six runs on the same Windows PC. After one warmup per executable, the runner tried all six launch orders. Each CLI used one worker and one writer. Java used JDK 24.0.2 with a 2 GiB heap limit and modified a temporary copy in place. Rust wrote a separate output from the same input. Timing includes process startup and writing. Verification ran outside the timer.
 
-The generated test changes one version tag and checks the entire record, including byte, int and long arrays. This measures a large individual chunk. Changing a version number does not upgrade a save. The [MCWorldLib sample](https://github.com/MestreLion/mcworldlib/tree/f9d8970049e4894487d5711a94c29e63eabefbbc/data/New%20World) test replaces diamond ore with gold ore. It checks all 8,388,608 selected block positions, heightmaps, lighting invalidation, timestamps, entity records and all 1,839 unselected chunk records.
+The array test changes a version tag and checks the entire record. Changing that tag does not upgrade a save. The [MCWorldLib sample](https://github.com/MestreLion/mcworldlib/tree/f9d8970049e4894487d5711a94c29e63eabefbbc/data/New%20World) tests replace diamond ore with gold ore and check every selected block, heightmaps, lighting invalidation, timestamps, entity records and all unselected chunks.
+
+The extended test first checks all 964 ore-bearing chunks in both Rust builds. In a separate full run, Java matched all 63,176,704 selected block positions but raised both motion heightmaps above dry glow lichen in chunks `(-3, 21)` and `(4, 20)`. The timed comparison leaves those chunks untouched in all three programs and checks the same 63,045,632 selected positions in each output.
+
+In a second set of six runs on the 962-chunk selection, medians were 295.62 ms in the current build, 298.80 ms in the previous build and 13,880.09 ms in Java. The current build beat the previous build in nine of the twelve paired trials. The size of the improvement varied between runs.
 
 Set `$after` and `$before` to the two Windows CLI paths. Use the [test guide](testing.md#run-the-optional-windows-tests) for `$jar` and `$entities`. Choose new CSV paths.
 
 ```powershell
 python scripts/benchmark_world_edit.py $after $before $jar arrays.csv --large-arrays
 python scripts/benchmark_world_edit.py $after $before $jar ore.csv --sample $entities
+python scripts/benchmark_world_edit.py $after $before $jar extended.csv --extended-sample $entities
 python scripts/benchmark_world_edit.py $after $before $jar numeric.csv --numeric
 ```
 
