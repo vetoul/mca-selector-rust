@@ -386,6 +386,9 @@ impl<'a> Section<'a> {
             add.is_none_or(|bytes| bytes.len() == 2048),
             "expected 2048 bytes of Add"
         );
+        // Some writers emit Add for every section. Validate the stored
+        // length first, then treat all-zero high bits as eight-bit IDs.
+        let add = add.filter(|bytes| *bytes != [0; 2048]);
         Ok(Self { blocks, data, add })
     }
     /// The low nibble belongs to the even index and the high nibble
@@ -538,12 +541,14 @@ impl Palette {
         // A group of eight neighboring IDs shares four metadata bytes.
         // Repeated groups only contribute once to a set of states. A
         // block entity or tall plant can depend on its exact position.
-        if data.add.is_none() && !tiles.in_section(data.blocks) {
+        if !tiles.in_section(data.blocks) {
             let ids = data.blocks.as_chunks::<8>().0;
             let metadata = data.data.as_chunks::<4>().0;
+            let extra = data.add.map(|a| a.as_chunks::<4>().0);
             let mut previous = None;
             for (index, (&group, &meta)) in ids.iter().zip(metadata).enumerate() {
-                if previous == Some((group, meta)) {
+                let high = extra.map_or([0; 4], |a| a[index]);
+                if previous == Some((group, meta, high)) {
                     continue;
                 }
                 if group.contains(&(PLANT_ID as i8)) {
@@ -553,11 +558,15 @@ impl Palette {
                     }
                     continue;
                 }
-                previous = Some((group, meta));
-                for (&[a, b], value) in group.as_chunks::<2>().0.iter().zip(meta) {
+                previous = Some((group, meta, high));
+                for ((&[a, b], value), upper) in group.as_chunks::<2>().0.iter().zip(meta).zip(high)
+                {
                     let value = value as u8;
-                    self.by_id[a as u8 as usize] |= 1 << (value & 15);
-                    self.by_id[b as u8 as usize] |= 1 << (value >> 4);
+                    let upper = upper as u8 as usize;
+                    let even = ((upper & 15) << 8) | a as u8 as usize;
+                    let odd = ((upper >> 4) << 8) | b as u8 as usize;
+                    self.by_id[even] |= 1 << (value & 15);
+                    self.by_id[odd] |= 1 << (value >> 4);
                 }
             }
             return;
@@ -1022,6 +1031,43 @@ mod tests {
         result.extend(&section, Some(3), &edges, &Tiles::default());
         let expected: Vec<u16> = (16..=24).chain([PLANT + 1, PLANT + 5, PLANT + 8]).collect();
         assert_eq!(result.iter().collect::<Vec<_>>(), expected);
+        Ok(())
+    }
+
+    #[test]
+    fn empty_high_bits_use_short_ids_only_after_length_validation() -> Result<()> {
+        let blocks = [1; 4096];
+        let meta = [0; 2048];
+        for bad in [&[0; 2047][..], &[0; 2049]] {
+            assert!(Section::from_arrays(&blocks, Some(&meta), Some(bad)).is_err());
+        }
+        let data = Section::from_arrays(&blocks, Some(&meta), Some(&[0; 2048]))?;
+        assert_eq!(data.local_pairs(false).unwrap().count(), 2048);
+        let mut palette = Palette::default();
+        palette.extend(&data, None, &PlantEdges::default(), &Tiles::default());
+        assert_eq!(palette.by_id.len(), 256);
+        assert!(palette.iter().eq([16]));
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_groups_distinguish_every_high_nibble() -> Result<()> {
+        let blocks = [1; 4096];
+        let meta = [0x42; 2048];
+        let mut high = [0; 2048];
+        let mut expected = vec![18, 20];
+        // The low IDs and metadata never change. Only the last eight
+        // groups introduce extended IDs, including the final odd slot.
+        for offset in 0..8 {
+            let id = offset as u16 + 8;
+            put_nibble(&mut high, 4096 - (8 - offset) * 8 + offset, id);
+            expected.push((id << 12) | if offset % 2 == 0 { 18 } else { 20 });
+        }
+        let data = Section::from_arrays(&blocks, Some(&meta), Some(&high))?;
+        assert!(data.local_pairs(false).is_none());
+        let mut palette = Palette::default();
+        palette.extend(&data, None, &PlantEdges::default(), &Tiles::default());
+        assert_eq!(palette.iter().collect::<Vec<_>>(), expected);
         Ok(())
     }
 
