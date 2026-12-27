@@ -132,23 +132,22 @@ impl Preview {
         let masks = self.masks.get().unwrap();
         let next = AtomicUsize::new(0);
         let first = Once::new();
-        // Claim the camera neighborhood a tile at a time. Once those
-        // reads are in flight, keep each worker on contiguous runs like
-        // the ordinary parallel scan, without waiting for a slow tile.
+        // Claim the camera neighborhood first, regardless of which slice
+        // Rayon assigned to a worker. Once those reads are in flight, let
+        // Rayon subdivide the remaining ranges as workers become available.
+        // A slow tile never holds up other workers or forces a second read.
         let front = expansion.as_ref().map_or(masks.len(), |e| e.source_count());
-        let tail = queue.len() - front;
-        let block = (tail / (8 * rayon::current_num_threads())).clamp(1, 64);
-        (0..front + tail.div_ceil(block))
+        (0..queue.len())
             .into_par_iter()
-            .with_max_len(1)
-            .flat_map_iter(|_| {
-                let i = next.fetch_add(1, Ordering::Relaxed);
-                if i < front {
-                    i..i + 1
-                } else {
-                    let start = front + (i - front) * block;
-                    start..(start + block).min(queue.len())
-                }
+            .flat_map_iter(|slot| {
+                let priority = std::iter::from_fn(|| {
+                    if next.load(Ordering::Relaxed) >= front {
+                        return None;
+                    }
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    (i < front).then_some(i)
+                });
+                priority.chain((slot >= front).then_some(slot))
             })
             .map(|i| {
                 let (&pos, &occupied) = queue[i];
@@ -241,7 +240,7 @@ mod tests {
     }
 
     #[test]
-    fn parallel_scan_visits_every_region_once_including_the_short_final_run() -> Result<()> {
+    fn parallel_scan_visits_every_region_once_across_uneven_slices() -> Result<()> {
         let regions: BTreeMap<_, _> = (-2048..=2048).map(|x| (Region(x, 0), Mask::FULL)).collect();
         let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build()?;
         for radius in [0, 1, 128] {
