@@ -21,7 +21,7 @@ import validate_colors
 import validate_biome_grids as grids
 from validate_anvil import REGION, parse, records
 from validate_inventories import DEVICE_VERSIONS, chests, devices
-from validate_materials import VERSIONS as MATERIAL_VERSIONS, materials
+from validate_materials import VERSIONS as MATERIAL_VERSIONS, doors, materials
 from validate_storage import VERSIONS as STORAGE_VERSIONS, storage
 from validate_layer_filters import coordinates, create
 import validate_mounts as mounts
@@ -871,10 +871,10 @@ def verify(args):
         if args.rust_anvil:
             return rust_anvil(root, args.exe.resolve(), args.rust_anvil, command)
         if args.materials:
-            samples = [generate(root, args.exe.resolve(), materials, v)
+            samples = [generate(root, args.exe.resolve(), factory, v) for factory in (materials, doors)
                        for v in MATERIAL_VERSIONS if v <= DATA_VERSIONS[args.version]]
             log = run_client(root, [*command, "--materials", *samples])
-            assert log.count("Verified materials-") == len(samples)
+            assert all(f"Verified {sample} " in log for sample in samples)
             return
         samples = []
         if not args.command_modes:
@@ -905,7 +905,7 @@ def verify(args):
         samples += [generate(root, args.exe.resolve(), chests, v) for v in (1343, 1519, 1631, 2230, 2730, 3465, 4189)]
         samples += [generate(root, args.exe.resolve(), devices, v) for v in DEVICE_VERSIONS]
         samples += [generate(root, args.exe.resolve(), mounted, v) for v in (1631, 2230, 2730, 3465)]
-        samples += [generate(root, args.exe.resolve(), materials, v)
+        samples += [generate(root, args.exe.resolve(), factory, v) for factory in (materials, doors)
                     for v in MATERIAL_VERSIONS if v <= DATA_VERSIONS[args.version]]
         for version in validate_air.VERSIONS:
             validate_air.generate(root, args.exe.resolve(), version)

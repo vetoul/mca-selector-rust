@@ -94,6 +94,8 @@ use block_change::BlockChange;
 mod container_changes;
 #[path = "control_ticks.rs"]
 mod control_ticks;
+#[path = "door_properties.rs"]
+mod doors;
 #[path = "legacy_properties.rs"]
 mod legacy_properties;
 use container_changes::ContainerChanges;
@@ -101,6 +103,7 @@ use container_changes::ContainerChanges;
 struct Target {
     name: String,
     change: BlockChange,
+    door: Option<doors::Patch>,
     props: Option<Value>,
     tile: Option<(Tags, usize)>,
 }
@@ -136,12 +139,13 @@ impl NumericRule {
     // are errors only if the world actually contains a matching numeric block.
     fn placed(&self, source: Option<u16>, placement: Option<u16>, targets: &[u16]) -> Self {
         let mut rule = self.clone();
-        rule.state = match &self.target.props {
-            Some(Value::Compound(props)) if self.variant.is_none() => {
+        rule.state = match (&self.target.props, self.target.door) {
+            (_, Some(door)) => placement.and_then(|base| door.apply(base)),
+            (Some(Value::Compound(props)), None) if self.variant.is_none() => {
                 placement.and_then(|base| legacy_properties::resolve(source, base, targets, props))
             }
-            Some(_) => None,
-            None => placement,
+            (Some(_), None) => None,
+            (None, None) => placement,
         };
         rule
     }
@@ -310,6 +314,7 @@ pub(crate) struct Replacements {
     named: HashMap<String, Arc<Target>>,
     numeric: OnceLock<Result<NumericRules, NumericBlockError>>,
     changes_controls: bool,
+    changes_doors: bool,
     check_water_ticks: bool,
 }
 
@@ -359,6 +364,7 @@ impl Replacements {
             };
             let from = id(from)?;
             let change = BlockChange::between(&from, &to);
+            let door = doors::Patch::parse(&from, &to, props.as_ref())?;
             ensure!(
                 rules
                     .insert(
@@ -366,6 +372,7 @@ impl Replacements {
                         Arc::new(Target {
                             name: to,
                             change,
+                            door,
                             props,
                             tile
                         })
@@ -375,6 +382,7 @@ impl Replacements {
             );
         }
         Ok(Self {
+            changes_doors: rules.values().any(|rule| rule.door.is_some()),
             check_water_ticks: rules
                 .values()
                 .any(|rule| control_ticks::carries_water(rule)),
@@ -764,7 +772,7 @@ impl Replacements {
                 let matched = self.named.get(block).filter(|rule| {
                     rule.tile.is_some()
                         || rule.change != BlockChange::Same
-                        || (rule.props.is_some() && props != rule.props.as_ref())
+                        || rule.changes_properties(props)
                 });
                 Ok(matched.map(|rule| (rule, sites.is_some() && !rule.keeps_poi(block, props))))
             })
@@ -938,6 +946,9 @@ impl Replacements {
             let Value::List(sections) = list else {
                 bail!("invalid section list")
             };
+            if self.changes_doors {
+                self.validate_doors(sections, &work.tiles)?;
+            }
             work.edges = crate::legacy::PlantEdges::read(sections)?;
             for (index, section) in sections.iter_mut().enumerate() {
                 let Value::Compound(tags) = section else {
@@ -985,12 +996,34 @@ enum Format {
 }
 
 impl Target {
+    fn changes_properties(&self, original: Option<&Value>) -> bool {
+        if self.door.is_some()
+            && let Some(Value::Compound(edits)) = &self.props
+            && let Some(Value::Compound(old)) = original
+        {
+            return edits.iter().any(|(key, value)| old.get(key) != Some(value));
+        }
+        self.props.is_some() && original != self.props.as_ref()
+    }
+
     fn value(&self, fmt: Format, original: &Value) -> Result<Value> {
+        let mut explicit = if self.door.is_some() {
+            let Some(Value::Compound(mut props)) = properties(original).cloned() else {
+                bail!("missing door properties")
+            };
+            if let Some(Value::Compound(edits)) = &self.props {
+                props.extend(edits.clone());
+            }
+            Some(Value::Compound(props))
+        } else {
+            self.props.clone()
+        };
         // Changing properties on the same block leaves its extension data
         // in place. The compact empty-key spelling needs an explicit id
         // once it has properties.
         if self.change == BlockChange::Same
-            && let (Some(props), Value::Compound(old)) = (&self.props, original)
+            && let Value::Compound(old) = original
+            && let Some(props) = explicit.take()
         {
             let mut state = old.clone();
             if !state.contains_key("Name")
@@ -1006,15 +1039,15 @@ impl Target {
             } else {
                 "properties"
             };
-            state.insert(key.into(), props.clone());
+            state.insert(key.into(), props);
             return Ok(Value::Compound(state));
         }
         let n = Value::String(self.name.clone());
         if fmt == Format::Strings {
             return Ok(n);
         }
-        let values = match &self.props {
-            Some(explicit) => Some(explicit.clone()),
+        let values = match explicit {
+            Some(explicit) => Some(explicit),
             None => self.change.inherited(original)?,
         };
         let (id, props) = match fmt {

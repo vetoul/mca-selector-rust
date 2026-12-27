@@ -13,6 +13,7 @@ import nbtlib as n
 import numpy as np
 
 from validate_anvil import REGION, SHA256, parse, records
+from validate_fluids import indices
 from validate_inventories import palette_values
 from validate_scripts import canonical, run
 from validate_versions import fixture
@@ -501,6 +502,7 @@ def verify(exe, root, version):
     (world / REGION).parent.mkdir(parents=True)
     (world / REGION).write_bytes(source)
     original, = records(world / REGION)
+    verify_doors(exe, root, version, entries, original)
     for label, changes, expected in (("edited", rules, rules), ("restored", {v: k for k, v in rules.items()}, {})):
         dst = root / label
         fields = ",".join(f"{old}={new}" for old, new in changes.items())
@@ -534,6 +536,77 @@ def verify(exe, root, version):
         verify_water_edits(exe, root, version, entries, original)
     assert (root / "source" / REGION).read_bytes() == source
     print(f"DataVersion {version} changed and restored {len(before)} blocks across {len(sections)} sections")
+
+
+def door_changes(step):
+    names = list(DOORS)
+    patches = [
+        dict(open="true"), dict(hinge="left"), dict(powered="false"), dict(facing="south"),
+        dict(open="false", facing="west"), dict(hinge="right", powered="true"),
+        dict(facing="north", open="true", hinge="left", powered="false"),
+    ]
+    mapping = dict(zip(names, names[step:] + names[:step], strict=True))
+    edits = dict(zip(names, patches[step:] + patches[:step], strict=True))
+    fields = {}
+    for source, target in mapping.items():
+        attrs = ",".join(f"{k}:'{v}'" for k, v in edits[source].items())
+        fields[source] = f"{{Name:{target},Properties:{{{attrs}}}}}"
+    return mapping, edits, fields
+
+
+def doors(version):
+    """Full before and after states for the Minecraft load and resave check."""
+    source, _, before, _ = materials(version)
+    mapping, edits, rules = door_changes(1)
+    after = before.copy()
+    for pos, name, props, _ in layout(version):
+        if name in edits:
+            before[pos] = ("minecraft:" + name, props)
+            after[pos] = ("minecraft:" + mapping[name], props | edits[name])
+    return source, rules, before, after
+
+
+def verify_doors(exe, root, version, entries, original):
+    """Check the 32 placements of each material, including edits that leave one half unchanged."""
+    def values(section):
+        # Merging identical placements can shrink the palette to seven bits.
+        # Before 1.16 those indices can straddle two consecutive words.
+        if version >= 2529:
+            return palette_values(section)
+        palette = np.array([json.dumps(b.unpack(), sort_keys=True) for b in section["Palette"]], object)
+        return palette[indices(section["BlockStates"], len(palette), padded=False)]
+
+    for step in (0, 1):
+        mapping, edits, rules = door_changes(step)
+        fields = [f"{k}={v}" for k, v in rules.items()]
+        dst = root / f"doors-{step}"
+        run(exe, "-m", "change", "-w", root / "source", "-o", dst,
+            "--fields", 'ReplaceBlocks="' + ",".join(fields) + '"')
+        updated, = records(dst / REGION)
+        assert updated[:2] == original[:2]
+        chunk = parse(updated[2])
+        body = chunk.get("Level", chunk)
+        sections = {int(s["Y"]): s for s in body.get("Sections", body.get("sections"))}
+        expected = []
+        for pos, name, props, bits in entries:
+            if name in edits:
+                props = props | edits[name]
+                if props["half"] == "lower":
+                    bits = FACING.index(props["facing"]) + 4 * (props["open"] == "true")
+                else:
+                    bits = 8 + (props["hinge"] == "right") + 2 * (props["powered"] == "true")
+            expected.append((pos, name, props, bits))
+        for y in (0, 1):
+            actual = sections[y]
+            wanted = make_section(version, y, mapping, expected)
+            if version == 1343:
+                for key in ("Blocks", "Data"):
+                    assert actual[key].tobytes() == wanted[key].tobytes(), (version, step, y, key)
+            else:
+                assert np.array_equal(values(actual), values(wanted)), (version, step, y)
+    pairs = sum(name in DOORS and props["half"] == "lower" for _, name, props, _ in entries)
+    assert pairs == len(DOORS) * 32
+    print(f"DataVersion {version} checked {pairs} door pairs in place and across materials")
 
 
 def verify_water_edits(exe, root, version, entries, original):

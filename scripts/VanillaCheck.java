@@ -335,6 +335,13 @@ class VanillaCheck {
             var after = edited.get(pos);
             var originalProps = properties(before);
             var editedProps = properties(after);
+            // In the door fixtures both TSVs specify all five door properties.
+            // The requested edits can legitimately change any except the half.
+            if (root.getFileName().toString().startsWith("doors-")
+                    && BuiltInRegistries.BLOCK.getKey(before.getBlock()).getPath().endsWith("_door")) {
+                check(originalProps.get("half").equals(editedProps.get("half")), pos);
+                continue;
+            }
             // Only the redstone member of the wall torch family carries power.
             // Both the input and the new redstone targets in this fixture are lit.
             if (before.getBlock() == Blocks.REDSTONE_WALL_TORCH) {
@@ -356,7 +363,7 @@ class VanillaCheck {
         check(updates.equals(controlTicks(reloaded, edited)), root + " resaved control ticks");
         check(water.equals(waterTicks(chunk, edited)), root + " edited water ticks");
         check(water.equals(waterTicks(reloaded, edited)), root + " resaved water ticks");
-        System.out.println("Verified " + root + " with " + edited.size() + " material changes and a second save, "
+        System.out.println("Verified " + root + " with " + edited.size() + " checked positions and a second save, "
                 + updates.size() + " control ticks and " + water.size() + " water ticks");
     }
 
@@ -933,7 +940,7 @@ class VanillaCheck {
             var test = new VanillaCheck();
             if (args.length > 1 && args[0].equals("--materials")) {
                 for (int i = 1; i < args.length; i++) {
-                    check(args[i].matches("materials-[0-9]{4}"), args[i]);
+                    check(args[i].matches("(materials|doors)-[0-9]{4}"), args[i]);
                     test.verifyMaterials(Path.of(args[i]));
                 }
                 return;
@@ -1004,10 +1011,10 @@ class VanillaCheck {
             test.verifyListeners(Path.of("shift"), new Vec3(93.5, 93.25, 74.75));
             System.out.println("Minecraft decoded copied and shifted memories, anger, listeners, impact positions, trades and trial spawners");
             for (String sample : args) {
-                check(sample.matches("(shulkers|chests|devices|storage|commands|mounted|materials|air)-[0-9]{3,4}"), sample);
+                check(sample.matches("(shulkers|chests|devices|storage|commands|mounted|materials|doors|air)-[0-9]{3,4}"), sample);
                 int version = Integer.parseInt(sample.split("-")[1]);
                 if (sample.startsWith("air-")) test.verifyAir(Path.of(sample), version);
-                else if (sample.startsWith("materials-")) test.verifyMaterials(Path.of(sample));
+                else if (sample.startsWith("materials-") || sample.startsWith("doors-")) test.verifyMaterials(Path.of(sample));
                 else test.verify(Path.of(sample), version);
             }
             test.generateHeights();

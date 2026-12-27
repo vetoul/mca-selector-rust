@@ -12,6 +12,8 @@ use std::{fs, path::Path};
 
 #[path = "blocks/command_modes.rs"]
 mod command_modes;
+#[path = "blocks/doors.rs"]
+mod doors;
 #[path = "blocks/legacy_heights.rs"]
 mod legacy_heights;
 #[path = "blocks/pistons.rs"]
