@@ -2,7 +2,8 @@
 use super::*;
 use anyhow::ensure;
 use mca_selector::changes::fields::{
-    BLEND_NOTICE, CODECS, Current, FIELDS, Input, InvalidRow, Row,
+    BLEND_NOTICE, CODECS, Current, DuplicateField, FIELDS, Input, InvalidAssignment, InvalidRow,
+    Row,
 };
 use status_picker::{Choice, Target};
 
@@ -383,21 +384,30 @@ impl Studio {
             }
             Err(error) => {
                 self.error = true;
-                if let Some(&InvalidRow(index)) = error.downcast_ref::<InvalidRow>()
+                if matches!(edit, Edit::Open)
+                    && let Some(issue) = error.downcast_ref::<InvalidAssignment>()
+                {
+                    self.correct_assignment(issue.span.clone());
+                    self.status = error_details::job_error(&error);
+                } else if let Some(&InvalidRow(index)) = error.downcast_ref::<InvalidRow>()
                     && let Some(draft) = self.changes.as_mut()
                     && let Some(row) = draft.rows.get(index)
                 {
                     let field = row.field;
                     draft.selected = index;
                     draft.page = Page::Editor;
-                    self.edit(Field::ChangeValue);
-                    self.status = format!(
-                        "{}   ·   {}   ·   {}  {}\n{error:#}",
-                        field.name,
-                        tr("Invalid value"),
-                        tr("Example"),
-                        field.example
-                    );
+                    self.status = if error.is::<DuplicateField>() {
+                        error_details::job_error(&error)
+                    } else {
+                        self.edit(Field::ChangeValue);
+                        format!(
+                            "{}   ·   {}   ·   {}  {}\n{error:#}",
+                            field.name,
+                            tr("Invalid value"),
+                            tr("Example"),
+                            field.example
+                        )
+                    };
                 } else if error.is::<mca_selector::changes::VersionConflict>() {
                     self.status = error_details::job_error(&error);
                 } else {

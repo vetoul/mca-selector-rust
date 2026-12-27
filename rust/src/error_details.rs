@@ -2,13 +2,14 @@
 //! message attached to the rendered button, even if a later job finishes
 //! before the user answers the native prompt.
 use super::*;
+use mca_selector::changes::fields::{self, DuplicateField, InvalidAssignment, Problem};
 use mca_selector::query::syntax::{FIELDS, FilterInput};
 use std::borrow::Cow;
 use std::cmp::Ordering;
 
 // Only suggest a unique, close spelling. Bound the edit-distance work
 // even when a script or file path was pasted into the field position.
-fn suggested_field(name: &str) -> Option<&'static str> {
+fn suggested_field(name: &str, names: impl Iterator<Item = &'static str>) -> Option<&'static str> {
     if !(3..=32).contains(&name.len())
         || !name.bytes().all(|c| c.is_ascii_alphabetic() || c == b'#')
     {
@@ -17,15 +18,15 @@ fn suggested_field(name: &str) -> Option<&'static str> {
     let mut best = if name.len() >= 7 { 3 } else { 2 };
     let mut candidate = None;
     let name = name.to_ascii_lowercase();
-    for field in FIELDS {
-        if field.name.len().abs_diff(name.len()) > best {
+    for field in names {
+        if field.len().abs_diff(name.len()) > best {
             continue;
         }
-        let distance = strsim::osa_distance(&name, &field.name.to_ascii_lowercase());
+        let distance = strsim::osa_distance(&name, &field.to_ascii_lowercase());
         match distance.cmp(&best) {
             Ordering::Less => {
                 best = distance;
-                candidate = Some(field.name);
+                candidate = Some(field);
             }
             Ordering::Equal => candidate = None,
             Ordering::Greater => {}
@@ -34,9 +35,30 @@ fn suggested_field(name: &str) -> Option<&'static str> {
     candidate
 }
 
+fn suggested_filter(name: &str) -> Option<&'static str> {
+    suggested_field(name, FIELDS.iter().map(|f| f.name))
+}
+
+fn assignment_hint(issue: &InvalidAssignment) -> String {
+    let hint = match &issue.problem {
+        Problem::Assignment => tr("Enter field=value pairs, separated by commas.").to_owned(),
+        Problem::Name(name) => match suggested_field(name, fields::FIELDS.iter().map(|f| f.name)) {
+            Some(field) => tr("Did you mean {field}?").replace("{field}", field),
+            None => tr("Check the field name.").to_owned(),
+        },
+        Problem::Value(field) => format!(
+            "{}   ·   {}   ·   {}",
+            tr("Invalid value"),
+            tr("Example"),
+            field.example_command()
+        ),
+    };
+    format!("{} {}   ·   {hint}", tr("Field"), issue.index + 1)
+}
+
 fn filter_hint(problem: &FilterInput) -> String {
     match problem {
-        FilterInput::Field(name) => match suggested_field(name) {
+        FilterInput::Field(name) => match suggested_filter(name) {
             Some(field) => tr("Did you mean {field}?").replace("{field}", field),
             None => tr("Check the filter name.").to_owned(),
         },
@@ -144,6 +166,13 @@ pub(super) fn job_error(error: &anyhow::Error) -> String {
             StatusVersion(_) => "Choose a generation stage supported by this chunk’s version.",
         };
         return format!("{}\n{error:#}", tr(hint));
+    }
+    if let Some(DuplicateField(name)) = error.downcast_ref::<DuplicateField>() {
+        let hint = tr("Use {field} only once.").replace("{field}", name);
+        return format!("{hint}\n{error:#}");
+    }
+    if let Some(issue) = error.downcast_ref::<InvalidAssignment>() {
+        return format!("{}\n{error:#}", assignment_hint(issue));
     }
     if let Some(problem) = error.downcast_ref::<mca_selector::changes::NumericBlockError>() {
         use mca_selector::changes::NumericBlockError::*;
@@ -292,12 +321,74 @@ mod tests {
     }
 
     #[test]
+    fn field_corrections_keep_parse_details_and_show_valid_assignments() -> anyhow::Result<()> {
+        use mca_selector::operations::Changes;
+        for source in [
+            "DataVersion=bad",
+            "Compressino=LZ4",
+            "xPos=512",
+            "DeleteSections=bad",
+            "ReplaceBlocks=sand",
+            "FixStatus=yes",
+            "InhabitedTime=1 elephant",
+            "CustomPOI=oops(",
+            "Custom=1,Custom=2",
+            "CustomPOI=1,CustomPOI=2",
+            "CustomEntities=1,Custom=1,CustomEntities=2",
+            "ReplaceBlocks=stone=sand,ReplaceBlocks=sand=stone",
+        ] {
+            let command = format!("Timestamp=1,{source}");
+            let error = fields::parse_for_editor(&command, false)
+                .err()
+                .expect("invalid field");
+            let cli = Changes::parse(&command, false).err().unwrap();
+            let raw = format!("{error:#}");
+            assert!(raw.ends_with(&format!("{cli:#}")));
+            assert_eq!(job_error(&anyhow::Error::msg(raw.clone())), raw);
+            let mut english = String::new();
+            for (locale, lang) in crate::language::LANGUAGES.iter().enumerate() {
+                ui_language::set(locale);
+                let display = job_error(&error);
+                let (hint, details) = display.split_once('\n').unwrap();
+                assert_eq!(details, raw);
+                assert!(!hint.contains("{field}"));
+                if locale == 0 {
+                    english = hint.to_owned();
+                } else {
+                    assert_ne!(hint, english, "{} {source}", lang.code);
+                }
+                if source.contains(',') {
+                    let field = source.split_once('=').unwrap().0;
+                    assert_eq!(hint, tr("Use {field} only once.").replace("{field}", field));
+                } else if source.starts_with("Compressino") {
+                    assert!(
+                        hint.ends_with(
+                            &tr("Did you mean {field}?").replace("{field}", "Compression")
+                        )
+                    );
+                } else if source.starts_with("xPos") {
+                    assert!(hint.ends_with(tr("Check the field name.")));
+                } else {
+                    let example = hint.rsplit("   ·   ").next().unwrap();
+                    assert_eq!(
+                        example.split_once('=').unwrap().0,
+                        source.split_once('=').unwrap().0
+                    );
+                    Changes::parse(example, false)?;
+                }
+            }
+        }
+        ui_language::set(0);
+        Ok(())
+    }
+
+    #[test]
     fn localized_filter_hints_keep_parser_details_and_use_valid_examples() -> anyhow::Result<()> {
         use mca_selector::query::Query;
-        assert_eq!(suggested_field("inhabietdTIME"), Some("InhabitedTime"));
-        assert_eq!(suggested_field("#TileEnitites"), Some("#TileEntities"));
+        assert_eq!(suggested_filter("inhabietdTIME"), Some("InhabitedTime"));
+        assert_eq!(suggested_filter("#TileEnitites"), Some("#TileEntities"));
         for name in ["Pos", "x", "世界", "C:/Pos", &"Status".repeat(10_000)] {
-            assert_eq!(suggested_field(name), None);
+            assert_eq!(suggested_filter(name), None);
         }
         for source in [
             "InhabietdTime < 5",

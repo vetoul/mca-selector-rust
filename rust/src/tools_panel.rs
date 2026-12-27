@@ -114,6 +114,31 @@ fn shell() -> Div {
 }
 
 impl Studio {
+    fn change_command(&self, cx: &mut Context<Self>) -> Div {
+        let group = || div().flex().flex_col().gap(px(9.));
+        let heading = group()
+            .child(label("CHANGE CHUNK DATA"))
+            .child(hint("Enter field=value pairs, separated by commas."));
+        let actions = group()
+            .when(fields::blend_notice(&self.tools.fields), |d| {
+                d.child(hint(fields::BLEND_NOTICE).text_color(rgb(0xf4c766)))
+            })
+            .child(button(
+                cx,
+                "Edit fields",
+                Action::Fields(field_editor::Edit::Open),
+                false,
+            ));
+        self.reveal_input(
+            group()
+                .child(heading)
+                .child(self.entry(cx, Field::Changes))
+                .child(actions),
+            Field::Changes,
+            self.panel_scroll(ScrollPanel::Tools),
+        )
+    }
+
     pub(super) fn tool_panel(&self, cx: &mut Context<Self>) -> Div {
         if let Some(offset) = self.tools.offset {
             return self.placement_panel(offset, cx);
@@ -175,18 +200,7 @@ impl Studio {
                         .child(button(cx, "Place on map", Action::Paste, true))
                 })
                 .child(divider())
-                .child(label("CHANGE CHUNK DATA"))
-                .child(hint("Enter field=value pairs, separated by commas."))
-                .child(self.entry(cx, Field::Changes))
-                .when(fields::blend_notice(&self.tools.fields), |d| {
-                    d.child(hint(fields::BLEND_NOTICE).text_color(rgb(0xf4c766)))
-                })
-                .child(button(
-                    cx,
-                    "Edit fields",
-                    Action::Fields(field_editor::Edit::Open),
-                    false,
-                ))
+                .child(self.change_command(cx))
                 .child(self.script_controls(cx, ScriptTarget::Change))
                 .child(setting(
                     cx,

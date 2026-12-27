@@ -107,6 +107,100 @@ impl Field {
     fn quoted_code(self) -> bool {
         self.name == "ReplaceBlocks" || self.name.starts_with("Custom")
     }
+
+    fn append(self, value: &str, out: &mut String) {
+        out.push_str(self.name);
+        out.push('=');
+        // Quoting a complete value keeps embedded commas in a single
+        // assignment. The CLI unescapes quotes only in these four fields.
+        if self.quoted_code() {
+            out.push('"');
+            out.push_str(&value.replace('"', "\\\""));
+            out.push('"');
+        } else if value.contains(',') || value.trim() != value {
+            out.push('"');
+            out.push_str(value);
+            out.push('"');
+        } else {
+            out.push_str(value);
+        }
+    }
+
+    /// Use the same quoting as the editor when showing a complete assignment.
+    pub fn example_command(self) -> String {
+        let mut command = String::new();
+        self.append(self.example, &mut command);
+        command
+    }
+}
+
+#[derive(Debug)]
+pub struct DuplicateField(pub &'static str);
+
+impl std::fmt::Display for DuplicateField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            "CustomEntities" | "CustomPOI" => f.write_str("only one script per layer"),
+            name => write!(f, "specify {name} once"),
+        }
+    }
+}
+
+impl std::error::Error for DuplicateField {}
+
+#[derive(Debug)]
+pub enum Problem {
+    Assignment,
+    Name(String),
+    Value(Field),
+}
+
+/// Attached to a failure in the free-form editor. The byte range is valid
+/// only in the original text, never in a later revision of the command.
+#[derive(Debug)]
+pub struct InvalidAssignment {
+    pub index: usize,
+    pub span: std::ops::Range<usize>,
+    pub problem: Problem,
+}
+
+impl std::fmt::Display for InvalidAssignment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        InvalidRow(self.index).fmt(f)
+    }
+}
+
+impl InvalidAssignment {
+    fn locate(input: &str, index: usize, clause: &str) -> Self {
+        let (token, problem) = match clause.split_once('=') {
+            None => (clause, Problem::Assignment),
+            Some((key, value)) => {
+                let name = key.trim();
+                match FIELDS.iter().find(|f| f.name.eq_ignore_ascii_case(name)) {
+                    Some(&field) => (value.trim(), Problem::Value(field)),
+                    None => (name, Problem::Name(name.to_owned())),
+                }
+            }
+        };
+        Self {
+            index,
+            span: input
+                .substr_range(token)
+                .expect("field slice from input")
+                .into(),
+            problem,
+        }
+    }
+}
+
+/// Retain the failing clause for the desktop without changing CLI errors
+/// or compiling any inline scripts a second time.
+pub fn parse_for_editor(input: &str, force: bool) -> Result<Changes> {
+    let mut location = None;
+    Changes::parse_located(input, force, &mut location).map_err(|error| match location {
+        Some((index, clause)) => error.context(InvalidAssignment::locate(input, index, clause)),
+        None => error,
+    })
 }
 
 /// Split only the first '='. ReplaceBlocks and scripts can contain more.
@@ -157,12 +251,15 @@ impl Row {
         );
         parts
             .into_iter()
-            .map(|clause| {
-                let (name, value) = assignment(clause)?;
+            .enumerate()
+            .map(|(index, clause)| {
+                let locate = || InvalidAssignment::locate(input, index, clause);
+                let (name, value) = assignment(clause).with_context(locate)?;
                 let field = *FIELDS
                     .iter()
                     .find(|f| f.name.eq_ignore_ascii_case(name))
-                    .with_context(|| format!("Unknown field {name}"))?;
+                    .with_context(|| format!("Unknown field {name}"))
+                    .with_context(locate)?;
                 let value = if field.quoted_code() {
                     value.replace("\\\"", "\"")
                 } else {
@@ -189,21 +286,7 @@ impl Row {
                 out.push(',');
             }
             let start = out.len();
-            out.push_str(name);
-            out.push('=');
-            // Quoting a complete value keeps embedded commas in a single
-            // assignment. The CLI unescapes quotes only in these four fields.
-            if row.field.quoted_code() {
-                out.push('"');
-                out.push_str(&row.value.replace('"', "\\\""));
-                out.push('"');
-            } else if row.value.contains(',') || row.value.trim() != row.value {
-                out.push('"');
-                out.push_str(&row.value);
-                out.push('"');
-            } else {
-                out.push_str(&row.value);
-            }
+            row.field.append(&row.value, &mut out);
             ensure!(out.len() <= 65536, "Field command exceeds 64 KiB");
             // Require each row to round-trip in isolation. A missing quote in
             // one value must never consume a comma from the next assignment.
@@ -218,7 +301,7 @@ impl Row {
         let mut location = None;
         if let Err(error) = Changes::parse_located(&out, force, &mut location) {
             return Err(match location {
-                Some(index) => error.context(InvalidRow(index)),
+                Some((index, _)) => error.context(InvalidRow(index)),
                 None => error,
             });
         }
@@ -240,6 +323,61 @@ mod tests {
             let source =
                 Row::command(std::slice::from_ref(&row), false).with_context(|| field.name)?;
             assert_eq!(Row::parse(&source)?, [row]);
+            assert_eq!(field.example_command(), source);
+            parse_for_editor(&source, false)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn free_form_failures_point_into_the_original_utf8_command() -> Result<()> {
+        let prefix = r#"Custom="region.putString(\"名字\", \"Ø,=😀\")",Timestamp=2,"#;
+        for (left, token, right, editable) in [
+            (" ", "LastUdpate", "  = 1", true),
+            ("  ", "地形", " = 3", true),
+            (" ", "", "= 3", true),
+            (" ", "LastUpdate", " ", true),
+            ("", "", "", true),
+            ("", "", "   ", true),
+            (" LastUpdate =", "", "  ", false),
+            (" DeleteSections = ", "\"bad,3\"", " ", false),
+            (" ReplaceBlocks = ", "stone", " ", false),
+        ] {
+            let source = format!("{prefix}{left}{token}{right},FixStatus=1");
+            let direct = Changes::parse(&source, false)
+                .err()
+                .expect("invalid CLI command");
+            assert!(!direct.is::<InvalidAssignment>());
+            let err = parse_for_editor(&source, false)
+                .err()
+                .expect("invalid command");
+            assert_eq!(format!("{err:#}"), format!("Field 3: {direct:#}"));
+            let issue = err.downcast_ref::<InvalidAssignment>().unwrap();
+            assert_eq!(issue.index, 2);
+            assert_eq!(&source[issue.span.clone()], token);
+            let start = prefix.len() + left.len();
+            assert_eq!(issue.span, start..start + token.len(), "{source:?}");
+            if editable {
+                let opened = Row::parse(&source).unwrap_err();
+                assert_eq!(
+                    opened.downcast_ref::<InvalidAssignment>().unwrap().span,
+                    issue.span
+                );
+            } else {
+                Row::parse(&source)?;
+            }
+        }
+        for source in [
+            "Status=full,DataVersion=1",
+            "Script: oops(",
+            "Biome=\"incomplete",
+        ] {
+            assert!(
+                !parse_for_editor(source, false)
+                    .err()
+                    .unwrap()
+                    .is::<InvalidAssignment>()
+            );
         }
         Ok(())
     }

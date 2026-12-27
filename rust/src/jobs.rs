@@ -591,7 +591,10 @@ pub fn run(
         anyhow::ensure!(count > 0, "Select chunks on the map first");
     }
     let changes = if matches!(action, Command::Change(_)) {
-        Some(Changes::parse(&tools.fields, tools.force)?)
+        Some(mca_selector::changes::fields::parse_for_editor(
+            &tools.fields,
+            tools.force,
+        )?)
     } else {
         None
     };

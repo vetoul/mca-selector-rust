@@ -189,7 +189,11 @@ impl Changes {
 
     // Attribute a failed assignment without running a second parse or compiling
     // scripts twice. Cross-field constraints belong to the whole command.
-    fn parse_located(s: &str, force: bool, row: &mut Option<usize>) -> Result<Self> {
+    fn parse_located<'a>(
+        s: &'a str,
+        force: bool,
+        row: &mut Option<(usize, &'a str)>,
+    ) -> Result<Self> {
         let mut changes = Self::default();
         if let Some(text) = s.trim_start().strip_prefix("Script:") {
             changes.standalone = Some(Standalone::Native(Box::new(
@@ -203,7 +207,7 @@ impl Changes {
         };
         let mut has_replacements = false;
         for (index, clause) in split(s, ',')?.into_iter().enumerate() {
-            *row = Some(index);
+            *row = Some((index, clause));
             let (field, v) = fields::assignment(clause)?;
             match field.to_ascii_lowercase().as_str() {
                 "inhabitedtime" => out
@@ -243,7 +247,7 @@ impl Changes {
                     }
                 }
                 "custom" => {
-                    ensure!(changes.inline.is_none(), "specify Custom once");
+                    ensure!(changes.inline.is_none(), fields::DuplicateField("Custom"));
                     let program = crate::script::Program::compile(&v.replace("\\\"", "\""))?;
                     out.simplify();
                     changes.inline = Some(Box::new(Inline::new(out, program)));
@@ -265,11 +269,15 @@ impl Changes {
                             .as_ref()
                             .is_some_and(|i| i.before.scripts.contains_key(layer))
                             && out.scripts.insert(layer, program).is_none(),
-                        "only one script per layer"
+                        fields::DuplicateField(if layer == "entities" {
+                            "CustomEntities"
+                        } else {
+                            "CustomPOI"
+                        })
                     );
                 }
                 "replaceblocks" => {
-                    ensure!(!has_replacements, "specify ReplaceBlocks once");
+                    ensure!(!has_replacements, fields::DuplicateField("ReplaceBlocks"));
                     has_replacements = true;
                     out.replacements = Some(Replacements::parse(&v.replace("\\\"", "\""))?);
                 }

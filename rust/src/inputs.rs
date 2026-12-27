@@ -107,6 +107,14 @@ impl Studio {
         });
     }
 
+    /// Used only for a synchronous validation of the current command.
+    pub(super) fn correct_assignment(&mut self, span: std::ops::Range<usize>) {
+        self.edit(Field::Changes);
+        if let Some(edit) = &mut self.editing {
+            edit.buffer.caret = Caret::select(span);
+        }
+    }
+
     fn script_target(&self, field: Field) -> Option<ScriptTarget> {
         match field {
             Field::Query => Some(ScriptTarget::Filter),
@@ -235,12 +243,9 @@ impl Studio {
                     self.editing_script(kind).is_some(),
                     self.focus.clone(),
                     cx.entity(),
-                    match kind {
-                        // Query and ChangeValue reveal their controls as a group.
-                        Field::Changes => Some(self.panel_scroll(ScrollPanel::Tools).clone()),
-                        Field::OverlayData => Some(self.panel_scroll(ScrollPanel::View).clone()),
-                        _ => None,
-                    },
+                    // The query and change editors reveal their controls as a group.
+                    (kind == Field::OverlayData)
+                        .then(|| self.panel_scroll(ScrollPanel::View).clone()),
                 ));
         } else {
             let end = value
@@ -475,6 +480,95 @@ mod tests {
     use std::sync::Arc;
 
     #[gpui::test]
+    fn field_corrections_replace_only_the_invalid_token(cx: &mut TestAppContext) {
+        use super::super::{Action, field_editor::Edit, tr, ui_language};
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(temp.path().join("region")).unwrap();
+        let world = super::World::open(temp.path()).unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut studio = Studio::empty(None, window, cx);
+            studio.world = Some(Arc::new(world));
+            studio.tools_open = true;
+            studio
+        });
+        let prefix = r#"Custom="region.putString(\"例\", \"δ,😀=2\")","#;
+        for locale in 0..crate::language::LANGUAGES.len() {
+            ui_language::set(locale);
+            for (bad, fix, suffix, hint) in [
+                (
+                    "InhabietdTime",
+                    "InhabitedTime",
+                    " = 7",
+                    tr("Did you mean {field}?").replace("{field}", "InhabitedTime"),
+                ),
+                (
+                    "場所",
+                    "LastUpdate",
+                    "=1",
+                    tr("Check the field name.").to_owned(),
+                ),
+                (
+                    "missing",
+                    "Timestamp=42",
+                    "",
+                    tr("Enter field=value pairs, separated by commas.").to_owned(),
+                ),
+                (
+                    "",
+                    "FixStatus=0",
+                    "",
+                    tr("Enter field=value pairs, separated by commas.").to_owned(),
+                ),
+            ] {
+                let command = format!("{prefix}{bad}{suffix},DeleteEntities=0");
+                view.update_in(cx, |s, win, cx| {
+                    s.tools.fields.clone_from(&command);
+                    s.act(Action::Fields(Edit::Open), win, cx);
+                    assert!(s.error && s.changes.is_none() && !s.busy);
+                    assert_eq!(s.tools.fields, command);
+                    let edit = s.editing.as_ref().unwrap();
+                    assert!(edit.field == Field::Changes);
+                    assert_eq!(&command[edit.buffer.caret.range()], bad);
+                    assert_eq!(edit.buffer.caret.range().start, prefix.len());
+                    assert!(
+                        s.status.lines().next().unwrap().ends_with(&hint),
+                        "{}",
+                        s.status
+                    );
+                    assert!(s.status.contains("Field 2: "));
+                });
+                cx.simulate_input(fix);
+                view.update_in(cx, |s, win, cx| {
+                    let fixed = format!("{prefix}{fix}{suffix},DeleteEntities=0");
+                    assert_eq!(s.tools.fields, fixed);
+                    s.act(Action::Fields(Edit::Open), win, cx);
+                    assert!(s.changes.is_some() && !s.error);
+                    s.act(Action::Fields(Edit::Cancel), win, cx);
+                    assert_eq!(s.tools.fields, fixed);
+                });
+            }
+            view.update_in(cx, |s, win, cx| {
+                let first = "ReplaceBlocks=stone=sand";
+                let original = format!("{first},ReplaceBlocks=glass=stone");
+                s.tools.fields.clone_from(&original);
+                s.act(Action::Fields(Edit::Open), win, cx);
+                s.act(Action::Fields(Edit::Use), win, cx);
+                assert!(s.error && s.editing.is_none());
+                assert_eq!(s.tools.fields, original);
+                assert_eq!(s.changes.as_ref().unwrap().value(), "glass=stone");
+                assert!(s.status.starts_with(
+                    &tr("Use {field} only once.").replace("{field}", "ReplaceBlocks")
+                ));
+                s.act(Action::Fields(Edit::Remove), win, cx);
+                s.act(Action::Fields(Edit::Use), win, cx);
+                assert!(!s.error && s.changes.is_none());
+                assert_eq!(s.tools.fields, r#"ReplaceBlocks="stone=sand""#);
+            });
+        }
+        ui_language::set(0);
+    }
+
+    #[gpui::test]
     fn invalid_field_returns_to_its_page_and_accepts_a_correction(cx: &mut TestAppContext) {
         use super::super::{Action, field_editor::Edit, ui_language};
         let temp = tempfile::tempdir().unwrap();
@@ -602,6 +696,35 @@ mod tests {
                         }
                         studio.update(cx, |s, cx| s.act(Action::Fields(Edit::Cancel), win, cx));
                         ensure!(studio.read(cx).tools.fields == original);
+
+                        // The text editor lives further down the tools panel.
+                        // Reveal a misspelled key on a later line without a click.
+                        let text = "ReplaceBlocks=\"stone=dirt,sand=glass\",\nLastUpdate=7,\nFixStatus=0,\nInhabietdTime=80";
+                        studio.update(cx, |s, cx| {
+                            s.tools.fields = text.into();
+                            s.panel_scroll(super::ScrollPanel::Tools).set_offset(Default::default());
+                            s.act(Action::Fields(Edit::Open), win, cx);
+                        });
+                        win.draw(cx).clear(cx);
+                        win.draw(cx).clear(cx);
+                        let s = studio.read(cx);
+                        let edit = s.editing.as_ref().unwrap();
+                        let range = edit.buffer.caret.range();
+                        ensure!(s.tools.fields == text && &text[range.clone()] == "InhabietdTime");
+                        let selection = edit.geometry.bounds(range).unwrap();
+                        let panel = s.panel_scroll(super::ScrollPanel::Tools).bounds();
+                        ensure!(
+                            selection.top() >= panel.top() && selection.bottom() <= panel.bottom()
+                                && selection.left() >= panel.left() && selection.right() <= panel.right(),
+                            "hidden field correction in {}: {selection:?} in {panel:?}", lang.code
+                        );
+                        // The final line needs 8px of padding, a 9px gap and
+                        // the full 32px Edit fields button below it.
+                        ensure!(selection.bottom() + px(49.) <= panel.bottom(),
+                            "Edit fields clipped in {}", lang.code);
+                        if let Some(dir) = &output {
+                            win.render_to_image()?.save(dir.join(format!("{}-name.png", lang.code)))?;
+                        }
                         Ok(())
                     })??;
                 }
@@ -743,18 +866,33 @@ mod tests {
                                     );
                                 }
                             }
+                            if field == Field::Changes && name == "bottom" {
+                                ensure!(
+                                    caret.bottom() + px(49.) <= panel.bottom(),
+                                    "Edit fields clipped in {}",
+                                    lang.code
+                                );
+                            }
                             let image = win.render_to_image()?;
                             if let Some(dir) = &output {
                                 image
                                     .save(dir.join(format!("{}-{script}-{name}.png", lang.code)))?;
                             }
-                            if field == Field::Query && name == "top" {
+                            if matches!(field, Field::Query | Field::Changes) && name == "top" {
                                 let handle = studio.read(cx).panel_scroll(scroll).clone();
-                                ensure!(handle.offset().y < px(0.));
-                                handle.set_offset(Default::default());
+                                // Short translations can fit the entire change
+                                // editor at the top. Scroll down in that case.
+                                let manual =
+                                    if field == Field::Changes && handle.offset().y == px(0.) {
+                                        -handle.max_offset().y
+                                    } else {
+                                        px(0.)
+                                    };
+                                ensure!(manual != handle.offset().y);
+                                handle.set_offset(gpui::point(px(0.), manual));
                                 win.draw(cx).clear(cx);
                                 win.draw(cx).clear(cx);
-                                ensure!(handle.offset().y == px(0.), "manual scroll undone");
+                                ensure!(handle.offset().y == manual, "manual scroll undone");
                                 // Moving to the last line must bring the action
                                 // back into view on the next iteration.
                             }
