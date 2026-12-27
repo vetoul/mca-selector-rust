@@ -501,7 +501,7 @@ On the 12 × 12 terrain fixture, six alternating pairs after warmup included sta
 | `InhabitedTime < 1200` | 1 | 22,710 | 462.48 ms / 7.62 MiB | 2,652.40 ms / 715.45 MiB |
 | `xPos = 0 AND zPos = 0` | 128 | 51,713 | 616.18 ms / 7.55 MiB | 894.76 ms / 171.56 MiB |
 
-Run [benchmark.ps1](../scripts/benchmark.ps1) with `-World target/terrain12 -Jar $jar -Rust $cli -Threads 1 -WriteThreads 1 -Runs 6` and the matching `-Radius` and quoted `-Query` from the table.
+Run [benchmark.ps1](https://github.com/vetoul/mca-selector-rust/blob/181ea198114cc13be7f0af7fab47671cb3e693c6/scripts/benchmark.ps1) with `-World target/terrain12 -Jar $jar -Rust $cli -Threads 1 -WriteThreads 1 -Runs 6` and the matching `-Radius` and quoted `-Query` from the table.
 
 ## Radius searches within a selection after Preview 19
 
