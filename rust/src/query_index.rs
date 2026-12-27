@@ -761,9 +761,8 @@ impl FilterIndex {
         };
         check()?;
         let owner = Arc::downgrade(world);
-        // An earlier full metadata pass can prove the layout of the whole
-        // world while collecting an unrelated column. Combine that column
-        // with the two implied axes without another scan or a disk lookup.
+        // An earlier full metadata pass can prove both stored axes for the
+        // whole world, even if neither axis was requested at the time.
         let (inputs, implied_axes) = {
             let mut saved = self.columns();
             saved.for_world(&owner);
@@ -775,7 +774,10 @@ impl FilterIndex {
                     .filter(|name| !matches!(*name, "xpos" | "zpos"))
                     .collect::<Vec<_>>();
                 if others.is_empty() {
-                    (None, false)
+                    // Only the ordered list of nonempty regions is needed.
+                    // Any complete snapshot for this world has that list.
+                    // Borrow the newest one without changing eviction order.
+                    (saved.entries.last().map(|s| vec![Arc::clone(s)]), true)
                 } else {
                     (saved.acquire(&others), true)
                 }
@@ -918,6 +920,56 @@ impl FilterIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a generated --side 64 fixture at MCA_SELECTOR_SCALE_FIXTURE"]
+    fn time_axes_after_activity() -> Result<()> {
+        use crate::selection::Combine;
+        let root = std::env::var_os("MCA_SELECTOR_SCALE_FIXTURE").unwrap();
+        let world = Arc::new(World::open(std::path::Path::new(&root))?);
+        assert_eq!(world.count, 4_194_304);
+        let activity = Query::parse("InhabitedTime < 1200")?;
+        let axes = Query::parse("xPos < -128")?;
+        let scratch = tempfile::tempdir()?;
+        for cache_root in [Some(scratch.path().to_owned()), None] {
+            let disk = cache_root.is_some();
+            let index = FilterIndex {
+                cache_root,
+                ..Default::default()
+            };
+            let initial = index.select(&activity, &world, None, &Progress::default())?;
+            assert_eq!(world.count_selected(&initial), 419_428);
+            let bytes = index.bytes();
+            let visible = (-3..3).flat_map(|x| (-2..2).map(move |z| Region(x, z)));
+            let progress = Progress::with_radius_preview(Combine::Replace, visible, 128);
+            let start = std::time::Instant::now();
+            let found = index.select(&axes, &world, None, &progress)?;
+            let scan = start.elapsed();
+            let grown = found.expand_into_while(128, Some(&world.regions), || true)?;
+            let total = start.elapsed();
+            eprintln!(
+                "disk={disk} scan={scan:?} total={total:?} bytes={}",
+                index.bytes()
+            );
+            assert!(progress.used_index());
+            assert_eq!(progress.verified_regions(), 0);
+            assert_eq!(progress.completed(), world.regions.len());
+            assert_eq!(index.bytes(), bytes);
+            // Every region is full. Both cutoffs are exact region boundaries.
+            for (&r, &occupied) in &world.regions {
+                assert_eq!(
+                    found.mask(r),
+                    if r.0 < -4 { occupied } else { Mask::default() }
+                );
+                assert_eq!(
+                    grown.mask(r),
+                    if r.0 < 0 { occupied } else { Mask::default() }
+                );
+            }
+            assert_eq!(world.count_selected(&grown), 2_097_152);
+        }
+        Ok(())
+    }
 
     #[test]
     #[cfg(any(windows, unix))]
@@ -1083,6 +1135,8 @@ mod tests {
         let lights = new_index();
         assert!(check(&lights, "LightPopulated = 1", 4, false)?.contains(0, 0));
         assert!(!check(&lights, "LightPopulated = 0", 0, true)?.contains(0, 0));
+        // A single misplaced slot rules out inferring the stored axes.
+        assert!(check(&lights, "xPos = -777 AND zPos = -2", 4, false)?.contains(0, 0));
         let first = new_index();
         check(&first, "InhabitedTime < 1200", 4, false)?;
         let active = check(&first, "InhabitedTime > 60000", 0, true)?;

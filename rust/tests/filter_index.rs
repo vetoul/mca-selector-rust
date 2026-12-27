@@ -104,13 +104,11 @@ fn mixed_fields_reuse_complete_columns_only_on_the_same_open_world() -> Result<(
     check(&world, "InhabitedTime < 900", Some(&scope), false)?;
     check(&world, mixed, Some(&inverse), false)?;
     assert_eq!(cache.bytes(), bytes);
-    for field in [
-        "InhabitedTime < 200",
-        "xPos >= 0",
-        "Timestamp > 10",
-        "Compression = ZLIB",
-        "#Entities = 0",
-    ] {
+    check(&world, "InhabitedTime < 200", None, false)?;
+    let bytes = cache.bytes();
+    check(&world, "xPos >= 0", None, true)?;
+    assert_eq!(cache.bytes(), bytes);
+    for field in ["Timestamp > 10", "Compression = ZLIB", "#Entities = 0"] {
         check(&world, field, None, false)?;
     }
     let bytes = cache.bytes();
@@ -143,6 +141,65 @@ fn mixed_fields_reuse_complete_columns_only_on_the_same_open_world() -> Result<(
     let other = Arc::new(World::open(&path)?);
     check(&other, mixed, Some(&scope), false)?;
     assert_eq!(cache.bytes(), 0);
+    Ok(())
+}
+
+#[test]
+fn verified_axes_use_only_occupied_slots_and_survive_unrelated_index_hits() -> Result<()> {
+    use mca_selector::region::Writer;
+
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().join("region");
+    fs::create_dir(&dir)?;
+    Writer::create(&dir.join("r.0.0.mca"))?.finish()?;
+    let mut scope = Selection::default();
+    for pos in [Region(-2, 1), Region(1, -1)] {
+        let mut file = Writer::create(&dir.join(pos.name()))?;
+        for slot in [1023, 66, 31, 0] {
+            let (x, z) = pos.chunk(slot);
+            file.push(slot, 1, &fixture::chunk(x, z, false)?)?;
+            scope.set(x, z, slot < 66);
+        }
+        file.finish()?;
+    }
+    let world = Arc::new(World::open(tmp.path())?);
+    let cache = FilterIndex::default();
+    let query = Query::parse("!(xPos < -63 AND zPos >= 40) OR xPos = 32")?;
+    let first = Query::parse("InhabitedTime >= 0")?;
+    // Neither a header scan nor a clipped metadata scan proves the layout.
+    let header = Query::parse("Timestamp > 0")?;
+    cache.select(&header, &world, None, &Progress::default())?;
+    cache.select(&first, &world, Some(&scope), &Progress::default())?;
+    let partial = Progress::default();
+    assert_eq!(
+        cache.select(&query, &world, Some(&scope), &partial)?,
+        query.run(&world, Some(&scope))?
+    );
+    assert!(!partial.used_index());
+    cache.select(&first, &world, None, &Progress::default())?;
+    // Make a column unrelated to the layout the most recently used one.
+    let newest = Progress::default();
+    cache.select(&header, &world, None, &newest)?;
+    assert!(newest.used_index());
+    let bytes = cache.bytes();
+    let mut inverse = scope.clone();
+    inverse.inverted = true;
+    for filter in [
+        query,
+        Query::parse("zPos < 0")?,
+        Query::parse("Rectangle contains -64;32;-33;63 AND xPos > -64")?,
+    ] {
+        for limit in [None, Some(&scope), Some(&inverse)] {
+            let p = Progress::default();
+            assert_eq!(
+                cache.select(&filter, &world, limit, &p)?,
+                filter.run(&world, limit)?
+            );
+            assert!(p.used_index());
+            assert_eq!(p.completed(), world.regions.len());
+            assert_eq!(cache.bytes(), bytes);
+        }
+    }
     Ok(())
 }
 
@@ -589,8 +646,13 @@ fn edits_reloads_and_cancellation_never_return_stale_selection() -> Result<()> {
     let before = cache.select(&q, &world, None, &Progress::default())?;
     assert_eq!(world.count_selected(&before), 4096);
     assert!(cache.select(&q, &world, None, &stopped).is_err());
+    let axes = Query::parse("xPos < 0 AND zPos < 0")?;
+    assert!(cache.select(&axes, &world, None, &stopped).is_err());
     fs::remove_file(path.join("region").join(Region(0, 0).name()))?;
     // Even an area that misses the changed file must validate the index.
+    let progress = Progress::default();
+    let stale = cache.select(&axes, &world, None, &progress).unwrap_err();
+    assert!(progress.used_index() && stale.to_string().contains("Reload"));
     let area = Query::parse("Rectangle contains -32;-32;-1;-1 AND InhabitedTime >= 0")?;
     let progress = Progress::default();
     let stale = cache.select(&area, &world, None, &progress).unwrap_err();
