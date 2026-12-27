@@ -663,7 +663,18 @@ fn compact_marker_groups_in_every_language() -> Result<()> {
                 window.draw(cx).clear(cx);
                 let scroll = studio.read(cx).panel_scroll(ScrollPanel::View).clone();
                 let collapsed = scroll.max_offset().y;
+                ensure!(
+                    scroll.max_offset().x == px(0.),
+                    "Marker controls overflow in {}",
+                    lang.code
+                );
                 scroll.set_offset(point(px(0.), -collapsed));
+                if let Some(dir) = &output {
+                    window.draw(cx).clear(cx);
+                    window
+                        .render_to_image()?
+                        .save(dir.join(format!("markers-{}.png", lang.code)))?;
+                }
                 studio.update(cx, |s, cx| {
                     let epoch = s.epoch;
                     for control in [
@@ -964,10 +975,21 @@ fn compact_height_in_every_language() -> Result<()> {
                         && track.right() <= bounds.right()
                 );
                 ensure!(track.top() >= bounds.top() && track.bottom() + px(40.) <= bounds.bottom());
+                let scroll = s.panel_scroll(ScrollPanel::View).clone();
+                ensure!(
+                    scroll.max_offset().x == px(0.),
+                    "Style controls overflow in {}",
+                    lang.code
+                );
                 let frame = window.render_to_image()?;
                 ensure!(frame.width() >= 880 && frame.height() >= 680);
                 if let Some(dir) = &output {
                     frame.save(dir.join(format!("{}.png", lang.code)))?;
+                    scroll.set_offset(point(px(0.), -scroll.max_offset().y));
+                    window.draw(cx).clear(cx);
+                    window
+                        .render_to_image()?
+                        .save(dir.join(format!("colors-{}.png", lang.code)))?;
                 }
                 Ok(())
             })??;

@@ -17,20 +17,7 @@ const LABELS: &[(&str, &str)] = &[
     ),
     ("Summing selection…", "dialog.progress.title.summing"),
     ("Opening world…", "dialog.progress.title.loading_world"),
-    ("Reloading world…", "dialog.progress.title.loading_world"),
     ("Writing image…", "dialog.progress.title.saving_image"),
-    (
-        "Saving map screenshot…",
-        "dialog.progress.title.saving_image",
-    ),
-    (
-        "Copying selected chunks…",
-        "dialog.progress.title.exporting_selection",
-    ),
-    (
-        "Copying matching chunks…",
-        "dialog.progress.title.exporting_filtered_chunks",
-    ),
     ("Entities", "dialog.settings.world.paths.entities"),
     ("Paths", "dialog.settings.world.paths"),
     ("Show log file", "dialog.settings.global.misc.show_log_file"),
@@ -38,7 +25,6 @@ const LABELS: &[(&str, &str)] = &[
     ("Script", "dialog.edit_overlays.tab_script"),
     ("Reading chunk data…", "dialog.edit_nbt.placeholder.loading"),
     ("New", "menu.file.new"),
-    ("Open recent", "menu.file.open_recent"),
     ("Save screenshot", "menu.view.save_screenshot"),
     ("Reload", "menu.view.reload"),
     ("Open world", "menu.file.open_world"),
@@ -46,14 +32,6 @@ const LABELS: &[(&str, &str)] = &[
     ("View", "menu.view"),
     ("Select structures", "menu.view.select_structures"),
     ("PROCESSING", "dialog.settings.tab_processing"),
-    (
-        "Process threads",
-        "dialog.settings.processing.process.process_threads",
-    ),
-    (
-        "Write threads",
-        "dialog.settings.processing.process.write_threads",
-    ),
     ("Max files", "dialog.settings.processing.files.max_files"),
     ("Save", "menu.file.save"),
     ("Language", "dialog.settings.global.language"),
@@ -98,7 +76,6 @@ const LABELS: &[(&str, &str)] = &[
     ("MAP VIEW", "menu.view"),
     ("GO TO", "menu.view.goto"),
     ("BLOCK COORDINATES", "menu.view.coordinates"),
-    ("CHUNK OVERLAY", "status.overlay"),
     (
         "Smooth rendering",
         "dialog.settings.rendering.smooth.smooth_rendering",
@@ -127,8 +104,6 @@ const LABELS: &[(&str, &str)] = &[
         "Border size",
         "dialog.settings.rendering.structure_icon_border_size",
     ),
-    ("Reset markers", "dialog.settings.reset"),
-    ("Reset colors", "dialog.settings.reset"),
     (
         "Chunk color",
         "dialog.settings.global.selection.chunk_color",
@@ -151,10 +126,6 @@ const LABELS: &[(&str, &str)] = &[
     ("selected", "status.selected"),
     ("Region", "status.region"),
     ("Chunk", "status.chunk"),
-    (
-        "Choose a Java Edition save to begin",
-        "menu.file.open_world",
-    ),
 ];
 
 #[derive(Default)]
@@ -685,6 +656,39 @@ mod tests {
             }
         }
         super::set(0);
+    }
+
+    #[test]
+    fn localized_actions_and_progress_keep_their_distinct_meanings() {
+        for (index, language) in LANGUAGES.iter().enumerate().skip(1) {
+            let pack = Text::load(index);
+            for (a, b) in [
+                ("Reset markers", "Reset"),
+                ("Reset colors", "Reset"),
+                ("Reset markers", "Reset colors"),
+                ("Choose a Java Edition save to begin", "Open world"),
+                ("Open recent", "Open world"),
+                ("CHUNK OVERLAY", "Overlay"),
+                ("Opening world…", "Reloading world…"),
+                ("Writing image…", "Saving map screenshot…"),
+                ("Copying selected chunks…", "Copying matching chunks…"),
+                ("Process threads", "Write threads"),
+            ] {
+                assert_ne!(
+                    pack.labels[a], pack.labels[b],
+                    "{} {a} / {b}",
+                    language.code
+                );
+            }
+            for label in [
+                "Open recent",
+                "Copying selected chunks…",
+                "Process threads",
+                "Write threads",
+            ] {
+                assert_ne!(pack.labels[label], label, "{} {label}", language.code);
+            }
+        }
     }
 
     #[test]
