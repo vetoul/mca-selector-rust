@@ -332,6 +332,11 @@ mod tests {
             initial.set(0, 0, true);
             s.apply(Arc::new(initial));
             let original = s.selected.clone();
+            // This test drives the inbox synchronously. The deterministic
+            // GPUI executor cannot be woken from a Rayon thread. Capture
+            // the real signal and deliver it on the test thread instead.
+            let (tx, signals) = async_channel::unbounded();
+            let live_tx = std::mem::replace(&mut s.tx, tx);
             for (purpose, radius) in [
                 (Purpose::Grow, "0"),
                 (Purpose::Export, "0"),
@@ -350,6 +355,7 @@ mod tests {
                         .preview_mask(super::Region(0, 0), Default::default())
                         .is_none()
                 );
+                assert!(signals.is_empty());
                 s.filter.index.clear();
             }
 
@@ -372,6 +378,12 @@ mod tests {
                     kind: ScanKind::Filter,
                     progress: progress.clone(),
                 });
+                let wake = signals.try_recv().expect("first preview must wake the UI");
+                assert!(matches!(wake, Message::PreviewReady));
+                assert!(signals.is_empty());
+                s.inbox.push_back(wake);
+                s.poll(cx);
+                assert!(s.busy && s.scan.is_some());
                 let tiles = s.preview_tiles(true).0;
                 assert_eq!(tiles.len(), 1);
                 assert!(tiles[0].provisional);
@@ -418,6 +430,7 @@ mod tests {
                     }
                 }
             }
+            s.tx = live_tx;
         });
     }
 
