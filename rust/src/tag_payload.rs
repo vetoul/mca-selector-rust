@@ -1,5 +1,5 @@
-//! Find the bytes of an existing numeric array without re-encoding its
-//! parents. Validate the whole record before publishing a patch.
+//! Locate one tag in an existing record without re-encoding its parents.
+//! Walk the entire record so duplicate keys and trailing data are rejected.
 use super::Walk;
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::Tag;
@@ -10,6 +10,30 @@ pub(crate) fn array_payload(
     path: &[String],
     expected: Tag,
     count: usize,
+) -> Result<Range<usize>> {
+    ensure!(
+        matches!(expected, Tag::ByteArray | Tag::IntArray | Tag::LongArray),
+        "expected a numeric array"
+    );
+    locate(input, path, expected, Some(count))
+}
+
+pub(crate) fn scalar_payload(input: &[u8], path: &[String], expected: Tag) -> Result<Range<usize>> {
+    ensure!(
+        matches!(
+            expected,
+            Tag::Byte | Tag::Short | Tag::Int | Tag::Long | Tag::Float | Tag::Double | Tag::String
+        ),
+        "expected a scalar"
+    );
+    locate(input, path, expected, None)
+}
+
+fn locate(
+    input: &[u8],
+    path: &[String],
+    expected: Tag,
+    count: Option<usize>,
 ) -> Result<Range<usize>> {
     ensure!(path.len() <= 96, "tag nesting exceeds 96 levels");
     let (mut cursor, _) = Walk::new(input)?;
@@ -28,25 +52,30 @@ pub(crate) fn array_payload(
 
 struct Target {
     expected: Tag,
-    count: usize,
+    count: Option<usize>,
     size: usize,
 }
 
 impl Target {
     fn locate(&self, cursor: &mut Walk<'_>, kind: Tag, path: &[String]) -> Result<Range<usize>> {
         let Some((key, rest)) = path.split_first() else {
-            let width = match kind {
-                Tag::ByteArray => 1,
-                Tag::IntArray => 4,
-                Tag::LongArray => 8,
-                _ => bail!("expected a numeric array"),
-            };
-            ensure!(
-                kind == self.expected && cursor.len()? == self.count,
-                "array layout changed"
-            );
+            ensure!(kind == self.expected, "tag type changed");
+            // Array patches exclude the fixed count. A string replacement
+            // includes its two-byte prefix because its byte length can change.
+            if let Some(count) = self.count {
+                let width = match kind {
+                    Tag::ByteArray => 1,
+                    Tag::IntArray => 4,
+                    Tag::LongArray => 8,
+                    _ => bail!("expected a numeric array"),
+                };
+                ensure!(cursor.len()? == count, "array layout changed");
+                let start = self.size - cursor.bytes.len();
+                cursor.skip(count, width)?;
+                return Ok(start..self.size - cursor.bytes.len());
+            }
             let start = self.size - cursor.bytes.len();
-            cursor.skip(self.count, width)?;
+            cursor.skip_value(kind)?;
             return Ok(start..self.size - cursor.bytes.len());
         };
         match kind {
@@ -55,11 +84,11 @@ impl Target {
                 loop {
                     let next = cursor.tag()?;
                     if next == Tag::End {
-                        return found.context("missing array path");
+                        return found.context("missing tag path");
                     }
                     let name = cursor.string()?;
                     if cesu8::from_java_cesu8(name)? == key.as_str() {
-                        ensure!(found.is_none(), "duplicate tag on array path");
+                        ensure!(found.is_none(), "duplicate tag on edit path");
                         found = Some(self.locate(cursor, next, rest)?);
                     } else {
                         cursor.skip_value(next)?;
@@ -76,7 +105,7 @@ impl Target {
                 cursor.skip_values(item, count - i - 1)?;
                 Ok(span)
             }
-            _ => bail!("invalid array path"),
+            _ => bail!("invalid tag path"),
         }
     }
 }
@@ -85,6 +114,31 @@ impl Target {
 mod tests {
     use super::*;
     use fastnbt::nbt;
+
+    #[test]
+    fn scalar_lookup_checks_the_entire_record_and_type() -> Result<()> {
+        let path = ["x".to_string()];
+        let first = b"\x0a\0\0\x08\0\x01x\0\x02ok";
+        let mut input = first.to_vec();
+        input.push(0);
+        assert_eq!(scalar_payload(&input, &path, Tag::String)?, 7..11);
+        for end in 0..input.len() {
+            assert!(scalar_payload(&input[..end], &path, Tag::String).is_err());
+        }
+        for wrong in [Tag::Int, Tag::ByteArray, Tag::End, Tag::List] {
+            assert!(scalar_payload(&input, &path, wrong).is_err());
+        }
+        let duplicate = [&first[..], &first[3..], &[0]].concat();
+        assert!(
+            scalar_payload(&duplicate, &path, Tag::String)
+                .unwrap_err()
+                .to_string()
+                .contains("duplicate")
+        );
+        input.push(0);
+        assert!(scalar_payload(&input, &path, Tag::String).is_err());
+        Ok(())
+    }
 
     #[test]
     fn reject_ambiguous_or_incomplete_payloads() {

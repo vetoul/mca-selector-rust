@@ -29,9 +29,9 @@ pub(crate) use terrain_actors::skip_terrain_actors;
 #[path = "identity_patch.rs"]
 mod identity_patch;
 pub(crate) use identity_patch::{ACTOR_REFERENCES, patch_identities};
-#[path = "array_payload.rs"]
-mod array_payload;
-pub(crate) use array_payload::array_payload;
+#[path = "tag_payload.rs"]
+mod tag_payload;
+pub(crate) use tag_payload::{array_payload, scalar_payload};
 #[path = "reference_table.rs"]
 mod reference_table;
 pub(crate) use reference_table::{ReferenceTable, References};

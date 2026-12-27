@@ -369,6 +369,38 @@ fn check_raw_edit(
 }
 
 #[test]
+fn scalar_replacement_keeps_the_exact_bytes_around_the_selected_value() -> Result<()> {
+    // A named root, typed empty list, duplicate field names in different
+    // compounds, signed zero and a NaN with payload bits.
+    let record = |text: &[u8], number: i64| {
+        let mut bytes = b"\x0a\0\x01R\x09\0\x01z\x03\0\0\0\0\x05\0\x01f\x7f\xc0\0\x04".to_vec();
+        bytes.extend(b"\x09\0\x01a\x0a\0\0\0\x02");
+        for (s, n) in [(&b"first"[..], 14), (text, number)] {
+            bytes.extend(b"\x08\0\x01w");
+            bytes.extend((s.len() as u16).to_be_bytes());
+            bytes.extend(s);
+            bytes.extend(b"\x04\0\x01x");
+            bytes.extend(n.to_be_bytes());
+            bytes.extend(b"\x06\0\x01q\x80\0\0\0\0\0\0\0\0");
+        }
+        bytes.push(0);
+        bytes
+    };
+    let before = record(b"hi", 14);
+    let longer = record(b"a\xc0\x80\xed\xa0\xbc\xed\xbc\x8d", 14);
+    let changed = record(b"", -1);
+    check_raw_edit(&before, &longer, |doc| {
+        doc.change_scalar("region", &path("f"), "NaN", None)?;
+        doc.change_scalar("region", &path("a/1/w"), "a\0🌍", None)
+    })?;
+    check_raw_edit(&longer, &changed, |doc| {
+        doc.change_scalar("region", &path("a/1/w"), "", None)?;
+        doc.change_scalar("region", &path("a/1/x"), "-1", None)
+    })?;
+    Ok(())
+}
+
+#[test]
 fn renamed_typed_empty_list_keeps_its_declared_type() -> Result<()> {
     check_raw_edit(
         b"\x0a\0\x01R\x09\0\x01a\x03\0\0\0\0\0",
@@ -809,6 +841,64 @@ fn benchmark_packed_array_edits() -> Result<()> {
             samples[0],
             samples[11]
         );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "compare edits to existing scalars in a generated 5 MiB record"]
+fn benchmark_scalar_patch() -> Result<()> {
+    use fastnbt::{ByteArray, LongArray};
+    use std::time::Instant;
+    let temp = tempfile::tempdir()?;
+    let src = temp.path().join("source");
+    fs::create_dir_all(src.join("region"))?;
+    let mut writer = Writer::create(&src.join("region/r.0.0.mca"))?;
+    let record = nbt!({
+        "extra": ByteArray::new(vec![19; 4 << 20]),
+        "sections":[{"n":1i64,"label":"hi","data":LongArray::new(vec![0; 1 << 17])}]
+    });
+    writer.push(0, 900, &encode_as(&fastnbt::to_bytes(&record)?, 2)?)?;
+    writer.finish()?;
+    let world = World::open(&src)?;
+    let base = Document::open(&world, &selection())?;
+    for (key, raw, snbt) in [
+        ("n", "-42", "-42L"),
+        ("label", "new value", "\"new value\""),
+    ] {
+        let field = path(&format!("sections/0/{key}"));
+        let mut times = [vec![], vec![]];
+        for run in 0..=16 {
+            let mut pair = [base.clone(), base.clone()];
+            for i in [run % 2, 1 - run % 2] {
+                let start = Instant::now();
+                if i == 0 {
+                    pair[i].change("region", &field, Mutation::Set(snbt))?;
+                } else {
+                    pair[i].change_scalar("region", &field, raw, None)?;
+                }
+                let elapsed = start.elapsed();
+                if run > 0 {
+                    times[i].push(elapsed);
+                }
+            }
+            assert_eq!(pair[0].get("region", &[])?, pair[1].get("region", &[])?);
+            if run == 0 {
+                let out = temp.path().join(key);
+                apply(&world, &selection(), Edit::Tags(&pair[1]), &out)?;
+                let saved = Document::open(&World::open(&out)?, &selection())?;
+                assert_eq!(saved.get("region", &[])?, pair[0].get("region", &[])?);
+            }
+        }
+        for (label, mut samples) in ["rebuild", "patch"].into_iter().zip(times) {
+            samples.sort_unstable();
+            println!(
+                "{key} {label} median {:?} (range {:?} to {:?})",
+                (samples[7] + samples[8]) / 2,
+                samples[0],
+                samples[15]
+            );
+        }
     }
     Ok(())
 }

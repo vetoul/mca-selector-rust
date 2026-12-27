@@ -1,6 +1,8 @@
 //! Type-preserving input for the desktop editor. SNBT replacements continue
 //! to use Mutation::Set and can explicitly change a compound field's type.
 use super::*;
+use crate::nbt_wire::{same_tags, scalar_payload};
+use fastnbt::Tag;
 
 #[derive(Debug, Clone, Copy)]
 pub enum ScalarError {
@@ -102,14 +104,64 @@ impl Document {
             bail!("use an array edit for an array element");
         };
         let value = parse_like(current, text)?;
-        self.modify(layer, |root| {
-            if let Some(name) = insert_as {
-                return insert_child(container_mut(root, parent)?, parent, name, || Ok(value));
-            } else {
-                *container_mut(root, path)? = value;
-            }
-            Ok(ListEdit::Unchanged)
-        })
+        if let Some(name) = insert_as {
+            return self.modify(layer, |root| {
+                insert_child(container_mut(root, parent)?, parent, name, || Ok(value))
+            });
+        }
+
+        let layer = self.layer_mut(layer)?;
+        let bytes = patch_scalar(layer.bytes(), path, &value)?;
+        let mut decoded = fastnbt::from_bytes::<Value>(&bytes)?;
+        ensure!(
+            same_tags(container_mut(&mut decoded, path)?, &value),
+            "edited scalar did not round-trip"
+        );
+        layer.bytes = bytes;
+        layer.value = Arc::new(decoded);
+        Ok(())
+    }
+}
+
+/// The path and the tag type stay fixed. Only a string can grow or shrink.
+/// Keep the name, list headers, key order and every sibling byte untouched.
+fn patch_scalar(input: &[u8], path: &[String], value: &Value) -> Result<Arc<[u8]>> {
+    let replace = |tag, payload: &[u8]| -> Result<Arc<[u8]>> {
+        let span = scalar_payload(input, path, tag)?;
+        if span.len() == payload.len() {
+            let mut bytes = Arc::<[u8]>::from(input);
+            Arc::get_mut(&mut bytes).unwrap()[span].copy_from_slice(payload);
+            return Ok(bytes);
+        }
+        ensure!(tag == Tag::String, "numeric width changed");
+        let len = input.len() - span.len() + payload.len();
+        ensure!(len <= crate::region::LIMIT, "edited NBT exceeds 32 MiB");
+        // Bulk slice copies avoid walking the rest of a large record a byte
+        // at a time when a string grows. Allocate the shared buffer directly.
+        let mut bytes = Arc::<[u8]>::from_iter(std::iter::repeat_n(0, len));
+        let dest = Arc::get_mut(&mut bytes).unwrap();
+        let end = span.start + payload.len();
+        dest[..span.start].copy_from_slice(&input[..span.start]);
+        dest[span.start..end].copy_from_slice(payload);
+        dest[end..].copy_from_slice(&input[span.end..]);
+        Ok(bytes)
+    };
+    match value {
+        Value::Byte(v) => replace(Tag::Byte, &v.to_be_bytes()),
+        Value::Short(v) => replace(Tag::Short, &v.to_be_bytes()),
+        Value::Int(v) => replace(Tag::Int, &v.to_be_bytes()),
+        Value::Long(v) => replace(Tag::Long, &v.to_be_bytes()),
+        Value::Float(v) => replace(Tag::Float, &v.to_be_bytes()),
+        Value::Double(v) => replace(Tag::Double, &v.to_be_bytes()),
+        Value::String(v) => {
+            let data = cesu8::to_java_cesu8(v);
+            let len = u16::try_from(data.len()).context(ScalarError::StringLength)?;
+            let mut payload = Vec::with_capacity(data.len() + 2);
+            payload.extend(len.to_be_bytes());
+            payload.extend_from_slice(&data);
+            replace(Tag::String, &payload)
+        }
+        _ => bail!("select a scalar value"),
     }
 }
 
