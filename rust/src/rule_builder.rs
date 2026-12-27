@@ -49,8 +49,8 @@ pub(super) struct Builder {
     path: Vec<Branch>,
     picker: Option<Pick>,
     pending_path: Option<Rc<()>>,
-    revision: Rc<()>,
-    scroll: ScrollHandle,
+    revision: Rc<moves::Revision>,
+    scroll: UniformListScrollHandle,
 }
 
 // Move a subtree without cloning its child expressions or values.
@@ -95,8 +95,8 @@ impl Builder {
             path: Vec::new(),
             picker: None,
             pending_path: None,
-            revision: Rc::new(()),
-            scroll: ScrollHandle::new(),
+            revision: Rc::default(),
+            scroll: UniformListScrollHandle::new(),
         })
     }
     fn rows(&self) -> Vec<(Vec<Branch>, &Rule)> {
@@ -131,7 +131,7 @@ impl Builder {
         value
     }
     pub(super) fn value_mut(&mut self) -> &mut String {
-        self.revision = Rc::new(());
+        self.revision = Rc::default();
         self.pending_path = None;
         let Rule::Check(_, _, value) = at_mut(&mut self.root, &self.path) else {
             unreachable!("only conditions have a text input")
@@ -157,7 +157,7 @@ impl Builder {
     }
     fn edit(&mut self, command: Edit) -> anyhow::Result<()> {
         use anyhow::{Context as _, ensure};
-        self.revision = Rc::new(());
+        self.revision = Rc::default();
         self.pending_path = None;
         match command {
             Edit::Move(action) => self.move_rule(action)?,

@@ -62,6 +62,8 @@ Run `cargo test --release --locked --bin mca-selector compact_imports_in_every_l
 
 Run `cargo test --release --locked --bin mca-selector rule_builder::` to check nested moves, stale drags, path inputs and grouping limits. On Windows run the optional test runner with `--only compact_rule_` for native rule and file drops in all 19 languages. Set `MCA_SELECTOR_RULE_MOVE_FRAMES` and `MCA_SELECTOR_RULE_PATH_FRAMES` to separate new directories to keep the images. The move test also holds a drag at the lower edge until the last row becomes visible and drops onto that row.
 
+For rule list performance, run `cargo test --release --locked --bin mca-selector measure_rule_list_redraw -- --ignored --nocapture` on Windows. The test opens a hidden 880 × 680 window, then measures 96 redraws after eight warmups for both three and 128 conditions. It reports median and 95th percentile times in nanoseconds. The timings exclude world loading, frame readback and monitor presentation.
+
 Run `cargo test --release --locked --bin mca-selector compact_status_in_every_language -- --ignored --nocapture` to check the stage picker and exact spelling controls at 880 × 680 in all 19 languages. Set `MCA_SELECTOR_STATUS_FRAMES` to a new folder to keep the 38 frames. The test checks that choosing a stage leaves the original query intact until **Use filter**.
 
 Run `cargo test --release --locked --bin mca-selector compact_change_status_in_every_language -- --ignored --nocapture` for the **Edit fields** version. The test checks the current value, cancellation and a saved copy of a generated chunk with a nonstandard spelling. Set `MCA_SELECTOR_CHANGE_FRAMES` to a new folder to keep its 38 frames.

@@ -137,17 +137,30 @@ fn setup<'a>(
     (tmp, view, cx)
 }
 
-fn at(draft: &Builder, index: usize, y: f32) -> Point<Pixels> {
-    let item = draft.scroll.bounds_for_item(index).unwrap();
+fn at(draft: &Builder, index: usize, y: f32) -> Result<Point<Pixels>> {
+    use anyhow::{Context as _, ensure};
+    let state = draft.scroll.0.borrow();
+    let bounds = state.base_handle.bounds();
+    let count = draft.rows().len();
+    let top = if fits(count) {
+        state
+            .base_handle
+            .bounds_for_item(index)
+            .context("row has no layout")?
+            .top()
+    } else {
+        let size = state.last_item_size.context("rule list has no layout")?;
+        bounds.top() + size.contents.height / count as f32 * index
+    };
     let p = point(
-        item.left() + px(20.),
-        item.top() + px(y) + draft.scroll.offset().y,
+        bounds.left() + px(110.),
+        top + px(y) + state.base_handle.offset().y,
     );
-    assert!(
-        draft.scroll.bounds().contains(&p),
-        "row {index} at {p:?} is outside the list"
+    ensure!(
+        bounds.contains(&p),
+        "row {index} at {p:?} is outside {bounds:?}"
     );
-    p
+    Ok(p)
 }
 
 fn begin(cx: &mut VisualTestContext, start: Point<Pixels>, end: Point<Pixels>) {
@@ -176,7 +189,7 @@ fn drag_before_after_and_into_change_the_draft_until_use(cx: &mut TestAppContext
     ] {
         let (start, end) = view.read_with(cx, |s, _| {
             let draft = s.builder.as_ref().unwrap();
-            (at(draft, from, 18.), at(draft, to, y))
+            (at(draft, from, 18.).unwrap(), at(draft, to, y).unwrap())
         });
         begin(cx, start, end);
         release(cx, end);
@@ -199,7 +212,7 @@ fn escape_edits_and_reopening_the_same_query_all_cancel_a_drag(cx: &mut TestAppC
     for step in 0..3 {
         let (start, end) = view.read_with(cx, |s, _| {
             let draft = s.builder.as_ref().unwrap();
-            (at(draft, 2, 18.), at(draft, 1, 4.))
+            (at(draft, 2, 18.).unwrap(), at(draft, 1, 4.).unwrap())
         });
         begin(cx, start, end);
         view.read_with(cx, |_, cx| assert!(cx.has_active_drag()));
@@ -283,8 +296,8 @@ fn compact_rule_moves_in_every_language() -> Result<()> {
                     });
                     win.draw(cx).clear(cx);
                     let draft = view.read(cx).builder.as_ref().unwrap();
-                    let start = at(draft, 1, 18.);
-                    let end = at(draft, 2, 18.);
+                    let start = at(draft, 1, 18.)?;
+                    let end = at(draft, 2, 18.)?;
                     win.dispatch_event(down(start), cx);
                     win.dispatch_event(drag(point(start.x + px(12.), start.y)), cx);
                     win.dispatch_event(drag(end), cx);
@@ -325,7 +338,7 @@ fn compact_rule_moves_in_every_language() -> Result<()> {
                     .collect::<Vec<_>>()
                     .join(" AND ")
             );
-            cx.update_window(handle, |root, win, cx| {
+            cx.update_window(handle, |root, win, cx| -> Result<()> {
                 let view = root.downcast::<Studio>().unwrap();
                 view.update(cx, |s, cx| {
                     ui_language::set(0);
@@ -334,13 +347,17 @@ fn compact_rule_moves_in_every_language() -> Result<()> {
                 });
                 win.draw(cx).clear(cx);
                 let draft = view.read(cx).builder.as_ref().unwrap();
-                let start = at(draft, 1, 18.);
-                let edge = point(start.x + px(90.), draft.scroll.bounds().bottom() - px(4.));
+                let start = at(draft, 1, 18.)?;
+                let edge = point(
+                    start.x + px(90.),
+                    draft.scroll.0.borrow().base_handle.bounds().bottom() - px(4.),
+                );
                 win.dispatch_event(down(start), cx);
                 win.dispatch_event(drag(point(start.x + px(12.), start.y)), cx);
                 win.dispatch_event(drag(edge), cx);
                 win.draw(cx).clear(cx);
-            })?;
+                Ok(())
+            })??;
             let start = Instant::now();
             loop {
                 cx.background_executor()
@@ -349,7 +366,15 @@ fn compact_rule_moves_in_every_language() -> Result<()> {
                 let (offset, max) = cx.update_window(handle, |root, win, cx| {
                     win.draw(cx).clear(cx);
                     let view = root.downcast::<Studio>().unwrap();
-                    let scroll = &view.read(cx).builder.as_ref().unwrap().scroll;
+                    let scroll = &view
+                        .read(cx)
+                        .builder
+                        .as_ref()
+                        .unwrap()
+                        .scroll
+                        .0
+                        .borrow()
+                        .base_handle;
                     (-scroll.offset().y, scroll.max_offset().y)
                 })?;
                 if max > px(0.) && offset >= max {
@@ -363,7 +388,7 @@ fn compact_rule_moves_in_every_language() -> Result<()> {
             cx.update_window(handle, |root, win, cx| -> Result<()> {
                 let view = root.downcast::<Studio>().unwrap();
                 let draft = view.read(cx).builder.as_ref().unwrap();
-                let end = at(draft, draft.rows().len() - 1, 26.);
+                let end = at(draft, draft.rows().len() - 1, 26.)?;
                 win.dispatch_event(drag(end), cx);
                 win.draw(cx).clear(cx);
                 win.dispatch_event(up(end), cx);
@@ -376,7 +401,7 @@ fn compact_rule_moves_in_every_language() -> Result<()> {
                     "{}",
                     draft.root.source()?
                 );
-                ensure!(draft.scroll.bottom_item() == draft.rows().len() - 1);
+                ensure!(draft.scroll.is_scrolled_to_end() == Some(true));
                 Ok(())
             })??;
             Ok(())

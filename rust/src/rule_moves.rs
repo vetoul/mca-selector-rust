@@ -101,39 +101,54 @@ impl Builder {
         next.source()?;
         self.root = next;
         self.path = path;
-        if let Some(i) = self.rows().iter().position(|(path, _)| *path == self.path) {
-            self.scroll.scroll_to_item(i);
+        let rows = self.lines();
+        if !fits(rows.len())
+            && let Some(i) = rows.iter().position(|row| row.active)
+        {
+            self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
         }
         Ok(())
     }
 }
 
-struct DragRule {
-    revision: Weak<()>,
+// The handle and all row geometry are in logical pixels. Include the gap
+// in the stride so hit testing and virtual scrolling stay aligned.
+const HEIGHT: f32 = 36.;
+const GAP: f32 = 4.;
+const STRIDE: f32 = HEIGHT + GAP;
+const VIEW_HEIGHT: f32 = 220.;
+
+fn fits(count: usize) -> bool {
+    count as f32 * STRIDE - GAP <= VIEW_HEIGHT
+}
+
+#[derive(Default)]
+pub(super) struct Revision {
+    rows: std::cell::OnceCell<Rc<[Rc<Line>]>>,
+}
+
+struct Line {
+    revision: Weak<Revision>,
     index: usize,
     path: Vec<Branch>,
     title: SharedString,
-}
-
-struct TargetRow {
-    revision: Weak<()>,
-    index: usize,
-    path: Vec<Branch>,
+    active: bool,
+    movable: bool,
     group: bool,
     scroll: ScrollHandle,
 }
 
-impl TargetRow {
-    fn insertion(&self, drag: &DragRule, win: &Window) -> Option<Move> {
+impl Line {
+    fn insertion(&self, drag: &Line, win: &Window) -> Option<Move> {
         if self.revision.strong_count() == 0
             || !self.revision.ptr_eq(&drag.revision)
             || self.path.starts_with(&drag.path)
         {
             return None;
         }
-        let bounds = self.scroll.bounds_for_item(self.index)?;
-        let y = win.mouse_position().y - self.scroll.offset().y - bounds.top();
-        let height = bounds.size.height;
+        let top = self.scroll.bounds().top() + px(STRIDE * self.index as f32);
+        let y = win.mouse_position().y - self.scroll.offset().y - top;
+        let height = px(HEIGHT);
         let place = if self.group && y >= height * 0.25 && y < height * 0.75 {
             Place::Inside
         } else if y < height * 0.5 {
@@ -156,7 +171,7 @@ struct Badge {
 
 impl Badge {
     fn start(
-        drag: &DragRule,
+        drag: &Line,
         offset: Point<Pixels>,
         scroll: ScrollHandle,
         win: &Window,
@@ -273,79 +288,118 @@ fn grip() -> impl IntoElement {
 }
 
 impl Builder {
-    pub(super) fn tree(&self, cx: &mut Context<Studio>) -> impl IntoElement + use<> {
-        let mut tree = div()
-            .id("rule-list")
-            .flex()
-            .flex_col()
-            .gap_1()
-            .max_h(px(220.))
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll);
-        for (index, (path, rule)) in self.rows().into_iter().enumerate() {
-            let active = path == self.path;
-            let title = summary(rule);
-            let movable = path
-                .split_last()
-                .is_some_and(|(_, parent)| Join::of(self.node(parent)).is_some());
-            let target = Rc::new(TargetRow {
-                revision: Rc::downgrade(&self.revision),
-                index,
-                path,
-                group: !matches!(rule, Rule::Check(..)),
-                scroll: self.scroll.clone(),
-            });
+    fn lines(&self) -> Rc<[Rc<Line>]> {
+        self.revision
+            .rows
+            .get_or_init(|| {
+                self.rows()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (path, rule))| {
+                        let movable = path
+                            .split_last()
+                            .is_some_and(|(_, parent)| Join::of(self.node(parent)).is_some());
+                        Rc::new(Line {
+                            revision: Rc::downgrade(&self.revision),
+                            index,
+                            active: path == self.path,
+                            path,
+                            title: summary(rule),
+                            movable,
+                            group: !matches!(rule, Rule::Check(..)),
+                            scroll: self.scroll.0.borrow().base_handle.clone(),
+                        })
+                    })
+                    .collect()
+            })
+            .clone()
+    }
+
+    pub(super) fn tree(&self, cx: &mut Context<Studio>) -> AnyElement {
+        let rows = self.lines();
+        let count = rows.len();
+        let edit = Rc::new(cx.listener(move |studio, &edit: &Edit, win, cx| {
+            if studio.builder.as_ref().is_some_and(|b| b.picker.is_none()) {
+                studio.act(Action::Rules(edit), win, cx)
+            }
+        }));
+        let render = move |index: usize| {
+            let target = rows[index].clone();
+            let active = target.active;
             let cue = target.clone();
-            tree = tree.child(
-                row()
-                    .id(("rule", index))
-                    .ml(px(10. * target.path.len().min(8) as f32))
-                    .h(px(36.))
-                    .flex_none()
-                    .px_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(rgb(if active { 0x1e4648 } else { BASE }))
-                    .text_color(rgb(if active { ACCENT } else { FG }))
-                    .text_size(px(12.))
-                    .hover(|d| d.bg(rgb(0x324657)))
-                    .when(movable, |d| {
-                        let scroll = self.scroll.clone();
-                        d.child(grip()).cursor(CursorStyle::OpenHand).on_drag(
-                            DragRule {
-                                index,
-                                path: target.path.clone(),
-                                revision: target.revision.clone(),
-                                title: title.clone(),
-                            },
-                            move |drag, offset, win, cx| {
-                                cx.new(|cx| Badge::start(drag, offset, scroll.clone(), win, cx))
-                            },
-                        )
-                    })
-                    .child(div().flex_1().min_w_0().truncate().child(title))
-                    .drag_over::<DragRule>(move |style, drag, win, _| {
-                        match cue.insertion(drag, win).map(|m| m.place) {
-                            Some(Place::Before) => style.border_t_2().border_color(rgb(ACCENT)),
-                            Some(Place::After) => style.border_b_2().border_color(rgb(ACCENT)),
-                            Some(Place::Inside) => {
-                                style.bg(rgb(0x285d5b)).border_1().border_color(rgb(ACCENT))
-                            }
-                            None => style,
+            let drop_rule = edit.clone();
+            let select = edit.clone();
+            let revision = target.revision.clone();
+            row()
+                .id(("rule", index))
+                .ml(px(10. * target.path.len().min(8) as f32))
+                .h(px(HEIGHT))
+                .px_2()
+                .rounded_md()
+                .cursor_pointer()
+                .bg(rgb(if active { 0x1e4648 } else { BASE }))
+                .text_color(rgb(if active { ACCENT } else { FG }))
+                .text_size(px(12.))
+                .hover(|d| d.bg(rgb(0x324657)))
+                .when(target.movable, |d| {
+                    d.child(grip()).cursor(CursorStyle::OpenHand).on_drag(
+                        target.clone(),
+                        |drag, offset, win, cx| {
+                            cx.new(|cx| Badge::start(drag, offset, drag.scroll.clone(), win, cx))
+                        },
+                    )
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(target.title.clone()),
+                )
+                .drag_over::<Rc<Line>>(move |style, drag, win, _| {
+                    match cue.insertion(drag, win).map(|m| m.place) {
+                        Some(Place::Before) => style.border_t_2().border_color(rgb(ACCENT)),
+                        Some(Place::After) => style.border_b_2().border_color(rgb(ACCENT)),
+                        Some(Place::Inside) => {
+                            style.bg(rgb(0x285d5b)).border_1().border_color(rgb(ACCENT))
                         }
-                    })
-                    .on_drop(cx.listener(move |studio, drag: &DragRule, win, cx| {
-                        if let Some(action) = target.insertion(drag, win)
-                            && studio.builder.as_ref().is_some_and(|b| b.picker.is_none())
-                        {
-                            studio.act(Action::Rules(Edit::Move(action)), win, cx)
-                        }
-                    }))
-                    .on_click(cx.listener(move |studio, _, win, cx| {
-                        studio.act(Action::Rules(Edit::Select(index)), win, cx)
-                    })),
-            );
+                        None => style,
+                    }
+                })
+                .on_drop(move |drag: &Rc<Line>, win, cx| {
+                    if let Some(action) = target.insertion(drag, win) {
+                        drop_rule(&Edit::Move(action), win, cx);
+                    }
+                })
+                .on_click(move |_, win, cx| {
+                    if revision.strong_count() > 0 {
+                        select(&Edit::Select(index), win, cx);
+                    }
+                })
+        };
+        // A fully visible list does not need a second measurement pass.
+        if fits(count) {
+            div()
+                .id("rule-list")
+                .flex()
+                .flex_col()
+                .gap(px(GAP))
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll.0.borrow().base_handle)
+                .flex_none()
+                .children((0..count).map(render))
+                .into_any_element()
+        } else {
+            uniform_list("rule-list", count, move |range, _, _| {
+                range
+                    .map(|i| div().h(px(STRIDE)).child(render(i)))
+                    .collect()
+            })
+            .track_scroll(&self.scroll)
+            .w_full()
+            .flex_none()
+            .h(px(VIEW_HEIGHT))
+            .into_any_element()
         }
-        tree
     }
 }
