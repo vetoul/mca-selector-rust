@@ -78,7 +78,7 @@ impl Banner {
         NAMES[usize::from(self.base)][usize::from(self.wall)]
     }
 
-    pub(super) fn alias(self) -> &'static str {
+    pub(crate) fn alias(self) -> &'static str {
         if self.wall {
             "wall_banner"
         } else {

@@ -208,9 +208,9 @@ pub(super) fn resolve(
                 (1 << bit, flag(value)? << bit)
             }
             (50 | 75 | 76, "facing") if meta != 5 => (15, 1 + index(&WALL_FACES, value)?),
-            (51 | 81 | 83, "age") | (55 | 147 | 148 | 151 | 178, "power") | (63, "rotation") => {
-                (15, number(value, 0, 15)?)
-            }
+            (51 | 81 | 83, "age")
+            | (55 | 147 | 148 | 151 | 178, "power")
+            | (63 | 176, "rotation") => (15, number(value, 0, 15)?),
             (id, name) if crate::legacy::STAIR_IDS.contains(&id) => {
                 if meta & 8 != 0 {
                     return None;
@@ -221,7 +221,7 @@ pub(super) fn resolve(
                     _ => return None,
                 }
             }
-            (54 | 61 | 62 | 65 | 68 | 130 | 146, "facing") => (15, 2 + index(&SIDES, value)?),
+            (54 | 61 | 62 | 65 | 68 | 130 | 146 | 177, "facing") => (15, 2 + index(&SIDES, value)?),
             (59 | 104 | 105 | 141 | 142, "age") | (60, "moisture") => (7, number(value, 0, 7)?),
             (115 | 207 | 212, "age") | (118, "level") => (3, number(value, 0, 3)?),
             (200, "age") => (15, number(value, 0, 5)?),

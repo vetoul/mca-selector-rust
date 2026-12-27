@@ -100,9 +100,16 @@ def client_registry(jar, classpath):
             ["java", "-Djava.awt.headless=true", f"-Dlog4j2.configurationFile={config.as_uri()}",
              "-cp", cp, helper], cwd=tmp, timeout=60, encoding="utf8")
     names, defaults, opacity, stored = {}, {}, {}, set()
+    banners = {}
     states = 0
     for line in text.splitlines():
-        if line.startswith("BLOCK "):
+        if line.startswith("BANNER "):
+            _, code, state = line.split()
+            name, prop = state.removeprefix("minecraft:").removesuffix("]").split("[")
+            key, value = prop.split("=")
+            assert int(code) not in banners
+            banners[int(code)] = f"{{Name:{name},Properties:{{{key}:'{value}'}}}}"
+        elif line.startswith("BLOCK "):
             _, number, key, meta, light, count, mask = line.split()
             assert key.startswith("minecraft:") and int(number) not in names
             names[int(number)] = key.removeprefix("minecraft:")
@@ -115,7 +122,8 @@ def client_registry(jar, classpath):
     assert len(set(names.values())) == 254
     assert states == 5485
     assert len(stored) == 1674
-    return names, defaults, opacity, stored
+    assert len(banners) == 20
+    return names, defaults, opacity, stored, banners
 
 
 def check_light_heights(exe, defaults, opacity):
@@ -374,13 +382,13 @@ def property_targets(path):
     allow([34], "facing type")
     allow([43, 44, 125, 126, 181, 182, 204, 205], "type")
     allow([46], "unstable")
-    allow([50, 54, 65, 68, 86, 91, 130, 145, 146, 198, *range(219, 251)], "facing")
+    allow([50, 54, 65, 68, 86, 91, 130, 145, 146, 177, 198, *range(219, 251)], "facing")
     allow([51, 59, 81, 83, 104, 105, 115, 141, 142, 200, 207, 212], "age")
     allow([53, 67, 108, 109, 114, 128, 134, 135, 136, 156, 163, 164, 180, 203], "facing half")
     allow([55, 147, 148], "power")
     allow([60], "moisture")
     allow([61, 62, 75, 76], "facing lit")
-    allow([63], "rotation")
+    allow([63, 176], "rotation")
     allow([66], "shape")
     allow([69, 77, 143], "face facing powered")
     allow([70, 72], "powered")
@@ -424,7 +432,7 @@ def property_targets(path):
         rule = "{Name:" + name + ",Properties:{" + ",".join(values) + "}}"
         code = block * 16 + meta
         targets[rule] = min(code, targets.get(rule, code))
-    assert len(targets) == 1213 and len({state // 16 for state in targets.values()}) == 148
+    assert len(targets) == 1233 and len({state // 16 for state in targets.values()}) == 150
     return sorted(targets.items())
 
 
@@ -505,7 +513,9 @@ def check_original(exe, mapping, blocks, client, classpath, explicit):
     names = {b["id"]: b["name"] for b in original}
     names.update({227: "silver_shulker_box", 243: "silver_glazed_terracotta"})
     if client:
-        game, defaults, opacity, stored = client_registry(client, classpath)
+        game, defaults, opacity, stored, banners = client_registry(client, classpath)
+        assert banners == {code: rule for rule, code in explicit if code >> 4 in (176, 177)}
+        print("Matched 16 standing rotations and four wall directions to the client registry")
         assert game == names, game.items() ^ names.items()
         assert all(state in stored for _, state in explicit)
         print("Matched 254 block names and checked explicit targets against 1,674 stored states")
