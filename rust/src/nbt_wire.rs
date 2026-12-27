@@ -214,24 +214,36 @@ impl<'a, S: StringSink> Walk<'a, S> {
         }
     }
 
-    // Most block palette entries consist of a single string. Consume the
-    // entire compound only when both lengths and the end tag are present.
-    // Leave entries with properties or truncated fields to the usual walk.
-    fn skip_string_compound(&mut self) -> bool {
-        const STRING: u8 = Tag::String as u8;
-        let [STRING, hi, lo, rest @ ..] = self.bytes else {
-            return false;
+    // A palette entry or scheduled tick often contains several scalars.
+    // Leave the cursor at the first container, array or incomplete field
+    // so the ordinary walk handles it with its usual checks and errors.
+    fn skip_scalar_compound(&mut self) -> bool {
+        while let Some(rest) = Self::after_named_scalar(self.bytes) {
+            self.bytes = rest;
+        }
+        if let [0, rest @ ..] = self.bytes {
+            self.bytes = rest;
+            return true;
+        }
+        false
+    }
+
+    #[inline]
+    fn after_named_scalar(bytes: &[u8]) -> Option<&[u8]> {
+        let ([id, hi, lo], rest) = bytes.split_first_chunk()?;
+        let key = usize::from(u16::from_be_bytes([*hi, *lo]));
+        let n = match Tag::try_from(*id).ok()? {
+            Tag::Byte => 1,
+            Tag::Short => 2,
+            Tag::Int | Tag::Float => 4,
+            Tag::Long | Tag::Double => 8,
+            Tag::String => {
+                let len = rest.get(key..)?.first_chunk()?;
+                2 + usize::from(u16::from_be_bytes(*len))
+            }
+            _ => return None,
         };
-        let key_len = usize::from(u16::from_be_bytes([*hi, *lo]));
-        let Some([hi, lo, rest @ ..]) = rest.get(key_len..) else {
-            return false;
-        };
-        let value_len = usize::from(u16::from_be_bytes([*hi, *lo]));
-        let Some([0, rest @ ..]) = rest.get(value_len..) else {
-            return false;
-        };
-        self.bytes = rest;
-        true
+        rest.get(key + n..)
     }
 
     fn containers<const TRACK: bool>(
@@ -241,12 +253,14 @@ impl<'a, S: StringSink> Walk<'a, S> {
         depth: usize,
         found: &mut impl FnMut(&[Step<'a>], Tag, usize, usize) -> Result<()>,
     ) -> Result<()> {
-        // The string counts as one more nesting level than its compound.
-        let skip_strings = !TRACK && !S::OBSERVE && !self.check_strings && depth < MAX_DEPTH;
+        // Each scalar counts as one more nesting level than its compound.
+        let skip_scalars = !TRACK && !S::OBSERVE && !self.check_strings && depth < MAX_DEPTH;
         for _ in 0..count {
             match kind {
-                Tag::Compound if skip_strings && self.skip_string_compound() => continue,
                 Tag::Compound => loop {
+                    if skip_scalars && self.skip_scalar_compound() {
+                        break;
+                    }
                     let next = self.tag()?;
                     if next == Tag::End {
                         break;
@@ -422,12 +436,26 @@ mod tests {
     }
 
     #[test]
-    fn skipped_palette_entries_match_the_tracked_walk() -> Result<()> {
-        // A plain entry, one with an additional compound, and an entry
-        // with empty strings. The following field belongs to the parent.
+    fn skipped_scalar_runs_and_palette_entries_match_the_tracked_walk() {
+        // Three palette entries, including a nested compound and empty strings.
         let mut bytes = b"\x08\0\x04Name\0\x0dminecraft:air\0".to_vec();
         bytes.extend(b"\x08\0\x04Name\0\x04test\x0a\0\x0aProperties\x08\0\x01a\0\x01b\0\0");
         bytes.extend([8, 0, 0, 0, 0, 0]);
+        // Mixed numeric fields, an array, then another scalar run. The
+        // byte after the compound belongs to the parent.
+        for (tag, width) in [
+            (Tag::Byte, 1),
+            (Tag::Short, 2),
+            (Tag::Int, 4),
+            (Tag::Long, 8),
+            (Tag::Float, 4),
+            (Tag::Double, 8),
+        ] {
+            bytes.extend([tag as u8, 0, 1, b'a' + tag as u8]);
+            bytes.extend(&[0xff; 8][..width]);
+        }
+        bytes.extend([Tag::IntArray as u8, 0, 1, b'A', 0, 0, 0, 1, 0, 0, 0, 7]);
+        bytes.extend(b"\x08\0\x01i\0\x0fminecraft:water\x03\0\x01x\0\0\0\x09\0");
         let end = bytes.len();
         bytes.extend([1, 0, 0, 42, 0]);
         let walk = |data: &[u8], track: bool, check_strings: bool| {
@@ -438,25 +466,48 @@ mod tests {
                 strings: (),
             };
             if track {
-                input.visit(Tag::Compound, 3, &mut |_, _, _, _| Ok(()))
+                input.visit(Tag::Compound, 4, &mut |_, _, _, _| Ok(()))
             } else {
-                input.skip_values(Tag::Compound, 3)
+                input.skip_values(Tag::Compound, 4)
             }
             .map(|()| data.len() - input.bytes.len())
+            .map_err(|err| err.to_string())
         };
         for check in [false, true] {
-            assert_eq!(walk(&bytes, false, check)?, end);
+            assert_eq!(walk(&bytes, false, check), Ok(end));
             for i in 0..end {
-                assert!(walk(&bytes[..i], false, check).is_err(), "truncated at {i}");
+                let truncated = walk(&bytes[..i], false, check);
+                assert!(truncated.is_err(), "truncated at {i}");
+                assert_eq!(truncated, walk(&bytes[..i], true, check));
                 let mut changed = bytes.clone();
-                changed[i] = 0xff;
-                assert_eq!(
-                    walk(&changed, false, check).ok(),
-                    walk(&changed, true, check).ok(),
-                    "byte {i}, check_strings={check}"
-                );
+                for value in [0, 1, 8, 9, 10, 12, 13, 0xff] {
+                    changed[i] = value;
+                    assert_eq!(
+                        walk(&changed, false, check),
+                        walk(&changed, true, check),
+                        "byte {i} set to {value}, check_strings={check}"
+                    );
+                }
             }
         }
+    }
+
+    #[test]
+    fn skipped_string_lengths_can_both_reach_the_unsigned_limit() -> Result<()> {
+        let mut data = vec![Tag::String as u8];
+        for _ in 0..2 {
+            data.extend(u16::MAX.to_be_bytes());
+            data.extend(std::iter::repeat_n(b'x', usize::from(u16::MAX)));
+        }
+        data.extend([0, 42]);
+        let mut input = Walk {
+            bytes: &data,
+            path: Vec::new(),
+            check_strings: false,
+            strings: (),
+        };
+        input.skip_value(Tag::Compound)?;
+        assert_eq!(input.bytes, &[42]);
         Ok(())
     }
 
