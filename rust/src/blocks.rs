@@ -308,13 +308,14 @@ impl NumericRules {
     /// state check because the Add nibble can change the block ID.
     fn may_match(&self, blocks: &[i8], tiles: &Tiles) -> bool {
         let bytes = bytemuck::cast_slice(blocks);
-        let found = match &*self.source_ids {
-            [] => false,
-            [a] => memchr::memchr(*a, bytes).is_some(),
-            [a, b] => memchr::memchr2(*a, *b, bytes).is_some(),
-            [a, b, c] => memchr::memchr3(*a, *b, *c, bytes).is_some(),
-            _ => true,
-        };
+        // Search up to three IDs per pass. A fourth source used to force
+        // a full metadata decode even in sections containing only air.
+        let found = self.source_ids.chunks(3).any(|group| match *group {
+            [a, b, c] => memchr::memchr3(a, b, c, bytes).is_some(),
+            [a, b] => memchr::memchr2(a, b, bytes).is_some(),
+            [a] => memchr::memchr(a, bytes).is_some(),
+            _ => unreachable!("groups of one to three source IDs"),
+        });
         // Some names exist only on block entities or implicit red beds.
         found || (!self.by_name.is_empty() && tiles.in_section(blocks))
     }
@@ -1301,6 +1302,27 @@ mod tests {
             // nibbles on the two sides of the same metadata byte.
             for add in std::iter::once(None).chain((0..=255).map(Some)) {
                 assert_eq!(check(&edit, add)?, check(&general, add)?, "{add:?}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn numeric_prefilter_checks_every_group_and_falls_back_to_tiles() -> Result<()> {
+        let old = Tiles::read(&Tags::new(), 100)?;
+        let mut clauses = vec!["red_bed=stone".to_owned()];
+        // Each ore contributes one low ID. Exercise every remainder,
+        // including a signed byte above 127 and a tile-only source.
+        for ore in ["gold", "iron", "coal", "lapis", "diamond", "emerald"] {
+            clauses.push(format!("{ore}_ore=stone"));
+            let edit = Replacements::parse(&clauses.join(","))?;
+            let rules = edit.numeric_rules()?;
+            assert_eq!(rules.source_ids.len(), clauses.len() - 1);
+            let mut blocks = [0i8; 4096];
+            assert!(!rules.may_match(&blocks, &old));
+            for id in rules.source_ids.iter().copied().chain([26]) {
+                blocks[4095] = id as i8;
+                assert!(rules.may_match(&blocks, &old), "{ore} / {id}");
             }
         }
         Ok(())
