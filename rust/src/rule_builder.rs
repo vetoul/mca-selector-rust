@@ -138,7 +138,7 @@ impl Builder {
     }
     pub(super) fn value_mut(&mut self) -> &mut String {
         self.begin_value();
-        self.revision = Rc::default();
+        self.editing_value();
         self.pending_path = None;
         let Rule::Check(_, _, value) = at_mut(&mut self.root, &self.path) else {
             unreachable!("only conditions have a text input")

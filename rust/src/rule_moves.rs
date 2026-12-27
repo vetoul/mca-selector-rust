@@ -139,13 +139,17 @@ fn fits(count: usize) -> bool {
     count as f32 * STRIDE - GAP <= VIEW_HEIGHT
 }
 
+type Rows = Rc<[Rc<Line>]>;
+
 #[derive(Default)]
 pub(super) struct Revision {
-    rows: std::cell::OnceCell<Rc<[Rc<Line>]>>,
+    rows: std::cell::OnceCell<Rows>,
+    // Several native input events can arrive before the next paint.
+    previous: std::cell::Cell<Option<Rows>>,
 }
 
+#[derive(Clone)]
 struct Line {
-    revision: Weak<Revision>,
     index: usize,
     path: Vec<Branch>,
     title: SharedString,
@@ -155,18 +159,27 @@ struct Line {
     scroll: ScrollHandle,
 }
 
-impl Line {
-    fn insertion(&self, drag: &Line, win: &Window) -> Option<Move> {
+// Input handlers remain specific to a revision, even when two frames
+// share the same immutable row data.
+#[derive(Clone)]
+struct Handle {
+    revision: Weak<Revision>,
+    line: Rc<Line>,
+}
+
+impl Handle {
+    fn insertion(&self, drag: &Handle, win: &Window) -> Option<Move> {
         if self.revision.strong_count() == 0
             || !self.revision.ptr_eq(&drag.revision)
-            || self.path.starts_with(&drag.path)
+            || self.line.path.starts_with(&drag.line.path)
         {
             return None;
         }
-        let top = self.scroll.bounds().top() + px(STRIDE * self.index as f32);
-        let y = win.mouse_position().y - self.scroll.offset().y - top;
+        let row = &self.line;
+        let top = row.scroll.bounds().top() + px(STRIDE * row.index as f32);
+        let y = win.mouse_position().y - row.scroll.offset().y - top;
         let height = px(HEIGHT);
-        let place = if self.group && y >= height * 0.25 && y < height * 0.75 {
+        let place = if row.group && y >= height * 0.25 && y < height * 0.75 {
             Place::Inside
         } else if y < height * 0.5 {
             Place::Before
@@ -174,8 +187,8 @@ impl Line {
             Place::After
         };
         Some(Move {
-            from: drag.index,
-            to: self.index,
+            from: drag.line.index,
+            to: row.index,
             place,
         })
     }
@@ -188,7 +201,7 @@ struct Badge {
 
 impl Badge {
     fn start(
-        drag: &Line,
+        drag: &Handle,
         offset: Point<Pixels>,
         scroll: ScrollHandle,
         win: &Window,
@@ -239,7 +252,7 @@ impl Badge {
         })
         .detach();
         Self {
-            title: drag.title.clone(),
+            title: drag.line.title.clone(),
             offset,
         }
     }
@@ -305,10 +318,33 @@ fn grip() -> impl IntoElement {
 }
 
 impl Builder {
-    fn lines(&self) -> Rc<[Rc<Line>]> {
+    pub(super) fn editing_value(&mut self) {
+        let previous = self
+            .revision
+            .rows
+            .get()
+            .cloned()
+            .or_else(|| self.revision.previous.take());
+        self.revision = Rc::new(Revision {
+            rows: Default::default(),
+            previous: std::cell::Cell::new(previous),
+        });
+    }
+
+    fn lines(&self) -> Rows {
         self.revision
             .rows
             .get_or_init(|| {
+                if let Some(mut rows) = self.revision.previous.take()
+                    && let Some(index) = rows.iter().position(|row| row.active)
+                {
+                    let title = summary(self.node(&self.path));
+                    if rows[index].title != title {
+                        let lines = Rc::make_mut(&mut rows);
+                        Rc::make_mut(&mut lines[index]).title = title;
+                    }
+                    return rows;
+                }
                 self.rows()
                     .into_iter()
                     .enumerate()
@@ -317,7 +353,6 @@ impl Builder {
                             .split_last()
                             .is_some_and(|(_, parent)| Join::of(self.node(parent)).is_some());
                         Rc::new(Line {
-                            revision: Rc::downgrade(&self.revision),
                             index,
                             active: path == self.path,
                             path,
@@ -340,16 +375,21 @@ impl Builder {
                 studio.act(Action::Rules(edit), win, cx)
             }
         }));
+        let current = Rc::downgrade(&self.revision);
         let render = move |index: usize| {
-            let target = rows[index].clone();
-            let active = target.active;
+            let line = &rows[index];
+            let target = Handle {
+                revision: current.clone(),
+                line: line.clone(),
+            };
+            let active = line.active;
             let cue = target.clone();
             let drop_rule = edit.clone();
             let select = edit.clone();
             let revision = target.revision.clone();
             row()
                 .id(("rule", index))
-                .ml(px(10. * target.path.len().min(8) as f32))
+                .ml(px(10. * line.path.len().min(8) as f32))
                 .h(px(HEIGHT))
                 .px_2()
                 .rounded_md()
@@ -358,11 +398,13 @@ impl Builder {
                 .text_color(rgb(if active { ACCENT } else { FG }))
                 .text_size(px(12.))
                 .hover(|d| d.bg(rgb(0x324657)))
-                .when(target.movable, |d| {
+                .when(line.movable, |d| {
                     d.child(grip()).cursor(CursorStyle::OpenHand).on_drag(
                         target.clone(),
                         |drag, offset, win, cx| {
-                            cx.new(|cx| Badge::start(drag, offset, drag.scroll.clone(), win, cx))
+                            cx.new(|cx| {
+                                Badge::start(drag, offset, drag.line.scroll.clone(), win, cx)
+                            })
                         },
                     )
                 })
@@ -371,9 +413,9 @@ impl Builder {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .child(target.title.clone()),
+                        .child(line.title.clone()),
                 )
-                .drag_over::<Rc<Line>>(move |style, drag, win, _| {
+                .drag_over::<Handle>(move |style, drag, win, _| {
                     match cue.insertion(drag, win).map(|m| m.place) {
                         Some(Place::Before) => style.border_t_2().border_color(rgb(ACCENT)),
                         Some(Place::After) => style.border_b_2().border_color(rgb(ACCENT)),
@@ -383,7 +425,7 @@ impl Builder {
                         None => style,
                     }
                 })
-                .on_drop(move |drag: &Rc<Line>, win, cx| {
+                .on_drop(move |drag: &Handle, win, cx| {
                     if let Some(action) = target.insertion(drag, win) {
                         drop_rule(&Edit::Move(action), win, cx);
                     }

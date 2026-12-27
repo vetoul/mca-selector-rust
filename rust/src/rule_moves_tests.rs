@@ -116,6 +116,29 @@ fn every_drop_preserves_all_conditions_or_rejects_the_whole_move() -> Result<()>
 }
 
 #[test]
+fn consecutive_value_edits_share_other_lines_but_invalidate_old_drag_handles() -> Result<()> {
+    let mut draft = Builder::open(QUERY)?;
+    draft.edit(Edit::Select(3))?;
+    let before = draft.lines();
+    let revision = Rc::downgrade(&draft.revision);
+    draft.value_mut().clear();
+    draft.value_mut().push('4');
+    draft.value_mut().push('2');
+    assert!(revision.upgrade().is_none());
+    let after = draft.lines();
+    assert_eq!(before[3].title.as_ref(), "zPos = 1");
+    assert_eq!(after[3].title.as_ref(), "zPos = 42");
+    for i in 0..after.len() {
+        assert_eq!(Rc::ptr_eq(&before[i], &after[i]), i != 3);
+    }
+    draft.edit(Edit::Undo)?;
+    assert_eq!(draft.lines()[3].title.as_ref(), "zPos = 1");
+    draft.edit(Edit::Redo)?;
+    assert_eq!(draft.lines()[3].title.as_ref(), "zPos = 42");
+    Ok(())
+}
+
+#[test]
 fn grouping_over_the_token_limit_is_atomic() -> Result<()> {
     let query = (0..128)
         .map(|i| format!("xPos = {i}"))
