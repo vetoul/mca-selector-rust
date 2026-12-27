@@ -1112,10 +1112,7 @@ impl Affected {
             let Value::Compound(t) = section else {
                 bail!("invalid POI section")
             };
-            if let Some(list) = t.get_mut("Records") {
-                let Value::List(records) = list else {
-                    bail!("invalid POI record list")
-                };
+            if let Some(records) = sections::poi_records(t)? {
                 moves.filter_poi(*y, records, |record| {
                     !matches!(get(record, "pos"),Some(Value::IntArray(p))
                         if p.len() == 3 && self.hit(chunk, p[0], p[1], p[2]))

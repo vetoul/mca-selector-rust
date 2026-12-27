@@ -438,23 +438,30 @@ impl Offset<'_> {
         Ok(())
     }
     fn poi(&self, t: &mut Tags) -> Result<()> {
-        if let Some(Value::Compound(sections)) = t.get_mut("Sections") {
-            for section in sections.values_mut() {
-                if let Value::Compound(tags) = section {
-                    ensure!(
-                        !matches!(tags.get("Records"), Some(Value::LongArray(_))),
-                        "packed POI layout is not supported for offsets"
-                    );
-                    each(tags, "Records", |record| {
-                        vec3(
-                            record
-                                .get_mut("pos")
-                                .context("missing point of interest position")?,
-                            self.blocks,
-                            self.dy,
-                        )
-                    })?;
-                }
+        let Some(sections) = t.get_mut("Sections") else {
+            return Ok(());
+        };
+        let Value::Compound(sections) = sections else {
+            bail!("invalid POI sections")
+        };
+        for section in sections.values_mut() {
+            let Value::Compound(tags) = section else {
+                bail!("invalid POI section")
+            };
+            let Some(records) = crate::sections::poi_records(tags)? else {
+                continue;
+            };
+            for record in records {
+                let Value::Compound(record) = record else {
+                    bail!("invalid POI entry")
+                };
+                vec3(
+                    record
+                        .get_mut("pos")
+                        .context("missing point of interest position")?,
+                    self.blocks,
+                    self.dy,
+                )?;
             }
         }
         Ok(())

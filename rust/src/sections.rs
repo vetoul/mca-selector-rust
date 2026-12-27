@@ -83,6 +83,20 @@ pub(crate) fn body(root: &mut Value) -> Result<&mut Tags> {
         Ok(t)
     }
 }
+
+// Like old empty entity lists, a POI section can use an empty long array
+// as a placeholder. Leave its tag type intact. A nonempty array might
+// encode positions that we cannot safely move or invalidate.
+pub(crate) fn poi_records(section: &mut Tags) -> Result<Option<&mut Vec<Value>>> {
+    match section.get_mut("Records") {
+        Some(Value::List(records)) => Ok(Some(records)),
+        None => Ok(None),
+        Some(Value::LongArray(words)) if words.is_empty() => Ok(None),
+        Some(Value::LongArray(_)) => bail!("cannot edit packed POI records"),
+        Some(_) => bail!("invalid POI record list"),
+    }
+}
+
 // A block replacement keeps the dimension and generation history intact.
 // A vertical cut or transfer can change both, so it discards all maps.
 pub(crate) fn invalidate_blocks(t: &mut Tags) {

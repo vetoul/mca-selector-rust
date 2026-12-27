@@ -687,6 +687,53 @@ fn replacement_updates_only_matching_coordinates_across_layers() -> Result<()> {
 }
 
 #[test]
+fn empty_poi_arrays_survive_relocation_and_block_changes() -> Result<()> {
+    use mca_selector::relocate::translate;
+    let temp = tempfile::tempdir()?;
+    let src = temp.path().join("in");
+    let dst = temp.path().join("out");
+    let terrain = nbt!({"DataVersion":3465,"xPos":-1,"zPos":0,
+        "sections":[{"Y":0i8,"block_states":{"palette":[{"Name":"minecraft:barrel"}]}}]});
+    let sites = |valid: i8, x: i32, z: i32| {
+        nbt!({"DataVersion":3465,"Sections":{
+            "0":{"Records":LongArray::new(vec![]),"Valid":valid,"extra":5},
+            "1":{"Records":[{"pos":[I;x,18,z],"type":"minecraft:home"}],"Valid":1i8}
+        }})
+    };
+    let before = sites(1, -15, 3);
+    let moved = translate(&fastnbt::to_bytes(&before)?, "poi", (-1, 0), (2, -3))?;
+    assert_eq!(fastnbt::from_bytes::<Value>(&moved)?, sites(1, 33, -45));
+    store(&src, "region", terrain)?;
+    store(&src, "poi", before.clone())?;
+    edit(&src, &dst, "ReplaceBlocks=barrel=stone")?;
+    assert_eq!(read(&dst, "poi")?, sites(0, -15, 3));
+    assert_eq!(read(&src, "poi")?, before);
+    Ok(())
+}
+
+#[test]
+fn unrecognized_poi_records_stop_relocation_and_block_changes() -> Result<()> {
+    use mca_selector::relocate::translate;
+    let temp = tempfile::tempdir()?;
+    for (name, records) in [("packed", nbt!([L; 12])), ("wrong-type", nbt!([I; 12]))] {
+        let dir = temp.path().join(name);
+        let src = dir.join("in");
+        let dst = dir.join("out");
+        let terrain = nbt!({"DataVersion":3465,"xPos":-1,"zPos":0,
+            "sections":[{"Y":0i8,"block_states":{"palette":[{"Name":"minecraft:barrel"}]}}]});
+        let sites = nbt!({"DataVersion":3465,"Sections":{"0":{"Records":records,"Valid":1i8}}});
+        assert!(translate(&fastnbt::to_bytes(&sites)?, "poi", (-1, 0), (2, -3)).is_err());
+        store(&src, "region", terrain.clone())?;
+        store(&src, "poi", sites.clone())?;
+        assert!(edit(&src, &dst, "ReplaceBlocks=barrel=stone").is_err());
+        assert!(!dst.exists());
+        assert_eq!(read(&src, "region")?, terrain);
+        assert_eq!(read(&src, "poi")?, sites);
+    }
+    Ok(())
+}
+
+#[test]
 fn village_claims_follow_the_point_of_interest_not_the_block_color() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let src = temp.path().join("world");
