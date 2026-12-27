@@ -6,6 +6,7 @@ libraries are used. No credentials, launcher profiles or saves are read.
 
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -29,6 +30,7 @@ import validate_shulkers as boxes
 import validate_command_modes as modes
 from validate_scripts import canonical, run
 from validate_transfers import START, put, terrain
+from validate_versions import fixture as chunk_fixture
 
 DATA_VERSIONS = {"26.3": 5023, "26.4": 5136, "26.4.1": 5141}
 CLIENT_SHA256 = {
@@ -80,7 +82,60 @@ def shulkers(version):
     return boxes.source(version, names), rules, before, after
 
 
+def numeric_banners(version):
+    """Check mount, orientation and dye conversion together across a game upgrade."""
+    # Before flattening, banner dye damage ran in reverse color order.
+    colors = boxes.COLORS[::-1]
+    sides = ("north", "south", "west", "east")
+
+    def banner(color, wall):
+        return colors[color] + ("_wall_banner" if wall else "_banner")
+
+    def properties(wall, meta):
+        return {"facing": sides[meta - 2]} if wall else {"rotation": str(meta)}
+
+    def array(data):
+        return nbt.ByteArray(memoryview(data).cast("b"))
+
+    before, after, rules = {}, {}, {}
+    sections, tiles = [], []
+    for y in range(16):
+        blocks, data = bytearray(4096), bytearray(2048)
+        for i in range(32):
+            x, z = i % 16, i // 16
+            wall = z == 1
+            old = 2 + (x + y) % 4 if wall else (x + y) % 16
+            blocks[i] = 177 if wall else 176
+            data[i // 2] |= old << (4 * (i % 2))
+
+            # Each color has both mounts. Turn every standing banner into
+            # a wall banner and vice versa while cycling to the next dye.
+            source = banner(x, wall)
+            target = banner((x + 1) % 16, not wall)
+            props = properties(not wall, x if wall else 2 + x % 4)
+            pos = (x, y * 16, z)
+            before[pos] = ("minecraft:" + source, properties(wall, old))
+            after[pos] = ("minecraft:" + target, props)
+            key, value = next(iter(props.items()))
+            rules[source] = f"{{Name:{target},Properties:{{{key}:'{value}'}}}}"
+            pattern = nbt.Compound(Pattern=nbt.String("br"), Color=nbt.Int(15 - y))
+            tiles.append(nbt.Compound(id=nbt.String("minecraft:banner"), Base=nbt.Int(x),
+                                      x=nbt.Int(x), y=nbt.Int(y * 16), z=nbt.Int(z),
+                                      CustomName=nbt.String(f"Tile {y}/{i}"), Patterns=nbt.List([pattern])))
+        sections.append(nbt.Compound(Y=nbt.Byte(y), Blocks=array(blocks), Data=array(data)))
+
+    body = nbt.Compound(xPos=nbt.Int(0), zPos=nbt.Int(0), TerrainPopulated=nbt.Byte(1),
+                        LightPopulated=nbt.Byte(1), HeightMap=nbt.IntArray([0] * 256),
+                        Biomes=array(bytearray([1] * 256)), Entities=nbt.List([]),
+                        Sections=nbt.List(sections), TileEntities=nbt.List(tiles))
+    buf = io.BytesIO()
+    nbt.File({"DataVersion": nbt.Int(version), "Level": body}).write(buf)
+    return chunk_fixture(buf.getvalue(), 0, 0), rules, before, after
+
+
 def mounted(version):
+    if version == 1343:
+        return numeric_banners(version)
     source, _, _, rules = mounts.source(version)
     before, after = {}, {}
     aliases = {"sign": "oak_sign", "wall_sign": "oak_wall_sign"}
@@ -904,7 +959,7 @@ def verify(args):
         samples += [generate(root, args.exe.resolve(), shulkers, v) for v in (1343, 2230, 2730, 3465)]
         samples += [generate(root, args.exe.resolve(), chests, v) for v in (1343, 1519, 1631, 2230, 2730, 3465, 4189)]
         samples += [generate(root, args.exe.resolve(), devices, v) for v in DEVICE_VERSIONS]
-        samples += [generate(root, args.exe.resolve(), mounted, v) for v in (1631, 2230, 2730, 3465)]
+        samples += [generate(root, args.exe.resolve(), mounted, v) for v in (1343, 1631, 2230, 2730, 3465)]
         samples += [generate(root, args.exe.resolve(), factory, v) for factory in (materials, doors)
                     for v in MATERIAL_VERSIONS if v <= DATA_VERSIONS[args.version]]
         for version in validate_air.VERSIONS:
