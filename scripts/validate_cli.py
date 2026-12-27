@@ -111,21 +111,26 @@ def check_activity(exe, scale, root):
     def check_stored_rows():
         db = cache / "tiles.sqlite"
         with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
-            activity, stages, versions, updates, total, largest = conn.execute(
-                "SELECT count(activity), count(status), count(data_version), count(last_update), "
-                "sum(length(activity) + length(status) + length(data_version) + length(last_update)), "
-                "max(max(length(activity), length(status), length(data_version), length(last_update))) "
+            activity, stages, versions, updates, lights, total, largest = conn.execute(
+                "SELECT count(activity), count(status), count(data_version), count(last_update), count(light), "
+                "sum(length(activity) + length(status) + length(data_version) + length(last_update) + length(light)), "
+                "max(max(length(activity), length(status), length(data_version), length(last_update), length(light))) "
                 "FROM coordinate_checks"
             ).fetchone()
-            assert activity == stages == versions == updates == 4096, (activity, stages, versions, updates)
+            assert activity == stages == versions == updates == lights == 4096, (activity, stages, versions, updates, lights)
             # Every fixture region is full and has one common version, stored
             # as a signed integer plus the 32-byte layout and payload digest.
             assert conn.execute("SELECT count(*) FROM coordinate_checks WHERE length(data_version)=36").fetchone()[0] == 4096
+            # Every chunk in the generated fixture lacks isLightOn. Its
+            # effective zero flag takes one byte after the layout digest.
+            assert conn.execute("SELECT count(*) FROM coordinate_checks WHERE length(light)=33").fetchone()[0] == 4096
             assert total <= 16 * 1024**2 and largest <= 4096, (total, largest)
 
     query("InhabitedTime < 1200", ticks < 1200, 0)
     check_stored_rows()
     query("InhabitedTime >= 11890", ticks >= 11890, 4096)
+    query("LightPopulated = 0", np.ones(ticks.shape, dtype=bool), 4096)
+    query("LightPopulated != 0", np.zeros(ticks.shape, dtype=bool), 4096)
     query("LastUpdate < 1234667", ticks < 100, 4096)
     query("LastUpdate >= 1246457 AND Status = full AND DataVersion = 3465", ticks >= 11890, 4096)
     # Every generated chunk uses the namespaced spelling. The shared
@@ -155,6 +160,7 @@ def check_activity(exe, scale, root):
     query("InhabitedTime < 1200", ticks < 1200, 4096)
     query("Status = full AND xPos >= -32 AND xPos < 68 AND zPos >= -32 AND zPos < 68", square(), 4096)
     query("DataVersion = 3465 AND " + coords, square(), 4096)
+    query("LightPopulated = 0 AND " + coords, square(), 4096)
     query("LastUpdate > 1234567 AND " + coords, square() & (ticks > 0), 4096)
     result = subprocess.run(
         [exe, "-m", "sum", "-d", "-w", scale, "--overlay-type", "LastUpdate",

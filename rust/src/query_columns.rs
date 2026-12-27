@@ -35,7 +35,7 @@ impl Kind {
         });
         let prefix = match self {
             // Older rows did not verify the overlay field layout.
-            Activity => Sha256::new().chain_update(b"inhabited-time-overlay-v2"),
+            Activity => Sha256::new().chain_update(b"inhabited-time-overlay-v3"),
             LastUpdate => Sha256::new().chain_update(b"last-update-overlay-deltas-v2"),
             Light => Sha256::new().chain_update(b"light-populated-v1"),
             Status => STATUS.clone(),
@@ -262,9 +262,35 @@ fn pack_versions(row: &Versions) -> Option<Box<[u8]>> {
     bounded_payload(bytes)
 }
 
+// Inhabited time can vary sharply around player builds, or grow nearly
+// uniformly across adjacent chunks. Use the smaller lossless encoding.
+const PLANES: u8 = 0;
+const DELTAS: u8 = 1;
+
+fn tagged_ticks(encoding: u8, bytes: &[u8]) -> Box<[u8]> {
+    let mut payload = Vec::with_capacity(bytes.len() + 1);
+    payload.push(encoding);
+    payload.extend_from_slice(bytes);
+    payload.into_boxed_slice()
+}
+
+fn pack_ticks(values: &Row) -> Option<Box<[u8]>> {
+    let planes = pack_planes(values);
+    // A small mostly constant row is already cheaper than a cache line.
+    let (encoding, bytes) = if planes.as_ref().is_none_or(|p| p.len() > 64)
+        && let Some(deltas) = pack_updates(values)
+        && planes.as_ref().is_none_or(|p| deltas.len() < p.len())
+    {
+        (DELTAS, deltas)
+    } else {
+        (PLANES, planes?)
+    };
+    (bytes.len() + 33 <= MAX_BLOB).then(|| tagged_ticks(encoding, &bytes))
+}
+
 // Put bytes of equal significance together. Even a busy region normally
 // has several completely zero planes. Preserve signed ticks exactly.
-fn pack_ticks(values: &Row) -> Option<Box<[u8]>> {
+fn pack_planes(values: &Row) -> Option<Box<[u8]>> {
     let mut planes = [0; size_of::<Row>()];
     for (i, value) in values.iter().enumerate() {
         for (plane, byte) in value.to_le_bytes().into_iter().enumerate() {
@@ -346,23 +372,60 @@ pub(super) struct Store {
     bytes: usize,
 }
 
-// Store one byte for uniform regions, otherwise one bit per absolute
-// slot. Occupancy and coordinate exceptions are checked separately.
+// Store a single byte for uniform regions. A sorted list of at most 63
+// slots beats the 128-byte bitmap. The high bit of its first slot marks
+// a list of zeros, so mostly lit terrain costs as little as mostly dark.
+const LIST_OF_ZEROS: u16 = 1 << 15;
+
 fn pack_light(ones: &Mask) -> Box<[u8]> {
-    if ones.is_empty() {
-        Box::new([0])
-    } else if *ones == Mask::FULL {
-        Box::new([1])
-    } else {
-        bytemuck::cast_slice(&ones.0).into()
+    let lit = ones.len() as usize;
+    let count = lit.min(SLOTS - lit);
+    if count == 0 {
+        return Box::new([u8::from(lit != 0)]);
     }
+    if count * size_of::<u16>() >= SLOTS / 8 {
+        return bytemuck::cast_slice(&ones.0).into();
+    }
+    let zeros = count != lit;
+    let slots = if zeros { ones.inverted() } else { *ones };
+    let mut bytes = Vec::with_capacity(count * size_of::<u16>());
+    let mut flag = if zeros { LIST_OF_ZEROS } else { 0 };
+    for i in slots.indices() {
+        bytes.extend_from_slice(&(flag | i as u16).to_le_bytes());
+        flag = 0;
+    }
+    bytes.into_boxed_slice()
 }
 
 fn unpack_light(payload: &[u8]) -> Option<Mask> {
     match payload {
         [0] => Some(Mask::default()),
         [1] => Some(Mask::FULL),
+        bytes if (2..SLOTS / 8).contains(&bytes.len()) => {
+            let (words, extra) = bytes.as_chunks::<2>();
+            if !extra.is_empty() {
+                return None;
+            }
+            let zeros = u16::from_le_bytes(words[0]) & LIST_OF_ZEROS != 0;
+            let mut slots = Mask::default();
+            let mut next = 0;
+            for (n, &word) in words.iter().enumerate() {
+                let value = u16::from_le_bytes(word);
+                let i = usize::from(if n == 0 {
+                    value & !LIST_OF_ZEROS
+                } else {
+                    value
+                });
+                if !(next..SLOTS).contains(&i) {
+                    return None;
+                }
+                slots.set(i, true);
+                next = i + 1;
+            }
+            Some(if zeros { slots.inverted() } else { slots })
+        }
         bytes if bytes.len() == SLOTS / 8 => {
+            // Initial cache writers also used bitmaps for rare flags.
             let mask = Mask(bytemuck::pod_read_unaligned(bytes));
             (!mask.is_empty() && mask != Mask::FULL).then_some(mask)
         }
@@ -405,14 +468,35 @@ impl Store {
         if blob.len() > MAX_BLOB || self.bytes + blob.len() > BUDGET {
             return;
         }
-        if let Some((digest, payload)) = blob.split_at_checked(32)
-            && !payload.is_empty()
-            && digest == kind.checksum(token, payload)
-            && (kind != Light || unpack_light(payload).is_some())
-        {
-            self.rows.insert((pos, kind), payload.into());
-            self.bytes += blob.len();
+        let Some((digest, payload)) = blob.split_at_checked(32) else {
+            return;
+        };
+        if payload.is_empty() {
+            return;
         }
+        let row = if digest == kind.checksum(token, payload) {
+            if kind == Light && unpack_light(payload).is_none() {
+                return;
+            }
+            payload.into()
+        } else if kind == Activity
+            && self.bytes + blob.len() < BUDGET
+            && digest
+                == Sha256::new()
+                    .chain_update(b"inhabited-time-overlay-v2")
+                    .chain_update(token)
+                    .chain_update(payload)
+                    .finalize()
+                    .as_slice()
+        {
+            // Earlier verified rows have no encoding byte. Keep them
+            // usable without rewriting the database on a read-only hit.
+            tagged_ticks(PLANES, payload)
+        } else {
+            return;
+        };
+        self.bytes += 32 + row.len();
+        self.rows.insert((pos, kind), row);
     }
 
     pub(super) fn remove(&mut self, pos: Region) {
@@ -485,7 +569,12 @@ impl Store {
     }
 
     pub(super) fn activity(&self, pos: Region) -> Option<Box<Row>> {
-        let payload = self.rows.get(&(pos, Activity))?;
+        let (&encoding, payload) = self.rows.get(&(pos, Activity))?.split_first()?;
+        match encoding {
+            DELTAS => return unpack_updates(payload),
+            PLANES => (),
+            _ => return None,
+        }
         let mut planes = [0; size_of::<Row>()];
         if decompress_into(payload, &mut planes).ok()? != planes.len() {
             return None;
@@ -529,6 +618,32 @@ mod tests {
             let mut store = Store::default();
             store.insert(pos, Light, b"one", &Light.bind(b"one", bytes));
             assert!(store.rows.is_empty());
+        }
+    }
+
+    #[test]
+    fn sparse_light_rows_round_trip_both_polarities_and_older_bitmaps() {
+        for count in 1..=64 {
+            let mut rare = Mask::default();
+            for n in 0..count {
+                rare.set((1023 + n * 31) % SLOTS, true);
+            }
+            for ones in [rare, rare.inverted()] {
+                let payload = pack_light(&ones);
+                assert_eq!(payload.len(), count * 2);
+                assert_eq!(unpack_light(&payload), Some(ones));
+                assert_eq!(unpack_light(bytemuck::cast_slice(&ones.0)), Some(ones));
+            }
+        }
+        for bytes in [
+            &[0, 4][..], // beyond slot 1023
+            &[255, 255],
+            &[0, 0, 1],
+            &[0, 0, 0, 0],
+            &[2, 128, 1, 0],
+            &[0, 0, 1, 128],
+        ] {
+            assert!(unpack_light(bytes).is_none());
         }
     }
 
@@ -613,7 +728,7 @@ mod tests {
         assert_eq!(*unpack_updates(&packed).unwrap(), row);
 
         // A blob signed for the older byte planes must be a cache miss.
-        let old = pack_ticks(&[0; SLOTS]).unwrap();
+        let old = pack_planes(&[0; SLOTS]).unwrap();
         let mut blob = Sha256::new()
             .chain_update(b"last-update-overlay-deltas-v1")
             .chain_update(b"stamp")
@@ -678,6 +793,73 @@ mod tests {
     }
 
     #[test]
+    fn activity_chooses_the_smaller_encoding_and_preserves_extreme_ticks() {
+        let pos = Region(-3, 1);
+        let mut smooth: Row = std::array::from_fn(|i| {
+            let x = (i % 32) as i64;
+            let z = (i / 32) as i64;
+            (193 * x + 317 * z) % 12000
+        });
+        smooth[1] = i64::MIN;
+        smooth[2] = i64::MAX;
+        // A noisy high byte compresses well in planes but gives wide
+        // differences across almost every neighboring pair.
+        let mut state = 123456789u64;
+        let mut abrupt: Row = std::array::from_fn(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state as i64) << 56
+        });
+        abrupt[1] = i64::MIN;
+        abrupt[2] = i64::MAX;
+        for (row, expected) in [([0; SLOTS], PLANES), (smooth, DELTAS), (abrupt, PLANES)] {
+            let payload = pack_ticks(&row).unwrap();
+            assert_eq!(payload[0], expected);
+            assert!(payload.len() <= pack_planes(&row).unwrap().len() + 1);
+            let mut store = Store::default();
+            let blob = Activity.bind(b"stamp", &payload);
+            store.insert(pos, Activity, b"stamp", &blob);
+            assert_eq!(*store.activity(pos).unwrap(), row);
+            store.remove(pos);
+            assert_eq!(store.bytes, 0);
+        }
+        let mut store = Store::default();
+        for bytes in [vec![DELTAS], vec![PLANES], vec![2, 0], vec![DELTAS, 0, 0]] {
+            store.insert(pos, Activity, b"stamp", &Activity.bind(b"stamp", &bytes));
+            assert!(store.activity(pos).is_none());
+            store.remove(pos);
+        }
+    }
+
+    #[test]
+    fn earlier_verified_activity_rows_remain_readable_within_the_shared_budget() {
+        let pos = Region(-1, 1);
+        let row: Row = std::array::from_fn(|i| (i as i64 - 512) << 32);
+        let bytes = pack_planes(&row).unwrap();
+        let mut blob = Sha256::new()
+            .chain_update(b"inhabited-time-overlay-v2")
+            .chain_update(b"stamp")
+            .chain_update(&bytes)
+            .finalize()
+            .to_vec();
+        blob.extend_from_slice(&bytes);
+        let mut store = Store::default();
+        store.insert(pos, Activity, b"wrong", &blob);
+        store.insert(pos, Activity, b"stamp", &blob[..blob.len() - 1]);
+        assert!(store.rows.is_empty());
+        store.bytes = BUDGET - blob.len();
+        store.insert(pos, Activity, b"stamp", &blob);
+        assert!(store.rows.is_empty());
+        store.bytes -= 1;
+        store.insert(pos, Activity, b"stamp", &blob);
+        assert_eq!(store.bytes, BUDGET);
+        assert_eq!(*store.activity(pos).unwrap(), row);
+        store.remove(pos);
+        assert_eq!(store.bytes, BUDGET - blob.len() - 1);
+    }
+
+    #[test]
     fn signed_ticks_are_bound_to_the_verified_layout_and_budget() {
         let pos = Region(2, -1);
         let mut values: Row = std::array::from_fn(|i| (i as i64 * 993) % 8571 - 3400);
@@ -697,9 +879,10 @@ mod tests {
         assert_eq!(store.bytes, BUDGET);
         assert_eq!(*store.activity(pos).unwrap(), values);
         for len in [0, 19, size_of::<Row>() - 1, size_of::<Row>() + 1] {
-            store
-                .rows
-                .insert((pos, Activity), compress(&vec![0; len]).into());
+            store.rows.insert(
+                (pos, Activity),
+                tagged_ticks(PLANES, &compress(&vec![0; len])),
+            );
             assert!(store.activity(pos).is_none());
         }
     }
