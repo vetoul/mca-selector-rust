@@ -249,7 +249,7 @@ pub(super) fn selection_message(before: u64, after: u64) -> String {
         "{}   ·   {sign}{} {}",
         tr("Selection updated"),
         formatted(delta),
-        tr(if delta == 1 { "chunk" } else { "chunks" })
+        ui_numbers::chunk_unit(delta)
     )
 }
 

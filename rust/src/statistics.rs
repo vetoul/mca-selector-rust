@@ -71,7 +71,7 @@ pub(super) fn summary(
                     "{}   ·   {} {}",
                     ui_language::metric_label(metric),
                     formatted(stats.count),
-                    tr(if stats.count == 1 { "chunk" } else { "chunks" })
+                    ui_numbers::chunk_unit(stats.count)
                 )),
         )
         .child(

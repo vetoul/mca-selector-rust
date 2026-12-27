@@ -93,7 +93,7 @@ fn source(clip: &jobs::Clipboard) -> Div {
         .file_name()
         .unwrap_or_default()
         .to_string_lossy();
-    let unit = tr(if clip.count == 1 { "chunk" } else { "chunks" });
+    let unit = ui_numbers::chunk_unit(clip.count);
     div()
         .text_size(px(13.))
         .truncate()

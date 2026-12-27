@@ -661,7 +661,7 @@ impl Studio {
                                 "{}   ·   {} {}",
                                 tr("Reload"),
                                 formatted(world.count),
-                                tr("chunks")
+                                ui_numbers::chunk_unit(world.count)
                             );
                             if let Some(history) = history {
                                 self.accept_history(history);

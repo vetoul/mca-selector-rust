@@ -8,6 +8,37 @@ fn locale() -> &'static str {
     LANGUAGES[ui_language::current()].code
 }
 
+// Integer cardinal forms used by the two map units, following Unicode CLDR.
+// https://www.unicode.org/cldr/charts/49/supplemental/language_plural_rules.html
+// The catalog supplies the singular and general plural. Four languages
+// also need a distinct form for small counts.
+fn units(n: u64) -> (&'static str, &'static str) {
+    let last = n % 10;
+    let few = (2..=4).contains(&last) && !(12..=14).contains(&(n % 100));
+    let singular = match locale() {
+        "cs_CZ" if (2..=4).contains(&n) => return ("chunky", "regiony"),
+        "pl_PL" if few => return ("chunki", "regiony"),
+        "ru_RU" if few => return ("чанка", "региона"),
+        "uk_UA" if few => return ("чанки", "регіони"),
+        "ru_RU" | "uk_UA" => last == 1 && n % 100 != 11,
+        "fr_FR" | "pt_BR" => n <= 1,
+        _ => n == 1,
+    };
+    if singular {
+        (ui_language::tr("chunk"), ui_language::tr("region"))
+    } else {
+        (ui_language::tr("chunks"), ui_language::tr("regions"))
+    }
+}
+
+pub(super) fn chunk_unit(n: u64) -> &'static str {
+    units(n).0
+}
+
+pub(super) fn region_unit(n: usize) -> &'static str {
+    units(n as u64).1
+}
+
 pub(super) fn formatted(n: u64) -> String {
     let group = match locale() {
         "de_DE" | "nl_NL" | "it_IT" | "pt_BR" | "tr_TR" | "es_ES" => '.',
@@ -82,6 +113,84 @@ impl Camera {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn integer_units_distinguish_small_counts_teens_and_large_totals() {
+        for (code, one, few, many) in [
+            (
+                "cs_CZ",
+                ("chunk", "region"),
+                ("chunky", "regiony"),
+                ("chunků", "regionů"),
+            ),
+            (
+                "pl_PL",
+                ("chunk", "region"),
+                ("chunki", "regiony"),
+                ("chunków", "regionów"),
+            ),
+            (
+                "ru_RU",
+                ("чанк", "регион"),
+                ("чанка", "региона"),
+                ("чанков", "регионов"),
+            ),
+            (
+                "uk_UA",
+                ("чанк", "регіон"),
+                ("чанки", "регіони"),
+                ("чанків", "регіонів"),
+            ),
+        ] {
+            ui_language::set(crate::language::index(code).unwrap());
+            assert_eq!(units(1), one);
+            for n in [2, 3, 4] {
+                assert_eq!(units(n), few, "{code} {n}");
+            }
+            for n in [0, 5, 10, 11, 12, 13, 14, 15, 111, 114, u64::MAX] {
+                assert_eq!(units(n), many, "{code} {n}");
+            }
+            for n in [21, 101, 1001] {
+                let expected = if matches!(code, "ru_RU" | "uk_UA") {
+                    one
+                } else {
+                    many
+                };
+                assert_eq!(units(n), expected, "{code} {n}");
+            }
+            for n in [22, 33, 104, 1_000_024] {
+                assert_eq!(
+                    units(n),
+                    if code == "cs_CZ" { many } else { few },
+                    "{code} {n}"
+                );
+            }
+        }
+        ui_language::set(0);
+    }
+
+    #[test]
+    fn selection_and_scan_labels_follow_the_active_language() {
+        use super::super::scan_status::region_progress;
+        for (index, lang) in LANGUAGES.iter().enumerate() {
+            ui_language::set(index);
+            let one = ui_language::tr("chunk");
+            let plural = ui_language::tr("chunks");
+            let zero = if matches!(lang.code, "fr_FR" | "pt_BR") {
+                one
+            } else {
+                plural
+            };
+            assert_eq!(chunk_unit(0), zero, "{}", lang.code);
+            assert_eq!(chunk_unit(1), one);
+            assert_eq!(chunk_unit(5), plural);
+        }
+        ui_language::set(crate::language::index("pl_PL").unwrap());
+        assert!(ui_language::selection_message(100, 78).ends_with("−22 chunki"));
+        assert!(region_progress("Opening world…", 1, 12).ends_with("1 / 12 regionów"));
+        assert!(region_progress("Opening world…", 12, 22).ends_with("12 / 22 regiony"));
+        ui_language::set(0);
+    }
 
     #[test]
     fn rounded_labels_never_hide_one_missing_or_selected_chunk() {

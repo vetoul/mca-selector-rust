@@ -182,10 +182,8 @@ fn help_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathBuf
             s.act(Action::All, window, cx);
         });
     })?;
-    for locale in [
-        "en_GB", "de_DE", "fr_FR", "ru_RU", "pt_BR", "uk_UA", "ja_JP",
-    ] {
-        let index = crate::language::index(locale)?;
+    for (index, lang) in crate::language::LANGUAGES.iter().enumerate() {
+        let locale = lang.code;
         cx.update_window(handle, |root, window, cx| -> Result<()> {
             let studio = root.downcast::<Studio>().unwrap();
             let selected = studio.read(cx).selected.clone();
@@ -206,6 +204,16 @@ fn help_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathBuf
             studio.update(cx, |s, cx| s.key(&key("escape"), window, cx));
             let after = studio.read(cx);
             ensure!(after.sidebar == Sidebar::Main && Arc::ptr_eq(&selected, &after.selected));
+            // With one region and 1,024 selected chunks the two panels use
+            // different units. Capture the counts after dismissing help.
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+            ensure!(studio.read(cx).count == 1024);
+            if let Some(dir) = &output {
+                window
+                    .render_to_image()?
+                    .save(dir.join(format!("counts-{locale}.png")))?;
+            }
             Ok(())
         })??;
     }

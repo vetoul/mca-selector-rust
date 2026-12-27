@@ -1,6 +1,6 @@
 //! Keep the active operation attached to its progress handle. The map
 //! status can change while a worker runs, e.g. after moving the camera.
-use super::{Studio, Update, formatted, tr};
+use super::{Studio, Update, formatted, tr, ui_numbers};
 use crate::jobs::Command;
 use mca_selector::query::Progress;
 use std::sync::Arc;
@@ -72,7 +72,7 @@ pub(super) fn region_progress(label: &str, done: usize, total: usize) -> String 
         tr(label),
         formatted(done as u64),
         formatted(total as u64),
-        tr(if total == 1 { "region" } else { "regions" })
+        ui_numbers::region_unit(total)
     )
 }
 

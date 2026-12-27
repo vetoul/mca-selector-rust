@@ -101,9 +101,9 @@ impl Studio {
                     .child(format!(
                         "{} {}   ·   {} {}",
                         formatted(regions as u64),
-                        tr(if regions == 1 { "region" } else { "regions" }),
+                        ui_numbers::region_unit(regions),
                         formatted(total),
-                        tr(if total == 1 { "chunk" } else { "chunks" })
+                        ui_numbers::chunk_unit(total)
                     )),
             )
             .child(divider())
@@ -123,11 +123,11 @@ impl Studio {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(formatted(self.count)),
                     )
-                    .child(div().text_color(rgb(MUTED)).child(tr(if self.count == 1 {
-                        "chunk"
-                    } else {
-                        "chunks"
-                    }))),
+                    .child(
+                        div()
+                            .text_color(rgb(MUTED))
+                            .child(ui_numbers::chunk_unit(self.count)),
+                    ),
             )
             .child(
                 div()
