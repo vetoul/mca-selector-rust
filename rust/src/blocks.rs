@@ -249,15 +249,25 @@ impl NumericRules {
                     return Some(DirectEdit::CheckProperties);
                 }
                 let next = rule.state?;
+                let compatible = tiles::remap_state(source, next);
                 if rule.variant.is_some()
                     || crate::legacy::plant_base(source)
-                    || tiles::remap_state(source, next).is_some()
+                    || (compatible.is_some() && rule.target.change != BlockChange::Compatible)
                 {
                     return None;
                 }
+                // Compatible pairs without container or neighbor work can
+                // keep the original record directly from the lookup table.
+                let next = if explicit {
+                    next
+                } else {
+                    compatible.unwrap_or(next)
+                };
                 Some(if source == next {
                     DirectEdit::Keep
-                } else if explicit && source >> 4 == next >> 4 {
+                } else if tiles::reserved_command_facing(next) {
+                    DirectEdit::CheckProperties
+                } else if compatible.is_some() || (explicit && source >> 4 == next >> 4) {
                     DirectEdit::RetainEntity(next)
                 } else {
                     DirectEdit::Replace(next)
@@ -683,6 +693,12 @@ impl Replacements {
             if next == state && target.tile.is_none() && variant.is_none() && stored.is_none() {
                 continue;
             }
+            // The legacy impulse filter also accepts reserved directions.
+            // An explicit facing can repair one, but never copy it to a new mode.
+            ensure!(
+                next == state || !tiles::reserved_command_facing(next),
+                NumericBlockError::Properties(target.name.clone())
+            );
             write(i, next);
             if let Some(tile) = &target.tile {
                 work.insert(tile, chunk, y, i)?;
@@ -1192,7 +1208,8 @@ mod tests {
         let mixed = format!(
             "{plain},repeater={{Name:repeater,Properties:{{delay:'3'}}}},\
              vine={{Name:vine,Properties:{{west:'true'}}}},\
-             redstone_lamp={{Name:redstone_lamp,Properties:{{lit:'false'}}}}"
+             redstone_lamp={{Name:redstone_lamp,Properties:{{lit:'false'}}}},\
+             chain_command_block=command_block,red_shulker_box=blue_shulker_box"
         );
         let check = |edit: &Replacements, add: Option<u8>| -> Result<_> {
             let Value::Compound(mut section) = nbt!({
@@ -1233,6 +1250,15 @@ mod tests {
 
     #[test]
     fn numeric_shortcuts_keep_context_dependent_edits() -> Result<()> {
+        let commands = Replacements::parse("command_block=chain_command_block")?;
+        let Some(DirectTable::WithProperties(table)) = &commands.numeric_rules()?.direct else {
+            panic!("command swaps should compile to direct edits");
+        };
+        assert_eq!(
+            table[137 * 16 + 13],
+            DirectEdit::RetainEntity(211 * 16 + 13)
+        );
+        assert_eq!(table[137 * 16 + 14], DirectEdit::CheckProperties);
         let stairs = Replacements::parse("oak_stairs={Name:oak_stairs,Properties:{half:top}}")?;
         let DirectTable::WithProperties(table) = stairs.numeric_rules()?.direct.as_ref().unwrap()
         else {

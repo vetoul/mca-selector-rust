@@ -67,6 +67,7 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BrushableBlockEntity;
 import net.minecraft.world.level.block.entity.CampfireBlockEntity;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
+import net.minecraft.world.level.block.entity.CommandBlockEntity;
 import net.minecraft.world.level.block.entity.CopperGolemStatueBlockEntity;
 import net.minecraft.world.level.block.entity.DispenserBlockEntity;
 import net.minecraft.world.level.block.entity.ShelfBlockEntity;
@@ -226,6 +227,11 @@ class VanillaCheck {
         switch (entity) {
             case ShulkerBoxBlockEntity box -> verifyInventory(box.getItem(2), pos);
             case ChestBlockEntity chest -> verifyInventory(chest.getItem(2), pos);
+            case CommandBlockEntity block -> {
+                var saved = block.getCommandBlock();
+                check(("fixture-" + x + "-" + y + "-\u96ea").equals(saved.getCommand()), pos);
+                check(saved.getSuccessCount() == x + 1 && !block.isAutomatic() && !block.isPowered(), pos);
+            }
             case DispenserBlockEntity device -> verifyInventory(device.getItem(2), pos);
             case AbstractFurnaceBlockEntity oven -> verifyInventory(oven.getItem(2), pos);
             case ShelfBlockEntity shelf -> verifyInventory(shelf.getItems().get(2), pos);
@@ -932,10 +938,11 @@ class VanillaCheck {
                 }
                 return;
             }
-            if (args.length > 1 && args[0].equals("--storage")) {
+            if (args.length > 1 && (args[0].equals("--storage") || args[0].equals("--command-modes"))) {
+                String prefix = args[0].equals("--storage") ? "storage-" : "commands-";
                 for (int i = 1; i < args.length; i++) {
-                    check(args[i].matches("storage-[0-9]{4}"), args[i]);
-                    test.verify(Path.of(args[i]), Integer.parseInt(args[i].substring(8)));
+                    check(args[i].matches(prefix + "[0-9]{4}"), args[i]);
+                    test.verify(Path.of(args[i]), Integer.parseInt(args[i].substring(prefix.length())));
                 }
                 return;
             }
@@ -997,7 +1004,7 @@ class VanillaCheck {
             test.verifyListeners(Path.of("shift"), new Vec3(93.5, 93.25, 74.75));
             System.out.println("Minecraft decoded copied and shifted memories, anger, listeners, impact positions, trades and trial spawners");
             for (String sample : args) {
-                check(sample.matches("(shulkers|chests|devices|storage|mounted|materials|air)-[0-9]{3,4}"), sample);
+                check(sample.matches("(shulkers|chests|devices|storage|commands|mounted|materials|air)-[0-9]{3,4}"), sample);
                 int version = Integer.parseInt(sample.split("-")[1]);
                 if (sample.startsWith("air-")) test.verifyAir(Path.of(sample), version);
                 else if (sample.startsWith("materials-")) test.verifyMaterials(Path.of(sample));

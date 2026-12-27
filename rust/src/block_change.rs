@@ -6,6 +6,7 @@ use fastnbt::Value;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Family<'a> {
+    Command,
     Shulker,
     Shelf,
     Campfire,
@@ -20,7 +21,12 @@ enum Family<'a> {
 
 fn family(id: &str) -> Option<(Family<'_>, bool)> {
     let name = id.strip_prefix("minecraft:")?;
-    let kind = if name == "shulker_box" || name.ends_with("_shulker_box") {
+    let kind = if matches!(
+        name,
+        "command_block" | "repeating_command_block" | "chain_command_block"
+    ) {
+        Family::Command
+    } else if name == "shulker_box" || name.ends_with("_shulker_box") {
         Family::Shulker
     } else if name.ends_with("_shelf") {
         Family::Shelf

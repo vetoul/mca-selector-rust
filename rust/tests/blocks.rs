@@ -10,6 +10,9 @@ use mca_selector::{
 };
 use std::{fs, path::Path};
 
+#[path = "blocks/command_modes.rs"]
+mod command_modes;
+
 fn store(src: &Path, layer: &str, root: Value) -> Result<()> {
     let dir = src.join(layer);
     fs::create_dir_all(&dir)?;

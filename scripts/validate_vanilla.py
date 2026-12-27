@@ -26,6 +26,7 @@ from validate_storage import VERSIONS as STORAGE_VERSIONS, storage
 from validate_layer_filters import coordinates, create
 import validate_mounts as mounts
 import validate_shulkers as boxes
+import validate_command_modes as modes
 from validate_scripts import canonical, run
 from validate_transfers import START, put, terrain
 
@@ -875,12 +876,23 @@ def verify(args):
             log = run_client(root, [*command, "--materials", *samples])
             assert log.count("Verified materials-") == len(samples)
             return
-        samples = [generate(root, args.exe.resolve(), storage, v)
-                   for v in STORAGE_VERSIONS if v <= DATA_VERSIONS[args.version]]
+        samples = []
+        if not args.command_modes:
+            samples = [generate(root, args.exe.resolve(), storage, v)
+                       for v in STORAGE_VERSIONS if v <= DATA_VERSIONS[args.version]]
         if args.storage:
             log = run_client(root, [*command, "--storage", *samples])
             assert log.count("Verified storage-") == len(samples)
             return
+        commands = [generate(root, args.exe.resolve(), modes.commands, v)
+                    for v in modes.VERSIONS if v <= DATA_VERSIONS[args.version]]
+        for sample in commands:
+            modes.check_records(root / sample)
+        if args.command_modes:
+            log = run_client(root, [*command, "--command-modes", *commands])
+            assert log.count("Verified commands-") == len(commands)
+            return
+        samples += commands
         generate_biome_names(root / "biome-names", args.exe.resolve(), args.version, client)
         generate_statuses(root / "statuses", args.exe.resolve(), args.version)
         player = generate_player(root)
@@ -922,6 +934,7 @@ if __name__ == "__main__":
     fixture = parser.add_mutually_exclusive_group()
     fixture.add_argument("--materials", action="store_true", help="Load and resave block state replacements")
     fixture.add_argument("--storage", action="store_true", help="Load and resave storage material swaps")
+    fixture.add_argument("--command-modes", action="store_true", help="Load and resave command block mode changes")
     fixture.add_argument("--compasses", action="store_true", help="Upgrade stored compass targets and read vault rewards")
     fixture.add_argument("--entity-links", action="store_true", help="Load and resave copied mob targets in Minecraft")
     fixture.add_argument("--biome-upgrades", type=Path, help="Compare pinned numeric registries with game upgrades")

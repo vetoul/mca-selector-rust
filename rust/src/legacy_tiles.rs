@@ -20,6 +20,10 @@ use heads::Head;
 use pots::Plant;
 pub(crate) use pots::canonical;
 
+pub(crate) fn reserved_command_facing(state: u16) -> bool {
+    matches!(state >> 4, 137 | 210 | 211) && state & 7 >= 6
+}
+
 /// Numeric ID changes that keep the original block entity and its contents.
 /// The target nibble is a placement default, not a requested direction.
 pub(crate) fn remap_state(source: u16, target: u16) -> Option<u16> {
@@ -29,6 +33,9 @@ pub(crate) fn remap_state(source: u16, target: u16) -> Option<u16> {
         (54, 146) | (146, 54) => facing,
         // Dispensers and droppers share all six faces and the triggered bit.
         (23, 158) | (158, 23) if facing & 7 < 6 => facing,
+        // Impulse, repeating and chain share a command record, facing
+        // and conditional bit. The mode is entirely in the block ID.
+        (137 | 210 | 211, 137 | 210 | 211) => facing,
         // Lit and unlit furnaces have separate IDs but share their facing.
         (61 | 62, 61 | 62) | (63, 63) | (68, 68) => facing,
         // Both comparator IDs register all 16 combinations of direction,

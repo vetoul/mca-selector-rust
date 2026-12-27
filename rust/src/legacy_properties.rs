@@ -169,13 +169,13 @@ pub(super) fn resolve(
     }
     // Older query tables include reserved metadata. A partial update must
     // not carry an invalid direction or unused high bit into a new state.
-    if matches!(id, 137 | 210 | 211) && meta & 7 >= 6
+    let state = id * 16 + meta;
+    if tiles::reserved_command_facing(state)
         || id == 154 && meta & 7 == 1
         || id == 120 && meta & 8 != 0
     {
         return None;
     }
-    let state = id * 16 + meta;
     // An explicit alias such as lit_furnace cannot express lit=false.
     // Farmland's fully hydrated state has a separate historic query name.
     (targets.contains(&state) || (state == 60 * 16 + 7 && targets.contains(&(60 * 16))))
