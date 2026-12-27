@@ -595,7 +595,7 @@ fn render_levels_inner(
         |x, z, out| {
             let (_, i) = Region::at(x, z);
             let (method, data) = reader
-                .decode_view(i, &mut buf, out)
+                .decode_into(i, &mut buf, out)
                 .map_err(|err| WorldError::Region(format!("chunk {x},{z}: {err:#}")))?;
             if check.as_mut().is_some_and(|c| !c.accept(i, method, data)) {
                 *check = None;

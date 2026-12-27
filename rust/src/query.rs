@@ -1249,9 +1249,8 @@ impl Query {
                         check()?;
                         let (x, z) = pos.chunk(i);
                         (rec.x, rec.z) = (x, z);
-                        let (method, bytes) = file.filter_data(i, &mut buf, &mut nbt)?;
-                        rec.fields =
-                            Fields::read(bytes).with_context(|| file.chunk_error(i, method))?;
+                        let (method, fields) = file.filter_fields(i, &mut buf, &mut nbt)?;
+                        rec.fields = fields;
                         if observe(i, method, &rec) && predicted.is_some() {
                             continue;
                         }

@@ -534,65 +534,130 @@ impl Reader {
     }
     /// Edit paths also need the original record in `buf` for a no-op edit.
     pub fn decode(&mut self, i: usize, buf: &mut Vec<u8>, out: &mut Vec<u8>) -> Result<u8> {
-        let (method, bytes) = self.decode_owned(i, buf, out)?;
+        let method = self.raw(i, buf)?;
+        let (_, bytes) = self.decode_raw(i, method, buf, out)?;
         let len = bytes.len();
         out.truncate(len);
         Ok(method)
     }
-    /// Retain initialized scratch space between records. Adjacent compressed
-    /// chunks vary in length, so shrinking to the last output would force the
-    /// decoder to retry whenever the next chunk grows.
+    /// Read-only calls can borrow plain NBT from the current window or a
+    /// split record. Compressed data lives in the initialized output buffer.
     pub(crate) fn decode_view<'a>(
+        &'a mut self,
+        i: usize,
+        buf: &'a mut Vec<u8>,
+        out: &'a mut Vec<u8>,
+    ) -> Result<(u8, &'a [u8])> {
+        self.scan_payload(i, buf, out, |body, _| body)
+    }
+
+    /// Some consumers need the result in their own buffer. The renderer
+    /// keeps it after the reader advances, and mixed filters can reuse buf
+    /// for entity records while still parsing the terrain.
+    pub(crate) fn decode_into<'a>(
         &mut self,
         i: usize,
         buf: &mut Vec<u8>,
         out: &'a mut Vec<u8>,
     ) -> Result<(u8, &'a [u8])> {
-        // Most records fit completely in the current read-ahead window.
-        // Feed the compressed bytes directly to the codec. The caller never
-        // needs to own their sector padding on a read-only scan.
+        self.scan_payload(i, buf, out, |body, dst| {
+            dst.clear();
+            dst.extend_from_slice(body);
+            dst
+        })
+    }
+
+    // Only inline, uncompressed records can borrow from the source. The
+    // callback either passes the slice through or copies it into out.
+    fn scan_payload<'src, 'out>(
+        &'src mut self,
+        i: usize,
+        buf: &'src mut Vec<u8>,
+        out: &'out mut Vec<u8>,
+        plain: impl FnOnce(&'src [u8], &'out mut Vec<u8>) -> &'out [u8],
+    ) -> Result<(u8, &'out [u8])> {
         let size = self.position_record(i)?;
         if size <= self.file.capacity() && self.file.fill_buf()?.len() >= size {
             let record = &self.file.buffer()[..size];
             let method = self.record_header(i, record)?;
+            let end = 4 + be(record) as usize;
+            if method == 3 {
+                // Leave the cursor at the record start. position_record uses
+                // seek_relative on the next call, including for a reread.
+                return Ok((method, plain(&self.file.buffer()[5..end], out)));
+            }
             if method & 128 == 0 {
-                let body = &record[5..4 + be(record) as usize];
-                let result = Self::decode_body(&mut self.decoder, i, method, body, out);
+                let result = Self::decode_body(&mut self.decoder, i, method, &record[5..end], out);
                 self.file.consume(size);
                 self.cursor += size as u64;
                 return result;
             }
+            self.file.consume(size);
+            self.cursor += size as u64;
+            return self.decode_external(i, method, out);
         }
-        // Includes external payloads and records that cross a buffer boundary.
-        self.decode_owned(i, buf, out)
+        let method = self.raw(i, buf)?;
+        if method == 3 {
+            return Ok((method, plain(&buf[5..4 + be(buf) as usize], out)));
+        }
+        self.decode_raw(i, method, buf, out)
     }
 
-    fn decode_owned<'a>(
+    fn decode_raw<'a>(
         &mut self,
         i: usize,
-        buf: &mut Vec<u8>,
+        method: u8,
+        buf: &[u8],
         out: &'a mut Vec<u8>,
     ) -> Result<(u8, &'a [u8])> {
-        let method = self.raw(i, buf)?;
         if method & 128 != 0 {
-            let path = self.external(i);
-            let location = || format!("reading {}", path.display());
-            let mut data = Vec::new();
-            File::open(&path)
-                .with_context(location)?
-                .take(LIMIT as u64 + 1)
-                .read_to_end(&mut data)
-                .with_context(location)?;
-            ensure!(
-                data.len() <= LIMIT,
-                "oversized external record in {}",
-                path.display()
-            );
-            return Self::decode_body(&mut self.decoder, i, method, &data, out)
-                .with_context(location);
+            return self.decode_external(i, method, out);
         }
         let body = &buf[5..4 + be(buf) as usize];
         Self::decode_body(&mut self.decoder, i, method, body, out)
+    }
+
+    fn decode_external<'a>(
+        &mut self,
+        i: usize,
+        method: u8,
+        out: &'a mut Vec<u8>,
+    ) -> Result<(u8, &'a [u8])> {
+        let path = self.external(i);
+        let location = || format!("reading {}", path.display());
+        let file = File::open(&path).with_context(location)?;
+        let len = file.metadata().with_context(location)?.len();
+        let limit = LIMIT as u64;
+        ensure!(
+            len <= limit,
+            "oversized external record in {}",
+            path.display()
+        );
+
+        // Plain MCC data can go straight into the caller's buffer. Reserve
+        // room for one extra byte so a file growing past the limit between
+        // the metadata check and EOF is still detected.
+        let mut compressed = Vec::new();
+        let data = if method == 0x83 {
+            &mut *out
+        } else {
+            &mut compressed
+        };
+        data.clear();
+        data.try_reserve_exact(len as usize + 1)
+            .with_context(location)?;
+        file.take(limit + 1)
+            .read_to_end(data)
+            .with_context(location)?;
+        ensure!(
+            data.len() <= LIMIT,
+            "oversized external record in {}",
+            path.display()
+        );
+        if method == 0x83 {
+            return Ok((method, out));
+        }
+        Self::decode_body(&mut self.decoder, i, method, &compressed, out).with_context(location)
     }
 
     fn decode_body<'a>(
@@ -1010,13 +1075,69 @@ mod tests {
             if step == 0 {
                 assert_eq!(buf.capacity(), 0);
             }
+            // Both the borrowed window and the split/large-record scratch
+            // survive inspection without allocating a second payload.
+            if step < 3 {
+                assert_eq!(out.capacity(), 0);
+            }
         }
         for (i, (raw, data)) in originals.iter().enumerate() {
+            let (method, owned) = reader.decode_into(i, &mut buf, &mut out)?;
+            assert_eq!(method, raw[4]);
+            assert_eq!(owned, *data);
+            assert_eq!(&out[..data.len()], data);
+            assert_eq!(reader.compression(i)?, method);
             reader.decode(i, &mut buf, &mut out)?;
             assert_eq!(out, *data);
             assert_eq!(buf[..raw.len()], *raw);
             assert_eq!(buf.len(), raw.len().next_multiple_of(SECTOR));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_external_scans_keep_stubs_for_edits_and_enforce_the_size_limit() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut writer = Writer::create(&temp.path().join("r.0.0.mca"))?;
+        let mut cases = Vec::new();
+        for (i, codec) in [3, 2, 1, 4].into_iter().enumerate() {
+            let data = vec![i as u8 + 1; 2 * SECTOR + i];
+            let external = temp.path().join(format!("c.{i}.0.mcc"));
+            let record = encode_as(&data, codec)?;
+            std::fs::write(&external, &record[5..])?;
+            let stub = [0, 0, 0, 1, codec | 128];
+            writer.push(i, 42, &stub)?;
+            cases.push((stub, data));
+        }
+        writer.finish()?;
+        let mut reader = Reader::open(temp.path(), Region(0, 0))?;
+        let (mut buf, mut out) = (Vec::new(), Vec::new());
+        for i in [0, 1, 3, 2, 0] {
+            let (stub, data) = &cases[i];
+            let (method, bytes) = reader.decode_view(i, &mut buf, &mut out)?;
+            assert_eq!(method, stub[4]);
+            assert_eq!(bytes, data);
+            assert_eq!(buf.capacity(), 0);
+        }
+        for (i, (stub, data)) in cases.iter().enumerate() {
+            assert_eq!(reader.decode(i, &mut buf, &mut out)?, stub[4]);
+            assert_eq!(&out, data);
+            assert_eq!(&buf[..5], stub);
+            assert_eq!(buf.len(), SECTOR);
+        }
+        let mcc = reader.external(0);
+        File::create(&mcc)?.set_len(LIMIT as u64 + 1)?;
+        let capacity = out.capacity();
+        let error = reader.decode_view(0, &mut buf, &mut out).unwrap_err();
+        assert!(error.to_string().contains("oversized external record"));
+        assert_eq!(out.capacity(), capacity);
+        File::create(mcc)?.set_len(LIMIT as u64)?;
+        let (method, bytes) = reader.decode_view(0, &mut buf, &mut out)?;
+        assert_eq!(method, 0x83);
+        assert_eq!(bytes.len(), LIMIT);
+        assert_eq!(bytes[LIMIT - 1], 0);
+        let (_, bytes) = reader.decode_view(1, &mut buf, &mut out)?;
+        assert_eq!(bytes, cases[1].1);
         Ok(())
     }
 
@@ -1102,12 +1223,15 @@ mod tests {
         for i in reader.scan_order(Mask::FULL) {
             let (_, bytes) = reader.decode_view(i, &mut buf, &mut out)?;
             assert_eq!(bytes, (i as u32).to_be_bytes());
-            match i {
-                1023 => assert_eq!(reader.file.buffer().len(), 7 * SECTOR),
-                1016 => assert!(reader.file.buffer().is_empty()),
-                1015 => assert_eq!(reader.file.buffer().len(), 63 * SECTOR),
-                _ => {}
-            }
+            // A borrowed record stays at the front of the buffer. Check the
+            // physical read boundary independently of when it is consumed.
+            let end = match i {
+                1016..=1023 => 2 + 8,
+                1015 => 2 + 8 + 56 + 64,
+                _ => continue,
+            };
+            let position = reader.file.get_mut().file.stream_position()?;
+            assert_eq!(position, (end * SECTOR) as u64);
         }
         Ok(())
     }

@@ -54,8 +54,25 @@ impl Reader {
         buf: &mut Vec<u8>,
         out: &'a mut Vec<u8>,
     ) -> Result<(u8, &'a [u8])> {
-        self.decode_view(slot, buf, out)
+        self.decode_into(slot, buf, out)
             .with_context(|| self.chunk_error(slot, 0))
+    }
+
+    #[inline]
+    pub(super) fn filter_fields(
+        &mut self,
+        slot: usize,
+        buf: &mut Vec<u8>,
+        out: &mut Vec<u8>,
+    ) -> Result<(u8, super::Fields)> {
+        let (method, fields) = self
+            .decode_view(slot, buf, out)
+            .map(|(method, data)| (method, super::Fields::read(data)))
+            .with_context(|| self.chunk_error(slot, 0))?;
+        Ok((
+            method,
+            fields.with_context(|| self.chunk_error(slot, method))?,
+        ))
     }
 }
 

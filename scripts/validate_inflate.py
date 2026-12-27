@@ -1,4 +1,4 @@
-"""Test GZIP and ZLIB retries in selection, overlay totals and staged changes.
+"""Test compressed and plain Anvil reads in selections, totals and staged edits.
 
 Requires Python 3.10+ and nbtlib. The three-chunk worlds are generated in
 temporary directories. The final record is either inline or an external file.
@@ -16,7 +16,9 @@ import nbtlib as nbt
 
 LIMIT = 32 * 1024 * 1024
 SIZES = (220, 323)
-PROBES = {"checksum": 12_500, "exact": LIMIT, "over": LIMIT + 1}
+PROBES = {"checksum": 12_500, "exact": LIMIT, "over": LIMIT + 1, "inline": 255 * 4096 - 5}
+ENCODE = {1: lambda raw: gzip.compress(raw, mtime=0), 2: zlib.compress, 3: bytes}
+DECODE = {1: gzip.decompress, 2: zlib.decompress, 3: bytes}
 
 
 def chunk(x, length):
@@ -35,7 +37,7 @@ def generate(world, codec, external, probe):
     data = bytearray(8192)
     for x, size in enumerate((*SIZES, PROBES[probe])):
         raw = chunk(x, size)
-        payload = gzip.compress(raw, mtime=0) if codec == 1 else zlib.compress(raw)
+        payload = ENCODE[codec](raw)
         if x == 2 and probe == "checksum":
             # The short input must outgrow the initial scratch buffer.
             assert len(payload) <= 512
@@ -48,6 +50,7 @@ def generate(world, codec, external, probe):
             method |= 128
         record = struct.pack(">IB", len(payload) + 1, method) + payload
         sectors = (len(record) + 4095) // 4096
+        assert 1 <= sectors <= 255
         struct.pack_into(">I", data, 4 * x, (len(data) // 4096) << 8 | sectors)
         struct.pack_into(">I", data, 4096 + 4 * x, 100 + x)
         data += record.ljust(sectors * 4096, b"\0")
@@ -73,7 +76,7 @@ def check_edit(world, output, codec):
     for x, size in enumerate(SIZES):
         _, method, payload = record(output, x)
         assert method == codec
-        raw = gzip.decompress(payload) if method == 1 else zlib.decompress(payload)
+        raw = DECODE[method](payload)
         saved = nbt.File.parse(io.BytesIO(raw))
         expected = nbt.File.parse(io.BytesIO(chunk(x, size)))
         expected["InhabitedTime"] = nbt.Long(91)
@@ -92,14 +95,14 @@ def verify(exe, root, codec, external, probe):
     before = snapshot(world)
     runs = 0
     for restricted in (False, True):
-        expected_success = restricted or probe == "exact"
+        expected_success = restricted or probe in ("exact", "inline")
         commands = {
             "select": ["-q", "InhabitedTime > 0", "-o", root / f"hits-{restricted}.csv"],
             "sum": ["--overlay-type", "InhabitedTime"],
         }
         # An exact-limit record can be scanned. Re-encoding it is a separate
         # operation with its own edit budget.
-        if probe != "exact":
+        if restricted or probe not in ("exact", "inline"):
             commands["change"] = ["--fields", "InhabitedTime=91", "-o", root / f"edit-{restricted}"]
         for mode, options in commands.items():
             args = [exe, "-w", world, "-m", mode, *options]
@@ -111,7 +114,8 @@ def verify(exe, root, codec, external, probe):
             context = (codec, external, probe, mode, restricted, result.returncode, result.stderr[-500:])
             assert (result.returncode == 0) == expected_success, context
             if not expected_success:
-                assert b"decompression failed" in result.stderr, context
+                error = b"oversized external record" if codec == 3 else b"decompression failed"
+                assert error in result.stderr, context
                 assert set(root.iterdir()) == prior, context
             elif mode == "select":
                 lines = options[-1].read_text(encoding="utf-8-sig").splitlines()
@@ -131,12 +135,16 @@ def main():
     parser.add_argument("exe", type=Path)
     exe = parser.parse_args().exe.resolve(strict=True)
     runs = 0
-    for codec in (1, 2):
+    for codec in (1, 2, 3):
         for external in (False, True):
-            for probe in PROBES:
+            if codec == 3:
+                probes = ("exact", "over") if external else ("inline",)
+            else:
+                probes = ("checksum", "exact", "over")
+            for probe in probes:
                 with TemporaryDirectory(prefix="mca-inflate-") as tmp:
                     runs += verify(exe, Path(tmp), codec, external, probe)
-    print(f"Passed {runs} CLI checks for inline and external GZIP and ZLIB records")
+    print(f"Passed {runs} CLI checks for inline and external GZIP, ZLIB and plain records")
 
 
 if __name__ == "__main__":
