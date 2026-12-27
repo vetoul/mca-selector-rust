@@ -47,7 +47,7 @@ impl<'a> Walk<'a> {
         depth: usize,
         text: &mut impl FnMut(&[u8], &str, usize) -> Result<()>,
     ) -> Result<Value> {
-        ensure!(depth <= 256, "NBT nesting limit exceeded");
+        ensure!(depth <= super::MAX_DEPTH, "NBT nesting limit exceeded");
         Ok(match kind {
             Tag::End => bail!("unexpected NBT end tag"),
             Tag::Byte => Value::Byte(i8::from_be_bytes(self.take()?)),

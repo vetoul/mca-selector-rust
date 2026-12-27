@@ -78,6 +78,8 @@ enum Step<'a> {
     Index(usize),
 }
 
+const MAX_DEPTH: usize = 256;
+
 struct Walk<'a> {
     bytes: &'a [u8],
     path: Vec<Step<'a>>,
@@ -159,7 +161,7 @@ impl<'a> Walk<'a> {
         depth: usize,
         found: &mut impl FnMut(&[Step<'a>], Tag, usize, usize) -> Result<()>,
     ) -> Result<()> {
-        ensure!(depth <= 256, "NBT nesting limit exceeded");
+        ensure!(depth <= MAX_DEPTH, "NBT nesting limit exceeded");
         match kind {
             Tag::Byte => self.skip(count, 1),
             Tag::Short => self.skip(count, 2),
@@ -188,6 +190,26 @@ impl<'a> Walk<'a> {
         }
     }
 
+    // Most block palette entries consist of a single string. Consume the
+    // entire compound only when both lengths and the end tag are present.
+    // Leave entries with properties or truncated fields to the usual walk.
+    fn skip_string_compound(&mut self) -> bool {
+        const STRING: u8 = Tag::String as u8;
+        let [STRING, hi, lo, rest @ ..] = self.bytes else {
+            return false;
+        };
+        let key_len = usize::from(u16::from_be_bytes([*hi, *lo]));
+        let Some([hi, lo, rest @ ..]) = rest.get(key_len..) else {
+            return false;
+        };
+        let value_len = usize::from(u16::from_be_bytes([*hi, *lo]));
+        let Some([0, rest @ ..]) = rest.get(value_len..) else {
+            return false;
+        };
+        self.bytes = rest;
+        true
+    }
+
     fn containers<const TRACK: bool>(
         &mut self,
         kind: Tag,
@@ -195,8 +217,11 @@ impl<'a> Walk<'a> {
         depth: usize,
         found: &mut impl FnMut(&[Step<'a>], Tag, usize, usize) -> Result<()>,
     ) -> Result<()> {
+        // The string counts as one more nesting level than its compound.
+        let skip_strings = !TRACK && !self.check_strings && depth < MAX_DEPTH;
         for _ in 0..count {
             match kind {
+                Tag::Compound if skip_strings && self.skip_string_compound() => continue,
                 Tag::Compound => loop {
                     let next = self.tag()?;
                     if next == Tag::End {
@@ -360,11 +385,51 @@ mod tests {
             }
             // Root is depth 0. The leaf must count toward the depth limit.
             for depth in [256, 257] {
-                let mut nested = [10, 0, 0].repeat(depth);
-                nested.extend([1, 0, 0, 42]);
-                nested.resize(nested.len() + depth, 0);
-                assert_eq!(read(&nested, track).is_ok(), depth == 256);
-                assert_eq!(editable(&nested).is_ok(), depth == 256);
+                for leaf in [&[1, 0, 0, 42][..], &[8, 0, 0, 0, 1, b'x']] {
+                    let mut nested = [10, 0, 0].repeat(depth);
+                    nested.extend(leaf);
+                    nested.resize(nested.len() + depth, 0);
+                    assert_eq!(read(&nested, track).is_ok(), depth == 256);
+                    assert_eq!(editable(&nested).is_ok(), depth == 256);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn skipped_palette_entries_match_the_tracked_walk() -> Result<()> {
+        // A plain entry, one with an additional compound, and an entry
+        // with empty strings. The following field belongs to the parent.
+        let mut bytes = b"\x08\0\x04Name\0\x0dminecraft:air\0".to_vec();
+        bytes.extend(b"\x08\0\x04Name\0\x04test\x0a\0\x0aProperties\x08\0\x01a\0\x01b\0\0");
+        bytes.extend([8, 0, 0, 0, 0, 0]);
+        let end = bytes.len();
+        bytes.extend([1, 0, 0, 42, 0]);
+        let walk = |data: &[u8], track: bool, check_strings: bool| {
+            let mut input = Walk {
+                bytes: data,
+                path: Vec::new(),
+                check_strings,
+            };
+            if track {
+                input.visit(Tag::Compound, 3, &mut |_, _, _, _| Ok(()))
+            } else {
+                input.skip_values(Tag::Compound, 3)
+            }
+            .map(|()| data.len() - input.bytes.len())
+        };
+        for check in [false, true] {
+            assert_eq!(walk(&bytes, false, check)?, end);
+            for i in 0..end {
+                assert!(walk(&bytes[..i], false, check).is_err(), "truncated at {i}");
+                let mut changed = bytes.clone();
+                changed[i] = 0xff;
+                assert_eq!(
+                    walk(&changed, false, check).ok(),
+                    walk(&changed, true, check).ok(),
+                    "byte {i}, check_strings={check}"
+                );
             }
         }
         Ok(())

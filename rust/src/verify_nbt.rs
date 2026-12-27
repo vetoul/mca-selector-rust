@@ -23,7 +23,7 @@ fn text(bytes: &[u8], expected: &str) -> bool {
 }
 
 fn matches_value(cursor: &mut Walk<'_>, tag: Tag, value: &Value, depth: usize) -> Result<bool> {
-    ensure!(depth <= 256, "NBT nesting limit exceeded");
+    ensure!(depth <= super::MAX_DEPTH, "NBT nesting limit exceeded");
     Ok(match (tag, value) {
         (Tag::Byte, Value::Byte(n)) => cursor.take()? == n.to_be_bytes(),
         (Tag::Short, Value::Short(n)) => cursor.take()? == n.to_be_bytes(),
