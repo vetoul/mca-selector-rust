@@ -6,6 +6,7 @@ import java.io.InputStreamReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import javafx.scene.image.PixelFormat;
+import net.querz.mcaselector.config.ConfigProvider;
 import net.querz.mcaselector.io.mca.RegionMCAFile;
 import net.querz.mcaselector.tile.TileImage;
 import net.querz.mcaselector.version.VersionHandler;
@@ -18,13 +19,27 @@ public final class TileOracle {
             System.setProperty("logDir", Path.of(".").toAbsolutePath().toString());
             VersionHandler.init();
             var reader = new BufferedReader(new InputStreamReader(System.in));
+            RegionMCAFile prepared = null;
             for (String line; (line = reader.readLine()) != null;) {
-                int stride = Integer.parseInt(line);
+                String[] parts = line.split(" ");
+                int stride = Integer.parseInt(parts[0]);
                 int size = 512 / stride;
+                boolean keep = parts.length == 3;
+                if (keep) {
+                    ConfigProvider.WORLD.setRenderLayerOnly(parts[1].equals("layer"));
+                    ConfigProvider.WORLD.setRenderCaves(parts[1].equals("caves"));
+                    ConfigProvider.WORLD.setRenderHeight(Integer.parseInt(parts[2]));
+                }
                 long begin = System.nanoTime();
-                var file = new RegionMCAFile(region.toFile());
-                file.load(true);
+                var file = keep ? prepared : null;
+                if (file == null) {
+                    file = new RegionMCAFile(region.toFile());
+                    file.load(true);
+                }
                 var image = TileImage.generateImage(file, stride);
+                if (keep && prepared == null) {
+                    prepared = file.minimizeForRendering();
+                }
                 long elapsed = System.nanoTime() - begin;
                 if (image == null || image.getWidth() != size || image.getHeight() != size) {
                     throw new AssertionError("Unexpected reference image");

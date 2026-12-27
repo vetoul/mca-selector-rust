@@ -19,11 +19,17 @@ struct Entry {
     values: Values,
 }
 
-pub struct PreviewRows(Mutex<LruCache<Region, Entry>>);
+pub struct PreviewRows {
+    values: Mutex<LruCache<Region, Entry>>,
+    pub(super) terrain: super::preview_terrain::TerrainCache,
+}
 
 impl Default for PreviewRows {
     fn default() -> Self {
-        Self(Mutex::new(LruCache::new(ROWS)))
+        Self {
+            values: Mutex::new(LruCache::new(ROWS)),
+            terrain: Default::default(),
+        }
     }
 }
 
@@ -36,6 +42,12 @@ pub struct PreviewSession {
 }
 
 impl PreviewRows {
+    /// Choose which nearby regions may retain prepared terrain for a new
+    /// vertical view. Empty by default, including for one-shot previews.
+    pub fn focus_sources(&self, nearest: &[(Region, crate::selection::Mask)]) {
+        self.terrain.focus(nearest);
+    }
+
     pub(super) fn read(
         &self,
         region: Region,
@@ -58,7 +70,7 @@ impl PreviewRows {
             return read();
         }
         {
-            let mut cache = self.0.lock().unwrap();
+            let mut cache = self.values.lock().unwrap();
             if let Some(hit) = cache.get(&region)
                 && hit.metric == metric
                 && hit.dimension == dimension
@@ -68,7 +80,7 @@ impl PreviewRows {
             }
         }
         let values = read()?;
-        self.0.lock().unwrap().insert(
+        self.values.lock().unwrap().insert(
             region,
             Entry {
                 metric,
@@ -139,7 +151,7 @@ mod tests {
         for i in 0..ROWS as i32 {
             rows.read(Region(i, 0), activity, "world", "a".into(), || load(6))?;
         }
-        assert_eq!(rows.0.lock().unwrap().len(), ROWS);
+        assert_eq!(rows.values.lock().unwrap().len(), ROWS);
         assert_eq!(
             rows.read(r, Metric::DataVersion, "other", "b".into(), || load(7))?[0],
             7

@@ -3,8 +3,8 @@
 use anyhow::{Context, Result, ensure};
 use mca_selector::{
     fixture,
-    selection::{Region, Selection},
-    tiles::{Display, Tiles},
+    selection::{Mask, Region, Selection},
+    tiles::{Display, PreviewSession, Tiles, VerticalView},
 };
 use std::{
     env, fs,
@@ -42,8 +42,8 @@ impl Oracle {
         Ok(Self { child, reply })
     }
 
-    fn render(&mut self, stride: usize) -> Result<f64> {
-        writeln!(self.child.stdin.as_mut().unwrap(), "{stride}")?;
+    fn render(&mut self, request: impl std::fmt::Display) -> Result<f64> {
+        writeln!(self.child.stdin.as_mut().unwrap(), "{request}")?;
         let mut line = String::new();
         loop {
             line.clear();
@@ -65,23 +65,20 @@ impl Drop for Oracle {
     }
 }
 
-fn measure(tiles: &mut Tiles, stride: usize) -> Result<(f64, Vec<u8>)> {
+fn measure(tiles: &mut Tiles, stride: usize, session: &PreviewSession) -> Result<(f64, Vec<u8>)> {
     tiles.clear(&Selection {
         inverted: true,
         ..Selection::default()
     })?;
     let start = Instant::now();
-    let (image, errors) = tiles.preview_at(Region(0, 0), None, stride)?;
+    let (image, errors) = tiles.preview_tracked(Region(0, 0), None, stride, session)?;
     let elapsed = start.elapsed().as_secs_f64() * 1000.;
     ensure!(errors.is_none(), "Incomplete preview {errors:?}");
     Ok((elapsed, image.pixels))
 }
 
-#[test]
-#[ignore = "Requires the Java 2.9 reference JAR, JavaFX modules and a JDK"]
-fn compare_desktop_tiles() -> Result<()> {
-    let tmp = tempfile::tempdir()?;
-    let root = tmp.path().join("world");
+fn world(dir: &Path) -> Result<std::path::PathBuf> {
+    let root = dir.join("world");
     if let Some(input) = env::var_os("MCA_SELECTOR_TILE_REGION") {
         let dir = root.join("region");
         fs::create_dir_all(&dir)?;
@@ -89,16 +86,25 @@ fn compare_desktop_tiles() -> Result<()> {
     } else {
         fixture::generate(&root, 1, true)?;
     }
+    Ok(root)
+}
+
+#[test]
+#[ignore = "Requires the Java 2.9 reference JAR, JavaFX modules and a JDK"]
+fn compare_desktop_tiles() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = world(tmp.path())?;
     let mut tiles = Tiles::open(&root, &tmp.path().join("cache"), Display::default())?;
+    let session = PreviewSession::default();
     let mut java = Oracle::start(tmp.path())?;
     let mut failures = 0;
     for stride in [1, 2, 4, 8, 16] {
         let mut timings = [[0.0; 5]; 2];
         for n in 0..7 {
             let (java_ms, (rust_ms, pixels)) = if n % 2 == 0 {
-                (java.render(stride)?, measure(&mut tiles, stride)?)
+                (java.render(stride)?, measure(&mut tiles, stride, &session)?)
             } else {
-                let rust = measure(&mut tiles, stride)?;
+                let rust = measure(&mut tiles, stride, &session)?;
                 (java.render(stride)?, rust)
             };
             let reference = fs::read(tmp.path().join("reference.rgba"))?;
@@ -147,5 +153,79 @@ fn compare_desktop_tiles() -> Result<()> {
         }
     }
     ensure!(failures == 0, "Mismatched pixels at {failures} zoom levels");
+    Ok(())
+}
+
+// Warm the source regions on both sides. Each sample still requires a new
+// image. Include Rust's SQLite insertion and exclude both pixel comparisons.
+#[test]
+#[ignore = "Requires the Java 2.9 reference JAR, JavaFX modules and a JDK"]
+fn compare_height_switches() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = world(tmp.path())?;
+    let mut java = Oracle::start(tmp.path())?;
+    let session = PreviewSession::default();
+    session.rows.focus_sources(&[(Region(0, 0), Mask::FULL)]);
+    let streamed = PreviewSession::default();
+    let views = [
+        ("below", 319, VerticalView::Below(319)),
+        ("layer", 52, VerticalView::Layer(52)),
+        ("caves", 63, VerticalView::Caves(63)),
+        ("below", 56, VerticalView::Below(56)),
+    ];
+    let mut timings = [[[0.; 9]; 3]; 4];
+    let mut turns = 0;
+    for n in 0..12 {
+        for (index, (mode, height, view)) in views.into_iter().enumerate() {
+            let mut tiles = Tiles::open(
+                &root,
+                &tmp.path().join("cache"),
+                Display {
+                    view,
+                    ..Display::default()
+                },
+            )?;
+            let mut outputs = [Vec::new(), Vec::new(), Vec::new()];
+            for offset in 0..3 {
+                let i = (turns + offset) % 3;
+                let (ms, pixels) = match i {
+                    0 => measure(&mut tiles, 1, &session)?,
+                    1 => measure(&mut tiles, 1, &streamed)?,
+                    _ => (
+                        java.render(format_args!("1 {mode} {height}"))?,
+                        fs::read(tmp.path().join("reference.rgba"))?,
+                    ),
+                };
+                outputs[i] = pixels;
+                if n >= 3 {
+                    timings[index][i][n - 3] = ms;
+                }
+            }
+            turns += 1;
+            ensure!(
+                outputs[0] == outputs[1],
+                "Prepared and streamed pixels differ for {view:?}"
+            );
+            let mismatches = outputs[0]
+                .chunks_exact(4)
+                .zip(outputs[2].chunks_exact(4))
+                .filter(|(a, b)| a != b)
+                .count();
+            ensure!(
+                outputs[0].len() == outputs[2].len() && mismatches == 0,
+                "{view:?} differs from Java by {mismatches} pixels"
+            );
+        }
+    }
+    for ((_, _, view), mut samples) in views.into_iter().zip(timings) {
+        for row in &mut samples {
+            row.sort_by(f64::total_cmp);
+        }
+        let [prepared, streamed, java] = samples;
+        println!(
+            "{view:?} medians in ms, Rust prepared {:.3}, Rust streamed {:.3}, Java prepared {:.3}",
+            prepared[4], streamed[4], java[4]
+        );
+    }
     Ok(())
 }

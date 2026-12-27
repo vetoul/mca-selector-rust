@@ -303,6 +303,9 @@ fn activity_preview_tracks_external_files_across_zoom_and_range_changes() -> Res
     let path = dir.join("c.0.0.mcc");
     let tiles = Tiles::open(root, &root.join("cache"), Display::default())?;
     let session = PreviewSession::default();
+    session
+        .rows
+        .focus_sources(&[(region, mca_selector::selection::Mask::FULL)]);
     let check = |stride, max, ticks| -> Result<()> {
         let overlay = Overlay::parse(Metric::InhabitedTime, "0", max, None)?;
         let (tile, errors) =

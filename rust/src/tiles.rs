@@ -7,6 +7,8 @@ mod cache_clear;
 mod damage;
 #[path = "preview_rows.rs"]
 mod preview_rows;
+#[path = "preview_terrain.rs"]
+mod preview_terrain;
 use crate::overlay::Overlay;
 use crate::query::{
     Progress,
@@ -18,7 +20,9 @@ use crate::world::World;
 use crate::write_progress::WriteProgress;
 use anyhow::{Result, ensure};
 pub use conic_worldmap::VerticalView;
-use conic_worldmap::{RenderOptions, RenderRequest, WorldError, render_streamed_with_errors};
+use conic_worldmap::{
+    RenderOptions, RenderRequest, WorldError, render_prepared, render_streamed_recording,
+};
 pub use damage::Unreadable;
 pub use preview_rows::{PreviewRows, PreviewSession};
 use rayon::prelude::*;
@@ -119,6 +123,7 @@ struct Preview<'a> {
     unreadable: Unreadable,
     session: &'a PreviewSession,
     stamp: Option<String>,
+    recording: Option<preview_terrain::Terrain>,
 }
 
 impl Tiles {
@@ -288,6 +293,7 @@ impl Tiles {
             unreadable: Unreadable::default(),
             session,
             stamp: None,
+            recording: None,
         };
         let mut rendered = self.compose(r, overlay, stride, Some(&mut preview))?;
         ensure!(!progress.cancelled(), "Preview cancelled");
@@ -427,21 +433,48 @@ impl Tiles {
             return Ok(pixels);
         }
         let mut stamp = stamp;
-        let reader = Reader::open(&self.layers.region, r)?;
-        let mut check = self
-            .layout
+        let slot = preview
             .as_ref()
-            .and_then(|layout| layout.begin(&self.db, r, reader.mask, &stamp));
-        let pixels = render_levels_inner(
-            reader,
-            &mut check,
-            self.display,
-            &mut stamp,
-            &[stride],
-            preview.as_deref_mut(),
-            cancelled,
-        )?
-        .remove(0);
+            .filter(|_| !coarse)
+            .and_then(|p| p.session.rows.terrain.slot(r));
+        let mut check = None;
+        let pixels = if let Some(hit) = slot.as_ref().and_then(|s| s.get(&self.prefix, &stamp)) {
+            // No NBT is read on a hit, so never issue a coordinate check.
+            let mut levels = render_prepared(
+                &region_request(r),
+                &self.display.options(),
+                self.display.view,
+                &[stride],
+                hit.chunks.iter().take_while(|_| !cancelled()),
+            )?;
+            ensure!(!cancelled(), "Preview cancelled");
+            levels.remove(0).pixels
+        } else {
+            let reader = Reader::open(&self.layers.region, r)?;
+            if slot.is_some()
+                && let Some(p) = preview.as_mut()
+            {
+                p.recording =
+                    p.session
+                        .rows
+                        .terrain
+                        .begin(&self.prefix, &stamp, reader.mask.len() as usize);
+            }
+            check = self
+                .layout
+                .as_ref()
+                .and_then(|layout| layout.begin(&self.db, r, reader.mask, &stamp));
+            render_levels_inner(
+                reader,
+                &mut check,
+                self.display,
+                &mut stamp,
+                &[stride],
+                preview.as_deref_mut(),
+                cancelled,
+            )?
+            .remove(0)
+        };
         ensure!(
             matches_stamp(&stamp, &fingerprint(&path)?, &path, r)?,
             "region changed while rendering"
@@ -449,6 +482,14 @@ impl Tiles {
         if let Some(p) = preview {
             if !p.unreadable.slots.is_empty() {
                 return Ok(pixels);
+            }
+            // External chunks have independent revisions. Keep them on the
+            // full reader path, including when an external file disappears.
+            if let (Some(slot), Some(terrain)) = (slot, p.recording.take())
+                && !stamp.contains('|')
+                && !p.session.progress.cancelled()
+            {
+                slot.publish(terrain);
             }
             p.stamp = Some(stamp.clone());
         }
@@ -501,6 +542,21 @@ pub(crate) fn render_levels(
     )
 }
 
+fn region_request(r: Region) -> RenderRequest {
+    RenderRequest::new(r.0 * 512 + 256, r.1 * 512 + 256, 512, 512)
+}
+
+impl Display {
+    fn options(self) -> RenderOptions {
+        RenderOptions {
+            shading: self.shading,
+            water: self.shading && self.water,
+            altitude_shading: self.altitude,
+            columns: false,
+        }
+    }
+}
+
 fn render_levels_inner(
     mut reader: Reader,
     check: &mut Option<TileCheck>,
@@ -518,19 +574,13 @@ fn render_levels_inner(
             .collect());
     }
     let mut buf = Vec::new();
-    let options = RenderOptions {
-        shading: display.shading,
-        water: display.shading && display.water,
-        altitude_shading: display.altitude,
-        columns: false,
-    };
-    let request = RenderRequest::new(r.0 * 512 + 256, r.1 * 512 + 256, 512, 512);
+    let mut recording = preview.as_mut().and_then(|p| p.recording.take());
     // Use the legacy table only when a chunk predates DataVersion.
     // The terrain decoder reads each stored version in the same pass.
-    let result = render_streamed_with_errors(
+    let result = render_streamed_recording(
         0,
-        &request,
-        &options,
+        &region_request(r),
+        &display.options(),
         display.view,
         levels,
         reader
@@ -561,10 +611,20 @@ fn render_levels_inner(
             p.unreadable.record(r, Region::at(x, z).1, error);
             Ok(())
         },
+        |chunk| {
+            if let Some(terrain) = &mut recording
+                && !terrain.push(chunk)
+            {
+                recording = None;
+            }
+        },
     )?;
     // The streaming renderer can finish normally with a truncated iterator.
     // Reject that partial image before the SQLite write in tile_at.
     ensure!(!cancelled(), "Preview cancelled");
+    if let Some(p) = preview {
+        p.recording = recording;
+    }
     Ok(result.into_iter().map(|level| level.pixels).collect())
 }
 
@@ -600,10 +660,15 @@ mod tests {
             };
             let before = checks()?;
             let polls = Cell::new(0);
+            let session = PreviewSession::default();
+            session
+                .rows
+                .focus_sources(&[(region, crate::selection::Mask::FULL)]);
             let mut preview = Preview {
-                session: &PreviewSession::default(),
+                session: &session,
                 unreadable: Unreadable::default(),
                 stamp: None,
+                recording: None,
             };
             // Stop after the first readable chunk and part of the streaming pass.
             let result = tiles.tile_at(region, stride, Some(&mut preview), || {
@@ -614,6 +679,16 @@ mod tests {
             assert!(polls.get() < 200);
             assert!(preview.unreadable.slots.is_empty());
             assert!(preview.stamp.is_none());
+            let stamp = fingerprint(&root.join("region").join(region.name()))?;
+            assert!(
+                session
+                    .rows
+                    .terrain
+                    .slot(region)
+                    .unwrap()
+                    .get(&tiles.prefix, &stamp)
+                    .is_none()
+            );
             assert_eq!(count()?, 0);
             // A cancelled stream never supplies evidence for a subsequent
             // filter. A different zoom may have verified it previously.
