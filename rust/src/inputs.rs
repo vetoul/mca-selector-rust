@@ -31,6 +31,7 @@ pub(super) enum Field {
     MapColor,
     ProcessThreads,
     WriteThreads,
+    MaxLoadedFiles,
     Highlight(usize),
     Hue(usize),
     Low,
@@ -80,6 +81,7 @@ impl Studio {
             Field::High => &mut self.map.high,
             Field::ProcessThreads => &mut self.processing.process,
             Field::WriteThreads => &mut self.processing.write,
+            Field::MaxLoadedFiles => &mut self.processing.files,
             Field::MapColor => &mut self.map.style.color,
             Field::Highlight(i) => &mut self.map.style.tints[i],
             Field::Hue(i) => &mut self.map.hues.as_mut().expect("custom hues enabled")[i],
@@ -174,6 +176,7 @@ impl Studio {
             ),
             Field::ProcessThreads => ("process-threads", &self.processing.process),
             Field::WriteThreads => ("write-threads", &self.processing.write),
+            Field::MaxLoadedFiles => ("max-loaded-files", &self.processing.files),
             Field::MapColor => ("low-detail-color", &self.map.style.color),
             Field::Highlight(i) => (
                 ["chunk-tint", "region-tint", "paste-tint"][i],
@@ -299,7 +302,7 @@ impl Studio {
             Field::Changes => {
                 self.act(Action::Job(Command::Change(ChangeScope::Selected)), win, cx)
             }
-            Field::ProcessThreads | Field::WriteThreads => {
+            Field::ProcessThreads | Field::WriteThreads | Field::MaxLoadedFiles => {
                 self.act(Action::Map(Control::SaveThreads), win, cx)
             }
             Field::MapColor

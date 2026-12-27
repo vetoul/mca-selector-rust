@@ -74,7 +74,7 @@ fn cancelled_or_stale_trust_prompts_cannot_start_a_job(cx: &mut TestAppContext) 
     let world = Arc::new(World::open(&path).unwrap());
     let (view, cx) = cx.add_window_view(|win, cx| Studio::empty(None, win, cx));
     let jar = dir.path().join("never-loaded.jar");
-    for case in 0..=38 {
+    for case in 0..=39 {
         view.update_in(cx, |s, win, cx| {
             s.accept_index(world.clone());
             s.camera.scale = viewport::TERRAIN_SCALE / 2.;
@@ -136,7 +136,7 @@ fn cancelled_or_stale_trust_prompts_cannot_start_a_job(cx: &mut TestAppContext) 
                 20 => s.map.style.level = 32,
                 21 => s.map.style.color = "#123456".into(),
                 22 => s.map.style.tints[1] = "#12345678".into(),
-                23 => s.processing.writers += 1,
+                23 => s.processing.active.write = Some(5),
                 24 => s.grid.chunks = !s.grid.chunks,
                 25 => s.grid.regions = !s.grid.regions,
                 26 => s.map.coordinates = s.map.coordinates.next(),
@@ -154,6 +154,7 @@ fn cancelled_or_stale_trust_prompts_cannot_start_a_job(cx: &mut TestAppContext) 
                 ),
                 37 => s.tools.fields = "InhabitedTime=23".into(),
                 38 => s.world_defaults = Some(Settings::default().script_defaults(s.display)),
+                39 => s.processing.active.max_loaded_files = Some(8),
                 29 | 31 => s.finish_script(
                     run.target(),
                     run.source(s).unwrap().to_owned(),
@@ -373,6 +374,7 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
         assert view.tileMapBackground == 'BLUE_CHECKERBOARD'
         def global = net.querz.mcaselector.config.ConfigProvider.GLOBAL
         assert global.processThreads == 6 && global.writeThreads == 3
+        assert global.maxLoadedFiles == 7
         assert global.getDebug()
         assert global.getRecentWorlds().isEmpty()
         assert global.getRecentFilterScripts().isEmpty()
@@ -484,7 +486,11 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
             "fr_FR",
             Some(Arc::from(saves.as_path())),
             6,
-            3,
+            Limits {
+                process: None,
+                write: Some(3),
+                max_loaded_files: Some(7),
+            },
             true,
         )),
         terrain: Display {

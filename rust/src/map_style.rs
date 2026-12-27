@@ -105,7 +105,7 @@ impl Settings {
         locale: &'static str,
         saves_folder: Option<Arc<std::path::Path>>,
         workers: usize,
-        writers: usize,
+        limits: Limits,
         debug: bool,
     ) -> mca_selector::groovy::DesktopSettings {
         use coordinates::Coordinates;
@@ -132,7 +132,8 @@ impl Settings {
             locale,
             saves_folder,
             process_threads: workers as u32,
-            write_threads: writers as u32,
+            write_threads: limits.writers() as u32,
+            max_loaded_files: limits.loaded_files() as u32,
             colors: [colors.chunk, colors.region, colors.paste],
         }
     }
@@ -365,7 +366,7 @@ impl Studio {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_COLOR, Grid, LEVELS, Settings, Style};
+    use super::{DEFAULT_COLOR, Grid, LEVELS, Limits, Settings, Style};
 
     #[test]
     fn groovy_coordinate_styles_are_independent_of_grid_visibility() {
@@ -383,7 +384,8 @@ mod tests {
             for chunks in [false, true] {
                 for regions in [false, true] {
                     let grid = Grid { chunks, regions };
-                    let settings = map.script_settings(grid, "en_GB", None, 1, 1, false);
+                    let settings =
+                        map.script_settings(grid, "en_GB", None, 1, Limits::default(), false);
                     assert_eq!(settings.coordinates, expected);
                     assert_eq!(
                         (settings.chunk_grid, settings.region_grid),
@@ -415,7 +417,8 @@ mod tests {
             (Backdrop::Purple, "PURPLE_CHECKERBOARD"),
         ] {
             map.style.background = background;
-            let settings = map.script_settings(Grid::both(true), "pt_BR", None, 5, 2, false);
+            let settings =
+                map.script_settings(Grid::both(true), "pt_BR", None, 5, Limits::default(), false);
             assert_eq!(settings.style.background, name);
             assert_eq!(settings.style.detail_rgba, 0xabcd00ff);
             assert_eq!(
@@ -425,7 +428,14 @@ mod tests {
         }
         for level in LEVELS {
             map.style.level = level;
-            let settings = map.script_settings(Grid::both(false), "en_GB", None, 1, 1, false);
+            let settings = map.script_settings(
+                Grid::both(false),
+                "en_GB",
+                None,
+                1,
+                Limits::default(),
+                false,
+            );
             assert_eq!(
                 settings.style.header_level,
                 if level == 0 { 64 } else { level }

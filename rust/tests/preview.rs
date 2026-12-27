@@ -207,8 +207,10 @@ fn compare_height_switches() -> Result<()> {
                 "Prepared and streamed pixels differ for {view:?}"
             );
             let mismatches = outputs[0]
-                .chunks_exact(4)
-                .zip(outputs[2].chunks_exact(4))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(outputs[2].as_chunks::<4>().0)
                 .filter(|(a, b)| a != b)
                 .count();
             ensure!(

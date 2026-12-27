@@ -168,6 +168,7 @@ pub struct DesktopSettings {
     pub saves_folder: Option<Arc<Path>>,
     pub process_threads: u32,
     pub write_threads: u32,
+    pub max_loaded_files: u32,
     /// RGBA, in the order chunks, regions, paste.
     pub colors: [u32; 3],
 }
@@ -562,6 +563,7 @@ fn write_view(tx: &mut impl Write, view: &ScriptView) -> std::io::Result<()> {
         }
         tx.write_all(&map.process_threads.to_be_bytes())?;
         tx.write_all(&map.write_threads.to_be_bytes())?;
+        tx.write_all(&map.max_loaded_files.to_be_bytes())?;
         tx.write_all(&[u8::from(map.debug)])?;
         for color in map.colors {
             tx.write_all(&color.to_be_bytes())?;

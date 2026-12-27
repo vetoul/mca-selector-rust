@@ -48,6 +48,12 @@ impl PreviewRows {
         self.terrain.focus(nearest);
     }
 
+    /// Number of complete, active terrain sources and the total number of
+    /// bytes reserved, including in-flight or recently detached sources.
+    pub fn source_usage(&self) -> (usize, usize) {
+        self.terrain.usage()
+    }
+
     pub(super) fn read(
         &self,
         region: Region,

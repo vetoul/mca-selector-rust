@@ -10,7 +10,7 @@ impl Studio {
         let progress = Arc::new(WriteProgress::default());
         self.writing = Some(progress.clone());
         jobs::OutputJob {
-            writers: self.processing.writers,
+            writers: self.processing.active.writers(),
             progress,
         }
     }

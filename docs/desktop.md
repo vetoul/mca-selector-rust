@@ -62,7 +62,9 @@ You can also launch `"MCA Selector.exe" --world WorldCopy --region Terrain --poi
 
 On the welcome screen, choose **Settings** or press **Ctrl+,** to set thread limits or turn on **Record timings** before opening a world. Press **Esc** to close the panel. With a world open, **Ctrl+,** opens **View → World** instead.
 
-**Processing** controls parallel work. Clear **Process threads** for automatic sizing or enter 1–128. Set **Write threads** to limit concurrent region file syncs during a world copy (default 4). Choose **Save** beside **Processing**. The write limit takes effect on the next copy. Restart for a new process limit. `--process-threads` and `--write-threads` override either value for one launch unless you explicitly save the processing settings.
+Under **Processing**, clear **Process threads** for automatic sizing or enter 1–128. Set **Write threads** to limit concurrent region file syncs during a world copy (default 4). Choose **Save** beside **Processing**. The write limit takes effect on the next copy. Restart for a new process limit. `--process-threads` and `--write-threads` override either value for one launch unless you explicitly save the processing settings.
+
+**Max files** keeps prepared terrain from nearby regions for faster height, layer, cave and shading changes. The default is 1. Set 0 to disable reuse or try 4 when viewing a region boundary. The new limit applies on the next redraw after saving. The viewer accepts up to 128 files and budgets 128 MiB for their terrain and palettes, separately from the preview pixel budget. Dense regions may fill that space sooner. Reloading or clearing the map cache discards the prepared terrain. Exports and edits always bypass it.
 
 **Record timings** saves a desktop preference and starts a local timing log. **Show log file** selects `cli.log` in Explorer or opens its folder if no log exists yet. Reopen a world to measure loading from the start. Switch recording off to stop future entries. The file stays on disk. The [CLI guide](cli.md) lists the recorded measurements and the temporary `--debug` option.
 

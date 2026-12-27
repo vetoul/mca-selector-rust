@@ -324,7 +324,7 @@ impl Sidebar {
             Action::History if self != Self::Recent => Self::Recent,
             Action::Help if self != Self::Help => Self::Help,
             Action::Settings if self != Self::Settings => Self::Settings,
-            Action::Edit(Field::ProcessThreads | Field::WriteThreads)
+            Action::Edit(Field::ProcessThreads | Field::WriteThreads | Field::MaxLoadedFiles)
             | Action::Map(Control::SaveThreads)
             | Action::ShowLog
             | Action::ToggleTiming
@@ -826,8 +826,11 @@ impl Studio {
                             self.finish_script(target, body, path, history);
                         }
                         Ok(Update::Limits(saved)) => {
-                            self.processing.writers = saved.writers();
-                            self.status = tr("Thread settings saved").into();
+                            if self.processing.active.loaded_files() != saved.loaded_files() {
+                                self.demand.release_sources();
+                            }
+                            self.processing.active = saved;
+                            self.status = tr("Processing settings saved").into();
                         }
                         Ok(Update::Timing(log)) => {
                             self.set_timing(log);
@@ -935,7 +938,7 @@ impl Studio {
         self.stop_groovy_map();
         self.scripts.total = None;
         if let Some(t) = &mut self.timing {
-            t.indexed(&world, self.processing.writers);
+            t.indexed(&world, self.processing.active.writers());
         }
         self.filter.index.clear();
         self.demand.clear_rows();

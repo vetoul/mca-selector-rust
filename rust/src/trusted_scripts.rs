@@ -287,7 +287,7 @@ impl Studio {
             language,
             self.tools.saves_folder.clone(),
             rayon::current_num_threads(),
-            self.processing.writers,
+            self.processing.active,
             self.timing.is_some(),
         );
         settings.defaults = self.world_defaults.clone();

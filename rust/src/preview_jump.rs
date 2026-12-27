@@ -31,6 +31,12 @@ fn change_activity_range() -> Result<()> {
 }
 
 #[test]
+#[ignore = "Requires a generated --side 12 --terrain world and a Windows GPU"]
+fn redraw_height_views() -> Result<()> {
+    measure(Exercise::Height)
+}
+
+#[test]
 #[ignore = "Requires a generated 12 or 64 region side fixture and a Windows GPU"]
 fn search_generation_status() -> Result<()> {
     measure(Exercise::Search(Search::Status))
@@ -74,6 +80,7 @@ enum Exercise {
     Zoom { check_frames: bool },
     Pan,
     Range,
+    Height,
 }
 
 fn measure(exercise: Exercise) -> Result<()> {
@@ -145,6 +152,7 @@ fn measure(exercise: Exercise) -> Result<()> {
                     }
                     Exercise::Pan => return pan_views(cx, handle, world, &changes).await,
                     Exercise::Range => return change_ranges(cx, handle, world, &changes).await,
+                    Exercise::Height => return height_views(cx, handle, world, &changes).await,
                     Exercise::Zoom { check_frames } => check_frames,
                 };
                 let mut times = Vec::new();
@@ -284,7 +292,7 @@ async fn pan_views(
                     cx.notify();
                 });
             })?;
-            let (missing_here, retained) = wait_for_tiles(cx, handle, changes).await?;
+            let (missing_here, retained) = wait_for_tiles(cx, handle, changes, 24).await?;
             missing += missing_here;
             peak = peak.max(retained);
             let elapsed = start.elapsed();
@@ -355,7 +363,7 @@ async fn change_ranges(
                 cx.notify();
             });
         })?;
-        let (missing, _) = wait_for_tiles(cx, handle, changes).await?;
+        let (missing, _) = wait_for_tiles(cx, handle, changes, 24).await?;
         let ms = start.elapsed().as_secs_f64() * 1000.;
         ensure!(missing == 24, "Expected all 24 tiles to be recolored");
         let (frame, hash, tiles) = cx.update_window(handle, |root, win, cx| -> Result<_> {
@@ -396,12 +404,94 @@ async fn change_ranges(
     Ok(())
 }
 
+// Repeat the same changes with different file limits. Evict only finished
+// tiles, outside the timing interval, so every view requires a full redraw.
+async fn height_views(
+    cx: &mut AsyncApp,
+    handle: AnyWindowHandle,
+    world: Arc<World>,
+    changes: &async_channel::Receiver<()>,
+) -> Result<()> {
+    use mca_selector::tiles::{Tiles, cache_path};
+    let mut cache = Tiles::open_world(&world, &cache_path()?, Display::default())?;
+    let views = [
+        VerticalView::Below(62),
+        VerticalView::Layer(52),
+        VerticalView::Caves(63),
+        VerticalView::Below(55),
+        VerticalView::Layer(57),
+    ];
+    let mut hashes = Vec::new();
+    for (run, limit) in [0, 1, 4, 4, 1, 0].into_iter().enumerate() {
+        cx.update_window(handle, |root, _, cx| {
+            root.downcast::<Studio>().unwrap().update(cx, |s, _| {
+                if run == 0 {
+                    s.accept_index(world.clone());
+                    s.camera.scale = 24.;
+                    s.camera.x = 0.;
+                    s.camera.z = 0.;
+                }
+                s.demand.release_sources();
+                s.processing.active.max_loaded_files = Some(limit);
+            });
+        })?;
+        let mut total = Duration::ZERO;
+        let mut peak = 0;
+        for (step, view) in views.into_iter().enumerate() {
+            cache.clear_visible([-1, -1, 0, 0])?;
+            let start = Instant::now();
+            cx.update_window(handle, |root, _, cx| {
+                root.downcast::<Studio>().unwrap().update(cx, |s, cx| {
+                    s.set_view(view);
+                    cx.notify();
+                });
+            })?;
+            let (missing, _) = wait_for_tiles(cx, handle, changes, 4).await?;
+            if step != 0 {
+                total += start.elapsed();
+            }
+            ensure!(missing == 4, "Expected four fresh tiles");
+            let (hash, (count, bytes)) =
+                cx.update_window(handle, |root, win, cx| -> Result<_> {
+                    let studio = root.downcast::<Studio>().unwrap();
+                    let s = studio.read(cx);
+                    let frame = win.render_to_image()?;
+                    Ok((s.map_checksum(win, &frame)?, s.demand.source_usage()))
+                })??;
+            ensure!(
+                count == limit,
+                "Expected {limit} retained regions, got {count}"
+            );
+            ensure!(bytes <= 128 * 1024 * 1024, "Source budget exceeded");
+            peak = peak.max(bytes);
+            if run == 0 {
+                hashes.push(hash);
+            } else {
+                ensure!(
+                    hash == hashes[step],
+                    "Frame changed at {view:?}, limit {limit}"
+                );
+            }
+        }
+        println!(
+            "height files={limit} peak_bytes={peak} four_changes_ms={:.2}",
+            total.as_secs_f64() * 1000.
+        );
+    }
+    ensure!(
+        hashes.windows(2).all(|p| p[0] != p[1]),
+        "Height switch left an old image"
+    );
+    Ok(())
+}
+
 // Each workflow uses the same viewport over the center of the fixture. Wait for
 // actual notifications and include the completed draw in the measured time.
 async fn wait_for_tiles(
     cx: &mut AsyncApp,
     handle: AnyWindowHandle,
     changes: &async_channel::Receiver<()>,
+    expected: usize,
 ) -> Result<(usize, usize)> {
     let mut missing = None;
     let mut peak = 0;
@@ -418,9 +508,9 @@ async fn wait_for_tiles(
             )
         })?;
         peak = peak.max(pixels);
-        ensure!(failed == 0 && ready <= 24, "Unexpected tile count");
-        let initial = *missing.get_or_insert(24 - ready);
-        if ready == 24 && pending == 0 {
+        ensure!(failed == 0 && ready <= expected, "Unexpected tile count");
+        let initial = *missing.get_or_insert(expected - ready);
+        if ready == expected && pending == 0 {
             return Ok((initial, peak));
         }
         ensure!(changes.recv().await.is_ok(), "Map did not settle");
@@ -483,7 +573,7 @@ async fn filter_searches(
             cx.notify();
         });
     })?;
-    wait_for_tiles(cx, handle, changes).await?;
+    wait_for_tiles(cx, handle, changes, 24).await?;
     let map = |cx: &mut AsyncApp, expected, name: &str| -> Result<u32> {
         cx.update_window(handle, |root, win, cx| {
             win.draw(cx).clear(cx);

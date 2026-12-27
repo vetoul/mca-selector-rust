@@ -461,6 +461,7 @@ mod tests {
             limits: data.limits().unwrap().override_with(Limits {
                 process: Some(5),
                 write: None,
+                max_loaded_files: None,
             }),
             trace: None,
             preferences: Ok(data),
@@ -478,7 +479,8 @@ mod tests {
             );
             assert!(s.grid == Grid::both(false));
             assert_eq!(s.processing.process, "5");
-            assert_eq!(s.processing.writers, 2);
+            assert_eq!(s.processing.active.writers(), 2);
+            assert_eq!(s.processing.files, "1");
             assert_eq!(ui_language::current(), language);
         });
         ui_language::set(previous);
@@ -697,7 +699,8 @@ mod tests {
             first.limits()?,
             Limits {
                 process: Some(3),
-                write: Some(2)
+                write: Some(2),
+                max_loaded_files: None,
             }
         );
         assert_eq!(first.language()?, Some(crate::language::index("fr_FR")?));
@@ -754,33 +757,45 @@ mod tests {
         let path = tmp.path().join("defaults.sqlite");
         assert_eq!(Snapshot::read(&path)?.limits()?, Limits::default());
         assert!(!path.exists());
-        Defaults::store(&path, "threads-v1", r#"{"process":3,"write":1}"#)?;
+        Defaults::store(
+            &path,
+            "threads-v1",
+            r#"{"process":3,"write":1,"max_loaded_files":7}"#,
+        )?;
         Defaults::store(&path, "language", "de_DE")?;
         assert!(Snapshot::read(&path)?.view()?.is_none());
         let saved = Snapshot::read(&path)?.limits()?;
         let override_process = saved.override_with(Limits {
             process: Some(8),
             write: None,
+            max_loaded_files: None,
         });
         assert_eq!(
             override_process,
             Limits {
                 process: Some(8),
-                write: Some(1)
+                write: Some(1),
+                max_loaded_files: Some(7),
             }
         );
         let override_write = saved.override_with(Limits {
             process: None,
             write: Some(6),
+            max_loaded_files: None,
         });
         assert_eq!(
             override_write,
             Limits {
                 process: Some(3),
-                write: Some(6)
+                write: Some(6),
+                max_loaded_files: Some(7),
             }
         );
         assert_eq!(Snapshot::read(&path)?.limits()?, saved);
+        Defaults::store(&path, "threads-v1", r#"{"max_loaded_files":129}"#)?;
+        assert!(Snapshot::read(&path)?.limits().is_err());
+        Defaults::store(&path, "threads-v1", r#"{"max_loaded_files":0}"#)?;
+        assert_eq!(Snapshot::read(&path)?.limits()?.loaded_files(), 0);
         Defaults::store(&path, "threads-v1", r#"{"process":1024,"write":0}"#)?;
         assert!(Snapshot::read(&path)?.limits().is_err());
         assert_eq!(

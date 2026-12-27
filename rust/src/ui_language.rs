@@ -55,6 +55,7 @@ const LABELS: &[(&str, &str)] = &[
         "Write threads",
         "dialog.settings.processing.process.write_threads",
     ),
+    ("Max files", "dialog.settings.processing.files.max_files"),
     ("Save", "menu.file.save"),
     ("Language", "dialog.settings.global.language"),
     ("Settings", "menu.file.settings"),

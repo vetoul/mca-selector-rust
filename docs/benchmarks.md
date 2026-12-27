@@ -1207,10 +1207,23 @@ To reproduce on Windows with JDK 24, set `$mods` to the semicolon-separated abso
 $env:MCA_SELECTOR_REFERENCE_JAR = (Resolve-Path "path/to/mcaselector-2.9.jar").Path
 $env:MCA_SELECTOR_JAVAFX_PATH = $mods
 $env:MCA_SELECTOR_TILE_REGION = $null
-cargo test --release --locked --test preview -- --ignored --nocapture
+cargo test --release --locked --test preview -- --ignored --test-threads=1 --nocapture
 $env:MCA_SELECTOR_TILE_REGION = (Resolve-Path "path/to/1.19.4.mca").Path
-cargo test --release --locked --test preview -- --ignored --nocapture
+cargo test --release --locked --test preview -- --ignored --test-threads=1 --nocapture
 ```
+
+### Changing height with prepared terrain
+
+The same commands run `compare_height_switches`. Each renderer draws the same four 512 × 512 views in sequence. Rust and Java 2.9 both retain one region, using [prepared terrain](https://github.com/vetoul/conic-worldmap/commit/919e5ff820709a32507d44aea5fbcdaecfabf6c6) and `minimizeForRendering` respectively. A second Rust session rereads the region each time. Each redraw starts without a finished tile. The order rotates across all three paths. All 96 sets of RGBA buffers matched, including warmups.
+
+| View | Island Rust ms | Island reread ms | Island Java ms | FastAnvil Rust ms | FastAnvil reread ms | FastAnvil Java ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Below 319 | 12.64 | 22.34 | 91.50 | 16.83 | 57.97 | 1,740.93 |
+| Layer 52 | 6.33 | 14.90 | 14.22 | 5.81 | 46.40 | 13.27 |
+| Caves 63 | 28.55 | 38.34 | 156.65 | 49.57 | 90.62 | 753.60 |
+| Below 56 | 11.82 | 19.74 | 42.43 | 14.00 | 54.30 | 421.32 |
+
+Each cell is the median of nine redraws after three warmups on Windows. Rust includes compression and SQLite insertion. Java stops timing after image generation. Both exclude GPU presentation, file copying and pixel comparison. Actual viewport latency also depends on how many regions fit in the [file and memory limits](desktop.md).
 
 ## Panning back over recently viewed terrain
 

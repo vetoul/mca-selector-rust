@@ -154,9 +154,19 @@ impl Demand {
             .min((2 * workers).min(12).saturating_sub(outstanding))
     }
 
-    /// Discard both cached metric rows and detail readers on reload or cache clear.
+    pub(super) fn release_sources(&self) {
+        self.rows.focus_sources(&[]);
+    }
+
+    #[cfg(test)]
+    pub(super) fn source_usage(&self) -> (usize, usize) {
+        self.rows.source_usage()
+    }
+
+    /// Discard prepared terrain, metric rows and detail readers on reload or cache clear.
     pub(super) fn clear_rows(&mut self) {
         self.cancel();
+        self.release_sources();
         self.rows = Default::default();
         self.detail = Default::default();
     }
@@ -309,6 +319,12 @@ impl Studio {
             });
         }
         if let Some((p, view)) = plan.zip(view) {
+            // Visible regions are ordered by camera distance. Reserve only
+            // the nearest sources before parallel workers race to draw them.
+            if p.stride < 8 && !queue.is_empty() {
+                let count = self.processing.active.loaded_files().min(visible.len());
+                self.demand.rows.focus_sources(&visible[..count]);
+            }
             // A single batch can finish on the CPU before device startup.
             // Large views keep rendering while wgpu initializes in parallel.
             if p.stride == 1

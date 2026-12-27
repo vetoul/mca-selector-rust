@@ -21,7 +21,7 @@ from validate_mcworldlib import sample
 
 ROOT = Path(__file__).resolve().parents[1]
 JAVA_SHA256 = "8e35eaa6a5119ce711b53530c22aaac531332e8fdffda2357d16eb6f52327267"
-PAN_TESTS = {"pan_back_and_forth", "change_activity_range"}
+PAN_TESTS = {"pan_back_and_forth", "change_activity_range", "redraw_height_views"}
 
 
 def generated(path, side, *, terrain=False):

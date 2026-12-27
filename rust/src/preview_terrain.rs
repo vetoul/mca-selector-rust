@@ -34,6 +34,15 @@ pub(super) struct Terrain {
 }
 
 impl TerrainCache {
+    pub fn usage(&self) -> (usize, usize) {
+        let slots = self.active.lock().unwrap();
+        let ready = slots
+            .values()
+            .filter(|s| s.0.lock().unwrap().is_some())
+            .count();
+        (ready, self.used.load(Relaxed))
+    }
+
     pub fn focus(&self, nearest: &[(Region, Mask)]) {
         let nearest = &nearest[..nearest.len().min(MAX_FILES)];
         let mut slots = self.active.lock().unwrap();

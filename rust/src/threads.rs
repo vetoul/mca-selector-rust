@@ -11,6 +11,11 @@ pub(crate) struct Limits {
     /// Concurrent staged region file syncs (1–128). Defaults to 4.
     #[arg(long = "write-threads")]
     pub write: Option<usize>,
+    /// Prepared region sources in the interactive viewer. Older preferences
+    /// omit this field. It has no effect on command-line operations.
+    #[arg(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_loaded_files: Option<usize>,
 }
 
 impl Limits {
@@ -21,16 +26,25 @@ impl Limits {
                 "Thread counts must be between 1 and 128"
             );
         }
+        anyhow::ensure!(
+            self.max_loaded_files.is_none_or(|n| n <= 128),
+            "File count must be between 0 and 128"
+        );
         Ok(self)
     }
     pub fn writers(self) -> usize {
         self.write.unwrap_or(4)
     }
     #[cfg(feature = "desktop")]
+    pub fn loaded_files(self) -> usize {
+        self.max_loaded_files.unwrap_or(1)
+    }
+    #[cfg(feature = "desktop")]
     pub fn override_with(self, flags: Self) -> Self {
         Self {
             process: flags.process.or(self.process),
             write: flags.write.or(self.write),
+            max_loaded_files: self.max_loaded_files,
         }
     }
     pub fn initialize(self) -> Result<()> {
@@ -61,7 +75,8 @@ mod tests {
             parse(&["test", "--process-threads", "128", "--write-threads", "1"]).unwrap(),
             Limits {
                 process: Some(128),
-                write: Some(1)
+                write: Some(1),
+                max_loaded_files: None,
             }
         );
         for flag in ["--process-threads", "--write-threads"] {

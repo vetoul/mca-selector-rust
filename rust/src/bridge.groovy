@@ -153,6 +153,7 @@ final class McaSelectorBridge {
         if (!coordinates.isEmpty()) global.setCoordinateStyle(coordinates)
         global.setProcessThreads(input.readInt())
         global.setWriteThreads(input.readInt())
+        global.setMaxLoadedFiles(input.readInt())
         // Match the flag without enabling another logger in the JVM.
         global.@debug = input.readBoolean()
         int chunk = input.readInt()

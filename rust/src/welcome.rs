@@ -185,7 +185,7 @@ mod tests {
         cx.simulate_keystrokes("enter");
         view.update_in(cx, |s, window, cx| {
             assert!(s.sidebar == Sidebar::Settings && s.error && !s.busy);
-            assert_eq!(s.processing.writers, 4);
+            assert_eq!(s.processing.active.writers(), 4);
             assert_eq!(s.processing.write, "0");
             s.act(Action::Edit(Field::WriteThreads), window, cx);
         });
@@ -194,6 +194,17 @@ mod tests {
         view.read_with(cx, |s, _| {
             assert!(s.sidebar == Sidebar::Settings && s.editing.is_none());
             assert_eq!(s.processing.write, "0");
+        });
+        view.update_in(cx, |s, window, cx| {
+            s.processing.write = "4".into();
+            s.act(Action::Edit(Field::MaxLoadedFiles), window, cx);
+        });
+        cx.simulate_input("129");
+        cx.simulate_keystrokes("enter");
+        view.read_with(cx, |s, _| {
+            assert!(s.sidebar == Sidebar::Settings && s.error && !s.busy);
+            assert_eq!(s.processing.files, "129");
+            assert_eq!(s.processing.active.loaded_files(), 1);
         });
         cx.simulate_keystrokes("escape");
         view.update_in(cx, |s, window, cx| {
