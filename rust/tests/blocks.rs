@@ -508,6 +508,8 @@ fn explicit_properties_select_stored_numeric_states_and_keep_neighbors() -> Resu
         "furnace,Properties:{facing:up}",
         "lit_furnace,Properties:{lit:'false'}",
         "wheat,Properties:{age:'8'}",
+        "jukebox,Properties:{has_record:'maybe'}",
+        "brewing_stand,Properties:{has_bottle_3:'true'}",
         "'minecraft:stone',Properties:{axis:x}",
         "oak_stairs,Properties:{shape:outer_left}",
         "hopper,Properties:{facing:up}",
@@ -532,6 +534,53 @@ fn explicit_properties_select_stored_numeric_states_and_keep_neighbors() -> Resu
             "{to} {err:#}"
         );
         assert!(!out.exists());
+    }
+    assert_eq!(read(&src, "region")?, original);
+    Ok(())
+}
+
+#[test]
+fn numeric_item_flags_leave_records_and_bottles_untouched() -> Result<()> {
+    use fastnbt::ByteArray;
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("source");
+    let mut blocks = vec![0i8; 4096];
+    blocks[..4].copy_from_slice(&[117, 117, 84, 84]);
+    let mut data = vec![0i8; 2048];
+    data[..2].copy_from_slice(&[0x26, 0x10]);
+    let tiles = nbt!([
+        {"id":"minecraft:brewing_stand","x":-16,"y":0,"z":0,"BrewTime":23i16,
+         "Items":[{"Slot":0i8,"id":"minecraft:potion","Count":1i8,"tag":{"Potion":"minecraft:water"}}]},
+        {"id":"minecraft:jukebox","x":-14,"y":0,"z":0,
+         "RecordItem":{"id":"minecraft:record_cat","Count":1i8,"Damage":0i16}}
+    ]);
+    let original = nbt!({"DataVersion":1343,"Level":{"xPos":-1,"zPos":0,
+        "Sections":[{"Y":0i8,"Blocks":ByteArray::new(blocks.clone()),"Data":ByteArray::new(data.clone())}],
+        "TileEntities":tiles.clone()}});
+    store(&src, "region", original.clone())?;
+    // Change two flags at once. The untouched high flag differs between stands.
+    data[..2].copy_from_slice(&[0x15, 0x11]);
+    for (i, extra) in ["", ",stone=stone;{id:'mod:marker'}"].iter().enumerate() {
+        let out = tmp.path().join(format!("flags-{i}"));
+        edit(
+            &src,
+            &out,
+            &format!(
+                r#"ReplaceBlocks="brewing_stand={{Name:brewing_stand,Properties:{{has_bottle_0:'true',has_bottle_1:'false'}}}},jukebox={{Name:jukebox,Properties:{{has_record:'true'}}}}{extra}""#
+            ),
+        )?;
+        let saved = read(&out, "region")?;
+        let body = get(&saved, "Level").unwrap();
+        let section = &list(body, "Sections")[0];
+        assert_eq!(
+            get(section, "Blocks"),
+            Some(&Value::ByteArray(ByteArray::new(blocks.clone())))
+        );
+        assert_eq!(
+            get(section, "Data"),
+            Some(&Value::ByteArray(ByteArray::new(data.clone())))
+        );
+        assert_eq!(get(body, "TileEntities"), Some(&tiles));
     }
     assert_eq!(read(&src, "region")?, original);
     Ok(())

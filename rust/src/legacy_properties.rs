@@ -201,7 +201,12 @@ pub(super) fn resolve(
             (131 | 132, "attached") => (4, flag(value)? << 2),
             (27 | 28 | 157, "shape") => (7, index(&TRACKS[..6], value)?),
             (66, "shape") => (15, index(&TRACKS, value)?),
-            (46, "unstable") | (70 | 72 | 132, "powered") => (1, flag(value)?),
+            (46, "unstable") | (70 | 72 | 132, "powered") | (84, "has_record") => (1, flag(value)?),
+            // The presence flags are stored independently of the item NBT.
+            (117, bottle) => {
+                let bit = index(&["has_bottle_0", "has_bottle_1", "has_bottle_2"], bottle)?;
+                (1 << bit, flag(value)? << bit)
+            }
             (50 | 75 | 76, "facing") if meta != 5 => (15, 1 + index(&WALL_FACES, value)?),
             (51 | 81 | 83, "age") | (55 | 147 | 148 | 151 | 178, "power") | (63, "rotation") => {
                 (15, number(value, 0, 15)?)
@@ -300,6 +305,16 @@ mod tests {
             ("comparator", "comparator", "mode:compare", 150, 150, 4, 0),
             ("leaves", "leaves", "persistent:'true'", 18, 18, 4, 4),
             ("lever", "lever", "powered:'true'", 69, 69, 8, 8),
+            ("jukebox", "jukebox", "has_record:'false'", 84, 84, 1, 0),
+            (
+                "brewing_stand",
+                "brewing_stand",
+                "has_bottle_1:'true'",
+                117,
+                117,
+                2,
+                2,
+            ),
             (
                 "stone_button",
                 "oak_button",

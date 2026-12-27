@@ -386,12 +386,14 @@ def property_targets(path):
     allow([70, 72], "powered")
     allow([73, 74, 123, 124], "lit")
     allow([78], "layers")
+    allow([84], "has_record")
     allow([92], "bites")
     allow([93, 94], "facing delay powered")
     allow([96, 167], "facing half open")
     allow([99, 100], "down up north south west east")
     allow([106], "north east south west")
     allow([107, *range(183, 188)], "facing open powered")
+    allow([117], "has_bottle_0 has_bottle_1 has_bottle_2")
     allow([120], "facing eye")
     allow([127], "age facing")
     allow([131], "facing attached powered")
@@ -422,7 +424,7 @@ def property_targets(path):
         rule = "{Name:" + name + ",Properties:{" + ",".join(values) + "}}"
         code = block * 16 + meta
         targets[rule] = min(code, targets.get(rule, code))
-    assert len(targets) == 1203 and len({state // 16 for state in targets.values()}) == 146
+    assert len(targets) == 1213 and len({state // 16 for state in targets.values()}) == 148
     return sorted(targets.items())
 
 
@@ -448,6 +450,8 @@ def check_overrides(exe, mapping):
     override("sticky_piston", "piston", "extended:'false'", [29], 8, 0, 33)
     override("piston_head", "piston_head", "type:sticky", [34], 8, 8)
     override("hopper", "hopper", "enabled:'false'", [154], 8, 8)
+    override("jukebox", "jukebox", "has_record:'true'", [84], 1, 1)
+    override("brewing_stand", "brewing_stand", "has_bottle_1:'false'", [117], 2, 0)
     override("powered_rail", "activator_rail", "shape:ascending_north", [27], 7, 4, 157)
     override("detector_rail", "detector_rail", "powered:'true'", [28], 8, 8)
     override("oak_stairs", "brick_stairs", "half:top", [53], 4, 4, 108)

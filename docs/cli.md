@@ -235,6 +235,7 @@ The editor applies the normal placement rules, then sets the requested propertie
 | Leaves, saplings, vines | `persistent`, `stage`, or the vine’s four horizontal side flags |
 | Crops, stems, cocoa, cactus, sugar cane, fire, chorus flowers, frosted ice | `age` within each block’s range. Cocoa also accepts `facing`. |
 | Farmland, snow layers, cake, fluids, cauldrons | `moisture`, `layers`, `bites` or `level` as applicable |
+| Brewing stands, jukeboxes | `has_bottle_0`, `has_bottle_1`, `has_bottle_2` or `has_record`. These flags change the block state only. They leave saved bottles and discs untouched. |
 | Furnaces, redstone torches, lamps and ore | `lit`. Furnaces and wall torches also accept `facing`. |
 | Chests, wall signs, ladders, wall torches, carved pumpkins, jack o’lanterns, anvils, end rods, shulker boxes, glazed terracotta | `facing`. Standing signs use `rotation` from 0 to 15. |
 | Buttons and levers | `powered`, `face` and `facing`. When moving to a wall, set both `face:wall` and a horizontal `facing`. On the floor or ceiling, omit `facing` for buttons. Levers store one of two axes there, represented by `north` or `east`. |
