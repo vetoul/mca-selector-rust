@@ -135,6 +135,19 @@ fn water_tick(tick: &Value) -> bool {
     )
 }
 
+fn waterlogged(props: Option<&Value>) -> bool {
+    props
+        .and_then(|p| get(p, "waterlogged"))
+        .and_then(Value::as_str)
+        == Some("true")
+}
+
+// A water tick belongs to the fluid at this position. An explicit state
+// replaces the entire property set, so an omitted waterlogged flag is dry.
+pub(super) fn carries_water(rule: &Target) -> bool {
+    rule.inherits_placement() || waterlogged(rule.props.as_ref())
+}
+
 #[derive(Default)]
 pub(super) struct ControlTicks(HashMap<i32, HashMap<usize, Updates>>);
 
@@ -189,15 +202,10 @@ impl ControlTicks {
                 if let Some((rule, _)) = rules[old]
                     && let Some(from) = name(&states.palette[old])
                 {
-                    let inherit = rule.inherits_placement();
                     let props = super::properties(&states.palette[old]);
-                    change.keep_water = inherit
-                        && props
-                            .and_then(|props| get(props, "waterlogged"))
-                            .and_then(Value::as_str)
-                            == Some("true");
+                    change.keep_water = waterlogged(props) && carries_water(rule);
                     if compatible(from, &rule.name)
-                        && (inherit
+                        && (rule.inherits_placement()
                             || (active_properties(from, props)
                                 && active_properties(&rule.name, rule.props.as_ref())))
                     {
@@ -385,22 +393,39 @@ mod tests {
     }
 
     #[test]
-    fn only_a_wet_inherited_placement_keeps_the_water_update() -> Result<()> {
-        let tick = nbt!({"i":"water","x":0,"y":0,"z":0,"t":3,"p":1});
+    fn water_updates_follow_the_fluid_across_explicit_and_inherited_edits() -> Result<()> {
+        let tick = nbt!({"i":"water","x":0,"y":0,"z":0,"t":3,"p":1,"extra":4294967299i64});
         let normal = Replacements::parse("lantern=soul_lantern")?;
-        let explicit = Replacements::parse(
+        let dry = Replacements::parse(
             r#"lantern={Name:"minecraft:soul_lantern",Properties:{waterlogged:"false"}}"#,
         )?;
+        let wet_swap =
+            Replacements::parse("lantern={Name:soul_lantern,Properties:{waterlogged:'true'}}")?;
+        let same = Replacements::parse(
+            "lantern={Name:lantern,Properties:{hanging:'false',waterlogged:'true'}}",
+        )?;
+        let other = Replacements::parse(
+            "lantern={Name:oak_slab,Properties:{type:top,waterlogged:'true'}}",
+        )?;
+        let omitted = Replacements::parse("lantern={Name:lantern,Properties:{hanging:'false'}}")?;
         for (wet, edit, kept) in [
             ("true", &normal, true),
             ("false", &normal, false),
-            ("true", &explicit, false),
+            ("true", &dry, false),
+            ("true", &wet_swap, true),
+            ("true", &same, true),
+            ("true", &other, true),
+            ("false", &same, false),
+            ("false", &wet_swap, false),
+            ("false", &other, false),
+            ("true", &omitted, false),
         ] {
             let Value::Compound(mut body) = nbt!({
                 "sections":[{"Y":0i8,"block_states":{"palette":[{
                     "Name":"minecraft:lantern","Properties":{"hanging":"true","waterlogged":wet}
                 }]}}],
-                "fluid_ticks":[tick.clone()]
+                "fluid_ticks":[tick.clone(),{"i":"minecraft:lava","x":0,"y":0,"z":0},
+                    {"i":"mod:water","x":0,"y":0,"z":0}]
             }) else {
                 unreachable!()
             };

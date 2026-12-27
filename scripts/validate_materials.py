@@ -515,8 +515,58 @@ def verify(exe, root, version):
             wanted = scheduled_water(entries)
             assert canonical(water) == canonical(wanted), (version, label, "water", len(water), len(wanted))
         world = dst
+    if version != 1343:
+        verify_water_edits(exe, root, version, entries, original)
     assert (root / "source" / REGION).read_bytes() == source
     print(f"DataVersion {version} changed and restored {len(before)} blocks across {len(sections)} sections")
+
+
+def verify_water_edits(exe, root, version, entries, original):
+    """Edit both wet and dry stairs without adding, moving or retiming water updates."""
+    stairs = dict(half="top", shape="straight", facing="east")
+    edits = {
+        "oak_stairs": ("spruce_stairs", dict(stairs, waterlogged="true")),
+        "birch_stairs": ("birch_stairs", dict(stairs, waterlogged="true")),
+        "jungle_stairs": ("oak_slab", dict(type="top", waterlogged="true")),
+        "acacia_stairs": ("oak_stairs", dict(stairs, waterlogged="false")),
+        "spruce_stairs": ("spruce_stairs", stairs),
+    }
+    rules = []
+    for source, (name, props) in edits.items():
+        attrs = ",".join(f"{k}:'{v}'" for k, v in props.items())
+        rules.append(f"{source}={{Name:{name},Properties:{{{attrs}}}}}")
+    dst = root / "water"
+    run(exe, "-m", "change", "-w", root / "source", "-o", dst,
+        "--fields", 'ReplaceBlocks="' + ",".join(rules) + '"')
+    updated, = records(dst / REGION)
+    assert updated[:2] == original[:2]
+    chunk = parse(updated[2])
+    body = chunk.get("Level", chunk)
+    sections = {int(s["Y"]): palette_values(s) for s in body.get("Sections", body.get("sections"))}
+    removed = set()
+    checked = kept = 0
+    for pos, source, props, _ in entries:
+        if source not in edits:
+            continue
+        name, attrs = edits[source]
+        x, y, z = pos
+        actual = json.loads(sections[y // 16][(y % 16) * 256 + z * 16 + x])
+        block = "minecraft:" + name
+        expected = dict(id=block, properties=attrs) if version >= 5141 else dict(Name=block, Properties=attrs)
+        assert actual == expected, (version, pos, actual, expected)
+        checked += 1
+        if props["waterlogged"] == "true":
+            if attrs.get("waterlogged") == "true":
+                kept += 1
+            else:
+                removed.add(pos)
+    assert (checked, kept, len(removed)) == (40, 12, 8)
+    water = body["LiquidTicks" if version < 2800 else "fluid_ticks"]
+    wanted = n.List[n.Compound]([t for t in scheduled_water(entries) if (t["x"], t["y"], t["z"]) not in removed])
+    assert canonical(water) == canonical(wanted), (version, "explicit water", len(water), len(wanted))
+    ticks = body["TileTicks" if version < 2800 else "block_ticks"]
+    assert canonical(ticks) == canonical(scheduled_controls(version, entries, {}))
+    print(f"DataVersion {version} explicit edits at {checked} positions kept {kept} and cleared {len(removed)} water ticks")
 
 
 def public_region(exe, root, fixture_path, digest, region):

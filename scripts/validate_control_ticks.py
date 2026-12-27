@@ -1,4 +1,4 @@
-"""Test real button releases after edits using temporary Minecraft 26.4.1 test worlds.
+"""Test button releases and water flow after edits using temporary Minecraft 26.4.1 test worlds.
 
 Requires the same installed client, JDK 25 and Python libraries as validate_vanilla.
 The game test server and editor use only disposable copies. No player saves or credentials are needed.
@@ -14,7 +14,9 @@ from validate_vanilla import classpath, run_client
 
 DIMENSION = Path("simulations/run/dimensions/minecraft/overworld")
 RULES = ("stone_button={Name:oak_button,Properties:{face:wall,facing:east,powered:'true'}},"
-         "oak_button={Name:stone_button,Properties:{face:wall,facing:west,powered:'true'}}")
+         "oak_button={Name:stone_button,Properties:{face:wall,facing:west,powered:'true'}},"
+         "oak_fence={Name:spruce_fence,Properties:{waterlogged:'true',"
+         "north:'false',south:'false',east:'false',west:'false'}}")
 
 
 def simulate(command, folder, mode, fixture=None, delays=()):
@@ -33,19 +35,22 @@ def simulate(command, folder, mode, fixture=None, delays=()):
     return folder / DIMENSION / REGION
 
 
-def releases(path):
+def pending_updates(path):
     slot, _, raw = next(records(path))
     assert slot == 0
-    ticks = parse(raw)["block_ticks"]
+    chunk = parse(raw)
+    ticks = chunk["block_ticks"]
     result = {(int(t["x"]), int(t["y"]), int(t["z"])): t for t in ticks}
     assert len(result) == len(ticks) == 3
-    return [result[x, 80, 3] for x in (3, 8, 13)]
+    return [result[x, 80, 3] for x in (3, 8, 13)], chunk["fluid_ticks"]
 
 
 def check(exe, command, root):
     capture = simulate(command, root / "capture", "capture")
     original = capture.read_bytes()
-    ticks = releases(capture)
+    ticks, water = pending_updates(capture)
+    flow, = water
+    assert (flow["i"], flow["x"], flow["y"], flow["z"], flow["t"]) == ("minecraft:water", 8, 80, 11, 5)
     assert [t["i"] for t in ticks] == ["minecraft:stone_button", "minecraft:oak_button",
                                       "minecraft:polished_blackstone_button"]
     delays = [int(t["t"]) for t in ticks]
@@ -61,10 +66,12 @@ def check(exe, command, root):
 
     # Only the two swapped block IDs should change in the saved queue.
     ticks[0]["i"], ticks[1]["i"] = ticks[1]["i"], ticks[0]["i"]
-    assert canonical(releases(dst / REGION)) == canonical(ticks)
+    updated, fluids = pending_updates(dst / REGION)
+    assert canonical(updated) == canonical(ticks)
+    assert canonical(fluids) == canonical(water)
     assert list(records(dst / REGION))[1:] == list(records(capture))[1:]
     print(f"Minecraft 26.4.1 released all three buttons at {delays} ticks before and after editing, "
-          "with lamps switching off four ticks later.")
+          "with lamps switching off four ticks later. Water flowed below both fences on tick 5.")
 
 
 def main():

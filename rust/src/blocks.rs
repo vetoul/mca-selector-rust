@@ -105,8 +105,7 @@ struct Target {
     tile: Option<(Tags, usize)>,
 }
 impl Target {
-    // These edits can retain scheduled updates. Explicit states override
-    // placement, so do not infer a release or water tick for those.
+    // Explicit states must qualify for scheduled updates from their own properties.
     fn inherits_placement(&self) -> bool {
         self.props.is_none()
             && matches!(
@@ -376,7 +375,9 @@ impl Replacements {
             );
         }
         Ok(Self {
-            check_water_ticks: rules.values().any(|rule| rule.inherits_placement()),
+            check_water_ticks: rules
+                .values()
+                .any(|rule| control_ticks::carries_water(rule)),
             changes_controls: rules
                 .iter()
                 .any(|(source, target)| control_ticks::needs_index(source, target)),
@@ -1186,6 +1187,12 @@ mod tests {
         assert!(!simple.changes_controls && !simple.check_water_ticks);
         let lamp = Replacements::parse("lantern=soul_lantern")?;
         assert!(!lamp.changes_controls && lamp.check_water_ticks);
+        for (wet, expected) in [("true", true), ("false", false)] {
+            let rule = format!("oak_slab={{Name:oak_slab,Properties:{{waterlogged:'{wet}'}}}}");
+            let parsed = Replacements::parse(&rule)?;
+            assert_eq!(parsed.check_water_ticks, expected);
+            assert!(!parsed.changes_controls);
+        }
         let mixed = Replacements::parse("stone=dirt,lightning_rod=exposed_lightning_rod")?;
         assert!(mixed.changes_controls && mixed.check_water_ticks);
         Ok(())

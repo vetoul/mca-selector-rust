@@ -14,7 +14,9 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.ButtonBlock;
+import net.minecraft.world.level.block.SimpleWaterloggedBlock;
 import net.minecraft.world.level.block.state.properties.AttachFace;
+import net.minecraft.world.level.material.Fluids;
 import net.minecraft.world.level.storage.LevelStorageSource;
 
 import static net.minecraft.world.level.block.state.properties.BlockStateProperties.ATTACH_FACE;
@@ -24,6 +26,27 @@ import static net.minecraft.world.level.block.state.properties.BlockStatePropert
 
 /** Run only through validate_control_ticks.py in a fresh temporary directory. */
 public final class ControlTickCheck {
+    private static final BlockPos FENCE = new BlockPos(8, 80, 11);
+
+    private static void fillFence(ServerLevel level) {
+        level.setBlockAndUpdate(FENCE, Blocks.OAK_FENCE.defaultBlockState());
+        var fence = (SimpleWaterloggedBlock) Blocks.OAK_FENCE;
+        if (!fence.placeLiquid(level, FENCE, level.getBlockState(FENCE), Fluids.WATER.getSource())
+                || !level.getFluidTicks().hasScheduledTick(FENCE, Fluids.WATER)) {
+            throw new AssertionError("Filling the fence did not schedule water");
+        }
+    }
+
+    private static void checkWater(ServerLevel level, boolean edited, long elapsed) {
+        var fence = level.getBlockState(FENCE);
+        var below = level.getFluidState(FENCE.below());
+        boolean correctFlow = elapsed < 5 ? below.isEmpty() : below.getType() == Fluids.WATER && below.isFalling();
+        if (!fence.is(edited ? Blocks.SPRUCE_FENCE : Blocks.OAK_FENCE)
+                || !fence.getFluidState().isSourceOfType(Fluids.WATER) || !correctFlow) {
+            throw new AssertionError("Water at tick " + elapsed + ": " + fence + ", below=" + below);
+        }
+    }
+
     private record Circuit(int x, Block original, Block replacement, Direction facing) {
         BlockPos position() {
             return new BlockPos(x, 80, 3);
@@ -84,7 +107,10 @@ public final class ControlTickCheck {
             }
             // Save partway through the press, so restarting a timer at its full duration fails.
             if (elapsed < 12) return;
+            fillFence(level);
+            checkWater(level, false, 0);
         } else {
+            checkWater(level, mode.equals("edited"), elapsed);
             for (int i = 0; i < circuits.length; i++) {
                 circuits[i].check(level, mode.equals("edited"), elapsed,
                         elapsed < delays[i], elapsed < delays[i] + 4);
