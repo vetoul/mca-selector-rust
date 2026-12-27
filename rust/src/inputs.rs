@@ -26,6 +26,8 @@ pub(super) enum Field {
     Value,
     BitWidth,
     TagIndex,
+    NewName,
+    NewValue,
     Jump,
     Height,
     MapColor,
@@ -76,6 +78,8 @@ impl Studio {
             Field::Value => &mut self.tags.value,
             Field::BitWidth => &mut self.tags.bits,
             Field::TagIndex => &mut self.tags.index,
+            Field::NewName => &mut self.tags.new_name,
+            Field::NewValue => &mut self.tags.new_value,
             Field::OverlayData => &mut self.map.data,
             Field::Low => &mut self.map.low,
             Field::High => &mut self.map.high,
@@ -175,6 +179,8 @@ impl Studio {
             Field::Value => ("tag-value", &self.tags.value),
             Field::BitWidth => ("tag-width", &self.tags.bits),
             Field::TagIndex => ("tag-index", &self.tags.index),
+            Field::NewName => ("new-tag-name", &self.tags.new_name),
+            Field::NewValue => ("new-tag-value", &self.tags.new_value),
             Field::OverlayData => ("overlay-data", &self.map.data),
             Field::Low => ("low", &self.map.low),
             Field::High => ("high", &self.map.high),
@@ -329,6 +335,16 @@ impl Studio {
                 self.act(Action::Tag(Tool::Split(overlap)), win, cx);
             }
             Field::TagIndex => self.act(Action::Tag(Tool::Jump), win, cx),
+            Field::NewName
+                if self
+                    .inspector
+                    .as_ref()
+                    .is_some_and(Editor::creation_has_value) =>
+            {
+                self.edit(Field::NewValue);
+                cx.notify();
+            }
+            Field::NewName | Field::NewValue => self.act(Action::Tag(Tool::Create), win, cx),
             Field::Value => {
                 if self.inspector.as_ref().is_some_and(Editor::can_set) {
                     self.act(Action::Tag(Tool::Set), win, cx)
@@ -352,6 +368,32 @@ impl Studio {
         }
         let ctrl = k.modifiers.control && !k.modifiers.alt;
         let shift = k.modifiers.shift;
+        if let Some(editor) = &self.inspector {
+            if matches!(edit.field, Field::NewName | Field::NewValue) {
+                match k.key.as_str() {
+                    "escape" | "tab" => {
+                        cx.stop_propagation();
+                        if k.key == "escape" {
+                            self.act(Action::Tag(Tool::Close), win, cx);
+                        } else if let Some(next) = editor.creation_tab(Some(edit.field), shift) {
+                            self.edit(next);
+                        }
+                        cx.notify();
+                        return;
+                    }
+                    "enter" if ctrl => {
+                        cx.stop_propagation();
+                        self.act(Action::Tag(Tool::Create), win, cx);
+                        return;
+                    }
+                    _ => {}
+                }
+            } else if ctrl && !shift && k.key == "n" && editor.can_create() {
+                cx.stop_propagation();
+                self.act(Action::Tag(Tool::New), win, cx);
+                return;
+            }
+        }
         if ctrl && !shift && matches!(k.key.as_str(), "n" | "o") {
             let target = self.editing_script(edit.field);
             self.editing = Some(edit);

@@ -1,7 +1,7 @@
 //! Desktop browser for one chunk. Only materialize the current page of array rows.
 use super::*;
 use anyhow::{Context as _, Result, ensure};
-use fastnbt::Value;
+use fastnbt::{Tag, Value};
 use mca_selector::packing::Packing;
 use mca_selector::tags::{self, Document, Mutation};
 
@@ -9,6 +9,8 @@ use mca_selector::tags::{self, Document, Mutation};
 mod array;
 #[path = "tag_navigation.rs"]
 mod navigation;
+#[path = "tag_picker.rs"]
+mod picker;
 use array::Pick;
 
 const PAGE: usize = 10;
@@ -132,6 +134,9 @@ pub(super) enum Tool {
     Raw,
     Jump,
     FindNext,
+    New,
+    Choose(Tag),
+    Create,
     Insert,
     Copy,
     Cut,
@@ -186,6 +191,8 @@ pub(super) struct Inputs {
     pub value: String,
     pub bits: String,
     pub index: String,
+    pub new_name: String,
+    pub new_value: String,
 }
 impl Default for Inputs {
     fn default() -> Self {
@@ -194,6 +201,8 @@ impl Default for Inputs {
             value: String::new(),
             bits: "9".into(),
             index: String::new(),
+            new_name: String::new(),
+            new_value: String::new(),
         }
     }
 }
@@ -275,6 +284,7 @@ pub(super) struct Editor {
     marked: array::Rows,
     page_keys: std::cell::OnceCell<Vec<String>>,
     prompt: Option<Prompt>,
+    draft: Option<picker::Draft>,
 }
 impl Editor {
     pub(super) fn new(doc: Document) -> Self {
@@ -290,6 +300,7 @@ impl Editor {
             marked: Default::default(),
             page_keys: Default::default(),
             prompt: None,
+            draft: None,
             history: History::default(),
             clipboard: None,
         }
@@ -380,11 +391,15 @@ impl Editor {
     }
 
     fn apply(&mut self, tool: Tool, input: &mut Inputs) -> Result<()> {
+        if self.draft.is_some() || matches!(tool, Tool::New | Tool::Choose(_) | Tool::Create) {
+            return self.creation(tool, input);
+        }
         let Inputs {
             name,
             value: text,
             bits,
             index: jump,
+            ..
         } = input;
         let prompt = self.prompt.take();
         if self.marked.count > 1 {
@@ -724,7 +739,10 @@ impl Studio {
     }
 
     pub(super) fn tag_action(&mut self, tool: Tool) {
-        if self.busy {
+        if self.busy
+            || (self.inspector.as_ref().is_some_and(|e| e.draft.is_some())
+                && !matches!(tool, Tool::Choose(_) | Tool::Create | Tool::Close))
+        {
             return;
         }
         self.error = false;
@@ -743,6 +761,7 @@ impl Studio {
             return;
         };
         match tool {
+            Tool::Close if state.draft.is_some() => state.cancel_creation(&mut self.tags),
             Tool::Close if state.prompt == Some(Prompt::RemoveRoot) => {
                 state.prompt = None;
             }
@@ -791,13 +810,17 @@ impl Studio {
                 .mr_4()
                 .child(format!("{}  {}, {}", tr("Chunk"), state.doc.x, state.doc.z)),
         );
-        for layer in mca_selector::region::LAYERS {
-            tabs = tabs.child(button(
-                cx,
-                layer_label(layer),
-                Action::Tag(Tool::Layer(layer)),
-                layer == state.layer,
-            ));
+        if state.draft.is_some() {
+            tabs = tabs.child(label(layer_label(state.layer)));
+        } else {
+            for layer in mca_selector::region::LAYERS {
+                tabs = tabs.child(button(
+                    cx,
+                    layer_label(layer),
+                    Action::Tag(Tool::Layer(layer)),
+                    layer == state.layer,
+                ));
+            }
         }
         let close = if state.prompt == Some(Prompt::Discard) {
             "Discard edits"
@@ -815,7 +838,7 @@ impl Studio {
             .when(self.can_cancel_save(), |d| {
                 d.child(button(cx, "Cancel  ·  Esc", Action::CancelJob, false))
             })
-            .when(!removing, |d| {
+            .when(!removing && state.draft.is_none(), |d| {
                 d.child(button(cx, close, Action::Tag(Tool::Close), false))
                     .child(button(
                         cx,
@@ -824,7 +847,9 @@ impl Studio {
                         state.doc.dirty(),
                     ))
             });
-        let body = if removing || !state.doc.has_root(state.layer) {
+        let body = if let Some(draft) = &state.draft {
+            self.tag_picker(draft, cx)
+        } else if removing || !state.doc.has_root(state.layer) {
             Self::root_panel(state, removing, cx)
         } else {
             self.tag_table(state, cx)
@@ -1148,13 +1173,11 @@ impl Studio {
                 .child(button(cx, "Undo", Action::Tag(Tool::Undo), false))
                 .child(button(cx, "Redo", Action::Tag(Tool::Redo), false)),
         );
-        if state.packing.is_none()
-            && !multiple
-            && (state.selected.is_some() || state.clipboard.is_some())
-        {
+        if state.packing.is_none() && !multiple {
             controls = controls.child(
                 row()
                     .flex_wrap()
+                    .child(button(cx, "New tag", Action::Tag(Tool::New), false))
                     .when(state.selected.is_some(), |d| {
                         d.child(button(cx, "Copy", Action::Tag(Tool::Copy), false))
                             .child(button(cx, "Cut", Action::Tag(Tool::Cut), false))
@@ -1503,6 +1526,168 @@ mod tests {
             studio
         });
         (temp, view, cx)
+    }
+
+    #[gpui::test]
+    fn new_tag_keyboard_recovers_from_invalid_length_then_undoes_once(cx: &mut TestAppContext) {
+        use fastnbt::{IntArray, Value};
+        let (_temp, view, cx) = editor_fixture(cx, "{field:7L}");
+        // Start at Int. The previous row and the private clipboard survive
+        // validation errors and a successful insertion before that row.
+        cx.simulate_keystrokes("home ctrl-c ctrl-n up tab");
+        cx.simulate_input("Array");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("-1");
+        cx.simulate_keystrokes("enter");
+        view.read_with(cx, |s, _| {
+            let e = s.inspector.as_ref().unwrap();
+            assert!(s.error && e.draft.is_some(), "{}", s.status);
+            assert_eq!(s.tags.new_value, "-1");
+            assert_eq!(s.tags.new_name, "Array");
+            assert_eq!(e.selected.as_deref(), Some("field"));
+            assert_eq!(e.history.cursor, 0);
+        });
+        cx.simulate_keystrokes("shift-tab");
+        cx.simulate_input("3");
+        cx.simulate_keystrokes("ctrl-enter");
+        view.read_with(cx, |s, _| {
+            let e = s.inspector.as_ref().unwrap();
+            assert!(!s.error && e.draft.is_none(), "{}", s.status);
+            assert_eq!(e.selected.as_deref(), Some("Array"));
+            assert_eq!(e.history.cursor, 1);
+            assert_eq!(
+                *e.doc.get("region", &e.select_path().unwrap()).unwrap(),
+                Value::IntArray(IntArray::new(vec![0; 3]))
+            );
+        });
+        cx.simulate_keystrokes("ctrl-z");
+        view.read_with(cx, |s, _| {
+            let e = s.inspector.as_ref().unwrap();
+            assert_eq!(e.history.cursor, 0);
+            assert!(
+                e.doc
+                    .get("region", &["sample".into(), "Array".into()])
+                    .is_err()
+            );
+        });
+        cx.simulate_keystrokes("ctrl-y ctrl-v");
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.tags.name, "field1");
+            assert_eq!(s.tags.value, "7");
+        });
+    }
+
+    #[gpui::test]
+    fn new_tag_cancel_keeps_draft_and_nested_list_accepts_only_declared_type(
+        cx: &mut TestAppContext,
+    ) {
+        use fastnbt::{Tag, Value};
+        let (_temp, view, cx) = editor_fixture(cx, "{a:1,b:[1L,3L]}");
+        cx.simulate_keystrokes("home enter ctrl-a");
+        cx.simulate_input("draft");
+        cx.simulate_keystrokes("ctrl-n tab");
+        cx.simulate_input("abandoned");
+        cx.simulate_keystrokes("escape");
+        view.read_with(cx, |s, _| {
+            let e = s.inspector.as_ref().unwrap();
+            assert!(e.draft.is_none() && s.editing.is_none());
+            assert_eq!(e.history.cursor, 0);
+            assert_eq!(s.tags.value, "draft");
+            assert_eq!(s.tags.name, "a");
+        });
+        cx.simulate_keystrokes("end ctrl-n ctrl-s ctrl-z");
+        view.update(cx, |s, _| {
+            assert!(!s.busy);
+            s.tag_action(Tool::Choose(Tag::Byte));
+            assert!(s.error);
+            assert_eq!(s.inspector.as_ref().unwrap().history.cursor, 0);
+        });
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("4");
+        cx.simulate_keystrokes("enter home ctrl-n tab");
+        cx.simulate_input("2");
+        cx.simulate_keystrokes("enter");
+        view.read_with(cx, |s, _| {
+            let e = s.inspector.as_ref().unwrap();
+            assert_eq!(e.path, ["sample", "b"]);
+            assert_eq!(e.selected.as_deref(), Some("1"));
+            assert_eq!(e.history.cursor, 2);
+            assert_eq!(
+                *e.doc.get("region", &e.path).unwrap(),
+                Value::List((1..=4).map(Value::Long).collect())
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn new_array_item_inserts_after_one_raw_row_and_rejects_groups(cx: &mut TestAppContext) {
+        use fastnbt::Value;
+        for (sample, expected) in [
+            ("[B;1b,3b]", "[B;1b,2b,3b]"),
+            ("[I;1,3]", "[I;1,2,3]"),
+            ("[L;1L,3L]", "[L;1L,2L,3L]"),
+        ] {
+            let (_temp, view, cx) = editor_fixture(cx, sample);
+            cx.simulate_keystrokes("home shift-down ctrl-n");
+            view.read_with(cx, |s, _| {
+                let e = s.inspector.as_ref().unwrap();
+                assert_eq!(e.marked.count, 2);
+                assert!(e.draft.is_none());
+            });
+            cx.simulate_keystrokes("home ctrl-n tab");
+            cx.simulate_input("2");
+            cx.simulate_keystrokes("enter");
+            view.update(cx, |s, _| {
+                let e = s.inspector.as_ref().unwrap();
+                assert_eq!(e.selected.as_deref(), Some("1"), "{}", s.status);
+                assert_eq!(e.history.cursor, 1);
+                assert_eq!(
+                    *e.doc.get("region", &e.path).unwrap(),
+                    fastsnbt::from_str::<Value>(expected).unwrap()
+                );
+                s.tag_action(Tool::Undo);
+                let e = s.inspector.as_ref().unwrap();
+                assert_eq!(
+                    *e.doc.get("region", &e.path).unwrap(),
+                    fastsnbt::from_str::<Value>(sample).unwrap()
+                );
+                if sample.starts_with("[L;") {
+                    s.tag_action(Tool::Split(false));
+                    assert!(!s.error, "{}", s.status);
+                    assert!(!s.inspector.as_ref().unwrap().can_create());
+                }
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn new_tag_selects_new_page_and_untyped_list_locks_on_first_item(cx: &mut TestAppContext) {
+        use fastnbt::{Tag, Value};
+        let (_temp, view, cx) = editor_fixture(cx, "{a:0,b:1,c:2,d:3,e:4,f:5,g:6,h:7,i:8,j:9}");
+        cx.simulate_keystrokes("home ctrl-n down right tab");
+        cx.simulate_input("z");
+        cx.simulate_keystrokes("enter");
+        view.read_with(cx, |s, _| {
+            let e = s.inspector.as_ref().unwrap();
+            assert_eq!(e.selected.as_deref(), Some("z"), "{}", s.status);
+            assert_eq!(e.page, 1);
+        });
+        cx.simulate_keystrokes("ctrl-n down tab");
+        cx.simulate_input("123L");
+        cx.simulate_keystrokes("enter");
+        view.read_with(cx, |s, _| {
+            let e = s.inspector.as_ref().unwrap();
+            assert_eq!(e.path, ["sample", "z"]);
+            assert_eq!(e.page, 0);
+            assert_eq!(
+                *e.doc.get("region", &e.select_path().unwrap()).unwrap(),
+                Value::String("123L".into())
+            );
+            assert_eq!(
+                e.doc.tag_target("region", &e.path).unwrap().required,
+                Some(Tag::String)
+            );
+        });
     }
 
     #[gpui::test]

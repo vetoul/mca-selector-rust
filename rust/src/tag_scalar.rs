@@ -23,7 +23,7 @@ impl std::fmt::Display for ScalarError {
 
 impl std::error::Error for ScalarError {}
 
-fn parse_like(current: &Value, text: &str) -> Result<Value> {
+pub(super) fn parse_like(current: &Value, text: &str) -> Result<Value> {
     let raw = text.trim();
     let decimal = || ScalarError::Decimal(kind(current));
     let digits = |suffix: [char; 2]| raw.strip_suffix(suffix).unwrap_or(raw);

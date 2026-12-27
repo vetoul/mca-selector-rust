@@ -94,6 +94,7 @@ const LABELS: &[(&str, &str)] = &[
     ("Error", "dialog.error.title"),
     ("Delete", "dialog.filter_chunks.delete"),
     ("VALUE", "dialog.edit_array.value"),
+    ("Array length", "dialog.request_number.title.array_length"),
     ("MAP VIEW", "menu.view"),
     ("GO TO", "menu.view.goto"),
     ("BLOCK COORDINATES", "menu.view.coordinates"),

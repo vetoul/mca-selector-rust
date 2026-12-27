@@ -86,6 +86,15 @@ impl Editor {
 
     pub(in crate::desktop) fn key_action(&self, k: &Keystroke) -> Option<Action> {
         let ctrl = k.modifiers.control && !k.modifiers.alt;
+        if let Some(draft) = &self.draft {
+            return Some(match k.key.as_str() {
+                "escape" => Action::Tag(Tool::Close),
+                "enter" => Action::Tag(Tool::Create),
+                "tab" => Action::Edit(self.creation_tab(None, k.modifiers.shift)?),
+                key if !ctrl && !k.modifiers.alt => Action::Tag(Tool::Choose(draft.step(key)?)),
+                _ => return None,
+            });
+        }
         if self.prompt == Some(Prompt::RemoveRoot) {
             return (k.key == "escape").then_some(Action::Tag(Tool::Close));
         }
@@ -97,6 +106,7 @@ impl Editor {
         }
         let tool = match k.key.as_str() {
             "escape" => Tool::Close,
+            "n" if ctrl && !k.modifiers.shift && self.can_create() => Tool::New,
             "a" if ctrl => {
                 let root = self.doc.get(self.layer, &self.path).ok()?;
                 if !array::numeric(&root) || self.count(&root) == 0 {

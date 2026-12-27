@@ -1,11 +1,11 @@
 use anyhow::Result;
-use fastnbt::nbt;
+use fastnbt::{Tag, nbt};
 use mca_selector::{
     operations::{Edit, apply},
     packing::Packing,
     region::{LAYERS, Writer, encode_as},
     selection::Selection,
-    tags::{Document, Mutation, keys},
+    tags::{Document, Mutation, NewTag, keys},
     world::World,
 };
 use std::{fs, path::Path};
@@ -631,6 +631,143 @@ fn paste_tracks_typed_empty_lists_in_copied_and_shifted_subtrees() -> Result<()>
         doc.paste_tag("region", &path("a/0"), None, &clip)?;
         Ok(())
     })
+}
+
+#[test]
+fn new_tags_round_trip_all_twelve_types_and_preserve_original() -> Result<()> {
+    use fastnbt::{ByteArray, IntArray, LongArray, Value};
+    let temp = tempfile::tempdir()?;
+    let world = create(&temp.path().join("source"), 17)?;
+    let sel = selection();
+    let mut doc = Document::open(&world, &sel)?;
+    let parent = path("nested");
+    let cases = [
+        (Tag::Byte, "0", Value::Byte(0)),
+        (Tag::Short, "-1", Value::Short(-1)),
+        (Tag::Int, "1", Value::Int(1)),
+        (Tag::Long, "9223372036854775807", Value::Long(i64::MAX)),
+        (Tag::Float, "0.25", Value::Float(0.25)),
+        (Tag::Double, "-0.5", Value::Double(-0.5)),
+        (
+            Tag::String,
+            "  \0🌍{x:1} ",
+            Value::String("  \0🌍{x:1} ".into()),
+        ),
+        (Tag::List, "", Value::List(vec![])),
+        (Tag::Compound, "", Value::Compound(Default::default())),
+        (
+            Tag::ByteArray,
+            "0",
+            Value::ByteArray(ByteArray::new(vec![])),
+        ),
+        (
+            Tag::IntArray,
+            "3",
+            Value::IntArray(IntArray::new(vec![0; 3])),
+        ),
+        (
+            Tag::LongArray,
+            "257",
+            Value::LongArray(LongArray::new(vec![0; 257])),
+        ),
+    ];
+    for (i, &(kind, input, _)) in cases.iter().enumerate() {
+        let name = doc.tag_target("region", &parent)?.suggested_name.unwrap();
+        assert_eq!(
+            name,
+            if i == 0 {
+                "Unknown".to_string()
+            } else {
+                format!("Unknown{i}")
+            }
+        );
+        let row = doc.create_tag(
+            "region",
+            &parent,
+            None,
+            NewTag {
+                kind,
+                name: &name,
+                input,
+            },
+        )?;
+        assert_eq!(keys(doc.get("region", &parent)?.as_ref(), row, 1), [name]);
+    }
+    let out = temp.path().join("edited");
+    apply(&world, &sel, Edit::Tags(&doc), &out)?;
+    let saved = Document::open(&World::open(&out)?, &sel)?;
+    for (i, (_, _, value)) in cases.into_iter().enumerate() {
+        let name = if i == 0 {
+            "Unknown".to_string()
+        } else {
+            format!("Unknown{i}")
+        };
+        assert_eq!(*saved.get("region", &["nested".into(), name])?, value);
+    }
+    let original = Document::open(&world, &sel)?;
+    assert_eq!(original.get("region", &parent)?, saved.get("poi", &parent)?);
+    assert!(original.get("region", &path("nested/Unknown")).is_err());
+    Ok(())
+}
+
+#[test]
+fn invalid_new_tags_never_mutate_or_allocate_unbounded_arrays() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let world = create(temp.path(), 1)?;
+    let mut doc = Document::open(&world, &selection())?;
+    let target = doc.tag_target("poi", &[])?;
+    let bytes = target.array_limit(Tag::ByteArray, "x").unwrap();
+    assert_eq!(target.array_limit(Tag::IntArray, "x"), Some(bytes / 4));
+    assert_eq!(target.array_limit(Tag::LongArray, "x"), Some(bytes / 8));
+    assert_eq!(target.array_limit(Tag::ByteArray, "🌍"), Some(bytes - 5));
+    for (kind, name, input) in [
+        (Tag::End, "Bad", ""),
+        (Tag::Byte, "Bad", "128"),
+        (Tag::String, "", "text"),
+        (Tag::String, "xPos", "text"),
+        (Tag::Compound, &"\0".repeat(32768), ""),
+        (Tag::LongArray, "x", &(bytes / 8 + 1).to_string()),
+        (Tag::IntArray, "x", &usize::MAX.to_string()),
+        (Tag::ByteArray, "x", "-1"),
+    ] {
+        assert!(
+            doc.create_tag("poi", &[], None, NewTag { kind, name, input })
+                .is_err()
+        );
+        assert!(!doc.dirty());
+    }
+    Ok(())
+}
+
+#[test]
+fn new_list_items_obey_typed_empty_headers_and_indexed_placement() -> Result<()> {
+    check_raw_edit(
+        b"\x0a\0\x01R\x09\0\x01a\x03\0\0\0\0\0",
+        b"\x0a\0\x01R\x09\0\x01a\x03\0\0\0\x03\0\0\0\x01\0\0\0\x02\0\0\0\x03\0",
+        |doc| {
+            let target = doc.tag_target("region", &path("a"))?;
+            assert_eq!(target.required, Some(Tag::Int));
+            assert!(target.suggested_name.is_none());
+            let mut add = |kind, input, after| {
+                doc.create_tag(
+                    "region",
+                    &path("a"),
+                    after,
+                    NewTag {
+                        kind,
+                        name: "",
+                        input,
+                    },
+                )
+            };
+            assert!(add(Tag::Byte, "1", None).is_err());
+            assert_eq!(add(Tag::Int, "1", None)?, 0);
+            assert_eq!(add(Tag::Int, "3", None)?, 1);
+            assert!(add(Tag::Long, "2", Some(0)).is_err());
+            assert_eq!(add(Tag::Int, "2", Some(0))?, 1);
+            Ok(())
+        },
+    )
 }
 
 #[test]

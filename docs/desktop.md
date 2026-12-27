@@ -312,7 +312,9 @@ Double-click a tag name to rename it and press Enter to stage the change. Double
 
 The selected type stays active by default. Entering `2` for a Long keeps it a Long. A matching suffix such as `2L` also works. For a String, type the exact text you want, including any spaces or quotation marks. Adding a sibling or appending a list item while a scalar is selected uses that same type.
 
-Choose **SNBT** to write a different type, such as `1b`, `"minecraft:full"` or `{}`. New entries use SNBT when no scalar is selected. Lists require a single element type. Switching modes reformats an unchanged value and leaves a draft as typed. Selecting a new row returns to its stored type.
+Choose **New tag** (**Ctrl+N**) to pick any of the 12 NBT types. A selected compound or list receives a child. For a scalar, the editor adds a sibling, immediately after the selected item in a list. A typed list or open array fixes the type for you. Enter a name for compound fields and a length for zero-filled arrays. Use the arrow keys to choose a type, **Tab** to move between fields, **Ctrl+Enter** to add and **Esc** to cancel. One undo removes the whole addition.
+
+Choose **SNBT** to write a different type, such as `1b`, `"minecraft:full"` or `{}`. The inline insertion controls use SNBT when no scalar is selected. Lists require a single element type. Switching modes reformats an unchanged value and leaves a draft as typed. Selecting a new row returns to its stored type.
 
 Drag a row onto another row’s **Index** or **Type** to reorder a list or array. To move a tag inside a sibling compound or list, drop it on the sibling’s **Value**. Drop it on **Parent** to move it up one level. The editor selects the moved tag. **Ctrl+Z** undoes the move in one step.
 

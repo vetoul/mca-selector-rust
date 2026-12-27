@@ -7,12 +7,15 @@ use crate::{
     world::World,
 };
 use anyhow::{Context, Result, bail, ensure};
-use fastnbt::Value;
+use fastnbt::{Tag, Value};
 use std::{borrow::Cow, sync::Arc};
 
 #[path = "tag_clipboard.rs"]
 mod clipboard;
 pub use clipboard::CopiedTag;
+#[path = "tag_create.rs"]
+mod create;
+pub use create::{NewTag, TagTarget};
 #[path = "tag_fill.rs"]
 mod fill;
 pub use fill::ArrayFill;
@@ -129,19 +132,41 @@ pub enum Mutation<'a> {
 }
 
 pub fn kind(value: &Value) -> &'static str {
+    type_name(tag_type(value))
+}
+
+fn tag_type(value: &Value) -> Tag {
     match value {
-        Value::Byte(_) => "Byte",
-        Value::Short(_) => "Short",
-        Value::Int(_) => "Int",
-        Value::Long(_) => "Long",
-        Value::Float(_) => "Float",
-        Value::Double(_) => "Double",
-        Value::String(_) => "String",
-        Value::List(_) => "List",
-        Value::Compound(_) => "Compound",
-        Value::IntArray(_) => "Int array",
-        Value::ByteArray(_) => "Byte array",
-        Value::LongArray(_) => "Long array",
+        Value::Byte(_) => Tag::Byte,
+        Value::Short(_) => Tag::Short,
+        Value::Int(_) => Tag::Int,
+        Value::Long(_) => Tag::Long,
+        Value::Float(_) => Tag::Float,
+        Value::Double(_) => Tag::Double,
+        Value::String(_) => Tag::String,
+        Value::List(_) => Tag::List,
+        Value::Compound(_) => Tag::Compound,
+        Value::IntArray(_) => Tag::IntArray,
+        Value::ByteArray(_) => Tag::ByteArray,
+        Value::LongArray(_) => Tag::LongArray,
+    }
+}
+
+pub fn type_name(tag: Tag) -> &'static str {
+    match tag {
+        Tag::End => "End",
+        Tag::Byte => "Byte",
+        Tag::Short => "Short",
+        Tag::Int => "Int",
+        Tag::Long => "Long",
+        Tag::Float => "Float",
+        Tag::Double => "Double",
+        Tag::String => "String",
+        Tag::List => "List",
+        Tag::Compound => "Compound",
+        Tag::IntArray => "Int array",
+        Tag::ByteArray => "Byte array",
+        Tag::LongArray => "Long array",
     }
 }
 
@@ -232,7 +257,7 @@ fn validate(v: &Value, depth: usize) -> Result<()> {
     match v {
         Value::List(list) => {
             for el in list {
-                ensure!(kind(el) == kind(&list[0]), TagInputError::MixedList);
+                ensure!(tag_type(el) == tag_type(&list[0]), TagInputError::MixedList);
                 validate(el, depth + 1)?;
             }
         }

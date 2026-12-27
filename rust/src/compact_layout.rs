@@ -260,6 +260,26 @@ fn tag_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathBuf>
                 s.key(&key("ctrl-z"), window, cx);
             });
             ensure!(!studio.read(cx).inspector.as_ref().unwrap().dirty());
+            studio.update(cx, |s, cx| {
+                for nav in ["ctrl-n", "up", "tab"] {
+                    s.key(&key(nav), window, cx);
+                }
+                assert_eq!(s.tags.new_name, "Unknown");
+                assert_eq!(s.tags.new_value, "0");
+            });
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+            let frame = window.render_to_image()?;
+            if let Some(dir) = &output {
+                frame.save(dir.join(format!("new-tag-{}.png", lang.code)))?;
+            }
+            studio.update(cx, |s, cx| {
+                s.key(&key("ctrl-enter"), window, cx);
+                assert!(s.inspector.as_ref().unwrap().dirty(), "{}", s.status);
+                assert_eq!(s.tags.name, "Unknown");
+                s.key(&key("ctrl-z"), window, cx);
+            });
+            ensure!(!studio.read(cx).inspector.as_ref().unwrap().dirty());
             for (name, tool) in [
                 ("absent", Tool::Layer("poi")),
                 ("created", Tool::CreateRoot),

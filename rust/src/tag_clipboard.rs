@@ -62,14 +62,30 @@ impl Document {
     ) -> Result<usize> {
         let mut wrapper: HashMap<String, Value> = fastnbt::from_bytes(&tag.bytes)?;
         let item = wrapper.remove("").context("empty tag clipboard")?;
-        let has_children = matches!(item, Value::Compound(_) | Value::List(_));
+        let source =
+            matches!(item, Value::Compound(_) | Value::List(_)).then_some(tag.bytes.as_slice());
+        let name = tag.name.as_deref().unwrap_or("Unknown");
+        self.insert_item(layer, parent, after, name, item, source)
+    }
+
+    // Insert a typed value directly. Only a pasted subtree carries source
+    // bytes with nested empty-list declarations to transfer.
+    pub(super) fn insert_item(
+        &mut self,
+        layer: &str,
+        parent: &[String],
+        after: Option<usize>,
+        name: &str,
+        item: Value,
+        graft_from: Option<&[u8]>,
+    ) -> Result<usize> {
         let layer = self.layer_mut(layer)?;
         let mut root = layer.value.as_ref().clone();
         let target = container_mut(&mut root, parent)?;
         let mut change = ListEdit::Unchanged;
         let (key, row) = if let Value::Compound(map) = target {
             ensure!(after.is_none(), "named tags are sorted by key");
-            let key = unique_name(map, tag.name.as_deref().unwrap_or("Unknown"));
+            let key = unique_name(map, name);
             let position = map.keys().filter(|k| **k < key).count();
             map.insert(key.clone(), item);
             (key, position)
@@ -102,12 +118,12 @@ impl Document {
             }
             (index.to_string(), index)
         };
-        if has_children {
+        if let Some(bytes) = graft_from {
             let mut path = parent.to_vec();
             path.push(key);
             let source = [String::new()];
             let graft = ListEdit::graft(&source, &root, &path)?;
-            layer.commit(root, &change, Some((&tag.bytes, &graft)))?;
+            layer.commit(root, &change, Some((bytes, &graft)))?;
         } else {
             layer.commit(root, &change, None)?;
         }

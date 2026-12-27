@@ -18,6 +18,16 @@ pub(crate) fn array_payload(
     locate(input, path, expected, Some(count))
 }
 
+/// An empty Value::List loses its declared element type. Read the original
+/// leading tag byte only when the editor asks to insert the first item.
+pub(crate) fn list_element_type(input: &[u8], path: &[String]) -> Result<Option<Tag>> {
+    let span = locate(input, path, Tag::List, None)?;
+    let tag = Tag::try_from(input[span.start])
+        .ok()
+        .context("invalid list type")?;
+    Ok((tag != Tag::End).then_some(tag))
+}
+
 pub(crate) fn scalar_payload(input: &[u8], path: &[String], expected: Tag) -> Result<Range<usize>> {
     ensure!(
         matches!(
