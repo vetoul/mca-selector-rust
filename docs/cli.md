@@ -114,6 +114,8 @@ To remove the rest of a structure as well, use **Include structure pieces** and 
 
 **Preview 24** drops saved commands when `ReplaceBlocks` switches between impulse, chain and repeating command blocks. Avoid those swaps in the download. If you used them, redo the edit from an untouched backup with a fixed build. An empty block cannot recover its previous command.
 
+In pre-1.13 worlds, **Preview 24** can reset signal strength and remove block entities and scheduled updates when switching between `daylight_detector` and `daylight_detector_inverted`. Redo affected edits from an untouched backup with a fixed build. The `daylight_detector` filter matches both IDs.
+
 **Preview 23 and earlier** can erase saved contents when converting dispensers and droppers, switching furnace types or shelf woods, or changing a chest to or from a copper variant. Waxing a copper chest also counts. Check campfires, bee nests, hives and copper golem statues for lost data. Dispensers and droppers can lose facing, trigger state and scheduled activations. Repeat affected conversions from an untouched backup with a build that includes the fix.
 
 Swapping suspicious sand and suspicious gravel in those builds can erase buried items, loot tables and scheduled updates. Recover the affected chunks from a backup made before the edit.

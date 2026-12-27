@@ -58,7 +58,19 @@ pub(super) fn compatible(from: &str, to: &str) -> bool {
     kind(from).is_some_and(|group| Some(group) == kind(to))
 }
 
+// These are distinct registry keys only before flattening. Keep the
+// numeric special case out of named palette conversions.
+fn detector(id: &str) -> bool {
+    matches!(
+        id.strip_prefix("minecraft:").unwrap_or(id),
+        "daylight_detector" | "daylight_detector_inverted"
+    )
+}
+
 pub(super) fn needs_index(from: &str, to: &Target) -> bool {
+    if detector(from) && detector(&to.name) {
+        return true;
+    }
     compatible(from, &to.name)
         && (to.props.is_none()
             || matches!(
@@ -118,8 +130,23 @@ fn old_name(id: u16) -> Option<&'static str> {
         148 => "heavy_weighted_pressure_plate",
         149 => "unpowered_comparator",
         150 => "powered_comparator",
+        151 => "daylight_detector",
+        178 => "daylight_detector_inverted",
         _ => return None,
     })
+}
+
+fn keep_numeric_update(state: u16, next: u16, explicit: bool) -> bool {
+    let (from, to) = (state >> 4, next >> 4);
+    // Detectors update even with zero power. An inversion or signal edit
+    // should not cancel an update already scheduled for this detector.
+    if matches!((from, to), (151 | 178, 151 | 178)) {
+        return true;
+    }
+    (!explicit || (active_state(state) && active_state(next)))
+        && old_name(from)
+            .zip(old_name(to))
+            .is_some_and(|(a, b)| compatible(a, b))
 }
 
 #[derive(Default)]
@@ -167,7 +194,7 @@ impl ControlTicks {
                     water_tick(record)
                 } else {
                     match get(record, "i") {
-                        Some(Value::String(id)) => kind(id).is_some(),
+                        Some(Value::String(id)) => kind(id).is_some() || detector(id),
                         Some(Value::Int(id)) => {
                             u16::try_from(*id).ok().and_then(old_name).is_some()
                         }
@@ -225,11 +252,9 @@ impl ControlTicks {
             for (&i, change) in slots {
                 let state = section.state(i);
                 let from = state >> 4;
-                if let Some(source) = old_name(from)
-                    && let Some(rule) = rules.states.get(state as usize).and_then(Option::as_ref)
+                if let Some(rule) = rules.states.get(state as usize).and_then(Option::as_ref)
                     && let Some(next) = rule.state
-                    && (rule.target.props.is_none() || (active_state(state) && active_state(next)))
-                    && old_name(next >> 4).is_some_and(|target| compatible(source, target))
+                    && keep_numeric_update(state, next, rule.target.props.is_some())
                 {
                     change.block = Some(Change::Numeric {
                         from,
@@ -266,9 +291,13 @@ impl ControlTicks {
             (Change::Numeric { from, to }, Some(Value::String(id))) => {
                 // A filter group like "repeater" covers two numeric IDs.
                 // Its placement default cannot identify an old scheduled tick.
-                let variants = legacy::variants(id);
-                if variants.is_empty() || variants.iter().any(|state| state >> 4 != *from) {
-                    return false;
+                // The registry key "daylight_detector" identifies ID 151
+                // in a saved tick, even though the filter spans both IDs.
+                if old_name(*from) != Some(id.strip_prefix("minecraft:").unwrap_or(id)) {
+                    let variants = legacy::variants(id);
+                    if variants.is_empty() || variants.iter().any(|state| state >> 4 != *from) {
+                        return false;
+                    }
                 }
                 if from == to {
                     return true;
@@ -482,6 +511,77 @@ mod tests {
             None
         )?);
         assert_eq!(body["block_ticks"], nbt!([neighbor]));
+        Ok(())
+    }
+
+    #[test]
+    fn detector_inversion_preserves_signal_tile_and_only_the_matching_update() -> Result<()> {
+        let section = |id: u8, power: u8| {
+            let mut blocks = vec![0i8; 4096];
+            blocks[..2].fill(id as i8);
+            let mut data = vec![0i8; 2048];
+            data[0] = power as i8;
+            nbt!([{"Y":0i8,"Blocks":ByteArray::new(blocks),"Data":ByteArray::new(data)}])
+        };
+        let tiles = nbt!([
+            {"x":-16,"y":0,"z":0,"id":"minecraft:daylight_detector","extra":48i64},
+            {"x":-15,"y":0,"z":0,"id":"DLDetector","extra":[1,2,3]}
+        ]);
+        let tick = |x: i32, id: Value| nbt!({"x":x,"y":0,"z":0,"i":id,"t":179,"p":-2});
+        let named = |id: &str| tick(-15, Value::String(id.to_owned()));
+        let Value::Compound(mut body) = nbt!({
+            "Sections":section(151,0xf0), "TileEntities":tiles.clone(),
+            "TileTicks":[tick(-16,Value::Int(151)), named("daylight_detector"),
+                tick(-16,Value::Int(178)), named("minecraft:daylight_detector_inverted"),
+                named("mod:daylight_detector"),named("minecraft:comparator")]
+        }) else {
+            unreachable!()
+        };
+        for (rule, id, power, key) in [
+            (
+                "daylight_detector=daylight_detector_inverted",
+                178,
+                0xf0,
+                "minecraft:daylight_detector_inverted",
+            ),
+            (
+                "daylight_detector={Name:daylight_detector,Properties:{power:'4'}}",
+                178,
+                0x44,
+                "minecraft:daylight_detector_inverted",
+            ),
+            (
+                "daylight_detector={Name:daylight_detector,Properties:{inverted:'false',power:'0'}}",
+                151,
+                0,
+                "minecraft:daylight_detector",
+            ),
+        ] {
+            assert!(Replacements::parse(rule)?.replace(
+                &mut body,
+                1343,
+                (-1, 0),
+                true,
+                &mut Records::default(),
+                None
+            )?);
+            assert_eq!(body["Sections"], section(id, power));
+            assert_eq!(body["TileEntities"], tiles);
+            assert_eq!(
+                body["TileTicks"],
+                nbt!([tick(-16, Value::Int(i32::from(id))), named(key)])
+            );
+        }
+        assert!(Replacements::parse("daylight_detector=stone")?.replace(
+            &mut body,
+            1343,
+            (-1, 0),
+            true,
+            &mut Records::default(),
+            None
+        )?);
+        assert_eq!(body["TileEntities"], nbt!([]));
+        assert_eq!(body["TileTicks"], nbt!([]));
         Ok(())
     }
 
