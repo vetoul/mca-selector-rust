@@ -10,10 +10,13 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+#[path = "block_packing.rs"]
+mod block_packing;
 #[path = "block_palette.rs"]
 mod block_palette;
 #[path = "block_totals.rs"]
 mod totals;
+pub(crate) use block_packing::pack;
 
 type Tags = HashMap<String, Value>;
 type Point = (i32, i32);
@@ -780,8 +783,11 @@ impl Replacements {
             && (states.words.is_empty()
                 || (states.words.len() == 256 && states.words.iter().all(|&word| word == 0)));
         let count = if uniform { 1 } else { indices.len() };
+        if !uniform {
+            states.unpack(&mut indices)?;
+        }
         for (i, dst) in indices[..count].iter_mut().enumerate() {
-            let old = states.index(i)?;
+            let old = usize::from(*dst);
             if let Some((rule, remove_site)) = rules[old] {
                 let bit = 1 << (i % 64);
                 mask[i / 64] |= bit;
@@ -1056,29 +1062,6 @@ impl<'a, T> States<'a, T> {
         conic_worldmap::decode_block_index(self.words, self.palette.len(), i)
             .context("invalid packed block index")
     }
-}
-
-pub(crate) fn pack(values: &[u16], bits: usize, padded: bool) -> LongArray {
-    let per = 64 / bits;
-    let words = if padded {
-        values.len().div_ceil(per)
-    } else {
-        (values.len() * bits).div_ceil(64)
-    };
-    let mut data = vec![0u64; words];
-    for (i, &value) in values.iter().enumerate() {
-        let pos = if padded {
-            i / per * 64 + i % per * bits
-        } else {
-            i * bits
-        };
-        let (w, b) = (pos / 64, pos % 64);
-        data[w] |= u64::from(value) << b;
-        if b + bits > 64 {
-            data[w + 1] |= u64::from(value) >> (64 - b);
-        }
-    }
-    LongArray::new(data.into_iter().map(|v| v as i64).collect())
 }
 
 #[derive(Default)]
