@@ -36,6 +36,22 @@ The optional `--scale` check runs 20 searches and a `LastUpdate` sum in separate
 
 Run `cargo test --locked --test coordinate_cache` to check that a search can read an older profile and that the next write adds the covering index for coordinate queries. On NTFS, `cargo test --locked --lib stale_inventory` changes a temporary region through a hard link after indexing. The file check must discard that region’s cached slots, exceptions and activity while keeping the other 95 regions.
 
+### Region files with gaps
+
+Use fresh output folders and allow 1.5 GiB of free space. Both copies contain the same 36,864 chunks in the same shuffled order. The second leaves 56 free sectors between groups of eight chunks. The generator checks every chunk and timestamp against the original.
+
+```powershell
+& $exe -m fixture --side 6 -o target/dense
+python scripts/shuffle_fixture.py target/dense target/packed
+python scripts/shuffle_fixture.py target/dense target/fragmented --gap-sectors 56
+$query = 'xPos >= -128 AND xPos < 128 AND zPos >= -128 AND zPos < 128 AND InhabitedTime < 1200'
+foreach ($world in 'target/packed','target/fragmented') {
+    ./scripts/benchmark.ps1 -World $world -Query $query -Jar $jar -Rust $exe -BaselineRust $before -Threads 1 -WriteThreads 1 -Runs 6
+}
+```
+
+Set `$before` to the earlier CLI. Each selection should have 3,686 chunks. Compare read bytes as well as elapsed time. The Windows process counters include cached reads. The unit test `full_scans_stop_at_free_sectors` also checks that read-ahead resumes after the gap.
+
 ## Desktop workflows
 
 Run `cargo test --locked --lib query::preview` to check center-first scheduling, inverted selections, restricted searches, a damaged region and world changes. The GPUI test `cargo test --locked --bin mca-selector provisional_highlights` checks cancellation, errors, simultaneous selection edits and undo history.

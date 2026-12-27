@@ -48,11 +48,8 @@ impl Header {
     /// A caller can skip a slot or visit it out of order without changing
     /// which bytes a later read will return.
     fn plan_reads(&mut self, within: &Mask) -> usize {
-        if *within == Mask::FULL {
-            return usize::from(WINDOW_SECTORS) * SECTOR;
-        }
-        // On scattered scans a short gap costs less than another seek
-        // and read. Stop before a longer gap, even for large selections.
+        // Even a full location table can contain gaps between allocated
+        // sectors. Read through short gaps to save a seek, but skip long ones.
         const MAX_GAP: u32 = 3;
         plan_windows(&mut self.slots, &self.order, within, MAX_GAP)
     }
@@ -1036,6 +1033,39 @@ mod tests {
             let (_, data) = reader.decode_view(i, &mut buf, &mut out)?;
             assert_eq!(data.len(), size * SECTOR - 5);
             assert!(data.iter().all(|b| *b == i as u8));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn full_scans_stop_at_free_sectors_even_if_every_slot_is_occupied() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let pos = Region(-1, 2);
+        // Reverse the physical order and leave 56 free sectors after the
+        // first eight records. The next run can still fill the entire buffer.
+        let mut data = vec![0; (2 + 1024 + 56) * SECTOR];
+        for i in 0..1024 {
+            let physical = 1023 - i;
+            let sector = 2 + physical + if physical < 8 { 0 } else { 56 };
+            let loc = ((sector as u32) << 8) | 1;
+            data[i * 4..][..4].copy_from_slice(&loc.to_be_bytes());
+            let raw = encode_as(&(i as u32).to_be_bytes(), 3)?;
+            data[sector * SECTOR..][..raw.len()].copy_from_slice(&raw);
+        }
+        std::fs::write(temp.path().join(pos.name()), data)?;
+        let mut reader = Reader::open_for_scan(temp.path(), pos, &Mask::FULL, true)?;
+        assert_eq!(reader.mask, Mask::FULL);
+        assert_eq!(reader.file.capacity(), 64 * SECTOR);
+        let (mut buf, mut out) = (Vec::new(), Vec::new());
+        for i in reader.scan_order(Mask::FULL) {
+            let (_, bytes) = reader.decode_view(i, &mut buf, &mut out)?;
+            assert_eq!(bytes, (i as u32).to_be_bytes());
+            match i {
+                1023 => assert_eq!(reader.file.buffer().len(), 7 * SECTOR),
+                1016 => assert!(reader.file.buffer().is_empty()),
+                1015 => assert_eq!(reader.file.buffer().len(), 63 * SECTOR),
+                _ => {}
+            }
         }
         Ok(())
     }
