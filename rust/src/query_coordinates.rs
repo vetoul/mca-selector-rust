@@ -415,18 +415,6 @@ impl Checks {
         }
     }
 
-    // Compute coordinate-only results once per region. The caller must still
-    // verify every record and evaluate exceptions from the actual fields.
-    pub(super) fn aligned_coordinates(
-        &self,
-        pos: Region,
-        occupied: Mask,
-        query: &Query,
-    ) -> Option<Mask> {
-        (self.cache_only && !query.needs.shared_columns())
-            .then(|| index::aligned(pos, occupied, occupied, &query.expr, Decoded::default()))
-    }
-
     pub(super) fn reused_headers(&self) -> usize {
         self.known.positions.len()
     }

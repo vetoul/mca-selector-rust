@@ -222,9 +222,8 @@ impl Needs {
         self.stored_axes || self.shared_columns()
     }
 
-    fn metadata_only(&self) -> bool {
+    fn scalar_metadata(&self) -> bool {
         self.fields
-            && !self.timestamps
             && !self.method
             && !self.starts
             && !self.references
@@ -1047,7 +1046,9 @@ impl Query {
     ) -> Result<Selection> {
         Self::check_cancelled(progress)?;
         let n = &self.needs;
-        let checks = if n.metadata_only() || (n.uses_layout() && !n.script && !n.layer_methods) {
+        let checks = if (n.scalar_metadata() && !n.timestamps)
+            || (n.uses_layout() && !n.script && !n.layer_methods)
+        {
             cache_root.and_then(|parent| coordinates::Checks::open(world, self, parent))
         } else {
             None
@@ -1105,7 +1106,7 @@ impl Query {
         check()?;
         let payload = self.needs.payload();
         let n = &self.needs;
-        let metadata = n.metadata_only();
+        let metadata = n.scalar_metadata();
         let world = input.view();
         let projection = palettes::Projection::for_query(self);
         let extra = if all_slots
@@ -1239,6 +1240,22 @@ impl Query {
                         return Ok(selected);
                     }
                 }
+                // Plan the remaining scalar reads from the live header, even
+                // on a first scan. A header decision for an unchecked slot
+                // must never assume its stored coordinates match the filename.
+                if metadata && n.timestamps && capture.is_none() {
+                    let unchecked = pending.intersect(header_pending.inverted());
+                    if !unchecked.is_empty() {
+                        let (hits, rest) =
+                            self.expr
+                                .header_positions(pos, mask, unchecked, file.slots());
+                        selected = selected.union(hits);
+                        pending = pending.intersect(header_pending).union(rest);
+                        if pending.is_empty() {
+                            return Ok(selected);
+                        }
+                    }
+                }
                 let mut file = file.reader(&pending);
                 let (mut buf, mut nbt) = (Vec::new(), Vec::new());
                 let mut entity_nbt = Vec::new();
@@ -1267,14 +1284,22 @@ impl Query {
                     true
                 };
                 if metadata {
-                    let predicted = coordinates
-                        .filter(|_| check_axes && capture.is_none())
-                        .and_then(|cache| cache.aligned_coordinates(pos, mask, self));
-                    if let Some(hits) = predicted {
+                    // Predict X/Z decisions in bulk but still decode every
+                    // pending slot. Only trust a prediction after checking
+                    // the actual stored tags and the compression method.
+                    let unresolved = if n.stored_axes && check_axes && capture.is_none() {
+                        let (hits, rest) = self.expr.verified_positions(
+                            pos,
+                            mask,
+                            pending,
+                            &columns::Decoded::default(),
+                            n.timestamps.then_some(&file.slots),
+                        );
                         selected = selected.union(hits);
-                    }
-                    // Reuse a record per region. This path reads no entity lists,
-                    // sections or structures and cannot skip individual payloads.
+                        rest
+                    } else {
+                        pending
+                    };
                     let mut rec = Record::empty(world, 0, 0);
                     for i in file.scan_order(pending) {
                         check()?;
@@ -1282,8 +1307,11 @@ impl Query {
                         (rec.x, rec.z) = (x, z);
                         let (method, fields) = file.filter_fields(i, &mut buf, &mut nbt)?;
                         rec.fields = fields;
-                        if observe(i, method, &rec) && predicted.is_some() {
+                        if observe(i, method, &rec) && !unresolved.contains(i) {
                             continue;
+                        }
+                        if n.timestamps {
+                            rec.stamp = file.slots[i].epoch_seconds();
                         }
                         if let Some(rows) = &mut values {
                             rows.record(i, &rec);

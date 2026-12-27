@@ -205,6 +205,18 @@ impl Expr {
         self.classify::<false>(region, terrain, within, &Decoded::default(), None)
     }
 
+    /// Resolve physical positions and live timestamps without treating
+    /// unverified X/Z tags as known.
+    pub(super) fn header_positions(
+        &self,
+        region: Region,
+        terrain: Mask,
+        within: Mask,
+        header: &[Entry; 1024],
+    ) -> (Mask, Mask) {
+        self.classify::<false>(region, terrain, within, &Decoded::default(), Some(header))
+    }
+
     /// Only occupied slots in a checked region can treat stored X/Z as
     /// positions. Empty slots still follow the CSV and sidecar rules.
     pub(super) fn verified_positions(
@@ -529,6 +541,9 @@ mod tests {
             "xPos >= -2147483648 AND (zPos = 2147483647 OR Timestamp > 10)",
             "!(Timestamp < 0 OR (InhabitedTime >= 1200 AND zPos = -5))",
             "Timestamp <= -1 AND (Status = full OR Palette contains stone)",
+            "!(Timestamp = -1 OR xPos = -2) AND Rectangle contains -20;0;15;11",
+            "Timestamp >= 0 AND (zPos < 0 OR Timestamp = 12)",
+            "xPos = 0 OR (Timestamp < 12 AND InhabitedTime = 0)",
             "(Timestamp = 0 OR DataVersion < 4) AND (Timestamp != 12 OR yPos < 2)",
             "!(zPos > 5 AND InhabitedTime > 0) AND Rectangle contains -30;2;5;9",
         ] {
@@ -538,6 +553,33 @@ mod tests {
                     terrain,
                     terrain.intersect(Mask([0x58e7_9253_1d8a_f63b; 16])),
                 ] {
+                    // Before verification only the header and physical area
+                    // are known. In particular, neither stored axis is known.
+                    let (hits, pending) = expr.header_positions(region, terrain, active, &slots);
+                    for (i, slot) in slots.iter().enumerate() {
+                        let (x, z) = region.chunk(i);
+                        let expected = expr
+                            .resolve(&|phase, test| {
+                                Ok(match test {
+                                    Test::Number(name, op, n) if name == "timestamp" => {
+                                        Some(op.compare(i64::from(slot.timestamp as i32), *n))
+                                    }
+                                    _ if phase == Phase::Position => Some(test.position(x, z)),
+                                    _ => None,
+                                })
+                            })
+                            .unwrap();
+                        assert_eq!(
+                            hits.contains(i),
+                            active.contains(i) && expected == Some(true),
+                            "header for {source} at {x},{z}"
+                        );
+                        assert_eq!(
+                            pending.contains(i),
+                            active.contains(i) && expected.is_none(),
+                            "header for {source} at {x},{z}"
+                        );
+                    }
                     for flags in 0..12 {
                         let cached = super::Decoded {
                             activity: (flags & 1 != 0).then(|| Box::new(ticks)),

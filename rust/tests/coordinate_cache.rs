@@ -1471,6 +1471,50 @@ fn timestamp_queries_learn_only_regions_read_in_full_and_use_live_signed_headers
 }
 
 #[test]
+fn first_timestamp_scan_rechecks_predicted_hits_and_misses_before_publication() -> Result<()> {
+    let s = Session::new()?;
+    let dir = s.world.join("region");
+    fs::create_dir_all(&dir)?;
+    let mut writer = Writer::create(&dir.join("r.0.0.mca"))?;
+    // The two stored positions are reversed across a mask word boundary.
+    // The third record lacks X and the fourth is genuinely aligned.
+    for (slot, value) in [
+        (63, chunk(0, 2)),
+        (64, chunk(31, 1)),
+        (96, nbt!({"DataVersion":3465,"zPos":3})),
+        (128, chunk(0, 4)),
+    ] {
+        writer.push(slot, u32::MAX, &encode(&fastnbt::to_bytes(&value)?)?)?;
+    }
+    // A skipped external record must not be opened or certified.
+    writer.push(1023, 0, &[0, 0, 0, 1, 131])?;
+    writer.finish()?;
+    let expr = "Timestamp < 0 AND (xPos = 0 OR (xPos = 1 AND InhabitedTime > 100))";
+    let partial = s.compare(expr, None, 0)?;
+    assert!(partial.contains(31, 1) && partial.contains(0, 4));
+    assert!(!partial.contains(0, 2) && !partial.contains(0, 3));
+    let positive = s.compare("Timestamp = 0 OR xPos = 0", None, 0)?;
+    assert!(positive.contains(31, 31) && positive.contains(31, 1));
+    assert!(!positive.contains(0, 2) && !positive.contains(0, 3));
+    let output = s.temp.path().join("missing.csv");
+    let full = "Timestamp <= 0 AND (xPos = 0 OR (xPos = 1 AND InhabitedTime > 100))";
+    let result = s
+        .cli("select")
+        .args(["-q", full, "-o"])
+        .arg(&output)
+        .output()?;
+    assert!(!result.status.success() && !output.exists());
+    fs::write(dir.join("c.31.31.mcc"), fastnbt::to_bytes(&chunk(0, 0))?)?;
+    let all = s.compare(full, None, 0)?;
+    s.assert_headers(0)?;
+    assert!(all.contains(31, 1) && all.contains(0, 4) && all.contains(31, 31));
+    assert!(!all.contains(0, 2) && !all.contains(0, 3));
+    assert_eq!(s.compare(expr, None, 1)?, partial);
+    assert_eq!(s.compare(full, None, 1)?, all);
+    Ok(())
+}
+
+#[test]
 fn stored_activity_rechecks_misplaced_and_external_neighbors() -> Result<()> {
     let s = Session::new()?;
     let dir = s.world.join("region");
