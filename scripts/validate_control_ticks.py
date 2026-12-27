@@ -4,15 +4,20 @@ Requires the same installed client, JDK 25 and Python libraries as validate_vani
 The game test server and editor use only disposable copies. No player saves or credentials are needed.
 """
 import argparse
+import hashlib
 from pathlib import Path
 import shutil
 import tempfile
+
+import nbtlib as n
 
 from validate_anvil import REGION, parse, records
 from validate_scripts import canonical, run
 from validate_vanilla import classpath, run_client
 
-DIMENSION = Path("simulations/run/dimensions/minecraft/overworld")
+WORLD = Path("simulations/run")
+DIMENSION = WORLD / "dimensions/minecraft/overworld"
+SITE_CHUNKS = (-1, 0, 32)
 RULES = ("stone_button={Name:oak_button,Properties:{face:wall,facing:east,powered:'true'}},"
          "oak_button={Name:stone_button,Properties:{face:wall,facing:west,powered:'true'}},"
          "oak_fence={Name:spruce_fence,Properties:{waterlogged:'true',"
@@ -21,11 +26,13 @@ RULES = ("stone_button={Name:oak_button,Properties:{face:wall,facing:east,powere
 
 def simulate(command, folder, mode, fixture=None, delays=()):
     folder.mkdir()
-    if fixture is not None:
+    if fixture is not None and fixture.is_dir():
+        shutil.copytree(fixture, folder / WORLD)
+    elif fixture is not None:
         shutil.copyfile(fixture, folder / "fixture.mca")
     output = run_client(folder, [*command, mode, *map(str, delays)])
     # The server can shut itself down cleanly before the test finishes.
-    end = 12 if mode == "capture" else max(delays) + 6
+    end = max(delays) + 6 if delays else 12
     for line in output.splitlines():
         if "CONTROL_FAILED " in line:
             raise AssertionError(line)
@@ -74,6 +81,75 @@ def check(exe, command, root):
           "with lamps switching off four ticks later. Water flowed below both fences on tick 5.")
 
 
+def world_records(world):
+    result = {}
+    for region in (world / "dimensions/minecraft").glob("*/*/r.*.*.mca"):
+        _, rx, rz, _ = region.name.split(".")
+        for i, timestamp, raw in records(region):
+            key = (region.parent.parent.name, region.parent.name, int(rx) * 32 + i % 32, int(rz) * 32 + i // 32)
+            assert key not in result
+            result[key] = timestamp, raw
+    return result
+
+
+def check_site_edit(before, after, dimension):
+    changed = {(dimension, layer, c, c) for layer in ("region", "poi") for c in SITE_CHUNKS}
+    assert before.keys() == after.keys()
+    actual = {key for key in before if before[key] != after[key]}
+    assert actual == changed, (dimension, actual ^ changed)
+    for key in changed:
+        stamp, raw = before[key]
+        new_stamp, updated = after[key]
+        assert stamp == new_stamp, key
+        expected = parse(raw)
+        if key[1] == "poi":
+            # Minecraft must recheck the section. Preserve every bell record.
+            section = expected["Sections"]["4"]
+            assert section["Valid"] == 1
+            section["Valid"] = n.Byte(0)
+        else:
+            # All chests in this fixture use the default block state.
+            expected.pop("isLightOn")
+            for section in expected["sections"]:
+                section.pop("SkyLight", None)
+                section.pop("BlockLight", None)
+                if section["Y"] == 4:
+                    palette = section["block_states"]["palette"]
+                    palette[palette.index("minecraft:chest")] = n.String("minecraft:trapped_chest")
+            chest, = (t for t in expected["block_entities"] if t["id"] == "minecraft:chest")
+            chest["id"] = n.String("minecraft:trapped_chest")
+        assert canonical(parse(updated)) == canonical(expected), key
+    print(f"{dimension} verified {len(changed)} changed records and {len(before) - len(changed)} unchanged")
+
+
+def check_dimensions(exe, command, root):
+    def hashes(folder):
+        return {p.relative_to(folder): hashlib.sha256(p.read_bytes()).digest()
+                for p in folder.rglob("*") if p.is_file()}
+
+    simulate(command, root / "populate", "populate")
+    source = root / "populate" / WORLD
+    initial = hashes(source)
+    simulate(command, root / "intact", "intact", source)
+    selection = root / "sites.csv"
+    selection.write_text("".join(f"{c // 32};{c // 32};{c};{c}\n" for c in SITE_CHUNKS), encoding="ascii")
+    previous = root / "scratch"
+    shutil.copytree(source, previous)
+    before = world_records(previous)
+    for dimension in ("overworld", "the_nether", "the_end"):
+        target = root / dimension
+        saved = hashes(previous)
+        run(exe, "-m", "change", "-w", previous, "--dimension", dimension, "-s", selection,
+            "-o", target, "--fields", 'ReplaceBlocks="chest=trapped_chest"')
+        assert hashes(previous) == saved
+        after = world_records(target)
+        check_site_edit(before, after, dimension)
+        before, previous = after, target
+    simulate(command, root / "trapped", "trapped", previous)
+    assert hashes(source) == initial
+    print("Minecraft verified all nine chests, inventories, bell meeting points and armor stands after reopening.")
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Run without Python optimization to enable verification")
@@ -81,11 +157,15 @@ def main():
     parser.add_argument("exe", type=Path)
     parser.add_argument("minecraft", type=Path)
     parser.add_argument("--java", default="java")
+    parser.add_argument("--dimensions", action="store_true",
+                        help="Also test chest edits across three dimensions in a disposable save")
     args = parser.parse_args()
     command = [args.java, "-Xmx2g", "-Djava.awt.headless=true", "-cp",
                classpath(args.minecraft, "26.4.1"), Path(__file__).resolve().with_name("ControlTickCheck.java")]
     with tempfile.TemporaryDirectory(prefix="mca-control-ticks-") as directory:
         check(args.exe.resolve(), command, Path(directory))
+        if args.dimensions:
+            check_dimensions(args.exe.resolve(), command, Path(directory))
 
 
 if __name__ == "__main__":

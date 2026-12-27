@@ -10,11 +10,16 @@ import net.minecraft.server.Bootstrap;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.packs.repository.ServerPacksSource;
+import net.minecraft.world.entity.ai.village.poi.PoiTypes;
+import net.minecraft.world.entity.decoration.ArmorStand;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.ButtonBlock;
 import net.minecraft.world.level.block.SimpleWaterloggedBlock;
+import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.state.properties.AttachFace;
 import net.minecraft.world.level.material.Fluids;
 import net.minecraft.world.level.storage.LevelStorageSource;
@@ -88,6 +93,68 @@ public final class ControlTickCheck {
 
     private long start = -1;
 
+    private static void installSite(ServerLevel level, BlockPos pos) {
+        for (BlockPos support : new BlockPos[] {pos, pos.east(), pos.west()}) {
+            level.setBlockAndUpdate(support.below(), Blocks.STONE.defaultBlockState());
+        }
+        level.setBlockAndUpdate(pos, Blocks.CHEST.defaultBlockState());
+        if (!(level.getBlockEntity(pos) instanceof ChestBlockEntity chest)) {
+            throw new AssertionError("No chest at " + pos);
+        }
+        chest.setItem(7, new ItemStack(Items.GOLD_INGOT, 27));
+        level.setBlockAndUpdate(pos.east(), Blocks.BELL.defaultBlockState());
+        var stand = new ArmorStand(level, pos.getX() - 0.5, pos.getY(), pos.getZ() + 0.5);
+        if (!level.addFreshEntity(stand)) {
+            throw new AssertionError("Could not place armor stand near " + pos);
+        }
+    }
+
+    private static void checkSite(ServerLevel level, BlockPos pos, boolean trapped) {
+        Block expected = trapped ? Blocks.TRAPPED_CHEST : Blocks.CHEST;
+        if (!level.getBlockState(pos).is(expected)
+                || !(level.getBlockEntity(pos) instanceof ChestBlockEntity chest)) {
+            throw new AssertionError("Expected " + expected + " at " + pos);
+        }
+        var stack = chest.getItem(7);
+        if (stack.getItem() != Items.GOLD_INGOT || stack.getCount() != 27) {
+            throw new AssertionError("Wrong slot 7 contents at " + pos + ": " + stack);
+        }
+        if (!level.getBlockState(pos.east()).is(Blocks.BELL)
+                || !level.getPoiManager().exists(pos.east(), PoiTypes.MEETING::equals)) {
+            throw new AssertionError("Missing meeting point at " + pos.east());
+        }
+        int stands = 0;
+        for (var entity : level.getAllEntities()) {
+            if (entity instanceof ArmorStand && entity.blockPosition().equals(pos.west())) stands++;
+        }
+        if (stands != 1) throw new AssertionError(stands + " armor stands at " + pos.west());
+    }
+
+    // Exercise three different regions in each dimension on the same save.
+    private void sites(GameTestServer server, String mode) {
+        long time = server.overworld().getGameTime();
+        if (start < 0) start = time;
+        long elapsed = time - start;
+        if (elapsed != 0 && elapsed < 12) return;
+        for (var key : java.util.List.of(Level.OVERWORLD, Level.NETHER, Level.END)) {
+            ServerLevel level = server.getLevel(key);
+            if (level == null) throw new AssertionError("Missing " + key);
+            for (int chunk : new int[] {-1, 0, 32}) {
+                BlockPos pos = new BlockPos(chunk * 16 + 6, 74, chunk * 16 + 7);
+                if (elapsed == 0) {
+                    level.setChunkForced(chunk, chunk, true);
+                    level.getChunk(chunk, chunk);
+                    if (mode.equals("populate")) installSite(level, pos);
+                } else {
+                    checkSite(level, pos, mode.equals("trapped"));
+                }
+            }
+        }
+        if (elapsed == 0) return;
+        System.out.println("CONTROL_OK " + mode + " " + elapsed);
+        server.halt(false);
+    }
+
     private void tick(GameTestServer server, String mode, int[] delays) {
         ServerLevel level = server.overworld();
         if (start < 0) {
@@ -126,9 +193,9 @@ public final class ControlTickCheck {
         Bootstrap.bootStrap();
         String mode = args[0];
         int[] delays = Arrays.stream(args).skip(1).mapToInt(Integer::parseInt).toArray();
-        var worlds = LevelStorageSource.createDefault(Files.createDirectory(Path.of("simulations")));
+        var worlds = LevelStorageSource.createDefault(Files.createDirectories(Path.of("simulations")));
         var storage = worlds.createAccess("run");
-        if (!mode.equals("capture")) {
+        if (mode.equals("original") || mode.equals("edited")) {
             Path regions = Files.createDirectories(storage.getDimensionPath(Level.OVERWORLD).resolve("region"));
             Files.copy(Path.of("fixture.mca"), regions.resolve("r.0.0.mca"));
         }
@@ -138,7 +205,11 @@ public final class ControlTickCheck {
             var test = GameTestServer.create(thread, storage, packs, Optional.empty(), false, 8);
             test.addTickable(() -> {
                 try {
-                    check.tick(test, mode, delays);
+                    switch (mode) {
+                        case "populate", "intact", "trapped" -> check.sites(test, mode);
+                        case "capture", "original", "edited" -> check.tick(test, mode, delays);
+                        default -> throw new AssertionError("Unknown simulation " + mode);
+                    }
                 } catch (AssertionError failure) {
                     // Stop normally so a failed assertion does not generate a server crash dump.
                     System.err.println("CONTROL_FAILED " + mode + " " + failure.getMessage());
