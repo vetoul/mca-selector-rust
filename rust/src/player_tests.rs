@@ -185,6 +185,38 @@ fn one_snapshot_per_filter_and_no_persistent_player_cache() -> Result<()> {
 }
 
 #[test]
+fn explicit_folder_requires_records_even_after_a_successful_picker_check() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path().join("ignored; files");
+    fs::create_dir(&dir)?;
+    let location = format!(r#"PlayerLocation !contains "{};0""#, dir.display());
+    let spawn = format!(r#"!(PlayerSpawn contains "{};0")"#, dir.display());
+    let check_invalid = || -> Result<()> {
+        assert!(!has_player_files(&dir)?);
+        for query in [&location, &spawn] {
+            let err = Query::parse(query)
+                .err()
+                .context("accepted a non-player folder")?;
+            assert!(err.to_string().contains("No UUID-named player"), "{err:#}");
+        }
+        Ok(())
+    };
+    check_invalid()?;
+    fs::write(dir.join("level.dat"), b"ignored")?;
+    fs::write(dir.join(format!("{ID}_old")), b"backup")?;
+    fs::create_dir(dir.join(OTHER))?;
+    check_invalid()?;
+    let file = dir.join(ID);
+    save(&file, nbt!({"Dimension": -1, "Pos": [16.0, 70.0, 12.0]}))?;
+    assert!(has_player_files(&dir)?);
+    // Neither a player in another dimension nor the lack of a bed is an error.
+    Query::parse(&location)?;
+    Query::parse(&spawn)?;
+    fs::remove_file(file)?;
+    check_invalid()
+}
+
+#[test]
 fn missing_ambiguous_and_cancelled_scans_fail_before_negation() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("Test");

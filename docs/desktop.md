@@ -191,7 +191,7 @@ In **Edit rules** and **Edit fields**, type a translated name or a filter or com
 
 Choose **Selection** in the rule editor to use a saved CSV as a condition. Click **Browse…** or drop the CSV onto the rule panel. Use `=` to match chunks in the file or `!=` to exclude them. The current map selection stays intact until you run the filter.
 
-For **PlayerLocation** or **PlayerSpawn**, use **@world** to search the current save and dimension. Join the rules with **OR** to find both player positions and personal respawn points. To search a different folder, click **Browse…** or drop the folder containing the players’ `.dat` files onto the rule panel. The editor keeps an explicit dimension or fills in the current one. Click the value to edit the full path and dimension, for example `D:\Backup\playerdata;-1`. See [player folder options](cli.md) for older saves.
+For **PlayerLocation** or **PlayerSpawn**, use **@world** to search the current save and dimension. Join the rules with **OR** to find both player positions and personal respawn points. To search a different folder, click **Browse…** or drop the folder containing the players’ `.dat` files onto the rule panel. Choose the folder with UUID-named `.dat` files, usually `playerdata` or `players/data`. The editor checks the folder again when the filter runs. It keeps an explicit dimension or fills in the current one. Click the value to edit the full path and dimension, for example `D:\Backup\playerdata;-1`. See [player folder options](cli.md) for older saves.
 
 If you drop several items, the editor uses the first matching file or folder. It checks the path in the background. **Use filter** updates the query, **Run filter** reads the data and **Cancel** discards the draft.
 

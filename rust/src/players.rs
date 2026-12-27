@@ -103,6 +103,30 @@ struct Positions {
     spawns: Selection,
 }
 
+fn player_id(item: &fs::DirEntry) -> std::io::Result<Option<Uuid>> {
+    let Some(id) = item
+        .file_name()
+        .to_str()
+        .and_then(|s| s.strip_suffix(".dat"))
+        .filter(|s| s.len() == 36)
+        .and_then(|s| Uuid::try_parse(s).ok())
+    else {
+        return Ok(None);
+    };
+    Ok(item.file_type()?.is_file().then_some(id))
+}
+
+/// Cheap picker check. Stop at the first player file without reading its NBT.
+/// The filter must still check its own snapshot when it runs.
+pub fn has_player_files(dir: &Path) -> std::io::Result<bool> {
+    for item in fs::read_dir(dir)? {
+        if player_id(&item?)?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 impl Positions {
     fn add(&mut self, player: &Player, dim: &str) {
         if let Some([x, _, z]) = player.Pos
@@ -137,16 +161,10 @@ impl Positions {
                 "Filter cancelled"
             );
             let item = item?;
-            let name = item.file_name();
-            let Some(id) = name
-                .to_str()
-                .and_then(|s| s.strip_suffix(".dat"))
-                .filter(|s| s.len() == 36)
-                .and_then(|s| Uuid::try_parse(s).ok())
-            else {
+            let Some(id) = player_id(&item)? else {
                 continue;
             };
-            if Some(id) == skip || !item.file_type()?.is_file() {
+            if Some(id) == skip {
                 continue;
             }
             self.add(&read(&item.path(), &mut buffer)?, dim);
@@ -256,7 +274,13 @@ impl<'a> Sources<'a> {
                 "missing player directory or dimension"
             );
             let mut positions = Positions::default();
-            positions.scan(Path::new(dir), dim, None, self.progress)?;
+            // A wrong folder must not turn a negated rule into every chunk.
+            // A populated folder with no players in this dimension is valid.
+            let count = positions.scan(Path::new(dir), dim, None, self.progress)?;
+            ensure!(
+                count > 0,
+                "No UUID-named player .dat files in {dir}. Choose the player folder or use @world"
+            );
             positions
         };
         let pair = [Arc::new(positions.locations), Arc::new(positions.spawns)];

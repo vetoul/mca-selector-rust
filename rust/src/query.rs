@@ -1,6 +1,7 @@
 use crate::entity_lists::{EntityLists, LiveSource};
 use crate::nbt_wire::Fields;
 use crate::players::Sources;
+pub use crate::players::has_player_files;
 use crate::script::{self, Program};
 use crate::{
     region::Reader,

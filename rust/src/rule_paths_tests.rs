@@ -102,8 +102,14 @@ fn player_folder_uses_the_dimension_and_keeps_explicit_overrides(cx: &mut TestAp
     let terrain = World::open(&fixture_dir).unwrap();
     let query = "PlayerLocation contains @world";
     let (view, cx) = rules(query, world, cx);
-    drop_paths(cx, std::slice::from_ref(&players));
+    drop_paths(cx, &[root.to_owned()]);
+    view.read_with(cx, |s, _| {
+        assert_eq!(checked_draft(s, query).value(), "@world");
+        assert!(s.error && s.editing.is_some());
+    });
+    drop_paths(cx, &[root.to_owned(), players.clone()]);
     view.update_in(cx, |s, win, cx| {
+        assert!(!s.error && s.editing.is_none());
         assert_eq!(
             *checked_draft(s, query).value(),
             format!("{};minecraft:the_nether", players.display())
@@ -236,6 +242,10 @@ fn compact_rule_drops_in_every_language() -> anyhow::Result<()> {
             let players = temp.path().join("playerdata");
             fs::write(&csv, "0;0;1;0\n")?;
             fs::create_dir(&players)?;
+            fs::write(
+                players.join("00000000-0000-0002-0000-000000000003.dat"),
+                fastnbt::to_bytes(&fastnbt::nbt!({"SpawnX": 0, "SpawnZ": 16}))?,
+            )?;
             for (locale, lang) in crate::language::LANGUAGES.iter().enumerate() {
                 for (name, query, path) in [
                     ("selection", r#"Selection = "old.csv""#, &csv),

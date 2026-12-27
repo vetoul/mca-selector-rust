@@ -133,7 +133,7 @@ impl Kind {
                     .is_some_and(|e| e.eq_ignore_ascii_case("csv"))
                     && path.is_file()
             }
-            Self::Players => path.is_dir(),
+            Self::Players => mca_selector::query::has_player_files(path).unwrap_or(false),
         };
         valid.then(|| text.to_owned())
     }
@@ -223,7 +223,11 @@ impl Studio {
                 win.notify_text_input_changed(&self.focus);
             }
             PathCheck::Invalid => {
-                self.status = tr(kind.hint()).into();
+                self.status = tr(match kind {
+                    Kind::Selection => kind.hint(),
+                    Kind::Players => "Choose a folder with UUID-named .dat files",
+                })
+                .into();
                 self.error = true;
                 return;
             }

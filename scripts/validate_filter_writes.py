@@ -74,6 +74,12 @@ def check(exe, root):
     layers = {layer: (read_layer(world, layer), read_layer(donor, layer)) for layer in LAYERS}
     assert all(len(data) == 1024 for pair in layers.values() for data in pair)
     invalid = invalid_exclusions()
+    # Both save roots exist, but neither contains player records. Negating a
+    # location or spawn filter on the wrong directory must not match all slots.
+    wrong_folder = [
+        f'PlayerLocation !contains "{world};minecraft:overworld"',
+        f'!(PlayerSpawn contains "{donor};0")',
+    ]
     for mode in MODES:
         args = [exe, "-m", mode, "-w", world, "--process-threads", "2", "--write-threads", "1"]
         if mode == "change":
@@ -82,9 +88,12 @@ def check(exe, root):
             args.extend(["--source-world", donor, "--x-offset", "8", "--overwrite"])
         out = root / mode
         entries = set(root.iterdir())
-        for expr in invalid:
+        for expr in invalid + wrong_folder:
             result = subprocess.run([*args, "-q", expr, "-o", out], cwd=root, capture_output=True, timeout=45)
-            assert_rejected(result, expr)
+            if expr in wrong_folder:
+                assert result.returncode and b"No UUID-named player" in result.stderr, (expr, result)
+            else:
+                assert_rejected(result, expr)
             assert set(root.iterdir()) == entries, (mode, expr, "output or staging files left behind")
         assert all(fingerprint(folder) == data for folder, data in before.items())
         query = "Status != empty AND Rectangle contains 5;2;" + ("6;2" if mode == "swap" else "8;3")
@@ -94,7 +103,8 @@ def check(exe, root):
         for layer, (original, source) in layers.items():
             verify_copy(mode, out, layer, original, source)
         assert all(fingerprint(folder) == data for folder, data in before.items())
-        print(f"{mode} rejected {len(invalid)} invalid filters, verified both layers and unchanged inputs", flush=True)
+        print(f"{mode} rejected {len(invalid) + len(wrong_folder)} invalid filters, "
+              "verified both layers and unchanged inputs", flush=True)
 
 
 def check_entity_writes(exe, root):
