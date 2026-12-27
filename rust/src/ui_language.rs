@@ -33,7 +33,6 @@ const LABELS: &[(&str, &str)] = &[
     ),
     ("Entities", "dialog.settings.world.paths.entities"),
     ("Paths", "dialog.settings.world.paths"),
-    ("Saves folder", "dialog.settings.global.misc.mc_saves_dir"),
     ("Show log file", "dialog.settings.global.misc.show_log_file"),
     ("POI", "dialog.settings.world.paths.poi"),
     ("Script", "dialog.edit_overlays.tab_script"),
@@ -346,6 +345,21 @@ impl Studio {
 mod tests {
     use super::{LABELS, LANGUAGES, Text};
     use std::collections::HashSet;
+    #[test]
+    fn saves_folder_labels_distinguish_the_default_location_from_opening_a_world() {
+        use super::{set, tr};
+        for (index, lang) in LANGUAGES.iter().enumerate() {
+            set(index);
+            let label = tr("Saves folder");
+            assert_ne!(label, tr("Choose folder"), "{}", lang.code);
+            assert_eq!(label == "Saves folder", index == 0, "{}", lang.code);
+            if lang.code == "es_ES" {
+                assert_eq!(label, "Carpeta de mundos");
+            }
+        }
+        set(0);
+    }
+
     #[test]
     fn background_dialogs_use_the_language_at_launch() {
         use super::{current, set, tr, worker};
