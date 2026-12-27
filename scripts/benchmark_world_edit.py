@@ -1,0 +1,221 @@
+"""Measure verified NBT writes on generated data or copies of the MCWorldLib sample.
+
+Use a Windows release CLI, its predecessor and the original 2.9 JAR. Requires
+Python 3.10+, nbtlib and NumPy. All decoding and comparisons run outside the timer.
+"""
+import argparse
+from collections import defaultdict
+import csv
+from hashlib import sha256
+from io import BytesIO
+from itertools import permutations
+from pathlib import Path
+from statistics import median
+from tempfile import TemporaryDirectory
+
+import nbtlib as nbt
+import numpy as np
+
+from benchmark_import import java_runtime
+from benchmark_layer_edits import timed
+from validate_anvil import parse, records
+from validate_mcworldlib import decode, indices, sample, slots
+from validate_scripts import canonical
+from validate_versions import fixture
+from verify_optional import JAVA_SHA256
+
+
+ORE = "minecraft:diamond_ore"
+FIELDS = 'ReplaceBlocks="diamond_ore=gold_ore"'
+
+
+def count_ore(chunk):
+    total = 0
+    for section in chunk["Level"]["Sections"]:
+        for index, state in enumerate(section.get("Palette", ())):
+            if state["Name"] == ORE:
+                total += int(np.count_nonzero(indices(section) == index))
+    return total
+
+
+def selection(terrain):
+    # Derive the selection from occupied positions, not just palette membership.
+    # Spread the same 128 chunks across the sample on every machine.
+    counts = {point: count_ore(parse(raw)) for point, (_, raw) in terrain.items()}
+    hits = sorted(point for point, count in counts.items() if count)
+    assert len(hits) == 964 and sum(counts.values()) == 3669
+    points = [hits[i * len(hits) // 128] for i in range(128)]
+    assert len(set(points)) == 128 and sum(counts[p] for p in points) == 505
+    return points
+
+
+def contents(raw, *, original):
+    chunk = parse(raw)
+    level = chunk["Level"]
+    # Java writes a zero flag. Rust removes it. Both must invalidate lighting.
+    light = level.pop("isLightOn", None)
+    if not original:
+        assert light is None or (isinstance(light, (nbt.Byte, nbt.Long)) and light == 0)
+    blocks = {}
+    for section in level["Sections"]:
+        for key in ("SkyLight", "BlockLight"):
+            if original:
+                section.pop(key, None)
+            else:
+                assert key not in section, (section["Y"], key)
+        if "Palette" not in section:
+            continue
+        if original:
+            for state in section["Palette"]:
+                if state["Name"] == ORE:
+                    state["Name"] = nbt.String("minecraft:gold_ore")
+        y = int(section["Y"])
+        assert y not in blocks
+        blocks[y] = decode(section)
+        del section["Palette"], section["BlockStates"]
+    # Compare section data by position. Palette order and word packing may vary.
+    # Everything else, including the heightmaps, must retain its NBT values.
+    return blocks, (chunk.root_name, canonical(chunk))
+
+
+def verify_ore(output, terrain, entities, expected):
+    after = slots(output, "region")
+    assert after.keys() == terrain.keys()
+    assert slots(output, "entities") == entities
+    checked = 0
+    for point, (stamp, raw) in terrain.items():
+        saved, data = after[point]
+        assert saved == stamp, (point, "timestamp")
+        if point not in expected:
+            assert raw == data, (point, "outside selection")
+            continue
+        blocks, other = contents(data, original=False)
+        wanted, tags = expected[point]
+        assert other == tags, (point, "other NBT")
+        assert blocks.keys() == wanted.keys(), (point, "sections")
+        for y, states in blocks.items():
+            assert np.array_equal(states, wanted[y]), (point, y)
+            checked += len(states)
+    assert checked == 8_388_608
+
+
+class OreSwap:
+    description = "8,388,608 blocks and 505 swaps"
+
+    def __init__(self, source):
+        self.source = source
+        sample(source)
+        self.terrain = slots(source, "region")
+        self.entities = slots(source, "entities")
+        assert len(self.terrain) == 1967 and len(self.entities) == 201
+        points = selection(self.terrain)
+        self.scope = "".join(f"{x // 32};{z // 32};{x};{z}\n" for x, z in points)
+        self.expected = {p: contents(self.terrain[p][1], original=True) for p in points}
+
+    def stage(self, world):
+        sample(self.source, world)
+        selected = world.parent / "selection.csv"
+        selected.write_text(self.scope, encoding="ascii")
+        return ["-s", selected, "--fields", FIELDS]
+
+    def verify(self, world, dest):
+        sample(self.source)
+        if world != dest:
+            sample(world)
+        verify_ore(dest, self.terrain, self.entities, self.expected)
+
+
+class LargeArrays:
+    description = "24 MiB of arrays and all metadata"
+    region = Path("region/r.0.0.mca")
+
+    def __init__(self):
+        # Repetitive extension data fits one inline record even after the
+        # large arrays are added. This exercises the expanded NBT size.
+        arrays = nbt.Compound()
+        pattern = (np.arange(512, dtype=np.int64) * 215 + 13) % 237 - 119
+        for name, length, kind, marker in (
+            ("bytes", 8 << 20, nbt.ByteArray, -125),
+            ("ints", 2 << 20, nbt.IntArray, 0x12345678),
+            ("longs", 1 << 20, nbt.LongArray, -0x0123456789ABCDEF),
+        ):
+            data = np.tile(pattern, length // len(pattern))
+            data[0], data[length // 2], data[-1] = 110, marker, -1
+            arrays[name] = kind(data)
+        assert sum(array.nbytes for array in arrays.values()) == 24 << 20
+        root = nbt.File({
+            "DataVersion": nbt.Int(3463), "xPos": nbt.Int(0), "zPos": nbt.Int(0), "yPos": nbt.Int(-4),
+            "Status": nbt.String("minecraft:full"), "sections": nbt.List[nbt.Compound]([]),
+            "LastUpdate": nbt.Long(12345), "InhabitedTime": nbt.Long(1234), "mod:packed": arrays,
+        })
+        raw = BytesIO()
+        root.write(raw)
+        self.payload = bytes(fixture(raw.getvalue(), 0, 0))
+        assert len(self.payload) <= (255 + 2) * 4096
+        # A synthetic field edit, not a save upgrade.
+        root["DataVersion"] = nbt.Int(3465)
+        self.expected = canonical(root)
+
+    def stage(self, world):
+        file = world / self.region
+        file.parent.mkdir(parents=True)
+        file.write_bytes(self.payload)
+        return ["--fields", "DataVersion=3465"]
+
+    def verify(self, world, dest):
+        if world != dest:
+            assert (world / self.region).read_bytes() == self.payload
+        (slot, stamp, raw), = records(dest / self.region)
+        assert slot == 0 and stamp == (1700000000).to_bytes(4, "big")
+        saved = parse(raw)
+        assert saved.root_name == "" and canonical(saved) == self.expected
+
+
+def compare(args):
+    jar = args.jar.resolve(strict=True)
+    if sha256(jar.read_bytes()).hexdigest() != JAVA_SHA256:
+        raise ValueError("Expected the original MCA Selector 2.9 release JAR")
+    programs = {"current": [args.cli.resolve(strict=True)],
+                "previous": [args.previous.resolve(strict=True)],
+                "java": [java_runtime(), "-Xmx2g", "-jar", jar]}
+    workload = LargeArrays() if args.large_arrays else OreSwap(args.sample)
+    samples = defaultdict(list)
+    with args.csv.open("x", encoding="utf8", newline="") as log:
+        writer = csv.writer(log)
+        writer.writerow(["trial", "order", "engine", "ms", "peak_MiB", "verified"])
+        for trial, order in enumerate([tuple(programs), *permutations(programs)]):
+            for i, name in enumerate(order):
+                with TemporaryDirectory(prefix="MCA writes ") as tmp:
+                    root = Path(tmp)
+                    world = root / "source"
+                    flags = workload.stage(world)
+                    dest = world if name == "java" else root / "output"
+                    cmd = [*programs[name], "-m", "change", "-w", world, *flags,
+                           "--process-threads", "1", "--write-threads", "1"]
+                    if world != dest:
+                        cmd.extend(["-o", dest])
+                    ms, peak = timed(cmd, root, timeout=300)
+                    workload.verify(world, dest)
+                writer.writerow([trial, i, name, round(ms, 3), peak, workload.description])
+                log.flush()
+                print(f"{trial} {name} {ms:.2f} ms, {workload.description} verified", flush=True)
+                if trial:
+                    samples[name].append((ms, peak))
+    for name, runs in samples.items():
+        times, peaks = zip(*runs, strict=True)
+        memory = f", {median(peaks):.2f} MiB" if peaks[0] is not None else ""
+        print(f"{name} median {median(times):.2f} ms{memory}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("cli", type=Path)
+    parser.add_argument("previous", type=Path)
+    parser.add_argument("jar", type=Path)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--sample", type=Path, help="Pinned MCWorldLib New World folder")
+    mode.add_argument("--large-arrays", action="store_true", help="Generate one large chunk")
+    parser.add_argument("csv", type=Path, help="New CSV file. Trial zero is the warmup")
+    if not __debug__:
+        parser.error("Keep Python assertions enabled")
+    compare(parser.parse_args())

@@ -8,6 +8,26 @@ The current `benchmark.ps1` passes both `-Threads` and `-WriteThreads` to each p
 
 Selection benchmarks use an empty application cache for each process by default. Add `-ReuseQueryCache` for repeated searches. Each program then keeps its own private cache across runs. Compare the first launch in `warmup.csv` with the later launches in `runs.csv`. Neither mode clears the Windows file cache.
 
+## Verifying edited chunks
+
+The [updated writer](https://github.com/vetoul/mca-selector-rust/commit/9c08ea0e43e81b7bd5a041e7dfceed293eaa41ad) checks serialized NBT against the edited tags as it reads the output. The [previous writer](https://github.com/vetoul/mca-selector-rust/commit/475f5bce1315de568d6a71682883d78aed838349) built a second complete tree for this check.
+
+| Edit | Updated Rust | Previous Rust | Java 2.9 |
+| --- | ---: | ---: | ---: |
+| Generated chunk with 24 MiB of arrays | 111.19 ms / 102.56 MiB | 138.65 ms / 118.66 MiB | 1,817.79 ms / 181.77 MiB |
+| 505 ore blocks in 128 selected chunks | 117.24 ms / 8.40 MiB | 134.16 ms / 9.10 MiB | 6,579.24 ms / 979.49 MiB |
+
+Each cell gives median elapsed time and median peak working set. Each CLI used one worker and one writer on the same Windows PC. The Java CLI used JDK 24.0.2 with a 2 GiB heap limit. After one warmup per executable, the runner tried all six launch orders. Times include process startup and writing. Java edited a temporary copy in place. Rust read an identical temporary copy and wrote a new output. The runner verified each result outside the timer. The updated Rust build finished first among the two Rust versions in four of six array runs and five of six ore runs.
+
+The generated test changes one version tag and checks the entire record, including byte, int and long arrays. This measures a large individual chunk. Changing a version number does not upgrade a save. The [MCWorldLib sample](https://github.com/MestreLion/mcworldlib/tree/f9d8970049e4894487d5711a94c29e63eabefbbc/data/New%20World) test replaces diamond ore with gold ore. It checks all 8,388,608 selected block positions, heightmaps, lighting invalidation, timestamps, entity records and all 1,839 unselected chunk records.
+
+Set `$after` and `$before` to the two Windows CLI paths. Use the [test guide](testing.md#run-the-optional-windows-tests) for `$jar` and `$entities`. Choose new CSV paths.
+
+```powershell
+python scripts/benchmark_world_edit.py $after $before $jar arrays.csv --large-arrays
+python scripts/benchmark_world_edit.py $after $before $jar ore.csv --sample $entities
+```
+
 ## Finding older chunks after an activity search
 
 On 65,536 generated chunks, the [updated CLI](https://github.com/vetoul/mca-selector-rust/commit/5b7e4750df3dbbdbe7df84e9fb890d050e94b815) saved the data versions it read during the activity search. The first search took 13 ms longer at the median. The two searches together took 45% less time than the [previous Rust build](https://github.com/vetoul/mca-selector-rust/commit/8d5351fb581bb145712feba05e86463dc22587a8). These results require an unchanged world on NTFS.
