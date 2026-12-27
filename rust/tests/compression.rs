@@ -206,6 +206,67 @@ fn compare_all_present_layers_and_keep_direct_edits_scoped() -> Result<()> {
 }
 
 #[test]
+fn filter_read_errors_name_the_actual_layer_and_external_record() -> Result<()> {
+    use mca_selector::query::ChunkReadError;
+
+    // The physical slot, not an xPos stored in broken NBT, identifies the file.
+    let pos = Region(-3, 2);
+    let slot = 65;
+    let bad_nbt = [10, 0, 0, 3, 0, 4, b'x', b'P', b'o', b's'];
+    let damaged = encode_as(&bad_nbt, 3)?;
+    let stub = [0, 0, 0, 1, 130];
+    let compressed = encode_as(&bad_nbt, 2)?;
+    let bad_codec = [0, 0, 0, 1, 17];
+    for (layer, raw, external, filter) in [
+        ("region", damaged.as_slice(), None, "InhabitedTime < 1200"),
+        ("region", &damaged, None, "Palette contains dirt"),
+        ("region", &damaged, None, "Structures contains village"),
+        ("region", &stub, None, "xPos < 0"),
+        ("region", &stub, Some(&compressed[5..]), "xPos < 0"),
+        ("region", &stub, Some(&b"bad zlib"[..]), "xPos < 0"),
+        ("entities", &damaged, None, "#Entities > 0"),
+        ("entities", &stub, None, "Compression = ZLIB"),
+        ("poi", &bad_codec, None, "Compression = ZLIB"),
+    ] {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join(layer);
+        fs::create_dir(&dir)?;
+        if layer != "region" {
+            let terrain = tmp.path().join("region");
+            fs::create_dir(&terrain)?;
+            let mut file = Writer::create(&terrain.join(pos.name()))?;
+            file.push(slot, 0, &fixture::chunk(-95, 66, false)?)?;
+            file.finish()?;
+        }
+        let path = dir.join(pos.name());
+        let body = dir.join("c.-95.66.mcc");
+        let mut file = Writer::create(&path)?;
+        file.push(slot, 0, raw)?;
+        file.finish()?;
+        if let Some(bytes) = external {
+            fs::write(&body, bytes)?;
+        }
+        let original = fs::read(&path)?;
+        let world = World::open(tmp.path())?;
+        let error = Query::parse(filter)?.select(&world, None).unwrap_err();
+        let message = format!("{error:#}");
+        assert_eq!(
+            error.downcast_ref::<ChunkReadError>().unwrap().chunk,
+            (-95, 66)
+        );
+        assert!(message.contains(&path.display().to_string()), "{message}");
+        assert!(message.contains("slot 65"), "{message}");
+        assert!(error.chain().count() > 1);
+        if raw == stub {
+            assert!(message.contains(&body.display().to_string()), "{message}");
+        }
+        assert_eq!(fs::read(&path)?, original);
+        assert_eq!(fs::read(body).ok().as_deref(), external);
+    }
+    Ok(())
+}
+
+#[test]
 fn only_open_payloads_that_can_still_affect_the_result() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path().join("region");
@@ -259,7 +320,12 @@ fn skip_excluded_sidecar_payloads_at_coordinates_without_terrain() -> Result<()>
         csv("Circle contains 1;0;0 OR Entities contains pig")?,
         expected
     );
-    assert!(csv("Compression = GZIP AND #Entities > 0").is_err());
+    let error = csv("Compression = GZIP AND #Entities > 0").unwrap_err();
+    let message = format!("{error:#}");
+    assert!(message.contains("chunk 1,0"));
+    let path = root.join("entities").join("r.0.0.mca");
+    assert!(message.contains(&path.display().to_string()), "{message}");
+    assert!(message.contains("decompression failed"));
     assert!(csv("Circle contains 1;0;0 AND Entities contains pig").is_err());
     Ok(())
 }

@@ -74,6 +74,8 @@ Under **Processing**, clear **Process threads** for automatic sizing or enter 1�
 
 If the editor cannot open a world, detects changed files or rejects a destination, check the status bar for advice in your selected language. Choose **Details** to see the path and underlying error. The map and NBT editor both offer **Copy full message** for long errors. **Back** closes the dialog without changing the clipboard. Check for world paths or private information before sharing a message.
 
+If a filter stops while reading a chunk, the status bar shows its coordinates. **Details** identifies the layer file and the slot in its region header. For example, chunk (−95, 66) occupies slot 65 of `r.-3.2.mca`. A failure in `entities/r.-3.2.mca` concerns the entity data. The terrain for the same coordinates lives in `region/r.-3.2.mca`. For a missing external payload, look for the full `.mcc` path in the message.
+
 A red cross on the terrain map means a chunk couldn’t be read. Hover over the cross for its coordinates. The status bar gives the count for the affected region and the first error. At low zoom, zoom in to see the crosses. If an external chunk file was missing, restore it on a disposable copy and press **F5**. This preview does not repair the world. Invalid region headers can still prevent opening the world.
 
 When you open a world, the editor records the size and modification time of `level.dat` and the active dimension’s terrain, entity and POI files, including external chunks. On NTFS it also checks the file’s change time. This helps detect edits even if another program restores the original modification time. A file attribute change can also trigger a reload request.

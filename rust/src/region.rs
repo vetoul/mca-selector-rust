@@ -389,9 +389,11 @@ impl Reader {
             "unknown compression {method} in slot {i}"
         );
         if method & 128 != 0 {
+            let external = self.external(i);
             ensure!(
-                length == 1 && self.external(i).is_file(),
-                "invalid external chunk at slot {i}"
+                length == 1 && external.is_file(),
+                "invalid external chunk at slot {i} in {}",
+                external.display()
             );
         }
         Ok(method)
@@ -557,18 +559,24 @@ impl Reader {
         out: &'a mut Vec<u8>,
     ) -> Result<(u8, &'a [u8])> {
         let method = self.raw(i, buf)?;
-        let external;
-        let body = if method & 128 != 0 {
+        if method & 128 != 0 {
+            let path = self.external(i);
+            let location = || format!("reading {}", path.display());
             let mut data = Vec::new();
-            File::open(self.external(i))?
+            File::open(&path)
+                .with_context(location)?
                 .take(LIMIT as u64 + 1)
-                .read_to_end(&mut data)?;
-            ensure!(data.len() <= LIMIT, "oversized external record");
-            external = data;
-            &external[..]
-        } else {
-            &buf[5..4 + be(buf) as usize]
-        };
+                .read_to_end(&mut data)
+                .with_context(location)?;
+            ensure!(
+                data.len() <= LIMIT,
+                "oversized external record in {}",
+                path.display()
+            );
+            return Self::decode_body(&mut self.decoder, i, method, &data, out)
+                .with_context(location);
+        }
+        let body = &buf[5..4 + be(buf) as usize];
         Self::decode_body(&mut self.decoder, i, method, body, out)
     }
 

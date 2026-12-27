@@ -105,6 +105,7 @@ pub use preview::MAX_PREVIEW_REGIONS;
 
 #[path = "query_layers.rs"]
 mod layers;
+pub use layers::ChunkReadError;
 
 #[path = "query_index.rs"]
 mod index;
@@ -1237,10 +1238,9 @@ impl Query {
                         check()?;
                         let (x, z) = pos.chunk(i);
                         (rec.x, rec.z) = (x, z);
-                        let (method, bytes) = file
-                            .decode_view(i, &mut buf, &mut nbt)
-                            .with_context(|| format!("chunk {x},{z}"))?;
-                        rec.fields = Fields::read(bytes)?;
+                        let (method, bytes) = file.filter_data(i, &mut buf, &mut nbt)?;
+                        rec.fields =
+                            Fields::read(bytes).with_context(|| file.chunk_error(i, method))?;
                         if observe(i, method, &rec) && predicted.is_some() {
                             continue;
                         }
@@ -1276,7 +1276,7 @@ impl Query {
                         continue;
                     }
                     if n.method {
-                        rec.method = file.compression(i)?;
+                        rec.method = file.filter_method(i)?;
                         if n.layer_methods {
                             sidecar.add_method(i, &mut rec)?;
                             poi_file.add_method(i, &mut rec)?;
@@ -1290,13 +1290,13 @@ impl Query {
                     }
                     let (method, bytes) =
                         if n.fields || payload != Payload::None || n.references || n.starts {
-                            file.decode_view(i, &mut buf, &mut nbt)
-                                .with_context(|| format!("chunk {x},{z}"))?
+                            file.filter_data(i, &mut buf, &mut nbt)?
                         } else {
                             (0, &[][..])
                         };
+                    let terrain = || file.chunk_error(i, method);
                     if n.fields {
-                        rec.fields = Fields::read(bytes)?;
+                        rec.fields = Fields::read(bytes).with_context(terrain)?;
                         observe(i, method, &rec);
                     }
                     if !n.counts
@@ -1312,10 +1312,11 @@ impl Query {
                         continue;
                     }
                     if n.references {
-                        rec.references = crate::structures::references(bytes)?;
+                        rec.references =
+                            crate::structures::references(bytes).with_context(terrain)?;
                     }
                     if n.starts {
-                        rec.starts = crate::structures::starts(bytes)?;
+                        rec.starts = crate::structures::starts(bytes).with_context(terrain)?;
                     }
                     if (n.starts || n.references)
                         && let Some(hit) = self.expr.evaluate(&rec, Phase::Structures)?
@@ -1326,7 +1327,10 @@ impl Query {
                     match payload {
                         Payload::None => bail!("incomplete filter evaluation"),
                         Payload::Lists => {
-                            rec.lists = Some(EntityLists::terrain(bytes, n.entity_names)?)
+                            rec.lists = Some(
+                                EntityLists::terrain(bytes, n.entity_names)
+                                    .with_context(terrain)?,
+                            )
                         }
                         Payload::Palettes(lists) => {
                             // The section names borrow terrain bytes. Use separate
@@ -1340,7 +1344,7 @@ impl Query {
                                 && counts.accepts_sidecar()
                                 && let Some(reader) = sidecar.get(i)?
                             {
-                                let (_, data) = reader.decode_view(i, &mut buf, &mut entity_nbt)?;
+                                let (_, data) = reader.filter_data(i, &mut buf, &mut entity_nbt)?;
                                 if counts.use_sidecar(data, n.entity_names).is_err() {
                                     projected = None;
                                 }
@@ -1359,7 +1363,8 @@ impl Query {
                         Payload::Full => {}
                     }
                     if rec.lists.is_none() {
-                        rec.root = Some(Arc::new(fastnbt::from_bytes(bytes)?));
+                        rec.root =
+                            Some(Arc::new(fastnbt::from_bytes(bytes).with_context(terrain)?));
                     }
                     if n.palette
                         && let Some(root) = rec.root.as_deref()
@@ -1383,12 +1388,16 @@ impl Query {
                                 continue;
                             }
                             if let Some(reader) = file.get(i)? {
-                                let (_, bytes) = reader.decode_view(i, &mut buf, &mut nbt)?;
+                                let (method, bytes) = reader.filter_data(i, &mut buf, &mut nbt)?;
+                                let location = || reader.chunk_error(i, method);
                                 if let Some(c) = &mut rec.lists {
                                     debug_assert_eq!(name, "entities");
-                                    c.use_sidecar(bytes, n.entity_names)?;
+                                    c.use_sidecar(bytes, n.entity_names)
+                                        .with_context(location)?;
                                 } else {
-                                    *dst = Some(Arc::new(fastnbt::from_bytes(bytes)?));
+                                    *dst = Some(Arc::new(
+                                        fastnbt::from_bytes(bytes).with_context(location)?,
+                                    ));
                                 }
                             }
                         }

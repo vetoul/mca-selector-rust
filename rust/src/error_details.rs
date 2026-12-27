@@ -95,6 +95,11 @@ fn filter_hint(problem: &FilterInput) -> String {
 /// Only decorate known validation failures. Raw paths, scripts and nested OS
 /// messages must reach the Details dialog without substring substitution.
 pub(super) fn job_error(error: &anyhow::Error) -> String {
+    if let Some(problem) = error.downcast_ref::<mca_selector::query::ChunkReadError>() {
+        let (x, z) = problem.chunk;
+        let hint = tr("Could not read chunk {chunk}.").replace("{chunk}", &format!("{x}, {z}"));
+        return format!("{hint}\n{error:#}");
+    }
     if let Some(problem) = error.downcast_ref::<preferences::SaveFailure>() {
         let hint = match problem {
             preferences::SaveFailure::Database => "Could not save settings.",
@@ -302,6 +307,44 @@ fn show(message: SharedString, window: &mut Window, cx: &mut App) {
 mod tests {
     use super::*;
     use mca_selector::{fixture, selection::Selection, tags::Document};
+
+    #[test]
+    fn chunk_read_hint_keeps_the_original_path_and_cause_in_every_language() -> anyhow::Result<()> {
+        use mca_selector::{
+            query::Query,
+            region::{Writer, encode},
+        };
+
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("世界 {chunk}");
+        let dir = root.join("region");
+        std::fs::create_dir_all(&dir)?;
+        let file = dir.join("r.-3.2.mca");
+        let mut writer = Writer::create(&file)?;
+        writer.push(65, 0, &encode(&[10, 0, 0, 3])?)?;
+        writer.finish()?;
+        let world = World::open(&root)?;
+        let error = Query::parse("xPos < 0")?.run(&world, None).unwrap_err();
+        let details = format!("{error:#}");
+        assert!(details.contains(&file.display().to_string()));
+        assert!(details.contains("truncated NBT"));
+        for (index, language) in crate::language::LANGUAGES.iter().enumerate() {
+            ui_language::set(index);
+            let message = job_error(&error);
+            let (hint, cause) = message.split_once('\n').unwrap();
+            assert_eq!(cause, details);
+            assert!(hint.contains("-95, 66"));
+            assert_eq!(
+                hint == "Could not read chunk -95, 66.",
+                index == 0,
+                "{}",
+                language.code
+            );
+            assert_eq!(job_error(&anyhow::Error::msg(details.clone())), details);
+        }
+        ui_language::set(0);
+        Ok(())
+    }
 
     #[test]
     fn details_do_not_truncate_a_complete_status_line() {

@@ -2,7 +2,62 @@
 //! other Anvil layers lazily and share each reader with the terrain scan.
 use super::{Mask, Op, Phase, Reader, Record, Region, ScanWorld, Test};
 use anyhow::{Context, Result};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, fmt, path::PathBuf};
+
+/// A failed search read. Chunk coordinates come from the location table,
+/// even when the payload is missing or its NBT coordinates are wrong.
+#[derive(Debug)]
+pub struct ChunkReadError {
+    pub chunk: (i32, i32),
+    slot: usize,
+    region: PathBuf,
+    external: Option<PathBuf>,
+}
+
+impl fmt::Display for ChunkReadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (x, z) = self.chunk;
+        write!(
+            f,
+            "chunk {x},{z} in {} (slot {})",
+            self.region.display(),
+            self.slot
+        )?;
+        if let Some(path) = &self.external {
+            write!(f, ", external payload {}", path.display())?;
+        }
+        Ok(())
+    }
+}
+
+impl Reader {
+    // Build paths only on the error branch. The region reader reports its
+    // own external file errors before a method byte is available here.
+    #[cold]
+    pub(super) fn chunk_error(&self, slot: usize, method: u8) -> ChunkReadError {
+        ChunkReadError {
+            chunk: self.pos.chunk(slot),
+            slot,
+            region: self.path.clone(),
+            external: (method & 128 != 0).then(|| self.external(slot)),
+        }
+    }
+
+    pub(super) fn filter_method(&mut self, slot: usize) -> Result<u8> {
+        self.compression(slot)
+            .with_context(|| self.chunk_error(slot, 0))
+    }
+
+    pub(super) fn filter_data<'a>(
+        &mut self,
+        slot: usize,
+        buf: &mut Vec<u8>,
+        out: &'a mut Vec<u8>,
+    ) -> Result<(u8, &'a [u8])> {
+        self.decode_view(slot, buf, out)
+            .with_context(|| self.chunk_error(slot, 0))
+    }
+}
 
 pub(super) fn extra_regions(world: ScanWorld<'_>) -> BTreeSet<Region> {
     world
@@ -59,7 +114,7 @@ impl<'a> Sidecar<'a> {
 
     pub(super) fn add_method(&mut self, i: usize, rec: &mut Record<'_>) -> Result<()> {
         if let Some(file) = self.get(i)? {
-            let method = file.compression(i)?;
+            let method = file.filter_method(i)?;
             if rec.method == 0 {
                 rec.method = method;
             } else if rec.method != method {
@@ -197,11 +252,11 @@ impl super::Query {
                 }
             }
             if counts && let Some(reader) = entities.get(i)? {
-                let (_, bytes) = reader.decode_view(i, &mut buf, &mut data)?;
-                rec.lists = Some(crate::entity_lists::EntityLists::sidecar(
-                    bytes,
-                    self.needs.entity_names,
-                )?);
+                let (method, bytes) = reader.filter_data(i, &mut buf, &mut data)?;
+                rec.lists = Some(
+                    crate::entity_lists::EntityLists::sidecar(bytes, self.needs.entity_names)
+                        .with_context(|| reader.chunk_error(i, method))?,
+                );
             }
             result.set(
                 i,
