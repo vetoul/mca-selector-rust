@@ -109,40 +109,6 @@ struct Layer {
 }
 
 impl Layer {
-    fn load(&mut self, slot: usize) -> Result<Value> {
-        self.reader
-            .decode(slot, &mut self.raw, &mut self.original)?;
-        let doc = fastnbt::from_bytes(&self.original)?;
-        ensure!(matches!(doc, Value::Compound(_)), "Expected a compound");
-        Ok(doc)
-    }
-
-    fn write(
-        &mut self,
-        slot: usize,
-        document: Option<(Value, bool)>,
-        header: Header,
-        progress: &WriteProgress,
-    ) -> Result<()> {
-        let changed = match document {
-            Some((value, true)) => {
-                self.writer.encode(
-                    &mut self.raw,
-                    &crate::nbt_wire::encode(&value, &self.original)?,
-                    header.codec,
-                )?;
-                true
-            }
-            // The decoder retained the original compressed record.
-            Some((_, false)) => false,
-            None => {
-                self.reader.raw(slot, &mut self.raw)?;
-                false
-            }
-        };
-        self.push(slot, header.timestamp, changed, progress)
-    }
-
     fn push(
         &mut self,
         slot: usize,
@@ -259,40 +225,15 @@ fn rewrite(
     }
     for i in order.into_iter().map(usize::from) {
         progress.check()?;
-        let Some(program) = program else {
-            replace_slot(&mut layers, i, selected.contains(i), changes, progress, r)?;
-            continue;
-        };
-        let mut inputs = [None, None, None];
-        let mut headers = layers.each_ref().map(|layer| Header {
-            timestamp: layer.as_ref().map_or(0, |l| l.reader.slots[i].timestamp),
-            codec: 0,
-        });
-        if selected.contains(i) {
-            for ((layer, value), header) in layers.iter_mut().zip(&mut inputs).zip(&mut headers) {
-                if let Some(file) = layer.as_mut().filter(|l| l.reader.mask.contains(i)) {
-                    *value = Some(file.load(i)?);
-                    header.codec = file.raw[4];
-                }
-            }
-        }
-        let results = match program {
-            Runner::Native(p) if inputs.iter().any(Option::is_some) => {
-                p.change_layers(inputs, r.chunk(i))?
-            }
-            Runner::Trusted {
-                program,
-                selected: has_selection,
-            } if selected.contains(i) => {
-                program.change(inputs, r.chunk(i), &mut headers, *has_selection)?
-            }
-            _ => [None, None, None],
-        };
-        for ((layer, value), header) in layers.iter_mut().zip(results).zip(headers) {
-            if let Some(file) = layer.as_mut().filter(|l| l.reader.mask.contains(i)) {
-                file.write(i, value, header, progress)?;
-            }
-        }
+        edit_slot(
+            &mut layers,
+            i,
+            selected.contains(i),
+            changes,
+            program,
+            progress,
+            r,
+        )?;
     }
     for layer in layers.into_iter().flatten() {
         outputs.push(layer.finish()?);
@@ -300,15 +241,45 @@ fn rewrite(
     Ok(outputs)
 }
 
-fn replace_slot(
+fn native_slot(
+    program: &crate::script::Program,
+    inputs: [Option<&[u8]>; 3],
+    pos: (i32, i32),
+) -> Result<[Option<Vec<u8>>; 3]> {
+    let mut edits = [None, None, None];
+    if inputs.iter().all(Option::is_none) {
+        return Ok(edits);
+    }
+    let mut values = [None, None, None];
+    for (value, bytes) in values.iter_mut().zip(inputs) {
+        if let Some(bytes) = bytes {
+            let doc = fastnbt::from_bytes(bytes)?;
+            ensure!(matches!(doc, Value::Compound(_)), "Expected a compound");
+            *value = Some(doc);
+        }
+    }
+    for ((out, value), original) in edits
+        .iter_mut()
+        .zip(program.change_layers(values, pos)?)
+        .zip(inputs)
+    {
+        if let (Some((new, true)), Some(bytes)) = (value, original) {
+            *out = Some(crate::nbt_wire::encode(&new, bytes)?);
+        }
+    }
+    Ok(edits)
+}
+
+fn edit_slot(
     layers: &mut [Option<Layer>; 3],
     slot: usize,
     selected: bool,
     changes: &Changes,
+    program: Option<&Runner>,
     progress: &WriteProgress,
     region: Region,
 ) -> Result<()> {
-    let mut codecs = [0; 3];
+    let mut headers = [Header::default(); 3];
     let mut inputs: [Option<&[u8]>; 3] = [None; 3];
     for (i, layer) in layers.iter_mut().enumerate() {
         let Some(file) = layer.as_mut().filter(|l| l.reader.mask.contains(slot)) else {
@@ -319,9 +290,11 @@ fn replace_slot(
             file.push(slot, file.reader.slots[slot].timestamp, false, progress)?;
             continue;
         }
+        headers[i].timestamp = file.reader.slots[slot].timestamp;
         // A stray entity record next to older terrain is not live. Keep
         // its compressed bytes even if the unused payload cannot decode.
-        if LAYERS[i] == "entities"
+        if program.is_none()
+            && LAYERS[i] == "entities"
             && changes.codec.is_none()
             && changes.only_clear_entities()
             && let Some(terrain) = inputs[0]
@@ -330,10 +303,10 @@ fn replace_slot(
             && crate::entity_lists::LiveSource::for_version(version.into())
                 == crate::entity_lists::LiveSource::Embedded
         {
-            codecs[i] = file.reader.raw(slot, &mut file.raw)?;
+            headers[i].codec = file.reader.raw(slot, &mut file.raw)?;
             continue;
         }
-        codecs[i] = file
+        headers[i].codec = file
             .reader
             .decode(slot, &mut file.raw, &mut file.original)?;
         inputs[i] = Some(file.original.as_slice());
@@ -342,15 +315,21 @@ fn replace_slot(
         return Ok(());
     }
     let pos = region.chunk(slot);
-    let edits = changes
-        .apply_slot(inputs, pos)
-        .with_context(|| format!("Editing chunk {}, {}", pos.0, pos.1))?;
-    for ((layer, edited), old) in layers.iter_mut().zip(edits).zip(codecs) {
+    let edits = match program {
+        Some(Runner::Trusted { program, selected }) => {
+            program.change(inputs, pos, &mut headers, *selected)?
+        }
+        Some(Runner::Native(program)) => native_slot(program, inputs, pos)?,
+        None => changes
+            .apply_slot(inputs, pos)
+            .with_context(|| format!("Editing chunk {}, {}", pos.0, pos.1))?,
+    };
+    for ((layer, edited), header) in layers.iter_mut().zip(edits).zip(headers) {
         let Some(file) = layer.as_mut().filter(|l| l.reader.mask.contains(slot)) else {
             continue;
         };
-        let codec = changes.codec.unwrap_or(old);
-        let changed = edited.is_some() || codec != old;
+        let codec = changes.codec.unwrap_or(header.codec);
+        let changed = edited.is_some() || codec != file.raw[4];
         if changed {
             file.writer.encode(
                 &mut file.raw,
@@ -360,9 +339,7 @@ fn replace_slot(
         }
         file.push(
             slot,
-            changes
-                .timestamp
-                .unwrap_or(file.reader.slots[slot].timestamp),
+            changes.timestamp.unwrap_or(header.timestamp),
             changed,
             progress,
         )?;

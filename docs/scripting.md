@@ -111,6 +111,10 @@ You can cancel during processing. On Windows this stops the Java worker and disc
 
 ### Groovy bindings and callbacks
 
+**Check edits made with Preview 24.** A trusted Groovy change could read a typed empty NBT list as untyped. Copied lists could lose their element types, and overwriting an empty list could leave the previous type in place. If your script inspected or changed empty lists, repeat the edit from an untouched backup with a build that includes the fix.
+
+In the current source, `getElementType()` reports the stored type in terrain, entities and POI. Reordering records carries the types with them. Returning a new empty `ListTag(Tag.Type.BYTE)` changes the stored type even if no items were added. As in Java 2.9, clearing the last item can reset the type. When a specific type matters, construct the empty list with that type.
+
 Since Preview 23, the **trusted Groovy** option in the desktop and CLI accepts callbacks declared as methods or assigned as closures. Preview 22 requires methods.
 
 For example, this filter selects generated terrain with less than one minute of inhabited time. The `before` hook sets a variable shared with the filter. The final count goes to standard error in the CLI.

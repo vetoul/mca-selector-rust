@@ -101,6 +101,102 @@ def generate(world):
         (world / layer / REGION.name).write_bytes(body)
 
 
+def check_list_types(root, trusted, reference):
+    """Empty list types are observable and editable even with no other tag changes."""
+    src = root / "list types"
+    layers = {"region": nbt.Long, "entities": nbt.Compound, "poi": nbt.Double}
+    originals = {}
+    for name, kind in layers.items():
+        raw = bytearray(8192)
+        for x in range(6):
+            doc = nbt.File(dict(
+                DataVersion=nbt.Int(3465), xPos=nbt.Int(x), zPos=nbt.Int(0),
+                Position=nbt.IntArray([x, 0]), Status=nbt.String("minecraft:full"),
+                stored=nbt.List[kind](), other=nbt.List[nbt.Int](),
+                rows=nbt.List([nbt.Compound(value=nbt.List[t]()) for t in (kind, nbt.Int)]),
+                values=nbt.List([nbt.Short(11)]), zero=nbt.Double(-0.0 if name == "region" else 0.0),
+            ), root_name=name)
+            buf = io.BytesIO()
+            doc.write(buf)
+            record = fixture(buf.getvalue(), x, 0)
+            assert len(record) == 12288
+            struct.pack_into(">I", raw, 4 * x, (x + 2) * 256 + 1)
+            struct.pack_into(">I", raw, 4096 + 4 * x, 1700000000 + x)
+            raw.extend(record[8192:])
+        path = Path(name) / REGION.name
+        (src / name).mkdir(parents=True)
+        (src / path).write_bytes(raw)
+        originals[path] = raw
+    script = root / "change lists.groovy"
+    script.write_text("""import net.querz.mcaselector.io.mca.ChunkData
+import net.querz.nbt.*
+void before() {}
+void after() {}
+void apply(ChunkData data) {
+    if (data.region() == null) return
+    for (chunk in [data.region(), data.entities(), data.poi()]) {
+        def root = chunk.getData()
+        def stored = root.getListTag('stored')
+        switch (data.location().getX()) {
+            case 0: root.put('stored', new ListTag(Tag.Type.BYTE)); break
+            case 1:
+                root.putString('observed', String.valueOf(stored.getElementType()))
+                root.put('copy', stored.copy())
+                root.put('new', new ListTag(Tag.Type.STRING))
+                root.getListTag('values').clear()
+                break
+            case 2:
+                def rows = root.getListTag('rows')
+                def first = rows.get(0)
+                rows.set(0, rows.get(1))
+                rows.set(1, first)
+                break
+            case 3: root.put('stored', new ListTag()); break
+            case 4: root.put('moved', root.remove('other')); break
+            // 5 is an unchanged control.
+        }
+    }
+}
+""", encoding="utf-8")
+    for label, command in (("Java", reference), ("Rust", trusted)):
+        dest = root / f"{label} lists"
+        paths = ["-w", src, "-o", dest]
+        if label == "Java":
+            shutil.copytree(src, dest)
+            paths = ["-w", dest]
+        run(*command, "-m", "change", *paths, "--script", script,
+            "--process-threads", "1", "--write-threads", "1")
+        for path, raw in originals.items():
+            kind = layers[path.parent.name]
+            assert (src / path).read_bytes() == raw
+            pairs = list(zip(records(src / path), records(dest / path), strict=True))
+            assert len(pairs) == 6
+            for x, (before, after) in enumerate(pairs):
+                assert before[0] == after[0] == x
+                expected = parse(before[2])
+                if x == 0:
+                    expected["stored"] = nbt.List[nbt.Byte]()
+                elif x == 1:
+                    expected["observed"] = nbt.String(kind.__name__.upper())
+                    expected["copy"] = nbt.List[kind]()
+                    expected["new"] = nbt.List[nbt.String]()
+                    expected["values"] = nbt.List()
+                elif x == 2:
+                    expected["rows"].reverse()
+                elif x == 3:
+                    expected["stored"] = nbt.List()
+                elif x == 4:
+                    expected["moved"] = expected.pop("other")
+                actual = parse(after[2])
+                assert canonical(actual) == canonical(expected), (label, path, x, actual)
+                if label == "Rust":
+                    assert after[1] == before[1] and actual.root_name == expected.root_name
+                    assert struct.pack(">d", actual["zero"]) == struct.pack(">d", expected["zero"])
+                    if x == 5:
+                        assert before == after
+        print(f"{label} verified 18 typed-list edits and controls on three layers", flush=True)
+
+
 def check_float_bits(root, trusted):
     """Compare IEEE bits on each layer, including a list of compounds."""
     negative_zero = bytes.fromhex("80000000 8000000000000000")
@@ -459,6 +555,7 @@ void after() { assert calls.get() == 1024 }
         check_overlay_startup(root, world, trusted, write)
         check_bindings(root, world, trusted, reference)
         check_float_bits(root, trusted)
+        check_list_types(root, trusted, reference)
         if args.adapter:
             check_startup_options(root, world, trusted)
             check_adapter(root, world, trusted, root / "adapter.groovy", args.adapter == "precompiled")

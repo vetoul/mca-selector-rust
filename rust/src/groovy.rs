@@ -2,6 +2,7 @@
 //! One child owns the script binding for an operation. It receives the
 //! input directories, coordinates and framed NBT, never an output path.
 use crate::{
+    nbt_wire::{self, ScriptRecord},
     overlay::Scope,
     region::LIMIT,
     selection::{Mask, Region, Selection},
@@ -426,31 +427,35 @@ pub(crate) struct Header {
 // positive even when the script changes an unrelated tag. Keep the source
 // sign for zero at the same path. Visit *all* matching children even when a
 // sibling was added or changed. A no-op keeps the original compressed bytes.
-fn reconcile(old: &Value, new: &mut Value) -> bool {
+fn reconcile(old: &Value, new: &mut Value, restored: &mut bool) -> bool {
     match (old, new) {
         (Value::Float(a), Value::Float(b)) => {
-            if *a == 0.0 && b.to_bits() == 0 {
+            if a.to_bits() == (-0.0f32).to_bits() && b.to_bits() == 0 {
                 *b = *a;
+                *restored = true;
             }
             a.to_bits() != b.to_bits()
         }
         (Value::Double(a), Value::Double(b)) => {
-            if *a == 0.0 && b.to_bits() == 0 {
+            if a.to_bits() == (-0.0f64).to_bits() && b.to_bits() == 0 {
                 *b = *a;
+                *restored = true;
             }
             a.to_bits() != b.to_bits()
         }
         (Value::List(a), Value::List(b)) => {
             let mut changed = a.len() != b.len();
             for (left, right) in a.iter().zip(b) {
-                changed |= reconcile(left, right);
+                changed |= reconcile(left, right, restored);
             }
             changed
         }
         (Value::Compound(a), Value::Compound(b)) => {
             let mut changed = a.len() != b.len();
             for (key, right) in b {
-                changed |= a.get(key).is_none_or(|left| reconcile(left, right));
+                changed |= a
+                    .get(key)
+                    .is_none_or(|left| reconcile(left, right, restored));
             }
             changed
         }
@@ -885,24 +890,23 @@ impl Worker {
 
     fn change(
         &mut self,
-        values: [Option<Value>; 3],
+        inputs: [Option<&[u8]>; 3],
         pos: (i32, i32),
         headers: &mut [Header; 3],
         selected: bool,
-    ) -> Result<[Option<(Value, bool)>; 3]> {
+    ) -> Result<[Option<Vec<u8>>; 3]> {
+        let mut records = [None, None, None];
+        for (record, bytes) in records.iter_mut().zip(inputs) {
+            *record = bytes.map(ScriptRecord::read).transpose()?;
+        }
         self.begin(CHUNK, pos)?;
         self.tx.write_all(&[selected as u8])?;
-        for (value, header) in values.iter().zip(headers.iter()) {
-            let bytes = value
-                .as_ref()
-                .map(fastnbt::to_bytes)
-                .transpose()?
-                .unwrap_or_default();
-            self.send(*header, &bytes)?;
+        for (record, header) in records.iter().zip(headers.iter()) {
+            self.send(*header, record.as_ref().map_or(&[], |r| &r.bytes))?;
         }
         self.tx.flush()?;
         let mut result = [None, None, None];
-        for (((value, header), out), layer) in values
+        for (((value, header), out), layer) in records
             .into_iter()
             .zip(headers)
             .zip(&mut result)
@@ -924,15 +928,15 @@ impl Worker {
             );
             let mut bytes = vec![0; len];
             self.rx.read_exact(&mut bytes)?;
-            let mut new: Value = fastnbt::from_bytes(&bytes)?;
-            ensure!(
-                matches!(new, Value::Compound(_)),
-                "Invalid script output root"
-            );
-            check_coordinates(layer, &old, &new)?;
-            let dirty = reconcile(&old, &mut new) || header.codec != codec[0];
             header.codec = codec[0];
-            *out = Some((new, dirty));
+            if bytes == old.bytes {
+                continue;
+            }
+            let mut new = nbt_wire::editable(&bytes)?;
+            check_coordinates(layer, &old.value, &new)?;
+            let mut restored = false;
+            let changed = reconcile(&old.value, &mut new, &mut restored);
+            *out = old.finish(bytes, changed, restored.then_some(&new))?;
         }
         Ok(result)
     }
@@ -1006,12 +1010,12 @@ impl Groovy {
 
     pub(crate) fn change(
         &self,
-        values: [Option<Value>; 3],
+        inputs: [Option<&[u8]>; 3],
         pos: (i32, i32),
         headers: &mut [Header; 3],
         selected: bool,
-    ) -> Result<[Option<(Value, bool)>; 3]> {
-        self.use_worker(|w| w.change(values, pos, headers, selected))
+    ) -> Result<[Option<Vec<u8>>; 3]> {
+        self.use_worker(|w| w.change(inputs, pos, headers, selected))
             .with_context(|| format!("Groovy apply at chunk {},{}", pos.0, pos.1))
     }
 
@@ -1214,18 +1218,36 @@ mod tests {
         let d = f64::from_bits(0xfff80000000abcde);
         let original = nbt!({"list":[f, -0.0f32],"nested":{"values":[d,-0.0f64]}});
         let mut copy = nbt!({"list":[f, 0.0f32],"nested":{"values":[d,0.0f64]}});
-        assert!(!reconcile(&original, &mut copy));
+        let mut restored = false;
+        assert!(!reconcile(&original, &mut copy, &mut restored));
+        assert!(restored);
         let mut changed = nbt!({"list":[f, 0.0f32, 2.0f32],
             "nested":{"values":[d,0.0f64]}, "extra":1});
-        assert!(reconcile(&original, &mut changed));
+        restored = false;
+        assert!(reconcile(&original, &mut changed, &mut restored));
+        assert!(restored);
         assert!(crate::nbt_wire::same_tags(&original, &copy));
         let expected = nbt!({"list":[f, -0.0f32, 2.0f32],
             "nested":{"values":[d,-0.0f64]}, "extra":1});
         assert!(crate::nbt_wire::same_tags(&expected, &changed));
-        assert!(reconcile(&Value::Float(f), &mut Value::Float(f32::NAN)));
-        assert!(reconcile(&Value::Double(d), &mut Value::Double(f64::NAN)));
+        restored = false;
+        assert!(reconcile(
+            &Value::Float(f),
+            &mut Value::Float(f32::NAN),
+            &mut restored
+        ));
+        assert!(reconcile(
+            &Value::Double(d),
+            &mut Value::Double(f64::NAN),
+            &mut restored
+        ));
         let mut replaced = Value::Double(0.5);
-        assert!(reconcile(&Value::Double(-0.0), &mut replaced));
+        assert!(reconcile(
+            &Value::Double(-0.0),
+            &mut replaced,
+            &mut restored
+        ));
+        assert!(!restored);
         assert_eq!(replaced, Value::Double(0.5));
     }
 

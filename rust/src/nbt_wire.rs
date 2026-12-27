@@ -43,6 +43,9 @@ pub(crate) use counters::{NumberEdit, edit_numbers};
 #[path = "editable_nbt.rs"]
 mod editable_nbt;
 pub(crate) use editable_nbt::editable;
+#[path = "groovy_nbt.rs"]
+mod groovy_nbt;
+pub(crate) use groovy_nbt::ScriptRecord;
 #[path = "verify_nbt.rs"]
 mod verify;
 

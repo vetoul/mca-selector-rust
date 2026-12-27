@@ -7,17 +7,29 @@ use fastnbt::{ByteArray, IntArray, LongArray, Tag, Value};
 use std::collections::HashMap;
 
 pub(crate) fn editable(bytes: &[u8]) -> Result<Value> {
+    decode(bytes, &mut |_, _, _| Ok(()))
+}
+
+// Readers bridging to Java may need to transcode individual strings. Report
+// the unread length so the caller can splice them without searching payloads.
+pub(super) fn decode(
+    bytes: &[u8],
+    text: &mut impl FnMut(&[u8], &str, usize) -> Result<()>,
+) -> Result<Value> {
     ensure!(bytes.len() <= LIMIT, "NBT exceeds 32 MiB");
     let (mut input, name) = Walk::new(bytes)?;
-    cesu8::from_java_cesu8(name)?;
-    let root = input.value(Tag::Compound, 0)?;
+    text(name, &cesu8::from_java_cesu8(name)?, input.bytes.len())?;
+    let root = input.value(Tag::Compound, 0, text)?;
     ensure!(input.bytes.is_empty(), "unexpected data following NBT root");
     Ok(root)
 }
 
 impl<'a> Walk<'a> {
-    fn text(&mut self) -> Result<String> {
-        Ok(cesu8::from_java_cesu8(self.string()?)?.into_owned())
+    fn text(&mut self, visit: &mut impl FnMut(&[u8], &str, usize) -> Result<()>) -> Result<String> {
+        let raw = self.string()?;
+        let decoded = cesu8::from_java_cesu8(raw)?;
+        visit(raw, &decoded, self.bytes.len())?;
+        Ok(decoded.into_owned())
     }
 
     fn array<const N: usize>(&mut self) -> Result<&'a [[u8; N]]> {
@@ -29,7 +41,12 @@ impl<'a> Walk<'a> {
         Ok(bytes.as_chunks().0)
     }
 
-    fn value(&mut self, kind: Tag, depth: usize) -> Result<Value> {
+    fn value(
+        &mut self,
+        kind: Tag,
+        depth: usize,
+        text: &mut impl FnMut(&[u8], &str, usize) -> Result<()>,
+    ) -> Result<Value> {
         ensure!(depth <= 256, "NBT nesting limit exceeded");
         Ok(match kind {
             Tag::End => bail!("unexpected NBT end tag"),
@@ -39,7 +56,7 @@ impl<'a> Walk<'a> {
             Tag::Long => Value::Long(i64::from_be_bytes(self.take()?)),
             Tag::Float => Value::Float(f32::from_be_bytes(self.take()?)),
             Tag::Double => Value::Double(f64::from_be_bytes(self.take()?)),
-            Tag::String => Value::String(self.text()?),
+            Tag::String => Value::String(self.text(text)?),
             Tag::ByteArray => Value::ByteArray(ByteArray::new(
                 bytemuck::cast_slice(self.array::<1>()?).to_vec(),
             )),
@@ -65,7 +82,7 @@ impl<'a> Walk<'a> {
                 ensure!(count <= self.bytes.len(), "truncated NBT list");
                 let mut items = Vec::with_capacity(count.min(256));
                 for _ in 0..count {
-                    items.push(self.value(item, depth + 1)?);
+                    items.push(self.value(item, depth + 1, text)?);
                 }
                 Value::List(items)
             }
@@ -76,9 +93,9 @@ impl<'a> Walk<'a> {
                     if child == Tag::End {
                         break;
                     }
-                    let key = self.text()?;
+                    let key = self.text(text)?;
                     ensure!(!super::array_marker(&key), "reserved fastnbt array key");
-                    let value = self.value(child, depth + 1)?;
+                    let value = self.value(child, depth + 1, text)?;
                     ensure!(entries.insert(key, value).is_none(), "duplicate NBT key");
                 }
                 Value::Compound(entries)
