@@ -141,7 +141,7 @@ Desktop filters, edits, sums and live maps can read the current settings from `n
 | `WORLD` | `renderHeight`, `renderCaves`, `renderLayerOnly`, `shade`, `shadeWater`, `shadeAltitude` |
 | `WORLD` | `smoothRendering`, `smoothOverlays`, `showNonexistentRegions`, `structureIconSize`, `structureIconBorderSize`, `renderHeaderOnlyZoomLevel`, `tileMapBackground` |
 | `WORLD` | `getDimensionDirectories()` returns the open world’s indexed dimension folders as a list of Java `File` objects. |
-| `GLOBAL` | `locale`, `processThreads`, `writeThreads` and `getDebug()` (the **Record timings** switch) |
+| `GLOBAL` | `locale`, `processThreads`, `writeThreads`, `maxLoadedFiles` (the saved **Max files** limit) and `getDebug()` (the **Record timings** switch) |
 | `GLOBAL` | `getMcSavesDir()` returns the custom **Saves folder** path. **Auto** and command-line scripts keep the JAR’s default. |
 | `GLOBAL` | `showChunkGrid()`, `showRegionGrid()`, `showCoordinates()` and `getCoordinateStyle()` |
 | `GLOBAL` | `getStructureIcons()` returns the 26 **Select structures** switches, keyed by names such as `minecraft:shipwreck`. The master switch and individual variant filters are separate. |

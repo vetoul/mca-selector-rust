@@ -1225,6 +1225,16 @@ The same commands run `compare_height_switches`. Each renderer draws the same fo
 
 Each cell is the median of nine redraws after three warmups on Windows. Rust includes compression and SQLite insertion. Java stops timing after image generation. Both exclude GPU presentation, file copying and pixel comparison. Actual viewport latency also depends on how many regions fit in the [file and memory limits](desktop.md).
 
+The Windows [GPU test](testing.md#run-the-optional-windows-tests) (`--only redraw_height_views`) measures four consecutive changes through the completed GPUI draw in a hidden 1,280 × 820 window. Four workers draw four visible regions of the generated island world. Each pass starts with an untimed view and clears finished tiles before each change. The table shows ten timed sequences per setting, two per process in reverse order on the second pass. Of 150 frames, 25 supplied the reference with reuse disabled. The other 125 matched their reference.
+
+| Max files | Median for four changes | Range | Prepared terrain |
+|---:|---:|---:|---:|
+| 0 | 199 ms | 189–224 ms | 0 MiB |
+| 1 (default) | 166 ms | 162–176 ms | 4.1 MiB |
+| 4 | 125 ms | 120–140 ms | 16.6 MiB |
+
+These Windows timings include task scheduling and drawing. They vary with system load. Memory figures cover terrain reservations, excluding GPU textures, temporary buffers and allocator overhead.
+
 ## Panning back over recently viewed terrain
 
 The development build reserves space for each visible region once and discards the most distant tiles first. This test compares it with the [previous cache](https://github.com/vetoul/mca-selector-rust/commit/c2541d99af1f38bd258525c6c924c91460e3c36c) on the same renderer. It measures one route through 13 views in a hidden 1,280 × 820 GPUI window. Each step moves by one region at six logical pixels per chunk. The route covers 48 distinct tiles, 24 visible at a time.
