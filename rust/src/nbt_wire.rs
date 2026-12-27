@@ -38,6 +38,8 @@ pub(crate) use reference_table::{ReferenceTable, References};
 #[path = "counters.rs"]
 mod counters;
 pub(crate) use counters::{CounterEdit, edit_counters};
+#[path = "verify_nbt.rs"]
+mod verify;
 
 /// Java stores UUIDs as four signed, big-endian words or a string.
 pub(crate) fn uuid(value: &Value) -> Option<Uuid> {
@@ -286,10 +288,7 @@ pub(crate) fn encode_inputs<'a>(
             out[position] = item;
         }
     }
-    ensure!(
-        same_tags(&fastnbt::from_bytes::<Value>(&out)?, value),
-        "edited NBT did not round-trip"
-    );
+    verify::encoded(&out, name, value).context("edited NBT did not round-trip")?;
     Ok(out)
 }
 
