@@ -247,7 +247,37 @@ fn tag_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathBuf>
                 s.key(&key("ctrl-z"), window, cx);
             });
             ensure!(!studio.read(cx).inspector.as_ref().unwrap().dirty());
-            println!("{} pasted, searched and undid two entries", lang.code);
+            for (name, tool) in [
+                ("absent", Tool::Layer("poi")),
+                ("created", Tool::CreateRoot),
+                ("confirm", Tool::AskRemoveRoot),
+            ] {
+                studio.update(cx, |s, cx| s.act(Action::Tag(tool), window, cx));
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+                let state = studio.read(cx);
+                ensure!(!state.error, "{}: {}", lang.code, state.status);
+                ensure!(state.inspector.as_ref().unwrap().dirty() == (name != "absent"));
+                let frame = window.render_to_image()?;
+                if let Some(dir) = &output {
+                    frame.save(dir.join(format!("{name}-{}.png", lang.code)))?;
+                }
+            }
+            studio.update(cx, |s, cx| {
+                s.key(&key("escape"), window, cx);
+                assert!(s.inspector.as_ref().unwrap().dirty());
+                s.key(&key("ctrl-z"), window, cx);
+                assert!(!s.inspector.as_ref().unwrap().dirty());
+                s.key(&key("ctrl-y"), window, cx);
+                s.act(Action::Tag(Tool::AskRemoveRoot), window, cx);
+                s.act(Action::Tag(Tool::RemoveRoot), window, cx);
+            });
+            let state = studio.read(cx);
+            ensure!(!state.error && !state.inspector.as_ref().unwrap().dirty());
+            println!(
+                "{} verified clipboard, navigation and layer roots",
+                lang.code
+            );
             Ok(())
         })??;
     }

@@ -86,6 +86,15 @@ impl Editor {
 
     pub(in crate::desktop) fn key_action(&self, k: &Keystroke) -> Option<Action> {
         let ctrl = k.modifiers.control && !k.modifiers.alt;
+        if self.prompt == Some(Prompt::RemoveRoot) {
+            return (k.key == "escape").then_some(Action::Tag(Tool::Close));
+        }
+        if !self.doc.has_root(self.layer)
+            && k.key != "escape"
+            && !(ctrl && matches!(k.key.as_str(), "z" | "y" | "s"))
+        {
+            return None;
+        }
         let tool = match k.key.as_str() {
             "escape" => Tool::Close,
             "a" if ctrl => {

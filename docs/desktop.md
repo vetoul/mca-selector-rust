@@ -302,7 +302,13 @@ Preview 14 and earlier could apply a `smooth_stone` rule to ordinary stone or tr
 
 An inline `Custom` script runs between two groups of field changes. Within each group, the last `ForceBlend` setting wins. A `ForceBlend=0` after the script cannot undo a version change that the script already saw. Preview 24 warns if either group enables blending. `CustomEntities` and `CustomPOI` stay in their current group.
 
-**Edit chunk NBT** opens terrain and any available POI and entity records. Double-click a tag name to rename it and press Enter to stage the change. Double-click the value column to open a container or edit a scalar. The editor shows 10 entries at a time. Edit scalars using SNBT syntax such as `123L`, `1b`, or `"minecraft:full"`. Use **Set value** to stage a change. You can add, rename and delete named tags, and append or reorder indexed items.
+**Edit chunk NBT** opens the **Terrain**, **POI** and **Entities** tabs for one chunk. You can select a single position even when its terrain is missing. The map’s selection count includes only generated terrain.
+
+- To add a missing record, choose **Create empty compound**. Add the fields required by your game version before saving. The editor does not generate terrain or infer a schema.
+- To remove one record, return to its root, choose **Remove root** and check the layer and coordinates before confirming. **Esc** cancels. Other layers retain their data. Removing terrain can leave POI and entity records at that position.
+- **Ctrl+Z** and **Ctrl+Y** also work on missing layers. **Save copy** writes a new world. If the original record changed or another program filled the slot, reopen the source before editing again.
+
+Double-click a tag name to rename it and press Enter to stage the change. Double-click the value column to open a container or edit a scalar. The editor shows 10 entries at a time. Edit scalars using SNBT syntax such as `123L`, `1b`, or `"minecraft:full"`. Use **Set value** to stage a change. You can add, rename and delete named tags, and append or reorder indexed items.
 
 Drag a row onto another row’s **Index** or **Type** to reorder a list or array. To move a tag inside a sibling compound or list, drop it on the sibling’s **Value**. Drop it on **Parent** to move it up one level. The editor selects the moved tag. **Ctrl+Z** undoes the move in one step.
 

@@ -12,6 +12,8 @@ mod navigation;
 use array::Pick;
 
 const PAGE: usize = 10;
+const EMPTY_ROOT_HINT: &str =
+    "Add the tags required by your game version before saving the new record.";
 fn scalar(v: &Value) -> Result<String> {
     // Uppercase L remains distinct from 1 in the monospace value column.
     Ok(if let Value::Long(n) = v {
@@ -90,6 +92,9 @@ pub(super) enum Tool {
     Close,
     Save,
     Layer(&'static str),
+    CreateRoot,
+    AskRemoveRoot,
+    RemoveRoot,
     Parent,
     Child,
     Row(usize),
@@ -223,6 +228,12 @@ impl History {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Prompt {
+    Discard,
+    RemoveRoot,
+}
+
 pub(super) struct Editor {
     packing: Option<Packing>,
     doc: Document,
@@ -234,20 +245,21 @@ pub(super) struct Editor {
     selected: Option<String>,
     marked: array::Rows,
     page_keys: std::cell::OnceCell<Vec<String>>,
-    confirm: bool,
+    prompt: Option<Prompt>,
 }
 impl Editor {
     pub(super) fn new(doc: Document) -> Self {
+        let layer = doc.layers().next().unwrap_or("region");
         Self {
             doc,
             packing: None,
-            layer: "region",
+            layer,
             path: vec![],
             page: 0,
             selected: None,
             marked: Default::default(),
             page_keys: Default::default(),
-            confirm: false,
+            prompt: None,
             history: History::default(),
             clipboard: None,
         }
@@ -344,7 +356,7 @@ impl Editor {
             bits,
             index: jump,
         } = input;
-        self.confirm = false;
+        let prompt = self.prompt.take();
         if self.marked.count > 1 {
             ensure!(
                 !matches!(
@@ -368,8 +380,32 @@ impl Editor {
         }
         match tool {
             Tool::Layer(layer) => {
+                ensure!(
+                    mca_selector::region::LAYERS.contains(&layer),
+                    "unknown layer"
+                );
                 self.layer = layer;
                 self.path.clear();
+                self.reset();
+            }
+            Tool::AskRemoveRoot => {
+                ensure!(
+                    self.path.is_empty() && self.doc.has_root(self.layer),
+                    "Select the root first"
+                );
+                self.prompt = Some(Prompt::RemoveRoot);
+                return Ok(());
+            }
+            Tool::CreateRoot | Tool::RemoveRoot => {
+                ensure!(self.path.is_empty(), "Select the root first");
+                let before = self.snapshot();
+                if matches!(tool, Tool::CreateRoot) {
+                    self.doc.create_root(self.layer)?;
+                } else {
+                    ensure!(prompt == Some(Prompt::RemoveRoot), "Confirm removal first");
+                    self.doc.remove_root(self.layer)?;
+                }
+                self.history.record(before);
                 self.reset();
             }
             Tool::Parent => return self.parent(input),
@@ -596,6 +632,14 @@ impl Editor {
     }
 }
 
+fn layer_label(layer: &str) -> &'static str {
+    match layer {
+        "region" => "Terrain",
+        "entities" => "Entities",
+        _ => "POI",
+    }
+}
+
 impl Studio {
     fn drop_tag(
         &mut self,
@@ -645,9 +689,12 @@ impl Studio {
             return;
         };
         match tool {
+            Tool::Close if state.prompt == Some(Prompt::RemoveRoot) => {
+                state.prompt = None;
+            }
             Tool::Close => {
-                if state.doc.dirty() && !state.confirm {
-                    state.confirm = true;
+                if state.doc.dirty() && state.prompt != Some(Prompt::Discard) {
+                    state.prompt = Some(Prompt::Discard);
                     self.status =
                         "Unsaved tag changes. Choose Discard edits to return to the map.".into();
                 } else {
@@ -656,6 +703,7 @@ impl Studio {
                 }
             }
             Tool::Save => {
+                state.prompt = None;
                 let doc = state.doc.clone();
                 let output = self.prepare_output();
                 self.start("Preparing copy…", move || {
@@ -681,12 +729,7 @@ impl Studio {
         }
     }
     pub(super) fn tag_panel(&self, state: &Editor, cx: &mut Context<Self>) -> AnyElement {
-        let Ok(root) = state.doc.get(state.layer, &state.path) else {
-            return button(cx, "Root", Action::Tag(Tool::Layer(state.layer)), true)
-                .into_any_element();
-        };
-        let page = state.page;
-        let count = state.count(&root);
+        let removing = state.prompt == Some(Prompt::RemoveRoot);
         let mut tabs = row().child(
             div()
                 .font_weight(FontWeight::SEMIBOLD)
@@ -694,20 +737,15 @@ impl Studio {
                 .mr_4()
                 .child(format!("{}  {}, {}", tr("Chunk"), state.doc.x, state.doc.z)),
         );
-        for layer in state.doc.layers() {
-            let name = match layer {
-                "region" => "Terrain",
-                "entities" => "Entities",
-                _ => "POI",
-            };
+        for layer in mca_selector::region::LAYERS {
             tabs = tabs.child(button(
                 cx,
-                name,
+                layer_label(layer),
                 Action::Tag(Tool::Layer(layer)),
                 layer == state.layer,
             ));
         }
-        let close = if state.confirm {
+        let close = if state.prompt == Some(Prompt::Discard) {
             "Discard edits"
         } else {
             "Back to map"
@@ -723,13 +761,118 @@ impl Studio {
             .when(self.can_cancel_save(), |d| {
                 d.child(button(cx, "Cancel  ·  Esc", Action::CancelJob, false))
             })
-            .child(button(cx, close, Action::Tag(Tool::Close), false))
-            .child(button(
-                cx,
-                "Save copy",
-                Action::Tag(Tool::Save),
-                state.doc.dirty(),
-            ));
+            .when(!removing, |d| {
+                d.child(button(cx, close, Action::Tag(Tool::Close), false))
+                    .child(button(
+                        cx,
+                        "Save copy",
+                        Action::Tag(Tool::Save),
+                        state.doc.dirty(),
+                    ))
+            });
+        let body = if removing || !state.doc.has_root(state.layer) {
+            Self::root_panel(state, removing, cx)
+        } else {
+            self.tag_table(state, cx)
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(BASE))
+            .text_color(rgb(FG))
+            .font_family("Segoe UI")
+            .text_size(px(14.))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
+            .child(top)
+            .child(body)
+            .child(
+                row()
+                    .bg(rgb(PANEL))
+                    .px_5()
+                    .h(px(36.))
+                    .flex_none()
+                    .text_size(px(13.))
+                    .text_color(rgb(ACCENT))
+                    .child(error_details::message(
+                        self.save_status().as_deref().unwrap_or(&self.status),
+                        self.error && !self.busy,
+                        cx,
+                    )),
+            )
+            .into_any_element()
+    }
+
+    fn root_panel(state: &Editor, removing: bool, cx: &mut Context<Self>) -> AnyElement {
+        let (heading, message) = if removing {
+            (
+                "Remove this record from the copy?",
+                "This removes every tag in this record. Other layers keep their data.",
+            )
+        } else {
+            ("No record in this layer", EMPTY_ROOT_HINT)
+        };
+        let buttons = if removing {
+            row()
+                .child(button(cx, "Cancel", Action::Tag(Tool::Close), false))
+                .child(
+                    button(cx, "Remove root", Action::Tag(Tool::RemoveRoot), false)
+                        .bg(rgb(0x84353e)),
+                )
+        } else {
+            row()
+                .child(button(
+                    cx,
+                    "Create empty compound",
+                    Action::Tag(Tool::CreateRoot),
+                    true,
+                ))
+                .child(button(cx, "Undo", Action::Tag(Tool::Undo), false))
+                .child(button(cx, "Redo", Action::Tag(Tool::Redo), false))
+        };
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_5()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .max_w(px(500.))
+                    .rounded_lg()
+                    .p_6()
+                    .bg(rgb(PANEL))
+                    .child(div().text_color(rgb(ACCENT)).child(format!(
+                        "{}   ·   {}  {}, {}",
+                        tr(layer_label(state.layer)),
+                        tr("Chunk"),
+                        state.doc.x,
+                        state.doc.z
+                    )))
+                    .child(
+                        div()
+                            .text_size(px(20.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(tr(heading)),
+                    )
+                    .child(div().text_color(rgb(MUTED)).child(tr(message)))
+                    .child(buttons.flex_wrap()),
+            )
+            .into_any_element()
+    }
+
+    fn tag_table(&self, state: &Editor, cx: &mut Context<Self>) -> AnyElement {
+        let Ok(root) = state.doc.get(state.layer, &state.path) else {
+            return button(cx, "Root", Action::Tag(Tool::Layer(state.layer)), true)
+                .into_any_element();
+        };
+        let page = state.page;
+        let count = state.count(&root);
         let crumbs = if state.path.is_empty() {
             tr("Root").to_owned()
         } else {
@@ -1142,9 +1285,13 @@ impl Studio {
                     ))
                 });
         }
-        let warning = tr(
-            "Tag edits can change the meaning of a chunk. Save a separate copy and verify it in game.",
-        );
+        let warning = if state.path.is_empty() && count == 0 {
+            tr(EMPTY_ROOT_HINT)
+        } else {
+            tr(
+                "Tag edits can change the meaning of a chunk. Save a separate copy and verify it in game.",
+            )
+        };
         let edit = div()
             .id("edit-tag")
             .overflow_y_scroll()
@@ -1154,49 +1301,29 @@ impl Studio {
             .flex_none()
             .p_5()
             .child(
-                controls.child(
-                    div()
-                        .border_t_1()
-                        .border_color(rgb(EDGE))
-                        .pt_3()
-                        .text_color(rgb(MUTED))
-                        .text_size(px(12.))
-                        .child(warning),
-                ),
+                controls
+                    .child(
+                        div()
+                            .border_t_1()
+                            .border_color(rgb(EDGE))
+                            .pt_3()
+                            .text_color(rgb(MUTED))
+                            .text_size(px(12.))
+                            .child(warning),
+                    )
+                    .when(state.path.is_empty(), |d| {
+                        d.child(
+                            button(cx, "Remove root", Action::Tag(Tool::AskRemoveRoot), false)
+                                .text_color(rgb(0xffb6b6)),
+                        )
+                    }),
             );
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(rgb(BASE))
-            .text_color(rgb(FG))
-            .font_family("Segoe UI")
-            .text_size(px(14.))
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key))
-            .child(top)
-            .child(
-                row()
-                    .min_h_0()
-                    .flex_1()
-                    .gap_0()
-                    .child(table.h_full())
-                    .child(edit),
-            )
-            .child(
-                row()
-                    .bg(rgb(PANEL))
-                    .px_5()
-                    .h(px(36.))
-                    .flex_none()
-                    .text_size(px(13.))
-                    .text_color(rgb(ACCENT))
-                    .child(error_details::message(
-                        self.save_status().as_deref().unwrap_or(&self.status),
-                        self.error && !self.busy,
-                        cx,
-                    )),
-            )
+        row()
+            .min_h_0()
+            .flex_1()
+            .gap_0()
+            .child(table.h_full())
+            .child(edit)
             .into_any_element()
     }
 }
@@ -1303,6 +1430,57 @@ mod tests {
         cx.simulate_mouse_move(end, MouseButton::Left, Default::default());
         cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn removing_a_root_requires_confirmation_on_the_same_layer(cx: &mut TestAppContext) {
+        let (_tmp, view, cx) = editor_fixture(cx, "{value:17}");
+        view.update(cx, |s, _| {
+            s.tag_action(Tool::Layer("region"));
+            s.tag_action(Tool::RemoveRoot);
+            assert!(s.error);
+            s.tag_action(Tool::AskRemoveRoot);
+        });
+        cx.simulate_keystrokes("delete escape");
+        view.update(cx, |s, _| {
+            let editor = s.inspector.as_ref().unwrap();
+            assert!(editor.prompt.is_none() && editor.doc.has_root("region"));
+            assert_eq!(editor.history.cursor, 0);
+            s.tag_action(Tool::AskRemoveRoot);
+            s.tag_action(Tool::Layer("poi"));
+            s.tag_action(Tool::CreateRoot);
+            assert!(!s.error, "{}", s.status);
+            s.tag_action(Tool::RemoveRoot);
+            assert!(s.error);
+            s.tag_action(Tool::Layer("region"));
+            s.tag_action(Tool::AskRemoveRoot);
+            s.tag_action(Tool::RemoveRoot);
+            let editor = s.inspector.as_ref().unwrap();
+            assert!(!s.error && !editor.doc.has_root("region"));
+            assert!(editor.doc.has_root("poi"));
+            assert_eq!(editor.history.cursor, 2);
+        });
+        for (key, terrain, poi) in [
+            ("ctrl-z", true, true),
+            ("ctrl-z", true, false),
+            ("ctrl-y", true, true),
+            ("ctrl-y", false, true),
+        ] {
+            cx.simulate_keystrokes(key);
+            view.read_with(cx, |s, _| {
+                let editor = s.inspector.as_ref().unwrap();
+                assert!(!s.error, "{}", s.status);
+                assert_eq!(editor.doc.has_root("region"), terrain);
+                assert_eq!(editor.doc.has_root("poi"), poi);
+                if terrain {
+                    let tag = editor
+                        .doc
+                        .get("region", &["sample".into(), "value".into()])
+                        .unwrap();
+                    assert_eq!(*tag, fastnbt::Value::Int(17));
+                }
+            });
+        }
     }
 
     #[gpui::test]

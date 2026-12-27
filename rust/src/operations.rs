@@ -177,15 +177,19 @@ fn store_external(
     new_record: bool,
     progress: &WriteProgress,
 ) -> Result<()> {
-    if buf[4] & 128 != 0 || buf.len() > 255 * SECTOR {
-        let ext = reader.external(slot);
+    if new_record {
+        spill_encoded(dst, destination, buf)?;
+    } else if buf[4] & 128 != 0 {
         let target = dst.join(format!("c.{}.{}.mcc", destination.0, destination.1));
-        if new_record {
-            fs::write(target, &buf[5..])?;
-            *buf = vec![0, 0, 0, 1, buf[4] | 128];
-        } else {
-            crate::copy_file::external(&ext, &target, progress)?;
-        }
+        crate::copy_file::external(&reader.external(slot), &target, progress)?;
+    }
+    Ok(())
+}
+
+fn spill_encoded(dst: &Path, (x, z): (i32, i32), buf: &mut Vec<u8>) -> Result<()> {
+    if buf[4] & 128 != 0 || buf.len() > 255 * SECTOR {
+        fs::write(dst.join(format!("c.{x}.{z}.mcc")), &buf[5..])?;
+        *buf = vec![0, 0, 0, 1, buf[4] | 128];
     }
     Ok(())
 }
@@ -214,6 +218,10 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
         return Ok(None);
     }
     let mut base = maybe_open(world, layer, r)?;
+    let tag = match edit {
+        Edit::Tags(doc) => doc.layer_edit(layer).filter(|change| change.region == r),
+        _ => None,
+    };
     let mut import = if layer == "region"
         && let Edit::Paste {
             structure_links: Some(scope),
@@ -256,12 +264,7 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
                 && !links.is_some_and(|plan| plan.touches(r))
                 && import.as_ref().is_none_or(|p| p.affected.is_empty())
         }
-        Edit::Tags(document) => {
-            Region::at(document.x, document.z).0 != r
-                || document
-                    .replacement(layer, (document.x, document.z))
-                    .is_none()
-        }
+        Edit::Tags(_) => tag.is_none(),
     };
     if untouched {
         return base.map(|file| file.copy_intact(dst, progress)).transpose();
@@ -336,11 +339,44 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
             }
         }
     }
+    // Include newly occupied slots in the same output-mask check as imports.
+    // Check deletions even when the removed slot was the last one in its file.
+    if let Some(change) = &tag {
+        let i = change.slot;
+        ensure!(
+            keep.contains(i) == change.before.is_some(),
+            "chunk changed since it was opened"
+        );
+        if let Some(original) = change.before {
+            if change.after.is_none() {
+                let mut current = Vec::new();
+                base.as_mut().context("edited chunk disappeared")?.decode(
+                    i,
+                    &mut Vec::new(),
+                    &mut current,
+                )?;
+                ensure!(current == original, "chunk changed since it was opened");
+                keep.set(i, false);
+            }
+        } else {
+            add.set(i, true);
+        }
+    }
     if keep.is_empty() && add.is_empty() {
         return Ok(None);
     }
     let mut writer = Writer::create(&dst.join(r.name()))?;
     let (mut buf, mut nbt) = (Vec::new(), Vec::new());
+    if let Some(change) = &tag
+        && change.before.is_none()
+    {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs();
+        writer.encode(&mut buf, change.after.context("missing new NBT record")?, 2)?;
+        spill_encoded(dst, r.chunk(change.slot), &mut buf)?;
+        writer.push(change.slot, stamp.try_into()?, &buf)?;
+    }
     let mut old_record = Vec::new();
     // These edits only rewrite slots from a single source, so the header
     // can retain the logical coordinates while we read sequentially.
@@ -389,8 +425,9 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
                 && (sections.is_some() || transfer.is_some_and(Transfer::cross_dimension)));
         let update_ids = slots[i].is_some() && identities.contains(i);
         let mut new_record = false;
-        if let Edit::Tags(document) = edit
-            && let Some((original, replacement)) = document.replacement(layer, destination)
+        if let Some(change) = &tag
+            && change.slot == i
+            && let (Some(original), Some(replacement)) = (change.before, change.after)
         {
             let codec = reader.decode(j, &mut buf, &mut nbt)?;
             ensure!(
@@ -741,6 +778,11 @@ fn apply_inner(
         let mut regions = BTreeSet::new();
         let dir = world.layers.dir(layer);
         regions.extend(world.revision.regions(layer));
+        if let Edit::Tags(doc) = &edit
+            && let Some(change) = doc.layer_edit(layer)
+        {
+            regions.insert(change.region);
+        }
         if let Some(plan) = &transfer
             && plan.source.layers.dir(layer).is_dir()
         {

@@ -85,7 +85,7 @@ impl Document {
             container_mut(&mut value, path)? == &edited,
             "edited array did not round-trip"
         );
-        layer.edited = Some(bytes);
+        layer.bytes = bytes;
         layer.value = Arc::new(value);
         Ok(())
     }

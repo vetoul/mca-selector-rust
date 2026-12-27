@@ -24,19 +24,34 @@ pub struct Document {
     pub x: i32,
     pub z: i32,
     paths: crate::world::Layers,
+    // Original records outlive their editable roots, including across delete
+    // and recreate. History snapshots share the original bytes.
+    source: Arc<Source>,
     layers: Vec<Layer>,
 }
+
+struct Source {
+    position: (Region, usize),
+    records: Vec<(&'static str, Arc<[u8]>)>,
+}
+
+pub(crate) struct LayerEdit<'a> {
+    pub region: Region,
+    pub slot: usize,
+    pub before: Option<&'a [u8]>,
+    pub after: Option<&'a [u8]>,
+}
+
 #[derive(Clone)]
 struct Layer {
     name: &'static str,
-    original: Arc<[u8]>,
     value: Arc<Value>,
-    edited: Option<Arc<[u8]>>,
+    bytes: Arc<[u8]>,
 }
 
 impl Layer {
     fn bytes(&self) -> &[u8] {
-        self.edited.as_deref().unwrap_or(&self.original)
+        &self.bytes
     }
 
     fn commit(
@@ -48,7 +63,7 @@ impl Layer {
         validate(&value, 0)?;
         let encoded = crate::nbt_wire::encode_inputs(&value, self.bytes(), edit, incoming)?;
         self.value = Arc::new(value);
-        self.edited = Some(encoded.into());
+        self.bytes = encoded.into();
         Ok(())
     }
 }
@@ -379,17 +394,33 @@ fn updated_array(node: &Value, key: &str, change: Mutation<'_>) -> Result<Value>
 
 impl Document {
     pub fn open(world: &World, selection: &Selection) -> Result<Self> {
-        let (r, i) = world.single_chunk(selection)?;
+        // An explicitly selected slot can hold just POI or entity data.
+        // Keep the existing terrain-intersection rule for larger selections.
+        let (r, i) = if !selection.inverted
+            && selection.regions.len() == 1
+            && let Some((&r, mask)) = selection.regions.first_key_value()
+            && mask.len() == 1
+        {
+            (r, mask.indices().next().context("empty selection")?)
+        } else {
+            world.single_chunk(selection)?
+        };
+        Region::new(r.0, r.1)?;
         let (x, z) = r.chunk(i);
         let mut layers = vec![];
+        let terrain = world.regions.get(&r).is_some_and(|m| m.contains(i));
         for name in LAYERS {
             let dir = world.layers.dir(name);
-            if name != "region" && !dir.join(r.name()).try_exists()? {
+            if !world.revision.has_region(name, r) {
+                ensure!(name != "region" || !terrain, "chunk is no longer available");
                 continue;
             }
             let mut reader = Reader::open_slot(dir, r, i)?;
+            ensure!(
+                name != "region" || terrain == reader.mask.contains(i),
+                "chunk is no longer available"
+            );
             if !reader.mask.contains(i) {
-                ensure!(name != "region", "chunk is no longer available");
                 continue;
             }
             let mut data = vec![];
@@ -399,19 +430,58 @@ impl Document {
             layers.push(Layer {
                 name,
                 value: Arc::new(value),
-                original: data.into(),
-                edited: None,
+                bytes: data.into(),
             });
         }
         Ok(Self {
             x,
             z,
             paths: world.layers.clone(),
+            source: Arc::new(Source {
+                position: (r, i),
+                records: layers.iter().map(|l| (l.name, l.bytes.clone())).collect(),
+            }),
             layers,
         })
     }
     pub fn layers(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.layers.iter().map(|l| l.name)
+    }
+
+    pub fn has_root(&self, name: &str) -> bool {
+        self.layers().any(|layer| layer == name)
+    }
+
+    /// Add an empty compound in this slot only. Do not infer a Minecraft
+    /// version or populate schema-dependent fields on the user's behalf.
+    pub fn create_root(&mut self, name: &str) -> Result<()> {
+        let index = LAYERS
+            .iter()
+            .position(|&layer| layer == name)
+            .context("unknown layer")?;
+        ensure!(!self.has_root(name), "layer already exists");
+        let value = Value::Compound(Default::default());
+        let layer = Layer {
+            name: LAYERS[index],
+            bytes: fastnbt::to_bytes(&value)?.into(),
+            value: Arc::new(value),
+        };
+        let at = self
+            .layers()
+            .filter(|n| LAYERS[..index].contains(n))
+            .count();
+        self.layers.insert(at, layer);
+        Ok(())
+    }
+
+    pub fn remove_root(&mut self, name: &str) -> Result<()> {
+        let index = self
+            .layers
+            .iter()
+            .position(|l| l.name == name)
+            .context("layer absent")?;
+        self.layers.remove(index);
+        Ok(())
     }
     pub fn get(&self, layer: &str, path: &[String]) -> Result<Cow<'_, Value>> {
         let v = self
@@ -485,34 +555,50 @@ impl Document {
     }
 
     pub fn edit_bytes(&self) -> usize {
-        self.layers
-            .iter()
-            .filter_map(|l| l.edited.as_ref())
-            .map(|b| b.len())
+        LAYERS
+            .into_iter()
+            .filter_map(|name| self.layer_edit(name)?.after)
+            .map(<[u8]>::len)
             .sum()
     }
     pub fn dirty(&self) -> bool {
-        self.layers.iter().any(|l| l.edited.is_some())
+        LAYERS
+            .into_iter()
+            .any(|name| self.layer_edit(name).is_some())
     }
     pub(crate) fn validate_source(&self, world: &World) -> Result<()> {
         ensure!(self.paths == world.layers, "wrong world for edited chunk");
         ensure!(self.dirty(), "No changes to save");
-        let (r, i) = Region::at(self.x, self.z);
-        for layer in self.layers.iter().filter(|l| l.edited.is_some()) {
-            ensure!(
-                Reader::open(world.layers.dir(layer.name), r)?
-                    .mask
-                    .contains(i),
-                "edited chunk disappeared"
-            );
-        }
+        ensure!(
+            Region::at(self.x, self.z) == self.source.position,
+            "edited chunk coordinates changed"
+        );
         Ok(())
     }
-    pub(crate) fn replacement(&self, layer: &str, position: (i32, i32)) -> Option<(&[u8], &[u8])> {
-        if position != (self.x, self.z) {
-            return None;
+
+    pub(crate) fn layer_edit(&self, name: &str) -> Option<LayerEdit<'_>> {
+        let before = self
+            .source
+            .records
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, bytes)| bytes);
+        let after = self
+            .layers
+            .iter()
+            .find(|l| l.name == name)
+            .map(|l| &l.bytes);
+        match (before, after) {
+            (None, None) => return None,
+            (Some(a), Some(b)) if Arc::ptr_eq(a, b) => return None,
+            _ => {}
         }
-        let l = self.layers.iter().find(|l| l.name == layer)?;
-        Some((&l.original, l.edited.as_deref()?))
+        let (region, slot) = self.source.position;
+        Some(LayerEdit {
+            region,
+            slot,
+            before: before.map(AsRef::as_ref),
+            after: after.map(AsRef::as_ref),
+        })
     }
 }
