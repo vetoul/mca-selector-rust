@@ -78,15 +78,12 @@ pub(super) fn compact_async<'a>(
     }
     let (tx, rx) = std::sync::mpsc::channel();
     gpui_platform::application().run(move |cx| {
+        let target = size(px(880.), px(680.));
         let task = cx.open_window(
             WindowOptions {
                 show: false,
                 focus: false,
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    size(px(980.), px(700.)),
-                    cx,
-                ))),
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, target, cx))),
                 ..Default::default()
             },
             |window, cx| cx.new(|cx| Studio::empty(None, window, cx)),
@@ -94,17 +91,33 @@ pub(super) fn compact_async<'a>(
         cx.spawn(async move |cx| {
             let result: Result<()> = async {
                 let handle = task.await?.into();
-                let size = size(px(880.), px(680.));
-                cx.update_window(handle, |_, window, _| window.resize(size))?;
+                // Windows delivers the initial placement and GPUI's resize
+                // asynchronously. Recheck the drawable area after a second
+                // event-loop turn before exercising any controls.
                 let timeout = Instant::now();
+                let mut matched = false;
+                let mut next_request = Duration::ZERO;
                 loop {
                     cx.background_executor()
                         .timer(Duration::from_millis(10))
                         .await;
-                    if cx.update_window(handle, |_, window, _| window.viewport_size() == size)? {
+                    let elapsed = timeout.elapsed();
+                    let (actual, scale) = cx.update_window(handle, |_, window, _| {
+                        let actual = window.viewport_size();
+                        if actual != target && elapsed >= next_request {
+                            window.resize(target);
+                            next_request = elapsed + Duration::from_millis(500);
+                        }
+                        (actual, window.scale_factor())
+                    })?;
+                    if actual == target && matched {
                         break;
                     }
-                    ensure!(timeout.elapsed().as_secs() < 5, "Window resize timed out");
+                    matched = actual == target;
+                    ensure!(
+                        elapsed < Duration::from_secs(5),
+                        "Expected a stable {target:?} viewport, got {actual:?} at scale {scale}"
+                    );
                 }
                 exercise(cx, handle, output).await
             }
