@@ -13,6 +13,7 @@ import nbtlib as nbt
 from benchmark_layer_edits import sidecars
 from benchmark_scripts import snapshot
 from validate_anvil import REGION, parse, records
+from validate_layer_filters import coordinates
 from validate_scripts import canonical, run
 from validate_versions import fixture
 
@@ -106,6 +107,64 @@ def check_csv_deletion(exe, root):
     print("Rejected six malformed selections without publishing any output")
 
 
+def check_border_copy(exe, root):
+    """A single trim must not consume the next border as regions are written."""
+    source = root / "border"
+    run(exe, "-m", "fixture", "--side", "3", "-o", source)
+    # Leave one region out and make holes along both seams and corners.
+    (source / "region" / "r.1.0.mca").rename(root / "outside.mca")
+    names = sorted(p.name for p in (source / "region").glob("*.mca"))
+    assert len(names) == 8
+    sidecars(source, names)
+    layers = ("region", "entities", "poi")
+    slots = {(x, z) for x in range(-32, 64) for z in range(-32, 64)
+             if (x // 32, z // 32) != (1, 0)}
+    holes = {
+        (-1, -1), (-1, 0), (-1, 21), (-1, 32),
+        (0, -1), (0, 0), (0, 31), (0, 32),
+        (9, -1), (9, 31), (9, 32), (31, 0),
+        (31, 21), (31, 31), (32, -1), (32, 32),
+    }
+    for x, z in holes:
+        for layer in layers:
+            with (source / layer / f"r.{x // 32}.{z // 32}.mca").open("r+b") as file:
+                file.seek(4 * ((z % 32) * 32 + x % 32))
+                file.write(bytes(4))
+    before = snapshot(source)
+    # The literal namespaced status is essential to this regression.
+    assert parse(next(records(source / REGION))[2])["Status"] == "minecraft:full"
+    occupied = slots - holes
+    border = {(x, z) for x, z in occupied if any(
+        (x + dx, z + dz) not in occupied for dx in (-1, 0, 1) for dz in (-1, 0, 1))}
+    assert (len(occupied), len(holes), len(border)) == (8176, 16, 504)
+    for threads in ("1", "4"):
+        args = [exe, "-w", source, "--process-threads", threads, "--write-threads", "1"]
+        for tag, query, expected in [
+            ("all", "Border > 0", border | holes),
+            ("missing", "Border = 9", holes),
+            ("edge", "Border > 0 AND Border < 9", border),
+        ]:
+            output = root / f"border-{threads}-{tag}.csv"
+            run(*args, "-m", "select", "-q", query, "-o", output)
+            assert coordinates(output) == expected, (threads, query)
+        out = root / f"trimmed-{threads}"
+        run(*args, "-m", "delete", "-q", "Border > 0", "-o", out)
+        for layer in layers:
+            assert sorted(p.name for p in (out / layer).glob("*.mca")) == names
+            assert not any((out / layer).glob("*.mcc"))
+            kept = 0
+            for name in names:
+                _, rx, rz, _ = name.split(".")
+                original = records(source / layer / name)
+                survivors = [(i, stamp, raw) for i, stamp, raw in original
+                             if (int(rx) * 32 + i % 32, int(rz) * 32 + i // 32) not in border]
+                assert list(records(out / layer / name)) == survivors, (threads, layer, name)
+                kept += len(survivors)
+            assert kept == len(occupied) - len(border)
+        assert snapshot(source) == before
+        print(f"Border trim (threads={threads}) preserved {kept:,} records in each layer")
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Run with assertions enabled")
@@ -116,6 +175,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         check_csv_deletion(args.exe.resolve(strict=True), root)
+        check_border_copy(args.exe.resolve(strict=True), root)
         base = root / "world"
         base.mkdir()
         x, z = 3, 7
