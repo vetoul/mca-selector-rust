@@ -4,7 +4,7 @@ use crate::chunk_status;
 pub use crate::chunk_status::PendingGeneration;
 pub use crate::heights::UnknownHeightBlock;
 use crate::lighting::LightFlag;
-use crate::nbt_wire::{CounterEdit, edit_counters};
+use crate::nbt_wire::{NumberEdit, edit_numbers};
 use crate::query::{compression, duration, timestamp};
 use crate::sections::Sections;
 use anyhow::{Context, Result, bail, ensure};
@@ -338,6 +338,7 @@ impl Changes {
             || self.any_batch(|batch| batch.needs_nbt(layer))
     }
 
+    #[cfg(test)]
     pub(crate) fn apply(
         &self,
         nbt: &[u8],
@@ -345,8 +346,38 @@ impl Changes {
         chunk: (i32, i32),
         sites: Option<&mut Affected>,
     ) -> Result<Option<Vec<u8>>> {
+        let mut bytes = nbt.to_vec();
+        Ok(self
+            .apply_to_buffer(&mut bytes, layer, chunk, sites)?
+            .then_some(bytes))
+    }
+
+    /// The writer owns this scratch buffer. Fixed-width edits can reuse it
+    /// after validation, and structural edits replace it only after encoding.
+    pub(crate) fn apply_to_buffer(
+        &self,
+        nbt: &mut Vec<u8>,
+        layer: &str,
+        chunk: (i32, i32),
+        sites: Option<&mut Affected>,
+    ) -> Result<bool> {
         ensure!(self.inline.is_none(), "Custom needs the complete chunk");
-        self.batch.apply(nbt, layer, chunk, sites)
+        if layer == "region"
+            && self.batch.simple_fields()
+            && !self.batch.entities
+            && !self.batch.fields.is_empty()
+        {
+            match edit_numbers(nbt, &self.batch.fields, self.batch.force)? {
+                NumberEdit::Unchanged => return Ok(false),
+                NumberEdit::Patched => return Ok(true),
+                NumberEdit::Rebuild => {}
+            }
+        }
+        if let Some(edited) = self.batch.apply(nbt, layer, chunk, sites)? {
+            *nbt = edited;
+            return Ok(true);
+        }
+        Ok(false)
     }
 }
 
@@ -410,17 +441,8 @@ impl Batch {
         {
             return Ok(None);
         }
-        if self.simple_fields() {
-            if self.fields.is_empty() {
-                return Ok(None);
-            }
-            if layer == "region" {
-                match edit_counters(nbt, &self.fields, self.force)? {
-                    CounterEdit::Unchanged => return Ok(None),
-                    CounterEdit::Patched(bytes) => return Ok(Some(bytes)),
-                    CounterEdit::Rebuild => {}
-                }
-            }
+        if self.simple_fields() && self.fields.is_empty() {
+            return Ok(None);
         }
         let mut records = crate::nbt_wire::Records::default();
         let (root, changed) =

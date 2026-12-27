@@ -39,7 +39,7 @@ mod reference_table;
 pub(crate) use reference_table::{ReferenceTable, References};
 #[path = "counters.rs"]
 mod counters;
-pub(crate) use counters::{CounterEdit, edit_counters};
+pub(crate) use counters::{NumberEdit, edit_numbers};
 #[path = "verify_nbt.rs"]
 mod verify;
 

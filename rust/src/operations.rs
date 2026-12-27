@@ -491,10 +491,10 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
             }
         } else if let Some(changes) = change.filter(|c| c.needs_nbt(layer)) {
             let old = reader.decode(j, &mut buf, &mut nbt)?;
-            let edited = changes.apply(&nbt, layer, destination, None)?;
+            let edited = changes.apply_to_buffer(&mut nbt, layer, destination, None)?;
             let codec = changes.codec.unwrap_or(old);
-            if edited.is_some() || codec != old {
-                writer.encode(&mut buf, edited.as_deref().unwrap_or(&nbt), codec)?;
+            if edited || codec != old {
+                writer.encode(&mut buf, &nbt, codec)?;
                 new_record = true;
             }
         } else {

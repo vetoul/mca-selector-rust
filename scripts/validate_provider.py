@@ -5,6 +5,8 @@ import argparse
 import csv
 import hashlib
 import os
+import struct
+import zlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -236,7 +238,46 @@ def check_generation(rust, java, world, region, raw):
     print(f"Verified {len(empty)} empty chunks, {columns} canopy heights and both biome edits")
 
 
-def check(folder, sample, rust, java, views):
+def check_numeric_fields(rust, world, region, raw):
+    """Verify an exact byte edit on the pinned regions, including legacy Level."""
+    target = world.parent / "numbers"
+    again = world.parent / "numbers-repeat"
+    fields = "InhabitedTime=39,LastUpdate=4425354,DataVersion=4321"
+    for src, dst in ((world, target), (target, again)):
+        run(*rust, "-m", "change", "-w", src, "-o", dst, "--fields", fields)
+    edited = {i: (stamp, record) for i, stamp, record in records(target / region)}
+    assert raw.keys() == edited.keys()
+    assert edited == {i: (stamp, record) for i, stamp, record in records(again / region)}
+    versions = 0
+    for slot, (stamp, record) in raw.items():
+        saved_stamp, saved = edited[slot]
+        assert stamp == saved_stamp
+        root = parse(record)
+        body = root.get("Level", root)
+        # All pinned records use zlib. Compute the expected byte changes in the
+        # original payload so a reordered key or retyped empty list fails too.
+        payload = zlib.decompress(record[5:])
+        expected = bytearray(payload)
+        for owner, key, tag, fmt, replacement in (
+            (root, "DataVersion", nbt.Int, ">i", 4321),
+            (body, "InhabitedTime", nbt.Long, ">q", 39),
+            (body, "LastUpdate", nbt.Long, ">q", 4425354),
+        ):
+            if key == "DataVersion":
+                if key not in owner:
+                    continue
+                versions += 1
+            assert isinstance(owner[key], tag)
+            header = struct.pack(">BH", tag.tag_id, len(key)) + key.encode("ascii")
+            field = header + struct.pack(fmt, owner[key])
+            assert payload.count(field) == 1, (region, slot, key)
+            offset = payload.index(field) + len(header)
+            struct.pack_into(fmt, expected, offset, replacement)
+        assert zlib.decompress(saved[5:]) == expected, (region, slot)
+    print(f"Verified {len(raw)} counter pairs, {versions} versions and a second save")
+
+
+def check(folder, sample, rust, java, views, numeric_fields=False):
     original = sample.read_bytes()
     blob = hashlib.sha1(f"blob {len(original)}\0".encode() + original).hexdigest()
     expected_blob, digest = SAMPLES[sample.parent.name]
@@ -308,6 +349,8 @@ def check(folder, sample, rust, java, views):
         expected = parse(record)
         expected.get("Level", expected)["InhabitedTime"] = nbt.Long(424242)
         assert canonical(parse(updated)) == canonical(expected), (sample.name, i)
+    if numeric_fields:
+        check_numeric_fields(rust, world, region, raw)
     assert (world / region).read_bytes() == original and sample.read_bytes() == original
     print(sample.parent.name, len(wanted), "changed of", len(raw), "chunks verified", flush=True)
     return len(wanted), len(raw)
@@ -321,6 +364,8 @@ def main():
     parser.add_argument("fixtures", type=Path)
     parser.add_argument("--jar", type=Path)
     parser.add_argument("--javafx")
+    parser.add_argument("--numeric-fields", action="store_true",
+                        help="Check byte-exact version and counter edits and a second save")
     parser.add_argument("--views", action="store_true",
                         help="Also verify height, layer, cave, water and altitude settings")
     args = parser.parse_args()
@@ -332,7 +377,7 @@ def main():
     for version in SAMPLES:
         sample, = (args.fixtures / version).glob("*.mca")
         with TemporaryDirectory(prefix=f"provider-{version}-") as tmp, patch.dict(os.environ):
-            count, total = check(Path(tmp), sample, rust, java, views)
+            count, total = check(Path(tmp), sample, rust, java, views, args.numeric_fields)
             edited += count
             checked += total
     print(f"Verified {edited:,} edits and {checked - edited:,} untouched records "
