@@ -127,11 +127,13 @@ def check_activity(exe, scale, root):
             assert conn.execute("SELECT count(*) FROM coordinate_checks WHERE length(light)=33").fetchone()[0] == 4096
             assert total <= 16 * 1024**2 and largest <= 4096, (total, largest)
 
+    # Each header stores a different timestamp for each of its 1,024
+    # slots. A first search reading just one slot per region must not
+    # certify any of them for the complete activity scan that follows.
+    slots = (x % 32) + (z % 32) * 32
+    query("Timestamp = 1700000001 AND InhabitedTime < 1200", (slots == 1) & (ticks < 1200), 0)
     query("InhabitedTime < 1200", ticks < 1200, 0)
     check_stored_rows()
-    # Each header stores a different timestamp for each of its 1,024
-    # slots. Derive those positions independently from the global grid.
-    slots = (x % 32) + (z % 32) * 32
     query("Timestamp >= 1700000500 AND InhabitedTime < 1200", (slots >= 500) & (ticks < 1200), 4096)
     query("!(Timestamp < 1700001000 OR LastUpdate >= 1234667)", (slots >= 1000) & (ticks < 100), 4096)
     query("InhabitedTime >= 11890", ticks >= 11890, 4096)

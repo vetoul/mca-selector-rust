@@ -96,15 +96,26 @@ def check(exe, root):
                 assert_rejected(result, expr)
             assert set(root.iterdir()) == entries, (mode, expr, "output or staging files left behind")
         assert all(fingerprint(folder) == data for folder, data in before.items())
-        query = "Status != empty AND Rectangle contains 5;2;" + ("6;2" if mode == "swap" else "8;3")
-        result = subprocess.run([*args, "-q", query, "-o", out], cwd=root, capture_output=True, timeout=45)
-        assert result.returncode == 0 and out.is_dir(), (mode, result)
-        assert set(root.iterdir()) == entries | {out}
-        for layer, (original, source) in layers.items():
-            verify_copy(mode, out, layer, original, source)
-        assert all(fingerprint(folder) == data for folder, data in before.items())
+        # Select the same slots by physical area and by the two rows of
+        # timestamps in the fixture. A swap needs just two adjacent slots.
+        rectangle = "Rectangle contains 5;2;" + ("6;2" if mode == "swap" else "8;3")
+        if mode == "swap":
+            header = "Timestamp >= 1700000069 AND Timestamp <= 1700000070"
+        else:
+            header = ("(Timestamp >= 1700000069 AND Timestamp <= 1700000072) OR "
+                      "(Timestamp >= 1700000101 AND Timestamp <= 1700000104)")
+        for label, area in [("rectangle", rectangle), ("timestamp", header)]:
+            query = f"Status != empty AND ({area})"
+            out = root / f"{mode}-{label}"
+            result = subprocess.run([*args, "-q", query, "-o", out], cwd=root, capture_output=True, timeout=45)
+            assert result.returncode == 0 and out.is_dir(), (mode, query, result)
+            entries.add(out)
+            assert set(root.iterdir()) == entries
+            for layer, (original, source) in layers.items():
+                verify_copy(mode, out, layer, original, source)
+            assert all(fingerprint(folder) == data for folder, data in before.items())
         print(f"{mode} rejected {len(invalid) + len(wrong_folder)} invalid filters, "
-              "verified both layers and unchanged inputs", flush=True)
+              "verified area and timestamp edits on both layers and unchanged inputs", flush=True)
 
 
 def check_entity_writes(exe, root):
