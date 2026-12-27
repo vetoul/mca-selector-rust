@@ -1,11 +1,12 @@
 //! Read only the sections needed by a palette or biome filter. Numeric
 //! worlds need ID and metadata arrays, but never light or entity trees.
+use crate::nbt_wire::ByteArrayRef;
 use crate::{
     entity_lists::{EntityLists, identifiers},
     legacy,
     palette_name::Name,
 };
-use fastnbt::{ByteArray, Value};
+use fastnbt::Value;
 use serde::{Deserialize, de::IgnoredAny};
 
 #[derive(Deserialize)]
@@ -40,12 +41,12 @@ struct BiomeSection<'a> {
 struct Section<'a> {
     #[serde(rename = "Y")]
     y: Option<i32>,
-    #[serde(rename = "Blocks")]
-    ids: Option<ByteArray>,
-    #[serde(rename = "Data")]
-    metadata: Option<ByteArray>,
-    #[serde(rename = "Add")]
-    add: Option<ByteArray>,
+    #[serde(borrow, rename = "Blocks")]
+    ids: Option<ByteArrayRef<'a>>,
+    #[serde(borrow, rename = "Data")]
+    metadata: Option<ByteArrayRef<'a>>,
+    #[serde(borrow, rename = "Add")]
+    add: Option<ByteArrayRef<'a>>,
     #[serde(rename = "BlockStates")]
     words: Option<IgnoredAny>,
     #[serde(borrow, rename = "Palette")]
@@ -259,7 +260,7 @@ impl<'a> Palettes<'a> {
 mod tests {
     use super::super::Query;
     use super::*;
-    use fastnbt::nbt;
+    use fastnbt::{ByteArray, nbt};
 
     #[test]
     fn only_standalone_membership_queries_can_use_a_partial_palette() -> anyhow::Result<()> {

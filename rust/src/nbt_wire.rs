@@ -20,6 +20,9 @@ pub(crate) use query_fields::Fields;
 #[path = "block_names.rs"]
 mod block_names;
 pub(crate) use block_names::BlockNames;
+#[path = "byte_array_ref.rs"]
+mod byte_array_ref;
+pub(crate) use byte_array_ref::ByteArrayRef;
 #[path = "terrain_position.rs"]
 mod terrain_position;
 pub(crate) use terrain_position::move_plain_terrain;

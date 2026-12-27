@@ -1,8 +1,9 @@
 //! Count blocks without constructing the unrelated entity, lighting,
 //! biome, tick and structure trees in every chunk.
+use crate::nbt_wire::ByteArrayRef;
 use crate::{blocks, legacy, palette_name::Name};
 use anyhow::{Result, ensure};
-use fastnbt::{ByteArray, LongArray};
+use fastnbt::LongArray;
 use serde::Deserialize;
 use std::collections::HashSet;
 
@@ -29,12 +30,12 @@ struct Section<'a> {
     palette: Option<Vec<Name<'a>>>,
     #[serde(rename = "BlockStates")]
     words: Option<LongArray>,
-    #[serde(rename = "Blocks")]
-    blocks: Option<ByteArray>,
-    #[serde(rename = "Data")]
-    data: Option<ByteArray>,
-    #[serde(rename = "Add")]
-    add: Option<ByteArray>,
+    #[serde(borrow, rename = "Blocks")]
+    blocks: Option<ByteArrayRef<'a>>,
+    #[serde(borrow, rename = "Data")]
+    data: Option<ByteArrayRef<'a>>,
+    #[serde(borrow, rename = "Add")]
+    add: Option<ByteArrayRef<'a>>,
 }
 
 #[derive(Deserialize)]
@@ -177,7 +178,7 @@ impl<'a> Counter<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fastnbt::nbt;
+    use fastnbt::{ByteArray, nbt};
 
     #[test]
     fn counts_both_nibbles_and_rejects_invalid_last_index() -> Result<()> {
