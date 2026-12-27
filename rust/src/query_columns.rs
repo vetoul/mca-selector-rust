@@ -18,6 +18,7 @@ const SLOTS: usize = 1024;
 pub(super) enum Kind {
     Activity,
     LastUpdate,
+    Light,
     Status,
     DataVersion,
 }
@@ -36,6 +37,7 @@ impl Kind {
             // Older rows did not verify the overlay field layout.
             Activity => Sha256::new().chain_update(b"inhabited-time-overlay-v2"),
             LastUpdate => Sha256::new().chain_update(b"last-update-overlay-deltas-v2"),
+            Light => Sha256::new().chain_update(b"light-populated-v1"),
             Status => STATUS.clone(),
             DataVersion => Sha256::new().chain_update(b"data-version-i32-v1"),
         };
@@ -54,30 +56,33 @@ impl Kind {
     }
 }
 
-pub(super) struct Columns<T, S = T, V = T> {
+pub(super) struct Columns<T, S = T, V = T, L = T> {
     pub(super) activity: Option<T>,
     pub(super) last_update: Option<T>,
     pub(super) status: Option<S>,
     pub(super) data_version: Option<V>,
+    pub(super) light: Option<L>,
 }
 
-impl<T, S, V> Default for Columns<T, S, V> {
+impl<T, S, V, L> Default for Columns<T, S, V, L> {
     fn default() -> Self {
         Self {
             activity: None,
             last_update: None,
             status: None,
             data_version: None,
+            light: None,
         }
     }
 }
 
-impl<T, S, V> Columns<T, S, V> {
+impl<T, S, V, L> Columns<T, S, V, L> {
     pub(super) fn is_empty(&self) -> bool {
         self.activity.is_none()
             && self.last_update.is_none()
             && self.status.is_none()
             && self.data_version.is_none()
+            && self.light.is_none()
     }
 }
 
@@ -124,7 +129,7 @@ impl Versions {
     }
 }
 
-pub(super) type Decoded = Columns<Box<Row>, Box<[u8; SLOTS]>, Versions>;
+pub(super) type Decoded = Columns<Box<Row>, Box<[u8; SLOTS]>, Versions, Box<Mask>>;
 pub(super) type Packed = Columns<Box<[u8]>>;
 
 impl Decoded {
@@ -138,6 +143,7 @@ impl Decoded {
             last_update: wanted(LastUpdate).then(|| Box::new([0; SLOTS])),
             status: wanted(Status).then(|| Box::new([0; SLOTS])),
             data_version: wanted(DataVersion).then(Versions::new),
+            light: wanted(Light).then(Box::default),
         }
     }
 
@@ -145,6 +151,10 @@ impl Decoded {
         let row = match name {
             "inhabitedtime" => self.activity.take()?,
             "lastupdate" => self.last_update.take()?,
+            "lightpopulated" => {
+                let ones = self.light.take()?;
+                Box::new(std::array::from_fn(|i| i64::from(ones.contains(i))))
+            }
             "status" => {
                 let codes = self.status.take()?;
                 Box::new(std::array::from_fn(|i| i64::from(codes[i])))
@@ -158,6 +168,7 @@ impl Decoded {
     pub(super) fn complete(&self, needs: &Needs) -> bool {
         (!needs.activity || self.activity.is_some())
             && (!needs.last_update || self.last_update.is_some())
+            && (!needs.light || self.light.is_some())
             && (!needs.status || self.status.is_some())
             && (!needs.data_version || self.data_version.is_some())
     }
@@ -184,12 +195,22 @@ impl Decoded {
         if let Some(row) = &mut self.status {
             row[i] = fields.status().and_then(index::status_code).unwrap_or(0);
         }
+        if let Some(ones) = &mut self.light {
+            // A modded byte can compare unequal to both 0 and 1. Keep
+            // scanning this column rather than rounding it to a boolean.
+            match fields.light() {
+                0 => (),
+                1 => ones.set(i, true),
+                _ => self.light = None,
+            }
+        }
     }
 
     pub(super) fn pack(self) -> Packed {
         Columns {
             activity: self.activity.as_deref().and_then(pack_ticks),
             last_update: self.last_update.as_deref().and_then(pack_updates),
+            light: self.light.as_deref().map(pack_light),
             data_version: self.data_version.as_ref().and_then(pack_versions),
             status: self
                 .status
@@ -209,6 +230,10 @@ impl Packed {
                 .last_update
                 .as_deref()
                 .map(|payload| LastUpdate.bind(token, payload)),
+            light: self
+                .light
+                .as_deref()
+                .map(|payload| Light.bind(token, payload)),
             status: self
                 .status
                 .as_deref()
@@ -321,6 +346,39 @@ pub(super) struct Store {
     bytes: usize,
 }
 
+// Store one byte for uniform regions, otherwise one bit per absolute
+// slot. Occupancy and coordinate exceptions are checked separately.
+fn pack_light(ones: &Mask) -> Box<[u8]> {
+    if ones.is_empty() {
+        Box::new([0])
+    } else if *ones == Mask::FULL {
+        Box::new([1])
+    } else {
+        bytemuck::cast_slice(&ones.0).into()
+    }
+}
+
+fn unpack_light(payload: &[u8]) -> Option<Mask> {
+    match payload {
+        [0] => Some(Mask::default()),
+        [1] => Some(Mask::FULL),
+        bytes if bytes.len() == SLOTS / 8 => {
+            let mask = Mask(bytemuck::pod_read_unaligned(bytes));
+            (!mask.is_empty() && mask != Mask::FULL).then_some(mask)
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn matching_flags(ones: &Mask, active: Mask, matches: impl Fn(i64) -> bool) -> Mask {
+    match (matches(0), matches(1)) {
+        (false, true) => active.intersect(*ones),
+        (true, false) => active.intersect(ones.inverted()),
+        (true, true) => active,
+        (false, false) => Mask::default(),
+    }
+}
+
 impl Store {
     // Reserve space for each compressed column independently. A busy
     // region can have incompressible activity and still supply its stages.
@@ -330,6 +388,7 @@ impl Store {
             &mut packed.status,
             &mut packed.data_version,
             &mut packed.last_update,
+            &mut packed.light,
         ] {
             if let Some(data) = part {
                 let size = 32 + data.len();
@@ -349,6 +408,7 @@ impl Store {
         if let Some((digest, payload)) = blob.split_at_checked(32)
             && !payload.is_empty()
             && digest == kind.checksum(token, payload)
+            && (kind != Light || unpack_light(payload).is_some())
         {
             self.rows.insert((pos, kind), payload.into());
             self.bytes += blob.len();
@@ -356,7 +416,7 @@ impl Store {
     }
 
     pub(super) fn remove(&mut self, pos: Region) {
-        for kind in [Activity, LastUpdate, Status, DataVersion] {
+        for kind in [Activity, LastUpdate, Status, DataVersion, Light] {
             if let Some(payload) = self.rows.remove(&(pos, kind)) {
                 // insert charges the checksum as well as the stored payload.
                 self.bytes -= 32 + payload.len();
@@ -369,6 +429,7 @@ impl Store {
             let requested = match kind {
                 Activity => needs.activity,
                 LastUpdate => needs.last_update,
+                Light => needs.light,
                 Status => needs.status,
                 DataVersion => needs.data_version,
             };
@@ -380,6 +441,11 @@ impl Store {
         Decoded {
             activity: self.activity(pos),
             last_update: self.last_update(pos),
+            light: self
+                .rows
+                .get(&(pos, Light))
+                .and_then(|bytes| unpack_light(bytes))
+                .map(Box::new),
             status: self.status(pos),
             data_version: self.versions(pos),
         }
@@ -441,6 +507,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn light_masks_are_canonical_and_bound_to_the_region() {
+        let pos = Region(-1, 2);
+        for ones in [
+            Mask::default(),
+            Mask::FULL,
+            Mask([0x1234_5678_90ab_cdef; 16]),
+        ] {
+            let payload = pack_light(&ones);
+            let uniform = ones == Mask::FULL || ones.is_empty();
+            assert_eq!(payload.len(), if uniform { 1 } else { SLOTS / 8 });
+            let blob = Light.bind(b"one", &payload);
+            let mut store = Store::default();
+            store.insert(pos, Light, b"two", &blob);
+            store.insert(pos, Light, b"one", &Status.bind(b"one", &payload));
+            assert!(store.rows.is_empty());
+            store.insert(pos, Light, b"one", &blob);
+            assert_eq!(store.get(pos).light.as_deref(), Some(&ones));
+        }
+        for bytes in [&[2u8][..], &[0; 127], &[0; 128], &[255; 128], &[1; 129]] {
+            let mut store = Store::default();
+            store.insert(pos, Light, b"one", &Light.bind(b"one", bytes));
+            assert!(store.rows.is_empty());
+        }
+    }
+
+    #[test]
     fn loaded_and_pending_columns_share_the_same_budget() {
         let payload = pack_ticks(&[12; SLOTS]).unwrap();
         let size = Activity.bind(b"one", &payload).len();
@@ -453,7 +545,8 @@ mod tests {
             activity: Some(payload.clone()),
             last_update: Some(payload.clone()),
             status: Some(payload.clone()),
-            data_version: Some(payload),
+            data_version: Some(payload.clone()),
+            light: Some(payload),
         };
         store.reserve(&mut queued, &mut packed);
         assert!(packed.activity.is_some() && packed.status.is_some());
@@ -478,17 +571,17 @@ mod tests {
         let mut store = Store::default();
         let stale = Region(-1, 0);
         let kept = Region(0, -1);
-        for kind in [Activity, LastUpdate, Status, DataVersion] {
-            let blob = kind.bind(b"stamp", &[42; 9]);
+        for kind in [Activity, LastUpdate, Status, DataVersion, Light] {
+            let blob = kind.bind(b"stamp", &[1]);
             for pos in [stale, kept] {
                 store.insert(pos, kind, b"stamp", &blob);
             }
         }
-        assert_eq!(store.bytes, 8 * (32 + 9));
+        assert_eq!(store.bytes, 10 * (32 + 1));
         store.remove(stale);
         store.remove(stale);
-        assert_eq!(store.bytes, 4 * (32 + 9));
-        assert_eq!(store.rows.len(), 4);
+        assert_eq!(store.bytes, 5 * (32 + 1));
+        assert_eq!(store.rows.len(), 5);
         assert!(store.rows.keys().all(|(pos, _)| *pos == kept));
     }
 

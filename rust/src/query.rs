@@ -1,5 +1,4 @@
 use crate::entity_lists::{EntityLists, LiveSource};
-use crate::lighting::LightFlag;
 use crate::nbt_wire::Fields;
 use crate::players::Sources;
 use crate::script::{self, Program};
@@ -177,6 +176,7 @@ struct Needs {
     stored_axes: bool,
     activity: bool,
     last_update: bool,
+    light: bool,
     status: bool,
     data_version: bool,
     surrounded: Option<bool>,
@@ -207,7 +207,7 @@ enum Payload {
 
 impl Needs {
     fn shared_columns(&self) -> bool {
-        self.activity || self.last_update || self.status || self.data_version
+        self.activity || self.last_update || self.status || self.data_version || self.light
     }
 
     fn uses_layout(&self) -> bool {
@@ -619,14 +619,7 @@ impl<'a> Record<'a> {
             "inhabitedtime" => self.fields.inhabited_time(),
             "lastupdate" => f.LastUpdate,
             "dataversion" => self.fields.data_version()?.into(),
-            "lightpopulated" => {
-                let version = self.fields.layout_version();
-                match LightFlag::for_version(version.into()) {
-                    LightFlag::Populated => f.LightPopulated.into(),
-                    LightFlag::Absent => 0,
-                    LightFlag::On => f.isLightOn.into(),
-                }
-            }
+            "lightpopulated" => self.fields.light().into(),
             "xpos" | "ypos" | "zpos" => self.fields.coordinate(name)?.into(),
             "#entities" if let Some(c) = &self.lists => c.entities?,
             "#tileentities" if let Some(c) = &self.lists => c.blocks,
@@ -920,6 +913,7 @@ impl Expr {
                 n.status |= matches!(t, Test::Stages(_));
                 n.activity |= matches!(t, Test::Number(name, ..) if name == "inhabitedtime");
                 n.last_update |= matches!(t, Test::Number(name, ..) if name == "lastupdate");
+                n.light |= matches!(t, Test::Number(name, ..) if name == "lightpopulated");
                 n.data_version |= matches!(t, Test::Number(name, ..) if name == "dataversion");
                 n.stored_axes |=
                     matches!(t, Test::Number(name, ..) if matches!(name.as_str(), "xpos" | "zpos"));

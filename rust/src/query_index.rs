@@ -1,6 +1,6 @@
 //! Keep recent compressed columns for the open desktop world. Never reuse results
 //! across reloads or run a wider scan just to populate this index.
-use super::columns::Decoded;
+use super::columns::{Decoded, matching_flags};
 use super::syntax::STATUS_NAMES;
 use super::{Expr, Mask, Op, Phase, Progress, Query, Region, Selection, Test, World};
 use anyhow::{Result, ensure};
@@ -145,6 +145,7 @@ enum Column {
     // that mask so a missing field never widens a column or compares true.
     Partial(Box<(Mask, Column)>),
     Constant(i64),
+    Flags(Box<Mask>),
     // Store the origin only after checking every occupied TAG_Int against
     // its slot. The terrain header alone cannot answer an NBT predicate.
     X(i64),
@@ -182,6 +183,17 @@ impl Column {
         });
         if mask.is_empty() || low == high {
             return Self::Constant(low);
+        }
+        // Use absolute slot bits when they cost no more than either
+        // dense bytes or sparse (slot, value) pairs.
+        if low == 0
+            && high == 1
+            && nonzero * 2 >= size_of::<Mask>()
+            && mask.len() as usize >= size_of::<Mask>()
+        {
+            let mut ones = Box::<Mask>::default();
+            visit(mask, |i| ones.set(i, row[i] == 1));
+            return Self::Flags(ones);
         }
         // Below 25% even a four-byte entry beats a dense byte per slot.
         // Eight-byte entries replace at least four bytes per slot. Full
@@ -237,6 +249,16 @@ impl Column {
         region: Region,
         occupied: Mask,
     ) -> Option<Self> {
+        if name == "lightpopulated" {
+            let ones = cached.light.take()?;
+            return Some(if ones.is_empty() {
+                Self::Constant(0)
+            } else if *ones == occupied {
+                Self::Constant(1)
+            } else {
+                Self::Flags(ones)
+            });
+        }
         // On a full region the slot numbers already are dense offsets.
         // Keep the original packing rules for holes and rare nonzero codes.
         if name == "status" && occupied == Mask::FULL {
@@ -296,6 +318,7 @@ impl Column {
             Self::Absent => 0,
             Self::Partial(data) => size_of_val(data.as_ref()) + data.1.heap_bytes(),
             Self::Constant(_) | Self::X(_) | Self::Z(_) => 0,
+            Self::Flags(ones) => size_of_val(ones.as_ref()),
             Self::Sparse16(row) => size_of_val(row.as_ref()),
             Self::Sparse32(row) => size_of_val(row.as_ref()),
             Self::Sparse64(row) => size_of_val(row.as_ref()),
@@ -468,6 +491,7 @@ impl Column {
                     Mask::default()
                 }
             }
+            Self::Flags(ones) => matching_flags(ones, active, matches),
             Self::X(x) => {
                 // Every 32-bit row has the same horizontal pattern.
                 let mut row = 0u64;
@@ -564,6 +588,7 @@ pub(super) fn aligned(
 ) -> Mask {
     let activity = Column::from_cache(&mut cached, "inhabitedtime", region, mask);
     let last_update = Column::from_cache(&mut cached, "lastupdate", region, mask);
+    let light = Column::from_cache(&mut cached, "lightpopulated", region, mask);
     let status = Column::from_cache(&mut cached, "status", region, mask);
     let version = Column::from_cache(&mut cached, "dataversion", region, mask);
     let (x, z) = region.chunk(0);
@@ -574,6 +599,7 @@ pub(super) fn aligned(
         "zpos" => &z,
         "inhabitedtime" => activity.as_ref().expect("checked activity"),
         "lastupdate" => last_update.as_ref().expect("checked last update"),
+        "lightpopulated" => light.as_ref().expect("checked light flag"),
         "status" => status.as_ref().expect("checked status"),
         "dataversion" => version.as_ref().expect("checked data version"),
         _ => unreachable!("only checked tile fields"),
@@ -645,10 +671,9 @@ impl Capture<'_> {
                     match name {
                         "xpos" => Column::X(i64::from(x)),
                         "zpos" => Column::Z(i64::from(z)),
-                        "inhabitedtime" | "lastupdate" | "status" | "dataversion" => {
-                            Column::from_cache(&mut cached, name, region, mask)
-                                .expect("checked column")
-                        }
+                        "inhabitedtime" | "lastupdate" | "status" | "dataversion"
+                        | "lightpopulated" => Column::from_cache(&mut cached, name, region, mask)
+                            .expect("checked column"),
                         _ => unreachable!("only checked tile fields"),
                     },
                 )
@@ -1028,7 +1053,7 @@ mod tests {
         // Three aligned dense regions and one sparse region with a
         // misplaced entry. Its saved X and activity must both win.
         let mut writer = Writer::create(&scratch.path().join("sparse.mca"))?;
-        let moved = nbt!({"DataVersion":3465,"xPos":-777,"zPos":-2,"InhabitedTime":70000i64});
+        let moved = nbt!({"DataVersion":3465,"xPos":-777,"zPos":-2,"InhabitedTime":70000i64,"isLightOn":1i8});
         writer.push(0, 0, &encode(&fastnbt::to_bytes(&moved)?)?)?;
         writer.push(1, 0, &fixture::chunk(1, 0, false)?)?;
         writer.push(1023, 0, &fixture::chunk(31, 31, false)?)?;
@@ -1055,6 +1080,9 @@ mod tests {
             assert_eq!(progress.used_index(), indexed, "{expr}");
             Ok(found)
         };
+        let lights = new_index();
+        assert!(check(&lights, "LightPopulated = 1", 4, false)?.contains(0, 0));
+        assert!(!check(&lights, "LightPopulated = 0", 0, true)?.contains(0, 0));
         let first = new_index();
         check(&first, "InhabitedTime < 1200", 4, false)?;
         let active = check(&first, "InhabitedTime > 60000", 0, true)?;
@@ -1287,6 +1315,37 @@ mod tests {
                             (op == Op::Eq) == (value == target)
                         );
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn packed_light_queries_use_absolute_slots_and_respect_active_masks() {
+        let alternating = Mask([0x5555_aaaa_5555_aaaa; 16]);
+        for occupied in [Mask::FULL, Mask([0x1234_5678_90ab_cdef; 16])] {
+            let ones = alternating.intersect(occupied);
+            let mut cached = Decoded {
+                light: Some(Box::new(ones)),
+                ..Default::default()
+            };
+            let values = Box::new(std::array::from_fn(|i| i64::from(ones.contains(i))));
+            for col in [
+                Column::pack(occupied, values),
+                Column::from_cache(&mut cached, "lightpopulated", Region(-1, 0), occupied).unwrap(),
+            ] {
+                assert_eq!(col.heap_bytes(), size_of::<Mask>());
+                for active in [occupied, occupied.intersect(Mask([0x7111_3008; 16]))] {
+                    assert_eq!(
+                        col.matching(occupied, active, |v| v == 1),
+                        active.intersect(ones)
+                    );
+                    assert_eq!(
+                        col.matching(occupied, active, |v| v == 0),
+                        active.intersect(ones.inverted())
+                    );
+                    assert_eq!(col.matching(occupied, active, |v| v <= 1), active);
+                    assert!(col.matching(occupied, active, |v| v > 1).is_empty());
                 }
             }
         }

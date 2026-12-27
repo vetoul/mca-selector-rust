@@ -1,6 +1,9 @@
 //! Evaluate the position phase on 32 × 32 regions. Every definite match is
 //! also a possible match. Only their difference needs to be read from disk.
-use super::{Expr, Phase, Rule, Test, columns::Decoded};
+use super::{
+    Expr, Phase, Rule, Test,
+    columns::{Decoded, matching_flags},
+};
 use crate::selection::{Mask, Region};
 
 /// Compile a CSV selection that depends only on region names and chunk
@@ -100,7 +103,13 @@ impl CsvQuery {
         if every(&rule, |name| {
             !matches!(
                 name,
-                "xPos" | "zPos" | "InhabitedTime" | "LastUpdate" | "Status" | "DataVersion"
+                "xPos"
+                    | "zPos"
+                    | "InhabitedTime"
+                    | "LastUpdate"
+                    | "Status"
+                    | "DataVersion"
+                    | "LightPopulated"
             )
         }) || !every(&rule, |name| {
             !matches!(
@@ -238,6 +247,14 @@ impl Expr {
             return Bounds::exact(true, hits);
         }
         if let Self::Test(Phase::Metadata, Test::Number(name, op, threshold)) = self {
+            if name == "lightpopulated"
+                && let Some(ones) = &cached.light
+            {
+                return Bounds::exact(
+                    true,
+                    matching_flags(ones, *terrain, |n| op.compare(n, *threshold)),
+                );
+            }
             let mut hits = Mask::default();
             let ticks = match name.as_str() {
                 "inhabitedtime" => cached.activity.as_ref(),
@@ -469,6 +486,8 @@ mod tests {
         let ticks: super::super::index::Row = std::array::from_fn(|i| i as i64 * 5 - 725);
         for source in [
             "InhabitedTime < 0 AND Status = full",
+            "!(LightPopulated = 0 OR (LastUpdate < 40 AND Palette contains stone))",
+            "LightPopulated != 1 AND (xPos < -5 OR Status != full)",
             "!(LastUpdate > 300 OR (InhabitedTime < 100 AND Palette contains stone))",
             "DataVersion >= 3000 AND (xPos < 0 OR Palette contains stone)",
             "!(DataVersion != 3000 AND (InhabitedTime > 0 OR Status = full))",
@@ -491,6 +510,8 @@ mod tests {
                         let cached = super::Decoded {
                             activity: (flags & 1 != 0).then(|| Box::new(ticks)),
                             last_update: (flags & 2 != 0).then(|| Box::new(ticks.map(|v| -v))),
+                            light: (flags & 1 == 0)
+                                .then(|| Box::new(Mask([0x5555_3333_7777_0000; 16]))),
                             data_version: (flags >= 4).then(|| {
                                 let mut versions = super::super::columns::Versions::new();
                                 for i in 0..1024 {
@@ -523,6 +544,11 @@ mod tests {
                                             (flags >= 4).then(|| {
                                                 (flags < 8 || i % 3 != 0)
                                                     && op.compare(2998 + (i % 5) as i64, *n)
+                                            })
+                                        }
+                                        Test::Number(name, op, n) if name == "lightpopulated" => {
+                                            cached.light.as_ref().map(|ones| {
+                                                op.compare(i64::from(ones.contains(i)), *n)
                                             })
                                         }
                                         Test::Stages(stages) => cached

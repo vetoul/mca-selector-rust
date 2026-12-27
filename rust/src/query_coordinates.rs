@@ -36,7 +36,7 @@ fn cache_only(expr: &Expr) -> bool {
         Expr::Test(Phase::Metadata, Test::Number(name, ..)) => {
             matches!(
                 name.as_str(),
-                "xpos" | "zpos" | "inhabitedtime" | "lastupdate" | "dataversion"
+                "xpos" | "zpos" | "inhabitedtime" | "lastupdate" | "dataversion" | "lightpopulated"
             )
         }
         Expr::Not(a) => cache_only(a),
@@ -48,11 +48,11 @@ fn cache_only(expr: &Expr) -> bool {
 const CREATE: &str = "CREATE TABLE IF NOT EXISTS coordinate_checks(
     id INTEGER PRIMARY KEY, world TEXT NOT NULL, x INTEGER NOT NULL,
     z INTEGER NOT NULL, token BLOB NOT NULL, slots BLOB, activity BLOB, status BLOB,
-    data_version BLOB, last_update BLOB, UNIQUE(world,x,z)
+    data_version BLOB, last_update BLOB, light BLOB, UNIQUE(world,x,z)
 ) STRICT;";
 const INSERT: &str =
-    "INSERT OR REPLACE INTO coordinate_checks(world,x,z,token,slots,activity,status,data_version,last_update)
-    VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)";
+    "INSERT OR REPLACE INTO coordinate_checks(world,x,z,token,slots,activity,status,data_version,last_update,light)
+    VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)";
 
 fn schema(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(CREATE)?;
@@ -63,7 +63,7 @@ fn schema(db: &Connection) -> rusqlite::Result<()> {
         db.prepare("SELECT id,world,x,z,token FROM coordinate_checks LIMIT 0")?;
         db.execute_batch("ALTER TABLE coordinate_checks ADD COLUMN slots BLOB")?;
     }
-    for name in ["activity", "status", "data_version", "last_update"] {
+    for name in ["activity", "status", "data_version", "last_update", "light"] {
         if db
             .prepare(&format!("SELECT {name} FROM coordinate_checks LIMIT 0"))
             .is_err()
@@ -182,7 +182,7 @@ impl Layout {
         }
         let token = self.token(pos, &mask, stamp);
         let mut query = db
-            .prepare_cached("SELECT token FROM coordinate_checks WHERE world=?1 AND x=?2 AND z=?3 AND activity IS NOT NULL AND status IS NOT NULL AND data_version IS NOT NULL AND last_update IS NOT NULL")
+            .prepare_cached("SELECT token FROM coordinate_checks WHERE world=?1 AND x=?2 AND z=?3 AND activity IS NOT NULL AND status IS NOT NULL AND data_version IS NOT NULL AND last_update IS NOT NULL AND light IS NOT NULL")
             .ok()?;
         let mut rows = query.query(params![self.key, pos.0, pos.1]).ok()?;
         let known = rows.next().ok()?.is_some_and(|row| {
@@ -223,7 +223,8 @@ impl Layout {
             columns.activity,
             columns.status,
             columns.data_version,
-            columns.last_update
+            columns.last_update,
+            columns.light
         ])?;
         trim(&tx)?;
         tx.commit()
@@ -448,12 +449,13 @@ impl Checks {
             }
         };
         let sql = format!(
-            "SELECT x,z,token,{},{},{},{},{} FROM coordinate_checks WHERE world=?1",
+            "SELECT x,z,token,{},{},{},{},{},{} FROM coordinate_checks WHERE world=?1",
             column("slots", indexed.is_none()),
             column("activity", needs.activity),
             column("status", needs.status),
             column("data_version", needs.data_version),
             column("last_update", needs.last_update),
+            column("light", needs.light),
         );
         let mut known = Verified::default();
         let mut candidates = Vec::new();
@@ -492,6 +494,7 @@ impl Checks {
                         (5, Kind::Status),
                         (6, Kind::DataVersion),
                         (7, Kind::LastUpdate),
+                        (8, Kind::Light),
                     ] {
                         if let ValueRef::Blob(blob) = row.get_ref(index)? {
                             known.columns.insert(pos, kind, token, blob);
@@ -687,8 +690,8 @@ impl Checks {
             let mut insert = tx.prepare(INSERT)?;
             let mut fill = tx.prepare(
                 "UPDATE coordinate_checks SET activity=coalesce(?1,activity), status=coalesce(?2,status),
-                 data_version=coalesce(?3,data_version), last_update=coalesce(?4,last_update)
-                 WHERE world=?5 AND x=?6 AND z=?7 AND token=?8"
+                 data_version=coalesce(?3,data_version), last_update=coalesce(?4,last_update),
+                 light=coalesce(?5,light) WHERE world=?6 AND x=?7 AND z=?8 AND token=?9"
             )?;
             for (row, base) in prepared {
                 let pos = row.pos;
@@ -701,6 +704,7 @@ impl Checks {
                         columns.status,
                         columns.data_version,
                         columns.last_update,
+                        columns.light,
                         self.layout.key,
                         pos.0,
                         pos.1,
@@ -716,7 +720,8 @@ impl Checks {
                         columns.activity,
                         columns.status,
                         columns.data_version,
-                        columns.last_update
+                        columns.last_update,
+                        columns.light
                     ])?;
                 }
             }

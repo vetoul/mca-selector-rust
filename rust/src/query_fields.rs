@@ -1,6 +1,7 @@
 //! Fields used by the metadata phase of a query. Use the same bounded NBT
 //! walk as counter edits so unrequested sections can be skipped as a unit.
 use super::Walk;
+use crate::lighting::LightFlag;
 use anyhow::{Result, ensure};
 use fastnbt::Tag;
 use serde::{
@@ -159,6 +160,15 @@ impl Fields {
         self.Level.as_deref().unwrap_or(self).InhabitedTime
     }
 
+    pub(crate) fn light(&self) -> i8 {
+        let body = self.Level.as_deref().unwrap_or(self);
+        match LightFlag::for_version(self.layout_version().into()) {
+            LightFlag::Populated => body.LightPopulated,
+            LightFlag::Absent => 0,
+            LightFlag::On => body.isLightOn,
+        }
+    }
+
     pub(crate) fn coordinate(&self, name: &str) -> Option<i32> {
         let body = match self.layout_version() {
             ..100 => return None,
@@ -263,6 +273,17 @@ impl Fields {
                     )
                 }
                 b"LastUpdate" => field!(2, LastUpdate, Long, i64::from_be_bytes(input.take()?)),
+                // MCA Selector 2.9 writes a TAG_Long when editing legacy
+                // flags. Only accept its two exact encodings here.
+                b"LightPopulated" if tag == Tag::Long => {
+                    field!(3, LightPopulated, Long, {
+                        match i64::from_be_bytes(input.take()?) {
+                            0 => 0,
+                            1 => 1,
+                            _ => return Ok(None),
+                        }
+                    })
+                }
                 b"LightPopulated" => {
                     field!(3, LightPopulated, Byte, i8::from_be_bytes(input.take()?))
                 }
@@ -363,6 +384,8 @@ mod tests {
     fn nonstandard_fields_use_serde_semantics() -> Result<()> {
         for input in [
             nbt!({"LastUpdate":1i16,"Status":"full"}),
+            nbt!({"Level":{"LightPopulated":-1i64}}),
+            nbt!({"LightPopulated":257i64}),
             nbt!({"xPos":2i16,"InhabitedTime":300i32}),
             nbt!({"InhabitedTime":"123"}),
             nbt!({"Level":{"Level":{"DataVersion":9}}}),
@@ -396,6 +419,23 @@ mod tests {
         dup.pop();
         dup.extend(again);
         assert!(Fields::read(&dup).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_light_edits_keep_the_checked_projection() -> Result<()> {
+        for flag in [0_i64, 1] {
+            let data =
+                fastnbt::to_bytes(&nbt!({"DataVersion":1139,"Level":{"LightPopulated":flag}}))?;
+            let fields = Fields::read(&data)?;
+            assert_eq!(fields, fastnbt::from_bytes::<Fields>(&data)?);
+            assert_eq!(i64::from(fields.light()), flag);
+            assert_eq!(fields.overlay_version(), Some(1139));
+        }
+        let mut duplicate = fastnbt::to_bytes(&nbt!({"LightPopulated":1i8}))?;
+        duplicate.pop();
+        duplicate.extend_from_slice(&fastnbt::to_bytes(&nbt!({"LightPopulated":0i64}))?[3..]);
+        assert!(Fields::read(&duplicate).is_err());
         Ok(())
     }
 

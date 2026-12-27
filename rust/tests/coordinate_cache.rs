@@ -175,6 +175,117 @@ fn totals_share_only_complete_checked_regions_with_searches() -> Result<()> {
 }
 
 #[test]
+fn light_cache_respects_format_boundaries_holes_and_misplaced_chunks() -> Result<()> {
+    let s = Session::new()?;
+    region(
+        &s.world,
+        Region(-1, 0),
+        &[
+            (
+                0,
+                nbt!({"DataVersion":1139,"Level":{"xPos":-32,"zPos":0,"LightPopulated":1i64}}),
+            ),
+            (
+                1,
+                nbt!({"DataVersion":1465,"Level":{"xPos":-31,"zPos":0,"LightPopulated":1i8}}),
+            ),
+            (
+                2,
+                nbt!({"DataVersion":1466,"Level":{"xPos":-30,"zPos":0,"LightPopulated":1i8}}),
+            ),
+            (
+                3,
+                nbt!({"DataVersion":1920,"Level":{"xPos":-29,"zPos":0,"isLightOn":1i8}}),
+            ),
+            (
+                4,
+                nbt!({"DataVersion":1921,"Level":{"xPos":-28,"zPos":0,"isLightOn":1i8}}),
+            ),
+            (
+                6,
+                nbt!({"DataVersion":3465,"xPos":-26,"zPos":0,"LightPopulated":1i8}),
+            ),
+            (
+                7,
+                nbt!({"DataVersion":3465,"xPos":999,"zPos":0,"isLightOn":1i8}),
+            ),
+            (
+                1023,
+                nbt!({"DataVersion":3465,"xPos":-1,"zPos":31,"isLightOn":1i8}),
+            ),
+        ],
+    )?;
+    s.compare("xPos < 0", None, 0)?;
+    let hits = s.compare("LightPopulated = 1", None, 1)?;
+    for x in -32..=-25 {
+        assert_eq!(hits.contains(x, 0), [-32, -31, -28, -25].contains(&x));
+    }
+    assert!(hits.contains(-1, 31));
+    let dark = s.compare("LightPopulated = 0", None, 1)?;
+    assert!(dark.contains(-30, 0) && dark.contains(-29, 0) && dark.contains(-26, 0));
+    // In Java CSVs the light flag is zero even for vacant coordinates.
+    assert!(dark.contains(-27, 0));
+    assert!(
+        !s.compare("LightPopulated = 0 AND xPos < 0", None, 1)?
+            .contains(-27, 0)
+    );
+    assert!(
+        s.compare("!(LightPopulated != 0)", None, 1)?
+            .contains(-27, 0)
+    );
+    let mut only = Selection::default();
+    only.set(-1, 31, true);
+    only.set(-25, 0, true);
+    let q = "LightPopulated > 0 AND xPos < 0";
+    let scoped = s.compare(q, Some(&only), 1)?;
+    assert!(scoped.contains(-1, 31) && !scoped.contains(-25, 0));
+    assert_eq!(s.total("LastUpdate", None, 1)?, 0);
+    Ok(())
+}
+
+#[test]
+fn light_cache_migrates_and_repairs_only_binary_flags_from_unchanged_regions() -> Result<()> {
+    let s = Session::new()?;
+    for (x, flag) in [(-32, 0i8), (0, 1), (32, -1)] {
+        let v = nbt!({"DataVersion":3465,"xPos":x,"zPos":0,"isLightOn":flag});
+        region(&s.world, Region(x / 32, 0), &[(0, v)])?;
+    }
+    let q = "LightPopulated != 0";
+    let expected = s.compare(q, None, 0)?;
+    assert!(expected.contains(0, 0) && expected.contains(32, 0));
+    assert!(!expected.contains(-32, 0));
+    assert_eq!(s.compare(q, None, 2)?, expected);
+    assert!(s.compare("LightPopulated != 1", None, 2)?.contains(32, 0));
+    let db = Connection::open(&s.db)?;
+    db.execute_batch("ALTER TABLE coordinate_checks DROP COLUMN light")?;
+    s.compare("LastUpdate = 0", None, 3)?;
+    assert_eq!(s.compare(q, None, 0)?, expected);
+    assert_eq!(s.compare(q, None, 2)?, expected);
+    for damage in [
+        "(SELECT light FROM coordinate_checks WHERE x=-1)",
+        "status",
+        "zeroblob(5000)",
+        "substr(light,1,33)",
+        "NULL",
+    ] {
+        db.execute_batch(&format!(
+            "UPDATE coordinate_checks SET light={damage} WHERE x=0"
+        ))?;
+        assert_eq!(s.compare(q, None, 1)?, expected);
+        assert_eq!(s.compare(q, None, 2)?, expected);
+        s.compare("DataVersion = 3465", None, 3)?;
+    }
+    fs::rename(
+        s.world.join("region/r.0.0.mca"),
+        s.temp.path().join("previous.mca"),
+    )?;
+    region(&s.world, Region(0, 0), &[(0, chunk(0, 0))])?;
+    assert!(!s.compare(q, None, 1)?.contains(0, 0));
+    s.compare(q, None, 2)?;
+    Ok(())
+}
+
+#[test]
 fn last_update_shares_exact_ticks_and_repairs_only_changed_columns() -> Result<()> {
     let s = Session::new()?;
     for (x, time) in [(-32, i64::MIN), (0, i64::MAX)] {
