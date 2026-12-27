@@ -100,6 +100,20 @@ struct Target {
     tile: Option<(Tags, usize)>,
 }
 impl Target {
+    // These edits can retain scheduled updates. Explicit states override
+    // placement, so do not infer a release or water tick for those.
+    fn inherits_placement(&self) -> bool {
+        self.props.is_none()
+            && matches!(
+                self.change,
+                BlockChange::Material
+                    | BlockChange::Compatible
+                    | BlockChange::Container(_)
+                    | BlockChange::Rail { .. }
+                    | BlockChange::Mount { .. }
+            )
+    }
+
     fn identity(&self) -> bool {
         self.change == BlockChange::Same && self.props.is_none() && self.tile.is_none()
     }
@@ -229,6 +243,7 @@ pub(crate) struct Replacements {
     named: HashMap<String, Arc<Target>>,
     numeric: OnceLock<Result<NumericRules, NumericBlockError>>,
     changes_controls: bool,
+    check_water_ticks: bool,
 }
 
 impl Replacements {
@@ -293,6 +308,7 @@ impl Replacements {
             );
         }
         Ok(Self {
+            check_water_ticks: rules.values().any(|rule| rule.inherits_placement()),
             changes_controls: rules.iter().any(|(source, target)| {
                 target.props.is_none() && control_ticks::compatible(source, &target.name)
             }),
@@ -744,8 +760,13 @@ impl Replacements {
             tiles: Tiles::read(t, version)?,
             ..Pending::default()
         };
-        if self.changes_controls {
-            work.control_ticks = control_ticks::ControlTicks::read(t, chunk);
+        if self.changes_controls || self.check_water_ticks {
+            work.control_ticks = control_ticks::ControlTicks::read(
+                t,
+                chunk,
+                self.changes_controls,
+                self.check_water_ticks,
+            );
         }
         let section_key = if t.contains_key("sections") {
             "sections"
@@ -996,6 +1017,9 @@ impl Pending {
                     if matches!(key, "block_ticks" | "TileTicks") {
                         return self.control_ticks.redirect(y >> 4, i, rec);
                     }
+                    if matches!(key, "fluid_ticks" | "LiquidTicks") {
+                        return self.control_ticks.keep_water(y >> 4, i, rec);
+                    }
                     if matches!(key, "block_entities" | "TileEntities")
                         && self.preserve_entities.hit(chunk, x, y, z)
                     {
@@ -1021,6 +1045,17 @@ impl Pending {
 mod tests {
     use super::*;
     use fastnbt::nbt;
+
+    #[test]
+    fn ordinary_replacements_skip_tick_indexing() -> Result<()> {
+        let simple = Replacements::parse("stone=dirt,red_wool=blue_wool,lantern=air")?;
+        assert!(!simple.changes_controls && !simple.check_water_ticks);
+        let lamp = Replacements::parse("lantern=soul_lantern")?;
+        assert!(!lamp.changes_controls && lamp.check_water_ticks);
+        let mixed = Replacements::parse("stone=dirt,lightning_rod=exposed_lightning_rod")?;
+        assert!(mixed.changes_controls && mixed.check_water_ticks);
+        Ok(())
+    }
 
     #[test]
     fn direct_edits_match_the_general_path_for_every_numeric_state() -> Result<()> {

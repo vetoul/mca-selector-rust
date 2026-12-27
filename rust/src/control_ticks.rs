@@ -1,7 +1,7 @@
-//! Keep scheduled releases, device activations, diode and brushable block updates.
-//! Index only positions with saved block ticks. Verify the actual
+//! Preserve scheduled control updates and water ticks in waterlogged blocks.
+//! Index only positions with relevant saved ticks. Verify the actual
 //! source block before redirecting a tick, even for simultaneous swaps.
-use super::{BlockChange, NumericRules, Point, States, Tags, Target, get, name};
+use super::{NumericRules, Point, States, Tags, Target, get, name};
 use crate::legacy;
 use anyhow::Result;
 use fastnbt::Value;
@@ -16,6 +16,7 @@ enum Kind {
     Repeater,
     Comparator,
     Brushable,
+    LightningRod,
 }
 
 pub(super) fn brushable(id: &str) -> bool {
@@ -25,12 +26,23 @@ pub(super) fn brushable(id: &str) -> bool {
     )
 }
 
+pub(super) fn lightning_rod(name: &str) -> bool {
+    matches!(
+        name.strip_prefix("waxed_").unwrap_or(name),
+        "lightning_rod"
+            | "exposed_lightning_rod"
+            | "weathered_lightning_rod"
+            | "oxidized_lightning_rod"
+    )
+}
+
 fn kind(id: &str) -> Option<Kind> {
     match id.strip_prefix("minecraft:").unwrap_or(id) {
         "dispenser" | "dropper" => Some(Kind::Device),
         "repeater" | "powered_repeater" | "unpowered_repeater" => Some(Kind::Repeater),
         "comparator" | "powered_comparator" | "unpowered_comparator" => Some(Kind::Comparator),
         _ if brushable(id) => Some(Kind::Brushable),
+        name if lightning_rod(name) => Some(Kind::LightningRod),
         _ if id.ends_with("_button") => Some(Kind::Button),
         _ if id.ends_with("_weighted_pressure_plate") => Some(Kind::Weighted),
         _ if id.ends_with("_pressure_plate") => Some(Kind::Plate),
@@ -67,21 +79,46 @@ fn old_name(id: u16) -> Option<&'static str> {
 }
 
 #[derive(Default)]
-pub(super) struct ControlTicks(HashMap<i32, HashMap<usize, Option<Change>>>);
+struct Updates {
+    block: Option<Change>,
+    keep_water: bool,
+}
+
+fn water_tick(tick: &Value) -> bool {
+    matches!(
+        get(tick, "i").and_then(Value::as_str),
+        Some("minecraft:water" | "water")
+    )
+}
+
+#[derive(Default)]
+pub(super) struct ControlTicks(HashMap<i32, HashMap<usize, Updates>>);
 
 impl ControlTicks {
-    pub fn read(t: &Tags, chunk: Point) -> Self {
+    pub fn read(t: &Tags, chunk: Point, controls: bool, water: bool) -> Self {
         let mut ticks = Self::default();
-        for key in ["TileTicks", "block_ticks"] {
+        for key in ["TileTicks", "block_ticks", "LiquidTicks", "fluid_ticks"] {
+            let fluid = matches!(key, "LiquidTicks" | "fluid_ticks");
+            if (fluid && !water) || (!fluid && !controls) {
+                continue;
+            }
             let Some(Value::List(records)) = t.get(key) else {
                 continue;
             };
             for record in records {
-                match get(record, "i") {
-                    Some(Value::String(id)) if kind(id).is_some() => {}
-                    Some(Value::Int(id))
-                        if u16::try_from(*id).ok().and_then(old_name).is_some() => {}
-                    _ => continue,
+                let relevant = if fluid {
+                    water_tick(record)
+                } else {
+                    match get(record, "i") {
+                        Some(Value::String(id)) => kind(id).is_some(),
+                        Some(Value::Int(id)) => {
+                            u16::try_from(*id).ok().and_then(old_name).is_some()
+                        }
+                        _ => false,
+                    }
+                };
+                if !relevant {
+                    continue;
                 }
                 let coord = |k| i32::try_from(get(record, k)?.as_i64()?).ok();
                 let (Some(x), Some(y), Some(z)) = (coord("x"), coord("y"), coord("z")) else {
@@ -89,7 +126,7 @@ impl ControlTicks {
                 };
                 if (x >> 4, z >> 4) == chunk {
                     let i = ((y & 15) * 256 + (z & 15) * 16 + (x & 15)) as usize;
-                    ticks.0.entry(y >> 4).or_default().insert(i, None);
+                    ticks.0.entry(y >> 4).or_default().entry(i).or_default();
                 }
             }
         }
@@ -106,18 +143,19 @@ impl ControlTicks {
             for (&i, change) in slots {
                 let old = states.index(i)?;
                 if let Some((rule, _)) = rules[old]
-                    && matches!(
-                        rule.change,
-                        BlockChange::Material | BlockChange::Container(_) | BlockChange::Compatible
-                    )
-                    && rule.props.is_none()
-                    && kind(&rule.name).is_some()
+                    && rule.inherits_placement()
                     && let Some(from) = name(&states.palette[old])
                 {
-                    *change = Some(Change::Named {
-                        from: from.into(),
-                        to: rule.clone(),
-                    });
+                    change.keep_water = super::properties(&states.palette[old])
+                        .and_then(|props| get(props, "waterlogged"))
+                        .and_then(Value::as_str)
+                        == Some("true");
+                    if compatible(from, &rule.name) {
+                        change.block = Some(Change::Named {
+                            from: from.into(),
+                            to: rule.clone(),
+                        });
+                    }
                 }
             }
         }
@@ -134,14 +172,26 @@ impl ControlTicks {
                     && let Some(to) = rule.state.map(|s| s >> 4)
                     && old_name(to).is_some_and(|target| compatible(source, target))
                 {
-                    *change = Some(Change::Numeric { from, to });
+                    change.block = Some(Change::Numeric { from, to });
                 }
             }
         }
     }
 
+    pub fn keep_water(&self, section: i32, slot: usize, tick: &Value) -> bool {
+        self.0
+            .get(&section)
+            .and_then(|slots| slots.get(&slot))
+            .is_some_and(|updates| updates.keep_water && water_tick(tick))
+    }
+
     pub fn redirect(&self, section: i32, slot: usize, tick: &mut Value) -> bool {
-        let Some(Some(change)) = self.0.get(&section).and_then(|slots| slots.get(&slot)) else {
+        let Some(change) = self
+            .0
+            .get(&section)
+            .and_then(|slots| slots.get(&slot))
+            .and_then(|updates| updates.block.as_ref())
+        else {
             return false;
         };
         let Value::Compound(tags) = tick else {
@@ -234,6 +284,80 @@ mod tests {
         )?);
         assert_eq!(body["block_ticks"], nbt!([tick(-3, sand)]));
         assert!(matches!(&body["block_entities"], Value::List(tiles) if tiles.is_empty()));
+        Ok(())
+    }
+
+    #[test]
+    fn weathering_a_rod_keeps_both_updates_without_accepting_stale_ticks() -> Result<()> {
+        let old = "minecraft:lightning_rod";
+        let new = "minecraft:waxed_weathered_lightning_rod";
+        let tick = |id: &str| nbt!({"i":id,"x":-1,"y":-1,"z":15,"t":7,"p":-1,"custom":42i64});
+        let water = tick("minecraft:water");
+        let Value::Compound(mut body) = nbt!({
+            "sections":[{"Y":-1i8,"block_states":{"palette":[{
+                "Name":old,"Properties":{"facing":"west","powered":"true","waterlogged":"true"}
+            }]}}],
+            "block_ticks":[tick(old),tick(new),tick("mod:lightning_rod")],
+            "fluid_ticks":[water.clone(),tick("mod:water"),tick("minecraft:lava")]
+        }) else {
+            unreachable!()
+        };
+        let edit = Replacements::parse("lightning_rod=waxed_weathered_lightning_rod")?;
+        assert!(edit.replace(
+            &mut body,
+            4671,
+            (-1, 0),
+            false,
+            &mut Records::default(),
+            None
+        )?);
+        assert_eq!(body["block_ticks"], nbt!([tick(new)]));
+        assert_eq!(body["fluid_ticks"], nbt!([water]));
+        let edit = Replacements::parse("waxed_weathered_lightning_rod=stone")?;
+        assert!(edit.replace(
+            &mut body,
+            4671,
+            (-1, 0),
+            false,
+            &mut Records::default(),
+            None
+        )?);
+        assert_eq!(body["block_ticks"], nbt!([]));
+        assert_eq!(body["fluid_ticks"], nbt!([]));
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_wet_inherited_placement_keeps_the_water_update() -> Result<()> {
+        let tick = nbt!({"i":"water","x":0,"y":0,"z":0,"t":3,"p":1});
+        let normal = Replacements::parse("lantern=soul_lantern")?;
+        let explicit = Replacements::parse(
+            r#"lantern={Name:"minecraft:soul_lantern",Properties:{waterlogged:"false"}}"#,
+        )?;
+        for (wet, edit, kept) in [
+            ("true", &normal, true),
+            ("false", &normal, false),
+            ("true", &explicit, false),
+        ] {
+            let Value::Compound(mut body) = nbt!({
+                "sections":[{"Y":0i8,"block_states":{"palette":[{
+                    "Name":"minecraft:lantern","Properties":{"hanging":"true","waterlogged":wet}
+                }]}}],
+                "fluid_ticks":[tick.clone()]
+            }) else {
+                unreachable!()
+            };
+            assert!(edit.replace(
+                &mut body,
+                3465,
+                (0, 0),
+                false,
+                &mut Records::default(),
+                None
+            )?);
+            let expected = if kept { nbt!([tick.clone()]) } else { nbt!([]) };
+            assert_eq!(body["fluid_ticks"], expected);
+        }
         Ok(())
     }
 

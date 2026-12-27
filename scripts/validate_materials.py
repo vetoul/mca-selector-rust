@@ -177,6 +177,31 @@ def named_families(version):
                               for age in ("", "exposed_", "weathered_", "oxidized_")]
 
 
+def surface_families(version):
+    """Groups whose full state survives a change of material or finish."""
+    if version == 1343:
+        return
+    both = ("false", "true")
+    yield ["grass_block", "podzol", "mycelium"], dict(snowy=both)
+    if version < 2730:
+        return
+    yield ["water_cauldron", "powder_snow_cauldron"], dict(level=("1", "2", "3"))
+
+    def finishes(base):
+        return [wax + age + base for wax in ("", "waxed_")
+                for age in ("", "exposed_", "weathered_", "oxidized_")]
+
+    lanterns = ["lantern", "soul_lantern"]
+    if version >= 4189:
+        yield finishes("copper_grate"), dict(waterlogged=both)
+        yield finishes("copper_bulb"), dict(lit=both, powered=both)
+    if version >= 5141:
+        lanterns.extend(finishes("copper_lantern"))
+        yield ["iron_chain", *finishes("copper_chain")], dict(axis="xyz", waterlogged=both)
+        yield finishes("lightning_rod"), dict(facing=(*FACING, "up", "down"), powered=both, waterlogged=both)
+    yield lanterns, dict(hanging=both, waterlogged=both)
+
+
 def controls(version):
     types = ["stone", "oak"] if version == 1343 else ["stone", *WOODS]
     if version >= 2730:
@@ -211,7 +236,7 @@ def scheduled_controls(version, entries, mapping):
     # The tick names in a 1.12.2 world predate the oak prefix.
     ticks = n.List[n.Compound]()
     for (x, y, z), name, props, meta in entries:
-        if not name.endswith(("_button", "_pressure_plate")):
+        if not name.endswith(("_button", "_pressure_plate", "lightning_rod")):
             continue
         if version == 1343:
             on = meta & 8 if name.endswith("_button") else meta
@@ -222,6 +247,15 @@ def scheduled_controls(version, entries, mapping):
             if version == 1343:
                 target = target.replace("oak_", "wooden_")
             ticks.append(n.Compound(i=n.String("minecraft:" + target), x=n.Int(x), y=n.Int(y), z=n.Int(z),
+                                    t=n.Int(len(ticks) + 1), p=n.Int(len(ticks) % 7 - 3)))
+    return ticks
+
+
+def scheduled_water(entries):
+    ticks = n.List[n.Compound]()
+    for (x, y, z), _, props, _ in entries:
+        if props.get("waterlogged") == "true":
+            ticks.append(n.Compound(i=n.String("minecraft:water"), x=n.Int(x), y=n.Int(y), z=n.Int(z),
                                     t=n.Int(len(ticks) + 1), p=n.Int(len(ticks) % 7 - 3)))
     return ticks
 
@@ -315,6 +349,9 @@ def layout(version):
         return
     # Distribute unique states so every section still has an eight-bit palette.
     states = list(connected_states(version))
+    for group, dimensions in surface_families(version):
+        for name, *values in product(group, *dimensions.values()):
+            states.append((name, dict(zip(dimensions, values, strict=True))))
     states.extend(candle_states(version))
     states.extend((name, props) for name, props, _ in control_states(version))
     states.extend((fluid, dict(level=str(level))) for fluid in ("water", "lava") for level in range(16))
@@ -388,6 +425,8 @@ def replacements(version):
 
 def materials(version):
     rules = replacements(version)
+    for group, _ in surface_families(version):
+        rules.update(zip(group, group[1:] + group[:1], strict=True))
     rules.update(water="lava", lava="water")
     if version == 1343:
         rules.update(flowing_water="flowing_lava", flowing_lava="flowing_water")
@@ -401,6 +440,8 @@ def materials(version):
     body = n.Compound(xPos=n.Int(0), zPos=n.Int(0))
     body["status" if version >= 5116 else "Status"] = n.String("minecraft:full" if version >= 2800 else "full")
     body["TileTicks" if version < 2800 else "block_ticks"] = scheduled_controls(version, entries, {})
+    if version != 1343:
+        body["LiquidTicks" if version < 2800 else "fluid_ticks"] = scheduled_water(entries)
     if version < 2800:
         body.update(Sections=sections, TileEntities=n.List[n.Compound]())
         body = n.Compound(Level=body)
@@ -428,7 +469,7 @@ def materials(version):
         else:
             before[pos] = (upgraded(name), props if check_props or name in PUMPKINS else {})
             after[pos] = (upgraded(rules[name]), before[pos][1])
-    expected = {1343: 1070, 1631: 2202, 2230: 2202, 2730: 3106, 3465: 3398, 4189: 3466, 5141: 3885}
+    expected = {1343: 1070, 1631: 2208, 2230: 2208, 2730: 3126, 3465: 3418, 4189: 3534, 5141: 4231}
     assert len(before) == len(entries) == expected[version], (version, len(before), len(entries))
     return bytes(fixture(buf.getvalue(), 0, 0)), rules, before, after
 
@@ -464,6 +505,10 @@ def verify(exe, root, version):
         ticks = body["TileTicks" if version < 2800 else "block_ticks"]
         wanted = scheduled_controls(version, entries, expected)
         assert canonical(ticks) == canonical(wanted), (version, label, len(ticks), len(wanted))
+        if version != 1343:
+            water = body["LiquidTicks" if version < 2800 else "fluid_ticks"]
+            wanted = scheduled_water(entries)
+            assert canonical(water) == canonical(wanted), (version, label, "water", len(water), len(wanted))
         world = dst
     assert (root / "source" / REGION).read_bytes() == source
     print(f"DataVersion {version} changed and restored {len(before)} blocks across {len(sections)} sections")
@@ -560,6 +605,7 @@ def compare_materials(exe, root, jar, version):
     # both programs here. The independent round trip tests both directions.
     if version == 3465:
         rules.update(candle="blue_candle", red_candle_cake="candle_cake",
+                     lantern="soul_lantern", grass_block="podzol", water_cauldron="powder_snow_cauldron",
                      attached_pumpkin_stem="attached_melon_stem",
                      redstone_wall_torch="wall_torch",
                      oak_slab="birch_slab", oak_fence="spruce_fence",
@@ -621,7 +667,7 @@ def compare_materials(exe, root, jar, version):
         assert counts["redstone_wall_torch"] == (0 if version == 1343 else 4)
         assert counts["wheat"] == counts["pumpkin_stem"] == 8 and counts["oak_sapling"] == 2
         assert counts["attached_pumpkin_stem"] == (0 if version == 1343 else 4)
-        assert sum(counts.values()) == (150 if version == 1343 else 601)
+        assert sum(counts.values()) == (150 if version == 1343 else 610)
         print(f"{app} {version} retained properties: " +
               ", ".join(f"{name} {kept[name]}/{count}" for name, count in counts.items()))
         if app == "Rust":

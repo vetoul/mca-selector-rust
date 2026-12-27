@@ -296,7 +296,7 @@ class VanillaCheck {
         for (var entry : states.entrySet()) {
             var state = entry.getValue();
             String name = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
-            if (name.endsWith("_button") || name.endsWith("_pressure_plate")) {
+            if (name.endsWith("_button") || name.endsWith("_pressure_plate") || name.endsWith("lightning_rod")) {
                 var props = properties(state);
                 boolean active = "true".equals(props.get("powered")) || !"0".equals(props.getOrDefault("power", "0"));
                 check(active == ticks.containsKey(entry.getKey()), "Expected tick=" + active + " for " + entry);
@@ -305,10 +305,21 @@ class VanillaCheck {
         return ticks;
     }
 
+    private static Map<BlockPos, Delay> waterTicks(SerializableChunkData chunk, Map<BlockPos, BlockState> states) {
+        Map<BlockPos, Delay> ticks = new HashMap<>();
+        for (var tick : chunk.packedTicks().fluids()) {
+            var state = states.get(tick.pos());
+            check(state != null && state.getFluidState().getType() == tick.type(), "Fluid target " + tick);
+            check(ticks.put(tick.pos(), new Delay(tick.delay(), tick.priority().getValue())) == null, tick.pos());
+        }
+        return ticks;
+    }
+
     private void verifyMaterials(Path root) throws IOException {
         var original = read(root.resolve("control"), true);
         var control = states(root.resolve("before.tsv"), original);
         var updates = controlTicks(original, control);
+        var water = waterTicks(original, control);
         var expected = root.resolve("after.tsv");
         var chunk = read(root.resolve("edited/region"), true);
         var edited = states(expected, chunk);
@@ -337,8 +348,10 @@ class VanillaCheck {
         check(edited.equals(states(expected, reloaded)), root);
         check(updates.equals(controlTicks(chunk, edited)), root + " edited control ticks");
         check(updates.equals(controlTicks(reloaded, edited)), root + " resaved control ticks");
+        check(water.equals(waterTicks(chunk, edited)), root + " edited water ticks");
+        check(water.equals(waterTicks(reloaded, edited)), root + " resaved water ticks");
         System.out.println("Verified " + root + " with " + edited.size() + " material changes and a second save, "
-                + updates.size() + " control ticks");
+                + updates.size() + " control ticks and " + water.size() + " water ticks");
     }
 
     private Map<BlockPos, CompoundTag> inspect(Path expected, SerializableChunkData chunk, int version)

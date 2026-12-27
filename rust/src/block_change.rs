@@ -137,6 +137,42 @@ fn plant_state(id: &str) -> Option<PlantState> {
     }
 }
 
+// Membership here means a change of material preserves *all* properties.
+// In particular a jack o'lantern faces horizontally, and an empty or
+// lava-filled cauldron has no level.
+#[derive(PartialEq)]
+enum Surface {
+    Snowy,
+    FilledCauldron,
+    Lantern,
+    Chain,
+    Grate,
+    Bulb,
+}
+
+fn surface(id: &str) -> Option<Surface> {
+    match id.strip_prefix("minecraft:")? {
+        "grass_block" | "podzol" | "mycelium" => Some(Surface::Snowy),
+        "water_cauldron" | "powder_snow_cauldron" => Some(Surface::FilledCauldron),
+        "lantern" | "soul_lantern" => Some(Surface::Lantern),
+        "chain" | "iron_chain" => Some(Surface::Chain),
+        name => {
+            let name = name.strip_prefix("waxed_").unwrap_or(name);
+            let plain = ["exposed_", "weathered_", "oxidized_"]
+                .iter()
+                .find_map(|age| name.strip_prefix(age))
+                .unwrap_or(name);
+            match plain {
+                "copper_lantern" => Some(Surface::Lantern),
+                "copper_chain" => Some(Surface::Chain),
+                "copper_grate" => Some(Surface::Grate),
+                "copper_bulb" => Some(Surface::Bulb),
+                _ => None,
+            }
+        }
+    }
+}
+
 impl BlockChange {
     pub(super) fn between(from: &str, to: &str) -> Self {
         if from == to {
@@ -191,6 +227,7 @@ impl BlockChange {
         let pumpkin =
             |id: &str| matches!(id, "minecraft:carved_pumpkin" | "minecraft:jack_o_lantern");
         if (anvil(from) && anvil(to))
+            || surface(from).is_some_and(|state| surface(to) == Some(state))
             || (double_plant(from) && double_plant(to))
             || plant_state(from).is_some_and(|state| plant_state(to) == Some(state))
             || (pumpkin(from) && pumpkin(to))
@@ -347,14 +384,7 @@ fn poi_group(id: &str) -> Option<&str> {
         "cauldron" | "water_cauldron" | "powder_snow_cauldron" | "lava_cauldron" => {
             Some("cauldron")
         }
-        "lightning_rod"
-        | "exposed_lightning_rod"
-        | "weathered_lightning_rod"
-        | "oxidized_lightning_rod"
-        | "waxed_lightning_rod"
-        | "waxed_exposed_lightning_rod"
-        | "waxed_weathered_lightning_rod"
-        | "waxed_oxidized_lightning_rod" => Some("lightning_rod"),
+        _ if super::control_ticks::lightning_rod(name) => Some("lightning_rod"),
         "barrel"
         | "blast_furnace"
         | "brewing_stand"
@@ -402,6 +432,31 @@ impl Target {
 mod tests {
     use super::*;
     use fastnbt::nbt;
+
+    #[test]
+    fn only_related_finishes_inherit_the_state() {
+        for (from, to) in [
+            ("mycelium", "podzol"),
+            ("grass_block", "mycelium"),
+            ("water_cauldron", "powder_snow_cauldron"),
+            ("soul_lantern", "waxed_exposed_copper_lantern"),
+            ("lantern", "oxidized_copper_lantern"),
+            ("iron_chain", "waxed_copper_chain"),
+            ("chain", "iron_chain"),
+            ("copper_grate", "weathered_copper_grate"),
+            ("oxidized_copper_bulb", "waxed_weathered_copper_bulb"),
+            ("waxed_exposed_lightning_rod", "lightning_rod"),
+        ] {
+            let a = format!("minecraft:{from}");
+            let b = format!("minecraft:{to}");
+            assert_eq!(BlockChange::between(&a, &b), BlockChange::Material);
+            assert_eq!(BlockChange::between(&b, &a), BlockChange::Material);
+            assert_eq!(
+                BlockChange::between(&a, &format!("mod:{to}")),
+                BlockChange::Replace
+            );
+        }
+    }
 
     #[test]
     fn wall_torches_transfer_the_mount_but_only_redstone_has_power() -> Result<()> {
@@ -466,6 +521,14 @@ mod tests {
             ("mod:blue_candle", "minecraft:yellow_candle"),
             ("minecraft:water", "mod:lava"),
             ("minecraft:water", "minecraft:water_cauldron"),
+            ("minecraft:lava_cauldron", "minecraft:water_cauldron"),
+            ("minecraft:cauldron", "minecraft:powder_snow_cauldron"),
+            ("minecraft:jack_o_lantern", "minecraft:lantern"),
+            ("minecraft:copper_lantern", "minecraft:sea_lantern"),
+            ("minecraft:grass_block", "minecraft:dirt"),
+            ("minecraft:lightning_rod", "minecraft:fake_lightning_rod"),
+            ("minecraft:copper_bulb", "minecraft:copper_grate"),
+            ("minecraft:iron_chain", "minecraft:oak_log"),
             ("minecraft:lava_cauldron", "minecraft:lava"),
             ("minecraft:water", "minecraft:bubble_column"),
             ("minecraft:peony", "minecraft:pitcher_crop"),
