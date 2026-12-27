@@ -97,6 +97,11 @@ impl Studio {
     }
 
     pub(super) fn edit(&mut self, field: Field) {
+        if field == Field::RuleValue
+            && let Some(draft) = &mut self.builder
+        {
+            draft.finish_value();
+        }
         if field == Field::Height {
             self.height_picker.text = self.height.to_string();
         }
@@ -343,11 +348,12 @@ impl Studio {
             Field::ProcessThreads | Field::WriteThreads | Field::MaxLoadedFiles => {
                 self.act(Action::Map(Control::SaveThreads), win, cx)
             }
-            Field::MapColor
-            | Field::Highlight(_)
-            | Field::RuleValue
-            | Field::ChangeValue
-            | Field::Sections => {}
+            Field::RuleValue => {
+                if let Some(draft) = &mut self.builder {
+                    draft.finish_value();
+                }
+            }
+            Field::MapColor | Field::Highlight(_) | Field::ChangeValue | Field::Sections => {}
             Field::Name => {
                 if self
                     .inspector

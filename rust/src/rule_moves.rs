@@ -99,8 +99,9 @@ impl Builder {
             join.pair(other, moved)
         };
         next.source()?;
-        self.root = next;
-        self.path = path;
+        let before = std::mem::replace(&mut self.root, next);
+        let focus = std::mem::replace(&mut self.path, path);
+        self.record_move(before, focus);
         Ok(())
     }
 

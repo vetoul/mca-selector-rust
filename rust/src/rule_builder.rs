@@ -5,6 +5,8 @@ use mca_selector::query::syntax::{FIELDS, Op, Rule};
 
 use status_picker::{Choice, Target};
 
+#[path = "rule_history.rs"]
+mod history;
 #[path = "rule_moves.rs"]
 mod moves;
 #[path = "rule_paths.rs"]
@@ -24,6 +26,8 @@ pub(super) enum Edit {
     Cancel,
     Use,
     Run,
+    Undo,
+    Redo,
     Select(usize),
     Move(moves::Move),
     Pick(Pick),
@@ -51,6 +55,7 @@ pub(super) struct Builder {
     pending_path: Option<Rc<()>>,
     revision: Rc<moves::Revision>,
     scroll: UniformListScrollHandle,
+    history: history::History,
 }
 
 // Move a subtree without cloning its child expressions or values.
@@ -97,6 +102,7 @@ impl Builder {
             pending_path: None,
             revision: Rc::default(),
             scroll: UniformListScrollHandle::new(),
+            history: history::History::default(),
         })
     }
     fn rows(&self) -> Vec<(Vec<Branch>, &Rule)> {
@@ -131,6 +137,7 @@ impl Builder {
         value
     }
     pub(super) fn value_mut(&mut self) -> &mut String {
+        self.begin_value();
         self.revision = Rc::default();
         self.pending_path = None;
         let Rule::Check(_, _, value) = at_mut(&mut self.root, &self.path) else {
@@ -157,9 +164,14 @@ impl Builder {
     }
     fn edit(&mut self, command: Edit) -> anyhow::Result<()> {
         use anyhow::{Context as _, ensure};
+        self.finish_value();
+        let previous = self.before_edit(command);
         self.revision = Rc::default();
         self.pending_path = None;
         match command {
+            Edit::Undo | Edit::Redo if self.picker.is_none() => {
+                self.restore(matches!(command, Edit::Redo));
+            }
             Edit::Move(action) => self.move_rule(action)?,
             Edit::CurrentWorld if self.source_kind() == Some(paths::Kind::Players) => {
                 *self.value_mut() = "@world".into();
@@ -264,6 +276,10 @@ impl Builder {
             }
             _ => {}
         }
+        self.finish_value();
+        if let Some(step) = previous {
+            self.remember(step);
+        }
         if self.picker.is_none() {
             self.reveal_active();
         }
@@ -286,6 +302,8 @@ impl Studio {
             return None;
         }
         match (k.key.as_str(), k.modifiers.control, k.modifiers.shift) {
+            ("z", true, false) => Some(Action::Rules(Edit::Undo)),
+            ("y", true, false) | ("z", true, true) => Some(Action::Rules(Edit::Redo)),
             ("enter", false, false) if matches!(draft.node(&draft.path), Rule::Check(..)) => {
                 Some(Action::Edit(Field::RuleValue))
             }
@@ -360,8 +378,10 @@ impl Builder {
             .child(
                 row()
                     .flex_wrap()
+                    .gap_1()
                     .child(label("CHUNK FILTER"))
                     .child(div().flex_1())
+                    .child(self.history_buttons(cx))
                     .child(command(cx, "Cancel", Edit::Cancel, false)),
             )
             .child(self.tree(cx))

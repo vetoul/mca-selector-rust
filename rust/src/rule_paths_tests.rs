@@ -65,6 +65,11 @@ fn explorer_csv_over_rule_edits_only_the_draft(cx: &mut TestAppContext) {
         assert!(s.error && s.editing.is_some());
     });
     drop_paths(cx, &[dir, missing, csv.clone()]);
+    cx.simulate_keystrokes("ctrl-z");
+    view.read_with(cx, |s, _| {
+        assert_eq!(checked_draft(s, query).value(), "previous.csv")
+    });
+    cx.simulate_keystrokes("ctrl-y");
     view.update_in(cx, |s, win, cx| {
         assert_eq!(checked_draft(s, query).value(), csv.to_str().unwrap());
         assert!(!s.error && s.editing.is_none());
@@ -172,6 +177,18 @@ fn late_path_checks_cannot_change_a_newer_edit(cx: &mut TestAppContext) {
         s.replace_text_in_range(None, "typed.csv", win, cx);
     });
     cx.run_until_parked();
+    view.read_with(cx, |s, _| {
+        assert_eq!(checked_draft(s, original).value(), "typed.csv")
+    });
+    view.update_in(cx, |s, win, cx| {
+        s.choose_rule_path(input(), win, cx);
+        s.act(Action::Rules(Edit::Undo), win, cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |s, _| {
+        assert_eq!(checked_draft(s, original).value(), "old.csv")
+    });
+    cx.simulate_keystrokes("ctrl-y");
     view.read_with(cx, |s, _| {
         assert_eq!(checked_draft(s, original).value(), "typed.csv")
     });

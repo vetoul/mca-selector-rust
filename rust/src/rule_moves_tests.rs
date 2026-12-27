@@ -92,12 +92,22 @@ fn every_drop_preserves_all_conditions_or_rejects_the_whole_move() -> Result<()>
                     assert!(outcome.is_err());
                     assert_eq!(draft.root, original.root);
                     assert!(draft.path == path);
+                    assert!(!draft.available(false));
                 } else {
                     outcome?;
                     assert_eq!(draft.node(&draft.path), *moved);
                     assert_eq!(leaves(&draft), expected);
                     assert_eq!(draft.rows().len(), rows.len());
                     assert_eq!(Rule::parse(&draft.root.source()?)?, draft.root);
+                    if draft.root != original.root {
+                        let after = (draft.root.clone(), draft.path.clone());
+                        draft.edit(Edit::Undo)?;
+                        assert_eq!(draft.root, original.root);
+                        assert!(draft.path == path);
+                        draft.edit(Edit::Redo)?;
+                        assert_eq!(draft.root, after.0);
+                        assert!(draft.path == after.1);
+                    }
                 }
             }
         }
@@ -116,6 +126,7 @@ fn grouping_over_the_token_limit_is_atomic() -> Result<()> {
     assert!(draft.edit(move_to(254, 253, After)).is_err());
     assert_eq!(draft.value(), "127");
     assert_eq!(draft.root.source()?, query);
+    assert!(!draft.available(false));
     Ok(())
 }
 
@@ -242,6 +253,73 @@ fn navigate_and_shrink_back_to_an_unscrolled_tree(cx: &mut TestAppContext) {
             assert_eq!(s.filter.query, query);
         });
     }
+}
+
+#[gpui::test]
+fn undoing_a_drop_leaves_the_map_selection_alone(cx: &mut TestAppContext) {
+    let (_tmp, view, cx) = setup(QUERY, cx);
+    view.update(cx, |s, _| {
+        s.map.java_keys = false;
+        let mut selection = Selection::default();
+        selection.set(3, 4, true);
+        s.change(selection);
+    });
+    let (start, end) = view.read_with(cx, |s, _| {
+        let draft = s.builder.as_ref().unwrap();
+        (at(draft, 1, 18.).unwrap(), at(draft, 2, 18.).unwrap())
+    });
+    begin(cx, start, end);
+    release(cx, end);
+    let check = |cx: &mut VisualTestContext, query: &str| {
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.builder.as_ref().unwrap().root.source().unwrap(), query);
+            assert!(s.selected.contains(3, 4));
+            assert_eq!((s.undo.len(), s.redo.len()), (1, 0));
+            assert_eq!(s.filter.query, QUERY);
+            assert!(!s.busy && !s.error);
+        });
+    };
+    let moved = "zPos = 1 OR yPos = 2 OR xPos = 0";
+    check(cx, moved);
+    cx.simulate_keystrokes("ctrl-z ctrl-z");
+    check(cx, QUERY);
+    cx.simulate_keystrokes("ctrl-y");
+    check(cx, moved);
+    cx.simulate_keystrokes("escape ctrl-z");
+    view.read_with(cx, |s, _| {
+        assert!(s.builder.is_none());
+        assert!(!s.selected.contains(3, 4));
+        assert_eq!((s.undo.len(), s.redo.len()), (0, 1));
+    });
+}
+
+#[gpui::test]
+fn typing_and_draft_history_have_independent_undo_boundaries(cx: &mut TestAppContext) {
+    let (_tmp, view, cx) = setup(QUERY, cx);
+    let check = |cx: &mut VisualTestContext, value: &str, editing: bool| {
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.builder.as_ref().unwrap().value(), value);
+            assert_eq!(s.editing.is_some(), editing);
+            assert_eq!(s.filter.query, QUERY);
+        });
+    };
+    cx.simulate_keystrokes("ctrl-end enter");
+    cx.simulate_input("37");
+    cx.simulate_input("4");
+    cx.simulate_keystrokes("ctrl-z");
+    check(cx, "37", true);
+    cx.simulate_keystrokes("enter ctrl-home ctrl-z");
+    check(cx, "2", false);
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("80");
+    cx.simulate_keystrokes("escape ctrl-shift-z");
+    check(cx, "37", false);
+    cx.simulate_keystrokes("ctrl-z enter");
+    cx.simulate_input("1234");
+    cx.simulate_keystrokes("enter ctrl-y");
+    check(cx, "1234", false);
+    cx.simulate_keystrokes("ctrl-z");
+    check(cx, "2", false);
 }
 
 #[gpui::test]
@@ -391,6 +469,31 @@ fn compact_rule_moves_in_every_language() -> Result<()> {
                         before.save(dir.join(format!("inside-{}.png", lang.code)))?;
                         after.save(dir.join(format!("moved-{}.png", lang.code)))?;
                     }
+                    for (index, expected) in [QUERY, "zPos = 1 OR yPos = 2 OR xPos = 0"]
+                        .iter()
+                        .enumerate()
+                    {
+                        let draft = view.read(cx).builder.as_ref().unwrap();
+                        let area = draft.history.buttons.get()[index];
+                        let p = area.center();
+                        ensure!(
+                            area.size.width >= px(24.)
+                                && p.y < draft.scroll.0.borrow().base_handle.bounds().top(),
+                            "Button {index} in {}",
+                            lang.code
+                        );
+                        win.dispatch_event(down(p), cx);
+                        win.dispatch_event(up(p), cx);
+                        win.draw(cx).clear(cx);
+                        win.draw(cx).clear(cx);
+                        let s = view.read(cx);
+                        ensure!(!s.busy && !s.error && s.filter.query == QUERY && s.count == 0);
+                        ensure!(
+                            s.builder.as_ref().unwrap().root.source()? == *expected,
+                            "History button {index} in {}",
+                            lang.code
+                        );
+                    }
                     view.update(cx, |s, cx| s.act(Action::Rules(Edit::Cancel), win, cx));
                     Ok(())
                 })??;
@@ -514,6 +617,37 @@ fn measure_rule_list_redraw() -> Result<()> {
                 times.sort_unstable();
                 println!(
                     "conditions={count} redraw_ns={} p95_ns={}",
+                    (times[47] + times[48]) / 2,
+                    times[91]
+                );
+                view.update(cx, |s, cx| {
+                    s.act(Action::Rules(Edit::Select(count - 1)), win, cx);
+                    s.act(Action::Edit(Field::RuleValue), win, cx);
+                });
+                win.draw(cx).clear(cx);
+                times.clear();
+                for frame in 0..104 {
+                    let text = if frame % 2 == 0 { "9" } else { "0" };
+                    let start = Instant::now();
+                    view.update(cx, |s, cx| {
+                        s.replace_text_in_range(Some(0..1), text, win, cx);
+                    });
+                    win.refresh();
+                    win.draw(cx).clear(cx);
+                    if frame >= 8 {
+                        times.push(start.elapsed().as_nanos());
+                    }
+                    let draft = view.read(cx).builder.as_ref().unwrap();
+                    anyhow::ensure!(draft.value() == text);
+                    anyhow::ensure!(
+                        draft.lines()[count - 1].title.as_ref() == format!("xPos = {text}")
+                    );
+                }
+                let draft = view.read(cx).builder.as_ref().unwrap();
+                anyhow::ensure!(draft.root.source()? == query);
+                times.sort_unstable();
+                println!(
+                    "conditions={count} input_ns={} p95_ns={}",
                     (times[47] + times[48]) / 2,
                     times[91]
                 );

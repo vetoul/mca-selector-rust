@@ -46,7 +46,10 @@ impl Builder {
             path.push(';');
             path.push_str(dimension);
         }
+        self.finish_value();
         *self.value_mut() = path;
+        self.finish_value();
+        self.reveal_active();
     }
 }
 
