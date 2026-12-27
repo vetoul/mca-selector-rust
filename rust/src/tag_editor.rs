@@ -22,6 +22,33 @@ fn scalar(v: &Value) -> Result<String> {
         fastsnbt::to_string(v)?
     })
 }
+fn scalar_input(value: &Value, snbt: bool) -> Result<String> {
+    if snbt {
+        return scalar(value);
+    }
+    Ok(match value {
+        Value::String(s) => s.clone(),
+        Value::Byte(v) => v.to_string(),
+        Value::Short(v) => v.to_string(),
+        Value::Int(v) => v.to_string(),
+        Value::Long(v) => v.to_string(),
+        Value::Float(v) if v.is_infinite() => if v.is_sign_negative() {
+            "-Infinity"
+        } else {
+            "Infinity"
+        }
+        .into(),
+        Value::Double(v) if v.is_infinite() => if v.is_sign_negative() {
+            "-Infinity"
+        } else {
+            "Infinity"
+        }
+        .into(),
+        Value::Float(v) => v.to_string(),
+        Value::Double(v) => v.to_string(),
+        _ => anyhow::bail!("Select a field"),
+    })
+}
 fn packing(width: &str, overlap: bool) -> Result<Packing> {
     let bits = width
         .trim()
@@ -109,6 +136,7 @@ pub(super) enum Tool {
     Copy,
     Cut,
     Paste,
+    Snbt(bool),
     Set,
     Rename,
     Remove,
@@ -243,6 +271,7 @@ pub(super) struct Editor {
     path: Vec<String>,
     page: usize,
     selected: Option<String>,
+    snbt: bool,
     marked: array::Rows,
     page_keys: std::cell::OnceCell<Vec<String>>,
     prompt: Option<Prompt>,
@@ -257,6 +286,7 @@ impl Editor {
             path: vec![],
             page: 0,
             selected: None,
+            snbt: false,
             marked: Default::default(),
             page_keys: Default::default(),
             prompt: None,
@@ -432,6 +462,21 @@ impl Editor {
                 self.packing = Some(layout);
             }
             Tool::Raw => self.reset(),
+            Tool::Snbt(snbt) => {
+                ensure!(
+                    self.packing.is_none() && self.marked.count == 0,
+                    "Select a field"
+                );
+                let path = self.select_path()?;
+                let current = self.doc.get(self.layer, &path)?;
+                // Reformat the saved value only. Keep a draft the user typed,
+                // including an invalid one they want to fix in the other mode.
+                if self.snbt != snbt && *text == scalar_input(&current, self.snbt)? {
+                    *text = scalar_input(&current, snbt)?;
+                }
+                self.snbt = snbt;
+                return Ok(());
+            }
             Tool::Page(step) => {
                 let root = self.doc.get(self.layer, &self.path)?;
                 let count = self.count(&root);
@@ -516,10 +561,11 @@ impl Editor {
                     .context("Row no longer available")?;
                 let value = tags::child(&root, &key)?;
                 *name = key.clone();
+                self.snbt = false;
                 *text = if tags::length(&value).is_some() {
                     String::new()
                 } else {
-                    scalar(&value)?
+                    scalar_input(&value, false)?
                 };
                 self.selected = Some(key);
                 return Ok(());
@@ -600,6 +646,14 @@ impl Editor {
                     };
                     self.doc
                         .fill_array(self.layer, &self.path, &self.marked.ranges, fill)?;
+                } else if matches!(tool, Tool::Set | Tool::Insert)
+                    && !self.snbt
+                    && self.marked.count == 0
+                    && self.can_set()
+                {
+                    let insert_as = matches!(tool, Tool::Insert).then_some(name.as_str());
+                    self.doc
+                        .change_scalar(self.layer, &self.select_path()?, text, insert_as)?;
                 } else {
                     let mut path = self.path.clone();
                     if !matches!(tool, Tool::Insert) {
@@ -918,6 +972,7 @@ impl Studio {
                     .child(label("VALUE")),
             );
         let mut container = false;
+        let mut selected_scalar = None;
         let compound = matches!(root.as_ref(), Value::Compound(_));
         let array = array::numeric(&root);
         let multiple = state.marked.count > 1;
@@ -946,6 +1001,9 @@ impl Studio {
                     let size = tags::length(&value);
                     if selected {
                         container = size.is_some();
+                        if !container && !array {
+                            selected_scalar = Some(tags::kind(&value));
+                        }
                     }
                     let summary = if let Some(n) = size {
                         format!("{}   ›", entries(n))
@@ -1224,7 +1282,13 @@ impl Studio {
                 Value::IntArray(_) => Some("1, -20, 100"),
                 _ => None,
             };
-            let help = if let Some(example) = example {
+            let help = if let Some(kind) = selected_scalar.filter(|_| !state.snbt) {
+                match kind {
+                    "String" => tr("Quotes and spaces are part of the text.").to_owned(),
+                    "Float" | "Double" => format!("{}   ·   2, -1.25, 3e-4", tr("Example")),
+                    _ => format!("{}   ·   0, -1, 25", tr("Example")),
+                }
+            } else if let Some(example) = example {
                 format!("{}   ·   {example}", tr("Example"))
             } else if ui_language::current() == 0 {
                 "Use quotes for strings, 1b for a byte, 1L for a long, [] for a list or {} for a compound.".to_owned()
@@ -1235,7 +1299,30 @@ impl Studio {
                 .when(compound, |d| {
                     d.child(label("NAME")).child(self.entry(cx, Field::Name))
                 })
-                .child(label("VALUE IN SNBT"))
+                .map(|d| {
+                    if let Some(kind) = selected_scalar {
+                        d.child(
+                            row()
+                                .child(label("VALUE").flex_1())
+                                .child(caption_button(
+                                    cx,
+                                    "tag-scalar",
+                                    kind.into(),
+                                    Action::Tag(Tool::Snbt(false)),
+                                    !state.snbt,
+                                ))
+                                .child(caption_button(
+                                    cx,
+                                    "tag-snbt",
+                                    "SNBT".into(),
+                                    Action::Tag(Tool::Snbt(true)),
+                                    state.snbt,
+                                )),
+                        )
+                    } else {
+                        d.child(label("VALUE IN SNBT"))
+                    }
+                })
                 .child(self.entry(cx, Field::Value))
                 .child(div().text_color(rgb(MUTED)).text_size(px(12.)).child(help))
                 .when(state.selected.is_some(), |d| {
@@ -1416,6 +1503,122 @@ mod tests {
             studio
         });
         (temp, view, cx)
+    }
+
+    #[gpui::test]
+    fn typed_enter_keeps_a_long_and_snbt_allows_explicit_replacement(cx: &mut TestAppContext) {
+        use fastnbt::Value;
+        let (_temp, view, cx) = editor_fixture(cx, "{ticks:123L}");
+        cx.simulate_keystrokes("home enter ctrl-a");
+        cx.simulate_input("2");
+        cx.simulate_keystrokes("enter");
+        view.update(cx, |s, _| {
+            let field = ["sample".into(), "ticks".into()];
+            let read = |s: &Studio| {
+                s.inspector
+                    .as_ref()
+                    .unwrap()
+                    .doc
+                    .get("region", &field)
+                    .unwrap()
+                    .into_owned()
+            };
+            assert_eq!(read(s), Value::Long(2));
+            s.tag_action(Tool::Undo);
+            assert_eq!(read(s), Value::Long(123));
+            s.tag_action(Tool::Redo);
+            assert_eq!(read(s), Value::Long(2));
+            s.tag_action(Tool::Row(0));
+            assert_eq!(s.tags.value, "2");
+            s.tag_action(Tool::Snbt(true));
+            assert_eq!(s.tags.value, "2L");
+            s.tag_action(Tool::Snbt(false));
+            assert_eq!(s.tags.value, "2");
+            s.tags.value = "3b".into();
+            s.tag_action(Tool::Set);
+            assert!(s.error);
+            assert_eq!(s.tags.value, "3b");
+            assert_eq!(s.inspector.as_ref().unwrap().history.cursor, 1);
+            assert_eq!(read(s), Value::Long(2));
+            s.tag_action(Tool::Snbt(true));
+            assert_eq!(s.tags.value, "3b");
+            s.tag_action(Tool::Set);
+            assert_eq!(read(s), Value::Byte(3));
+            s.tag_action(Tool::Row(0));
+            assert_eq!(s.tags.value, "3");
+            s.tags.value = "128".into();
+            s.tag_action(Tool::Set);
+            assert!(s.error && s.status.contains("-128") && s.status.contains("127"));
+            assert_eq!(read(s), Value::Byte(3));
+            s.tag_action(Tool::Undo);
+            assert_eq!(read(s), Value::Long(2));
+        });
+    }
+
+    #[gpui::test]
+    fn strings_remain_literal_on_set_and_insert(cx: &mut TestAppContext) {
+        use fastnbt::Value;
+        let (_temp, view, cx) = editor_fixture(cx, r#"{label:"test"}"#);
+        view.update(cx, |s, _| {
+            s.tag_action(Tool::Row(0));
+            assert_eq!(s.tags.value, "test");
+            s.tag_action(Tool::Snbt(true));
+            assert_eq!(s.tags.value, r#""test""#);
+            s.tag_action(Tool::Snbt(false));
+            s.tags.value = "123".into();
+            s.tag_action(Tool::Set);
+            s.tag_action(Tool::Row(0));
+            s.tags.name = "other".into();
+            s.tags.value = "  \"quoted\"  ".into();
+            s.tag_action(Tool::Insert);
+            assert!(!s.error, "{}", s.status);
+            let e = s.inspector.as_ref().unwrap();
+            for (key, expected) in [("label", "123"), ("other", "  \"quoted\"  ")] {
+                let path = ["sample".into(), key.into()];
+                assert_eq!(
+                    e.doc.get("region", &path).unwrap().as_ref(),
+                    &Value::String(expected.into())
+                );
+            }
+            s.tag_action(Tool::Row(1));
+            assert_eq!(s.tags.value, "  \"quoted\"  ");
+            s.tags.value.clear();
+            s.tag_action(Tool::Set);
+            assert!(!s.error, "{}", s.status);
+            s.tag_action(Tool::Row(1));
+            assert!(s.tags.value.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn selected_list_item_supplies_the_append_type(cx: &mut TestAppContext) {
+        use fastnbt::Value;
+        let (_temp, view, cx) = editor_fixture(cx, "[1s,2s]");
+        view.update(cx, |s, _| {
+            s.tag_action(Tool::Row(1));
+            s.tags.value = "+003".into();
+            s.tag_action(Tool::Set);
+            assert!(!s.error, "{}", s.status);
+            s.tag_action(Tool::Row(0));
+            s.tags.value = "-32768".into();
+            s.tag_action(Tool::Insert);
+            assert!(!s.error, "{}", s.status);
+            s.tag_action(Tool::Row(0));
+            s.tag_action(Tool::Snbt(true));
+            s.tags.value = "1L".into();
+            s.tag_action(Tool::Set);
+            assert!(s.error);
+            let e = s.inspector.as_ref().unwrap();
+            assert_eq!(e.history.cursor, 2);
+            assert_eq!(
+                e.doc.get("region", &["sample".into()]).unwrap().as_ref(),
+                &Value::List(vec![
+                    Value::Short(1),
+                    Value::Short(3),
+                    Value::Short(i16::MIN)
+                ])
+            );
+        });
     }
 
     fn drag_row(cx: &mut gpui::VisualTestContext, row: usize, x: f32, y: f32) {

@@ -18,6 +18,9 @@ mod fill;
 pub use fill::ArrayFill;
 #[path = "tag_move.rs"]
 mod movement;
+#[path = "tag_scalar.rs"]
+mod scalar;
+pub use scalar::ScalarError;
 
 #[derive(Clone)]
 pub struct Document {
@@ -286,6 +289,32 @@ fn shifted(i: usize, by: isize, len: usize) -> Result<usize> {
         .filter(|&n| n < len)
         .context("cannot move past the end")
 }
+fn insert_child<'p>(
+    node: &mut Value,
+    path: &'p [String],
+    name: &str,
+    value: impl FnOnce() -> Result<Value>,
+) -> Result<ListEdit<'p>> {
+    match node {
+        Value::Compound(map) => {
+            ensure!(
+                !name.is_empty() && !map.contains_key(name),
+                TagInputError::Name
+            );
+            map.insert(name.into(), value()?);
+            Ok(ListEdit::Unchanged)
+        }
+        Value::List(items) => {
+            items.push(value()?);
+            Ok(ListEdit::Entries {
+                parent: path,
+                from: items.len() - 1,
+                edit: IndexEdit::Insert,
+            })
+        }
+        _ => bail!("select a compound or list"),
+    }
+}
 fn update<'p>(root: &mut Value, path: &'p [String], change: Mutation<'_>) -> Result<ListEdit<'p>> {
     let (node, key) = if matches!(change, Mutation::Insert(..)) {
         (container_mut(root, path)?, "")
@@ -295,13 +324,7 @@ fn update<'p>(root: &mut Value, path: &'p [String], change: Mutation<'_>) -> Res
     };
     match node {
         Value::Compound(map) => match change {
-            Mutation::Insert(name, text) => {
-                ensure!(
-                    !name.is_empty() && !map.contains_key(name),
-                    TagInputError::Name
-                );
-                map.insert(name.into(), parse(text)?);
-            }
+            Mutation::Insert(name, text) => return insert_child(node, path, name, || parse(text)),
             Mutation::Set(text) => {
                 let current = map.get_mut(key).context("missing tag")?;
                 *current = parse(text)?;
@@ -321,14 +344,7 @@ fn update<'p>(root: &mut Value, path: &'p [String], change: Mutation<'_>) -> Res
             Mutation::Shift(_) => bail!("compound tags are unordered"),
         },
         Value::List(items) => match change {
-            Mutation::Insert(_, text) => {
-                items.push(parse(text)?);
-                return Ok(ListEdit::Entries {
-                    parent: path,
-                    from: items.len() - 1,
-                    edit: IndexEdit::Insert,
-                });
-            }
+            Mutation::Insert(_, text) => return insert_child(node, path, "", || parse(text)),
             Mutation::Set(text) => {
                 let i = at(key, items.len())?;
                 items[i] = parse(text)?;

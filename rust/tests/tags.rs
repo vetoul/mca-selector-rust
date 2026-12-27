@@ -32,6 +32,96 @@ fn selection() -> Selection {
 }
 
 #[test]
+fn plain_scalar_edits_keep_types_in_compounds_and_lists_after_reopen() -> Result<()> {
+    use fastnbt::Value;
+    let temp = tempfile::tempdir()?;
+    let world = create(&temp.path().join("source"), 17)?;
+    let sel = selection();
+    let mut doc = Document::open(&world, &sel)?;
+    let before = doc.clone();
+    let cases = [
+        ("a", "1b", "127", Value::Byte(127)),
+        ("b", "1s", "-32768", Value::Short(i16::MIN)),
+        ("c", "1", "+0012", Value::Int(12)),
+        ("d", "1L", "3", Value::Long(3)),
+        ("e", "1.0f", "1e-2", Value::Float(0.01)),
+        ("f", "1.0d", "-.25", Value::Double(-0.25)),
+        (
+            "g",
+            "\"test\"",
+            " \0🌍 \"abc\" ",
+            Value::String(" \0🌍 \"abc\" ".into()),
+        ),
+    ];
+    for (key, initial, raw, _) in &cases {
+        let snbt = format!("{{field:{initial},rows:[{initial},{initial}]}}");
+        doc.change("region", &[], Mutation::Insert(key, &snbt))?;
+        for child in ["field", "rows/1"] {
+            let p = path(&format!("{key}/{child}"));
+            doc.change_scalar("region", &p, raw, None)?;
+            doc.change_scalar("region", &p, raw, Some("added"))?;
+        }
+    }
+    doc.change_scalar("region", &path("InhabitedTime"), "2", None)?;
+    doc.change_scalar("region", &path("e/field"), "-0.0", Some("zero"))?;
+    doc.change_scalar("region", &path("f/field"), "NaN", Some("nan"))?;
+    doc.change_scalar("region", &path("g/field"), "123", Some("numeric"))?;
+    let out = temp.path().join("edited");
+    apply(&world, &sel, Edit::Tags(&doc), &out)?;
+    let saved = Document::open(&World::open(&out)?, &sel)?;
+    for (key, _, _, expected) in cases {
+        for child in ["field", "added", "rows/1", "rows/2"] {
+            assert_eq!(
+                saved
+                    .get("region", &path(&format!("{key}/{child}")))?
+                    .as_ref(),
+                &expected
+            );
+        }
+    }
+    assert_eq!(
+        *saved.get("region", &path("InhabitedTime"))?,
+        Value::Long(2)
+    );
+    assert_eq!(
+        *saved.get("region", &path("g/numeric"))?,
+        Value::String("123".into())
+    );
+    assert!(
+        matches!(*saved.get("region",&path("e/zero"))?,Value::Float(f) if f.to_bits()==(-0.0f32).to_bits())
+    );
+    assert!(matches!(*saved.get("region",&path("f/nan"))?,Value::Double(d) if d.is_nan()));
+    let source = Document::open(&world, &sel)?;
+    for layer in LAYERS {
+        assert_eq!(source.get(layer, &[])?, before.get(layer, &[])?);
+    }
+    Ok(())
+}
+
+#[test]
+fn invalid_typed_input_leaves_history_source_unchanged() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let world = create(&temp.path().join("source"), 17)?;
+    let mut doc = Document::open(&world, &selection())?;
+    for (key, text, insert) in [
+        ("InhabitedTime", "9223372036854775808", None),
+        ("nested/list/0", "4L", None),
+        ("nested/list/2", "4.25", Some("")),
+        ("layer", "123", Some("opaque")),
+        ("nested/array/1", "12", None),
+        ("nested/list", "1", None),
+        ("nested", "12", Some("new")),
+    ] {
+        assert!(
+            doc.change_scalar("region", &path(key), text, insert)
+                .is_err()
+        );
+        assert!(!doc.dirty());
+    }
+    Ok(())
+}
+
+#[test]
 fn tag_changes_are_typed_atomic_and_scoped_to_one_record() -> Result<()> {
     let t = tempfile::tempdir()?;
     let w = create(&t.path().join("src"), 17)?;

@@ -243,6 +243,19 @@ fn tag_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathBuf>
                 frame.save(dir.join(format!("{}.png", lang.code)))?;
             }
             studio.update(cx, |s, cx| {
+                let raw = s.tags.value.clone();
+                s.act(Action::Tag(Tool::Snbt(true)), window, cx);
+                assert_eq!(s.tags.value, format!("{raw}L"));
+            });
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+            let frame = window.render_to_image()?;
+            if let Some(dir) = &output {
+                frame.save(dir.join(format!("snbt-{}.png", lang.code)))?;
+            }
+            studio.update(cx, |s, cx| {
+                s.act(Action::Tag(Tool::Snbt(false)), window, cx);
+                assert!(s.tags.value.parse::<i64>().is_ok());
                 s.key(&key("ctrl-z"), window, cx);
                 s.key(&key("ctrl-z"), window, cx);
             });

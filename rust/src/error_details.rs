@@ -107,6 +107,19 @@ pub(super) fn job_error(error: &anyhow::Error) -> String {
         };
         return format!("{}\n{error:#}", tr(hint));
     }
+    if let Some(input) = error.downcast_ref::<mca_selector::tags::ScalarError>() {
+        use mca_selector::tags::ScalarError::*;
+        let hint = match input {
+            Integer(min, max) => format!("{}   ·   {min} … {max}", tr("expected an integer")),
+            Decimal(kind) => format!(
+                "{}   ·   {kind}   ·   {}  1.25",
+                tr("Invalid value"),
+                tr("Example")
+            ),
+            StringLength => tr("Shorten the text to fit the NBT string limit.").to_owned(),
+        };
+        return format!("{hint}\n{error:#}");
+    }
     if let Some(input) = error.downcast_ref::<mca_selector::tags::TagInputError>() {
         use mca_selector::tags::TagInputError::*;
         let hint = match input {

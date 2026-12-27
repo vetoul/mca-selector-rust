@@ -308,7 +308,11 @@ An inline `Custom` script runs between two groups of field changes. Within each 
 - To remove one record, return to its root, choose **Remove root** and check the layer and coordinates before confirming. **Esc** cancels. Other layers retain their data. Removing terrain can leave POI and entity records at that position.
 - **Ctrl+Z** and **Ctrl+Y** also work on missing layers. **Save copy** writes a new world. If the original record changed or another program filled the slot, reopen the source before editing again.
 
-Double-click a tag name to rename it and press Enter to stage the change. Double-click the value column to open a container or edit a scalar. The editor shows 10 entries at a time. Edit scalars using SNBT syntax such as `123L`, `1b`, or `"minecraft:full"`. Use **Set value** to stage a change. You can add, rename and delete named tags, and append or reorder indexed items.
+Double-click a tag name to rename it and press Enter to stage the change. Double-click the value column to open a container or edit a scalar. The editor shows 10 entries at a time. Press Enter or choose **Set value** to stage the edit.
+
+The selected type stays active by default. Entering `2` for a Long keeps it a Long. A matching suffix such as `2L` also works. For a String, type the exact text you want, including any spaces or quotation marks. Adding a sibling or appending a list item while a scalar is selected uses that same type.
+
+Choose **SNBT** to write a different type, such as `1b`, `"minecraft:full"` or `{}`. New entries use SNBT when no scalar is selected. Lists require a single element type. Switching modes reformats an unchanged value and leaves a draft as typed. Selecting a new row returns to its stored type.
 
 Drag a row onto another row’s **Index** or **Type** to reorder a list or array. To move a tag inside a sibling compound or list, drop it on the sibling’s **Value**. Drop it on **Parent** to move it up one level. The editor selects the moved tag. **Ctrl+Z** undoes the move in one step.
 
