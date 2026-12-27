@@ -377,9 +377,9 @@ impl Replacements {
         }
         Ok(Self {
             check_water_ticks: rules.values().any(|rule| rule.inherits_placement()),
-            changes_controls: rules.iter().any(|(source, target)| {
-                target.props.is_none() && control_ticks::compatible(source, &target.name)
-            }),
+            changes_controls: rules
+                .iter()
+                .any(|(source, target)| control_ticks::needs_index(source, target)),
             named: rules,
             numeric: OnceLock::new(),
         })

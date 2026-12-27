@@ -12,6 +12,8 @@ enum Kind {
     Button,
     Plate,
     Weighted,
+    Wire,
+    Hook,
     Device,
     Repeater,
     Comparator,
@@ -38,6 +40,8 @@ pub(super) fn lightning_rod(name: &str) -> bool {
 
 fn kind(id: &str) -> Option<Kind> {
     match id.strip_prefix("minecraft:").unwrap_or(id) {
+        "tripwire" => Some(Kind::Wire),
+        "tripwire_hook" => Some(Kind::Hook),
         "dispenser" | "dropper" => Some(Kind::Device),
         "repeater" | "powered_repeater" | "unpowered_repeater" => Some(Kind::Repeater),
         "comparator" | "powered_comparator" | "unpowered_comparator" => Some(Kind::Comparator),
@@ -52,6 +56,44 @@ fn kind(id: &str) -> Option<Kind> {
 
 pub(super) fn compatible(from: &str, to: &str) -> bool {
     kind(from).is_some_and(|group| Some(group) == kind(to))
+}
+
+pub(super) fn needs_index(from: &str, to: &Target) -> bool {
+    compatible(from, &to.name)
+        && (to.props.is_none()
+            || matches!(
+                kind(from),
+                Some(Kind::Button | Kind::Plate | Kind::Weighted | Kind::Wire | Kind::Hook)
+            ))
+}
+
+// An explicit edit can change the mount of a pressed control without
+// releasing it. Only an existing, still-active control can pass an update
+// to its replacement. Never synthesize a timer for a newly powered block.
+fn active_state(state: u16) -> bool {
+    let bits = state & 15;
+    match state >> 4 {
+        77 | 131 | 143 => bits & 8 != 0,
+        70 | 72 | 132 => bits & 1 != 0,
+        147 | 148 => bits != 0,
+        _ => false,
+    }
+}
+
+fn active_properties(id: &str, props: Option<&Value>) -> bool {
+    let Some(props) = props.filter(|_| crate::heights::known_block(id)) else {
+        return false;
+    };
+    match kind(id) {
+        Some(Kind::Button | Kind::Plate | Kind::Wire | Kind::Hook) => {
+            get(props, "powered").and_then(Value::as_str) == Some("true")
+        }
+        Some(Kind::Weighted) => get(props, "power")
+            .and_then(Value::as_str)
+            .and_then(|v| v.parse::<u8>().ok())
+            .is_some_and(|n| (1..=15).contains(&n)),
+        _ => false,
+    }
 }
 
 enum Change {
@@ -69,6 +111,8 @@ fn old_name(id: u16) -> Option<&'static str> {
         77 => "stone_button",
         93 => "unpowered_repeater",
         94 => "powered_repeater",
+        131 => "tripwire_hook",
+        132 => "tripwire",
         143 => "wooden_button",
         147 => "light_weighted_pressure_plate",
         148 => "heavy_weighted_pressure_plate",
@@ -143,14 +187,20 @@ impl ControlTicks {
             for (&i, change) in slots {
                 let old = states.index(i)?;
                 if let Some((rule, _)) = rules[old]
-                    && rule.inherits_placement()
                     && let Some(from) = name(&states.palette[old])
                 {
-                    change.keep_water = super::properties(&states.palette[old])
-                        .and_then(|props| get(props, "waterlogged"))
-                        .and_then(Value::as_str)
-                        == Some("true");
-                    if compatible(from, &rule.name) {
+                    let inherit = rule.inherits_placement();
+                    let props = super::properties(&states.palette[old]);
+                    change.keep_water = inherit
+                        && props
+                            .and_then(|props| get(props, "waterlogged"))
+                            .and_then(Value::as_str)
+                            == Some("true");
+                    if compatible(from, &rule.name)
+                        && (inherit
+                            || (active_properties(from, props)
+                                && active_properties(&rule.name, rule.props.as_ref())))
+                    {
                         change.block = Some(Change::Named {
                             from: from.into(),
                             to: rule.clone(),
@@ -169,11 +219,14 @@ impl ControlTicks {
                 let from = state >> 4;
                 if let Some(source) = old_name(from)
                     && let Some(rule) = rules.states.get(state as usize).and_then(Option::as_ref)
-                    && rule.target.props.is_none()
-                    && let Some(to) = rule.state.map(|s| s >> 4)
-                    && old_name(to).is_some_and(|target| compatible(source, target))
+                    && let Some(next) = rule.state
+                    && (rule.target.props.is_none() || (active_state(state) && active_state(next)))
+                    && old_name(next >> 4).is_some_and(|target| compatible(source, target))
                 {
-                    change.block = Some(Change::Numeric { from, to });
+                    change.block = Some(Change::Numeric {
+                        from,
+                        to: next >> 4,
+                    });
                 }
             }
         }
@@ -208,6 +261,9 @@ impl ControlTicks {
                 let variants = legacy::variants(id);
                 if variants.is_empty() || variants.iter().any(|state| state >> 4 != *from) {
                     return false;
+                }
+                if from == to {
+                    return true;
                 }
                 let Some(target) = old_name(*to) else {
                     return false;
@@ -492,6 +548,84 @@ mod tests {
         )?);
         assert_eq!(body["TileEntities"], nbt!([]));
         assert_eq!(body["TileTicks"], nbt!([]));
+        Ok(())
+    }
+
+    #[test]
+    fn numeric_reorientation_keeps_only_pending_releases() -> Result<()> {
+        let mut blocks = vec![1i8; 4096];
+        blocks[..6].copy_from_slice(&[77, 77, 77, 131u8 as i8, 132u8 as i8, 147u8 as i8]);
+        let mut data = vec![0i8; 2048];
+        // Pressed, idle, pressed, powered hook, powered wire, signal strength 7.
+        data[..3].copy_from_slice(&[0x19, 0x9au8 as i8, 0x75]);
+        let tick = |x: i32, id: Value| nbt!({"x":x,"y":0,"z":0,"i":id,"t":4,"p":1,"extra":9i64});
+        let hook = tick(3, nbt!("tripwire_hook"));
+        let wire = tick(4, nbt!(132));
+        let Value::Compound(mut body) = nbt!({
+            "Sections":[{"Y":0i8,"Blocks":ByteArray::new(blocks),"Data":ByteArray::new(data)}],
+            "TileTicks":[tick(0,nbt!(77)),tick(0,nbt!(143)),tick(1,nbt!(77)),
+                tick(2,nbt!("stone_button")),hook.clone(),wire.clone(),tick(5,nbt!(147))]
+        }) else {
+            unreachable!()
+        };
+        let edit = Replacements::parse(
+            "stone_button={Name:oak_button,Properties:{facing:north,powered:'true'}},\
+             tripwire_hook={Name:tripwire_hook,Properties:{attached:'true'}},\
+             tripwire={Name:tripwire,Properties:{disarmed:'true'}},\
+             light_weighted_pressure_plate={Name:heavy_weighted_pressure_plate,Properties:{power:'4'}}",
+        )?;
+        assert!(edit.replace(&mut body, 1343, (0, 0), true, &mut Records::default(), None)?);
+        assert_eq!(
+            body["TileTicks"],
+            nbt!([
+                tick(0, nbt!(143)),
+                tick(2, nbt!("minecraft:wooden_button")),
+                hook,
+                wire,
+                tick(5, nbt!(148))
+            ])
+        );
+        let off = Replacements::parse(
+            "oak_button={Name:oak_button,Properties:{powered:'false'}},\
+             tripwire_hook={Name:tripwire_hook,Properties:{powered:'false'}},\
+             tripwire={Name:tripwire,Properties:{powered:'false'}},\
+             heavy_weighted_pressure_plate={Name:heavy_weighted_pressure_plate,Properties:{power:'0'}}",
+        )?;
+        assert!(off.replace(&mut body, 1343, (0, 0), true, &mut Records::default(), None)?);
+        assert_eq!(body["TileTicks"], nbt!([]));
+        Ok(())
+    }
+
+    #[test]
+    fn a_pressed_button_keeps_its_release_when_only_the_mount_changes() -> Result<()> {
+        for (was_on, now_on) in [("true", "true"), ("false", "true"), ("true", "false")] {
+            let tick = nbt!({"x":0,"y":0,"z":0,"i":"minecraft:oak_button","t":9,"p":-1});
+            let Value::Compound(mut body) = nbt!({
+                "sections":[{"Y":0i8,"block_states":{"palette":[{
+                    "Name":"minecraft:oak_button","Properties":{"face":"wall","facing":"east","powered":was_on}
+                }]}}],
+                "block_ticks":[tick.clone()]
+            }) else {
+                unreachable!()
+            };
+            let edit = Replacements::parse(&format!(
+                "oak_button={{Name:oak_button,Properties:{{face:wall,facing:north,powered:'{now_on}'}}}}"
+            ))?;
+            assert!(edit.replace(
+                &mut body,
+                3465,
+                (0, 0),
+                false,
+                &mut Records::default(),
+                None
+            )?);
+            let expected = if was_on == "true" && now_on == "true" {
+                nbt!([tick])
+            } else {
+                nbt!([])
+            };
+            assert_eq!(body["block_ticks"], expected);
+        }
         Ok(())
     }
 
