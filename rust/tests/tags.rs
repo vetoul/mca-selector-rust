@@ -369,6 +369,28 @@ fn check_raw_edit(
 }
 
 #[test]
+fn new_fields_preserve_root_order_list_types_and_adjacent_bits() -> Result<()> {
+    // A named root with an ordered list of compounds, a typed empty list
+    // and a non-canonical NaN payload. Append before the second End.
+    let start =
+        b"\x0a\0\x01R\x09\0\x01z\x0a\0\0\0\x02\x00\x09\0\x01q\x08\0\0\0\0\x05\0\x01f\x7f\xc0\0\x04";
+    let end = b"\x00\x03\0\x01a\0\0\0\x11\x00";
+    let original = [start.as_slice(), end.as_slice()].concat();
+    let added = b"\x08\0\x08\xc0\x80\xed\xa0\xbc\xed\xbc\x8d\0\x02ok\x05\0\x01n\x80\0\0\0";
+    let saved = [start.as_slice(), added.as_slice(), end.as_slice()].concat();
+    check_raw_edit(&original, &saved, |doc| {
+        let new_tag = NewTag {
+            kind: Tag::String,
+            name: "\0🌍",
+            input: "ok",
+        };
+        let row = doc.create_tag("region", &path("z/1"), None, new_tag)?;
+        assert_eq!(row, 0);
+        doc.change_scalar("region", &path("z/1/f"), "-0.0", Some("n"))
+    })
+}
+
+#[test]
 fn scalar_replacement_keeps_the_exact_bytes_around_the_selected_value() -> Result<()> {
     // A named root, typed empty list, duplicate field names in different
     // compounds, signed zero and a NaN with payload bits.
@@ -983,7 +1005,7 @@ fn benchmark_packed_array_edits() -> Result<()> {
 }
 
 #[test]
-#[ignore = "compare edits to existing scalars in a generated 5 MiB record"]
+#[ignore = "compare scalar edits and insertions in a generated 5 MiB record"]
 fn benchmark_scalar_patch() -> Result<()> {
     use fastnbt::{ByteArray, LongArray};
     use std::time::Instant;
@@ -999,9 +1021,11 @@ fn benchmark_scalar_patch() -> Result<()> {
     writer.finish()?;
     let world = World::open(&src)?;
     let base = Document::open(&world, &selection())?;
-    for (key, raw, snbt) in [
-        ("n", "-42", "-42L"),
-        ("label", "new value", "\"new value\""),
+    let parent = path("sections/0");
+    for (key, raw, snbt, insert_type) in [
+        ("n", "-42", "-42L", None),
+        ("label", "new value", "\"new value\"", None),
+        ("added", "-42", "-42L", Some(Tag::Long)),
     ] {
         let field = path(&format!("sections/0/{key}"));
         let mut times = [vec![], vec![]];
@@ -1009,10 +1033,24 @@ fn benchmark_scalar_patch() -> Result<()> {
             let mut pair = [base.clone(), base.clone()];
             for i in [run % 2, 1 - run % 2] {
                 let start = Instant::now();
-                if i == 0 {
-                    pair[i].change("region", &field, Mutation::Set(snbt))?;
-                } else {
-                    pair[i].change_scalar("region", &field, raw, None)?;
+                match (i, insert_type) {
+                    (0, Some(_)) => {
+                        pair[i].change("region", &parent, Mutation::Insert(key, snbt))?
+                    }
+                    (0, None) => pair[i].change("region", &field, Mutation::Set(snbt))?,
+                    (_, Some(kind)) => {
+                        pair[i].create_tag(
+                            "region",
+                            &parent,
+                            None,
+                            NewTag {
+                                kind,
+                                name: key,
+                                input: raw,
+                            },
+                        )?;
+                    }
+                    (_, None) => pair[i].change_scalar("region", &field, raw, None)?,
                 }
                 let elapsed = start.elapsed();
                 if run > 0 {

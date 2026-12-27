@@ -3,7 +3,51 @@
 use super::Walk;
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::Tag;
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
+
+/// Copy unchanged spans directly into the history buffer. The caller validates
+/// the replacement against the decoded tag before publishing this revision.
+pub(crate) fn replace_payload(
+    input: &[u8],
+    span: Range<usize>,
+    payload: &[u8],
+) -> Result<Arc<[u8]>> {
+    if span.len() == payload.len() {
+        let mut bytes = Arc::<[u8]>::from(input);
+        Arc::get_mut(&mut bytes).unwrap()[span].copy_from_slice(payload);
+        return Ok(bytes);
+    }
+    let len = input.len() - span.len() + payload.len();
+    ensure!(len <= crate::region::LIMIT, "edited NBT exceeds 32 MiB");
+    let mut bytes = Arc::<[u8]>::from_iter(std::iter::repeat_n(0, len));
+    let dest = Arc::get_mut(&mut bytes).unwrap();
+    let end = span.start + payload.len();
+    dest[..span.start].copy_from_slice(&input[..span.start]);
+    dest[span.start..end].copy_from_slice(payload);
+    dest[end..].copy_from_slice(&input[span.end..]);
+    Ok(bytes)
+}
+
+/// Compound fields have no count or length prefix on their parent. Insert
+/// before its End tag, preserving sibling order, list headers and root name.
+pub(crate) fn append_field(
+    input: &[u8],
+    parent: &[String],
+    name: &str,
+    value: &fastnbt::Value,
+) -> Result<Arc<[u8]>> {
+    let span = locate(input, parent, Tag::Compound, None)?;
+    let end = span.end - 1;
+    // Let fastnbt handle modified UTF-8, scalar widths and nested payloads.
+    // Strip the anonymous root header and its terminator from this single field.
+    let field = fastnbt::to_bytes(&std::collections::HashMap::from([(name, value)]))?;
+    let (body, root_name) = Walk::new(&field)?;
+    ensure!(
+        root_name.is_empty() && body.bytes.len() > 1 && body.bytes.last() == Some(&0),
+        "invalid field encoding"
+    );
+    replace_payload(input, end..end, &body.bytes[..body.bytes.len() - 1])
+}
 
 pub(crate) fn array_payload(
     input: &[u8],
@@ -124,6 +168,22 @@ impl Target {
 mod tests {
     use super::*;
     use fastnbt::nbt;
+
+    #[test]
+    fn field_insert_rejects_ambiguous_or_incomplete_parent_paths() {
+        let path = ["c".to_string()];
+        let field = fastnbt::Value::Byte(1);
+        let first = b"\x0a\0\0\x0a\0\x01c\0";
+        let mut input = first.to_vec();
+        input.push(0);
+        for end in 0..input.len() {
+            assert!(append_field(&input[..end], &path, "v", &field).is_err());
+        }
+        let duplicate = [&first[..], &first[3..], &[0]].concat();
+        assert!(append_field(&duplicate, &path, "v", &field).is_err());
+        input.push(0);
+        assert!(append_field(&input, &path, "v", &field).is_err());
+    }
 
     #[test]
     fn scalar_lookup_checks_the_entire_record_and_type() -> Result<()> {

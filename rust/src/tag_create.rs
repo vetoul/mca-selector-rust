@@ -74,6 +74,53 @@ impl TagTarget {
 }
 
 impl Document {
+    /// For new fields the value has no imported list declarations. Pasted
+    /// subtrees use the graft path instead so their metadata survives.
+    pub(super) fn add_field(
+        &mut self,
+        layer: &str,
+        parent: &[String],
+        name: &str,
+        build: impl FnOnce() -> Result<Value>,
+    ) -> Result<usize> {
+        ensure!(parent.len() < 96, TagInputError::TooDeep);
+        ensure!(
+            name.len() <= u16::MAX as usize
+                && cesu8::to_java_cesu8(name).len() <= u16::MAX as usize,
+            ScalarError::StringLength
+        );
+        let count = match self.get(layer, parent)?.as_ref() {
+            Value::Compound(fields) => {
+                ensure!(
+                    !name.is_empty() && !fields.contains_key(name),
+                    TagInputError::Name
+                );
+                fields.len()
+            }
+            _ => bail!("select a compound"),
+        };
+        // Defer allocating a potentially large array until the name is valid.
+        let value = build()?;
+        let layer = self.layer_mut(layer)?;
+        let bytes = nbt_wire::append_field(layer.bytes(), parent, name, &value)?;
+        let mut decoded = fastnbt::from_bytes::<Value>(&bytes)?;
+        super::validate(&decoded, 0)?;
+        let Value::Compound(fields) = super::container_mut(&mut decoded, parent)? else {
+            bail!("compound changed type");
+        };
+        ensure!(
+            fields.len() == count + 1
+                && fields
+                    .get(name)
+                    .is_some_and(|v| nbt_wire::same_tags(v, &value)),
+            "new field did not round-trip"
+        );
+        let row = fields.keys().filter(|key| key.as_str() < name).count();
+        layer.bytes = bytes;
+        layer.value = std::sync::Arc::new(decoded);
+        Ok(row)
+    }
+
     /// Determine the available choices once when the picker opens. A typed
     /// empty list has no decoded item to inspect, so consult the wire header.
     pub fn tag_target(&self, layer: &str, parent: &[String]) -> Result<TagTarget> {
@@ -118,16 +165,9 @@ impl Document {
     ) -> Result<usize> {
         ensure!(parent.len() < 96, TagInputError::TooDeep);
         let target = self.tag_target(layer, parent)?;
-        if let Value::Compound(map) = self.get(layer, parent)?.as_ref() {
-            ensure!(
-                !tag.name.is_empty() && !map.contains_key(tag.name),
-                TagInputError::Name
-            );
-            ensure!(
-                tag.name.len() <= u16::MAX as usize
-                    && cesu8::to_java_cesu8(tag.name).len() <= u16::MAX as usize,
-                ScalarError::StringLength
-            );
+        if target.suggested_name.is_some() {
+            ensure!(after.is_none(), "named tags are sorted by key");
+            return self.add_field(layer, parent, tag.name, || target.value(tag));
         }
         let name = tag.name;
         let value = target.value(tag)?;

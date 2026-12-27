@@ -1,7 +1,7 @@
 //! Type-preserving input for the desktop editor. SNBT replacements continue
 //! to use Mutation::Set and can explicitly change a compound field's type.
 use super::*;
-use crate::nbt_wire::{same_tags, scalar_payload};
+use crate::nbt_wire::{replace_payload, same_tags, scalar_payload};
 use fastnbt::Tag;
 
 #[derive(Debug, Clone, Copy)]
@@ -105,6 +105,10 @@ impl Document {
         };
         let value = parse_like(current, text)?;
         if let Some(name) = insert_as {
+            if matches!(self.get(layer, parent)?.as_ref(), Value::Compound(_)) {
+                self.add_field(layer, parent, name, || Ok(value))?;
+                return Ok(());
+            }
             return self.modify(layer, |root| {
                 insert_child(container_mut(root, parent)?, parent, name, || Ok(value))
             });
@@ -128,23 +132,11 @@ impl Document {
 fn patch_scalar(input: &[u8], path: &[String], value: &Value) -> Result<Arc<[u8]>> {
     let replace = |tag, payload: &[u8]| -> Result<Arc<[u8]>> {
         let span = scalar_payload(input, path, tag)?;
-        if span.len() == payload.len() {
-            let mut bytes = Arc::<[u8]>::from(input);
-            Arc::get_mut(&mut bytes).unwrap()[span].copy_from_slice(payload);
-            return Ok(bytes);
-        }
-        ensure!(tag == Tag::String, "numeric width changed");
-        let len = input.len() - span.len() + payload.len();
-        ensure!(len <= crate::region::LIMIT, "edited NBT exceeds 32 MiB");
-        // Bulk slice copies avoid walking the rest of a large record a byte
-        // at a time when a string grows. Allocate the shared buffer directly.
-        let mut bytes = Arc::<[u8]>::from_iter(std::iter::repeat_n(0, len));
-        let dest = Arc::get_mut(&mut bytes).unwrap();
-        let end = span.start + payload.len();
-        dest[..span.start].copy_from_slice(&input[..span.start]);
-        dest[span.start..end].copy_from_slice(payload);
-        dest[end..].copy_from_slice(&input[span.end..]);
-        Ok(bytes)
+        ensure!(
+            tag == Tag::String || span.len() == payload.len(),
+            "numeric width changed"
+        );
+        replace_payload(input, span, payload)
     };
     match value {
         Value::Byte(v) => replace(Tag::Byte, &v.to_be_bytes()),

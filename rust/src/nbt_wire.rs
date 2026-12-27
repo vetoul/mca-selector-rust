@@ -31,7 +31,9 @@ mod identity_patch;
 pub(crate) use identity_patch::{ACTOR_REFERENCES, patch_identities};
 #[path = "tag_payload.rs"]
 mod tag_payload;
-pub(crate) use tag_payload::{array_payload, list_element_type, scalar_payload};
+pub(crate) use tag_payload::{
+    append_field, array_payload, list_element_type, replace_payload, scalar_payload,
+};
 #[path = "reference_table.rs"]
 mod reference_table;
 pub(crate) use reference_table::{ReferenceTable, References};
