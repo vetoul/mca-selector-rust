@@ -202,7 +202,7 @@ public final class ControlTickCheck {
         var packs = ServerPacksSource.createPackRepository(storage);
         var check = new ControlTickCheck();
         var server = MinecraftServer.spin(thread -> {
-            var test = GameTestServer.create(thread, storage, packs, Optional.empty(), false, 8);
+            var test = GameTestServer.create(thread, storage, packs, Optional.of("mca:controls"), false, 8);
             test.addTickable(() -> {
                 try {
                     switch (mode) {

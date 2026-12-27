@@ -5,6 +5,7 @@ The game test server and editor use only disposable copies. No player saves or c
 """
 import argparse
 import hashlib
+import json
 from pathlib import Path
 import shutil
 import tempfile
@@ -30,6 +31,19 @@ def simulate(command, folder, mode, fixture=None, delays=()):
         shutil.copytree(fixture, folder / WORLD)
     elif fixture is not None:
         shutil.copyfile(fixture, folder / "fixture.mca")
+    # The default game test can finish and stop the server while our tick
+    # callback is still waiting. Give it a setup period longer than our
+    # checks. The callback still has to report the exact completion tick.
+    if fixture is None or not fixture.is_dir():
+        pack = folder / WORLD / "datapacks/mca"
+        tests = pack / "data/mca/test_instance"
+        tests.mkdir(parents=True)
+        meta = {"description": "MCA Selector control simulation", "min_format": 129, "max_format": 129}
+        (pack / "pack.mcmeta").write_text(json.dumps({"pack": meta}), encoding="utf-8")
+        test = {"type": "minecraft:function", "function": "minecraft:always_pass",
+                "structure": "minecraft:empty", "environment": "minecraft:default",
+                "setup_ticks": 200, "max_ticks": 1}
+        (tests / "controls.json").write_text(json.dumps(test), encoding="utf-8")
     output = run_client(folder, [*command, mode, *map(str, delays)])
     # The server can shut itself down cleanly before the test finishes.
     end = max(delays) + 6 if delays else 12
