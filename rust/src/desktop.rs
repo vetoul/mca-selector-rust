@@ -28,6 +28,9 @@ mod compact_layout;
 mod coordinates;
 #[path = "dimension_picker.rs"]
 mod dimension_picker;
+#[path = "draft_text.rs"]
+mod draft_text;
+use draft_text::DraftText;
 #[path = "error_details.rs"]
 mod error_details;
 #[path = "field_editor.rs"]
@@ -1025,6 +1028,9 @@ impl Studio {
         self.dispatch(action, win, cx);
     }
     fn dispatch(&mut self, action: Action, win: &mut Window, cx: &mut Context<Self>) {
+        if self.stale_field_action(action) {
+            return;
+        }
         // A button from the last painted frame may outlive the selection.
         if let Action::Job(Command::Image(scale)) = action
             && self
@@ -1044,7 +1050,10 @@ impl Studio {
             self.opening_from = Some(Arc::downgrade(&self.selected));
         }
         // A failed parse keeps the same native caret, selection and text undo stack.
-        if !matches!(action, Action::Rules(rule_builder::Edit::Update)) {
+        if !matches!(
+            action,
+            Action::Rules(rule_builder::Edit::Update) | Action::Fields(field_editor::Edit::Update)
+        ) {
             self.editing = None;
         }
         self.height_picker.preview = None;

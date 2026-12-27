@@ -160,43 +160,8 @@ fn compact_rule_queries_in_every_language() -> anyhow::Result<()> {
     use anyhow::{Result, ensure};
 
     fn click(view: &Entity<Studio>, button: usize, win: &mut Window, cx: &mut App) -> Result<()> {
-        win.draw(cx).clear(cx);
-        let bounds = draft(view.read(cx)).query_buttons.get()[button];
-        ensure!(
-            bounds.size.width >= px(32.)
-                && bounds.size.height >= px(26.)
-                && bounds.left() >= px(0.)
-                && bounds.right() <= px(panel_width())
-                && bounds.top() >= px(0.)
-                && bounds.bottom() <= win.viewport_size().height,
-            "{bounds:?}"
-        );
-        let position = bounds.center();
-        win.dispatch_event(
-            MouseDownEvent {
-                position,
-                button: MouseButton::Left,
-                modifiers: Default::default(),
-                click_count: 1,
-                first_mouse: false,
-            }
-            .to_platform_input(),
-            cx,
-        );
-        win.dispatch_event(
-            MouseUpEvent {
-                position,
-                button: MouseButton::Left,
-                modifiers: Default::default(),
-                click_count: 1,
-            }
-            .to_platform_input(),
-            cx,
-        );
-        win.draw(cx).clear(cx);
-        Ok(())
+        draft_text::click_button(draft(view.read(cx)).query_buttons.clone(), button, win, cx)
     }
-
     compact_layout::compact_async(
         "MCA_SELECTOR_RULE_QUERY_FRAMES",
         async move |cx, handle, output| {

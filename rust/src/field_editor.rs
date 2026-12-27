@@ -12,6 +12,8 @@ const PAGE: usize = 5;
 #[derive(Clone, Copy)]
 pub(super) enum Edit {
     Open,
+    Command,
+    Update,
     Cancel,
     Choose,
     ChooseStatus,
@@ -25,11 +27,12 @@ pub(super) enum Edit {
     Use,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(PartialEq)]
 enum Page {
     Fields,
     Editor,
     Stages,
+    Command(String),
 }
 
 pub(super) struct Draft {
@@ -37,6 +40,8 @@ pub(super) struct Draft {
     selected: usize,
     page: Page,
     pub(super) scroll: ScrollHandle,
+    #[cfg(test)]
+    command_buttons: Rc<Cell<[Bounds<Pixels>; 2]>>,
 }
 
 impl Draft {
@@ -51,6 +56,8 @@ impl Draft {
             rows,
             selected: 0,
             scroll: ScrollHandle::default(),
+            #[cfg(test)]
+            command_buttons: Default::default(),
         })
     }
 
@@ -60,6 +67,42 @@ impl Draft {
 
     pub(super) fn editing_value(&self) -> bool {
         self.page == Page::Editor && !self.rows.is_empty()
+    }
+
+    pub(super) fn command(&self) -> Option<&String> {
+        match &self.page {
+            Page::Command(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    pub(super) fn command_mut(&mut self) -> Option<&mut String> {
+        match &mut self.page {
+            Page::Command(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    fn update_rows(&mut self, force: bool) -> anyhow::Result<()> {
+        let Some(text) = self.command() else {
+            return Ok(());
+        };
+        let rows = Row::from_command(text, force)?;
+        // Follow the same occurrence if other rows moved or were inserted.
+        let active = self.rows[self.selected].field;
+        let occurrence = self.rows[..self.selected]
+            .iter()
+            .filter(|r| r.field == active)
+            .count();
+        self.selected = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.field == active)
+            .nth(occurrence)
+            .map_or_else(|| self.selected.min(rows.len() - 1), |(i, _)| i);
+        self.rows = rows;
+        self.page = Page::Editor;
+        Ok(())
     }
 
     pub(super) fn value(&self) -> &String {
@@ -244,7 +287,7 @@ impl Draft {
             ))
             .child(studio.entry(cx, Field::ChangeValue))
             .child(actions);
-        div()
+        let header = div()
             .flex()
             .flex_col()
             .gap_2()
@@ -255,6 +298,21 @@ impl Draft {
                     .child(div().flex_1())
                     .child(command(cx, "Cancel", Edit::Cancel, false)),
             )
+            .child(DraftText::Fields.link(None, cx));
+        #[cfg(test)]
+        let header = {
+            let bounds = self.command_buttons.clone();
+            header.on_children_prepainted(move |items, _, _| {
+                if let [_, link] = items.as_slice() {
+                    bounds.set([*link, Bounds::default()]);
+                }
+            })
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(header)
             .child(items)
             .when(self.rows.len() > PAGE, |d| {
                 d.child(
@@ -317,6 +375,15 @@ impl Draft {
             }
             Page::Stages => ("change-stages", Target::Change.stages(self.value(), cx)),
             Page::Editor => ("change-editor", self.editor(studio, cx)),
+            Page::Command(_) => (
+                "change-command",
+                DraftText::Fields.panel(
+                    studio,
+                    cx,
+                    #[cfg(test)]
+                    self.command_buttons.clone(),
+                ),
+            ),
         };
         div()
             .id(id)
@@ -328,6 +395,9 @@ impl Draft {
             .bg(rgb(PANEL))
             .border_r_1()
             .border_color(rgb(EDGE))
+            .when(self.command().is_some(), |d| {
+                d.on_drop(|_: &ExternalPaths, _, cx| cx.stop_propagation())
+            })
             .p_4()
             .child(panel)
             .into_any_element()
@@ -344,6 +414,20 @@ fn command(
 }
 
 impl Studio {
+    // Ignore events from a previous layout before they can blur the active
+    // input or clear its undo history. A draft command owns the entire panel.
+    pub(super) fn stale_field_action(&self, action: Action) -> bool {
+        let draft = self.changes.as_ref();
+        let in_command = draft.and_then(Draft::command).is_some();
+        match action {
+            Action::Fields(Edit::Update) | Action::Edit(Field::DraftCommand) => !in_command,
+            Action::Fields(Edit::Back | Edit::Command) => false,
+            Action::Fields(_) => in_command,
+            Action::Edit(Field::ChangeValue) => !draft.is_some_and(Draft::editing_value),
+            _ => false,
+        }
+    }
+
     pub(super) fn fields(&mut self, edit: Edit) {
         let result = self.edit_fields(edit);
         match result {
@@ -353,7 +437,19 @@ impl Studio {
             }
             Err(error) => {
                 self.error = true;
-                if matches!(edit, Edit::Open)
+                if matches!(edit, Edit::Update) {
+                    if self
+                        .editing
+                        .as_ref()
+                        .is_none_or(|e| e.field != Field::DraftCommand)
+                    {
+                        self.edit(Field::DraftCommand);
+                    }
+                    if let Some(issue) = error.downcast_ref::<InvalidAssignment>() {
+                        self.highlight_assignment(issue.span.clone());
+                    }
+                    self.status = error_details::job_error(&error);
+                } else if matches!(edit, Edit::Open)
                     && let Some(issue) = error.downcast_ref::<InvalidAssignment>()
                 {
                     self.correct_assignment(issue.span.clone());
@@ -399,7 +495,31 @@ impl Studio {
     }
 
     fn edit_fields(&mut self, edit: Edit) -> anyhow::Result<()> {
+        if let Some(draft) = &mut self.changes
+            && draft.command().is_some()
+        {
+            match edit {
+                Edit::Command => self.edit(Field::DraftCommand),
+                Edit::Back => {
+                    draft.page = Page::Editor;
+                    self.editing = None;
+                }
+                Edit::Update => {
+                    draft.update_rows(self.tools.force)?;
+                    self.editing = None;
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
         match edit {
+            Edit::Command => {
+                if let Some(draft) = self.changes.as_mut().filter(|d| d.editing_value()) {
+                    draft.page = Page::Command(Row::editor_source(&draft.rows)?);
+                    self.edit(Field::DraftCommand);
+                }
+            }
+            Edit::Update => {}
             Edit::Open => self.changes = Some(Draft::open(&self.tools.fields)?),
             Edit::Cancel => self.changes = None,
             Edit::UseCurrent => {
@@ -443,6 +563,10 @@ impl Studio {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "field_command_tests.rs"]
+mod command_tests;
 
 #[cfg(test)]
 mod tests {

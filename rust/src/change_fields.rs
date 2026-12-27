@@ -270,7 +270,30 @@ impl Row {
             .collect()
     }
 
-    pub fn command(rows: &[Self], force: bool) -> Result<String> {
+    /// Accept text into the row editor only if it can be represented and
+    /// applied with the current settings. Diagnostics refer to the input,
+    /// which may use different spacing, casing or quotes from the output.
+    pub fn from_command(input: &str, force: bool) -> Result<Vec<Self>> {
+        ensure!(input.len() <= 65536, "Field command exceeds 64 KiB");
+        let rows = Self::parse(input)?;
+        if let Err(error) = Self::command(&rows, force) {
+            if let Some(&InvalidRow(i)) = error.downcast_ref::<InvalidRow>()
+                && let Some(clause) = split(input, ',')?.get(i)
+            {
+                return Err(error.context(InvalidAssignment::locate(input, i, clause)));
+            }
+            return Err(error);
+        }
+        Ok(rows)
+    }
+
+    /// A row can still be incomplete when switching to the text editor.
+    /// Check that it stays one assignment and defer validation to submission.
+    pub fn editor_source(rows: &[Self]) -> Result<String> {
+        Self::serialize(rows, true)
+    }
+
+    fn serialize(rows: &[Self], allow_incomplete: bool) -> Result<String> {
         ensure!(!rows.is_empty(), "Add a field first");
         let mut out = String::new();
         ensure!(
@@ -279,7 +302,7 @@ impl Row {
         );
         for (index, row) in rows.iter().enumerate() {
             let name = row.field.name;
-            if row.value.trim().is_empty() {
+            if !allow_incomplete && row.value.trim().is_empty() {
                 return Err(anyhow::anyhow!("Enter a value for {name}")).context(InvalidRow(index));
             }
             if !out.is_empty() {
@@ -298,6 +321,11 @@ impl Row {
                 .context(InvalidRow(index));
             }
         }
+        Ok(out)
+    }
+
+    pub fn command(rows: &[Self], force: bool) -> Result<String> {
+        let out = Self::serialize(rows, false)?;
         let mut location = None;
         if let Err(error) = Changes::parse_located(&out, force, &mut location) {
             return Err(match location {
@@ -312,6 +340,29 @@ impl Row {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn combined_drafts_keep_quotes_and_report_the_original_utf8_span() -> Result<()> {
+        let source = r#"Custom="region.putString(\"Key\", \"雪, a=b\")",DeleteSections="-4:-2,6",LastUpdate="#;
+        let rows = Row::parse(source)?;
+        assert_eq!(Row::editor_source(&rows)?, source);
+        assert!(Row::command(&rows, false).is_err());
+        let text = format!("{source}  bad");
+        let error = Row::from_command(&text, false).unwrap_err();
+        let issue = error.downcast_ref::<InvalidAssignment>().unwrap();
+        assert_eq!((issue.index, &text[issue.span.clone()]), (2, "bad"));
+        let fixed = format!("{source}  47");
+        let parsed = Row::from_command(&fixed, false)?;
+        assert_eq!(&parsed[..2], &rows[..2]);
+        assert_eq!(parsed[2].value, "47");
+        let repeated = Row::from_command("LastUpdate=1,LastUpdate=2", false)?;
+        assert_eq!(Row::command(&repeated, false)?, "LastUpdate=1,LastUpdate=2");
+        assert!(
+            Row::from_command("ReplaceBlocks=stone=dirt,ReplaceBlocks=sand=glass", false).is_err()
+        );
+        assert!(Row::from_command("Script: return true", false).is_err());
+        Ok(())
+    }
 
     #[test]
     fn every_field_example_round_trips_through_the_change_parser() -> Result<()> {

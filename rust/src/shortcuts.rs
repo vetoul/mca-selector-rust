@@ -21,8 +21,8 @@ impl Studio {
         if field == Field::Changes
             && let Some(draft) = &self.changes
         {
-            if draft.editing_value() {
-                self.edit(Field::ChangeValue);
+            if draft.editing_value() || draft.command().is_some() {
+                self.fields(field_editor::Edit::Command);
             }
             return;
         }

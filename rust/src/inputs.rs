@@ -23,6 +23,7 @@ pub(super) enum Field {
     Find(field_search::Target),
     Changes,
     ChangeValue,
+    DraftCommand,
     Sections,
     Name,
     Value,
@@ -47,7 +48,12 @@ impl Field {
     fn multiline(self) -> bool {
         matches!(
             self,
-            Self::Query | Self::RuleQuery | Self::Changes | Self::ChangeValue | Self::OverlayData
+            Self::Query
+                | Self::RuleQuery
+                | Self::Changes
+                | Self::ChangeValue
+                | Self::DraftCommand
+                | Self::OverlayData
         )
     }
 }
@@ -76,6 +82,11 @@ impl Studio {
             Field::Query => &mut self.filter.query,
             Field::Radius => &mut self.filter.radius,
             Field::Changes => &mut self.tools.fields,
+            Field::DraftCommand => self
+                .changes
+                .as_mut()
+                .and_then(field_editor::Draft::command_mut)
+                .expect("open field command"),
             Field::ChangeValue => self
                 .changes
                 .as_mut()
@@ -112,6 +123,23 @@ impl Studio {
                 draft.finish_value();
             }
             Field::RuleQuery if self.builder.as_ref().is_none_or(|b| b.query.is_none()) => return,
+            Field::ChangeValue
+                if !self
+                    .changes
+                    .as_ref()
+                    .is_some_and(field_editor::Draft::editing_value) =>
+            {
+                return;
+            }
+            Field::DraftCommand
+                if self
+                    .changes
+                    .as_ref()
+                    .and_then(field_editor::Draft::command)
+                    .is_none() =>
+            {
+                return;
+            }
             _ => {}
         }
         if field == Field::Height {
@@ -133,6 +161,10 @@ impl Studio {
     /// Used only for a synchronous validation of the current command.
     pub(super) fn correct_assignment(&mut self, span: std::ops::Range<usize>) {
         self.edit(Field::Changes);
+        self.highlight_assignment(span);
+    }
+
+    pub(super) fn highlight_assignment(&mut self, span: std::ops::Range<usize>) {
         if let Some(edit) = &mut self.editing {
             edit.buffer.caret = Caret::select(span);
         }
@@ -197,6 +229,13 @@ impl Studio {
             ),
             Field::Radius => ("radius", &self.filter.radius),
             Field::Changes => ("fields", &self.tools.fields),
+            Field::DraftCommand => (
+                "field-command",
+                self.changes
+                    .as_ref()
+                    .and_then(field_editor::Draft::command)
+                    .expect("open field command"),
+            ),
             Field::ChangeValue => (
                 "change-value",
                 self.changes.as_ref().expect("open field editor").value(),
@@ -365,6 +404,10 @@ impl Studio {
                 self.editing = Some(edit);
                 self.act(Action::Rules(rule_builder::Edit::Update), win, cx);
             }
+            Field::DraftCommand => {
+                self.editing = Some(edit);
+                self.act(Action::Fields(field_editor::Edit::Update), win, cx);
+            }
             Field::Changes => {
                 self.act(Action::Job(Command::Change(ChangeScope::Selected)), win, cx)
             }
@@ -440,6 +483,16 @@ impl Studio {
         if edit.field == Field::RuleQuery && k.key == "escape" {
             cx.stop_propagation();
             self.act(Action::Rules(rule_builder::Edit::Back), win, cx);
+            return;
+        }
+        if edit.field == Field::ChangeValue && ctrl && !shift && k.key == "n" {
+            cx.stop_propagation();
+            self.act(Action::Fields(field_editor::Edit::Command), win, cx);
+            return;
+        }
+        if edit.field == Field::DraftCommand && k.key == "escape" {
+            cx.stop_propagation();
+            self.act(Action::Fields(field_editor::Edit::Back), win, cx);
             return;
         }
         if let Some(editor) = &self.inspector {
