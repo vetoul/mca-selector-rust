@@ -19,6 +19,7 @@ pub(super) enum Field {
     Query,
     Radius,
     RuleValue,
+    Find(field_search::Target),
     Changes,
     ChangeValue,
     Sections,
@@ -64,6 +65,7 @@ pub(super) struct Editing {
 impl Studio {
     fn text(&mut self, kind: Field) -> &mut String {
         match kind {
+            Field::Find(target) => &mut self.field_search[target as usize].text,
             Field::RuleValue => self.builder.as_mut().expect("open rule editor").value_mut(),
             Field::Query => &mut self.filter.query,
             Field::Radius => &mut self.filter.radius,
@@ -163,6 +165,7 @@ impl Studio {
 
     fn field_value(&self, kind: Field) -> (&'static str, &String) {
         match kind {
+            Field::Find(target) => ("field-search", &self.field_search[target as usize].text),
             Field::RuleValue => (
                 "rule-value",
                 self.builder.as_ref().expect("open rule editor").value(),
@@ -291,6 +294,9 @@ impl Studio {
                 tr("Input exceeds {max} characters").replace("{max}", &formatted(max as u64));
             self.error = true;
         } else {
+            if let Some(Field::Find(target)) = self.editing.as_ref().map(|edit| edit.field) {
+                self.refresh_fields(target);
+            }
             win.notify_text_input_changed(&self.focus);
         }
         cx.notify();
@@ -298,6 +304,13 @@ impl Studio {
 
     fn submit(&mut self, mut edit: Editing, win: &mut Window, cx: &mut Context<Self>) {
         match edit.field {
+            Field::Find(target) => {
+                if let Some(action) = self.field_search[target as usize].selected(target) {
+                    self.act(action, win, cx);
+                } else {
+                    self.editing = Some(edit);
+                }
+            }
             Field::Height => {
                 if let Some(y) = self.height_picker.parsed() {
                     self.act(Action::Height(y - self.height), win, cx);
@@ -364,6 +377,14 @@ impl Studio {
         // Native composition owns Enter, Escape and navigation until committed.
         if edit.buffer.marked.is_some() {
             self.editing = Some(edit);
+            return;
+        }
+        if let Field::Find(target) = edit.field
+            && matches!(k.key.as_str(), "up" | "down" | "escape")
+        {
+            self.editing = Some(edit);
+            cx.stop_propagation();
+            self.field_key(target, &k.key, win, cx);
             return;
         }
         let ctrl = k.modifiers.control && !k.modifiers.alt;

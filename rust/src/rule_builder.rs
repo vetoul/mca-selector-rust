@@ -103,6 +103,13 @@ impl Builder {
         node
     }
 
+    pub(super) fn replacing(&self) -> Option<&'static str> {
+        match (self.picker, self.node(&self.path)) {
+            (Some(Pick::Replace), Rule::Check(field, ..)) => Some(field.name),
+            _ => None,
+        }
+    }
+
     pub(super) fn value(&self) -> &String {
         let Rule::Check(_, _, value) = self.node(&self.path) else {
             unreachable!("only conditions have a text input")
@@ -274,7 +281,12 @@ impl Studio {
                     self.run_filter(filter_panel::Purpose::Select);
                 }
             }
-            _ => builder.edit(edit)?,
+            _ => {
+                builder.edit(edit)?;
+                if matches!(builder.picker, Some(Pick::And | Pick::Or | Pick::Replace)) {
+                    self.find_field(field_search::Target::Filter);
+                }
+            }
         }
         Ok(())
     }
@@ -290,43 +302,6 @@ fn command(
 }
 
 impl Builder {
-    fn fields(&self, cx: &mut Context<Studio>) -> Div {
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                row()
-                    .child(label("Choose field"))
-                    .child(div().flex_1())
-                    .child(command(cx, "Back", Edit::Back, false)),
-            )
-            .children(FIELDS.chunks(2).enumerate().map(|(i, pair)| {
-                row()
-                    .gap_1()
-                    .children(pair.iter().enumerate().map(|(j, field)| {
-                        let index = i * 2 + j;
-                        div()
-                            .id(("filter-field", index))
-                            .flex_1()
-                            .min_w_0()
-                            .px_1()
-                            .py_2()
-                            .rounded_md()
-                            .bg(rgb(0x273443))
-                            .text_size(px(12.))
-                            .text_center()
-                            .truncate()
-                            .cursor_pointer()
-                            .hover(|d| d.bg(rgb(0x35475b)))
-                            .child(field.name)
-                            .on_click(cx.listener(move |studio, _, win, cx| {
-                                studio.act(Action::Rules(Edit::Field(index)), win, cx)
-                            }))
-                    }))
-            }))
-    }
-
     fn editor(&self, studio: &Studio, cx: &mut Context<Studio>) -> Div {
         let rows = self.rows();
         let selected = self.node(&self.path);
@@ -485,17 +460,21 @@ impl Builder {
             )
     }
 
-    pub(super) fn panel(
-        &self,
-        studio: &Studio,
-        cx: &mut Context<Studio>,
-    ) -> impl IntoElement + use<> {
+    pub(super) fn panel(&self, studio: &Studio, cx: &mut Context<Studio>) -> AnyElement {
+        let (id, panel) = match self.picker {
+            Some(Pick::Stage) => (
+                "rule-stages",
+                Target::Filter.stages(self.status_value().unwrap_or_default(), cx),
+            ),
+            Some(_) => {
+                return studio
+                    .field_picker(field_search::Target::Filter, Action::Rules(Edit::Back), cx)
+                    .into_any_element();
+            }
+            None => ("rule-panel", self.editor(studio, cx)),
+        };
         div()
-            .id(if self.picker.is_some() {
-                "rule-picker"
-            } else {
-                "rule-panel"
-            })
+            .id(id)
             .overflow_y_scroll()
             .h_full()
             .w(px(panel_width()))
@@ -504,13 +483,8 @@ impl Builder {
             .border_r_1()
             .border_color(rgb(EDGE))
             .p_4()
-            .child(if self.picker == Some(Pick::Stage) {
-                Target::Filter.stages(self.status_value().unwrap_or_default(), cx)
-            } else if self.picker.is_some() {
-                self.fields(cx)
-            } else {
-                self.editor(studio, cx)
-            })
+            .child(panel)
+            .into_any_element()
     }
 }
 

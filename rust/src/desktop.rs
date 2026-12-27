@@ -34,6 +34,8 @@ mod error_details;
 mod field_editor;
 #[path = "field_preview.rs"]
 mod field_preview;
+#[path = "field_search.rs"]
+mod field_search;
 #[path = "filter_panel.rs"]
 mod filter_panel;
 #[path = "height_control.rs"]
@@ -387,6 +389,7 @@ struct Studio {
     hover: Option<(i32, i32)>,
     filter: filter_panel::Filter,
     builder: Option<rule_builder::Builder>,
+    field_search: [field_search::Search; 2],
     changes: Option<field_editor::Draft>,
     field_preview: field_preview::Preview,
     placement: Option<placement_preview::Preview>,
@@ -513,6 +516,7 @@ impl Studio {
             hover: None,
             filter: Default::default(),
             builder: None,
+            field_search: Default::default(),
             changes: None,
             field_preview: Default::default(),
             placement: None,
@@ -1081,6 +1085,9 @@ impl Studio {
                 if !self.busy {
                     self.sidebar = Sidebar::Main;
                     ui_language::set(i);
+                    for target in [field_search::Target::Filter, field_search::Target::Change] {
+                        self.refresh_fields(target);
+                    }
                     let lang = &crate::language::LANGUAGES[i];
                     self.start("Saving language…", move || {
                         preferences::Defaults::save_language(lang.code)?;

@@ -54,6 +54,10 @@ impl Draft {
         })
     }
 
+    pub(super) fn contains(&self, id: &str) -> bool {
+        self.rows.iter().any(|row| row.field.name == id)
+    }
+
     pub(super) fn editing_value(&self) -> bool {
         self.page == Page::Editor && !self.rows.is_empty()
     }
@@ -131,43 +135,6 @@ impl Draft {
             _ => {}
         }
         Ok(())
-    }
-
-    fn picker(&self, cx: &mut Context<Studio>) -> Div {
-        let back = self.escape();
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                row()
-                    .flex_wrap()
-                    .child(label("Choose field"))
-                    .child(div().flex_1())
-                    .child(command(
-                        cx,
-                        if self.rows.is_empty() {
-                            "Cancel"
-                        } else {
-                            "Back"
-                        },
-                        back,
-                        false,
-                    )),
-            )
-            .child(
-                row()
-                    .gap_1()
-                    .flex_wrap()
-                    .children(FIELDS.iter().enumerate().map(|(i, field)| {
-                        command(
-                            cx,
-                            field.name,
-                            Edit::Add(i),
-                            self.rows.iter().any(|r| r.field == *field),
-                        )
-                    })),
-            )
     }
 
     fn editor(&self, studio: &Studio, cx: &mut Context<Studio>) -> Div {
@@ -337,17 +304,22 @@ impl Draft {
             .child(studio.reveal_input(value, Field::ChangeValue, &self.scroll))
     }
 
-    pub(super) fn panel(
-        &self,
-        studio: &Studio,
-        cx: &mut Context<Studio>,
-    ) -> impl IntoElement + use<> {
+    pub(super) fn panel(&self, studio: &Studio, cx: &mut Context<Studio>) -> AnyElement {
+        let (id, panel) = match self.page {
+            Page::Fields => {
+                return studio
+                    .field_picker(
+                        field_search::Target::Change,
+                        Action::Fields(self.escape()),
+                        cx,
+                    )
+                    .into_any_element();
+            }
+            Page::Stages => ("change-stages", Target::Change.stages(self.value(), cx)),
+            Page::Editor => ("change-editor", self.editor(studio, cx)),
+        };
         div()
-            .id(match self.page {
-                Page::Fields => "change-picker",
-                Page::Stages => "change-stages",
-                Page::Editor => "change-editor",
-            })
+            .id(id)
             .overflow_y_scroll()
             .when(self.page == Page::Editor, |d| d.track_scroll(&self.scroll))
             .h_full()
@@ -357,11 +329,8 @@ impl Draft {
             .border_r_1()
             .border_color(rgb(EDGE))
             .p_4()
-            .child(match self.page {
-                Page::Fields => self.picker(cx),
-                Page::Stages => Target::Change.stages(self.value(), cx),
-                Page::Editor => self.editor(studio, cx),
-            })
+            .child(panel)
+            .into_any_element()
     }
 }
 
@@ -463,6 +432,13 @@ impl Studio {
                     draft.edit(edit)?;
                 }
             }
+        }
+        if self
+            .changes
+            .as_ref()
+            .is_some_and(|draft| draft.page == Page::Fields)
+        {
+            self.find_field(field_search::Target::Change);
         }
         Ok(())
     }
