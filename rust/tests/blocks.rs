@@ -12,6 +12,8 @@ use std::{fs, path::Path};
 
 #[path = "blocks/command_modes.rs"]
 mod command_modes;
+#[path = "blocks/legacy_heights.rs"]
+mod legacy_heights;
 
 fn store(src: &Path, layer: &str, root: Value) -> Result<()> {
     let dir = src.join(layer);

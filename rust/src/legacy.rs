@@ -657,14 +657,26 @@ fn heights(body: &Tags, average: bool) -> Result<Option<[i32; 256]>> {
     let Some(Value::List(sections)) = body.get("Sections") else {
         return Ok(None);
     };
+    ensure!(
+        !body.contains_key("sections"),
+        "multiple terrain section lists"
+    );
     let mut out = [0; 256];
     let mut present = false;
+    let mut has_palette = false;
     let mut levels: [Option<Section<'_>>; 16] = std::array::from_fn(|_| None);
     for section in sections {
         let Value::Compound(tags) = section else {
             bail!("invalid section")
         };
         let Some(data) = Section::read(tags)? else {
+            ensure!(
+                !tags.contains_key("Data") && !tags.contains_key("Add"),
+                "block metadata without numeric blocks"
+            );
+            has_palette |= tags.contains_key("Palette")
+                || tags.contains_key("BlockStates")
+                || tags.contains_key("block_states");
             continue;
         };
         present = true;
@@ -683,6 +695,7 @@ fn heights(body: &Tags, average: bool) -> Result<Option<[i32; 256]>> {
     if !present {
         return Ok(None);
     }
+    ensure!(!has_palette, "mixed section layouts");
     let transparent = (!average).then(|| &REGISTRY.transparent);
     let mut remaining = out.len();
     for (y, section) in levels.into_iter().enumerate().rev() {

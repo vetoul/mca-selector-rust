@@ -197,9 +197,9 @@ impl StoredMaps {
                     Self::Runtime
                 }
             }
-            None if (1484..2834).contains(&version)
+            None if version < 2834
                 && matches!(tags.get("HeightMap"), Some(Value::IntArray(_)))
-                && tags.contains_key("Sections") =>
+                && matches!(tags.get("Sections"), Some(Value::List(_))) =>
             {
                 Self::LegacyArray
             }
@@ -448,17 +448,6 @@ fn rebuild(tags: &mut Tags, span: Span, explicit: bool) -> Result<bool> {
     if let Some(changed) = crate::legacy::repair(tags)? {
         return Ok(changed);
     }
-    let Some(column) = TABLE
-        .versions
-        .partition_point(|&v| v <= version)
-        .checked_sub(1)
-    else {
-        ensure!(
-            !explicit,
-            "FixHeightmaps requires a flattened chunk from 18w19a or later"
-        );
-        return Ok(false);
-    };
     if span.stored.awaiting_generation(tags, version) {
         ensure!(
             matches!(tags.get("Heightmaps"), None | Some(Value::Compound(_))),
@@ -466,23 +455,54 @@ fn rebuild(tags: &mut Tags, span: Span, explicit: bool) -> Result<bool> {
         );
         return Ok(false);
     }
-    let sections = sections(tags)?;
-    if sections.is_empty() && !tags.contains_key("Heightmaps") && !span.inferred {
-        return Ok(false);
-    }
-    if span.stored == StoredMaps::LegacyArray && !span.inferred {
+    // Before 18w19a both numeric terrain and early palettes used one array.
+    // Later chunks may retain it during upgrade. Deleting the last section
+    // invalidates that array but leaves an empty list, meaning all air.
+    let single = span.stored == StoredMaps::LegacyArray
+        || (version < 1484 && tags.contains_key("Sections") && !tags.contains_key("Heightmaps"));
+    if single && !span.inferred {
+        ensure!(
+            matches!(tags.get("Sections"), Some(Value::List(_))),
+            "missing legacy section list"
+        );
+        let sections = sections(tags)?;
+        ensure!(
+            version >= 1451 || sections.is_empty(),
+            "unexpected palette before 17w47a"
+        );
         ensure!(
             sections.iter().all(|(y, _)| (0..16).contains(y)),
             "invalid legacy section height"
         );
         let [tops] = scan::<1>(&sections, 1, |state| {
             let id = name(state).context("missing block ID")?;
+            if matches!(
+                id,
+                "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
+            ) {
+                return Ok(0);
+            }
             Ok(crate::legacy::opaque(id).map_or(UNKNOWN, u8::from))
         })?;
         return Ok(crate::legacy::store_heights(
             tags,
             tops.map(|top| top.map_or(0, |y| y + 1)),
         ));
+    }
+    let Some(column) = TABLE
+        .versions
+        .partition_point(|&v| v <= version)
+        .checked_sub(1)
+    else {
+        ensure!(
+            !explicit,
+            "FixHeightmaps requires legacy Sections or a chunk from 18w19a or later"
+        );
+        return Ok(false);
+    };
+    let sections = sections(tags)?;
+    if sections.is_empty() && !tags.contains_key("Heightmaps") && !span.inferred {
+        return Ok(false);
     }
     let min = span.min;
     // PostProcessing in a modern chunk covers even missing upper air
