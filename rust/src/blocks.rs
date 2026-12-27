@@ -206,7 +206,12 @@ struct NumericRules {
     states: Vec<Option<NumericRule>>,
     by_name: HashMap<&'static str, NumericRule>,
     source_ids: Box<[u8]>,
-    direct: Option<Box<[DirectEdit]>>,
+    direct: Option<DirectTable>,
+}
+
+enum DirectTable {
+    Plain(Box<[u16; 4096]>),
+    WithProperties(Box<[DirectEdit]>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -221,8 +226,8 @@ impl NumericRules {
     // Compile simple material changes once. Keep the general path for
     // rules that need a neighbor or a block entity. One reserved encoding
     // must not slow down all valid placements of the same block.
-    fn direct_states(states: &[Option<NumericRule>]) -> Option<Box<[DirectEdit]>> {
-        states
+    fn direct_states(states: &[Option<NumericRule>]) -> Option<DirectTable> {
+        let edits: Box<[DirectEdit]> = states
             .iter()
             .enumerate()
             .map(|(source, rule)| {
@@ -255,7 +260,21 @@ impl NumericRules {
                     DirectEdit::Replace(next)
                 })
             })
-            .collect()
+            .collect::<Option<_>>()?;
+        if edits.iter().any(|entry| {
+            matches!(
+                entry,
+                DirectEdit::RetainEntity(_) | DirectEdit::CheckProperties
+            )
+        }) {
+            return Some(DirectTable::WithProperties(edits));
+        }
+        Some(DirectTable::Plain(Box::new(std::array::from_fn(
+            |i| match edits[i] {
+                DirectEdit::Replace(next) => next,
+                _ => i as u16,
+            },
+        ))))
     }
 
     /// A missing low byte rules out every metadata value, including tall
@@ -368,7 +387,72 @@ struct Pending {
     size: usize,
 }
 
+// Section::read validated the arrays. Each byte carries two adjacent blocks'
+// metadata. Read both states before writing either, including overlapping
+// swaps. The high ID nibble belongs to the modded block and stays untouched.
+fn rewrite_pairs(tags: &mut Tags, states: &[u16; 4096]) -> [u64; 64] {
+    let [
+        Some(Value::ByteArray(ids)),
+        Some(Value::ByteArray(data)),
+        add,
+    ] = tags.get_disjoint_mut(["Blocks", "Data", "Add"])
+    else {
+        unreachable!("validated numeric section")
+    };
+    let add = match add {
+        Some(Value::ByteArray(bytes)) => Some(bytes),
+        _ => None,
+    };
+    let mut mask = [0u64; 64];
+    for (i, ([a, b], bits)) in ids
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(data.iter_mut())
+        .enumerate()
+    {
+        let byte = *bits as u8;
+        let left = u16::from(*a as u8) << 4 | u16::from(byte & 15);
+        let right = u16::from(*b as u8) << 4 | u16::from(byte >> 4);
+        let high = add.as_ref().map_or(0, |bytes| bytes[i] as u8);
+        let next_left = if high & 0x0f == 0 {
+            states[left as usize]
+        } else {
+            left
+        };
+        let next_right = if high & 0xf0 == 0 {
+            states[right as usize]
+        } else {
+            right
+        };
+        let changed = u64::from(next_left != left) | (u64::from(next_right != right) << 1);
+        if changed != 0 {
+            *a = (next_left >> 4) as i8;
+            *b = (next_right >> 4) as i8;
+            *bits = ((next_left & 15) | (next_right << 4)) as i8;
+            mask[i / 32] |= changed << (2 * (i % 32));
+        }
+    }
+    mask
+}
+
 impl Pending {
+    fn record_numeric(
+        &mut self,
+        y: i32,
+        mask: [u64; 64],
+        sites: Option<&mut Affected>,
+    ) -> Result<()> {
+        ensure!(
+            self.affected.0.insert(y, mask).is_none(),
+            "duplicate section Y"
+        );
+        if let Some(sites) = sites {
+            sites.0.insert(y, mask);
+        }
+        Ok(())
+    }
+
     fn insert(&mut self, template: &(Tags, usize), chunk: Point, y: i32, i: usize) -> Result<()> {
         self.size += template.1;
         ensure!(
@@ -474,10 +558,21 @@ impl Replacements {
             return Ok(());
         }
         work.control_ticks.numeric(y, &section, rules);
-        let direct = rules
+        let direct = match rules
             .direct
-            .as_deref()
-            .filter(|_| !work.tiles.in_section(section.blocks));
+            .as_ref()
+            .filter(|_| !work.tiles.in_section(section.blocks))
+        {
+            Some(DirectTable::Plain(states)) => {
+                let mask = rewrite_pairs(t, states);
+                if mask.iter().any(|&word| word != 0) {
+                    work.record_numeric(y, mask, sites)?;
+                }
+                return Ok(());
+            }
+            Some(DirectTable::WithProperties(edits)) => Some(edits),
+            None => None,
+        };
         let mut changes = None;
         let mut mask = [0u64; 64];
         let mut preserve_entities = [0u64; 64];
@@ -602,13 +697,7 @@ impl Replacements {
             }
         }
         if mask.iter().any(|&word| word != 0) {
-            if let Some(sites) = sites {
-                sites.0.insert(y, mask);
-            }
-            ensure!(
-                work.affected.0.insert(y, mask).is_none(),
-                "duplicate section Y"
-            );
+            work.record_numeric(y, mask, sites)?;
             if preserve_entities.iter().any(|&word| word != 0) {
                 work.preserve_entities.0.insert(y, preserve_entities);
             }
@@ -1113,47 +1202,59 @@ mod tests {
         let bits = [0x10u8, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe]
             .map(|pair| pair as i8)
             .repeat(256);
-        let mut edit = Replacements::parse(
-            "stone=dirt,dirt=stone,log=birch_log,oak_stairs=brick_stairs,\
-             red_wool=blue_wool,blue_wool=red_wool,flowing_water=lava,\
-             portal=nether_portal,stone_button=wooden_button,\
-             repeater={Name:repeater,Properties:{delay:'3'}},\
-             vine={Name:vine,Properties:{west:'true'}},\
-             redstone_lamp={Name:redstone_lamp,Properties:{lit:'false'}}",
-        )?;
-        assert!(edit.numeric_rules()?.direct.is_some());
-        let check = |edit: &Replacements| -> Result<Vec<_>> {
-            let mut results = Vec::new();
-            for add in [0, 0x01, 0x10] {
-                let Value::Compound(mut section) = nbt!({
-                    "Y":3i8, "Blocks":fastnbt::ByteArray::new(ids.clone()),
-                    "Data":fastnbt::ByteArray::new(bits.clone())
-                }) else {
-                    unreachable!()
-                };
-                if add != 0 {
-                    section.insert(
-                        "Add".into(),
-                        Value::ByteArray(fastnbt::ByteArray::new(vec![add; 2048])),
-                    );
-                }
-                let mut pending = Pending::default();
-                edit.numeric_section(&mut section, 1343, (0, 0), &mut pending, None)?;
-                assert!(!pending.affected.0.is_empty());
-                results.push((section, pending.affected.0, pending.preserve_entities.0));
+        let plain = "stone=dirt,dirt=stone,log=birch_log,oak_stairs=brick_stairs,\
+                     red_wool=blue_wool,blue_wool=red_wool,flowing_water=lava,\
+                     portal=nether_portal,stone_button=wooden_button,\
+                     cobblestone={Name:rail,Properties:{shape:north_east}}";
+        let mixed = format!(
+            "{plain},repeater={{Name:repeater,Properties:{{delay:'3'}}}},\
+             vine={{Name:vine,Properties:{{west:'true'}}}},\
+             redstone_lamp={{Name:redstone_lamp,Properties:{{lit:'false'}}}}"
+        );
+        let check = |edit: &Replacements, add: Option<u8>| -> Result<_> {
+            let Value::Compound(mut section) = nbt!({
+                "Y":3i8, "Blocks":fastnbt::ByteArray::new(ids.clone()),
+                "Data":fastnbt::ByteArray::new(bits.clone())
+            }) else {
+                unreachable!()
+            };
+            if let Some(high) = add {
+                section.insert(
+                    "Add".into(),
+                    Value::ByteArray(fastnbt::ByteArray::new(vec![high as i8; 2048])),
+                );
             }
-            Ok(results)
+            let mut pending = Pending::default();
+            let mut sites = Affected::default();
+            edit.numeric_section(&mut section, 1343, (0, 0), &mut pending, Some(&mut sites))?;
+            let both_extended = add.is_some_and(|v| v & 15 != 0 && v >> 4 != 0);
+            assert_eq!(pending.affected.0.is_empty(), both_extended);
+            assert_eq!(sites.0, pending.affected.0);
+            Ok((section, pending.affected.0, pending.preserve_entities.0))
         };
-        let direct = check(&edit)?;
-        edit.numeric.get_mut().unwrap().as_mut().unwrap().direct = None;
-        assert_eq!(direct, check(&edit)?);
+        for (rules, simple) in [(plain, true), (mixed.as_str(), false)] {
+            let edit = Replacements::parse(rules)?;
+            let table = edit.numeric_rules()?.direct.as_ref().unwrap();
+            assert_eq!(matches!(table, DirectTable::Plain(_)), simple);
+            let mut general = Replacements::parse(rules)?;
+            general.numeric_rules()?;
+            general.numeric.get_mut().unwrap().as_mut().unwrap().direct = None;
+            // Test both an absent Add array and every combination of high
+            // nibbles on the two sides of the same metadata byte.
+            for add in std::iter::once(None).chain((0..=255).map(Some)) {
+                assert_eq!(check(&edit, add)?, check(&general, add)?, "{add:?}");
+            }
+        }
         Ok(())
     }
 
     #[test]
     fn numeric_shortcuts_keep_context_dependent_edits() -> Result<()> {
         let stairs = Replacements::parse("oak_stairs={Name:oak_stairs,Properties:{half:top}}")?;
-        let table = stairs.numeric_rules()?.direct.as_ref().unwrap();
+        let DirectTable::WithProperties(table) = stairs.numeric_rules()?.direct.as_ref().unwrap()
+        else {
+            panic!("reserved metadata needs a checked lookup");
+        };
         assert_eq!(table[53 * 16], DirectEdit::RetainEntity(53 * 16 + 4));
         assert_eq!(table[53 * 16 + 4], DirectEdit::Keep);
         assert_eq!(table[53 * 16 + 8], DirectEdit::CheckProperties);
