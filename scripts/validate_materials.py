@@ -54,9 +54,10 @@ FLUIDS = dict(flowing_water=8, water=9, flowing_lava=10, lava=11)
 CONTROLS = dict(stone_button=77, oak_button=143, stone_pressure_plate=70, oak_pressure_plate=72,
                 light_weighted_pressure_plate=147, heavy_weighted_pressure_plate=148)
 PUMPKINS = dict(carved_pumpkin=86, jack_o_lantern=91)
+CAPS = dict(brown_mushroom_block=99, red_mushroom_block=100)
 PISTONS = dict(piston=33, sticky_piston=29)
 TORCHES = dict(wall_torch=50, redstone_wall_torch=76)
-IDS = (PISTONS | PUMPKINS | TORCHES | CONTROLS | FLUIDS | DOORS | STAIRS | GATES | HATCHES
+IDS = (CAPS | PISTONS | PUMPKINS | TORCHES | CONTROLS | FLUIDS | DOORS | STAIRS | GATES | HATCHES
        | LOGS | PILLARS | LEAVES | GLAZED | ANVILS | SAPLINGS | CROPS)
 MATERIAL_BITS = {name: i % 4 for group in (LOGS, LEAVES) for i, name in enumerate(group)}
 MATERIAL_BITS.update({name: i for i, name in enumerate(SAPLINGS)})
@@ -165,6 +166,20 @@ def placements(version):
     for name in (*GLAZED, *ANVILS, *PUMPKINS):
         for facing, direction in enumerate(("south", "west", "north", "east")):
             yield name, dict(facing=direction), facing
+    sides = (*FACING, "up", "down")
+    for name in CAPS:
+        if version == 1343:
+            # The nine top tiles form a 3x3 grid. Metadata 0 and 14
+            # represent faces that are all hidden or all exposed.
+            for meta in (*range(10), 14):
+                row, col = divmod(meta - 1, 3)
+                faces = (col == 2, row == 2, col == 0, row == 0, True, False)
+                if meta in (0, 14):
+                    faces = (meta == 14,) * 6
+                yield name, dict(zip(sides, map(flag, faces), strict=True)), meta
+        else:
+            for faces in product(("false", "true"), repeat=6):
+                yield name, dict(zip(sides, faces, strict=True)), 0
     for name, extended in product(PISTONS, (0, 8)):
         for face, direction in enumerate(("down", "up", "north", "south", "west", "east")):
             yield name, dict(facing=direction, extended=flag(extended)), face | extended
@@ -416,7 +431,7 @@ def make_section(version, y, mapping, entries):
 def replacements(version):
     rules = {}
     for group in (DOORS, STAIRS, GATES, HATCHES, LOGS, leaves(version), GLAZED, ANVILS,
-                  PUMPKINS, wall_torches(version), *named_families(version), *candles(version), *controls(version)):
+                  PUMPKINS, CAPS, wall_torches(version), *named_families(version), *candles(version), *controls(version)):
         names = list(group)
         rules.update(zip(names, names[1:] + names[:1]))
     if version == 1343:
@@ -467,14 +482,14 @@ def materials(version):
         if version < 2730 and name.endswith("_wall"):
             props = {k: ("low" if v == "true" else "none") if k in FACING else v for k, v in props.items()}
         check_props = (version != 1343 or "type" in props or "axis" in props or name in DOUBLE_PLANTS
-                       or name in FLUIDS or name in CROPS or name in SAPLINGS or name in PISTONS)
+                       or name in FLUIDS or name in CROPS or name in SAPLINGS or name in PISTONS or name in CAPS)
         if name in wall_torches(version):
             before[pos] = (upgraded(name), props)
             after[pos] = (upgraded(rules[name]), torch_props(rules[name], props["facing"]))
         else:
             before[pos] = (upgraded(name), props if check_props or name in PUMPKINS else {})
             after[pos] = (upgraded(rules[name]), before[pos][1])
-    expected = {1343: 1094, 1631: 2232, 2230: 2232, 2730: 3150, 3465: 3442, 4189: 3558, 5141: 4255}
+    expected = {1343: 1116, 1631: 2360, 2230: 2360, 2730: 3278, 3465: 3570, 4189: 3686, 5141: 4383}
     assert len(before) == len(entries) == expected[version], (version, len(before), len(entries))
     return bytes(fixture(buf.getvalue(), 0, 0)), rules, before, after
 
@@ -652,6 +667,7 @@ def compare_materials(exe, root, jar, version):
     rules = {"stone_button": "oak_button", "oak_pressure_plate": "stone_pressure_plate",
              "wheat": "carrots", "pumpkin_stem": "melon_stem", "oak_sapling": "dark_oak_sapling",
              "light_weighted_pressure_plate": "heavy_weighted_pressure_plate",
+             "brown_mushroom_block": "red_mushroom_block",
              "oak_door": "birch_door", "oak_leaves": "acacia_leaves",
              "quartz_pillar": "purpur_pillar", "hay_block": "bone_block",
              "water": "lava", "carved_pumpkin": "jack_o_lantern", "piston": "sticky_piston",
@@ -698,9 +714,10 @@ def compare_materials(exe, root, jar, version):
                 block = int(section["Blocks"][i]) & 255
                 bits = (int(section["Data"][i // 2]) >> (4 * (i % 2))) & 15
                 # The Java 2.9 numeric table skips pressed buttons and
-                # signal levels above one. Check those exact omissions.
+                # signal levels above one, and caps with no or all faces.
                 skipped = app == "Java" and ((name == "stone_button" and meta >= 8)
-                                             or (name == "light_weighted_pressure_plate" and meta > 1))
+                                             or (name == "light_weighted_pressure_plate" and meta > 1)
+                                             or (name == "brown_mushroom_block" and meta in (0, 14)))
                 if skipped:
                     assert (block, bits) == (IDS[name], meta)
                 else:
@@ -723,7 +740,8 @@ def compare_materials(exe, root, jar, version):
         assert counts["redstone_wall_torch"] == (0 if version == 1343 else 4)
         assert counts["wheat"] == counts["pumpkin_stem"] == 8 and counts["oak_sapling"] == 2
         assert counts["attached_pumpkin_stem"] == (0 if version == 1343 else 4)
-        assert sum(counts.values()) == (162 if version == 1343 else 622)
+        assert counts["brown_mushroom_block"] == (11 if version == 1343 else 64)
+        assert sum(counts.values()) == (173 if version == 1343 else 686)
         print(f"{app} {version} retained properties: " +
               ", ".join(f"{name} {kept[name]}/{count}" for name, count in counts.items()))
         if app == "Rust":

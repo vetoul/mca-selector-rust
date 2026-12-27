@@ -159,6 +159,13 @@ fn material_state(source: u16, target: u16) -> u16 {
         (29 | 33, 29 | 33) => 15,
         // Both repeater IDs store facing and delay in the same four bits.
         (93 | 94, 93 | 94) => 15,
+        // Both cap colors share the same eleven face patterns. The
+        // same IDs also encode stems (10 and 15), which are a separate target.
+        (99 | 100, 99 | 100)
+            if matches!(source & 15, 0..=9 | 14) && matches!(target & 15, 0..=9 | 14) =>
+        {
+            15
+        }
         // Powered and activator rails share both shape and input power.
         // Detector power comes from a cart. Ordinary rails use 6..=9
         // for bends, so masking their high bit could turn a bend into
@@ -795,6 +802,24 @@ mod tests {
                 lantern
             );
             assert_eq!(replace(lantern, "lit_pumpkin", "pumpkin"), pumpkin);
+        }
+    }
+
+    #[test]
+    fn cap_recoloring_keeps_faces_and_respects_explicit_stem_targets() {
+        let brown = variants("brown_mushroom_block");
+        let red = variants("red_mushroom_block");
+        let stems = variants("mushroom_stem");
+        for (from, to) in [(brown, red), (red, brown)] {
+            for &cap in from {
+                let changed = replacement_state(cap, from, to).unwrap();
+                assert!(to.contains(&changed));
+                assert_eq!(cap & 15, changed & 15);
+                assert_eq!(replacement_state(cap, from, stems), Some(stems[0]));
+            }
+            for &stem in stems {
+                assert_eq!(replacement_state(stem, stems, to), Some(to[0]));
+            }
         }
     }
 

@@ -149,6 +149,7 @@ fn plant_state(id: &str) -> Option<PlantState> {
 #[derive(PartialEq)]
 enum Surface {
     Snowy,
+    MushroomCap,
     FilledCauldron,
     Lantern,
     Chain,
@@ -159,6 +160,7 @@ enum Surface {
 fn surface(id: &str) -> Option<Surface> {
     match id.strip_prefix("minecraft:")? {
         "grass_block" | "podzol" | "mycelium" => Some(Surface::Snowy),
+        "brown_mushroom_block" | "red_mushroom_block" => Some(Surface::MushroomCap),
         "water_cauldron" | "powder_snow_cauldron" => Some(Surface::FilledCauldron),
         "lantern" | "soul_lantern" => Some(Surface::Lantern),
         "chain" | "iron_chain" => Some(Surface::Chain),
@@ -648,6 +650,7 @@ mod tests {
             ("water", "lava"),
             ("lilac", "peony"),
             ("wheat", "carrots"),
+            ("brown_mushroom_block", "red_mushroom_block"),
             ("potatoes", "pumpkin_stem"),
             ("melon_stem", "wheat"),
             ("attached_melon_stem", "attached_pumpkin_stem"),

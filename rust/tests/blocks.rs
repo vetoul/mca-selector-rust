@@ -509,6 +509,8 @@ fn explicit_properties_select_stored_numeric_states_and_keep_neighbors() -> Resu
         "'minecraft:stone',Properties:{axis:x}",
         "oak_stairs,Properties:{shape:outer_left}",
         "hopper,Properties:{facing:up}",
+        "red_mushroom_block,Properties:{down:'true',up:'false'}",
+        "mushroom_stem,Properties:{west:'false'}",
         "oak_door,Properties:{half:upper}",
         "red_bed,Properties:{part:foot}",
         "'mod:rail',Properties:{shape:east_west}",

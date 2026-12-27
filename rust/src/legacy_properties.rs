@@ -42,6 +42,34 @@ fn flag(value: &str) -> Option<u16> {
     index(&["false", "true"], value)
 }
 
+// Follow FACES order. Cap tiles 1 through 9 run from northwest to
+// southeast. A side-only stem uses 10, and 14 and 15 expose all faces.
+fn mushroom_faces(state: u16) -> Option<[bool; 6]> {
+    match state & 15 {
+        0 => Some([false; 6]),
+        n @ 1..=9 => {
+            let (row, col) = ((n - 1) / 3, (n - 1) % 3);
+            Some([false, true, row == 0, row == 2, col == 0, col == 2])
+        }
+        10 => Some([false, false, true, true, true, true]),
+        14 | 15 => Some([true; 6]),
+        _ => None,
+    }
+}
+
+fn mushroom_state(base: u16, targets: &[u16], props: &Tags) -> Option<u16> {
+    let mut faces = mushroom_faces(base)?;
+    for (key, value) in props {
+        faces[usize::from(index(&FACES, key)?)] = flag(value.as_str()?)? != 0;
+    }
+    // The target list keeps caps and stems separate. Both numeric IDs
+    // can store stems, so keep the original ID for a stem property edit.
+    targets
+        .iter()
+        .copied()
+        .find(|&state| state >> 4 == base >> 4 && mushroom_faces(state) == Some(faces))
+}
+
 fn slab(base: u16, targets: &[u16], value: &str) -> Option<u16> {
     let &first = targets.first()?;
     if !matches!(first >> 4, 44 | 126 | 182 | 205) {
@@ -141,6 +169,9 @@ pub(super) fn resolve(
     }
     if matches!(block, 69 | 77 | 143) {
         return control_state(base, props).filter(|state| targets.contains(state));
+    }
+    if matches!(block, 99 | 100) {
+        return mushroom_state(base, targets, props);
     }
     let mut id = block;
     let mut meta = base & 15;
@@ -306,6 +337,37 @@ mod tests {
                 seen += 1;
             }
             assert!(seen > 0, "{rule}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mushroom_faces_must_fit_the_target_kind() -> Result<()> {
+        let brown = "brown_mushroom_block";
+        let red = "red_mushroom_block";
+        let stem = "mushroom_stem";
+        for (from, to, prop, source, expected) in [
+            (brown, red, "west:'false'", 99 * 16 + 1, Some(100 * 16 + 2)),
+            (red, red, "up:'false'", 100 * 16 + 5, Some(100 * 16)),
+            (red, red, "down:'true'", 100 * 16 + 5, None),
+            (brown, brown, "up:'false',down:'false'", 99 * 16 + 14, None),
+            (
+                stem,
+                stem,
+                "up:'true',down:'true'",
+                100 * 16 + 10,
+                Some(100 * 16 + 15),
+            ),
+            (stem, stem, "west:'false'", 99 * 16 + 10, None),
+        ] {
+            let rule = format!("{from}={{Name:{to},Properties:{{{prop}}}}}");
+            let parsed = Replacements::parse(&rule)?;
+            let table = parsed.numeric_rules()?;
+            assert_eq!(
+                table.states[source].as_ref().unwrap().state,
+                expected,
+                "{rule}"
+            );
         }
         Ok(())
     }

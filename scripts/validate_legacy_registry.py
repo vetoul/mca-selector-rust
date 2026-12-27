@@ -377,6 +377,7 @@ def property_targets(path):
     allow([92], "bites")
     allow([93, 94], "facing delay powered")
     allow([96, 167], "facing half open")
+    allow([99, 100], "down up north south west east")
     allow([106], "north east south west")
     allow([107, *range(183, 188)], "facing open powered")
     allow([120], "facing eye")
@@ -409,7 +410,7 @@ def property_targets(path):
         rule = "{Name:" + name + ",Properties:{" + ",".join(values) + "}}"
         code = block * 16 + meta
         targets[rule] = min(code, targets.get(rule, code))
-    assert len(targets) == 1179 and len({state // 16 for state in targets.values()}) == 144
+    assert len(targets) == 1203 and len({state // 16 for state in targets.values()}) == 146
     return sorted(targets.items())
 
 
