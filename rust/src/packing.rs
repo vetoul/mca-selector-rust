@@ -45,6 +45,14 @@ impl Packing {
         })
     }
 
+    /// Absolute bit positions in the original array, starting at the low
+    /// bit of word zero. Padding is never included in a field's range.
+    pub fn bit_range(self, words: &[i64], index: usize) -> Result<std::ops::Range<usize>> {
+        let (word, shift) = self.address(words, index)?;
+        let start = word * 64 + shift;
+        Ok(start..start + self.bits)
+    }
+
     pub fn get(self, words: &[i64], index: usize) -> Result<u64> {
         let (word, shift) = self.address(words, index)?;
         let mut value = (words[word] as u64) >> shift;
@@ -135,6 +143,32 @@ impl Packing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reported_ranges_match_every_bit_changed_by_a_field_write() -> Result<()> {
+        let mut words = [0i64; 3];
+        for overlap in [true, false] {
+            for width in 1..=64 {
+                let layout = Packing::new(width, overlap)?;
+                let count = layout.count(&words);
+                assert!(layout.bit_range(&words, count).is_err());
+                for i in 0..count {
+                    words.fill(0);
+                    layout.set(&mut words, i, layout.max_value())?;
+                    let span = layout.bit_range(&words, i)?;
+                    assert_eq!(span.len(), width);
+                    for k in 0..words.len() * 64 {
+                        assert_eq!(
+                            words[k / 64] & (1 << (k % 64)) != 0,
+                            span.contains(&k),
+                            "width={width}, overlap={overlap}, field={i}, bit={k}"
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn spare_bits_at_the_end_never_shift_an_earlier_field() -> Result<()> {

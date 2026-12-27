@@ -216,7 +216,7 @@ fn tag_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathBuf>
     use mca_selector::tags::Document;
     let fixture = tempfile::tempdir()?;
     let dir = fixture.path().join("Isles");
-    mca_selector::fixture::generate(&dir, 1, false)?;
+    mca_selector::fixture::generate(&dir, 1, true)?;
     let world = Arc::new(World::open(&dir)?);
     let mut selection = Selection::default();
     selection.set(0, 0, true);
@@ -320,6 +320,43 @@ fn tag_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathBuf>
             });
             let state = studio.read(cx);
             ensure!(!state.error && !state.inspector.as_ref().unwrap().dirty());
+            studio.update(cx, |s, _| {
+                s.inspector = Some(Editor::new(original.clone()));
+                for part in ["sections", "0", "block_states", "data"] {
+                    s.tags.index = part.into();
+                    s.tag_action(Tool::Jump);
+                    assert!(!s.error, "{}", s.status);
+                    s.tag_action(Tool::Child);
+                    assert!(!s.error, "{}", s.status);
+                }
+            });
+            let mut previous = None;
+            // In both single-field cases the highlighted bits cross a word
+            // boundary. The 63-bit case also exercises a 19-digit limit.
+            for (name, bits, field) in [("crossing", 5, 12), ("bulk", 5, 12), ("wide", 63, 1)] {
+                studio.update(cx, |s, cx| {
+                    s.tags.bits = bits.to_string();
+                    s.tag_action(Tool::Split(true));
+                    s.tags.index = field.to_string();
+                    s.tag_action(Tool::Jump);
+                    assert!(!s.error && s.tags.value.parse::<u64>().unwrap() < 1u64 << bits);
+                    if name == "bulk" {
+                        s.key(&key("ctrl-a"), window, cx);
+                    }
+                });
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+                let state = studio.read(cx);
+                ensure!(!state.error && !state.inspector.as_ref().unwrap().dirty());
+                let frame = window.render_to_image()?;
+                if let Some(last) = &previous {
+                    ensure!(last != &frame, "No visible update for {name}");
+                }
+                if let Some(dir) = &output {
+                    frame.save(dir.join(format!("{name}-{}.png", lang.code)))?;
+                }
+                previous = Some(frame);
+            }
             println!(
                 "{} verified clipboard, navigation and layer roots",
                 lang.code

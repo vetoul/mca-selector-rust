@@ -9,9 +9,12 @@ use mca_selector::tags::{self, Document, Mutation};
 mod array;
 #[path = "tag_navigation.rs"]
 mod navigation;
+#[path = "tag_packing.rs"]
+mod packed;
 #[path = "tag_picker.rs"]
 mod picker;
 use array::Pick;
+use packed::{bit_count, packed_scope, packed_value, packing};
 
 const PAGE: usize = 10;
 const EMPTY_ROOT_HINT: &str =
@@ -51,27 +54,6 @@ fn scalar_input(value: &Value, snbt: bool) -> Result<String> {
         _ => anyhow::bail!("Select a field"),
     })
 }
-fn packing(width: &str, overlap: bool) -> Result<Packing> {
-    let bits = width
-        .trim()
-        .parse()
-        .map_err(|_| anyhow::anyhow!("Enter a width between 1 and 64"))?;
-    Packing::new(bits, overlap)
-}
-
-fn packed_value(layout: Packing, width: &str, text: &str) -> Result<u64> {
-    ensure!(
-        packing(width, layout.overlap())? == layout,
-        "Apply the new bit width first"
-    );
-    layout.parse(text).map_err(|_| {
-        anyhow::anyhow!(
-            tr("Enter a whole number from 0 to {max}")
-                .replace("{max}", &layout.max_value().to_string())
-        )
-    })
-}
-
 /// Raw arrays already specify their numeric type. Accept Java's signed
 /// decimal input as well as the typed SNBT shown when a row is selected.
 fn raw_input<'a>(parent: &Value, text: &'a str) -> Result<std::borrow::Cow<'a, str>> {
@@ -983,6 +965,7 @@ impl Studio {
                         div()
                             .flex_1()
                             .truncate()
+                            .text_ellipsis_start()
                             .text_color(rgb(ACCENT))
                             .child(crumbs),
                     )
@@ -1015,7 +998,7 @@ impl Studio {
                         continue;
                     };
                     (
-                        format!("{} {}", layout.bits(), tr("bits")),
+                        bit_count(layout.bits()),
                         format!("{value}   ·   {value:0width$b}", width = layout.bits()),
                         false,
                     )
@@ -1260,32 +1243,38 @@ impl Studio {
                     ),
             );
         }
-        if let Some(layout) = state.packing {
-            let invalid = state.selected.is_some()
-                && packed_value(layout, &self.tags.bits, &self.tags.value).is_err();
-            let info = if ui_language::current() == 0 && !multiple {
-                format!(
-                    "Enter a number from 0 to {}. Only these {} bits will change.",
-                    layout.max_value(),
-                    layout.bits()
-                )
+        if let (Some(layout), Value::LongArray(words)) = (state.packing, root.as_ref()) {
+            let width_changed = packing(&self.tags.bits, layout.overlap()).ok() != Some(layout);
+            let invalid = width_changed
+                || (state.selected.is_some() && layout.parse(&self.tags.value).is_err());
+            let info = if width_changed {
+                tr("Apply the new bit width first").to_owned()
             } else {
                 format!(
-                    "0 – {}   ·   {} {}",
+                    "0 – {}   ·   {}",
                     layout.max_value(),
-                    layout.bits(),
-                    tr("bits")
+                    bit_count(layout.bits())
                 )
             };
             controls = controls
-                .child(label("UNSIGNED VALUE"))
-                .child(self.entry(cx, Field::Value))
+                .gap_2()
                 .child(
-                    div()
-                        .text_color(rgb(if invalid { 0xffaaaa } else { MUTED }))
-                        .text_size(px(12.))
-                        .child(info),
+                    row()
+                        .flex_wrap()
+                        .gap_y_0()
+                        .justify_between()
+                        .child(label("UNSIGNED VALUE"))
+                        .child(
+                            div()
+                                .text_color(rgb(if invalid { 0xffaaaa } else { MUTED }))
+                                .text_size(px(12.))
+                                .child(info),
+                        ),
                 )
+                .child(self.entry(cx, Field::Value))
+                .when(!width_changed, |d| {
+                    d.child(packed_scope(layout, words, &state.marked))
+                })
                 .when(state.selected.is_some(), |d| {
                     d.child(button(
                         cx,
@@ -1410,6 +1399,7 @@ impl Studio {
             .w(px(ui_language::panel_width().max(316.)))
             .flex_none()
             .p_5()
+            .when(state.packing.is_some(), |d| d.py_3())
             .child(
                 controls
                     .child(
@@ -1417,6 +1407,7 @@ impl Studio {
                             .border_t_1()
                             .border_color(rgb(EDGE))
                             .pt_3()
+                            .when(state.packing.is_some(), |d| d.pt_2())
                             .text_color(rgb(MUTED))
                             .text_size(px(12.))
                             .child(warning),
@@ -2275,41 +2266,6 @@ mod tests {
         view.read_with(cx, |s, _| {
             assert_eq!(words(s.inspector.as_ref().unwrap()), original)
         });
-    }
-
-    #[test]
-    fn packed_input_limits_are_localized_and_exact() -> anyhow::Result<()> {
-        use super::{Packing, packed_value, tr, ui_language};
-        for (i, lang) in crate::language::LANGUAGES.iter().enumerate() {
-            ui_language::set(i);
-            for (bits, overlap) in [(1, false), (5, true), (64, true)] {
-                let layout = Packing::new(bits, overlap)?;
-                let width = bits.to_string();
-                let max = layout.max_value().to_string();
-                assert_eq!(packed_value(layout, &width, &max)?, layout.max_value());
-                for invalid in ["", "-1", "0xFF", "18446744073709551616"] {
-                    let message = packed_value(layout, &width, invalid)
-                        .unwrap_err()
-                        .to_string();
-                    assert!(
-                        message.contains(&max) && !message.contains('{'),
-                        "{} {message}",
-                        lang.code
-                    );
-                    assert_eq!(message.starts_with("Enter a whole number"), i == 0);
-                }
-                for bad in ["0", "65", "?"] {
-                    assert_eq!(
-                        packed_value(layout, bad, "0").unwrap_err().to_string(),
-                        "Enter a width between 1 and 64"
-                    );
-                }
-                let pending = packed_value(layout, "2", "0").unwrap_err().to_string();
-                assert_eq!(tr(&pending) == "Apply the new bit width first", i == 0);
-            }
-        }
-        ui_language::set(0);
-        Ok(())
     }
 
     #[test]

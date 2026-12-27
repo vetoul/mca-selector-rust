@@ -358,6 +358,8 @@ If you page away from a single row, you can still **Shift-click** or **Ctrl-clic
 
 Long arrays open as signed **Raw** words. Choose a bit width from 1 to 64, then **Padded** for independent words or **Overlap** for a continuous bit stream. In Preview 19, pressing **Enter** in the width box keeps the active layout and defaults to **Padded** from **Raw**. On Preview 18 and earlier, click **Overlap** again after changing the width. Index zero starts at the low bit of the first word. The table shows all complete fields, including any unused slots in the last word. For example, a 37-word padded heightmap at 9 bits has 256 logical columns and three spare slots. **Go to index** jumps directly to a zero-based array position. Enter a decimal value and use **Set field** to change those bits. Page Up and Page Down move between pages.
 
+When you select one packed field, the editor highlights the bits it can change in each **Raw** word. Bit 0 is on the right. For example, field 12 in a 5-bit **Overlap** layout uses bits 60–63 in word 0 and bit 0 in word 1. Selecting several fields shows the total number of selected bits. Padding and unselected fields stay untouched. Apply a new width before editing values.
+
 ## Save and export
 
 Choose **Save PNG** to see the image dimensions at each resolution. The editor selects the highest detail that fits the [image limits](cli.md#tile-cache-and-image-export). Choose **1** for one pixel per block or **16** for one pixel per chunk. The arrow keys change resolution. Press **Enter** or click **Save PNG** to choose a filename, or press **Esc** to return to the map. The image includes the active terrain settings and overlay. Zooming the map does not change the export resolution.
