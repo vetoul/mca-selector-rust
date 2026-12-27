@@ -16,18 +16,11 @@ from tempfile import TemporaryDirectory
 import nbtlib as nbt
 
 from validate_anvil import REGION, parse, records
-from validate_legacy_states import checked, distinct_name, make_region
+from validate_legacy_states import LEGACY_NAMES, checked, make_region, registry_name
 from validate_scripts import canonical, rows, run
 from validate_versions import fixture
 
 
-# An old ID can distinguish states that flatten to the same modern key.
-# The samples have no tile entities. Match beds, skulls and banners by
-# their generic name without inferring a color or owner.
-BY_ID = {
-    8: "flowing_water", 10: "flowing_lava", 26: "bed",
-    144: "skull", 176: "standing_banner", 177: "wall_banner",
-}
 COLORS = ("white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray",
           "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black")
 
@@ -41,9 +34,7 @@ def registry(path):
         if not (0 <= block < 256 and 0 <= meta < 16):
             continue
         state = block * 16 + meta
-        name = BY_ID.get(block, distinct_name(external, state))
-        if (block, meta) == (60, 7):
-            name = "farmland_moist"
+        name = registry_name(external, state)
         assert name and state not in by_state
         by_state[state] = name
     assert len(by_state) == 1682
@@ -401,7 +392,7 @@ def property_targets(path):
         if block not in fields or "[" not in state:
             continue
         name, raw = state[:-1].split("[")
-        name = BY_ID.get(block, name.removeprefix("minecraft:"))
+        name = LEGACY_NAMES.get(block, name.removeprefix("minecraft:"))
         props = dict(item.split("=") for item in raw.split(","))
         values = [f"{key}:'{props[key]}'" for key in fields[block] if key in props]
         if not values:
