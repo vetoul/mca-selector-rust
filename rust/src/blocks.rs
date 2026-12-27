@@ -174,7 +174,57 @@ impl std::error::Error for NumericBlockError {}
 struct NumericRules {
     states: Vec<Option<NumericRule>>,
     by_name: HashMap<&'static str, NumericRule>,
+    source_ids: Box<[u8]>,
+    direct: Option<Box<[u16]>>,
 }
+
+impl NumericRules {
+    // Compile simple material changes once. Keep the general path for
+    // rules that need a neighbor, a block entity or a per-match error.
+    fn direct_states(states: &[Option<NumericRule>]) -> Option<Box<[u16]>> {
+        states
+            .iter()
+            .enumerate()
+            .map(|(source, rule)| {
+                let source = source as u16;
+                let Some(rule) = rule else {
+                    return Some(source);
+                };
+                if rule.target.tile.is_some() || rule.target.props.is_some() {
+                    return None;
+                }
+                if rule.same_block {
+                    return Some(source);
+                }
+                let next = rule.state?;
+                if rule.variant.is_some()
+                    || crate::legacy::plant_base(source)
+                    || tiles::remap_state(source, next).is_some()
+                {
+                    return None;
+                }
+                Some(next)
+            })
+            .collect()
+    }
+
+    /// A missing low byte rules out every metadata value, including tall
+    /// plants whose species comes from below. A hit still needs the full
+    /// state check because the Add nibble can change the block ID.
+    fn may_match(&self, blocks: &[i8], tiles: &Tiles) -> bool {
+        let bytes = bytemuck::cast_slice(blocks);
+        let found = match &*self.source_ids {
+            [] => false,
+            [a] => memchr::memchr(*a, bytes).is_some(),
+            [a, b] => memchr::memchr2(*a, *b, bytes).is_some(),
+            [a, b, c] => memchr::memchr3(*a, *b, *c, bytes).is_some(),
+            _ => true,
+        };
+        // Some names exist only on block entities or implicit red beds.
+        found || (!self.by_name.is_empty() && tiles.in_section(blocks))
+    }
+}
+
 pub(crate) struct Replacements {
     named: HashMap<String, Arc<Target>>,
     numeric: OnceLock<Result<NumericRules, NumericBlockError>>,
@@ -331,7 +381,19 @@ impl Replacements {
                         }
                     }
                 }
-                Ok(NumericRules { states, by_name })
+                let (by_id, _) = states.as_chunks::<16>();
+                let source_ids = by_id
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, group)| group.iter().any(Option::is_some))
+                    .map(|(id, _)| id as u8)
+                    .collect();
+                Ok(NumericRules {
+                    direct: NumericRules::direct_states(&states),
+                    states,
+                    by_name,
+                    source_ids,
+                })
             })
             .as_ref()
             .map_err(|error| error.clone().into())
@@ -355,12 +417,35 @@ impl Replacements {
         )?;
         ensure!((0..16).contains(&y), "legacy section outside world height");
         let rules = self.numeric_rules()?;
+        if !rules.may_match(section.blocks, &work.tiles) {
+            return Ok(());
+        }
         work.control_ticks.numeric(y, &section, rules);
+        let direct = rules
+            .direct
+            .as_deref()
+            .filter(|_| !work.tiles.in_section(section.blocks));
         let mut changes = None;
         let mut mask = [0u64; 64];
         let mut preserve_entities = [0u64; 64];
+        let mut write = |i: usize, next: u16| {
+            mask[i / 64] |= 1 << (i % 64);
+            let (ids, bits) =
+                changes.get_or_insert_with(|| (section.blocks.to_vec(), section.data.to_vec()));
+            ids[i] = (next >> 4) as i8;
+            crate::legacy::put_nibble(bits, i, next);
+        };
         for i in 0..4096 {
             let state = section.state(i);
+            if let Some(states) = direct {
+                // Extended IDs lie outside the vanilla state table.
+                if let Some(&next) = states.get(state as usize)
+                    && next != state
+                {
+                    write(i, next);
+                }
+                continue;
+            }
             let matched = work.edges.resolve(&section, Some(y), i, state);
             let stored = work.tiles.at(state, Some(y), i);
             let by_state = || rules.states.get(matched as usize).and_then(Option::as_ref);
@@ -435,11 +520,7 @@ impl Replacements {
             if next == state && target.tile.is_none() && variant.is_none() && stored.is_none() {
                 continue;
             }
-            mask[i / 64] |= 1 << (i % 64);
-            let (ids, bits) =
-                changes.get_or_insert_with(|| (section.blocks.to_vec(), section.data.to_vec()));
-            ids[i] = (next >> 4) as i8;
-            crate::legacy::put_nibble(bits, i, next);
+            write(i, next);
             if let Some(tile) = &target.tile {
                 work.insert(tile, chunk, y, i)?;
             } else if compatible.is_some() {
@@ -940,6 +1021,74 @@ impl Pending {
 mod tests {
     use super::*;
     use fastnbt::nbt;
+
+    #[test]
+    fn direct_edits_match_the_general_path_for_every_numeric_state() -> Result<()> {
+        let ids = (0..4096).map(|n| (n >> 4) as i8).collect::<Vec<_>>();
+        // Every ID occupies sixteen consecutive slots with metadata 0..=15.
+        let bits = [0x10u8, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe]
+            .map(|pair| pair as i8)
+            .repeat(256);
+        let mut edit = Replacements::parse(
+            "stone=dirt,dirt=stone,log=birch_log,oak_stairs=brick_stairs,\
+             red_wool=blue_wool,blue_wool=red_wool,flowing_water=lava,\
+             portal=nether_portal,stone_button=wooden_button",
+        )?;
+        assert!(edit.numeric_rules()?.direct.is_some());
+        let check = |edit: &Replacements| -> Result<Vec<_>> {
+            let mut results = Vec::new();
+            for add in [0, 0x01, 0x10] {
+                let Value::Compound(mut section) = nbt!({
+                    "Y":3i8, "Blocks":fastnbt::ByteArray::new(ids.clone()),
+                    "Data":fastnbt::ByteArray::new(bits.clone())
+                }) else {
+                    unreachable!()
+                };
+                if add != 0 {
+                    section.insert(
+                        "Add".into(),
+                        Value::ByteArray(fastnbt::ByteArray::new(vec![add; 2048])),
+                    );
+                }
+                let mut pending = Pending::default();
+                edit.numeric_section(&mut section, 1343, (0, 0), &mut pending, None)?;
+                assert!(!pending.affected.0.is_empty());
+                results.push((section, pending.affected.0));
+            }
+            Ok(results)
+        };
+        let direct = check(&edit)?;
+        edit.numeric.get_mut().unwrap().as_mut().unwrap().direct = None;
+        assert_eq!(direct, check(&edit)?);
+        Ok(())
+    }
+
+    #[test]
+    fn numeric_shortcuts_keep_context_dependent_edits() -> Result<()> {
+        for rule in [
+            "lilac=rose_bush",
+            "stone=potted_poppy",
+            "chest=trapped_chest",
+            "stone=mod:unknown",
+            r#"stone={Name:grass_block,Properties:{snowy:"false"}}"#,
+        ] {
+            assert!(
+                Replacements::parse(rule)?.numeric_rules()?.direct.is_none(),
+                "{rule}"
+            );
+        }
+        let mut ids = [0i8; 4096];
+        let old = Tiles::read(&Tags::new(), 100)?;
+        for rule in ["red_bed=stone", "red_bed=stone,dirt=gravel"] {
+            let edit = Replacements::parse(rule)?;
+            let rules = edit.numeric_rules()?;
+            ids[4095] = 0;
+            assert!(!rules.may_match(&ids, &old));
+            ids[4095] = 26;
+            assert!(rules.may_match(&ids, &old));
+        }
+        Ok(())
+    }
 
     #[test]
     fn a_palette_match_alone_never_consumes_an_original_state() -> Result<()> {
