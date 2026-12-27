@@ -1,7 +1,7 @@
 //! Provisional masks belong to a single foreground search. The selection
 //! itself is published only after the complete scan and revision checks.
 use super::{Mask, Progress, Region};
-use crate::selection::Combine;
+use crate::selection::{Combine, Selection};
 use anyhow::Result;
 use rayon::prelude::*;
 use std::{
@@ -15,8 +15,12 @@ use std::{
 /// Keep at most one mask per terrain tile, independent of the world size.
 pub const MAX_PREVIEW_REGIONS: usize = 8192;
 
+#[path = "query_preview_radius.rs"]
+mod radius;
+
 pub(super) struct Preview {
     mode: Combine,
+    radius: i32,
     order: Vec<Region>,
     // Only allocated on a scan. A hit in the desktop's in-memory index
     // can finish before the first progress frame.
@@ -24,15 +28,28 @@ pub(super) struct Preview {
 }
 
 impl Progress {
-    /// Request early results for visible regions in camera order. Use only
-    /// for native selections without radius expansion. Results are for
-    /// display, never for saving, editing or building another query.
+    /// Request early results for visible regions in camera order. Results
+    /// are for display, never for saving, editing or building another query.
     pub fn with_preview(mode: Combine, visible: impl IntoIterator<Item = Region>) -> Self {
+        Self::with_radius_preview(mode, visible, 0)
+    }
+
+    /// Preview the expansion applied by the caller after the native scan.
+    /// The query itself still returns the original, unexpanded matches.
+    pub fn with_radius_preview(
+        mode: Combine,
+        visible: impl IntoIterator<Item = Region>,
+        radius: i32,
+    ) -> Self {
+        if !(0..=128).contains(&radius) {
+            return Self::default();
+        }
         let order: Vec<_> = visible.into_iter().take(MAX_PREVIEW_REGIONS).collect();
         Self {
             preview: (!order.is_empty()).then(|| {
                 Box::new(Preview {
                     mode,
+                    radius,
                     order,
                     masks: OnceLock::new(),
                 })
@@ -62,13 +79,19 @@ impl Preview {
     pub(super) fn scan(
         &self,
         regions: &BTreeMap<Region, Mask>,
+        limit: Option<&Selection>,
+        active: impl Fn() -> bool + Sync,
         run: impl Fn(Region, Mask) -> Result<(Region, Mask)> + Sync,
     ) -> Result<Vec<(Region, Mask)>> {
         // Rayon also collects BTreeMap references into a vector before
         // splitting. Move the visible references to its front. A shared
         // cursor lets all workers take those entries first without a
         // barrier behind a slow tile or a second read of any chunk.
-        let mut queue = Vec::with_capacity(regions.len());
+        let mut queue = Vec::with_capacity(if self.radius == 0 {
+            regions.len()
+        } else {
+            self.order.len()
+        });
         let mut masks = HashMap::with_capacity(self.order.len());
         for &pos in &self.order {
             if let Some(pair) = regions.get_key_value(&pos)
@@ -78,8 +101,18 @@ impl Preview {
                 queue.push(pair);
             }
         }
-        let visible = queue.len();
-        queue.extend(regions.iter().filter(|(pos, _)| !masks.contains_key(*pos)));
+        let expansion = if self.radius == 0 {
+            queue.extend(regions.iter().filter(|(pos, _)| !masks.contains_key(*pos)));
+            None
+        } else {
+            Some(radius::Expansion::schedule(
+                &mut queue,
+                regions,
+                limit,
+                self.radius,
+                &active,
+            )?)
+        };
         anyhow::ensure!(
             self.masks.set(masks).is_ok(),
             "Search progress already used"
@@ -92,7 +125,9 @@ impl Preview {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 let (&pos, &occupied) = queue[i];
                 let (_, found) = run(pos, occupied)?;
-                if i < visible {
+                if let Some(expansion) = &expansion {
+                    expansion.record(i, found, &queue, masks, &active)?;
+                } else if i < masks.len() {
                     // The queue contains this key exactly once.
                     let _ = masks[&pos].set(found);
                 }
@@ -140,16 +175,21 @@ mod tests {
             let expected = old.combine(found.clone(), mode);
             let early = |r| p.preview_mask(r, old.mask(r));
             let rows = pool.install(|| {
-                p.preview.as_ref().unwrap().scan(&regions, |r, mask| {
-                    assert_eq!(mask, Mask::FULL);
-                    assert_eq!(early(r), None);
-                    if r == rest {
-                        assert_eq!(early(a), Some(expected.mask(a)));
-                        assert_eq!(early(b), Some(expected.mask(b)));
-                    }
-                    seen.lock().unwrap().push(r);
-                    Ok((r, found.mask(r)))
-                })
+                p.preview.as_ref().unwrap().scan(
+                    &regions,
+                    None,
+                    || !p.cancelled(),
+                    |r, mask| {
+                        assert_eq!(mask, Mask::FULL);
+                        assert_eq!(early(r), None);
+                        if r == rest {
+                            assert_eq!(early(a), Some(expected.mask(a)));
+                            assert_eq!(early(b), Some(expected.mask(b)));
+                        }
+                        seen.lock().unwrap().push(r);
+                        Ok((r, found.mask(r)))
+                    },
+                )
             })?;
             assert_eq!(rows.len(), 3);
             assert_eq!(seen.into_inner().unwrap(), [a, b, rest]);
@@ -159,6 +199,119 @@ mod tests {
             assert_eq!(early(a), None);
             assert_eq!(early(b), None);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn radius_one_waits_for_edge_neighbors_but_not_diagonals() -> Result<()> {
+        let center = Region(0, 0);
+        let diagonal = Region(-1, -1);
+        let regions = BTreeMap::from([
+            (center, Mask::FULL),
+            (Region(-1, 0), Mask::FULL),
+            (Region(0, 1), Mask::FULL),
+            (diagonal, Mask::FULL),
+        ]);
+        let mut seeds = Selection::default();
+        seeds.set(-1, 2, true);
+        seeds.set(5, 32, true);
+        seeds.set(-1, -1, true);
+        let mut expected = Selection::default();
+        expected.set(0, 2, true);
+        expected.set(5, 31, true);
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build()?;
+        let p = Progress::with_radius_preview(Combine::Replace, [center, center], 1);
+        let rows = pool.install(|| {
+            p.preview.as_ref().unwrap().scan(
+                &regions,
+                None,
+                || !p.cancelled(),
+                |r, _| {
+                    let ready = (r == diagonal).then(|| expected.mask(center));
+                    assert_eq!(p.preview_mask(center, Mask::FULL), ready);
+                    assert_eq!(p.preview_mask(r, Mask::FULL), None);
+                    Ok((r, seeds.mask(r)))
+                },
+            )
+        })?;
+        assert_eq!(rows.len(), regions.len());
+        p.cancel();
+        assert_eq!(p.preview_mask(center, Mask::FULL), None);
+        Ok(())
+    }
+
+    #[test]
+    fn radius_batches_match_full_expansion_across_borders_and_inverted_limits() -> Result<()> {
+        let mut regions = BTreeMap::new();
+        let mut seeds = Selection::default();
+        let mut original = Selection {
+            inverted: true,
+            ..Default::default()
+        };
+        for x in -8..=8 {
+            for z in -8..=8 {
+                let r = Region(x, z);
+                let mut occupied = Mask::FULL;
+                occupied.set(31, false);
+                regions.insert(r, occupied);
+                original.set(x * 32 + 1, z * 32, false);
+                if (x * 7 + z * 13) % 19 == 0 {
+                    seeds.set(x * 32, z * 32, true);
+                    seeds.set(x * 32 + 31, z * 32 + 31, true);
+                }
+            }
+        }
+        let visible: Vec<_> = regions
+            .keys()
+            .copied()
+            .filter(|r| r.0.abs() <= 4 && r.1.abs() <= 4)
+            .collect();
+        for radius in [1, 2, 31, 32, 33, 44, 128] {
+            let mut expanded = seeds.expand_into_while(radius, Some(&regions), || true)?;
+            expanded.clip(&original);
+            for mode in [
+                Combine::Replace,
+                Combine::Add,
+                Combine::Subtract,
+                Combine::Intersect,
+            ] {
+                let expected = original.combine(expanded.clone(), mode);
+                let p = Progress::with_radius_preview(mode, visible.iter().copied(), radius);
+                let rows = p.preview.as_ref().unwrap().scan(
+                    &regions,
+                    Some(&original),
+                    || true,
+                    |r, _| Ok((r, seeds.mask(r))),
+                )?;
+                assert_eq!(rows.len(), regions.len());
+                let scanned = rows.into_iter().collect::<BTreeMap<_, _>>();
+                assert_eq!(scanned.len(), regions.len());
+                for &r in &visible {
+                    assert_eq!(scanned[&r], seeds.mask(r));
+                    assert_eq!(p.preview_mask(r, original.mask(r)), Some(expected.mask(r)));
+                }
+                assert_eq!(p.preview_mask(Region(5, 0), Mask::FULL), None);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn radius_preview_discards_an_incomplete_neighborhood_on_error() -> Result<()> {
+        let center = Region(0, 0);
+        let regions = BTreeMap::from([(center, Mask::FULL), (Region(1, 0), Mask::FULL)]);
+        let p = Progress::with_radius_preview(Combine::Replace, [center], 1);
+        let result = p.preview.as_ref().unwrap().scan(
+            &regions,
+            None,
+            || true,
+            |r, mask| {
+                anyhow::ensure!(r == center, "Neighbor read failed");
+                Ok((r, mask))
+            },
+        );
+        assert_eq!(result.unwrap_err().to_string(), "Neighbor read failed");
+        assert_eq!(p.preview_mask(center, Mask::default()), None);
         Ok(())
     }
 

@@ -64,9 +64,12 @@ impl<'a> ScanInput<'a> {
             Ok((pos, hits))
         };
         let mut hits = match self {
-            ScanInput::Preview(index, preview) => {
-                preview.scan(&index.regions, |pos, mask| run(pos, mask, None))?
-            }
+            ScanInput::Preview(index, preview) => preview.scan(
+                &index.regions,
+                limit,
+                || !progress.is_some_and(Progress::cancelled),
+                |pos, mask| run(pos, mask, None),
+            )?,
             ScanInput::Indexed(index) => index
                 .regions
                 .par_iter()

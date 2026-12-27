@@ -677,7 +677,13 @@ async fn filter_searches(
             ensure!(changes.recv().await.is_ok(), "Filter did not finish");
             // Only report a draw that started after the central mask was
             // available. A warm query can finish before any progress frame.
-            let center = Region(0, 0);
+            // The radius-128 result stops at x = -1. Time the central
+            // tile on the highlighted side of that boundary.
+            let center = if matches!(search, Search::Radius) {
+                Region(-1, 0)
+            } else {
+                Region(0, 0)
+            };
             let early = if run == 0 && first_preview.is_none() {
                 progress.preview_mask(center, Default::default())
             } else {
@@ -691,7 +697,7 @@ async fn filter_searches(
                     && let Some(mask) = early
                 {
                     let ms = start.elapsed().as_secs_f64() * 1000.;
-                    ensure!(!expanding && s.count == 0 && s.undo.is_empty());
+                    ensure!(s.count == 0 && s.undo.is_empty());
                     let expected = if subset {
                         expected_mask.mask(center)
                     } else {

@@ -116,15 +116,18 @@ impl Filter {
 }
 impl Studio {
     fn filter_progress(&mut self, world: &Arc<World>, purpose: Purpose) -> Progress {
-        // Expansion depends on neighbors outside the view. Output jobs
-        // ignore the combine mode and must never preview an edit scope.
+        // Output jobs ignore the combine mode and must never preview an edit scope.
         if purpose == Purpose::Select
-            && self.filter.radius.trim().parse::<i32>() == Ok(0)
+            && let Ok(radius @ 0..=128) = self.filter.radius.trim().parse::<i32>()
             && self.camera.scale >= viewport::TERRAIN_SCALE
         {
             let visible = self.visible.get(self.camera, world);
             if visible.len() <= viewport::MAX_TERRAIN {
-                return Progress::with_preview(self.filter.mode, visible.iter().map(|&(r, _)| r));
+                return Progress::with_radius_preview(
+                    self.filter.mode,
+                    visible.iter().map(|&(r, _)| r),
+                    radius,
+                );
             }
         }
         Progress::default()
@@ -329,7 +332,9 @@ mod tests {
                 (Purpose::Grow, "0"),
                 (Purpose::Export, "0"),
                 (Purpose::Trim, "0"),
-                (Purpose::Select, "1"),
+                (Purpose::Grow, "1"),
+                (Purpose::Export, "1"),
+                (Purpose::Trim, "128"),
             ] {
                 s.filter.radius = radius.into();
                 let progress = s.filter_progress(&world, purpose);
@@ -344,8 +349,14 @@ mod tests {
                 s.filter.index.clear();
             }
 
-            s.filter.radius = "0".into();
-            for outcome in ["cancel", "error", "edit", "accept"] {
+            for (radius, outcome) in [
+                ("0", "cancel"),
+                ("1", "cancel"),
+                ("128", "error"),
+                ("1", "edit"),
+                ("128", "accept"),
+            ] {
+                s.filter.radius = radius.into();
                 s.filter.index.clear();
                 let progress = Arc::new(s.filter_progress(&world, Purpose::Select));
                 let matches = s
