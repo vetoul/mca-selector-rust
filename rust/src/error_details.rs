@@ -196,7 +196,7 @@ pub(super) fn job_error(error: &anyhow::Error) -> String {
         use mca_selector::changes::NumericBlockError::*;
         let hint = match problem {
             Overlap(_) => "Use one replacement rule per legacy block state.",
-            Properties(_) => "Remove target properties for blocks with numeric IDs.",
+            Properties(_) => "Check which properties this numeric block supports.",
             UnknownId(_) => "Choose a replacement block with a numeric ID.",
             Bed => "Recolor only existing beds in 17w15a or later.",
         };
@@ -731,7 +731,7 @@ mod tests {
             ),
             (
                 Properties("minecraft:rail".into()),
-                "Remove target properties for blocks with numeric IDs.",
+                "Check which properties this numeric block supports.",
             ),
             (
                 UnknownId("mod:blue_ore".into()),

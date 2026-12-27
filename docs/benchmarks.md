@@ -26,7 +26,10 @@ Set `$after` and `$before` to the two Windows CLI paths. Use the [test guide](te
 ```powershell
 python scripts/benchmark_world_edit.py $after $before $jar arrays.csv --large-arrays
 python scripts/benchmark_world_edit.py $after $before $jar ore.csv --sample $entities
+python scripts/benchmark_world_edit.py $after $before $jar numeric.csv --numeric
 ```
+
+The numeric test generates 512 full-height 1.12 chunks with both repeater IDs and all 16 metadata values. It replaces the repeaters with stone and checks all 33,554,432 saved block IDs, metadata values and the height of every column. It uses a plain target so all three programs perform the same operation.
 
 ## Finding older chunks after an activity search
 

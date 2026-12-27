@@ -127,6 +127,10 @@ fn pillar_axis(state: u16) -> Option<u16> {
     }
 }
 
+pub(crate) const STAIR_IDS: [u16; 14] = [
+    53, 67, 108, 109, 114, 128, 134, 135, 136, 156, 163, 164, 180, 203,
+];
+
 // Compute the placement bits to retain once per rule and source state.
 fn material_state(source: u16, target: u16) -> u16 {
     if let Some(axis) = pillar_axis(source) {
@@ -136,9 +140,6 @@ fn material_state(source: u16, target: u16) -> u16 {
             _ => {}
         }
     }
-    const STAIRS: [u16; 14] = [
-        53, 67, 108, 109, 114, 128, 134, 135, 136, 156, 163, 164, 180, 203,
-    ];
     let mask = match (source >> 4, target >> 4) {
         // Saplings store the species in bits 0–2 and the growth stage in
         // bit 3. Only these five farmland crops share the full age range.
@@ -163,7 +164,7 @@ fn material_state(source: u16, target: u16) -> u16 {
         (64 | 71 | 193..=197, 64 | 71 | 193..=197)
         | (96 | 167, 96 | 167)
         | (107 | 183..=187, 107 | 183..=187) => 15,
-        (a, b) if STAIRS.contains(&a) && STAIRS.contains(&b) => 15,
+        (a, b) if STAIR_IDS.contains(&a) && STAIR_IDS.contains(&b) => 15,
         // Both leaf IDs encode species in bits 0–1 and decay flags in bits 2–3.
         (18 | 161, 18 | 161) => 12,
         // Glazed terracotta stores color in the ID. Anvils store damage

@@ -435,8 +435,8 @@ fn numeric_replacement_errors_identify_conflicts_without_publishing() -> Result<
     for (rule, needle) in [
         ("stone=mod:blue_ore", "no numeric ID for mod:blue_ore"),
         (
-            "stone={Name:rail,Properties:{shape:east_west}}",
-            "modern properties for minecraft:rail",
+            "stone={Name:rail,Properties:{shape:east_west,waterlogged:'false'}}",
+            "these properties for minecraft:rail",
         ),
         ("stone=blue_bed", "a colored bed target requires a bed half"),
     ] {
@@ -445,6 +445,154 @@ fn numeric_replacement_errors_identify_conflicts_without_publishing() -> Result<
         assert!(format!("{error:#}").contains(needle), "{error:#}");
         assert!(!dst.exists());
     }
+    assert_eq!(read(&src, "region")?, original);
+    Ok(())
+}
+
+#[test]
+fn explicit_properties_select_stored_numeric_states_and_keep_neighbors() -> Result<()> {
+    use fastnbt::ByteArray;
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("source");
+    let dst = tmp.path().join("result");
+    let original = numeric_chunk(false, false);
+    store(&src, "region", original.clone())?;
+    // The new rail is also a source. It must not be replaced a second time.
+    edit(
+        &src,
+        &dst,
+        r#"ReplaceBlocks="stone={Name:rail,Properties:{shape:east_west}},rail=air,red_wool={Name:oak_stairs,Properties:{half:top,facing:west}},blue_wool={Name:powered_rail,Properties:{shape:ascending_north,powered:'true'}}""#,
+    )?;
+    let saved = read(&dst, "region")?;
+    let body = get(&saved, "Level").unwrap();
+    let section = &list(body, "Sections")[0];
+    let mut expected = vec![66i8; 4096];
+    expected[3840] = 53;
+    expected[3841] = 27;
+    expected[3843] = 1; // Granite shares the same low block ID as stone.
+    assert_eq!(
+        get(section, "Blocks"),
+        Some(&Value::ByteArray(ByteArray::new(expected)))
+    );
+    let mut data = vec![0x11i8; 2048];
+    data[1920] = 0xc5u8 as i8;
+    assert_eq!(
+        get(section, "Data"),
+        Some(&Value::ByteArray(ByteArray::new(data)))
+    );
+    assert_eq!(read(&src, "region")?, original);
+    for (i, to) in [
+        "powered_rail,Properties:{shape:south_east}",
+        "rail,Properties:{shape:north_south,foo:bar}",
+        "furnace,Properties:{facing:up}",
+        "lit_furnace,Properties:{lit:'false'}",
+        "wheat,Properties:{age:'8'}",
+        "'minecraft:stone',Properties:{axis:x}",
+        "oak_stairs,Properties:{shape:outer_left}",
+        "hopper,Properties:{facing:up}",
+        "oak_door,Properties:{half:upper}",
+        "red_bed,Properties:{part:foot}",
+        "'mod:rail',Properties:{shape:east_west}",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let out = tmp.path().join(format!("invalid-{i}"));
+        let err = edit(
+            &src,
+            &out,
+            &format!(r#"ReplaceBlocks="stone={{Name:{to}}}""#),
+        )
+        .unwrap_err();
+        assert!(
+            err.is::<mca_selector::changes::NumericBlockError>(),
+            "{to} {err:#}"
+        );
+        assert!(!out.exists());
+    }
+    assert_eq!(read(&src, "region")?, original);
+    Ok(())
+}
+
+#[test]
+fn numeric_overrides_keep_compatible_inventories_and_clear_only_changed_ticks() -> Result<()> {
+    use fastnbt::ByteArray;
+    let temp = tempfile::tempdir()?;
+    let src = temp.path().join("source");
+    let mut blocks = vec![0i8; 4096];
+    blocks[..10].copy_from_slice(&[61, 62, 61, 62, 23, 23, 70, 70, 62, 23]);
+    // Stone above the two modded IDs bounds the height calculation.
+    blocks[264..266].fill(1);
+    let mut data = vec![0i8; 2048];
+    data[..5].copy_from_slice(&[0x32, 0x54, 0xdau8 as i8, 0x10, 0xb3u8 as i8]);
+    let mut add = vec![0i8; 2048];
+    add[4] = 0x11;
+    let tiles: Vec<_> = [0, 1, 2, 3, 4, 5, 8, 9]
+        .into_iter()
+        .map(|x| {
+            let id = if [4, 5, 9].contains(&x) {
+                "minecraft:dispenser"
+            } else {
+                "minecraft:furnace"
+            };
+            nbt!({"id":id,"x":x-16,"y":0,"z":0,"BurnTime":42i16,
+              "Items":[{"id":"minecraft:gold_ore","Count":3i8}],"CustomName":"test"})
+        })
+        .collect();
+    let ticks: Vec<_> = (0..10)
+        .map(|x| nbt!({"i":i32::from(blocks[x]),"x":x as i32-16,"y":0,"z":0}))
+        .collect();
+    let original = nbt!({"DataVersion":1343,"Level":{"xPos":-1,"zPos":0,
+        "Sections":[{"Y":0i8,"Blocks":ByteArray::new(blocks),"Data":ByteArray::new(data.clone()),"Add":ByteArray::new(add.clone())}],
+        "TileEntities":tiles.clone(),"TileTicks":ticks.clone()}});
+    store(&src, "region", original.clone())?;
+    let dst = temp.path().join("edited");
+    edit(
+        &src,
+        &dst,
+        r#"ReplaceBlocks="furnace={Name:furnace,Properties:{lit:'false',facing:east}},dispenser={Name:dropper,Properties:{facing:west}},stone_pressure_plate=oak_pressure_plate""#,
+    )?;
+    let saved = read(&dst, "region")?;
+    let body = get(&saved, "Level").unwrap();
+    let section = &list(body, "Sections")[0];
+    let Some(Value::ByteArray(ids)) = get(section, "Blocks") else {
+        panic!()
+    };
+    assert_eq!(
+        &ids[..10],
+        &[61, 61, 61, 61, 158u8 as i8, 158u8 as i8, 72, 72, 62, 23]
+    );
+    data[..3].copy_from_slice(&[0x55, 0x55, 0xccu8 as i8]);
+    assert_eq!(
+        get(section, "Data"),
+        Some(&Value::ByteArray(ByteArray::new(data)))
+    );
+    assert_eq!(
+        get(section, "Add"),
+        Some(&Value::ByteArray(ByteArray::new(add)))
+    );
+    let mut expected = tiles;
+    for tile in &mut expected[4..6] {
+        let Value::Compound(tag) = tile else { panic!() };
+        tag.insert("id".into(), nbt!("minecraft:dropper"));
+    }
+    assert_eq!(list(body, "TileEntities"), expected);
+    let mut expected = ticks[6..].to_vec();
+    for tick in &mut expected[..2] {
+        let Value::Compound(tag) = tick else { panic!() };
+        tag.insert("i".into(), nbt!(72));
+    }
+    assert_eq!(list(body, "TileTicks"), expected);
+    let second = temp.path().join("again");
+    edit(
+        &dst,
+        &second,
+        r#"ReplaceBlocks="furnace={Name:furnace,Properties:{lit:'false',facing:east}}""#,
+    )?;
+    assert_eq!(
+        fs::read(dst.join("region/r.-1.0.mca"))?,
+        fs::read(second.join("region/r.-1.0.mca"))?
+    );
     assert_eq!(read(&src, "region")?, original);
     Ok(())
 }

@@ -21,17 +21,21 @@ public final class BlockDefaults112 {
             // Chunk's height scan stops at the first state with nonzero
             // light opacity. Check that an ID-only lookup works for every state.
             int opacity = block.t().c();
+            int stored = 0;
             for (awt state : block.s().a()) {
+                int data = block.e(state);
+                if (data < 0 || data > 15) throw new AssertionError(state);
+                stored |= 1 << data;
                 if (id == 93 || id == 94 || id == 149 || id == 150) {
                     diodes.computeIfAbsent(id, key -> new HashSet<>())
-                          .add(new StoredState(block.e(state), state.t()));
+                          .add(new StoredState(data, state.t()));
                 }
                 if ((state.c() == 0) != (opacity == 0)) {
                     throw new AssertionError("State-dependent light opacity for " + state);
                 }
             }
             output.println("BLOCK " + id + " " + aow.h.b(block) + " " + metadata
-                    + " " + opacity + " " + block.s().a().size());
+                    + " " + opacity + " " + block.s().a().size() + " " + stored);
         }
         for (int id : new int[]{93, 149}) {
             var states = diodes.get(id);

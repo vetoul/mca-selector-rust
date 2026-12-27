@@ -91,6 +91,8 @@ use block_change::BlockChange;
 mod container_changes;
 #[path = "control_ticks.rs"]
 mod control_ticks;
+#[path = "legacy_properties.rs"]
+mod legacy_properties;
 use container_changes::ContainerChanges;
 
 struct Target {
@@ -125,6 +127,22 @@ struct NumericRule {
     state: Option<u16>,
     variant: Option<Variant>,
     same_block: bool,
+}
+
+impl NumericRule {
+    // Resolve per source state during compilation. Unsupported combinations
+    // are errors only if the world actually contains a matching numeric block.
+    fn placed(&self, source: Option<u16>, placement: Option<u16>, targets: &[u16]) -> Self {
+        let mut rule = self.clone();
+        rule.state = match &self.target.props {
+            Some(Value::Compound(props)) if self.variant.is_none() => {
+                placement.and_then(|base| legacy_properties::resolve(source, base, targets, props))
+            }
+            Some(_) => None,
+            None => placement,
+        };
+        rule
+    }
 }
 
 // Only numeric sections treat different names as aliases. The first
@@ -171,10 +189,9 @@ impl std::fmt::Display for NumericBlockError {
             Self::Overlap([a, b]) => {
                 write!(f, "overlapping numeric replacement rules for {a} and {b}")
             }
-            Self::Properties(name) => write!(
-                f,
-                "numeric blocks cannot store modern properties for {name}"
-            ),
+            Self::Properties(name) => {
+                write!(f, "numeric blocks cannot store these properties for {name}")
+            }
             Self::UnknownId(name) => write!(f, "no numeric ID for {name}"),
             Self::Bed => {
                 f.write_str("a colored bed target requires a bed half from 17w15a or later")
@@ -189,26 +206,39 @@ struct NumericRules {
     states: Vec<Option<NumericRule>>,
     by_name: HashMap<&'static str, NumericRule>,
     source_ids: Box<[u8]>,
-    direct: Option<Box<[u16]>>,
+    direct: Option<Box<[DirectEdit]>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DirectEdit {
+    Keep,
+    Replace(u16),
+    RetainEntity(u16),
+    CheckProperties,
 }
 
 impl NumericRules {
     // Compile simple material changes once. Keep the general path for
-    // rules that need a neighbor, a block entity or a per-match error.
-    fn direct_states(states: &[Option<NumericRule>]) -> Option<Box<[u16]>> {
+    // rules that need a neighbor or a block entity. One reserved encoding
+    // must not slow down all valid placements of the same block.
+    fn direct_states(states: &[Option<NumericRule>]) -> Option<Box<[DirectEdit]>> {
         states
             .iter()
             .enumerate()
             .map(|(source, rule)| {
                 let source = source as u16;
                 let Some(rule) = rule else {
-                    return Some(source);
+                    return Some(DirectEdit::Keep);
                 };
-                if rule.target.tile.is_some() || rule.target.props.is_some() {
+                if rule.target.tile.is_some() {
                     return None;
                 }
-                if rule.same_block {
-                    return Some(source);
+                let explicit = rule.target.props.is_some();
+                if rule.same_block && !explicit {
+                    return Some(DirectEdit::Keep);
+                }
+                if explicit && rule.state.is_none() {
+                    return Some(DirectEdit::CheckProperties);
                 }
                 let next = rule.state?;
                 if rule.variant.is_some()
@@ -217,7 +247,13 @@ impl NumericRules {
                 {
                     return None;
                 }
-                Some(next)
+                Some(if source == next {
+                    DirectEdit::Keep
+                } else if explicit && source >> 4 == next >> 4 {
+                    DirectEdit::RetainEntity(next)
+                } else {
+                    DirectEdit::Replace(next)
+                })
             })
             .collect()
     }
@@ -378,7 +414,8 @@ impl Replacements {
                             || numeric_aliases(name, &target.name),
                     };
                     if let Some(kind) = Variant::named(name) {
-                        if let Some(previous) = by_name.insert(kind.name(), rule.clone()) {
+                        let placed = rule.placed(None, rule.state, targets);
+                        if let Some(previous) = by_name.insert(kind.name(), placed) {
                             return Err(overlap(name, previous));
                         }
                         if let Some(alias) = kind.alias() {
@@ -390,8 +427,8 @@ impl Replacements {
                     }
                     let sources = crate::legacy::variants(name);
                     for &source in sources {
-                        let mut mapped = rule.clone();
-                        mapped.state = crate::legacy::replacement_state(source, sources, targets);
+                        let placement = crate::legacy::replacement_state(source, sources, targets);
+                        let mapped = rule.placed(Some(source), placement, targets);
                         if let Some(previous) = states[source as usize].replace(mapped) {
                             return Err(overlap(name, previous));
                         }
@@ -455,12 +492,19 @@ impl Replacements {
             let state = section.state(i);
             if let Some(states) = direct {
                 // Extended IDs lie outside the vanilla state table.
-                if let Some(&next) = states.get(state as usize)
-                    && next != state
-                {
-                    write(i, next);
+                match states.get(state as usize) {
+                    None | Some(DirectEdit::Keep) => continue,
+                    Some(&DirectEdit::Replace(next)) => {
+                        write(i, next);
+                        continue;
+                    }
+                    Some(&DirectEdit::RetainEntity(next)) => {
+                        write(i, next);
+                        preserve_entities[i / 64] |= 1 << (i % 64);
+                        continue;
+                    }
+                    Some(DirectEdit::CheckProperties) => {}
                 }
-                continue;
             }
             let matched = work.edges.resolve(&section, Some(y), i, state);
             let stored = work.tiles.at(state, Some(y), i);
@@ -481,8 +525,9 @@ impl Replacements {
             if rule.same_block && target.tile.is_none() && target.props.is_none() {
                 continue;
             }
+            let explicit = target.props.is_some();
             ensure!(
-                target.props.is_none(),
+                !explicit || rule.state.is_some(),
                 NumericBlockError::Properties(target.name.clone())
             );
             let variant = rule
@@ -514,7 +559,7 @@ impl Replacements {
                     || stored.is_some()
                     || target.tile.is_some()
             });
-            let next = if rule.same_block {
+            let next = if rule.same_block && !explicit {
                 // An explicit block entity by itself does not reset metadata.
                 state
             } else if let Some(kind) = variant {
@@ -524,7 +569,11 @@ impl Replacements {
                     .with_context(|| NumericBlockError::UnknownId(target.name.clone()))?
             };
             let compatible = tiles::remap_state(state, next);
-            let next = if let Some(remapped) = compatible {
+            let next = if explicit {
+                // The compiled state already accounts for the source's
+                // placement. Reapplying it would undo an explicit facing.
+                next
+            } else if let Some(remapped) = compatible {
                 remapped
             } else if matched != state && crate::legacy::plant_base(next) {
                 // A different tall plant changes species at the lower block.
@@ -539,7 +588,7 @@ impl Replacements {
             write(i, next);
             if let Some(tile) = &target.tile {
                 work.insert(tile, chunk, y, i)?;
-            } else if compatible.is_some() {
+            } else if compatible.is_some() || (explicit && state >> 4 == next >> 4) {
                 preserve_entities[i / 64] |= 1 << (i % 64);
                 if let BlockChange::Container(kind) = target.change {
                     work.containers.mark(y, i, kind, false, version);
@@ -1067,7 +1116,10 @@ mod tests {
         let mut edit = Replacements::parse(
             "stone=dirt,dirt=stone,log=birch_log,oak_stairs=brick_stairs,\
              red_wool=blue_wool,blue_wool=red_wool,flowing_water=lava,\
-             portal=nether_portal,stone_button=wooden_button",
+             portal=nether_portal,stone_button=wooden_button,\
+             repeater={Name:repeater,Properties:{delay:'3'}},\
+             vine={Name:vine,Properties:{west:'true'}},\
+             redstone_lamp={Name:redstone_lamp,Properties:{lit:'false'}}",
         )?;
         assert!(edit.numeric_rules()?.direct.is_some());
         let check = |edit: &Replacements| -> Result<Vec<_>> {
@@ -1088,7 +1140,7 @@ mod tests {
                 let mut pending = Pending::default();
                 edit.numeric_section(&mut section, 1343, (0, 0), &mut pending, None)?;
                 assert!(!pending.affected.0.is_empty());
-                results.push((section, pending.affected.0));
+                results.push((section, pending.affected.0, pending.preserve_entities.0));
             }
             Ok(results)
         };
@@ -1100,12 +1152,16 @@ mod tests {
 
     #[test]
     fn numeric_shortcuts_keep_context_dependent_edits() -> Result<()> {
+        let stairs = Replacements::parse("oak_stairs={Name:oak_stairs,Properties:{half:top}}")?;
+        let table = stairs.numeric_rules()?.direct.as_ref().unwrap();
+        assert_eq!(table[53 * 16], DirectEdit::RetainEntity(53 * 16 + 4));
+        assert_eq!(table[53 * 16 + 4], DirectEdit::Keep);
+        assert_eq!(table[53 * 16 + 8], DirectEdit::CheckProperties);
         for rule in [
             "lilac=rose_bush",
             "stone=potted_poppy",
             "chest=trapped_chest",
             "stone=mod:unknown",
-            r#"stone={Name:grass_block,Properties:{snowy:"false"}}"#,
         ] {
             assert!(
                 Replacements::parse(rule)?.numeric_rules()?.direct.is_none(),

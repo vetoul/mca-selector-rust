@@ -108,21 +108,23 @@ def client_registry(jar, classpath):
         text = subprocess.check_output(
             ["java", "-Djava.awt.headless=true", f"-Dlog4j2.configurationFile={config.as_uri()}",
              "-cp", cp, helper], cwd=tmp, timeout=60, encoding="utf8")
-    names, defaults, opacity = {}, {}, {}
+    names, defaults, opacity, stored = {}, {}, {}, set()
     states = 0
     for line in text.splitlines():
         if line.startswith("BLOCK "):
-            _, number, key, meta, light, count = line.split()
+            _, number, key, meta, light, count, mask = line.split()
             assert key.startswith("minecraft:") and int(number) not in names
             names[int(number)] = key.removeprefix("minecraft:")
             defaults[int(number)] = int(meta)
             opacity[int(number)] = int(light)
+            stored.update(int(number) * 16 + n for n in range(16) if int(mask) & (1 << n))
             states += int(count)
     # The height scan rejects the two unassigned slots even without an Add array.
     assert set(names) == set(range(253)) | {255}
     assert len(set(names.values())) == 254
     assert states == 5485
-    return names, defaults, opacity
+    assert len(stored) == 1674
+    return names, defaults, opacity, stored
 
 
 def check_light_heights(exe, defaults, opacity):
@@ -347,16 +349,141 @@ def check_diodes(exe, names):
     print("Swapped and restored 64 redstone states with 64 Add controls, 64 records and 128 ticks")
 
 
-def check_original(exe, mapping, blocks, client, classpath):
+def property_targets(path):
+    """Build expected metadata from PrismarineJS independently of the Rust encoder."""
+    data = json.loads(checked(path, "ec4c09040d3554643962e57b851ba6dc19d9aca2"))["blocks"]
+    # Keep only stored properties. The flattened table includes neighbor-derived
+    # placeholders such as stair shape, redstone connections and leaf distance.
+    fields = {}
+
+    def allow(ids, keys):
+        for block in ids:
+            assert block not in fields
+            fields[block] = keys.split()
+
+    allow([6], "stage")
+    allow([8, 9, 10, 11, 118], "level")
+    allow([17, 90, 155, 162, 170, 202, 216], "axis")
+    allow([18, 161], "persistent")
+    allow([23, 158], "facing triggered")
+    allow([27, 28, 157], "shape powered")
+    allow([43, 44, 125, 126, 181, 182, 204, 205], "type")
+    allow([46], "unstable")
+    allow([50, 54, 65, 68, 86, 91, 130, 131, 145, 146, 198, *range(219, 251)], "facing")
+    allow([51, 59, 81, 83, 104, 105, 115, 141, 142, 200, 207, 212], "age")
+    allow([53, 67, 108, 109, 114, 128, 134, 135, 136, 156, 163, 164, 180, 203], "facing half")
+    allow([55, 147, 148], "power")
+    allow([60], "moisture")
+    allow([61, 62, 75, 76], "facing lit")
+    allow([63], "rotation")
+    allow([66], "shape")
+    allow([70, 72], "powered")
+    allow([73, 74, 123, 124], "lit")
+    allow([78], "layers")
+    allow([92], "bites")
+    allow([93, 94], "facing delay powered")
+    allow([96, 167], "facing half open")
+    allow([106], "north east south west")
+    allow([107, *range(183, 188)], "facing open powered")
+    allow([120], "facing eye")
+    allow([127], "age facing")
+    allow([137, 210, 211], "conditional facing")
+    allow([149, 150], "facing mode")
+    allow([151, 178], "power inverted")
+    allow([154], "facing enabled")
+    allow([218], "facing powered")
+
+    # Decay checks, seamless doubles and alternative pillar encodings can
+    # flatten to a single value. Write the canonical lowest metadata here.
+    targets = {}
+    for pair, state in data.items():
+        block, meta = map(int, pair.split(":"))
+        if block not in fields or "[" not in state:
+            continue
+        name, raw = state[:-1].split("[")
+        name = BY_ID.get(block, name.removeprefix("minecraft:"))
+        props = dict(item.split("=") for item in raw.split(","))
+        values = [f"{key}:'{props[key]}'" for key in fields[block] if key in props]
+        if not values:
+            continue
+        rule = "{Name:" + name + ",Properties:{" + ",".join(values) + "}}"
+        code = block * 16 + meta
+        targets[rule] = min(code, targets.get(rule, code))
+    assert len(targets) == 1083 and len({state // 16 for state in targets.values()}) == 137
+    return sorted(targets.items())
+
+
+def check_overrides(exe, mapping):
+    """Change a single field, including cases that switch ID but keep the tile."""
+    # Each rule sets selected bits in the original nibble. Choose different
+    # source IDs for every rule so they all run on the same region at once.
+    rules, cases = [], {}
+
+    def override(source, target, prop, ids, mask, bits, dest=None):
+        rules.append(f"{source}={{Name:{target},Properties:{{{prop}}}}}")
+        for block in ids:
+            states = [block * 16 + n for n in range(16) if block * 16 + n in mapping]
+            assert states
+            for old in states:
+                new = (dest or block) * 16 + (old & 15 & ~mask) + bits
+                assert new in mapping and old not in cases
+                cases[old] = new
+
+    override("furnace", "furnace", "lit:'false'", [61, 62], 0, 0, 61)
+    override("dispenser", "dropper", "triggered:'false'", [23], 8, 0, 158)
+    override("hopper", "hopper", "enabled:'false'", [154], 8, 8)
+    override("powered_rail", "activator_rail", "shape:ascending_north", [27], 7, 4, 157)
+    override("detector_rail", "detector_rail", "powered:'true'", [28], 8, 8)
+    override("oak_stairs", "brick_stairs", "half:top", [53], 4, 4, 108)
+    override("repeater", "repeater", "delay:'4'", [93, 94], 12, 12)
+    override("comparator", "comparator", "mode:subtract", [149, 150], 4, 4)
+    override("leaves", "leaves", "persistent:'false'", [18], 4, 0)
+    override("wooden_slab", "wooden_slab", "type:bottom", [126], 8, 0)
+    override("vine", "vine", "west:'true'", [106], 2, 2)
+    override("oak_fence_gate", "oak_fence_gate", "open:'true'", [107], 4, 4)
+    override("oak_trapdoor", "oak_trapdoor", "facing:north", [96], 3, 0)
+    override("command_block", "command_block", "conditional:'true'", [137], 8, 8)
+    override("observer", "observer", "facing:down", [218], 7, 0)
+    override("daylight_detector", "daylight_detector", "inverted:'true'", [151, 178], 0, 0, 178)
+    states = sorted(cases)
+    assert len(states) <= 512
+    with TemporaryDirectory() as tmp:
+        world, dest = Path(tmp) / "input", Path(tmp) / "edited"
+        source = world / REGION
+        source.parent.mkdir(parents=True)
+        original = make_region(states)
+        source.write_bytes(original)
+        run(exe, "-w", world, "-m", "change", "-o", dest,
+            "--fields", 'ReplaceBlocks="' + ",".join(rules) + '"')
+        before, after = list(records(source)), list(records(dest / REGION))
+        assert len(before) == len(after) == 2 * len(states)
+        for old, new in zip(before, after, strict=True):
+            slot = old[0]
+            assert old[:2] == new[:2]
+            if slot >= len(states) or states[slot] == cases[states[slot]]:
+                assert old == new, slot
+                continue
+            state = states[slot]
+            block, meta = divmod(cases[state], 16)
+            section, = parse(new[2])["Level"]["Sections"]
+            assert bytes(section["Blocks"]) == bytes([block]) * 4096, state
+            assert bytes(section["Data"]) == bytes([meta * 17]) * 2048, state
+            assert "Add" not in section
+        assert source.read_bytes() == original
+    print(f"Checked partial overrides on {len(states)} states and {len(states)} Add controls")
+
+
+def check_original(exe, mapping, blocks, client, classpath, explicit):
     original = json.loads(checked(blocks, "4ff204c27ac0d8486ad126615ac19a1609e2df41"))
     table = Path(__file__).resolve().parents[1] / "rust/data/legacy.txt"
     current = {row.split()[1] for row in table.read_text().splitlines() if row.startswith("B ")}
     names = {b["id"]: b["name"] for b in original}
     names.update({227: "silver_shulker_box", 243: "silver_glazed_terracotta"})
     if client:
-        game, defaults, opacity = client_registry(client, classpath)
+        game, defaults, opacity, stored = client_registry(client, classpath)
         assert game == names, game.items() ^ names.items()
-        print("Matched 254 block names against the 1.12.2 client")
+        assert all(state in stored for _, state in explicit)
+        print("Matched 254 block names and checked explicit targets against 1,674 stored states")
         check_light_heights(exe, defaults, opacity)
     else:
         defaults = {18: 8, 36: 2, 64: 3, 67: 3, 75: 5, 91: 2, 93: 2, 94: 2,
@@ -434,8 +561,12 @@ def main():
             parser.error("client check requires --original, --client-1122 and --client-classpath")
     mapping = registry(args.mapping)
     check_states(args.exe.resolve(), mapping)
+    explicit = property_targets(args.mapping)
+    check_placements(args.exe.resolve(), explicit)
+    check_overrides(args.exe.resolve(), mapping)
     if args.original:
-        check_original(args.exe.resolve(), mapping, args.original, args.client_1122, args.client_classpath)
+        check_original(args.exe.resolve(), mapping, args.original, args.client_1122,
+                       args.client_classpath, explicit)
 
 
 if __name__ == "__main__":

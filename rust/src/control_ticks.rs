@@ -169,6 +169,7 @@ impl ControlTicks {
                 let from = state >> 4;
                 if let Some(source) = old_name(from)
                     && let Some(rule) = rules.states.get(state as usize).and_then(Option::as_ref)
+                    && rule.target.props.is_none()
                     && let Some(to) = rule.state.map(|s| s >> 4)
                     && old_name(to).is_some_and(|target| compatible(source, target))
                 {

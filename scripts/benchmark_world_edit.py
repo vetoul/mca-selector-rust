@@ -6,6 +6,7 @@ Python 3.10+, nbtlib and NumPy. All decoding and comparisons run outside the tim
 import argparse
 from collections import defaultdict
 import csv
+import struct
 from hashlib import sha256
 from io import BytesIO
 from itertools import permutations
@@ -171,6 +172,62 @@ class LargeArrays:
         assert saved.root_name == "" and canonical(saved) == self.expected
 
 
+class NumericEdit:
+    """Exercise both repeater IDs and all four-bit metadata combinations."""
+    count = 512
+    region = Path("region/r.0.0.mca")
+    input_ids = bytes([93] * 16 + [94] * 16) * 128
+    input_data = bytes(range(0x10, 0x100, 0x22)) * 256
+
+    def __init__(self):
+        self.description = f"{self.count * 16 * 4096:,} numeric blocks"
+        sections = nbt.List([
+            nbt.Compound(Y=nbt.Byte(y), Blocks=nbt.ByteArray(memoryview(self.input_ids).cast("b")),
+                         Data=nbt.ByteArray(memoryview(self.input_data).cast("b")))
+            for y in range(16)
+        ])
+        level = nbt.Compound(Sections=sections, HeightMap=nbt.IntArray([0] * 256),
+                             TerrainPopulated=nbt.Byte(1), TileEntities=nbt.List[nbt.Compound]([]))
+        chunk = nbt.File({"DataVersion": nbt.Int(1343), "Level": level})
+        data = bytearray(8192)
+        for slot in range(self.count):
+            x, z = slot % 32, slot // 32
+            level["xPos"], level["zPos"] = nbt.Int(x), nbt.Int(z)
+            buf = BytesIO()
+            chunk.write(buf)
+            raw = fixture(buf.getvalue(), x, z)
+            assert len(raw) == 12288
+            struct.pack_into(">I", data, slot * 4, (slot + 2) * 256 + 1)
+            struct.pack_into(">I", data, 4096 + slot * 4, 1700000000)
+            data.extend(raw[8192:])
+        self.payload = bytes(data)
+
+    def stage(self, world):
+        file = world / self.region
+        file.parent.mkdir(parents=True)
+        file.write_bytes(self.payload)
+        return ["--fields", 'ReplaceBlocks="repeater=stone"']
+
+    def verify(self, world, dest):
+        if world != dest:
+            assert (world / self.region).read_bytes() == self.payload
+        self.check_sections(dest, bytes([1]) * 4096, bytes(2048), height=256)
+
+    def check_sections(self, world, ids, metadata, *, height=0):
+        count = 0
+        for slot, _, raw in records(world / self.region):
+            level = parse(raw)["Level"]
+            assert slot == count and (level["xPos"], level["zPos"]) == (slot % 32, slot // 32)
+            assert np.array_equal(level["HeightMap"], np.full(256, height))
+            assert sorted(int(s["Y"]) for s in level["Sections"]) == list(range(16))
+            for section in level["Sections"]:
+                assert bytes(section["Blocks"]) == ids
+                assert bytes(section["Data"]) == metadata
+                assert "Add" not in section
+            count += 1
+        assert count == self.count
+
+
 def compare(args):
     jar = args.jar.resolve(strict=True)
     if sha256(jar.read_bytes()).hexdigest() != JAVA_SHA256:
@@ -178,7 +235,16 @@ def compare(args):
     programs = {"current": [args.cli.resolve(strict=True)],
                 "previous": [args.previous.resolve(strict=True)],
                 "java": [java_runtime(), "-Xmx2g", "-jar", jar]}
-    workload = LargeArrays() if args.large_arrays else OreSwap(args.sample)
+    if args.large_arrays:
+        workload = LargeArrays()
+    elif args.numeric:
+        workload = NumericEdit()
+        with TemporaryDirectory() as tmp:
+            source = Path(tmp) / "source"
+            workload.stage(source)
+            workload.check_sections(source, workload.input_ids, workload.input_data)
+    else:
+        workload = OreSwap(args.sample)
     samples = defaultdict(list)
     with args.csv.open("x", encoding="utf8", newline="") as log:
         writer = csv.writer(log)
@@ -215,6 +281,7 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--sample", type=Path, help="Pinned MCWorldLib New World folder")
     mode.add_argument("--large-arrays", action="store_true", help="Generate one large chunk")
+    mode.add_argument("--numeric", action="store_true", help="Replace repeaters in 512 generated 1.12 chunks")
     parser.add_argument("csv", type=Path, help="New CSV file. Trial zero is the warmup")
     if not __debug__:
         parser.error("Keep Python assertions enabled")
