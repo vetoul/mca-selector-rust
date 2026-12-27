@@ -232,7 +232,9 @@ impl BlockChange {
         };
         let pumpkin =
             |id: &str| matches!(id, "minecraft:carved_pumpkin" | "minecraft:jack_o_lantern");
+        let piston = |id: &str| matches!(id, "minecraft:piston" | "minecraft:sticky_piston");
         if (anvil(from) && anvil(to))
+            || (piston(from) && piston(to))
             || surface(from).is_some_and(|state| surface(to) == Some(state))
             || (double_plant(from) && double_plant(to))
             || plant_state(from).is_some_and(|state| plant_state(to) == Some(state))
@@ -593,6 +595,9 @@ mod tests {
             ("minecraft:oak_wall_sign", "minecraft:blue_wall_banner"),
             ("minecraft:player_head", "minecraft:dragon_wall_head"),
             ("minecraft:piston_head", "minecraft:player_head"),
+            ("minecraft:piston", "minecraft:piston_head"),
+            ("minecraft:moving_piston", "minecraft:piston"),
+            ("mod:piston", "minecraft:sticky_piston"),
             ("minecraft:straw_bed", "minecraft:white_bed"),
             ("minecraft:red_bed", "minecraft:red_banner"),
             ("minecraft:shulker_box", "minecraft:fake_shulker_box"),
@@ -627,6 +632,7 @@ mod tests {
             ("oak_slab", "petrified_oak_slab"),
             ("oak_log", "quartz_pillar"),
             ("oak_button", "stone_button"),
+            ("piston", "sticky_piston"),
             (
                 "crimson_pressure_plate",
                 "polished_blackstone_pressure_plate",

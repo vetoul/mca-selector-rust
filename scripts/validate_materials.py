@@ -54,8 +54,9 @@ FLUIDS = dict(flowing_water=8, water=9, flowing_lava=10, lava=11)
 CONTROLS = dict(stone_button=77, oak_button=143, stone_pressure_plate=70, oak_pressure_plate=72,
                 light_weighted_pressure_plate=147, heavy_weighted_pressure_plate=148)
 PUMPKINS = dict(carved_pumpkin=86, jack_o_lantern=91)
+PISTONS = dict(piston=33, sticky_piston=29)
 TORCHES = dict(wall_torch=50, redstone_wall_torch=76)
-IDS = (PUMPKINS | TORCHES | CONTROLS | FLUIDS | DOORS | STAIRS | GATES | HATCHES
+IDS = (PISTONS | PUMPKINS | TORCHES | CONTROLS | FLUIDS | DOORS | STAIRS | GATES | HATCHES
        | LOGS | PILLARS | LEAVES | GLAZED | ANVILS | SAPLINGS | CROPS)
 MATERIAL_BITS = {name: i % 4 for group in (LOGS, LEAVES) for i, name in enumerate(group)}
 MATERIAL_BITS.update({name: i for i, name in enumerate(SAPLINGS)})
@@ -164,6 +165,9 @@ def placements(version):
     for name in (*GLAZED, *ANVILS, *PUMPKINS):
         for facing, direction in enumerate(("south", "west", "north", "east")):
             yield name, dict(facing=direction), facing
+    for name, extended in product(PISTONS, (0, 8)):
+        for face, direction in enumerate(("down", "up", "north", "south", "west", "east")):
+            yield name, dict(facing=direction, extended=flag(extended)), face | extended
 
 
 def named_families(version):
@@ -425,6 +429,7 @@ def replacements(version):
 
 def materials(version):
     rules = replacements(version)
+    rules.update(piston="sticky_piston", sticky_piston="piston")
     for group, _ in surface_families(version):
         rules.update(zip(group, group[1:] + group[:1], strict=True))
     rules.update(water="lava", lava="water")
@@ -462,14 +467,14 @@ def materials(version):
         if version < 2730 and name.endswith("_wall"):
             props = {k: ("low" if v == "true" else "none") if k in FACING else v for k, v in props.items()}
         check_props = (version != 1343 or "type" in props or "axis" in props or name in DOUBLE_PLANTS
-                       or name in FLUIDS or name in CROPS or name in SAPLINGS)
+                       or name in FLUIDS or name in CROPS or name in SAPLINGS or name in PISTONS)
         if name in wall_torches(version):
             before[pos] = (upgraded(name), props)
             after[pos] = (upgraded(rules[name]), torch_props(rules[name], props["facing"]))
         else:
             before[pos] = (upgraded(name), props if check_props or name in PUMPKINS else {})
             after[pos] = (upgraded(rules[name]), before[pos][1])
-    expected = {1343: 1070, 1631: 2208, 2230: 2208, 2730: 3126, 3465: 3418, 4189: 3534, 5141: 4231}
+    expected = {1343: 1094, 1631: 2232, 2230: 2232, 2730: 3150, 3465: 3442, 4189: 3558, 5141: 4255}
     assert len(before) == len(entries) == expected[version], (version, len(before), len(entries))
     return bytes(fixture(buf.getvalue(), 0, 0)), rules, before, after
 
@@ -599,7 +604,7 @@ def compare_materials(exe, root, jar, version):
              "light_weighted_pressure_plate": "heavy_weighted_pressure_plate",
              "oak_door": "birch_door", "oak_leaves": "acacia_leaves",
              "quartz_pillar": "purpur_pillar", "hay_block": "bone_block",
-             "water": "lava", "carved_pumpkin": "jack_o_lantern",
+             "water": "lava", "carved_pumpkin": "jack_o_lantern", "piston": "sticky_piston",
              "white_glazed_terracotta": "red_glazed_terracotta", "damaged_anvil": "anvil"}
     # Java 2.9 applies numeric rules in sequence. Use one direction for
     # both programs here. The independent round trip tests both directions.
@@ -664,10 +669,11 @@ def compare_materials(exe, root, jar, version):
         assert counts["quartz_pillar"] == counts["hay_block"] == 3
         assert counts["water"] == 16
         assert counts["carved_pumpkin"] == 4
+        assert counts["piston"] == 12
         assert counts["redstone_wall_torch"] == (0 if version == 1343 else 4)
         assert counts["wheat"] == counts["pumpkin_stem"] == 8 and counts["oak_sapling"] == 2
         assert counts["attached_pumpkin_stem"] == (0 if version == 1343 else 4)
-        assert sum(counts.values()) == (150 if version == 1343 else 610)
+        assert sum(counts.values()) == (162 if version == 1343 else 622)
         print(f"{app} {version} retained properties: " +
               ", ".join(f"{name} {kept[name]}/{count}" for name, count in counts.items()))
         if app == "Rust":

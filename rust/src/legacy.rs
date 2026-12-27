@@ -131,6 +131,12 @@ pub(crate) const STAIR_IDS: [u16; 14] = [
     53, 67, 108, 109, 114, 128, 134, 135, 136, 156, 163, 164, 180, 203,
 ];
 
+// Legacy queries include metadata 6 and 7 for some six-direction blocks.
+// Keep those slots readable, but never transfer them to a new block.
+pub(crate) fn reserved_facing(state: u16) -> bool {
+    matches!(state >> 4, 29 | 33 | 34 | 137 | 210 | 211) && state & 7 >= 6
+}
+
 // Compute the placement bits to retain once per rule and source state.
 fn material_state(source: u16, target: u16) -> u16 {
     if let Some(axis) = pillar_axis(source) {
@@ -148,6 +154,9 @@ fn material_state(source: u16, target: u16) -> u16 {
         // Still and flowing water and lava all encode the level in the
         // entire nibble, including the high bit for falling fluid.
         (8..=11, 8..=11) => 15,
+        // Piston bases store six directions and an extension flag. The
+        // separate head and moving-piston record are different blocks.
+        (29 | 33, 29 | 33) => 15,
         // Both repeater IDs store facing and delay in the same four bits.
         (93 | 94, 93 | 94) => 15,
         // Powered and activator rails share both shape and input power.

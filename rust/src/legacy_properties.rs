@@ -130,13 +130,15 @@ pub(super) fn resolve(
             }
         })
         .unwrap_or(placement);
-    if let Some(kind) = props.get("type") {
+    let block = base >> 4;
+    if block != 34
+        && let Some(kind) = props.get("type")
+    {
         if props.len() != 1 {
             return None;
         }
         return slab(base, targets, kind.as_str()?);
     }
-    let block = base >> 4;
     if matches!(block, 69 | 77 | 143) {
         return control_state(base, props).filter(|state| targets.contains(state));
     }
@@ -154,10 +156,14 @@ pub(super) fn resolve(
             (155, "axis") if matches!(meta, 2 | 3 | 4 | 6 | 10) => (15, 2 + index(&AXES, value)?),
             (90, "axis") => (15, 1 + index(&["x", "z"], value)?),
             (18 | 161, "persistent") => (4, flag(value)? << 2),
-            (23 | 137 | 158 | 198 | 210 | 211 | 218..=234, "facing") => (7, index(&FACES, value)?),
+            (23 | 29 | 33 | 34 | 137 | 158 | 198 | 210 | 211 | 218..=234, "facing") => {
+                (7, index(&FACES, value)?)
+            }
+            (34, "type") => (8, index(&["normal", "sticky"], value)? << 3),
             (154, "facing") if value != "up" => (7, index(&FACES, value)?),
             (154, "enabled") => (8, (1 - flag(value)?) << 3),
             (23 | 158, "triggered")
+            | (29 | 33, "extended")
             | (137 | 210 | 211, "conditional")
             | (27 | 28 | 107 | 131 | 157 | 183..=187 | 218, "powered")
             | (132, "disarmed") => (8, flag(value)? << 3),
@@ -224,7 +230,7 @@ pub(super) fn resolve(
     // Older query tables include reserved metadata. A partial update must
     // not carry an invalid direction or unused high bit into a new state.
     let state = id * 16 + meta;
-    if tiles::reserved_command_facing(state)
+    if crate::legacy::reserved_facing(state)
         || id == 154 && meta & 7 == 1
         || id == 120 && meta & 8 != 0
         || id == 132 && meta & 2 != 0
@@ -339,6 +345,12 @@ mod tests {
     fn partial_properties_cannot_publish_reserved_metadata() -> Result<()> {
         for (name, prop, state) in [
             ("oak_stairs", "facing:east", 53 * 16 + 9),
+            ("sticky_piston", "extended:'true'", 29 * 16 + 6),
+            ("piston", "extended:'false'", 33 * 16 + 7),
+            ("piston_head", "type:sticky", 34 * 16 + 6),
+            ("piston_head", "type:double", 34 * 16),
+            ("piston_head", "short:'true'", 34 * 16),
+            ("moving_piston", "facing:east", 36 * 16),
             ("command_block", "conditional:'true'", 137 * 16 + 6),
             ("hopper", "enabled:'true'", 154 * 16 + 1),
             ("end_portal_frame", "eye:'true'", 120 * 16 + 8),

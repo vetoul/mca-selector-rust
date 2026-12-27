@@ -20,10 +20,6 @@ use heads::Head;
 use pots::Plant;
 pub(crate) use pots::canonical;
 
-pub(crate) fn reserved_command_facing(state: u16) -> bool {
-    matches!(state >> 4, 137 | 210 | 211) && state & 7 >= 6
-}
-
 /// Numeric ID changes that keep the original block entity and its contents.
 /// The target nibble is a placement default, not a requested direction.
 pub(crate) fn remap_state(source: u16, target: u16) -> Option<u16> {

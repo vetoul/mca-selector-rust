@@ -358,6 +358,8 @@ def property_targets(path):
     allow([18, 161], "persistent")
     allow([23, 158], "facing triggered")
     allow([27, 28, 157], "shape powered")
+    allow([29, 33], "facing extended")
+    allow([34], "facing type")
     allow([43, 44, 125, 126, 181, 182, 204, 205], "type")
     allow([46], "unstable")
     allow([50, 54, 65, 68, 86, 91, 130, 145, 146, 198, *range(219, 251)], "facing")
@@ -407,7 +409,7 @@ def property_targets(path):
         rule = "{Name:" + name + ",Properties:{" + ",".join(values) + "}}"
         code = block * 16 + meta
         targets[rule] = min(code, targets.get(rule, code))
-    assert len(targets) == 1143 and len({state // 16 for state in targets.values()}) == 141
+    assert len(targets) == 1179 and len({state // 16 for state in targets.values()}) == 144
     return sorted(targets.items())
 
 
@@ -429,6 +431,9 @@ def check_overrides(exe, mapping):
 
     override("furnace", "furnace", "lit:'false'", [61, 62], 0, 0, 61)
     override("dispenser", "dropper", "triggered:'false'", [23], 8, 0, 158)
+    override("piston", "sticky_piston", "facing:up", [33], 7, 1, 29)
+    override("sticky_piston", "piston", "extended:'false'", [29], 8, 0, 33)
+    override("piston_head", "piston_head", "type:sticky", [34], 8, 8)
     override("hopper", "hopper", "enabled:'false'", [154], 8, 8)
     override("powered_rail", "activator_rail", "shape:ascending_north", [27], 7, 4, 157)
     override("detector_rail", "detector_rail", "powered:'true'", [28], 8, 8)

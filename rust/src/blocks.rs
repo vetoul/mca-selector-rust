@@ -265,7 +265,7 @@ impl NumericRules {
                 };
                 Some(if source == next {
                     DirectEdit::Keep
-                } else if tiles::reserved_command_facing(next) {
+                } else if crate::legacy::reserved_facing(next) {
                     DirectEdit::CheckProperties
                 } else if compatible.is_some() || (explicit && source >> 4 == next >> 4) {
                     DirectEdit::RetainEntity(next)
@@ -693,10 +693,10 @@ impl Replacements {
             if next == state && target.tile.is_none() && variant.is_none() && stored.is_none() {
                 continue;
             }
-            // The legacy impulse filter also accepts reserved directions.
-            // An explicit facing can repair one, but never copy it to a new mode.
+            // Explicit facing can repair a reserved direction, but
+            // a material change must never propagate it.
             ensure!(
-                next == state || !tiles::reserved_command_facing(next),
+                next == state || !crate::legacy::reserved_facing(next),
                 NumericBlockError::Properties(target.name.clone())
             );
             write(i, next);
