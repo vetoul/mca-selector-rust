@@ -60,7 +60,7 @@ pub(super) enum Tool {
     Child,
     Row(usize),
     Mark(usize, Pick),
-    Move(usize, Option<usize>),
+    Move(usize, DropTarget),
     Page(isize),
     Split(bool),
     Raw,
@@ -77,6 +77,13 @@ pub(super) enum Tool {
     Down,
     Undo,
     Redo,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum DropTarget {
+    Row(usize),
+    Inside(usize),
+    Parent,
 }
 
 #[derive(Clone)]
@@ -470,6 +477,24 @@ impl Editor {
                 self.path = target;
                 return self.apply(Tool::Row(row), input);
             }
+            Tool::Move(from, target) => {
+                self.require_raw()?;
+                let before = self.snapshot();
+                let (path, row) = match target {
+                    DropTarget::Row(to) => {
+                        self.doc.move_row(self.layer, &self.path, from, Some(to))?;
+                        (self.path.clone(), to)
+                    }
+                    DropTarget::Inside(to) => {
+                        self.doc.move_into(self.layer, &self.path, from, Some(to))?
+                    }
+                    DropTarget::Parent => self.doc.move_into(self.layer, &self.path, from, None)?,
+                };
+                self.history.record(before);
+                self.path = path;
+                jump.clear();
+                return self.apply(Tool::Row(row), input);
+            }
             Tool::Undo | Tool::Redo => {
                 let previous = self
                     .history
@@ -490,11 +515,7 @@ impl Editor {
                     self.require_raw()?;
                 }
                 let previous = self.snapshot();
-                if let Tool::Move(from, to) = tool {
-                    self.doc.move_row(self.layer, &self.path, from, to)?;
-                } else if matches!(tool, Tool::Set)
-                    && (self.marked.count > 0 || self.packing.is_some())
-                {
+                if matches!(tool, Tool::Set) && (self.marked.count > 0 || self.packing.is_some()) {
                     ensure!(self.marked.count > 0, "Select a field");
                     let fill = match self.packing {
                         Some(layout) => {
@@ -540,7 +561,7 @@ impl Studio {
     fn drop_tag(
         &mut self,
         source: &DragTag,
-        to: Option<usize>,
+        to: DropTarget,
         win: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -560,7 +581,7 @@ impl Studio {
             cx.notify();
             return;
         }
-        if to != Some(source.index) {
+        if !matches!(to, DropTarget::Row(i) | DropTarget::Inside(i) if i == source.index) {
             self.act(Action::Tag(Tool::Move(source.index, to)), win, cx);
         }
     }
@@ -692,7 +713,7 @@ impl Studio {
                                     style.border_1().border_color(rgb(ACCENT))
                                 })
                                 .on_drop(cx.listener(|this, tag: &DragTag, win, cx| {
-                                    this.drop_tag(tag, None, win, cx)
+                                    this.drop_tag(tag, DropTarget::Parent, win, cx)
                                 }))
                                 .child(button(cx, "Parent", Action::Tag(Tool::Parent), false)),
                         )
@@ -726,7 +747,7 @@ impl Studio {
             } else {
                 Some(&key) == state.selected.as_ref()
             };
-            let (kind, summary) =
+            let (kind, summary, nested) =
                 if let (Some(layout), Value::LongArray(words)) = (state.packing, root.as_ref()) {
                     let Ok(value) = layout.get(words, index) else {
                         continue;
@@ -734,6 +755,7 @@ impl Studio {
                     (
                         format!("{} {}", layout.bits(), tr("bits")),
                         format!("{value}   ·   {value:0width$b}", width = layout.bits()),
+                        false,
                     )
                 } else {
                     let Ok(value) = tags::child(&root, &key) else {
@@ -752,7 +774,9 @@ impl Studio {
                             .take(120)
                             .collect()
                     };
-                    (tags::kind(&value).to_owned(), summary)
+                    let nested =
+                        !compound && matches!(value.as_ref(), Value::List(_) | Value::Compound(_));
+                    (tags::kind(&value).to_owned(), summary, nested)
                 };
             table = table.child(
                 row()
@@ -783,7 +807,12 @@ impl Studio {
                         .drag_over::<DragTag>(|style, _, _, _| style.bg(rgb(0x285d5b)))
                         .on_drop(cx.listener(
                             move |this, tag: &DragTag, win, cx| {
-                                this.drop_tag(tag, Some(index), win, cx)
+                                let target = if compound {
+                                    DropTarget::Inside(index)
+                                } else {
+                                    DropTarget::Row(index)
+                                };
+                                this.drop_tag(tag, target, win, cx)
                             },
                         ))
                     })
@@ -836,10 +865,22 @@ impl Studio {
                     )
                     .child(
                         div()
+                            .id(("tag-value", index))
                             .flex_1()
                             .truncate()
                             .font_family("Consolas")
                             .text_size(px(13.))
+                            .when(nested, |d| {
+                                // Leave the index and type available for reordering.
+                                d.rounded_sm()
+                                    .drag_over::<DragTag>(|style, _, _, _| {
+                                        style.bg(rgb(0x164342)).border_1().border_color(rgb(ACCENT))
+                                    })
+                                    .on_drop(cx.listener(move |this, tag: &DragTag, win, cx| {
+                                        cx.stop_propagation();
+                                        this.drop_tag(tag, DropTarget::Inside(index), win, cx);
+                                    }))
+                            })
                             .child(summary),
                     ),
             );
@@ -1182,8 +1223,14 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn drop_cannot_move_another_array_entry_after_an_edit(cx: &mut TestAppContext) {
+    fn drag_fixture<'a>(
+        cx: &'a mut TestAppContext,
+        sample: &str,
+    ) -> (
+        tempfile::TempDir,
+        gpui::Entity<Studio>,
+        &'a mut gpui::VisualTestContext,
+    ) {
         use mca_selector::tags::Mutation;
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("test");
@@ -1192,7 +1239,7 @@ mod tests {
         let mut selection = Selection::default();
         selection.set(0, 0, true);
         let mut doc = Document::open(&world, &selection).unwrap();
-        doc.change("region", &[], Mutation::Insert("sample", "[I;11,22,33,44]"))
+        doc.change("region", &[], Mutation::Insert("sample", sample))
             .unwrap();
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut studio = Studio::empty(None, window, cx);
@@ -1202,6 +1249,96 @@ mod tests {
             studio.inspector = Some(editor);
             studio
         });
+        (temp, view, cx)
+    }
+
+    fn drag_row(cx: &mut gpui::VisualTestContext, row: usize, x: f32, y: f32) {
+        let start = point(px(70.), px(174. + 40. * row as f32));
+        let end = point(px(x), px(y));
+        cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(
+            point(px(95.), start.y),
+            MouseButton::Left,
+            Default::default(),
+        );
+        cx.simulate_mouse_move(end, MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn dropping_into_list_and_lifting_to_parent_are_single_undo_steps(cx: &mut TestAppContext) {
+        let (_temp, view, cx) = drag_fixture(cx, "{a:11,b:[22],c:33L}");
+        drag_row(cx, 2, 70., 214.);
+        view.read_with(cx, |v, _| {
+            let editor = v.inspector.as_ref().unwrap();
+            assert!(v.error);
+            assert_eq!(editor.history.cursor, 0);
+            assert_eq!(editor.path, ["sample"]);
+        });
+        drag_row(cx, 0, 70., 214.);
+        view.read_with(cx, |v, _| {
+            let editor = v.inspector.as_ref().unwrap();
+            assert!(!v.error, "{}", v.status);
+            assert_eq!(editor.path, ["sample", "b"]);
+            assert_eq!(editor.selected.as_deref(), Some("1"));
+            assert_eq!(v.tags.value, "11");
+        });
+        drag_row(cx, 1, 50., 98.);
+        view.read_with(cx, |v, _| {
+            let editor = v.inspector.as_ref().unwrap();
+            assert!(!v.error, "{}", v.status);
+            assert_eq!(editor.path, ["sample"]);
+            assert_eq!(editor.selected.as_deref(), Some("Unknown"));
+            assert_eq!(v.tags.value, "11");
+            assert_eq!(editor.history.cursor, 2);
+        });
+        for (key, path, expected) in [
+            ("ctrl-z", "sample/b", "{b:[22,11],c:33L}"),
+            ("ctrl-z", "sample", "{a:11,b:[22],c:33L}"),
+            ("ctrl-y", "sample/b", "{b:[22,11],c:33L}"),
+            ("ctrl-y", "sample", "{Unknown:11,b:[22],c:33L}"),
+        ] {
+            cx.simulate_keystrokes(key);
+            view.read_with(cx, |v, _| {
+                let editor = v.inspector.as_ref().unwrap();
+                assert!(!v.error, "{}", v.status);
+                assert_eq!(editor.path.join("/"), path);
+                let value = editor.doc.get("region", &["sample".into()]).unwrap();
+                assert_eq!(
+                    *value,
+                    fastsnbt::from_str::<fastnbt::Value>(expected).unwrap()
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn nested_value_drop_moves_inside_while_index_drop_reorders(cx: &mut TestAppContext) {
+        let (_temp, view, cx) = drag_fixture(cx, "[{a:1},{b:2}]");
+        let check = |cx: &mut gpui::VisualTestContext, path: &str, expected: &str| {
+            view.read_with(cx, |v, _| {
+                let editor = v.inspector.as_ref().unwrap();
+                assert!(!v.error, "{}", v.status);
+                assert_eq!(editor.path.join("/"), path);
+                assert_eq!(editor.history.cursor, 1);
+                let value = editor.doc.get("region", &["sample".into()]).unwrap();
+                assert_eq!(
+                    *value,
+                    fastsnbt::from_str::<fastnbt::Value>(expected).unwrap()
+                );
+            });
+        };
+        drag_row(cx, 0, 70., 214.);
+        check(cx, "sample", "[{b:2},{a:1}]");
+        cx.simulate_keystrokes("ctrl-z");
+        drag_row(cx, 0, 360., 214.);
+        check(cx, "sample/0", "[{b:2,Unknown:{a:1}}]");
+    }
+
+    #[gpui::test]
+    fn drop_cannot_move_another_array_entry_after_an_edit(cx: &mut TestAppContext) {
+        let (_temp, view, cx) = drag_fixture(cx, "[I;11,22,33,44]");
         let read = |cx: &mut gpui::VisualTestContext| {
             view.read_with(cx, |v, _| {
                 let editor = v.inspector.as_ref().unwrap();

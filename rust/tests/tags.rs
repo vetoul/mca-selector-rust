@@ -176,9 +176,9 @@ fn row_moves_reorder_without_swapping_or_clobbering_named_tags() -> Result<()> {
         .unwrap_err();
     assert_eq!(err.downcast_ref(), Some(&TagMoveError::Destination));
     let err = doc
-        .move_row("region", &path("nested/list"), 0, None)
+        .move_row("region", &path("nested/array"), 0, None)
         .unwrap_err();
-    assert_eq!(err.downcast_ref(), Some(&TagMoveError::NamedOnly));
+    assert_eq!(err.downcast_ref(), Some(&TagMoveError::ArrayEntry));
     assert!(
         doc.move_row("region", &path("nested/array"), 0, Some(4))
             .is_err()
@@ -317,6 +317,77 @@ fn removing_last_list_item_keeps_the_list_type() -> Result<()> {
         b"\x0a\0\x01R\x09\0\x01a\x03\0\0\0\0\0",
         |doc| doc.change("region", &path("a/0"), Mutation::Remove),
     )
+}
+
+#[test]
+fn list_entries_get_unique_names_and_can_move_back() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let src = create(&temp.path().join("source"), 9)?;
+    let mut doc = Document::open(&src, &selection())?;
+    let nested = path("nested");
+    let list = path("nested/list");
+    for (index, name) in ["Unknown", "Unknown1"].into_iter().enumerate() {
+        let (target, row) = doc.move_into("region", &list, 0, None)?;
+        assert_eq!(target, nested);
+        assert_eq!(keys(doc.get("region", &target)?.as_ref(), row, 1), [name]);
+        assert_eq!(
+            *doc.get("region", &path(&format!("nested/{name}")))?,
+            nbt!(index as i32 + 1)
+        );
+    }
+    let names = keys(doc.get("region", &nested)?.as_ref(), 0, 32);
+    let find = |name: &str| names.iter().position(|k| k == name).unwrap();
+    let before = doc.edit_bytes();
+    let err = doc
+        .move_into("region", &nested, find("array"), Some(find("list")))
+        .unwrap_err();
+    assert_eq!(
+        err.downcast_ref(),
+        Some(&mca_selector::tags::TagInputError::MixedList)
+    );
+    assert_eq!(doc.edit_bytes(), before);
+    assert_eq!(keys(doc.get("region", &nested)?.as_ref(), 0, 32), names);
+    let target = doc.move_into("region", &nested, find("Unknown1"), Some(find("list")))?;
+    assert_eq!(target, (list.clone(), 1));
+    assert_eq!(*doc.get("region", &list)?, nbt!([3, 2]));
+    assert_eq!(*doc.get("region", &path("nested/Unknown"))?, nbt!(1));
+    assert!(doc.get("region", &path("nested/Unknown1")).is_err());
+    Ok(())
+}
+
+#[test]
+fn dropping_into_a_typed_empty_list_checks_and_preserves_its_type() -> Result<()> {
+    let input = b"\x0a\0\x01R\x03\0\x01a\0\0\0\x04\x09\0\x01b\x03\0\0\0\0\0";
+    let expected = b"\x0a\0\x01R\x09\0\x01b\x03\0\0\0\x01\0\0\0\x04\0";
+    check_raw_edit(input, expected, |doc| {
+        doc.move_row("region", &[], 0, Some(1))
+    })
+}
+
+#[test]
+fn nested_drops_shift_the_target_and_keep_each_lists_wire_type() -> Result<()> {
+    // a contains an empty List<Int>, an empty List<List> and an empty List<Short>.
+    let start = b"\x0a\0\x01R\x09\0\x01a\x09\0\0\0\x03\x03\0\0\0\0\x09\0\0\0\0\x02\0\0\0\0\0";
+    let nested = b"\x0a\0\x01R\x09\0\x01a\x09\0\0\0\x02\x09\0\0\0\x01\x03\0\0\0\0\x02\0\0\0\0\0";
+    let lifted = b"\x0a\0\x01R\x09\0\x01a\x09\0\0\0\x03\x09\0\0\0\0\x02\0\0\0\0\x03\0\0\0\0\0";
+    check_raw_edit(start, nested, |doc| {
+        let err = doc.move_into("region", &path("a"), 1, Some(0)).unwrap_err();
+        assert_eq!(
+            err.downcast_ref(),
+            Some(&mca_selector::tags::TagInputError::MixedList)
+        );
+        assert!(!doc.dirty());
+        let target = doc.move_into("region", &path("a"), 0, Some(1))?;
+        assert_eq!(target, (path("a/0"), 0));
+        Ok(())
+    })?;
+    check_raw_edit(nested, lifted, |doc| {
+        doc.move_row("region", &path("a/0"), 0, None)
+    })?;
+    check_raw_edit(lifted, nested, |doc| {
+        doc.move_into("region", &path("a"), 2, Some(0))?;
+        Ok(())
+    })
 }
 
 #[test]

@@ -304,7 +304,9 @@ An inline `Custom` script runs between two groups of field changes. Within each 
 
 **Edit chunk NBT** opens terrain and any available POI and entity records. Double-click a tag name to rename it and press Enter to stage the change. Double-click the value column to open a container or edit a scalar. The editor shows 10 entries at a time. Edit scalars using SNBT syntax such as `123L`, `1b`, or `"minecraft:full"`. Use **Set value** to stage a change. You can add, rename and delete named tags, and append or reorder indexed items.
 
-Drag a row to reorder a list or array. Drop a named tag onto a sibling compound to move it inside, or onto **Parent** to move it back up. If that name is already in use, rename the tag first. If you edit, undo or redo during a drag, the editor cancels the drop. Start a new drag from the updated list.
+Drag a row onto another row’s **Index** or **Type** to reorder a list or array. To move a tag inside a sibling compound or list, drop it on the sibling’s **Value**. Drop it on **Parent** to move it up one level. The editor selects the moved tag. **Ctrl+Z** undoes the move in one step.
+
+Lists accept a single tag type and discard names. Even an empty list can have a declared type. A list entry moved into a compound gets the first available name starting with `Unknown`, then `Unknown1`, and so on. If a named tag would replace an existing tag, rename it first. Array values stay in their array. Editing, undoing or redoing during a drag cancels the drop.
 
 If a name or SNBT value is rejected, correct it in the same field. The failed edit leaves the chunk and its undo history unchanged. The status bar explains what to check in the selected language. Choose **Details** for the original diagnostic, including the parser message when available.
 

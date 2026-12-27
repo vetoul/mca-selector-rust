@@ -16,6 +16,8 @@ pub use clipboard::CopiedTag;
 #[path = "tag_fill.rs"]
 mod fill;
 pub use fill::ArrayFill;
+#[path = "tag_move.rs"]
+mod movement;
 
 #[derive(Clone)]
 pub struct Document {
@@ -83,7 +85,7 @@ impl std::error::Error for TagInputError {}
 /// Keep a conflicting name in the diagnostic, outside the localized hint.
 #[derive(Debug, PartialEq, Eq)]
 pub enum TagMoveError {
-    NamedOnly,
+    ArrayEntry,
     Destination,
     Duplicate(String),
 }
@@ -91,8 +93,8 @@ pub enum TagMoveError {
 impl std::fmt::Display for TagMoveError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NamedOnly => f.write_str("Only named tags can move to the parent"),
-            Self::Destination => f.write_str("Drop a named tag into another compound"),
+            Self::ArrayEntry => f.write_str("Reorder array values within their array"),
+            Self::Destination => f.write_str("Drop the tag onto a Compound or List tag"),
             Self::Duplicate(name) => write!(f, "A tag named {name} already exists there"),
         }
     }
@@ -360,87 +362,6 @@ fn update<'p>(root: &mut Value, path: &'p [String], change: Mutation<'_>) -> Res
     Ok(ListEdit::Unchanged)
 }
 
-/// Move the item to its new index, preserving the order of all other items.
-fn reorder<T>(values: &mut [T], from: usize, to: usize) -> Result<()> {
-    ensure!(
-        from < values.len() && to < values.len(),
-        "Index out of range"
-    );
-    if from < to {
-        values[from..=to].rotate_left(1);
-    } else {
-        values[to..=from].rotate_right(1);
-    }
-    Ok(())
-}
-
-fn relocate_row<'p>(
-    root: &mut Value,
-    path: &'p [String],
-    from: usize,
-    to: Option<usize>,
-) -> Result<ListEdit<'p>> {
-    ensure!(to != Some(from), "Choose a different row");
-    let source = container_mut(root, path)?;
-    if let Some(index) = to {
-        match source {
-            Value::List(items) => {
-                reorder(items, from, index)?;
-                return Ok(ListEdit::Entries {
-                    parent: path,
-                    from,
-                    edit: IndexEdit::Move(index),
-                });
-            }
-            Value::ByteArray(items) => {
-                return reorder(items, from, index).map(|_| ListEdit::Unchanged);
-            }
-            Value::IntArray(items) => {
-                return reorder(items, from, index).map(|_| ListEdit::Unchanged);
-            }
-            Value::LongArray(items) => {
-                return reorder(items, from, index).map(|_| ListEdit::Unchanged);
-            }
-            _ => {}
-        }
-    }
-    // The caller edits a private copy. A rejected target cannot detach a live tag.
-    let mut target = path.to_vec();
-    if let Some(index) = to {
-        target.push(
-            keys(source, index, 1)
-                .pop()
-                .context("Missing destination")?,
-        );
-    } else {
-        target.pop().context("Already at the root")?;
-    }
-    let key = keys(source, from, 1).pop().context("Missing source")?;
-    let Value::Compound(map) = source else {
-        bail!(TagMoveError::NamedOnly)
-    };
-    let value = map.remove(&key).context("Missing tag")?;
-    let Value::Compound(dest) = container_mut(root, &target)? else {
-        bail!(TagMoveError::Destination)
-    };
-    ensure!(!dest.contains_key(&key), TagMoveError::Duplicate(key));
-    let edit = if to.is_some() {
-        ListEdit::keys(
-            path,
-            &[&key],
-            &[target.last().context("Missing destination")?, &key],
-        )
-    } else {
-        ListEdit::keys(
-            &path[..target.len()],
-            &[path.last().context("Already at the root")?, &key],
-            &[&key],
-        )
-    };
-    dest.insert(key, value);
-    Ok(edit)
-}
-
 impl Document {
     pub fn open(world: &World, selection: &Selection) -> Result<Self> {
         let (r, i) = world.single_chunk(selection)?;
@@ -499,18 +420,6 @@ impl Document {
     }
     pub fn change(&mut self, layer: &str, path: &[String], mutation: Mutation<'_>) -> Result<()> {
         self.modify(layer, |root| update(root, path, mutation))
-    }
-
-    /// A target row reorders indexed containers or names a sibling compound.
-    /// Passing no target lifts a named tag to the parent compound.
-    pub fn move_row(
-        &mut self,
-        layer: &str,
-        path: &[String],
-        from: usize,
-        to: Option<usize>,
-    ) -> Result<()> {
-        self.modify(layer, |root| relocate_row(root, path, from, to))
     }
 
     pub fn set_bits(

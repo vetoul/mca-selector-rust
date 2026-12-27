@@ -277,10 +277,7 @@ pub(crate) fn encode_inputs<'a>(
             } else if edit.inserts_at(path)
                 && let Some(&old) = lists.get(path)
             {
-                ensure!(
-                    u8::from(item) == old,
-                    "entry does not match the empty list's declared type"
-                );
+                ensure!(u8::from(item) == old, crate::tags::TagInputError::MixedList);
             }
             Ok(())
         })?;

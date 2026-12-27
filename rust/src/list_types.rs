@@ -10,6 +10,15 @@ pub(crate) enum Destination {
     Index(usize),
 }
 
+impl Destination {
+    fn step(&self) -> Step<'_> {
+        match self {
+            Self::Key(key) => Step::Key(key),
+            Self::Index(i) => Step::Index(*i),
+        }
+    }
+}
+
 pub(crate) enum IndexEdit {
     Insert,
     Remove,
@@ -26,6 +35,10 @@ pub(crate) enum ListEdit<'p> {
         edit: IndexEdit,
     },
     Graft {
+        source: &'p [String],
+        target: Vec<Destination>,
+    },
+    Relocate {
         source: &'p [String],
         target: Vec<Destination>,
     },
@@ -60,33 +73,54 @@ impl<'p> ListEdit<'p> {
     }
 
     /// Keep only lists under source and place them under the new path.
-    /// A compound key "0" must remain distinct from a list index 0.
     pub(crate) fn graft(source: &'p [String], root: &Value, path: &[String]) -> Result<Self> {
+        Ok(Self::Graft {
+            source,
+            target: Self::destination(root, path)?,
+        })
+    }
+
+    pub(crate) fn relocate(source: &'p [String], root: &Value, path: &[String]) -> Result<Self> {
+        Ok(Self::Relocate {
+            source,
+            target: Self::destination(root, path)?,
+        })
+    }
+
+    /// Resolve in the edited tree. A compound key "0" differs from a list index 0.
+    fn destination(root: &Value, path: &[String]) -> Result<Vec<Destination>> {
         let mut node = root;
         let mut target = Vec::with_capacity(path.len());
         for key in path {
             node = match node {
                 Value::Compound(map) => {
                     target.push(Destination::Key(cesu8::to_java_cesu8(key).into_owned()));
-                    map.get(key).context("missing pasted tag")?
+                    map.get(key).context("missing destination tag")?
                 }
                 Value::List(list) => {
                     let index: usize = key.parse()?;
                     target.push(Destination::Index(index));
-                    list.get(index).context("missing pasted list entry")?
+                    list.get(index).context("missing destination list entry")?
                 }
-                _ => bail!("invalid path to pasted container"),
+                _ => bail!("invalid path to destination container"),
             };
         }
-        Ok(Self::Graft { source, target })
+        Ok(target)
     }
 
     pub(super) fn inserts_at(&self, path: &[Step<'_>]) -> bool {
+        if let Self::Relocate { target, .. } = self {
+            return matches!(target.split_last(), Some((Destination::Index(_), parent))
+                if path.iter().copied().eq(parent.iter().map(Destination::step)));
+        }
         matches!(self, Self::Entries{parent,edit:IndexEdit::Insert,..}
             if parent.len()==path.len() && matches(path,parent))
     }
 
     pub(super) fn empties(&self, path: &[Step<'_>]) -> bool {
+        if let Self::Relocate { source, .. } = self {
+            return source.len() == path.len() + 1 && matches(path, &source[..path.len()]);
+        }
         if let Self::Records(records, _) = self {
             return records.list_root(path);
         }
@@ -99,17 +133,20 @@ impl<'p> ListEdit<'p> {
     pub(super) fn remap<'a>(&'a self, path: &mut Vec<Step<'a>>) -> bool {
         match self {
             Self::Unchanged => {}
-            Self::Graft { source, target } => {
-                if !matches(path, source) {
+            Self::Graft { source, target } | Self::Relocate { source, target } => {
+                if matches(path, source) {
+                    path.splice(..source.len(), target.iter().map(Destination::step));
+                } else if matches!(self, Self::Graft { .. }) {
                     return false;
+                } else if let Some((key, parent)) = source.split_last()
+                    && matches(path, parent)
+                    && let Some(Step::Index(i)) = path.get_mut(parent.len())
+                    && let Ok(removed) = key.parse::<usize>()
+                    && *i > removed
+                {
+                    // A later sibling (possibly the destination itself) shifted left.
+                    *i -= 1;
                 }
-                path.splice(
-                    ..source.len(),
-                    target.iter().map(|part| match part {
-                        Destination::Key(key) => Step::Key(key),
-                        Destination::Index(i) => Step::Index(*i),
-                    }),
-                );
             }
             Self::Records(records, incoming) => return records.remap(path, *incoming),
             Self::Keys { parent, from, to } if matches(path, parent) => {

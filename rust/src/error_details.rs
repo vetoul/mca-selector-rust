@@ -123,8 +123,8 @@ pub(super) fn job_error(error: &anyhow::Error) -> String {
     if let Some(problem) = error.downcast_ref::<mca_selector::tags::TagMoveError>() {
         use mca_selector::tags::TagMoveError::*;
         let hint = match problem {
-            NamedOnly => "Only named tags can move to the parent.",
-            Destination => "Drop the tag onto a Compound tag.",
+            ArrayEntry => "Reorder array values within their array.",
+            Destination => "Drop the tag onto a Compound or List tag.",
             Duplicate(_) => "Rename the tag before moving it. That name is already in use.",
         };
         return format!("{}\n{error:#}", tr(hint));
@@ -546,7 +546,11 @@ mod tests {
         use mca_selector::tags::TagMoveError::*;
         for (index, lang) in LANGUAGES.iter().enumerate() {
             ui_language::set(index);
-            for problem in [NamedOnly, Destination, Duplicate("世界 {tag}\nSave".into())] {
+            for problem in [
+                ArrayEntry,
+                Destination,
+                Duplicate("世界 {tag}\nSave".into()),
+            ] {
                 let error = anyhow::Error::new(problem);
                 let display = job_error(&error);
                 let (hint, details) = display.split_once('\n').unwrap();

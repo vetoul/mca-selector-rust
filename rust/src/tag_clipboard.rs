@@ -11,7 +11,7 @@ pub struct CopiedTag {
     bytes: Vec<u8>,
 }
 
-fn unique_name(map: &HashMap<String, Value>, name: &str) -> String {
+pub(super) fn unique_name(map: &HashMap<String, Value>, name: &str) -> String {
     if !map.contains_key(name) {
         return name.to_owned();
     }
