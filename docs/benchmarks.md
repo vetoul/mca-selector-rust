@@ -492,6 +492,23 @@ These are medians from six alternating pairs after warmup on Windows x64, with f
 cargo test --release --locked --bin mca-selector desktop::preview_jump::search_radius_one -- --exact --ignored --nocapture
 ```
 
+### Switching from activity to coordinates
+
+Once a full search verifies every stored X and Z coordinate in the open world, the editor can answer a [coordinate search](https://github.com/vetoul/mca-selector-rust/commit/e23f026e8ebdf2d7af901a20c7c1a9a1a3e396b8) from the same index. A misplaced or missing coordinate prevents this shortcut. The editor checks the world for changes before returning a selection.
+
+On the same generated 4,194,304-chunk world, we ran `InhabitedTime < 1200`, then timed the first `xPos < -128` search with radius 128. The table includes expansion and excludes drawing. Each run checked every region mask before and after expansion. Both versions selected 2,097,152 chunks and the new index retained 160 KiB less.
+
+| Cache available | [Previous](https://github.com/vetoul/mca-selector-rust/commit/e530b6a1563429d6e6567c90cfeeabb575886870) | With verified coordinates |
+| --- | ---: | ---: |
+| Memory and SQLite | 17.01 ms | 4.90 ms |
+| Memory only | 1,268.71 ms | 7.56 ms |
+
+These are medians of six alternating Windows x64 pairs after warmup. Each process started with a fresh profile and eight Rayon workers. The initial activity search still took about 1.3 seconds. To check the new path with both cache settings, set `MCA_SELECTOR_SCALE_FIXTURE` to the same 64 × 64 fixture and `RAYON_NUM_THREADS` to 8.
+
+```powershell
+cargo test --release --locked --no-default-features --lib time_axes_after_activity -- --ignored --nocapture
+```
+
 ### Command line comparison with Java 2.9
 
 On the 12 × 12 terrain fixture, six alternating pairs after warmup included startup and CSV output. All 28 outputs matched independently calculated coordinates. CSV expansion can include empty positions. Both programs used one worker and one writer because a preliminary four-worker Java run omitted 126 positions. Java 2.9 predates the [parallel merge fix](https://github.com/Querz/mcaselector/pull/636).
