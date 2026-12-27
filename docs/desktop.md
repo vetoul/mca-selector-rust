@@ -321,7 +321,7 @@ The tag clipboard stays inside the open editor and works across terrain, POI and
 You can change several numeric array entries at once.
 
 1. Open a byte, int or long array. Click a row, then **Shift-click** another to select a range. **Ctrl-click** adds or removes individual rows. **Shift+↑** and **Shift+↓** extend a range across pages. With the table focused, **Ctrl+A** selects the entire array, including any spare packed fields.
-2. Check the selected count. Enter one value for all selected rows, such as `-7b` for bytes, `12` for ints or `12L` for longs. In a packed layout use an unsigned decimal number.
+2. Check the selected count. In a raw array, enter a signed decimal number such as `-7` or `12`. The array determines the type. Byte and long arrays also accept `-7b` and `12L` respectively. In a packed layout use an unsigned decimal number.
 3. Choose **Set selected values** or press **Enter** in the value box. **Ctrl+Z** undoes the whole batch. Click a single row to return to actions such as move, copy or delete.
 
 If you page away from a single row, you can still **Shift-click** or **Ctrl-click** to include it in a selection. The hidden row cannot be edited or deleted on its own. Page back to edit it. A selection of multiple rows stays active across pages.

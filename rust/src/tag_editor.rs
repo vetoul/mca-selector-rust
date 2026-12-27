@@ -41,6 +41,40 @@ fn packed_value(layout: Packing, width: &str, text: &str) -> Result<u64> {
     })
 }
 
+/// Raw arrays already specify their numeric type. Accept Java's signed
+/// decimal input as well as the typed SNBT shown when a row is selected.
+fn raw_input<'a>(parent: &Value, text: &'a str) -> Result<std::borrow::Cow<'a, str>> {
+    use std::borrow::Cow;
+    let raw = text.trim();
+    let (min, max, suffix, digits) = match parent {
+        Value::ByteArray(_) => (
+            i8::MIN as i64,
+            i8::MAX as i64,
+            "b",
+            raw.strip_suffix(['b', 'B']).unwrap_or(raw),
+        ),
+        Value::IntArray(_) => (i32::MIN as i64, i32::MAX as i64, "", raw),
+        Value::LongArray(_) => (
+            i64::MIN,
+            i64::MAX,
+            "L",
+            raw.strip_suffix(['l', 'L']).unwrap_or(raw),
+        ),
+        _ => return Ok(Cow::Borrowed(text)),
+    };
+    // Retain the SNBT parser's handling of other tokens, including booleans.
+    let magnitude = digits.strip_prefix(['-', '+']).unwrap_or(digits);
+    if magnitude.is_empty() || !magnitude.bytes().all(|b| b.is_ascii_digit()) {
+        return Ok(Cow::Borrowed(text));
+    }
+    let value = digits
+        .parse::<i64>()
+        .ok()
+        .filter(|v| (min..=max).contains(v))
+        .with_context(|| format!("{}   ·   {min} … {max}", tr("expected an integer")))?;
+    Ok(Cow::Owned(format!("{value}{suffix}")))
+}
+
 fn entries(n: usize) -> String {
     if ui_language::current() != 0 {
         format!("{}  {}", tr("Entries"), formatted(n as u64))
@@ -515,13 +549,18 @@ impl Editor {
                     self.require_raw()?;
                 }
                 let previous = self.snapshot();
+                let value = if self.packing.is_none() && matches!(tool, Tool::Set | Tool::Insert) {
+                    raw_input(self.doc.get(self.layer, &self.path)?.as_ref(), text)?
+                } else {
+                    std::borrow::Cow::Borrowed(text.as_str())
+                };
                 if matches!(tool, Tool::Set) && (self.marked.count > 0 || self.packing.is_some()) {
                     ensure!(self.marked.count > 0, "Select a field");
                     let fill = match self.packing {
                         Some(layout) => {
                             tags::ArrayFill::Packed(layout, packed_value(layout, bits, text)?)
                         }
-                        None => tags::ArrayFill::Raw(text),
+                        None => tags::ArrayFill::Raw(&value),
                     };
                     self.doc
                         .fill_array(self.layer, &self.path, &self.marked.ranges, fill)?;
@@ -531,8 +570,8 @@ impl Editor {
                         path = self.select_path()?;
                     }
                     let change = match tool {
-                        Tool::Insert => Mutation::Insert(name, text),
-                        Tool::Set => Mutation::Set(text),
+                        Tool::Insert => Mutation::Insert(name, &value),
+                        Tool::Set => Mutation::Set(&value),
                         Tool::Rename => Mutation::Rename(name),
                         Tool::Up => Mutation::Shift(-1),
                         Tool::Down => Mutation::Shift(1),
@@ -1223,7 +1262,7 @@ mod tests {
         });
     }
 
-    fn drag_fixture<'a>(
+    fn editor_fixture<'a>(
         cx: &'a mut TestAppContext,
         sample: &str,
     ) -> (
@@ -1267,8 +1306,105 @@ mod tests {
     }
 
     #[gpui::test]
+    fn decimal_array_edits_check_width_and_preserve_selection_on_failure(cx: &mut TestAppContext) {
+        use fastnbt::Value;
+        for (sample, min, max, low, high, wrong, first, last) in [
+            (
+                "[B;1b,2b]",
+                "-128",
+                "127",
+                "-129",
+                "128",
+                "3L",
+                Value::Byte(i8::MIN),
+                Value::Byte(i8::MAX),
+            ),
+            (
+                "[I;1,2]",
+                "-2147483648",
+                "2147483647",
+                "-2147483649",
+                "2147483648",
+                "3b",
+                Value::Int(i32::MIN),
+                Value::Int(i32::MAX),
+            ),
+            (
+                "[L;1L,2L]",
+                "-9223372036854775808",
+                "9223372036854775807",
+                "-9223372036854775809",
+                "9223372036854775808",
+                "3b",
+                Value::Long(i64::MIN),
+                Value::Long(i64::MAX),
+            ),
+        ] {
+            let (_temp, view, cx) = editor_fixture(cx, sample);
+            view.update(cx, |s, _| {
+                s.tag_action(Tool::Row(0));
+                s.tag_action(Tool::Mark(1, super::Pick::Extend));
+                for bad in [low, high, wrong, "1e2", "2.5", "--4"] {
+                    s.tags.value = bad.into();
+                    s.tag_action(Tool::Set);
+                    assert!(s.error, "{sample} accepted {bad}");
+                    if bad == low || bad == high {
+                        assert!(
+                            s.status.contains(min) && s.status.contains(max),
+                            "{}",
+                            s.status
+                        );
+                    }
+                    let e = s.inspector.as_ref().unwrap();
+                    assert_eq!(e.history.cursor, 0);
+                    assert_eq!(e.marked.count, 2);
+                    assert_eq!(s.tags.value, bad);
+                }
+                s.tags.value = min.into();
+                s.tag_action(Tool::Set);
+                assert!(!s.error, "{}", s.status);
+                s.tags.value = max.into();
+                s.tag_action(Tool::Insert);
+                assert!(!s.error, "{}", s.status);
+                let e = s.inspector.as_ref().unwrap();
+                for (i, expected) in [&first, &first, &last].into_iter().enumerate() {
+                    let path = ["sample".into(), i.to_string()];
+                    assert_eq!(e.doc.get("region", &path).unwrap().as_ref(), expected);
+                }
+                assert_eq!(e.history.cursor, 2);
+                s.tag_action(Tool::Undo);
+                s.tag_action(Tool::Undo);
+                let e = s.inspector.as_ref().unwrap();
+                assert_eq!(
+                    *e.doc.get("region", &["sample".into()]).unwrap(),
+                    fastsnbt::from_str::<Value>(sample).unwrap()
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn array_entry_accepts_plain_decimal_and_typed_snbt_on_enter(cx: &mut TestAppContext) {
+        let (_temp, view, cx) = editor_fixture(cx, "[L;0L]");
+        for (text, value) in [("  +007  ", 7), ("-0009", -9), ("41L", 41)] {
+            cx.simulate_keystrokes("home enter ctrl-a");
+            cx.simulate_input(text);
+            cx.simulate_keystrokes("enter");
+            view.read_with(cx, |v, _| {
+                assert!(!v.error, "{}", v.status);
+                let editor = v.inspector.as_ref().unwrap();
+                let stored = editor
+                    .doc
+                    .get("region", &["sample".into(), "0".into()])
+                    .unwrap();
+                assert_eq!(*stored, fastnbt::Value::Long(value));
+            });
+        }
+    }
+
+    #[gpui::test]
     fn dropping_into_list_and_lifting_to_parent_are_single_undo_steps(cx: &mut TestAppContext) {
-        let (_temp, view, cx) = drag_fixture(cx, "{a:11,b:[22],c:33L}");
+        let (_temp, view, cx) = editor_fixture(cx, "{a:11,b:[22],c:33L}");
         drag_row(cx, 2, 70., 214.);
         view.read_with(cx, |v, _| {
             let editor = v.inspector.as_ref().unwrap();
@@ -1315,7 +1451,7 @@ mod tests {
 
     #[gpui::test]
     fn nested_value_drop_moves_inside_while_index_drop_reorders(cx: &mut TestAppContext) {
-        let (_temp, view, cx) = drag_fixture(cx, "[{a:1},{b:2}]");
+        let (_temp, view, cx) = editor_fixture(cx, "[{a:1},{b:2}]");
         let check = |cx: &mut gpui::VisualTestContext, path: &str, expected: &str| {
             view.read_with(cx, |v, _| {
                 let editor = v.inspector.as_ref().unwrap();
@@ -1338,7 +1474,7 @@ mod tests {
 
     #[gpui::test]
     fn drop_cannot_move_another_array_entry_after_an_edit(cx: &mut TestAppContext) {
-        let (_temp, view, cx) = drag_fixture(cx, "[I;11,22,33,44]");
+        let (_temp, view, cx) = editor_fixture(cx, "[I;11,22,33,44]");
         let read = |cx: &mut gpui::VisualTestContext| {
             view.read_with(cx, |v, _| {
                 let editor = v.inspector.as_ref().unwrap();
