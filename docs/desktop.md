@@ -149,7 +149,7 @@ Choose a mode before running a filter or loading a CSV. **Replace** starts over 
 
 During a long filter search, a lighter **Selection preview** shows the expected result near the center of the map first. Other regions keep their previous highlights. The selection count and undo history update together when the full search succeeds. Press **Esc** to discard the preview.
 
-The preview covers the terrain or occupied chunks visible when you start the search. Preview 24 supports native filters with radius zero. The development build also previews radii up to 128 chunks. Each group of regions waits for all nearby matches that could reach it, including those off screen. Scripts, the region coverage overview and direct exports or edits wait for the complete result.
+The preview covers the terrain or occupied chunks visible when you start the search. Preview 24 supports native filters with radius zero. The development build also previews radii up to 128 chunks. Each group of regions waits for all nearby matches that could reach it, including those off screen. If widely separated areas reach the preview memory limit, the remaining highlights appear when the search finishes. Scripts, the region coverage overview and direct exports or edits wait for the complete result.
 
 To compare maps, save a selection from the same dimension in a second world. Open a copy of your first world, select an area, choose **Intersect** and load the second world’s CSV. The editor compares chunk coordinates. It does not check the seed or dimension. Review the overlap and use **Save CSV** or **Export chunks**. The separate **Export matches** and **Save copy without matches** actions use the filter results directly.
 

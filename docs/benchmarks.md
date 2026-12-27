@@ -475,6 +475,34 @@ python scripts/benchmark_csv.py $world $previous $cli $jar grouped.csv
 python scripts/benchmark_csv.py $world $previous $cli $jar interleaved.csv --interleaved
 ```
 
+## Radius previews after Preview 24
+
+On a generated world with 4,194,304 chunks, [181ea19](https://github.com/vetoul/mca-selector-rust/commit/181ea198114cc13be7f0af7fab47671cb3e693c6) drew the first matching chunks near the center of the map while the search continued. [9c08ea0](https://github.com/vetoul/mca-selector-rust/commit/9c08ea0e43e81b7bd5a041e7dfceed293eaa41ad) waited for the full selection. Both produced the same selections and identical maps after completion, undo and redo.
+
+| Desktop query | Radius | First highlight | Previous full scan | New full scan | New cached search |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `InhabitedTime < 1200` | 1 | 3.66 ms | 1,781.94 ms | 1,732.42 ms | 7.16 ms |
+| `xPos < -128` | 128 | 32.83 ms | 1,681.71 ms | 1,752.66 ms | 8.66 ms |
+
+Peak working sets changed by less than 1 MiB in both searches. The radius 128 scan took 4.2% longer to finish. A second series pinned to eight performance cores showed a 10.0% increase at radius 128 and a 0.5% decrease at radius 1.
+
+These are medians from six alternating pairs after warmup on Windows x64, with fresh application caches and the Windows file cache left in place. Timings include GPUI drawing in a hidden window and exclude screenshot readback. For the [64 × 64 fixture](testing.md#run-the-optional-windows-tests), set `MCA_SELECTOR_BENCH_WORLD` to its absolute path and `RAYON_NUM_THREADS` to 8. Run the command below separately for `search_radius_one` and `search_radius`. Each revision includes both tests. For radius 128, the new test times the highlighted side of the boundary at region (−1, 0).
+
+```powershell
+cargo test --release --locked --bin mca-selector desktop::preview_jump::search_radius_one -- --exact --ignored --nocapture
+```
+
+### Command line comparison with Java 2.9
+
+On the 12 × 12 terrain fixture, six alternating pairs after warmup included startup and CSV output. All 28 outputs matched independently calculated coordinates. CSV expansion can include empty positions. Both programs used one worker and one writer because a preliminary four-worker Java run omitted 126 positions. Java 2.9 predates the [parallel merge fix](https://github.com/Querz/mcaselector/pull/636).
+
+| Query | Radius | Positions | Rust time / peak | Java time / peak |
+| --- | ---: | ---: | ---: | ---: |
+| `InhabitedTime < 1200` | 1 | 22,710 | 462.48 ms / 7.62 MiB | 2,652.40 ms / 715.45 MiB |
+| `xPos = 0 AND zPos = 0` | 128 | 51,713 | 616.18 ms / 7.55 MiB | 894.76 ms / 171.56 MiB |
+
+Run [benchmark.ps1](../scripts/benchmark.ps1) with `-World target/terrain12 -Jar $jar -Rust $cli -Threads 1 -WriteThreads 1 -Runs 6` and the matching `-Radius` and quoted `-Query` from the table.
+
 ## Radius searches within a selection after Preview 19
 
 A radius search now discards out-of-scope regions as it builds the result. Large searches can skip gaps between eligible regions. At radius 44 or more, a match anywhere in a 32 × 32 region covers all its chunks. If every requested region has a match, the editor can use the requested masks directly.
