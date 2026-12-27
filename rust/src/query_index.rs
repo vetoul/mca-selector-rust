@@ -1134,6 +1134,23 @@ mod tests {
             assert_eq!(progress.used_index(), indexed, "{expr}");
             Ok(found)
         };
+        // A fresh desktop preview can join the live timestamps with the
+        // rendered fields, leaving the misplaced slot for the reader.
+        let preview = new_index();
+        let query = Query::parse(
+            "Timestamp >= 0 AND (xPos = -777 OR (yPos = -4 AND InhabitedTime < 1200))",
+        )?;
+        let progress = Progress::with_radius_preview(
+            crate::selection::Combine::Replace,
+            [Region(0, 0), Region(-1, -1)],
+            0,
+        );
+        let hits = preview.select(&query, &world, None, &progress)?;
+        assert_eq!(hits, query.run(&world, None)?);
+        assert!(hits.contains(0, 0) && hits.contains(1, 0));
+        assert_eq!(progress.verified_regions(), 4);
+        assert_eq!(progress.completed(), 4);
+        assert_eq!(preview.bytes(), 0);
         let heights = new_index();
         let below = check(&heights, "yPos = -4", 4, false)?;
         assert!(below.contains(1, 0) && !below.contains(0, 0));

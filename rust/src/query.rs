@@ -1182,31 +1182,64 @@ impl Query {
                 }
                 let mut pending = mask.intersect(undecided);
                 let mut cached = columns::Decoded::default();
+                let mut header_pending = Mask::default();
+                // Both passes may prune the same region. Count it once, and
+                // only if at least one occupied slot leaves the read plan.
+                let mut credit = progress;
+                let mut pruned = || {
+                    if let Some(state) = credit.take() {
+                        state.verified_regions.fetch_add(1, Ordering::Relaxed);
+                    }
+                };
                 if !pending.is_empty()
                     && let Some(cache) = coordinates
                     && n.uses_layout()
                     && let Some(result) = cache.narrow(pos, mask, pending, self, &mut capture)
                 {
-                    if let Some(state) = progress {
-                        state.verified_regions.fetch_add(1, Ordering::Relaxed);
+                    if result.rest != pending {
+                        pruned();
                     }
                     selected = selected.union(result.hits);
                     pending = result.rest;
+                    header_pending = result.header_pending;
                     cached = result.columns;
                 }
                 if pending.is_empty() {
                     return Ok(selected);
                 }
-                let mut file = match opened {
-                    Some(file) => file.reader(&pending),
-                    None => Reader::open_for_scan(
+                let file = match opened {
+                    Some(file) => file,
+                    None => crate::region::ScanFile::open(
                         &world.layers.region,
                         pos,
-                        &pending,
                         pending == mask && !n.timestamps,
                     )?,
                 };
-                ensure!(file.mask == mask, "Region changed. Reload the world first.");
+                ensure!(
+                    file.mask() == mask,
+                    "Region changed. Reload the world first."
+                );
+                // Keep the no-open shortcut above. If the header is needed,
+                // combine its signed timestamps with verified metadata before
+                // planning reads. Exceptions still take the normal scan path.
+                if !header_pending.is_empty() {
+                    let (hits, rest) = self.expr.verified_positions(
+                        pos,
+                        mask,
+                        header_pending,
+                        &cached,
+                        Some(file.slots()),
+                    );
+                    if rest != header_pending {
+                        pruned();
+                    }
+                    selected = selected.union(hits);
+                    pending = pending.intersect(header_pending.inverted()).union(rest);
+                    if pending.is_empty() {
+                        return Ok(selected);
+                    }
+                }
+                let mut file = file.reader(&pending);
                 let (mut buf, mut nbt) = (Vec::new(), Vec::new());
                 let mut entity_nbt = Vec::new();
                 let mut values = capture.map(|index| index.rows(pos, mask, pending, cached));
@@ -1216,9 +1249,7 @@ impl Query {
                 let check_axes = (coordinates.is_some() || capture.is_some())
                     && n.fields
                     && pending == mask
-                    && !n.timestamps
                     && !n.method;
-                // Both scan paths read all fields before evaluating a payload.
                 // A hit from the cache or a partial selection can leave gaps.
                 let mut learned = coordinates
                     .filter(|_| check_axes)
@@ -1273,6 +1304,9 @@ impl Query {
                     }
                     return Ok(selected);
                 }
+                // A timestamp can decide a slot before its payload is read.
+                // Publish the region only if every occupied slot was decoded.
+                let mut read_all = check_axes;
                 for i in file.scan_order(pending) {
                     check()?;
                     let (x, z) = pos.chunk(i);
@@ -1282,6 +1316,7 @@ impl Query {
                         && capture.is_none()
                         && let Some(hit) = self.expr.evaluate(&rec, Phase::Header)?
                     {
+                        read_all = false;
                         selected.set(i, hit);
                         continue;
                     }
@@ -1307,7 +1342,9 @@ impl Query {
                     let terrain = || file.chunk_error(i, method);
                     if n.fields {
                         rec.fields = Fields::read(bytes).with_context(terrain)?;
-                        observe(i, method, &rec);
+                        if read_all {
+                            observe(i, method, &rec);
+                        }
                     }
                     if !n.counts
                         && let Some(rows) = &mut values
@@ -1419,11 +1456,11 @@ impl Query {
                         selected.set(i, self.test_record(rec)?);
                     }
                 }
-                if check_axes && let Some(cache) = coordinates {
+                if read_all && let Some(cache) = coordinates {
                     cache.remember(pos, &mask, &exceptions, learned);
                 }
                 if let (Some(index), Some(row)) = (capture, values) {
-                    selected = index.add(pos, mask, row, check_axes && exceptions.is_empty());
+                    selected = index.add(pos, mask, row, read_all && exceptions.is_empty());
                 }
                 Ok(selected)
             },

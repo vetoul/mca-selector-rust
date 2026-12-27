@@ -129,6 +129,11 @@ def check_activity(exe, scale, root):
 
     query("InhabitedTime < 1200", ticks < 1200, 0)
     check_stored_rows()
+    # Each header stores a different timestamp for each of its 1,024
+    # slots. Derive those positions independently from the global grid.
+    slots = (x % 32) + (z % 32) * 32
+    query("Timestamp >= 1700000500 AND InhabitedTime < 1200", (slots >= 500) & (ticks < 1200), 4096)
+    query("!(Timestamp < 1700001000 OR LastUpdate >= 1234667)", (slots >= 1000) & (ticks < 100), 4096)
     query("InhabitedTime >= 11890", ticks >= 11890, 4096)
     query("yPos = -4", np.ones(ticks.shape, dtype=bool), 4096)
     query("yPos != -4", np.zeros(ticks.shape, dtype=bool), 4096)
@@ -163,6 +168,7 @@ def check_activity(exe, scale, root):
     query("InhabitedTime < 1200", ticks < 1200, 4096)
     query("Status = full AND xPos >= -32 AND xPos < 68 AND zPos >= -32 AND zPos < 68", square(), 4096)
     query("DataVersion = 3465 AND " + coords, square(), 4096)
+    query("Timestamp < 1700000222 AND " + coords, square() & (slots < 222), 4096)
     query("LightPopulated = 0 AND " + coords, square(), 4096)
     query("yPos < 0 AND " + coords, square(), 4096)
     query("LastUpdate > 1234567 AND " + coords, square() & (ticks > 0), 4096)

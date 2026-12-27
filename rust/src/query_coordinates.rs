@@ -319,7 +319,10 @@ pub(super) fn cache_root() -> Option<PathBuf> {
 pub(super) struct Narrowed {
     pub(super) hits: Mask,
     pub(super) rest: Mask,
-    // Seed the desktop column if it still needs exceptional records.
+    // Verified slots still undecided until we read the timestamp header.
+    // This never includes a misplaced, external or otherwise unchecked slot.
+    pub(super) header_pending: Mask,
+    // Seed a desktop column or combine the verified fields with timestamps.
     pub(super) columns: Decoded,
 }
 
@@ -614,6 +617,7 @@ impl Checks {
                         return Some(Narrowed {
                             hits: Mask::default(),
                             rest: unchecked,
+                            header_pending: Mask::default(),
                             columns,
                         });
                     }
@@ -624,14 +628,16 @@ impl Checks {
             return Some(Narrowed {
                 hits,
                 rest: unchecked,
+                header_pending: Mask::default(),
                 columns: Decoded::default(),
             });
         }
         if !query.needs.stored_axes && columns.is_empty() {
             return None;
         }
-        let (hits, rest) = expr.verified_positions(region, occupied, checked, &columns);
-        if rest == checked {
+        let (hits, rest) = expr.verified_positions(region, occupied, checked, &columns, None);
+        let use_header = query.needs.timestamps && capture.is_none() && !rest.is_empty();
+        if rest == checked && !use_header {
             return None;
         }
         // A later query can widen the area. Never publish a column
@@ -642,7 +648,12 @@ impl Checks {
         Some(Narrowed {
             hits,
             rest: rest.union(unchecked),
-            columns: Decoded::default(),
+            header_pending: if use_header { rest } else { Mask::default() },
+            columns: if use_header {
+                columns
+            } else {
+                Decoded::default()
+            },
         })
     }
 

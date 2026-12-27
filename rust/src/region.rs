@@ -162,6 +162,10 @@ impl ScanFile {
         self.header.mask
     }
 
+    pub(crate) fn slots(&self) -> &[Entry; 1024] {
+        &self.header.slots
+    }
+
     pub(crate) fn reader(self, within: &Mask) -> Reader {
         let Self {
             pos,

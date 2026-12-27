@@ -4,7 +4,10 @@ use super::{
     Expr, Phase, Rule, Test,
     columns::{Decoded, matching_flags},
 };
-use crate::selection::{Mask, Region};
+use crate::{
+    region::Entry,
+    selection::{Mask, Region},
+};
 
 /// Compile a CSV selection that depends only on region names and chunk
 /// coordinates. Player predicates still require terrain occupancy. Delay all
@@ -199,7 +202,7 @@ impl Bounds {
 
 impl Expr {
     pub(super) fn positions(&self, region: Region, terrain: Mask, within: Mask) -> (Mask, Mask) {
-        self.classify::<false>(region, terrain, within, &Decoded::default())
+        self.classify::<false>(region, terrain, within, &Decoded::default(), None)
     }
 
     /// Only occupied slots in a checked region can treat stored X/Z as
@@ -210,9 +213,10 @@ impl Expr {
         terrain: Mask,
         within: Mask,
         cached: &Decoded,
+        header: Option<&[Entry; 1024]>,
     ) -> (Mask, Mask) {
         debug_assert_eq!(within.intersect(terrain), within);
-        self.classify::<true>(region, terrain, within, cached)
+        self.classify::<true>(region, terrain, within, cached, header)
     }
 
     fn classify<const VERIFIED: bool>(
@@ -221,8 +225,9 @@ impl Expr {
         terrain: Mask,
         within: Mask,
         cached: &Decoded,
+        header: Option<&[Entry; 1024]>,
     ) -> (Mask, Mask) {
-        let bounds = self.bounds::<VERIFIED>(region, &terrain, cached);
+        let bounds = self.bounds::<VERIFIED>(region, &terrain, cached, header);
         let selected = within
             .intersect(bounds.definite)
             .intersect(bounds.pending_lists.inverted());
@@ -237,7 +242,21 @@ impl Expr {
         region: Region,
         terrain: &Mask,
         cached: &Decoded,
+        header: Option<&[Entry; 1024]>,
     ) -> Bounds {
+        if let Some(slots) = header
+            && let Self::Test(Phase::Header, Test::Number(name, op, threshold)) = self
+            && name == "timestamp"
+        {
+            let mut hits = Mask::default();
+            for i in terrain.indices() {
+                hits.set(
+                    i,
+                    op.compare(i64::from(slots[i].epoch_seconds()), *threshold),
+                );
+            }
+            return Bounds::exact(true, hits);
+        }
         if let Some(row) = &cached.status
             && let Self::Test(Phase::Metadata, Test::Stages(stages)) = self
         {
@@ -319,7 +338,7 @@ impl Expr {
                 },
             },
             Self::Not(child) => {
-                let inner = child.bounds::<VERIFIED>(region, terrain, cached);
+                let inner = child.bounds::<VERIFIED>(region, terrain, cached, header);
                 Bounds {
                     definite: inner.possible.inverted(),
                     possible: inner.definite.inverted(),
@@ -327,11 +346,11 @@ impl Expr {
                 }
             }
             Self::And(left, right) => {
-                let a = left.bounds::<VERIFIED>(region, terrain, cached);
+                let a = left.bounds::<VERIFIED>(region, terrain, cached, header);
                 if a.possible.is_empty() {
                     return a;
                 }
-                let b = right.bounds::<VERIFIED>(region, terrain, cached);
+                let b = right.bounds::<VERIFIED>(region, terrain, cached, header);
                 Bounds {
                     definite: a.definite.intersect(b.definite),
                     possible: a.possible.intersect(b.possible),
@@ -339,11 +358,11 @@ impl Expr {
                 }
             }
             Self::Or(left, right) => {
-                let a = left.bounds::<VERIFIED>(region, terrain, cached);
+                let a = left.bounds::<VERIFIED>(region, terrain, cached, header);
                 if a.definite == Mask::FULL {
                     return a;
                 }
-                let b = right.bounds::<VERIFIED>(region, terrain, cached);
+                let b = right.bounds::<VERIFIED>(region, terrain, cached, header);
                 Bounds {
                     definite: a.definite.union(b.definite),
                     possible: a.possible.union(b.possible),
@@ -488,6 +507,10 @@ mod tests {
     fn verified_axes_only_decide_slots_independent_of_unread_data() {
         let terrain = Mask([0x8234_750e_db75_9120; 16]);
         let ticks: super::super::index::Row = std::array::from_fn(|i| i as i64 * 5 - 725);
+        let mut slots = [Entry::default(); 1024];
+        for (i, slot) in slots.iter_mut().enumerate() {
+            slot.timestamp = [i32::MIN, -1, 0, 12, i32::MAX][i % 5] as u32;
+        }
         for source in [
             "InhabitedTime < 0 AND Status = full",
             "!(LightPopulated = 0 OR (LastUpdate < 40 AND Palette contains stone))",
@@ -504,6 +527,9 @@ mod tests {
             "!(Status != full OR (xPos <= -12 AND zPos < 6))",
             "(xPos > -10 AND zPos < 8) OR !(Circle contains -10;15;12 AND #Entities = 0)",
             "xPos >= -2147483648 AND (zPos = 2147483647 OR Timestamp > 10)",
+            "!(Timestamp < 0 OR (InhabitedTime >= 1200 AND zPos = -5))",
+            "Timestamp <= -1 AND (Status = full OR Palette contains stone)",
+            "(Timestamp = 0 OR DataVersion < 4) AND (Timestamp != 12 OR yPos < 2)",
             "!(zPos > 5 AND InhabitedTime > 0) AND Rectangle contains -30;2;5;9",
         ] {
             let expr = Query::parse(source).unwrap().expr;
@@ -536,13 +562,18 @@ mod tests {
                             status: (flags & 2 != 0)
                                 .then(|| Box::new(std::array::from_fn(|i| (i % 4) as u8))),
                         };
+                        let header = (flags & 1 != 0).then_some(&slots);
                         let (hits, pending) =
-                            expr.verified_positions(region, terrain, active, &cached);
+                            expr.verified_positions(region, terrain, active, &cached, header);
                         for i in 0..1024 {
                             let (x, z) = region.chunk(i);
                             let expected = expr
                                 .resolve(&|phase, test| {
                                     Ok(match test {
+                                        Test::Number(name, op, n) if name == "timestamp" => header
+                                            .map(|row| {
+                                                op.compare(i64::from(row[i].timestamp as i32), *n)
+                                            }),
                                         Test::Number(name, op, n) if name == "inhabitedtime" => {
                                             cached
                                                 .activity

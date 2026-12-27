@@ -1411,6 +1411,66 @@ fn stage_cache_migrates_and_recovers_without_losing_activity() -> Result<()> {
 }
 
 #[test]
+fn timestamp_queries_learn_only_regions_read_in_full_and_use_live_signed_headers() -> Result<()> {
+    let s = Session::new()?;
+    let dir = s.world.join("region");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join("r.0.0.mca");
+    let mut writer = Writer::create(&path)?;
+    for (slot, stamp) in [(0, i32::MIN), (63, -1), (64, 0), (1023, i32::MAX)] {
+        let (x, z) = Region(0, 0).chunk(slot);
+        writer.push(
+            slot,
+            stamp as u32,
+            &encode(&fastnbt::to_bytes(&chunk(x, z))?)?,
+        )?;
+    }
+    writer.finish()?;
+    // The first predicate skips half the slots. A subsequent, wider
+    // query needs the original values, including at the signed extremes.
+    let positive = "Timestamp >= 0 AND InhabitedTime = 100";
+    let subset = s.compare(positive, None, 0)?;
+    assert!(subset.contains(0, 2) && subset.contains(31, 31));
+    assert!(!subset.contains(0, 0) && !subset.contains(31, 1));
+    let full = "Timestamp >= -2147483648 AND InhabitedTime = 100";
+    let all = s.compare(full, None, 0)?;
+    s.assert_headers(0)?;
+    assert!(all.contains(0, 0) && all.contains(31, 1));
+    assert_eq!(s.compare(positive, None, 1)?, subset);
+    s.assert_headers(1)?;
+    // The header and activity alone cannot resolve any of these slots.
+    s.compare(
+        "Timestamp >= -2147483648 AND InhabitedTime = 100 AND Palette contains stone",
+        None,
+        0,
+    )?;
+    s.assert_headers(1)?;
+    for expr in [
+        full,
+        "Timestamp = -1 OR InhabitedTime < 100",
+        "!(Timestamp >= 0 OR xPos > 0)",
+        "Timestamp != 2147483647 AND zPos > 0",
+        "(DataVersion > 0 AND Timestamp < 0) OR (Timestamp = 0 AND Status != full)",
+        "Timestamp < 0 AND (InhabitedTime = 100 OR #ProtoEntities > 0)",
+    ] {
+        s.compare(expr, None, 1)?;
+    }
+    let mut scope = Selection::default();
+    scope.set(0, 0, true);
+    scope.set(0, 2, true);
+    let limited = s.compare(positive, Some(&scope), 1)?;
+    assert!(limited.contains(0, 2) && !limited.contains(31, 31));
+
+    let mut bytes = fs::read(&path)?;
+    bytes[4096..4100].copy_from_slice(&17_i32.to_be_bytes());
+    fs::write(&path, bytes)?;
+    let changed = s.compare(full, None, 0)?;
+    assert_eq!(changed, all);
+    assert!(s.compare(positive, None, 1)?.contains(0, 0));
+    Ok(())
+}
+
+#[test]
 fn stored_activity_rechecks_misplaced_and_external_neighbors() -> Result<()> {
     let s = Session::new()?;
     let dir = s.world.join("region");
@@ -1426,10 +1486,15 @@ fn stored_activity_rechecks_misplaced_and_external_neighbors() -> Result<()> {
     let expr = "InhabitedTime >= 100 AND xPos < 3";
     let first = s.compare(expr, None, 0)?;
     assert!(first.contains(0, 0) && first.contains(1, 0) && first.contains(2, 0));
+    let with_header = "Timestamp = 3 AND (xPos < 0 OR InhabitedTime < 100)";
+    let original = s.compare(with_header, None, 1)?;
+    assert!(!original.contains(0, 0) && original.contains(1, 0) && !original.contains(2, 0));
     assert!(!s.compare("Status = full", None, 1)?.contains(2, 0));
     let changed =
         nbt!({"DataVersion":3465, "xPos":2, "zPos":0, "InhabitedTime":7i64, "Status":"full"});
     fs::write(&external, fastnbt::to_bytes(&changed)?)?;
+    let updated = s.compare(with_header, None, 1)?;
+    assert!(!updated.contains(0, 0) && updated.contains(1, 0) && updated.contains(2, 0));
     let stages = s.compare("Status = full AND InhabitedTime < 100", None, 1)?;
     assert!(stages.contains(2, 0) && !stages.contains(0, 0) && !stages.contains(1, 0));
     let after = s.compare(expr, None, 1)?;
