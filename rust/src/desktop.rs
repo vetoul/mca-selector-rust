@@ -1043,7 +1043,10 @@ impl Studio {
         if action.replaces_world() {
             self.opening_from = Some(Arc::downgrade(&self.selected));
         }
-        self.editing = None;
+        // A failed parse keeps the same native caret, selection and text undo stack.
+        if !matches!(action, Action::Rules(rule_builder::Edit::Update)) {
+            self.editing = None;
+        }
         self.height_picker.preview = None;
         self.jump_anchor = None;
         self.focus.focus(win, cx);

@@ -7,9 +7,6 @@ impl Studio {
         if self.world.is_none() {
             return;
         }
-        if field == Field::Query {
-            self.builder = None;
-        }
         self.tools_open = field == Field::Changes;
         self.map.open = field == Field::Low;
         if self.map.open {
@@ -17,6 +14,10 @@ impl Studio {
         }
         self.tools.offset = None;
         self.grab = None;
+        if field == Field::Query && self.builder.is_some() {
+            self.rules(rule_builder::Edit::Query);
+            return;
+        }
         if field == Field::Changes
             && let Some(draft) = &self.changes
         {

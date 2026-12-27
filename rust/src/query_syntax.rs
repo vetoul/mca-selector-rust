@@ -130,6 +130,13 @@ impl Op {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Layout {
+    Inline,
+    Lines,
+    Preview(usize),
+}
+
 impl Rule {
     pub fn new(field: &'static FieldSpec) -> Self {
         Self::Check(field, field.operators[0], field.initial.into())
@@ -154,8 +161,17 @@ impl Rule {
     /// Serialize for the text editor. Check the token limit and exact grouping
     /// before replacing an existing query, including values with escaped quotes.
     pub fn source(&self) -> Result<String> {
+        self.checked_source(Layout::Inline)
+    }
+
+    /// Break only at boolean operators, never inside quoted values.
+    pub fn editor_source(&self) -> Result<String> {
+        self.checked_source(Layout::Lines)
+    }
+
+    fn checked_source(&self, layout: Layout) -> Result<String> {
         let mut text = String::new();
-        self.write(&mut text, 0);
+        self.write(&mut text, 0, layout);
         ensure!(
             Self::parse(&text)? == *self,
             "Value cannot be represented in query syntax"
@@ -163,7 +179,21 @@ impl Rule {
         Ok(text)
     }
 
-    fn write(&self, out: &mut String, parent: u8) {
+    /// Bounded, display-only prefix. Do not parse or resolve a draft on paint.
+    pub fn preview(&self, bytes: usize) -> String {
+        let mut text = String::new();
+        self.write(&mut text, 0, Layout::Preview(bytes));
+        if text.len() > bytes {
+            text.truncate(text.floor_char_boundary(bytes));
+            text.push('…');
+        }
+        text.replace(['\n', '\r', '\t'], " ")
+    }
+
+    fn write(&self, out: &mut String, parent: u8, layout: Layout) {
+        if matches!(layout, Layout::Preview(limit) if out.len() > limit) {
+            return;
+        }
         let precedence = match self {
             Self::Or(..) => 1,
             Self::And(..) => 2,
@@ -175,17 +205,22 @@ impl Rule {
         }
         match self {
             Self::And(left, right) | Self::Or(left, right) => {
-                left.write(out, precedence);
-                out.push_str(if matches!(self, Self::And(..)) {
-                    " AND "
+                left.write(out, precedence, layout);
+                out.push(if matches!(layout, Layout::Lines) {
+                    '\n'
                 } else {
-                    " OR "
+                    ' '
                 });
-                right.write(out, precedence + 1);
+                out.push_str(if matches!(self, Self::And(..)) {
+                    "AND "
+                } else {
+                    "OR "
+                });
+                right.write(out, precedence + 1, layout);
             }
             Self::Not(inner) => {
                 out.push_str("!(");
-                inner.write(out, 0);
+                inner.write(out, 0, layout);
                 out.push(')');
             }
             Self::Check(field, op, value) => {
@@ -193,11 +228,17 @@ impl Rule {
                 out.push(' ');
                 out.push_str(op.label());
                 out.push(' ');
+                let visible = match layout {
+                    Layout::Preview(limit) => {
+                        &value[..value.ceil_char_boundary(limit.saturating_add(1))]
+                    }
+                    _ => value.as_str(),
+                };
                 if value.parse::<i64>().is_ok() {
-                    out.push_str(value);
+                    out.push_str(visible);
                 } else {
                     out.push('"');
-                    out.push_str(&value.replace('"', "\\\""));
+                    out.push_str(&visible.replace('"', "\\\""));
                     out.push('"');
                 }
             }
@@ -368,6 +409,26 @@ mod tests {
             assert!(err.is::<FilterInput>(), "{source}");
             assert_eq!(format!("{err:#}"), expected);
         }
+    }
+
+    #[test]
+    fn line_breaks_and_bounded_previews_respect_quoted_values() -> Result<()> {
+        let rule = Rule::parse(r#"!(Selection = "α AND β OR γ.csv" OR xPos = 2) AND zPos = 0"#)?;
+        let source = rule.editor_source()?;
+        assert_eq!(
+            source,
+            "!(Selection = \"α AND β OR γ.csv\"\nOR xPos = 2)\nAND zPos = 0"
+        );
+        assert_eq!(Rule::parse(&source)?, rule);
+        let full = rule.source()?;
+        for n in 0..=full.len() {
+            let mut prefix = full[..full.floor_char_boundary(n)].to_owned();
+            if n < full.len() {
+                prefix.push('…');
+            }
+            assert_eq!(rule.preview(n), prefix);
+        }
+        Ok(())
     }
 
     #[test]

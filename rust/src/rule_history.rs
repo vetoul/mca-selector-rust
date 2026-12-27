@@ -1,5 +1,5 @@
 //! Session-local history. Retain only the subtree replaced by an edit.
-//! A move already stages a whole tree, so it hands us the old root.
+//! Moves and parsed queries transfer the old root without cloning it.
 use super::*;
 use std::collections::VecDeque;
 
@@ -146,12 +146,14 @@ impl Builder {
         Some(self.snapshot(depth))
     }
 
-    pub(super) fn record_move(&mut self, root: Rule, path: Vec<Branch>) {
+    pub(super) fn replace_tree(&mut self, root: Rule, path: Vec<Branch>) {
+        let other = std::mem::replace(&mut self.root, root);
+        let before = std::mem::replace(&mut self.path, path);
         self.remember(Step {
             depth: 0,
-            before: path,
+            before,
             after: Vec::new(),
-            other: root,
+            other,
             cost: 0,
         });
     }

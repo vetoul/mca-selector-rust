@@ -11,6 +11,8 @@ mod history;
 mod moves;
 #[path = "rule_paths.rs"]
 mod paths;
+#[path = "rule_query.rs"]
+mod query;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Pick {
@@ -23,6 +25,8 @@ pub(super) enum Pick {
 #[derive(Clone, Copy)]
 pub(super) enum Edit {
     Open,
+    Query,
+    Update,
     Cancel,
     Use,
     Run,
@@ -50,6 +54,9 @@ enum Branch {
 
 pub(super) struct Builder {
     root: Rule,
+    pub(super) query: Option<String>,
+    #[cfg(test)]
+    query_buttons: Rc<Cell<[Bounds<Pixels>; 2]>>,
     path: Vec<Branch>,
     picker: Option<Pick>,
     pending_path: Option<Rc<()>>,
@@ -97,6 +104,9 @@ impl Builder {
         };
         Ok(Self {
             root,
+            query: None,
+            #[cfg(test)]
+            query_buttons: Default::default(),
             path: Vec::new(),
             picker: None,
             pending_path: None,
@@ -130,6 +140,12 @@ impl Builder {
         }
     }
 
+    pub(super) fn shows_value(&self) -> bool {
+        self.query.is_none()
+            && self.picker.is_none()
+            && matches!(self.node(&self.path), Rule::Check(..))
+    }
+
     pub(super) fn value(&self) -> &String {
         let Rule::Check(_, _, value) = self.node(&self.path) else {
             unreachable!("only conditions have a text input")
@@ -156,7 +172,7 @@ impl Builder {
     }
 
     pub(super) fn escape(&self) -> Edit {
-        if self.picker.is_some() {
+        if self.picker.is_some() || self.query.is_some() {
             Edit::Back
         } else {
             Edit::Cancel
@@ -302,6 +318,10 @@ impl Studio {
             return None;
         }
         match (k.key.as_str(), k.modifiers.control, k.modifiers.shift) {
+            ("enter", false, false) | ("z" | "y", true, _) if draft.query.is_some() => {
+                Some(Action::Rules(Edit::Query))
+            }
+            _ if draft.query.is_some() => None,
             ("z", true, false) => Some(Action::Rules(Edit::Undo)),
             ("y", true, false) | ("z", true, true) => Some(Action::Rules(Edit::Redo)),
             ("enter", false, false) if matches!(draft.node(&draft.path), Rule::Check(..)) => {
@@ -323,11 +343,29 @@ impl Studio {
             Err(error) => {
                 self.status = error_details::job_error(&error);
                 self.error = true;
+                if matches!(edit, Edit::Update) && self.editing.is_none() {
+                    self.edit(Field::RuleQuery);
+                }
             }
         }
     }
 
     fn edit_rules(&mut self, edit: Edit) -> anyhow::Result<()> {
+        // Keep buttons from an older frame from applying the previous tree
+        // while its replacement is still being typed.
+        if let Some(builder) = &mut self.builder
+            && builder.query.is_some()
+        {
+            match edit {
+                Edit::Query => self.edit(Field::RuleQuery),
+                Edit::Back | Edit::Update => {
+                    builder.finish_query(matches!(edit, Edit::Update))?;
+                    self.editing = None;
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
         if matches!(edit, Edit::Open) {
             self.builder = Some(Builder::open(&self.filter.query)?);
             return Ok(());
@@ -336,6 +374,11 @@ impl Studio {
             return Ok(());
         };
         match edit {
+            Edit::Query => {
+                builder.begin_query()?;
+                self.edit(Field::RuleQuery);
+            }
+            Edit::Update => {}
             Edit::Cancel => self.builder = None,
             Edit::Use | Edit::Run => {
                 anyhow::ensure!(builder.pending_path.is_none(), "{}", tr("Checking path…"));
@@ -371,6 +414,10 @@ fn command(
 impl Builder {
     fn editor(&self, studio: &Studio, cx: &mut Context<Studio>) -> Div {
         let selected = self.node(&self.path);
+        let typing = studio
+            .editing
+            .as_ref()
+            .is_some_and(|e| e.field == Field::RuleValue);
         let mut controls = div()
             .flex()
             .flex_col()
@@ -384,8 +431,17 @@ impl Builder {
                     .child(self.history_buttons(cx))
                     .child(command(cx, "Cancel", Edit::Cancel, false)),
             )
-            .child(self.tree(cx))
-            .child(div().h(px(1.)).bg(rgb(EDGE)).my_1());
+            .child(self.tree(typing, cx))
+            .child(self.query_preview(typing, cx));
+        #[cfg(test)]
+        {
+            let bounds = self.query_buttons.clone();
+            controls = controls.on_children_prepainted(move |items, _, _| {
+                if let &[_, _, preview, ..] = items.as_slice() {
+                    bounds.set([preview, Bounds::default()]);
+                }
+            });
+        }
         match selected {
             Rule::Check(field, op, value) => {
                 let source = self.source_kind();
@@ -504,17 +560,18 @@ impl Builder {
     }
 
     pub(super) fn panel(&self, studio: &Studio, cx: &mut Context<Studio>) -> AnyElement {
-        let (id, panel) = match self.picker {
-            Some(Pick::Stage) => (
+        let (id, panel) = match (&self.query, self.picker) {
+            (Some(_), _) => ("rule-query-panel", self.query_editor(studio, cx)),
+            (_, Some(Pick::Stage)) => (
                 "rule-stages",
                 Target::Filter.stages(self.status_value().unwrap_or_default(), cx),
             ),
-            Some(_) => {
+            (_, Some(_)) => {
                 return studio
                     .field_picker(field_search::Target::Filter, Action::Rules(Edit::Back), cx)
                     .into_any_element();
             }
-            None => ("rule-panel", self.editor(studio, cx)),
+            (_, None) => ("rule-panel", self.editor(studio, cx)),
         };
         div()
             .id(id)
@@ -525,6 +582,9 @@ impl Builder {
             .bg(rgb(PANEL))
             .border_r_1()
             .border_color(rgb(EDGE))
+            .when(self.query.is_some(), |panel| {
+                panel.on_drop(|_: &ExternalPaths, _, cx| cx.stop_propagation())
+            })
             .when(self.source_kind().is_some() && !studio.busy, |panel| {
                 panel
                     .drag_over::<ExternalPaths>(|style, _, _, _| {
@@ -542,9 +602,29 @@ impl Builder {
 
 #[cfg(test)]
 mod tests {
-    use super::{Builder, Choice, Edit, FIELDS, Op, Pick, Rule};
+    use super::*;
     use anyhow::Result;
     use mca_selector::{fixture, query::Query, world::World};
+
+    pub(super) const QUERY: &str = "xPos = 0 AND (zPos = 1 OR yPos = 2)";
+
+    pub(super) fn setup<'a>(
+        query: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (tempfile::TempDir, Entity<Studio>, &'a mut VisualTestContext) {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("region")).unwrap();
+        let world = Arc::new(World::open(tmp.path()).unwrap());
+        let (view, cx) = cx.add_window_view(|win, cx| {
+            let mut studio = Studio::empty(None, win, cx);
+            studio.accept_index(world);
+            studio.filter.query = query.into();
+            studio
+        });
+        view.update_in(cx, |s, win, cx| s.act(Action::Rules(Edit::Open), win, cx));
+        cx.run_until_parked();
+        (tmp, view, cx)
+    }
 
     fn field(name: &str) -> Edit {
         Edit::Field(FIELDS.iter().position(|spec| spec.name == name).unwrap())

@@ -153,6 +153,35 @@ fn player_folder_uses_the_dimension_and_keeps_explicit_overrides(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn opening_query_rejects_pending_and_dropped_paths(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::create_dir(tmp.path().join("region")).unwrap();
+    let world = Arc::new(World::open(tmp.path()).unwrap());
+    let csv = tmp.path().join("actual.csv");
+    fs::write(&csv, b"0;0").unwrap();
+    let original = r#"Selection != "old.csv""#;
+    let (view, cx) = rules(original, world, cx);
+    view.update_in(cx, |s, win, cx| {
+        let files = ExternalPaths([csv.clone()].into_iter().collect());
+        s.choose_rule_path(Some(files), win, cx);
+        s.act(Action::Rules(Edit::Query), win, cx);
+    });
+    cx.run_until_parked();
+    drop_paths(cx, &[csv]);
+    view.read_with(cx, |s, _| {
+        let draft = checked_draft(s, original);
+        assert_eq!(draft.query.as_deref(), Some(original));
+        assert!(draft.source_kind().is_none());
+    });
+    cx.simulate_keystrokes("escape");
+    view.read_with(cx, |s, _| {
+        let draft = checked_draft(s, original);
+        assert_eq!(draft.value(), "old.csv");
+        assert!(!draft.available(false));
+    });
+}
+
+#[gpui::test]
 fn late_path_checks_cannot_change_a_newer_edit(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();
     fs::create_dir(tmp.path().join("region")).unwrap();

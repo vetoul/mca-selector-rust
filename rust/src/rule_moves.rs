@@ -99,9 +99,7 @@ impl Builder {
             join.pair(other, moved)
         };
         next.source()?;
-        let before = std::mem::replace(&mut self.root, next);
-        let focus = std::mem::replace(&mut self.path, path);
-        self.record_move(before, focus);
+        self.replace_tree(next, path);
         Ok(())
     }
 
@@ -144,6 +142,7 @@ type Rows = Rc<[Rc<Line>]>;
 #[derive(Default)]
 pub(super) struct Revision {
     rows: std::cell::OnceCell<Rows>,
+    pub(super) preview: std::cell::OnceCell<SharedString>,
     // Several native input events can arrive before the next paint.
     previous: std::cell::Cell<Option<Rows>>,
 }
@@ -327,6 +326,7 @@ impl Builder {
             .or_else(|| self.revision.previous.take());
         self.revision = Rc::new(Revision {
             rows: Default::default(),
+            preview: Default::default(),
             previous: std::cell::Cell::new(previous),
         });
     }
@@ -367,7 +367,7 @@ impl Builder {
             .clone()
     }
 
-    pub(super) fn tree(&self, cx: &mut Context<Studio>) -> AnyElement {
+    pub(super) fn tree(&self, typing: bool, cx: &mut Context<Studio>) -> AnyElement {
         let rows = self.lines();
         let count = rows.len();
         let edit = Rc::new(cx.listener(move |studio, &edit: &Edit, win, cx| {
@@ -387,7 +387,7 @@ impl Builder {
             let drop_rule = edit.clone();
             let select = edit.clone();
             let revision = target.revision.clone();
-            row()
+            let item = row()
                 .id(("rule", index))
                 .ml(px(10. * line.path.len().min(8) as f32))
                 .h(px(HEIGHT))
@@ -407,34 +407,54 @@ impl Builder {
                             })
                         },
                     )
-                })
-                .child(
+                });
+            // Even at maximum indent there is space for ten ASCII characters.
+            // Keep groups and short conditions out of the ellipsis layout pass.
+            let short = line.title.len() <= 10 && line.title.is_ascii();
+            let item = if typing
+                && active
+                && let Some((end, _)) = line.title.match_indices(' ').nth(1)
+                && end <= 10
+            {
+                // Share the native input's glyph layout across the two views.
+                item.child(line.title[..end].to_owned()).child(
+                    div()
+                        .when(!short, |value| value.flex_1().min_w_0().truncate())
+                        .font_family("Consolas")
+                        .text_size(px(13.))
+                        .child(line.title[end + 1..].to_owned()),
+                )
+            } else if short {
+                item.child(line.title.clone())
+            } else {
+                item.child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
                         .child(line.title.clone()),
                 )
-                .drag_over::<Handle>(move |style, drag, win, _| {
-                    match cue.insertion(drag, win).map(|m| m.place) {
-                        Some(Place::Before) => style.border_t_2().border_color(rgb(ACCENT)),
-                        Some(Place::After) => style.border_b_2().border_color(rgb(ACCENT)),
-                        Some(Place::Inside) => {
-                            style.bg(rgb(0x285d5b)).border_1().border_color(rgb(ACCENT))
-                        }
-                        None => style,
+            };
+            item.drag_over::<Handle>(move |style, drag, win, _| {
+                match cue.insertion(drag, win).map(|m| m.place) {
+                    Some(Place::Before) => style.border_t_2().border_color(rgb(ACCENT)),
+                    Some(Place::After) => style.border_b_2().border_color(rgb(ACCENT)),
+                    Some(Place::Inside) => {
+                        style.bg(rgb(0x285d5b)).border_1().border_color(rgb(ACCENT))
                     }
-                })
-                .on_drop(move |drag: &Handle, win, cx| {
-                    if let Some(action) = target.insertion(drag, win) {
-                        drop_rule(&Edit::Move(action), win, cx);
-                    }
-                })
-                .on_click(move |_, win, cx| {
-                    if revision.strong_count() > 0 {
-                        select(&Edit::Select(index), win, cx);
-                    }
-                })
+                    None => style,
+                }
+            })
+            .on_drop(move |drag: &Handle, win, cx| {
+                if let Some(action) = target.insertion(drag, win) {
+                    drop_rule(&Edit::Move(action), win, cx);
+                }
+            })
+            .on_click(move |_, win, cx| {
+                if revision.strong_count() > 0 {
+                    select(&Edit::Select(index), win, cx);
+                }
+            })
         };
         // A fully visible list does not need a second measurement pass.
         if fits(count) {

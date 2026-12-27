@@ -19,6 +19,7 @@ pub(super) enum Field {
     Query,
     Radius,
     RuleValue,
+    RuleQuery,
     Find(field_search::Target),
     Changes,
     ChangeValue,
@@ -46,7 +47,7 @@ impl Field {
     fn multiline(self) -> bool {
         matches!(
             self,
-            Self::Query | Self::Changes | Self::ChangeValue | Self::OverlayData
+            Self::Query | Self::RuleQuery | Self::Changes | Self::ChangeValue | Self::OverlayData
         )
     }
 }
@@ -67,6 +68,11 @@ impl Studio {
         match kind {
             Field::Find(target) => &mut self.field_search[target as usize].text,
             Field::RuleValue => self.builder.as_mut().expect("open rule editor").value_mut(),
+            Field::RuleQuery => self
+                .builder
+                .as_mut()
+                .and_then(|b| b.query.as_mut())
+                .expect("open draft query"),
             Field::Query => &mut self.filter.query,
             Field::Radius => &mut self.filter.radius,
             Field::Changes => &mut self.tools.fields,
@@ -97,10 +103,16 @@ impl Studio {
     }
 
     pub(super) fn edit(&mut self, field: Field) {
-        if field == Field::RuleValue
-            && let Some(draft) = &mut self.builder
-        {
-            draft.finish_value();
+        // A click from the preceding frame can outlive the field it targets.
+        match field {
+            Field::RuleValue => {
+                let Some(draft) = self.builder.as_mut().filter(|b| b.shows_value()) else {
+                    return;
+                };
+                draft.finish_value();
+            }
+            Field::RuleQuery if self.builder.as_ref().is_none_or(|b| b.query.is_none()) => return,
+            _ => {}
         }
         if field == Field::Height {
             self.height_picker.text = self.height.to_string();
@@ -176,6 +188,13 @@ impl Studio {
                 self.builder.as_ref().expect("open rule editor").value(),
             ),
             Field::Query => ("query", &self.filter.query),
+            Field::RuleQuery => (
+                "rule-query",
+                self.builder
+                    .as_ref()
+                    .and_then(|b| b.query.as_ref())
+                    .expect("open draft query"),
+            ),
             Field::Radius => ("radius", &self.filter.radius),
             Field::Changes => ("fields", &self.tools.fields),
             Field::ChangeValue => (
@@ -342,6 +361,10 @@ impl Studio {
             Field::Query | Field::Radius => {
                 self.act(Action::Filter(filter_panel::Purpose::Select), win, cx)
             }
+            Field::RuleQuery => {
+                self.editing = Some(edit);
+                self.act(Action::Rules(rule_builder::Edit::Update), win, cx);
+            }
             Field::Changes => {
                 self.act(Action::Job(Command::Change(ChangeScope::Selected)), win, cx)
             }
@@ -409,6 +432,16 @@ impl Studio {
         }
         let ctrl = k.modifiers.control && !k.modifiers.alt;
         let shift = k.modifiers.shift;
+        if edit.field == Field::RuleValue && ctrl && !shift && k.key == "f" {
+            cx.stop_propagation();
+            self.act(Action::FocusPanel(Field::Query), win, cx);
+            return;
+        }
+        if edit.field == Field::RuleQuery && k.key == "escape" {
+            cx.stop_propagation();
+            self.act(Action::Rules(rule_builder::Edit::Back), win, cx);
+            return;
+        }
         if let Some(editor) = &self.inspector {
             if matches!(edit.field, Field::NewName | Field::NewValue) {
                 match k.key.as_str() {

@@ -1,9 +1,8 @@
+use super::super::tests::{QUERY, setup};
 use super::*;
 use Place::*;
 use anyhow::Result;
 use mca_selector::{fixture, query::Query};
-
-const QUERY: &str = "xPos = 0 AND (zPos = 1 OR yPos = 2)";
 
 fn move_to(from: usize, to: usize, place: Place) -> Edit {
     Edit::Move(Move { from, to, place })
@@ -151,24 +150,6 @@ fn grouping_over_the_token_limit_is_atomic() -> Result<()> {
     assert_eq!(draft.root.source()?, query);
     assert!(!draft.available(false));
     Ok(())
-}
-
-fn setup<'a>(
-    query: &str,
-    cx: &'a mut TestAppContext,
-) -> (tempfile::TempDir, Entity<Studio>, &'a mut VisualTestContext) {
-    let tmp = tempfile::tempdir().unwrap();
-    std::fs::create_dir(tmp.path().join("region")).unwrap();
-    let world = Arc::new(World::open(tmp.path()).unwrap());
-    let (view, cx) = cx.add_window_view(|win, cx| {
-        let mut studio = Studio::empty(None, win, cx);
-        studio.accept_index(world);
-        studio.filter.query = query.into();
-        studio
-    });
-    view.update_in(cx, |s, win, cx| s.act(Action::Rules(Edit::Open), win, cx));
-    cx.run_until_parked();
-    (tmp, view, cx)
 }
 
 fn at(draft: &Builder, index: usize, y: f32) -> Result<Point<Pixels>> {

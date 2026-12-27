@@ -189,6 +189,8 @@ In **Edit rules** and **Edit fields**, type a translated name or a filter or com
 
 **Edit rules** opens a visual version of the text filter. Choose a field, comparison and value. Select a condition or group, then use **+ AND**, **+ OR** or **NOT** to build a nested expression. Selecting AND or OR lets you switch the group operator. **Use filter** updates the query text. **Run filter** also starts a scan. **Cancel** leaves the previous text intact. To start over, clear the text before opening the editor. Text-only scripts starting with `Script:` stay in the text editor. Player paths, CSV selections and custom scripts are resolved when you run the filter.
 
+To edit the draft as text, click the preview below the rule list or press **Ctrl+F**. Press **Shift+Enter** for a new line. **Enter** or **Update rules** returns to the list with your changes. If the syntax is incomplete, correct it in place or press **Esc** to go back to the previous rules. In the list, **Ctrl+Z** undoes a query change in one step. The map selection stays the same until you run a filter.
+
 With the rule list open, use **Ctrl+↑** or **Ctrl+↓** to select a row. **Ctrl+Home** and **Ctrl+End** jump to the first and last rows. **Enter** on a condition selects its value for editing. Press **Enter** again to finish typing. The list scrolls to keep the active row visible after you edit a group.
 
 Use the arrows beside **Cancel** or press **Ctrl+Z** and **Ctrl+Y** to undo and redo changes in this draft. **Ctrl+Shift+Z** also redoes a change. While typing, these shortcuts edit the text in the field. Once you finish typing, one undo reverses that value change. The map selection keeps its own history. The draft history closes when you apply, run or cancel the filter.

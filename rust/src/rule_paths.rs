@@ -22,7 +22,7 @@ enum PathCheck {
 
 impl Builder {
     pub(super) fn source_kind(&self) -> Option<Kind> {
-        if self.picker.is_some() {
+        if self.picker.is_some() || self.query.is_some() {
             return None;
         }
         let Rule::Check(spec, ..) = self.node(&self.path) else {
