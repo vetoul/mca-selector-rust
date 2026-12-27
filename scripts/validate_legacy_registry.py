@@ -184,6 +184,76 @@ def check_targets(exe, targets, defaults):
         assert source.read_bytes() == original
 
 
+def check_placements(exe, targets):
+    """Write each table default from wool, with a modded copy directly behind it."""
+    wool = [35 * 16 + color for color in range(16)]
+    # FlowerPot item and damage for the sixteen old block 140 metadata values.
+    pots = [("air", 0), ("red_flower", 0), ("yellow_flower", 0),
+            ("sapling", 0), ("sapling", 1), ("sapling", 2), ("sapling", 3),
+            ("red_mushroom", 0), ("brown_mushroom", 0), ("cactus", 0),
+            ("deadbush", 0), ("tallgrass", 2), ("sapling", 4), ("sapling", 5),
+            ("red_flower", 1), ("red_flower", 2)]
+
+    def section(states):
+        ids, data = bytearray(4096), bytearray(2048)
+        for i, state in enumerate(states + wool):
+            ids[i] = state >> 4
+            data[i // 2] |= (state & 15) << (4 * (i % 2))
+        ids[256:288] = bytes([1]) * 32  # solid roof over unknown extended IDs
+        add = bytearray(2048)
+        add[8:16] = bytes([17]) * 8
+
+        def array(buf):
+            return nbt.ByteArray(memoryview(buf).cast("b"))
+
+        return nbt.Compound(Y=nbt.Byte(3), Blocks=array(ids), Data=array(data), Add=array(add))
+
+    level = nbt.Compound(xPos=nbt.Int(0), zPos=nbt.Int(0), Sections=nbt.List([section(wool)]))
+    buf = io.BytesIO()
+    nbt.File({"DataVersion": nbt.Int(1343), "Level": level}).write(buf)
+    original = fixture(buf.getvalue(), 0, 0)
+    with TemporaryDirectory() as tmp:
+        world = Path(tmp) / "input"
+        src = world / REGION
+        src.parent.mkdir(parents=True)
+        src.write_bytes(original)
+        for offset in range(0, len(targets), 16):
+            batch = targets[offset:offset + 16]
+            rules = ",".join(f"{color}_wool={name}" for color, (name, _) in zip(COLORS, batch))
+            dest = Path(tmp) / str(offset)
+            run(exe, "-w", world, "-m", "change", "-o", dest,
+                "--fields", f'ReplaceBlocks="{rules}"')
+            [(slot, stamp, raw)] = records(dest / REGION)
+            assert slot == 0 and int.from_bytes(stamp, "big") == 1700000000
+            result = parse(raw)["Level"]
+            expected = wool.copy()
+            tiles = {}
+            for x, (_, state) in enumerate(batch):
+                block = state >> 4
+                # A 1.12 pot stores its contents in a block entity. A generic
+                # skull placed on the floor needs the standing direction bit.
+                if block == 140:
+                    item, damage = pots[state & 15]
+                    tiles[x] = {"id": "minecraft:flower_pot", "Item": f"minecraft:{item}", "Data": damage}
+                    state = 140 * 16
+                elif block == 144:
+                    state = 144 * 16 + 1
+                    tiles[x] = {"id": "minecraft:skull", "SkullType": 0, "Rot": 0}
+                elif block in (176, 177):
+                    tiles[x] = {"id": "minecraft:banner", "Base": 15}
+                expected[x] = state
+            actual, = result["Sections"]
+            for key, value in section(expected).items():
+                assert canonical(actual[key]) == canonical(value), (batch, key)
+            records_here = result.get("TileEntities", [])
+            assert len(records_here) == len(tiles)
+            assert {t["x"]: dict(t) for t in records_here} == {
+                x: dict(tags, x=x, y=48, z=0) for x, tags in tiles.items()
+            }, batch
+        assert src.read_bytes() == original
+    print(f"Read back {len(targets)} numeric replacements and verified extended-ID controls")
+
+
 def check_aliases(exe, mapping, table):
     # Ignore reserved metadata when identifying aliases. Include it in
     # the actual chunks so a rename cannot normalize an unknown state.
@@ -304,14 +374,15 @@ def check_original(exe, mapping, blocks, client, classpath):
     if not client:
         defaults.update({54: 2, 130: 2, 146: 2, 177: 2, 90: 1})
     check_targets(exe, [*aliases.items(), *more], defaults)
-    count = 0
+    targets = []
     for data in (table, table.with_name("legacy_aliases.txt")):
         for row in data.read_text(encoding="utf8").splitlines():
             if row.startswith("B "):
                 _, name, first, *_ = row.split()
                 assert int(first) in mapping, (name, "reserved target", first)
-                count += 1
-    print(f"Checked {count} replacement defaults for reserved metadata")
+                targets.append((name, int(first)))
+    assert len(targets) == len(dict(targets)) == 543
+    check_placements(exe, targets)
     with TemporaryDirectory() as tmp:
         world = Path(tmp) / "input"
         source = world / REGION
