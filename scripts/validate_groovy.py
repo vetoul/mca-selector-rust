@@ -101,6 +101,80 @@ def generate(world):
         (world / layer / REGION.name).write_bytes(body)
 
 
+def check_scan_text(root, trusted):
+    """Read the same strings in standard UTF-8 and Java modified UTF-8 across a batch boundary."""
+    src = root / "scan text"
+    script = root / "scan text.groovy"
+    script.write_text("""import net.querz.mcaselector.io.mca.ChunkData
+import net.querz.nbt.Tag
+int get(ChunkData data) {
+    String key = 'a' + Character.toString(0) + new String(Character.toChars(0x1f48e))
+    for (chunk in [data.region(), data.entities(), data.poi()]) {
+        def root = chunk.getData()
+        assert root.getList('names').getString(0) == key
+        assert root.getList('palette').getCompound(0).getString(key) == key
+        assert root.getListTag(key).getElementType() == Tag.Type.LONG
+        assert root.getByteArray('raw').toList() == [0, 4, -16, -97, -110, -114]
+    }
+    return 1 + data.location().getX() + 32 * data.location().getZ()
+}
+boolean filter(ChunkData data) {
+    return data.region() != null && get(data) % 2 == 1
+}
+""", encoding="ascii")
+    key = "a\0💎"
+    standard = b"\0\x06" + key.encode()
+    modified = b"\0\x09a\xc0\x80\xed\xa0\xbd\xed\xb2\x8e"
+
+    def region(layer, invalid=False):
+        raw = bytearray(8192)
+        for i in range(67):
+            x, z = i % 32, i // 32
+            doc = nbt.File({
+                "DataVersion": nbt.Int(3465), "xPos": nbt.Int(x), "zPos": nbt.Int(z),
+                "names": nbt.List([nbt.String(key)]), key: nbt.List[nbt.Long](),
+                "palette": nbt.List([nbt.Compound({key: nbt.String(key)})]),
+                "raw": nbt.ByteArray([0, 4, -16, -97, -110, -114]),
+            }, root_name=key)
+            if invalid and i == 65:
+                doc["too_long"] = nbt.String("💎" * 12000)
+            buf = io.BytesIO()
+            doc.write(buf)
+            data = buf.getvalue()
+            assert data.count(standard) == 5
+            if (layer + i) % 2:
+                data = data.replace(standard, modified)
+            record = fixture(data, x, z)
+            assert len(record) == 12288
+            struct.pack_into(">I", raw, 4 * i, (i + 2) * 256 + 1)
+            raw.extend(record[8192:])
+        return raw
+
+    files = {}
+    for i, layer in enumerate(("region", "entities", "poi")):
+        path = src / layer / REGION.name
+        path.parent.mkdir(parents=True)
+        files[path] = region(i)
+        path.write_bytes(files[path])
+    csv = root / "text.csv"
+    select = [*trusted, "-m", "select", "-w", src, "--filter-script", script]
+    run(*select, "-o", csv)
+    expected = [f"0;0;{i % 32};{i // 32}" for i in range(0, 67, 2)]
+    assert sorted(csv.read_text().splitlines()) == sorted(expected)
+    total = subprocess.check_output([*trusted, "-m", "sum", "-w", src, "--overlay-type", "Script",
+                                     "--overlay-script", script], timeout=60)
+    assert int(total) == sum(range(1, 68))
+    assert all(path.read_bytes() == raw for path, raw in files.items())
+    # The second batch must fail before a partial selection is published.
+    poi = src / "poi" / REGION.name
+    files[poi] = region(2, invalid=True)
+    poi.write_bytes(files[poi])
+    out = root / "no partial text.csv"
+    expect_failure([*select, "-o", out], out, b"Groovy scan of poi at chunk 1,2")
+    assert all(path.read_bytes() == raw for path, raw in files.items())
+    print("Verified 201 UTF-8 and modified UTF-8 records, 34 matches, overlay sum and rollback", flush=True)
+
+
 def check_list_types(root, trusted, reference):
     """Empty list types are observable and editable even with no other tag changes."""
     src = root / "list types"
@@ -556,6 +630,7 @@ void after() { assert calls.get() == 1024 }
         check_bindings(root, world, trusted, reference)
         check_float_bits(root, trusted)
         check_list_types(root, trusted, reference)
+        check_scan_text(root, trusted)
         if args.adapter:
             check_startup_options(root, world, trusted)
             check_adapter(root, world, trusted, root / "adapter.groovy", args.adapter == "precompiled")

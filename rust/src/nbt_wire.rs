@@ -80,18 +80,41 @@ enum Step<'a> {
 
 const MAX_DEPTH: usize = 256;
 
-struct Walk<'a> {
+// Read-only clients can observe string boundaries without building a Value
+// tree or tracking list paths. Other walks keep their usual skip behavior.
+trait StringSink {
+    const OBSERVE: bool;
+    fn observe(&mut self, text: &[u8], remaining: usize) -> Result<()>;
+}
+
+impl StringSink for () {
+    const OBSERVE: bool = false;
+
+    fn observe(&mut self, _: &[u8], _: usize) -> Result<()> {
+        Ok(())
+    }
+}
+
+struct Walk<'a, S = ()> {
     bytes: &'a [u8],
     path: Vec<Step<'a>>,
     check_strings: bool,
+    strings: S,
 }
 
 impl<'a> Walk<'a> {
     fn new(bytes: &'a [u8]) -> Result<(Self, &'a [u8])> {
+        Self::with_strings(bytes, ())
+    }
+}
+
+impl<'a, S: StringSink> Walk<'a, S> {
+    fn with_strings(bytes: &'a [u8], strings: S) -> Result<(Self, &'a [u8])> {
         let mut cursor = Self {
             bytes,
             path: Vec::new(),
             check_strings: false,
+            strings,
         };
         ensure!(cursor.tag()? == Tag::Compound, "expected NBT compound root");
         let name = cursor.string()?;
@@ -121,6 +144,7 @@ impl<'a> Walk<'a> {
         if self.check_strings {
             cesu8::from_java_cesu8(text).context("invalid NBT string")?;
         }
+        self.strings.observe(text, self.bytes.len())?;
         Ok(text)
     }
 
@@ -218,7 +242,7 @@ impl<'a> Walk<'a> {
         found: &mut impl FnMut(&[Step<'a>], Tag, usize, usize) -> Result<()>,
     ) -> Result<()> {
         // The string counts as one more nesting level than its compound.
-        let skip_strings = !TRACK && !self.check_strings && depth < MAX_DEPTH;
+        let skip_strings = !TRACK && !S::OBSERVE && !self.check_strings && depth < MAX_DEPTH;
         for _ in 0..count {
             match kind {
                 Tag::Compound if skip_strings && self.skip_string_compound() => continue,
@@ -411,6 +435,7 @@ mod tests {
                 bytes: data,
                 path: Vec::new(),
                 check_strings,
+                strings: (),
             };
             if track {
                 input.visit(Tag::Compound, 3, &mut |_, _, _, _| Ok(()))

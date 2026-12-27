@@ -427,6 +427,8 @@ Run `python scripts/validate_groovy.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar`
 
 The same command checks 18 records with typed empty lists across terrain, entities and POI. Java and Rust each run the same script against generated copies. The independent reader checks type-only replacements, copies, cleared lists, moved keys, nested list order and unchanged records. The Rust checks also compare timestamps, root names, signed zeros and the compressed bytes of unchanged records.
 
+The Groovy scan test alternates standard and modified UTF-8 in 201 generated records across all three layers. It checks names, list elements, palette entries, and a byte array containing the same byte sequence as a supplementary character. The filter must return 34 coordinates and the overlay must sum to 2,278. A string that exceeds Java’s limit in the second batch must identify the POI chunk and leave no partial CSV.
+
 Repeat the desktop checks with Java 21 on Windows. Its `File.equals` distinguishes `\\?\C:\Worlds` from `C:\Worlds`. The scope test compares a Unicode script path and a missing saves folder with paths built from the active dimension. Neither path may be opened during approval.
 
 For the JDK 25 compatibility check, set `JAVA_HOME` and `PATH` to JDK 25 and add `--reference-java "C:\Program Files\Java\jdk-24\bin\java.exe"` to the verifier. This runs the Rust worker on JDK 25 and the original program on JDK 24. The original 2.9 Groovy compiler can reject references to `System` on JDK 25 with `Unsupported class file major version 69`. Use the same JDK for both programs when benchmarking.

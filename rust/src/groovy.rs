@@ -1058,15 +1058,18 @@ impl Groovy {
                     let (x, z) = pos.chunk(i);
                     worker.tx.write_all(&x.to_be_bytes())?;
                     worker.tx.write_all(&z.to_be_bytes())?;
-                    for reader in &mut files {
+                    for (layer, reader) in crate::script::LAYERS.into_iter().zip(&mut files) {
                         if let Some(file) = reader.as_mut().filter(|f| f.mask.contains(i)) {
                             let (codec, bytes) = file.decode_view(i, &mut raw, &mut nbt)?;
+                            let bytes = ScriptRecord::scan(bytes).with_context(|| {
+                                format!("Groovy scan of {layer} at chunk {x},{z}")
+                            })?;
                             worker.send(
                                 Header {
                                     codec,
                                     timestamp: file.slots[i].timestamp,
                                 },
-                                bytes,
+                                &bytes,
                             )?;
                         } else {
                             worker.send(Header::default(), &[])?;

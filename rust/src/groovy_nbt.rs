@@ -11,37 +11,86 @@ pub(crate) struct ScriptRecord<'a> {
     name: &'a [u8],
 }
 
+// Copy only records with strings that need Java's modified UTF-8. The
+// unmodified spans include array data, which can contain any byte sequence.
+struct JavaStrings<'a> {
+    input: &'a [u8],
+    start: usize,
+    converted: Vec<u8>,
+}
+
+impl<'a> JavaStrings<'a> {
+    fn new(input: &'a [u8]) -> Self {
+        Self {
+            input,
+            start: 0,
+            converted: Vec::new(),
+        }
+    }
+
+    fn convert(&mut self, raw: &[u8], text: Option<&str>, remaining: usize) -> Result<()> {
+        if !raw.iter().any(|&b| b == 0 || b >= 0xf0) {
+            return Ok(());
+        }
+        // Editable records have already decoded this string.
+        let text = match text {
+            Some(text) => Cow::Borrowed(text),
+            None => cesu8::from_java_cesu8(raw).context("invalid NBT string")?,
+        };
+        let java = cesu8::to_java_cesu8(&text);
+        let len = u16::try_from(java.len()).context("NBT string too long for Java")?;
+        let end = self.input.len() - remaining;
+        self.converted
+            .extend_from_slice(&self.input[self.start..end - raw.len() - 2]);
+        self.converted.extend_from_slice(&len.to_be_bytes());
+        self.converted.extend_from_slice(&java);
+        ensure!(
+            self.converted.len() + remaining <= LIMIT,
+            "Script input exceeds 32 MiB"
+        );
+        self.start = end;
+        Ok(())
+    }
+
+    fn finish(mut self) -> Cow<'a, [u8]> {
+        if self.start == 0 {
+            return Cow::Borrowed(self.input);
+        }
+        self.converted.extend_from_slice(&self.input[self.start..]);
+        Cow::Owned(self.converted)
+    }
+}
+
+impl super::StringSink for JavaStrings<'_> {
+    const OBSERVE: bool = true;
+
+    fn observe(&mut self, raw: &[u8], remaining: usize) -> Result<()> {
+        self.convert(raw, None, remaining)
+    }
+}
+
 impl<'a> ScriptRecord<'a> {
+    /// Filters and overlays need the wire representation only. Do not
+    /// materialize the arrays and maps that the Java callback will build.
+    pub fn scan(input: &'a [u8]) -> Result<Cow<'a, [u8]>> {
+        ensure!(input.len() <= LIMIT, "Script input exceeds 32 MiB");
+        let (mut walk, _) = Walk::with_strings(input, JavaStrings::new(input))?;
+        walk.skip_value(Tag::Compound)?;
+        ensure!(walk.bytes.is_empty(), "unexpected data following NBT root");
+        Ok(walk.strings.finish())
+    }
+
     pub fn read(input: &'a [u8]) -> Result<Self> {
         let (_, name) = Walk::new(input)?;
-        let mut converted = Vec::new();
-        let mut start = 0;
+        let mut strings = JavaStrings::new(input);
         let value = editable_nbt::decode(input, &mut |raw, text, remaining| {
-            // Normalize four-byte UTF-8 from third-party writers and literal
-            // NULs to Java's modified UTF-8. Keys must compare identically
-            // when the worker writes them back with DataOutput.writeUTF.
-            if raw.iter().any(|&b| b == 0 || b >= 0xf0) {
-                let end = input.len() - remaining;
-                let java = cesu8::to_java_cesu8(text);
-                let len = u16::try_from(java.len()).context("NBT string too long for Java")?;
-                converted.extend_from_slice(&input[start..end - raw.len() - 2]);
-                converted.extend_from_slice(&len.to_be_bytes());
-                converted.extend_from_slice(&java);
-                ensure!(
-                    converted.len() + remaining <= LIMIT,
-                    "Script input exceeds 32 MiB"
-                );
-                start = end;
-            }
-            Ok(())
+            strings.convert(raw, Some(text), remaining)
         })?;
-        let bytes = if start == 0 {
-            Cow::Borrowed(input)
-        } else {
-            converted.extend_from_slice(&input[start..]);
-            Cow::Owned(converted)
-        };
-        Ok(Self { value, bytes, name })
+        Ok(Self {
+            value,
+            bytes: strings.finish(),
+            name,
+        })
     }
 
     /// The adapter emits an unnamed compound. Keep the original root name,
@@ -177,12 +226,54 @@ mod tests {
         let source = record(standard, standard);
         let converted = ScriptRecord::read(&source)?;
         assert_eq!(&*converted.bytes, record(java, java));
+        assert_eq!(ScriptRecord::scan(&source)?, converted.bytes);
+        assert!(matches!(
+            ScriptRecord::scan(&converted.bytes)?,
+            Cow::Borrowed(_)
+        ));
         assert!(matches!(
             ScriptRecord::read(&converted.bytes)?.bytes,
             Cow::Borrowed(_)
         ));
         let output = converted.finish(record(b"", java), true, None)?;
         assert_eq!(output, Some(record(standard, java)));
+        Ok(())
+    }
+
+    #[test]
+    fn scan_names_and_string_lists_without_touching_arrays() -> Result<()> {
+        let record = |text: &[u8]| {
+            let mut bytes = vec![10, 0, 0];
+            // A palette-shaped list of two otherwise skippable compounds.
+            bytes.extend([9, 0, 1, b'p', 10, 0, 0, 0, 2]);
+            for _ in 0..2 {
+                bytes.push(8);
+                for _ in 0..2 {
+                    bytes.extend((text.len() as u16).to_be_bytes());
+                    bytes.extend(text);
+                }
+                bytes.push(0);
+            }
+            bytes.extend([9, 0, 1, b's', 8, 0, 0, 0, 2]);
+            for _ in 0..2 {
+                bytes.extend((text.len() as u16).to_be_bytes());
+                bytes.extend(text);
+            }
+            for (tag, count) in [(7, 8), (11, 2), (12, 1)] {
+                bytes.extend([tag, 0, 1, tag, 0, 0, 0, count]);
+                bytes.extend([0, 4, 0xf0, 0x9f, 0x92, 0x8e, 0xff, 0]);
+            }
+            bytes.push(0);
+            bytes
+        };
+        let standard = record("💎".as_bytes());
+        let java = record(b"\xed\xa0\xbd\xed\xb2\x8e");
+        assert_eq!(&*ScriptRecord::scan(&standard)?, java);
+        assert!(matches!(ScriptRecord::scan(&java)?, Cow::Borrowed(_)));
+        for end in 0..standard.len() {
+            assert!(ScriptRecord::scan(&standard[..end]).is_err(), "end {end}");
+        }
+        assert!(ScriptRecord::scan(&record(&[0xf0])).is_err());
         Ok(())
     }
 
@@ -195,5 +286,9 @@ mod tests {
         assert!(ScriptRecord::read(&src).is_err());
         let oversized = lists("💎".repeat(12_000).as_bytes(), [1, 2], false);
         assert!(ScriptRecord::read(&oversized).is_err());
+        assert!(ScriptRecord::scan(&oversized).is_err());
+        let mut trailing = lists(b"", [1, 2], false);
+        trailing.push(0);
+        assert!(ScriptRecord::scan(&trailing).is_err());
     }
 }
