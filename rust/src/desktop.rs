@@ -1804,7 +1804,7 @@ impl Render for Studio {
                     )
                     .size_full(),
                 )
-                .children(self.map.coordinates.render(self.camera))
+                .children(self.map.visible_coordinates().render(self.camera))
                 .children(legend.labels)
                 .into_any_element()
         } else {
@@ -2070,4 +2070,41 @@ fn pointer_edits_share_undo_with_inversion_and_clear(cx: &mut gpui::TestAppConte
     assert_eq!(state(cx), (0, 0, 4));
     drag(cx, MouseButton::Left);
     assert_eq!(state(cx), (7, 1, 0));
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn java_coordinate_shortcut_preserves_style_and_selection(cx: &mut gpui::TestAppContext) {
+    use coordinates::Coordinates::{Dynamic, Edge, Grid, Off};
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("copy");
+    mca_selector::fixture::generate(&path, 1, false).unwrap();
+    let world = Arc::new(World::open(&path).unwrap());
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut app = Studio::empty(None, window, cx);
+        app.world = Some(world);
+        app.pending.insert((app.epoch, Region(0, 0)));
+        app.map.java_keys = true;
+        app
+    });
+    let state = |cx: &mut gpui::VisualTestContext| {
+        view.read_with(cx, |s, _| {
+            (s.map.visible_coordinates(), s.map.coordinates, s.count)
+        })
+    };
+    cx.simulate_keystrokes("ctrl-a ctrl-z");
+    for style in [Dynamic, Edge, Grid] {
+        assert_eq!(state(cx), (style, style, 1024));
+        cx.simulate_keystrokes("ctrl-z");
+        assert_eq!(state(cx), (Off, style, 1024));
+        cx.simulate_keystrokes("ctrl-z");
+        assert_eq!(state(cx), (style, style, 1024));
+        cx.simulate_keystrokes("k");
+    }
+    assert_eq!(state(cx), (Off, Off, 1024));
+    cx.simulate_keystrokes("k k ctrl-z k");
+    assert_eq!(state(cx), (Dynamic, Dynamic, 1024));
+    view.update(cx, |s, _| s.map.java_keys = false);
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(state(cx), (Dynamic, Dynamic, 0));
 }

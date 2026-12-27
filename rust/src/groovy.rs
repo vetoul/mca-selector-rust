@@ -160,7 +160,8 @@ pub struct DesktopSettings {
     pub defaults: Option<Arc<WorldDefaults>>,
     pub chunk_grid: bool,
     pub region_grid: bool,
-    /// Java style name when coordinate labels are enabled.
+    pub show_coordinates: bool,
+    /// Java style name, preserved even when the shortcut hides labels.
     pub coordinates: Option<&'static str>,
     pub hidden_groups: crate::structures::HiddenGroups,
     pub locale: &'static str,
@@ -556,7 +557,11 @@ fn write_view(tx: &mut impl Write, view: &ScriptView) -> std::io::Result<()> {
             write_terrain(tx, saved.terrain)?;
             write_style(tx, &saved.style)?;
         }
-        tx.write_all(&[u8::from(map.chunk_grid), u8::from(map.region_grid)])?;
+        tx.write_all(&[
+            u8::from(map.chunk_grid),
+            u8::from(map.region_grid),
+            u8::from(map.show_coordinates),
+        ])?;
         for name in [map.locale, map.coordinates.unwrap_or_default()] {
             tx.write_all(&(name.len() as u32).to_be_bytes())?;
             tx.write_all(name.as_bytes())?;

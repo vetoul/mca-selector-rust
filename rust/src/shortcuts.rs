@@ -64,7 +64,7 @@ pub(super) fn shortcut(key: &str, shift: bool, java: bool, mode: Combine) -> Opt
         ("t", false) => Action::ChunkGrid,
         ("r", false) => Action::RegionGrid,
         ("0", false) => Action::Map(Control::ResetZoom),
-        ("z", false) if java => Action::Map(Control::Coordinates),
+        ("z", false) if java => Action::Map(Control::ToggleCoordinates),
         ("y", false) if java => Action::Map(Control::Markers),
         ("z", false) => Action::Undo,
         ("y", false) | ("z", true) => Action::Redo,
@@ -131,7 +131,7 @@ mod tests {
         assert!(matches!(command("e", false), Some(Action::Tag(Tool::Open))));
         assert!(matches!(
             command("z", true),
-            Some(Action::Map(Control::Coordinates))
+            Some(Action::Map(Control::ToggleCoordinates))
         ));
         assert!(matches!(command("z", false), Some(Action::Undo)));
         assert!(matches!(

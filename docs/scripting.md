@@ -166,7 +166,7 @@ The dimension list follows Java 2.9’s grouping. Modern Overworld, Nether and E
 
 The saves folder is the starting directory for the file picker. Use `WORLD.getWorldDirs()` to locate the active world. Changing the saves folder stops a live Groovy map and invalidates earlier totals.
 
-The grid methods report the two switches in **View → Map** even when zoomed out too far to draw the lines. Coordinate styles are `DYNAMIC`, `EDGE` and `GRID`. With labels off, `showCoordinates()` returns false and the style keeps Java’s default of `DYNAMIC`.
+The grid methods report the two switches in **View → Map** even when zoomed out too far to draw the lines. Coordinate styles are `DYNAMIC`, `EDGE` and `GRID`. Hiding labels with the Java shortcut Ctrl+Z sets `showCoordinates()` to false and preserves the style. Choosing Off with K resets the reported style to Java’s default of `DYNAMIC`.
 
 The JAR uses JavaFX for its color and translation classes. The editor does not install or load extra modules automatically. [Testing and setup](testing.md#images-and-scripts) covers both configurations. The native Slate background maps to Java’s `BLACK`. Turning off low-detail terrain sets the Java threshold to 64, beyond Java 2.9’s largest tile zoom of 32.
 

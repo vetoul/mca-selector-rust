@@ -45,6 +45,7 @@ pub(super) enum Control {
     Tint(usize, u32),
     Refresh,
     Coordinates,
+    ToggleCoordinates,
     Markers,
     MarkerGroups,
     MarkerGroup(&'static str),
@@ -62,6 +63,7 @@ pub(super) struct Settings {
     pub style: map_style::Style,
     pub java_keys: bool,
     pub coordinates: Coordinates,
+    pub coordinates_hidden: bool,
     pub structures: bool,
     pub show_groups: bool,
     pub hidden_groups: mca_selector::structures::HiddenGroups,
@@ -86,6 +88,7 @@ impl Default for Settings {
             style: Default::default(),
             java_keys: false,
             coordinates: Coordinates::Off,
+            coordinates_hidden: false,
             structures: false,
             show_groups: false,
             hidden_groups: Default::default(),
@@ -104,6 +107,23 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    pub(super) fn visible_coordinates(&self) -> Coordinates {
+        if self.coordinates_hidden {
+            Coordinates::Off
+        } else {
+            self.coordinates
+        }
+    }
+
+    fn toggle_coordinates(&mut self) {
+        if self.coordinates == Coordinates::Off {
+            self.coordinates = Coordinates::Dynamic;
+            self.coordinates_hidden = false;
+        } else {
+            self.coordinates_hidden = !self.coordinates_hidden;
+        }
+    }
+
     pub(super) fn script_source(&self) -> &str {
         if self.overlay.metric == Metric::Script {
             &self.data
@@ -128,6 +148,7 @@ impl Settings {
             ..Default::default()
         };
         self.coordinates = Coordinates::Off;
+        self.coordinates_hidden = false;
         self.structures = false;
         self.show_groups = false;
         self.show_all_markers();
@@ -403,12 +424,17 @@ impl Studio {
                 self.map.show_all_markers();
                 return;
             }
-            Control::Coordinates => {
-                self.map.coordinates = self.map.coordinates.next();
+            Control::Coordinates | Control::ToggleCoordinates => {
+                if matches!(control, Control::ToggleCoordinates) {
+                    self.map.toggle_coordinates();
+                } else {
+                    self.map.coordinates = self.map.visible_coordinates().next();
+                    self.map.coordinates_hidden = false;
+                }
                 self.status = format!(
                     "{}   ·   {}",
                     tr("BLOCK COORDINATES"),
-                    tr(self.map.coordinates.name())
+                    tr(self.map.visible_coordinates().name())
                 );
                 return;
             }
@@ -594,7 +620,7 @@ impl Studio {
                     )
                     .child(button(cx, "Java shortcuts", Action::JavaKeys, self.map.java_keys))
                     .when(self.map.java_keys, |panel| panel.child(hint(
-                        "Ctrl+Z cycles coordinates. Ctrl+Y toggles structures. Ctrl+E saves CSV. Undo and redo stay in the sidebar."
+                        "Ctrl+Z toggles coordinates. Ctrl+Y toggles structures. Ctrl+E saves CSV. Undo and redo stay in the sidebar."
                     )))
                     .child(label("BLOCK COORDINATES"))
                     .child(
@@ -609,7 +635,7 @@ impl Studio {
                             .child(
                                 div()
                                     .text_color(rgb(ACCENT))
-                                    .child(tr(self.map.coordinates.name())),
+                                    .child(tr(self.map.visible_coordinates().name())),
                             ),
                     )
                     .child(divider())
@@ -860,6 +886,8 @@ mod tests {
             section: Section::Overlay,
             open: true,
             java_keys: true,
+            coordinates: super::Coordinates::Edge,
+            coordinates_hidden: true,
             jump: "c -2 14".into(),
             low: "100".into(),
             high: "5000".into(),
@@ -875,6 +903,8 @@ mod tests {
         map.hidden_groups.toggle("shipwreck");
         map.show_groups = true;
         map.reset_view();
+        assert!(!map.coordinates_hidden);
+        assert_eq!(map.coordinates, super::Coordinates::Off);
         assert!(map.hidden_groups.is_empty() && !map.show_groups);
         assert!(map.open && map.section == Section::Overlay && map.java_keys);
         assert_eq!(map.jump, "c -2 14");

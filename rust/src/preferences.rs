@@ -52,6 +52,8 @@ pub(super) struct Defaults {
     #[serde(default)]
     java_keys: bool,
     coordinates: String,
+    #[serde(default)]
+    coordinates_hidden: bool,
     view: String,
     height: i32,
     shading: bool,
@@ -229,6 +231,7 @@ impl Defaults {
             chunk_grid: Some(grid.chunks),
             java_keys: map.java_keys,
             coordinates: map.coordinates.name().into(),
+            coordinates_hidden: map.coordinates_hidden,
             view: match display.view {
                 VerticalView::Surface => "top",
                 VerticalView::Layer(_) => "layer",
@@ -279,6 +282,7 @@ impl Defaults {
             hues: super::overlay_presets::hue_fields(self.hues),
             java_keys: self.java_keys,
             coordinates: Coordinates::parse(&self.coordinates)?,
+            coordinates_hidden: self.coordinates_hidden,
             active: self.active,
             structures: self.structures,
             hidden: self.hidden,
@@ -826,6 +830,7 @@ mod tests {
                 },
             },
             coordinates: Coordinates::Edge,
+            coordinates_hidden: true,
             structures: true,
             hidden: ["monument".into()].into(),
             hidden_groups: Default::default(),
@@ -873,6 +878,11 @@ mod tests {
         assert_eq!(a.hues, map.hues);
         assert_eq!(a.presets, map.presets);
         assert_eq!(a.coordinates, Coordinates::Edge);
+        assert_eq!(a.visible_coordinates(), Coordinates::Off);
+        let mut legacy = serde_json::to_value(Snapshot::read(&path)?.view()?.unwrap())?;
+        legacy.as_object_mut().unwrap().remove("coordinates_hidden");
+        let legacy: Defaults = serde_json::from_value(legacy)?;
+        assert_eq!(legacy.restore()?.0.visible_coordinates(), Coordinates::Edge);
         assert!(a.overlay.smooth);
         assert!(a.structures && a.hidden.contains("monument"));
         assert!(a.hidden_groups.hides("shipwreck_beached") && !a.show_groups);

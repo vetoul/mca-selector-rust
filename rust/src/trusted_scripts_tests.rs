@@ -776,6 +776,7 @@ fn live_groovy_map_on_a_real_gpui_window() -> Result<()> {
                 "style",
                 "grid",
                 "coordinates",
+                "hidden coordinates",
                 "saves",
                 "timing",
                 "script path",
@@ -822,6 +823,10 @@ fn live_groovy_map_on_a_real_gpui_window() -> Result<()> {
                         } else if scenario == "coordinates" {
                             s.map.coordinates = coordinates::Coordinates::Off;
                             format!("{SUM_PROGRAM}\ndef g = net.querz.mcaselector.config.ConfigProvider.GLOBAL\nassert !g.showCoordinates() && g.getCoordinateStyle() == 'DYNAMIC'")
+                        } else if scenario == "hidden coordinates" {
+                            s.map.coordinates = coordinates::Coordinates::Grid;
+                            s.map.coordinates_hidden = true;
+                            format!("{SUM_PROGRAM}\ndef g = net.querz.mcaselector.config.ConfigProvider.GLOBAL\nassert !g.showCoordinates() && g.getCoordinateStyle() == 'GRID'")
                         } else if scenario == "view" {
                             s.display.view = VerticalView::Below(62);
                             SUM_PROGRAM.replace(
@@ -957,6 +962,9 @@ fn live_groovy_map_on_a_real_gpui_window() -> Result<()> {
                         "style" => s.act(Action::Map(Control::Missing), win, cx),
                         "grid" => s.act(Action::RegionGrid, win, cx),
                         "coordinates" => s.act(Action::Map(Control::Coordinates), win, cx),
+                        "hidden coordinates" => {
+                            s.act(Action::Map(Control::ToggleCoordinates), win, cx)
+                        }
                         "timing" => {
                             s.set_timing(None);
                             cx.notify();

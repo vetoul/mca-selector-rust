@@ -147,9 +147,9 @@ final class McaSelectorBridge {
         }
         global.setShowChunkGrid(input.readBoolean())
         global.setShowRegionGrid(input.readBoolean())
+        global.setShowCoordinates(input.readBoolean())
         Locale locale = Locale.forLanguageTag(text().replace('_', '-'))
         String coordinates = text()
-        global.setShowCoordinates(!coordinates.isEmpty())
         if (!coordinates.isEmpty()) global.setCoordinateStyle(coordinates)
         global.setProcessThreads(input.readInt())
         global.setWriteThreads(input.readInt())

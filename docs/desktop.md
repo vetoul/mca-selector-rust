@@ -127,7 +127,7 @@ On Windows, **Check for updates** requests the public list of releases from GitH
 | Filter options | Expand matches by 0 to 128 chunks, or search inside the current selection. With both options enabled, expansion stays inside the selection. |
 | Grow current selection | Expand the selected area by the chosen radius. Works with inverted selections. |
 
-**View → Map → Java shortcuts** assigns Ctrl+Z to coordinates, Ctrl+Y to structure markers and Ctrl+E to CSV export. Use the sidebar for selection undo and redo in this mode. Text fields and NBT editing keep their own shortcuts. Save view defaults to retain the choice.
+With **View → Map → Java shortcuts** enabled, Ctrl+Z hides or restores coordinate labels in the last selected style. Press K to cycle through Dynamic, Edge, Grid and Off. Ctrl+Y toggles structure markers and Ctrl+E exports CSV. Use the sidebar for selection undo and redo in this mode. Text fields and NBT editing keep their own shortcuts. Save view defaults to retain the choice.
 
 ## Edit text
 

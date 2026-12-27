@@ -206,7 +206,7 @@ mod tests {
                 if keys == "Ctrl+Z" {
                     assert_eq!(matches!(action, Some(Action::Undo)), label == "Undo");
                     assert_eq!(
-                        matches!(action, Some(Action::Map(Control::Coordinates))),
+                        matches!(action, Some(Action::Map(Control::ToggleCoordinates))),
                         java
                     );
                 }

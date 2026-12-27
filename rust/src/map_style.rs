@@ -122,6 +122,7 @@ impl Settings {
             defaults: None,
             chunk_grid: grid.chunks,
             region_grid: grid.regions,
+            show_coordinates: self.visible_coordinates() != Coordinates::Off,
             coordinates: match self.coordinates {
                 Coordinates::Off => None,
                 Coordinates::Dynamic => Some("DYNAMIC"),
@@ -387,6 +388,22 @@ mod tests {
                     let settings =
                         map.script_settings(grid, "en_GB", None, 1, Limits::default(), false);
                     assert_eq!(settings.coordinates, expected);
+                    assert_eq!(settings.show_coordinates, expected.is_some());
+                    let hidden = Settings {
+                        coordinates_hidden: true,
+                        coordinates,
+                        ..Settings::default()
+                    }
+                    .script_settings(
+                        grid,
+                        "en_GB",
+                        None,
+                        1,
+                        Limits::default(),
+                        false,
+                    );
+                    assert!(!hidden.show_coordinates);
+                    assert_eq!(hidden.coordinates, expected);
                     assert_eq!(
                         (settings.chunk_grid, settings.region_grid),
                         (chunks, regions)
