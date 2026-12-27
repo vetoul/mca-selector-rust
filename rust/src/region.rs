@@ -36,6 +36,7 @@ struct Header {
     mask: Mask,
     slots: Box<[Entry; 1024]>,
     order: Vec<u16>,
+    packed: bool,
 }
 
 // At most one 256 KiB read-ahead buffer per open layer. Keep each
@@ -48,6 +49,11 @@ impl Header {
     /// A caller can skip a slot or visit it out of order without changing
     /// which bytes a later read will return.
     fn plan_reads(&mut self, within: &Mask) -> usize {
+        // A packed file fits the default windows already. Still size the
+        // buffer to the actual run on small files and partial selections.
+        if self.packed && self.order.len() >= usize::from(WINDOW_SECTORS) && *within == Mask::FULL {
+            return usize::from(WINDOW_SECTORS) * SECTOR;
+        }
         // Even a full location table can contain gaps between allocated
         // sectors. Read through short gaps to save a seek, but skip long ones.
         const MAX_GAP: u32 = 3;
@@ -168,7 +174,9 @@ impl ScanFile {
             file,
             limit: capacity,
         };
-        let Header { mask, slots, order } = header;
+        let Header {
+            mask, slots, order, ..
+        } = header;
         Reader {
             pos,
             path,
@@ -251,6 +259,7 @@ impl Reader {
         let mut slots = Box::new([Entry::default(); 1024]);
         let mut order = Vec::with_capacity(1024);
         let mut mask = Mask::default();
+        let mut allocated = 2u64;
         for (i, slot) in slots.iter_mut().enumerate() {
             let loc = be(&header[4 * i..]);
             if loc == 0 {
@@ -272,6 +281,7 @@ impl Reader {
             };
             order.push(i as u16);
             mask.set(i, true);
+            allocated += u64::from(count);
         }
         // Keep the physical order we already need for overlap validation.
         // Rewritten chunks often land far from their neighbors in slot order.
@@ -304,7 +314,15 @@ impl Reader {
                 file.seek(std::io::SeekFrom::Start(2 * SECTOR as u64))?;
             }
         }
-        Ok(Header { mask, slots, order })
+        // Every range is inside the file and disjoint. The count therefore
+        // proves coverage even if the slot order is completely scrambled.
+        let packed = allocated == size.div_ceil(SECTOR as u64);
+        Ok(Header {
+            mask,
+            slots,
+            order,
+            packed,
+        })
     }
 
     /// A detached list (at most 2 KiB) lets callers decode with the same
@@ -1038,6 +1056,30 @@ mod tests {
     }
 
     #[test]
+    fn packed_reads_account_for_unused_trailing_sectors() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let pos = Region(2, 3);
+        let path = temp.path().join(pos.name());
+        let mut writer = Writer::create(&path)?;
+        for i in (0..65).rev() {
+            writer.push(i, 17, &encode_as(&[i as u8], 3)?)?;
+        }
+        writer.finish()?;
+        // Reverse order with no holes can use the default window.
+        let packed = Reader::open(temp.path(), pos)?;
+        assert_eq!(packed.slots[0].read_ahead, WINDOW_SECTORS);
+        drop(packed);
+
+        let file = File::options().write(true).open(&path)?;
+        file.set_len(file.metadata()?.len() + (63 * SECTOR) as u64)?;
+        drop(file);
+        let mut reader = Reader::open(temp.path(), pos)?;
+        assert_eq!(reader.compression(0)?, 3);
+        assert_eq!(reader.file.buffer().len(), SECTOR);
+        Ok(())
+    }
+
+    #[test]
     fn full_scans_stop_at_free_sectors_even_if_every_slot_is_occupied() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let pos = Region(-1, 2);
@@ -1151,6 +1193,7 @@ mod tests {
             mask: Mask::FULL,
             slots: Box::new([Entry::default(); 1024]),
             order: (0..1024).collect(),
+            packed: true,
         };
         let mut scattered = Mask::default();
         let mut adjacent = Mask::default();
