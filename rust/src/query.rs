@@ -1152,6 +1152,9 @@ impl Query {
                 if undecided.is_empty() {
                     return Ok(selected);
                 }
+                // Other predicates in a combined query can need nested values.
+                let scalar_reads =
+                    matches!(&self.expr, Expr::Test(_, Test::Custom(_, p)) if p.scalar_reads());
                 // Only standalone scripts can declare this callback. An inline
                 // Custom clause is never allowed to suppress other OR branches.
                 if let Expr::Test(_, Test::Custom(true, program)) = &self.expr
@@ -1365,7 +1368,7 @@ impl Query {
                     }
                     if rec.lists.is_none() {
                         rec.root =
-                            Some(Arc::new(fastnbt::from_bytes(bytes).with_context(terrain)?));
+                            Some(script::read_root(bytes, scalar_reads).with_context(terrain)?);
                     }
                     if n.palette
                         && let Some(root) = rec.root.as_deref()
@@ -1396,9 +1399,10 @@ impl Query {
                                     c.use_sidecar(bytes, n.entity_names)
                                         .with_context(location)?;
                                 } else {
-                                    *dst = Some(Arc::new(
-                                        fastnbt::from_bytes(bytes).with_context(location)?,
-                                    ));
+                                    *dst = Some(
+                                        script::read_root(bytes, scalar_reads)
+                                            .with_context(location)?,
+                                    );
                                 }
                             }
                         }

@@ -32,6 +32,8 @@ Closing the app checks all three editors for unsaved scripts. Switching to anoth
 
 Filters return booleans and overlays return integers. Both have read-only access to `region`, `entities` and `poi`. Missing layers and missing child nodes evaluate to `()`. Use `x` and `z` for chunk coordinates. Inline filters support `Custom = "return region.getInt(\"DataVersion\") == 3465"` and `!=`.
 
+For a top-level field, use a direct getter such as `region.getLong("InhabitedTime")`. Native filters and overlays that only read scalar values can skip building nested lists, compounds and arrays. Use `region.getCompound("Level").getLong("InhabitedTime")` for older chunks that store the field under `Level`. Nested reads and edits still use the full tree.
+
 ## Editing across layers
 
 A standalone `--change-script` can update terrain, entities and points of interest together. In Preview 19 the inline **Custom** field can do the same. In **Tools → Edit fields**, add **Custom** and enter the following expression to copy the activity counter from modern terrain to an existing entity record.

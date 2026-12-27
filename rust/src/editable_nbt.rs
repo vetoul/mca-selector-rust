@@ -24,7 +24,49 @@ pub(super) fn decode(
     Ok(root)
 }
 
-impl<'a> Walk<'a> {
+// Scripts that only use scalar getters cannot distinguish a container from
+// an absent field. Still validate every skipped string and container header.
+// Return to fastnbt on nonstandard input so it decides the original outcome.
+pub(crate) fn script_scalars(bytes: &[u8]) -> Result<Value> {
+    struct Check;
+    impl super::StringSink for Check {
+        const OBSERVE: bool = true;
+
+        fn observe(&mut self, raw: &[u8], _: usize) -> Result<()> {
+            // Fastnbt interprets array markers specially, even in nested maps.
+            ensure!(!raw.starts_with(b"__fastnbt_"), "reserved array marker");
+            if !raw.is_ascii() {
+                cesu8::from_java_cesu8(raw)?;
+            }
+            Ok(())
+        }
+    }
+    ensure!(bytes.len() <= LIMIT, "NBT exceeds 32 MiB");
+    let (mut input, _) = Walk::with_strings(bytes, Check)?;
+    let mut fields = HashMap::new();
+    let mut ignore = |_: &[u8], _: &str, _: usize| Ok(());
+    loop {
+        let tag = input.tag()?;
+        if tag == Tag::End {
+            break;
+        }
+        let key = input.text(&mut ignore)?;
+        match tag {
+            Tag::Compound | Tag::List | Tag::ByteArray | Tag::IntArray | Tag::LongArray => {
+                input.skip_value(tag)?;
+                // A duplicate key replaces the previous value in fastnbt.
+                fields.remove(&key);
+            }
+            _ => {
+                fields.insert(key, input.value(tag, 1, &mut ignore)?);
+            }
+        }
+    }
+    ensure!(input.bytes.is_empty(), "trailing NBT data");
+    Ok(Value::Compound(fields))
+}
+
+impl<'a, S: super::StringSink> Walk<'a, S> {
     fn text(&mut self, visit: &mut impl FnMut(&[u8], &str, usize) -> Result<()>) -> Result<String> {
         let raw = self.string()?;
         let decoded = cesu8::from_java_cesu8(raw)?;
@@ -108,6 +150,60 @@ impl<'a> Walk<'a> {
 mod tests {
     use super::*;
     use crate::nbt_wire::{encode, same_tags};
+
+    #[test]
+    fn scalar_projection_tracks_primitive_roots_and_validates_skipped_payloads() -> Result<()> {
+        use fastnbt::{ByteArray, IntArray, LongArray, nbt};
+        let root = nbt!({
+            "i": -2i32, "f": 0.5f32, "d": -0.0f64, "s": -7i16, "l": i64::MAX,
+            "byte": 1i8, "name": "🪨", "lists": [{"nested":"value"}],
+            "ints": IntArray::new(vec![0, 5]), "longs": LongArray::new(vec![1, 7]),
+            "bytes": ByteArray::new(vec![-1, -16, 0, 1]),
+            "Level": {"below": 4}
+        });
+        let bytes = fastnbt::to_bytes(&root)?;
+        let Value::Compound(fields) = script_scalars(&bytes)? else {
+            unreachable!()
+        };
+        let Value::Compound(full) = root else {
+            unreachable!()
+        };
+        assert_eq!(fields.len(), 7);
+        for (key, value) in fields {
+            assert!(same_tags(&value, &full[&key]));
+        }
+        for end in 0..bytes.len() {
+            assert!(script_scalars(&bytes[..end]).is_err(), "end {end}");
+        }
+        let bad = bytes.windows(5).position(|w| w == b"value").unwrap();
+        let mut broken = bytes;
+        broken[bad] = 0xff;
+        assert!(script_scalars(&broken).is_err());
+        assert!(crate::script::read_root(&broken, true).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn scalar_projection_uses_the_last_key_and_defers_reserved_names() -> Result<()> {
+        let scalar = b"\x03\0\x01k\0\0\0\x05".as_slice();
+        let compound = b"\x0a\0\x01k\0".as_slice();
+        for (first, last) in [(scalar, compound), (compound, scalar)] {
+            let bytes = [b"\x0a\0\0".as_slice(), first, last, b"\0"].concat();
+            let Value::Compound(full) = fastnbt::from_bytes::<Value>(&bytes)? else {
+                unreachable!()
+            };
+            let Value::Compound(map) = script_scalars(&bytes)? else {
+                unreachable!()
+            };
+            assert_eq!(map.get("k").and_then(Value::as_i64), full["k"].as_i64());
+        }
+        // A reserved prefix in a string can safely fall back to the full decoder.
+        let root = fastnbt::nbt!({"deep": [{"text": "__fastnbt_long_array"}]});
+        let bytes = fastnbt::to_bytes(&root)?;
+        assert!(script_scalars(&bytes).is_err());
+        assert_eq!(*crate::script::read_root(&bytes, true)?, root);
+        Ok(())
+    }
 
     #[test]
     fn matches_serde_for_unaligned_arrays_java_text_and_float_bits() -> Result<()> {

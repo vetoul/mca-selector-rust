@@ -122,17 +122,27 @@ impl Node {
     }
 }
 
+const SCALARS: [(&str, Scalar); 8] = [
+    ("Byte", Scalar::Byte),
+    ("Short", Scalar::Short),
+    ("Int", Scalar::Int),
+    ("Long", Scalar::Long),
+    ("Float", Scalar::Float),
+    ("Double", Scalar::Double),
+    ("Boolean", Scalar::Boolean),
+    ("String", Scalar::String),
+];
+
+pub(super) fn scalar_getter(name: &str) -> bool {
+    let Some(suffix) = name.strip_prefix("get") else {
+        return false;
+    };
+    let suffix = suffix.strip_suffix("OrDefault").unwrap_or(suffix);
+    SCALARS.iter().any(|(s, _)| *s == suffix)
+}
+
 fn numbers(engine: &mut Engine) {
-    for (suffix, ty) in [
-        ("Byte", Scalar::Byte),
-        ("Short", Scalar::Short),
-        ("Int", Scalar::Int),
-        ("Long", Scalar::Long),
-        ("Float", Scalar::Float),
-        ("Double", Scalar::Double),
-        ("Boolean", Scalar::Boolean),
-        ("String", Scalar::String),
-    ] {
+    for (suffix, ty) in SCALARS {
         let name = format!("get{suffix}");
         let default = format!("{name}OrDefault");
         engine

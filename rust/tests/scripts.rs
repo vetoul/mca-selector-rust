@@ -97,6 +97,43 @@ fn getters_and_custom_overlay_cover_three_layers() -> Result<()> {
 }
 
 #[test]
+fn direct_scalar_scripts_agree_with_full_tree_reads() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let w = create(&tmp.path().join("src"))?;
+    for expression in [
+        r#"data.region().getData().getLong("InhabitedTime") == 245"#,
+        r#"region.getByte("DataVersion") == -119 && entities.getInt("DataVersion") == poi.getInt("DataVersion")"#,
+        r#"region.getLongOrDefault("sections", 7) == region.getIntOrDefault("missing", 7)"#,
+        r#"region.getInt("old") + x + z < 42"#,
+        r#"region.getInt("old") > 0 || region.getLong("bad") < 5"#,
+    ] {
+        let full = format!("let n = region.size(); {expression}");
+        assert_eq!(filter(&w, expression)?, filter(&w, &full)?, "{expression}");
+    }
+    for key in ["missing", "sections", "Heightmaps"] {
+        let expr = format!(r#"region.getLong("{key}") == 0"#);
+        for script in [&expr, &format!("let n = region.size(); {expr}")] {
+            let error = format!("{:#}", filter(&w, script).unwrap_err());
+            assert!(
+                error.contains(&format!("Missing or incompatible scalar tag {key}")),
+                "{error}"
+            );
+        }
+    }
+    let expr = r#"region.getLong("InhabitedTime") + entities.getInt("DataVersion") - poi.getInt("DataVersion")"#;
+    for script in [expr, &format!("let n = region.size(); {expr}")] {
+        let overlay = Overlay::preset(Metric::Script).with_data(script)?;
+        assert_eq!(overlay.read(&w.root, Region(0, 0))?[0], 245);
+    }
+    // A second predicate must still see the original nested tags.
+    let query = Query::parse(
+        r#"Custom = "region.getInt(\"old\") == 42" AND Custom = "region.getList(\"sections\").size() == 1""#,
+    )?;
+    assert!(query.run(&w, None)?.contains(0, 0));
+    Ok(())
+}
+
+#[test]
 fn script_changes_are_typed_isolated_and_verified() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let w = create(&tmp.path().join("src"))?;

@@ -87,6 +87,30 @@ def compare_filter(command, src, csv):
     print(csv.stem, "verified 201 entity-bearing chunks")
 
 
+def compare_scalar_scripts(exe, src, root):
+    """Check direct getters with a nested Level and sparse entity files."""
+    for layer in ("region", "entities"):
+        values = {
+            (x, z): int(parse(raw)["DataVersion"]) - 2602 + x + z
+            for (x, z), (_, raw) in slots(src, layer).items()
+        }
+        # The pinned records all have version 2730. Offset by 128 so negative
+        # coordinates yield distinct positive values in the sum.
+        expr = f'{layer}.getInt("DataVersion") - 2602 + x + z'
+        guard = "if entities == null {{ return {}; }} " if layer == "entities" else ""
+        script = root / f"{layer}.rhai"
+        script.write_text(guard.format("false") + expr + " >= 114", encoding="utf-8")
+        expected = sorted(f"{x // 32};{z // 32};{x};{z}" for (x, z), n in values.items() if n >= 114)
+        csv = root / f"scalar-{layer}.csv"
+        run(exe, "-m", "select", "-w", src, "--script", script, "-o", csv)
+        assert expected and sorted(csv.read_text(encoding="utf-8").splitlines()) == expected
+        overlay = guard.format(0) + expr
+        total = subprocess.check_output([exe, "-m", "sum", "-w", src, "--overlay-type", "Script",
+                                         "--overlay-data", overlay], timeout=90)
+        assert int(total) == sum(values.values())
+        print(layer, "verified", len(expected), "script matches and sum", int(total))
+
+
 def mixed_filters(src):
     """Calculate matching coordinates from the pinned NBT, independently of either CLI."""
     side = {pos: parse(raw)["Entities"] for pos, (_, raw) in slots(src, "entities").items()}
@@ -374,6 +398,7 @@ def main():
         if args.jar:
             compare_filter(["java", "-jar", args.jar.resolve()], src, root / "java.csv")
         compare_mixed(args.exe.resolve(), src, root)
+        compare_scalar_scripts(args.exe.resolve(), src, root)
         check_entity_deletion(args.exe.resolve(), src, root)
         repaired = root / "heights"
         run(args.exe.resolve(), "-m", "change", "-w", src, "-o", repaired, "--fields", "FixHeightmaps=1")

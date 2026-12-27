@@ -153,12 +153,36 @@ pub(super) fn parse(text: &str, purpose: Option<Purpose>) -> Result<Template<'_>
 pub(super) struct NativeBody {
     pub text: String,
     pub layers: [bool; 3],
+    pub scalar_reads: bool,
+}
+
+// Conservative allowlist for direct reads. Unknown names, calls returning
+// child nodes, dynamic dispatch and user functions all use the complete tree.
+fn scalar_word(name: &str) -> bool {
+    matches!(
+        name,
+        "x" | "z"
+            | "if"
+            | "else"
+            | "return"
+            | "true"
+            | "false"
+            | "null"
+            | "data"
+            | "region"
+            | "entities"
+            | "poi"
+            | "getData"
+    ) || super::access::scalar_getter(name)
+        || name.bytes().all(|b| b.is_ascii_digit() || b == b'_')
 }
 
 /// Record layer references while translating tokens. A key such as
 /// "block_entities" or a commented-out expression is not a sidecar read.
 pub(super) fn native_body(body: &str) -> Result<NativeBody> {
     let mut layers = [false; 3];
+    // Leave nested block comments, escapes and interpolated strings to Rhai.
+    let mut scalar_reads = !body.contains("/*") && !body.contains(['#', '\\', '`', '\'']);
     fn word(input: &str) -> &str {
         let n = input
             .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
@@ -197,6 +221,7 @@ pub(super) fn native_body(body: &str) -> Result<NativeBody> {
             rest = &rest[c.len_utf8()..];
             continue;
         }
+        scalar_reads &= scalar_word(name);
         if let Some(i) = super::LAYERS.iter().position(|&layer| layer == name) {
             layers[i] = true;
         } else if matches!(name, "Fn" | "call" | "curry") {
@@ -240,12 +265,38 @@ pub(super) fn native_body(body: &str) -> Result<NativeBody> {
     Ok(NativeBody {
         text: output,
         layers,
+        scalar_reads,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scalar_projection_requires_only_direct_getters() -> Result<()> {
+        for body in [
+            r#"return data.region().getData().getLong("InhabitedTime") < 1200"#,
+            r#"region.getLongOrDefault("sections", -1) == -1"#,
+            r#"x + z - entities.getInt("offset") + poi.getByte("count")"#,
+            r#"region.getString("getList") == "region""#,
+        ] {
+            assert!(native_body(body)?.scalar_reads, "{body}");
+        }
+        for body in [
+            r#"region.getCompound("Level").getLong("InhabitedTime")"#,
+            r#"region.get("key").getValue()"#,
+            r#"region.containsKey("sections")"#,
+            r#"Fn("getList").call(region, "sections")"#,
+            r#"`${region.size()}`"#,
+            "data.region().getData().size()",
+            "let r = region; r.isEmpty()",
+            r#"region.getListTag("sections")"#,
+        ] {
+            assert!(!native_body(body)?.scalar_reads, "{body}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn layer_access_uses_tokens_and_handles_indirect_calls() -> Result<()> {

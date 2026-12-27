@@ -251,6 +251,16 @@ fn scalar(v: &Value) -> Dynamic {
 
 /// This order is shared by the script scope, the filter and the change writer.
 pub(crate) const LAYERS: [&str; 3] = ["region", "entities", "poi"];
+
+/// Request scalars only when a read-only script is the sole consumer.
+/// Other predicates in a combined query may need the entire tree.
+pub(crate) fn read_root(bytes: &[u8], scalars: bool) -> Result<Arc<Value>> {
+    if scalars && let Ok(fields) = crate::nbt_wire::script_scalars(bytes) {
+        return Ok(Arc::new(fields));
+    }
+    Ok(Arc::new(fastnbt::from_bytes(bytes)?))
+}
+
 #[derive(Clone)]
 struct Chunk([Dynamic; 3]);
 
@@ -261,6 +271,7 @@ pub(crate) struct Program {
     tag_types: bool,
     region: Option<AST>,
     layers: [bool; 3],
+    scalar_reads: bool,
 }
 impl PartialEq for Program {
     fn eq(&self, other: &Self) -> bool {
@@ -288,20 +299,25 @@ impl Program {
             let ast = ENGINE
                 .compile(&native.text)
                 .map_err(|err| anyhow::anyhow!("Invalid script: {err}"))?;
-            Ok::<_, anyhow::Error>((ast, native.layers))
+            Ok::<_, anyhow::Error>((ast, native.layers, native.scalar_reads))
         };
-        let (ast, layers) = compile(template.body)?;
+        let (ast, layers, scalar_reads) = compile(template.body)?;
         Ok(Self {
             source: text.to_owned(),
             ast,
             layers,
+            scalar_reads,
             tag_types: template.body.contains("Tag"),
             region: template
                 .region
-                .map(|text| compile(text).map(|(ast, _)| ast))
+                .map(|text| compile(text).map(|(ast, _, _)| ast))
                 .transpose()
                 .context("matchesRegion")?,
         })
+    }
+
+    pub(crate) fn scalar_reads(&self) -> bool {
+        self.scalar_reads
     }
 
     pub fn matches_region(&self, Region(x, z): Region) -> Result<bool> {
@@ -437,7 +453,7 @@ impl Program {
                     return Ok(None);
                 };
                 let (_, slice) = file.decode_view(i, &mut buf, &mut bytes)?;
-                Ok(Some(Root::Read(Arc::new(fastnbt::from_bytes(slice)?))))
+                Ok(Some(Root::Read(read_root(slice, self.scalar_reads)?)))
             };
             values[i] = self
                 .evaluate(
