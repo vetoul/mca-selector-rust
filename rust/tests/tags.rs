@@ -789,6 +789,116 @@ fn benchmark_large_array_patch() -> Result<()> {
 }
 
 #[test]
+#[ignore = "compare numeric array moves in a five MiB generated record"]
+fn benchmark_array_moves() -> Result<()> {
+    use fastnbt::{ByteArray, LongArray};
+    use std::time::Instant;
+    let temp = tempfile::tempdir()?;
+    let src = temp.path().join("source");
+    fs::create_dir_all(src.join("region"))?;
+    let file = src.join("region/r.0.0.mca");
+    let mut writer = Writer::create(&file)?;
+    let words: Vec<i64> = (0..1 << 17).map(|n| (n % 251) - 111).collect();
+    let record = nbt!({
+        "extra": ByteArray::new(vec![19; 4 << 20]),
+        "sections":[{"data":LongArray::new(words.clone())}]
+    });
+    writer.push(0, 900, &encode_as(&fastnbt::to_bytes(&record)?, 2)?)?;
+    writer.finish()?;
+    let original = fs::read(&file)?;
+    let world = World::open(&src)?;
+    let base = Document::open(&world, &selection())?;
+    let array = path("sections/0/data");
+    let word = path("sections/0/data/65536");
+    let mut times = [vec![], vec![]];
+    let mut dragged = words.clone();
+    let first = dragged.remove(17);
+    dragged.insert(words.len() - 1, first);
+    let mut shifted = words;
+    shifted.swap(65536, 65537);
+    let expected = [
+        fastnbt::Value::LongArray(LongArray::new(dragged)),
+        fastnbt::Value::LongArray(LongArray::new(shifted)),
+    ];
+    for trial in 0..=16 {
+        for i in [trial % 2, 1 - trial % 2] {
+            let mut doc = base.clone();
+            let start = Instant::now();
+            if i == 0 {
+                doc.move_row("region", &array, 17, Some((1 << 17) - 1))?;
+            } else {
+                doc.change("region", &word, Mutation::Shift(1))?;
+            }
+            let elapsed = start.elapsed();
+            if trial > 0 {
+                times[i].push(elapsed);
+            }
+            assert_eq!(doc.get("region", &array)?.as_ref(), &expected[i]);
+            assert_eq!(base.get("region", &[])?.as_ref(), &record);
+            if trial == 16 {
+                let output = temp.path().join(format!("copy-{i}"));
+                apply(&world, &selection(), Edit::Tags(&doc), &output)?;
+                let saved = Document::open(&World::open(&output)?, &selection())?;
+                assert_eq!(saved.get("region", &[])?, doc.get("region", &[])?);
+            }
+        }
+    }
+    assert_eq!(fs::read(file)?, original);
+    for (label, mut samples) in ["drag", "shift"].into_iter().zip(times) {
+        samples.sort_unstable();
+        println!(
+            "{label} median_ns={} min_ns={} max_ns={}",
+            ((samples[7] + samples[8]) / 2).as_nanos(),
+            samples[0].as_nanos(),
+            samples[15].as_nanos(),
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn numeric_moves_preserve_every_byte_outside_the_target_array() -> Result<()> {
+    for (tag, width) in [(7, 1), (11, 4), (12, 8)] {
+        let values = [i64::MIN + 128, -1, 0x1234_5678_09ab_cd23, i64::MAX];
+        let encode = |order: [usize; 4]| {
+            // Named root, typed empty list, NaN payload, and two identically named
+            // arrays in separate compounds. Only the second array should change.
+            let mut bytes = b"\x0a\0\x01R\x09\0\x01z\x03\0\0\0\0\x05\0\x01f\x7f\xc0\0\x04".to_vec();
+            bytes.extend(b"\x09\0\x01a\x0a\0\0\0\x02");
+            for indices in [[0, 1, 2, 3], order] {
+                bytes.push(tag);
+                bytes.extend(b"\0\x01w\0\0\0\x04");
+                for i in indices {
+                    bytes.extend_from_slice(&values[i].to_be_bytes()[8 - width..]);
+                }
+                bytes.push(0);
+            }
+            bytes.push(0);
+            bytes
+        };
+        let start = encode([0, 1, 2, 3]);
+        let forward = encode([1, 2, 3, 0]);
+        let array = path("a/1/w");
+        check_raw_edit(&start, &forward, |doc| {
+            assert!(doc.move_row("region", &array, 0, Some(4)).is_err());
+            assert!(doc.move_row("region", &array, 4, Some(0)).is_err());
+            assert!(
+                doc.change("region", &path("a/1/w/0"), Mutation::Shift(-1))
+                    .is_err()
+            );
+            assert!(!doc.dirty());
+            doc.move_row("region", &array, 0, Some(3))
+        })?;
+        check_raw_edit(&forward, &encode([0, 3, 2, 1]), |doc| {
+            doc.move_row("region", &array, 3, Some(0))?;
+            // Non-adjacent Shift swaps two items, unlike a drag.
+            doc.change("region", &path("a/1/w/3"), Mutation::Shift(-2))
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
 fn array_edits_change_only_the_requested_payload_bytes() -> Result<()> {
     use mca_selector::tags::ArrayFill;
     // Named root, typed empty list, a NaN with a noncanonical payload, and two

@@ -32,27 +32,33 @@ impl Document {
         let Some(index) = to else {
             return self.move_into(layer, path, from, None).map(|_| ());
         };
-        if matches!(self.get(layer, path)?.as_ref(), Value::Compound(_)) {
-            return self.move_into(layer, path, from, to).map(|_| ());
-        }
         ensure!(index != from, "Choose a different row");
-        self.modify(layer, |root| {
-            match container_mut(root, path)? {
-                Value::List(items) => {
+        let source = self.get(layer, path)?;
+        match source.as_ref() {
+            Value::Compound(_) => return self.move_into(layer, path, from, to).map(|_| ()),
+            Value::List(_) => {
+                return self.modify(layer, |root| {
+                    let Value::List(items) = container_mut(root, path)? else {
+                        bail!(TagMoveError::Destination)
+                    };
                     reorder(items, from, index)?;
-                    return Ok(ListEdit::Entries {
+                    Ok(ListEdit::Entries {
                         parent: path,
                         from,
                         edit: IndexEdit::Move(index),
-                    });
-                }
-                Value::ByteArray(items) => reorder(items, from, index)?,
-                Value::IntArray(items) => reorder(items, from, index)?,
-                Value::LongArray(items) => reorder(items, from, index)?,
-                _ => bail!(TagMoveError::Destination),
+                    })
+                });
             }
-            Ok(ListEdit::Unchanged)
-        })
+            _ => {}
+        }
+        let mut edited = source.into_owned();
+        match &mut edited {
+            Value::ByteArray(items) => reorder(items, from, index)?,
+            Value::IntArray(items) => reorder(items, from, index)?,
+            Value::LongArray(items) => reorder(items, from, index)?,
+            _ => bail!(TagMoveError::Destination),
+        }
+        self.commit_array(layer, path, edited)
     }
 
     /// Move into a sibling container or the parent. Return the container's

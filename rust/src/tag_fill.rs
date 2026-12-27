@@ -61,13 +61,24 @@ impl Document {
                 _ => bail!("Expected a numeric array"),
             },
         };
+        self.commit_array(layer, path, edited)
+    }
+
+    /// Array fills and row moves leave the length and element width unchanged.
+    /// Patch only the matching payload and check it before replacing either view.
+    pub(super) fn commit_array(
+        &mut self,
+        layer: &str,
+        path: &[String],
+        edited: Value,
+    ) -> Result<()> {
         let layer = self.layer_mut(layer)?;
         let input = layer.bytes();
         let bytes = match &edited {
             Value::ByteArray(a) => patch(input, path, Tag::ByteArray, a, i8::to_be_bytes)?,
             Value::IntArray(a) => patch(input, path, Tag::IntArray, a, i32::to_be_bytes)?,
             Value::LongArray(a) => patch(input, path, Tag::LongArray, a, i64::to_be_bytes)?,
-            _ => unreachable!(),
+            _ => bail!("Expected a numeric array"),
         };
         let mut value = fastnbt::from_bytes::<Value>(&bytes)?;
         ensure!(

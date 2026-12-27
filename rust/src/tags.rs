@@ -339,27 +339,42 @@ fn update<'p>(root: &mut Value, path: &'p [String], change: Mutation<'_>) -> Res
             }
             Mutation::Rename(_) => bail!("list entries cannot be renamed"),
         },
-        Value::ByteArray(a) => {
-            *a = fastnbt::ByteArray::new(edit_array(a.to_vec(), key, change, |v| match v {
-                Value::Byte(n) => Ok(n),
-                _ => bail!("expected a byte such as 1b"),
-            })?)
-        }
-        Value::IntArray(a) => {
-            *a = fastnbt::IntArray::new(edit_array(a.to_vec(), key, change, |v| match v {
-                Value::Int(n) => Ok(n),
-                _ => bail!("expected an integer"),
-            })?)
-        }
-        Value::LongArray(a) => {
-            *a = fastnbt::LongArray::new(edit_array(a.to_vec(), key, change, |v| match v {
-                Value::Long(n) => Ok(n),
-                _ => bail!("expected a long such as 1L"),
-            })?)
-        }
-        _ => bail!("this tag cannot hold child entries"),
+        _ => *node = updated_array(node, key, change)?,
     }
     Ok(ListEdit::Unchanged)
+}
+
+fn updated_array(node: &Value, key: &str, change: Mutation<'_>) -> Result<Value> {
+    Ok(match node {
+        Value::ByteArray(a) => Value::ByteArray(fastnbt::ByteArray::new(edit_array(
+            a.to_vec(),
+            key,
+            change,
+            |v| match v {
+                Value::Byte(n) => Ok(n),
+                _ => bail!("expected a byte such as 1b"),
+            },
+        )?)),
+        Value::IntArray(a) => Value::IntArray(fastnbt::IntArray::new(edit_array(
+            a.to_vec(),
+            key,
+            change,
+            |v| match v {
+                Value::Int(n) => Ok(n),
+                _ => bail!("expected an integer"),
+            },
+        )?)),
+        Value::LongArray(a) => Value::LongArray(fastnbt::LongArray::new(edit_array(
+            a.to_vec(),
+            key,
+            change,
+            |v| match v {
+                Value::Long(n) => Ok(n),
+                _ => bail!("expected a long such as 1L"),
+            },
+        )?)),
+        _ => bail!("this tag cannot hold child entries"),
+    })
 }
 
 impl Document {
@@ -419,6 +434,18 @@ impl Document {
         child(parent, key)
     }
     pub fn change(&mut self, layer: &str, path: &[String], mutation: Mutation<'_>) -> Result<()> {
+        if matches!(mutation, Mutation::Shift(_))
+            && let Some((key, parent)) = path.split_last()
+        {
+            let source = self.get(layer, parent)?;
+            if matches!(
+                source.as_ref(),
+                Value::ByteArray(_) | Value::IntArray(_) | Value::LongArray(_)
+            ) {
+                let edited = updated_array(&source, key, mutation)?;
+                return self.commit_array(layer, parent, edited);
+            }
+        }
         self.modify(layer, |root| update(root, path, mutation))
     }
 
