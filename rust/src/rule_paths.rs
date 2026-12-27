@@ -184,6 +184,7 @@ impl Studio {
         // even if the next rule has the same field and text.
         let request = Rc::new(());
         let ticket = Rc::downgrade(&request);
+        builder.revision = Rc::new(());
         builder.pending_path = Some(request);
         cx.notify();
         let background = cx.background_executor().clone();

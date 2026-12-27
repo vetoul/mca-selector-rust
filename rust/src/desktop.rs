@@ -1468,6 +1468,12 @@ impl Studio {
             if !e.is_held {
                 Self::quit(win, cx);
             }
+        } else if k.key == "escape"
+            && self.builder.is_some()
+            && cx.active_drag_cursor_style() == Some(CursorStyle::OpenHand)
+            && cx.stop_active_drag(win)
+        {
+            cx.notify();
         } else if k.key == "escape" && self.height_picker.preview.take().is_some() {
             cx.notify();
         } else if self.png.is_some() && !k.modifiers.control && !k.modifiers.alt {

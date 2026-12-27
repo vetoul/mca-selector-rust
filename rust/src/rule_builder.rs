@@ -5,6 +5,8 @@ use mca_selector::query::syntax::{FIELDS, Op, Rule};
 
 use status_picker::{Choice, Target};
 
+#[path = "rule_moves.rs"]
+mod moves;
 #[path = "rule_paths.rs"]
 mod paths;
 
@@ -23,6 +25,7 @@ pub(super) enum Edit {
     Use,
     Run,
     Select(usize),
+    Move(moves::Move),
     Pick(Pick),
     Back,
     Field(usize),
@@ -46,6 +49,8 @@ pub(super) struct Builder {
     path: Vec<Branch>,
     picker: Option<Pick>,
     pending_path: Option<Rc<()>>,
+    revision: Rc<()>,
+    scroll: ScrollHandle,
 }
 
 // Move a subtree without cloning its child expressions or values.
@@ -90,6 +95,8 @@ impl Builder {
             path: Vec::new(),
             picker: None,
             pending_path: None,
+            revision: Rc::new(()),
+            scroll: ScrollHandle::new(),
         })
     }
     fn rows(&self) -> Vec<(Vec<Branch>, &Rule)> {
@@ -124,6 +131,7 @@ impl Builder {
         value
     }
     pub(super) fn value_mut(&mut self) -> &mut String {
+        self.revision = Rc::new(());
         self.pending_path = None;
         let Rule::Check(_, _, value) = at_mut(&mut self.root, &self.path) else {
             unreachable!("only conditions have a text input")
@@ -149,8 +157,10 @@ impl Builder {
     }
     fn edit(&mut self, command: Edit) -> anyhow::Result<()> {
         use anyhow::{Context as _, ensure};
+        self.revision = Rc::new(());
         self.pending_path = None;
         match command {
+            Edit::Move(action) => self.move_rule(action)?,
             Edit::CurrentWorld if self.source_kind() == Some(paths::Kind::Players) => {
                 *self.value_mut() = "@world".into();
             }
@@ -316,46 +326,7 @@ fn command(
 
 impl Builder {
     fn editor(&self, studio: &Studio, cx: &mut Context<Studio>) -> Div {
-        let rows = self.rows();
         let selected = self.node(&self.path);
-        let mut tree = div().flex().flex_col().gap_1();
-        for (index, (path, rule)) in rows.iter().enumerate() {
-            let active = *path == self.path;
-            let text = match rule {
-                Rule::And(..) => "AND".into(),
-                Rule::Or(..) => "OR".into(),
-                Rule::Not(..) => "NOT".into(),
-                Rule::Check(field, op, value) => format!(
-                    "{} {} {}",
-                    field.name,
-                    op.label(),
-                    paths::Kind::for_field(field.name)
-                        .map_or(value.as_str(), |kind| kind.filename(value))
-                        .chars()
-                        .take(80)
-                        .collect::<String>()
-                        .replace(['\n', '\r', '\t'], " ")
-                ),
-            };
-            tree = tree.child(
-                div()
-                    .id(("rule", index))
-                    .ml(px(10. * path.len().min(8) as f32))
-                    .py_2()
-                    .px_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .truncate()
-                    .bg(rgb(if active { 0x1e4648 } else { BASE }))
-                    .text_color(rgb(if active { ACCENT } else { FG }))
-                    .text_size(px(12.))
-                    .hover(|d| d.bg(rgb(0x324657)))
-                    .child(text)
-                    .on_click(cx.listener(move |studio, _, win, cx| {
-                        studio.act(Action::Rules(Edit::Select(index)), win, cx)
-                    })),
-            );
-        }
         let mut controls = div()
             .flex()
             .flex_col()
@@ -367,13 +338,7 @@ impl Builder {
                     .child(div().flex_1())
                     .child(command(cx, "Cancel", Edit::Cancel, false)),
             )
-            .child(
-                div()
-                    .id("rule-list")
-                    .max_h(px(220.))
-                    .overflow_y_scroll()
-                    .child(tree),
-            )
+            .child(self.tree(cx))
             .child(div().h(px(1.)).bg(rgb(EDGE)).my_1());
         match selected {
             Rule::Check(field, op, value) => {
