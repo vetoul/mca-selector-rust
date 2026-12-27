@@ -189,6 +189,8 @@ In **Edit rules** and **Edit fields**, type a translated name or a filter or com
 
 **Edit rules** opens a visual version of the text filter. Choose a field, comparison and value. Select a condition or group, then use **+ AND**, **+ OR** or **NOT** to build a nested expression. Selecting AND or OR lets you switch the group operator. **Use filter** updates the query text. **Run filter** also starts a scan. **Cancel** leaves the previous text intact. To start over, clear the text before opening the editor. Text-only scripts starting with `Script:` stay in the text editor. Player paths, CSV selections and custom scripts are resolved when you run the filter.
 
+With the rule list open, use **Ctrl+↑** or **Ctrl+↓** to select a row. **Ctrl+Home** and **Ctrl+End** jump to the first and last rows. **Enter** on a condition selects its value for editing. Press **Enter** again to finish typing. The list scrolls to keep the active row visible after you edit a group.
+
 Drag a row with a dotted handle to move a condition or an entire group. A line above or below the destination inserts the row there with its existing **AND** or **OR**. Drop in the center of a highlighted group to join it using that group’s operator. Dropping inside **NOT** puts the new condition under the negation. Drag **NOT** itself to move the negated expression as a unit. Hold the pointer at the top or bottom of a long list to scroll. Press **Esc** during a drag to cancel just the move.
 
 Choose **Selection** in the rule editor to use a saved CSV as a condition. Click **Browse…** or drop the CSV onto the rule panel. Use `=` to match chunks in the file or `!=` to exclude them. The current map selection stays intact until you run the filter.

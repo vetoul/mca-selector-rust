@@ -264,10 +264,36 @@ impl Builder {
             }
             _ => {}
         }
+        if self.picker.is_none() {
+            self.reveal_active();
+        }
         Ok(())
     }
 }
 impl Studio {
+    pub(super) fn rule_key(&self, k: &Keystroke) -> Option<Action> {
+        let draft = self.builder.as_ref()?;
+        if self.sidebar != Sidebar::Main
+            || self.map.open
+            || self.tools_open
+            || self.world.is_none()
+            || self.dimension_picker.is_some()
+            || self.png.is_some()
+            || draft.picker.is_some()
+            || k.modifiers.alt
+            || k.modifiers.platform
+        {
+            return None;
+        }
+        match (k.key.as_str(), k.modifiers.control, k.modifiers.shift) {
+            ("enter", false, false) if matches!(draft.node(&draft.path), Rule::Check(..)) => {
+                Some(Action::Edit(Field::RuleValue))
+            }
+            (key, true, false) => draft.navigation(key).map(Action::Rules),
+            _ => None,
+        }
+    }
+
     pub(super) fn rules(&mut self, edit: Edit) {
         match self.edit_rules(edit) {
             Ok(()) => {

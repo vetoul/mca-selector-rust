@@ -101,13 +101,29 @@ impl Builder {
         next.source()?;
         self.root = next;
         self.path = path;
+        Ok(())
+    }
+
+    pub(super) fn reveal_active(&self) {
         let rows = self.lines();
         if !fits(rows.len())
             && let Some(i) = rows.iter().position(|row| row.active)
         {
             self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
         }
-        Ok(())
+    }
+
+    pub(super) fn navigation(&self, key: &str) -> Option<Edit> {
+        let rows = self.lines();
+        let last = rows.len() - 1;
+        let active = rows.iter().position(|row| row.active)?;
+        Some(Edit::Select(match key {
+            "up" => active.saturating_sub(1),
+            "down" => (active + 1).min(last),
+            "home" => 0,
+            "end" => last,
+            _ => return None,
+        }))
     }
 }
 

@@ -179,6 +179,72 @@ fn release(cx: &mut VisualTestContext, end: Point<Pixels>) {
 }
 
 #[gpui::test]
+fn a_new_condition_is_fully_visible_across_list_sizes(cx: &mut TestAppContext) {
+    let (_tmp, view, cx) = setup(QUERY, cx);
+    for step in 0..10 {
+        view.update_in(cx, |s, win, cx| {
+            s.act(Action::Rules(Edit::Select(0)), win, cx);
+            s.act(Action::Rules(Edit::Pick(Pick::And)), win, cx);
+        });
+        cx.simulate_input("#Entities");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |s, _| {
+            let draft = s.builder.as_ref().unwrap();
+            let index = 6 + 2 * step;
+            assert!(draft.lines()[index].active);
+            at(draft, index, 1.).unwrap();
+            at(draft, index, HEIGHT - 1.).unwrap();
+            assert_eq!(s.filter.query, QUERY);
+        });
+    }
+}
+
+#[gpui::test]
+fn navigate_and_shrink_back_to_an_unscrolled_tree(cx: &mut TestAppContext) {
+    let query = (0..15)
+        .map(|i| format!("xPos = {i}"))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    let (_tmp, view, cx) = setup(&query, cx);
+    for (keys, row) in [
+        ("ctrl-end", 28),
+        ("ctrl-up", 27),
+        ("ctrl-down", 28),
+        ("ctrl-home", 0),
+    ] {
+        cx.simulate_keystrokes(keys);
+        view.read_with(cx, |s, _| {
+            let d = s.builder.as_ref().unwrap();
+            assert!(d.lines()[row].active);
+            at(d, row, 1.).unwrap();
+            at(d, row, HEIGHT - 1.).unwrap();
+        });
+    }
+    cx.simulate_keystrokes("ctrl-end enter");
+    cx.simulate_input("999");
+    cx.simulate_keystrokes("enter");
+    view.read_with(cx, |s, _| {
+        assert_eq!(s.builder.as_ref().unwrap().value(), "999")
+    });
+    for n in (2..=14).rev() {
+        cx.simulate_keystrokes("ctrl-end");
+        view.update_in(cx, |s, win, cx| s.act(Action::Rules(Edit::Remove), win, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |s, _| {
+            let d = s.builder.as_ref().unwrap();
+            assert_eq!(d.lines().len(), 2 * n - 1);
+            assert!(d.lines()[0].active);
+            at(d, 0, 1.).unwrap();
+            if fits(2 * n - 1) {
+                at(d, 2 * n - 2, HEIGHT - 1.).unwrap();
+            }
+            assert_eq!(s.filter.query, query);
+        });
+    }
+}
+
+#[gpui::test]
 fn drag_before_after_and_into_change_the_draft_until_use(cx: &mut TestAppContext) {
     let (_tmp, view, cx) = setup(QUERY, cx);
     for (from, to, y, expected) in [

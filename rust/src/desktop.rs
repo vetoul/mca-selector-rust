@@ -1489,6 +1489,9 @@ impl Studio {
             if let Some(action) = editor.key_action(k) {
                 self.act(action, win, cx);
             }
+        } else if let Some(action) = self.rule_key(k) {
+            cx.stop_propagation();
+            self.act(action, win, cx);
         } else {
             let action = match k.key.as_str() {
                 "f1" if !k.modifiers.control && !k.modifiers.alt => Some(Action::Help),
