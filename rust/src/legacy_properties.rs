@@ -8,7 +8,7 @@ use crate::legacy::tiles;
 const HORIZONTAL: [&str; 4] = ["south", "west", "north", "east"];
 const SIDES: [&str; 4] = ["north", "south", "west", "east"];
 const FACES: [&str; 6] = ["down", "up", "north", "south", "west", "east"];
-const STAIRS: [&str; 4] = ["east", "west", "south", "north"];
+const WALL_FACES: [&str; 4] = ["east", "west", "south", "north"];
 const AXES: [&str; 3] = ["y", "x", "z"];
 const TRACKS: [&str; 10] = [
     "north_south",
@@ -61,6 +61,55 @@ fn slab(base: u16, targets: &[u16], value: &str) -> Option<u16> {
     }
 }
 
+// Face and facing share three bits. Resolve both together so compound
+// iteration order cannot affect the mount. Off the wall, buttons have no
+// direction and levers store an axis (north or east after flattening).
+fn control_state(base: u16, props: &Tags) -> Option<u16> {
+    let lever = base >> 4 == 69;
+    let mount = base & 7;
+    let mut face = match mount {
+        0 | 7 => "ceiling",
+        1..=4 => "wall",
+        _ => "floor",
+    };
+    let mut facing = None;
+    let mut power = base & 8;
+    for (key, raw) in props {
+        let value = raw.as_str()?;
+        match key.as_str() {
+            "face" => face = value,
+            "facing" => facing = Some(value),
+            "powered" => power = flag(value)? << 3,
+            _ => return None,
+        }
+    }
+    let position = match face {
+        "wall" => match facing {
+            Some(direction) => 1 + index(&WALL_FACES, direction)?,
+            None if (1..=4).contains(&mount) => mount,
+            _ => return None,
+        },
+        "floor" | "ceiling" if lever => {
+            let east = match facing {
+                Some("east") => true,
+                Some("north") => false,
+                None => matches!(mount, 1 | 2 | 5 | 7),
+                _ => return None,
+            };
+            match (face, east) {
+                ("floor", true) => 5,
+                ("floor", false) => 6,
+                (_, true) => 7,
+                (_, false) => 0,
+            }
+        }
+        "floor" if facing.is_none() => 5,
+        "ceiling" if facing.is_none() => 0,
+        _ => return None,
+    };
+    Some((base & !15) | power | position)
+}
+
 /// Start from the source when it already belongs to the target family.
 /// A partial override of a lit east-facing furnace must keep its other bit.
 pub(super) fn resolve(
@@ -88,6 +137,9 @@ pub(super) fn resolve(
         return slab(base, targets, kind.as_str()?);
     }
     let block = base >> 4;
+    if matches!(block, 69 | 77 | 143) {
+        return control_state(base, props).filter(|state| targets.contains(state));
+    }
     let mut id = block;
     let mut meta = base & 15;
     for (key, raw) in props {
@@ -107,11 +159,13 @@ pub(super) fn resolve(
             (154, "enabled") => (8, (1 - flag(value)?) << 3),
             (23 | 158, "triggered")
             | (137 | 210 | 211, "conditional")
-            | (27 | 28 | 107 | 157 | 183..=187 | 218, "powered") => (8, flag(value)? << 3),
+            | (27 | 28 | 107 | 131 | 157 | 183..=187 | 218, "powered")
+            | (132, "disarmed") => (8, flag(value)? << 3),
+            (131 | 132, "attached") => (4, flag(value)? << 2),
             (27 | 28 | 157, "shape") => (7, index(&TRACKS[..6], value)?),
             (66, "shape") => (15, index(&TRACKS, value)?),
-            (46, "unstable") | (70 | 72, "powered") => (1, flag(value)?),
-            (50 | 75 | 76, "facing") if meta != 5 => (15, 1 + index(&STAIRS, value)?),
+            (46, "unstable") | (70 | 72 | 132, "powered") => (1, flag(value)?),
+            (50 | 75 | 76, "facing") if meta != 5 => (15, 1 + index(&WALL_FACES, value)?),
             (51 | 81 | 83, "age") | (55 | 147 | 148 | 151 | 178, "power") | (63, "rotation") => {
                 (15, number(value, 0, 15)?)
             }
@@ -121,7 +175,7 @@ pub(super) fn resolve(
                 }
                 match name {
                     "half" => (4, index(&["bottom", "top"], value)? << 2),
-                    "facing" => (3, index(&STAIRS, value)?),
+                    "facing" => (3, index(&WALL_FACES, value)?),
                     _ => return None,
                 }
             }
@@ -173,6 +227,7 @@ pub(super) fn resolve(
     if tiles::reserved_command_facing(state)
         || id == 154 && meta & 7 == 1
         || id == 120 && meta & 8 != 0
+        || id == 132 && meta & 2 != 0
     {
         return None;
     }
@@ -207,6 +262,25 @@ mod tests {
             ("repeater", "repeater", "powered:'true'", 93, 94, 0, 0),
             ("comparator", "comparator", "mode:compare", 150, 150, 4, 0),
             ("leaves", "leaves", "persistent:'true'", 18, 18, 4, 4),
+            ("lever", "lever", "powered:'true'", 69, 69, 8, 8),
+            (
+                "stone_button",
+                "oak_button",
+                "powered:'false'",
+                77,
+                143,
+                8,
+                0,
+            ),
+            (
+                "tripwire_hook",
+                "tripwire_hook",
+                "attached:'true'",
+                131,
+                131,
+                4,
+                4,
+            ),
             ("wooden_slab", "wooden_slab", "type:top", 126, 126, 8, 8),
         ] {
             let rule = format!("{from}={{Name:{to},Properties:{{{prop}}}}}");
@@ -231,12 +305,44 @@ mod tests {
     }
 
     #[test]
+    fn control_mounts_keep_only_stored_directions() -> Result<()> {
+        for (name, prop, source, expected) in [
+            ("lever", "face:floor", 10, Some(13)),
+            ("lever", "face:ceiling", 11, Some(8)),
+            ("lever", "facing:east", 14, Some(13)),
+            ("lever", "facing:east,face:wall", 14, Some(9)),
+            ("lever", "face:wall,facing:east", 14, Some(9)),
+            ("lever", "face:floor,facing:south", 9, None),
+            ("oak_button", "face:ceiling", 9, Some(8)),
+            ("stone_button", "face:wall", 5, None),
+            ("stone_button", "facing:north", 5, None),
+            ("stone_button", "face:wall,facing:west", 5, Some(2)),
+            ("stone_button", "face:floor,facing:north", 9, None),
+            ("tripwire", "attached:'true'", 9, Some(13)),
+            ("tripwire", "disarmed:'false'", 13, Some(5)),
+            ("tripwire", "powered:'false'", 13, Some(12)),
+        ] {
+            let rule = format!("{name}={{Name:{name},Properties:{{{prop}}}}}");
+            let parsed = Replacements::parse(&rule)?;
+            let table = parsed.numeric_rules()?;
+            let id = crate::legacy::variants(name)[0] & !15;
+            let state = table.states[usize::from(id | source)]
+                .as_ref()
+                .unwrap()
+                .state;
+            assert_eq!(state, expected.map(|meta| id | meta), "{rule}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn partial_properties_cannot_publish_reserved_metadata() -> Result<()> {
         for (name, prop, state) in [
             ("oak_stairs", "facing:east", 53 * 16 + 9),
             ("command_block", "conditional:'true'", 137 * 16 + 6),
             ("hopper", "enabled:'true'", 154 * 16 + 1),
             ("end_portal_frame", "eye:'true'", 120 * 16 + 8),
+            ("tripwire", "attached:'true'", 132 * 16 + 2),
             ("cake", "bites:'07'", 92 * 16),
             ("wheat", "age:'+2'", 59 * 16),
         ] {

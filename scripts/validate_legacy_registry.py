@@ -360,7 +360,7 @@ def property_targets(path):
     allow([27, 28, 157], "shape powered")
     allow([43, 44, 125, 126, 181, 182, 204, 205], "type")
     allow([46], "unstable")
-    allow([50, 54, 65, 68, 86, 91, 130, 131, 145, 146, 198, *range(219, 251)], "facing")
+    allow([50, 54, 65, 68, 86, 91, 130, 145, 146, 198, *range(219, 251)], "facing")
     allow([51, 59, 81, 83, 104, 105, 115, 141, 142, 200, 207, 212], "age")
     allow([53, 67, 108, 109, 114, 128, 134, 135, 136, 156, 163, 164, 180, 203], "facing half")
     allow([55, 147, 148], "power")
@@ -368,6 +368,7 @@ def property_targets(path):
     allow([61, 62, 75, 76], "facing lit")
     allow([63], "rotation")
     allow([66], "shape")
+    allow([69, 77, 143], "face facing powered")
     allow([70, 72], "powered")
     allow([73, 74, 123, 124], "lit")
     allow([78], "layers")
@@ -378,6 +379,8 @@ def property_targets(path):
     allow([107, *range(183, 188)], "facing open powered")
     allow([120], "facing eye")
     allow([127], "age facing")
+    allow([131], "facing attached powered")
+    allow([132], "attached powered disarmed")
     allow([137, 210, 211], "conditional facing")
     allow([149, 150], "facing mode")
     allow([151, 178], "power inverted")
@@ -394,13 +397,17 @@ def property_targets(path):
         name, raw = state[:-1].split("[")
         name = LEGACY_NAMES.get(block, name.removeprefix("minecraft:"))
         props = dict(item.split("=") for item in raw.split(","))
+        # A button on a horizontal surface has no stored direction. The
+        # flattened table fills in a facing that can even vary with power.
+        if block in (77, 143) and props["face"] != "wall":
+            del props["facing"]
         values = [f"{key}:'{props[key]}'" for key in fields[block] if key in props]
         if not values:
             continue
         rule = "{Name:" + name + ",Properties:{" + ",".join(values) + "}}"
         code = block * 16 + meta
         targets[rule] = min(code, targets.get(rule, code))
-    assert len(targets) == 1083 and len({state // 16 for state in targets.values()}) == 137
+    assert len(targets) == 1143 and len({state // 16 for state in targets.values()}) == 141
     return sorted(targets.items())
 
 
@@ -435,6 +442,11 @@ def check_overrides(exe, mapping):
     override("oak_trapdoor", "oak_trapdoor", "facing:north", [96], 3, 0)
     override("command_block", "command_block", "conditional:'true'", [137], 8, 8)
     override("observer", "observer", "facing:down", [218], 7, 0)
+    override("lever", "lever", "powered:'true'", [69], 8, 8)
+    override("stone_button", "oak_button", "powered:'false'", [77], 8, 0, 143)
+    override("oak_button", "stone_button", "face:floor", [143], 7, 5, 77)
+    override("tripwire_hook", "tripwire_hook", "attached:'true'", [131], 4, 4)
+    override("tripwire", "tripwire", "disarmed:'false'", [132], 8, 0)
     override("daylight_detector", "daylight_detector", "inverted:'true'", [151, 178], 0, 0, 178)
     states = sorted(cases)
     assert len(states) <= 512

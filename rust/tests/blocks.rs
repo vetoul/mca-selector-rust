@@ -443,6 +443,18 @@ fn numeric_replacement_errors_identify_conflicts_without_publishing() -> Result<
             "stone={Name:rail,Properties:{shape:east_west,waterlogged:'false'}}",
             "these properties for minecraft:rail",
         ),
+        (
+            "stone={Name:stone_button,Properties:{face:floor,facing:east}}",
+            "these properties for minecraft:stone_button",
+        ),
+        (
+            "stone={Name:lever,Properties:{facing:west,face:ceiling}}",
+            "these properties for minecraft:lever",
+        ),
+        (
+            "stone={Name:tripwire,Properties:{north:'true'}}",
+            "these properties for minecraft:tripwire",
+        ),
         ("stone=blue_bed", "a colored bed target requires a bed half"),
     ] {
         let error = edit(&src, &dst, &format!(r#"ReplaceBlocks="{rule}""#)).unwrap_err();

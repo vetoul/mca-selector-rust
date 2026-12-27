@@ -229,7 +229,9 @@ The editor applies the normal placement rules, then sets the requested propertie
 | Crops, stems, cocoa, cactus, sugar cane, fire, chorus flowers, frosted ice | `age` within each block’s range. Cocoa also accepts `facing`. |
 | Farmland, snow layers, cake, fluids, cauldrons | `moisture`, `layers`, `bites` or `level` as applicable |
 | Furnaces, redstone torches, lamps and ore | `lit`. Furnaces and wall torches also accept `facing`. |
-| Chests, wall signs, ladders, wall torches, carved pumpkins, jack o’lanterns, anvils, tripwire hooks, end rods, shulker boxes, glazed terracotta | `facing`. Standing signs use `rotation` from 0 to 15. |
+| Chests, wall signs, ladders, wall torches, carved pumpkins, jack o’lanterns, anvils, end rods, shulker boxes, glazed terracotta | `facing`. Standing signs use `rotation` from 0 to 15. |
+| Buttons and levers | `powered`, `face` and `facing`. When moving to a wall, set both `face:wall` and a horizontal `facing`. On the floor or ceiling, omit `facing` for buttons. Levers store one of two axes there, represented by `north` or `east`. |
+| Tripwire and hooks | `attached` and `powered`, plus `disarmed` for the wire or `facing` for the hook. The game calculates the wire’s connections to neighbors. |
 | Rails | `shape`. Powered, detector and activator rails also accept `powered` and cannot bend. |
 | Repeaters, comparators | `facing` plus repeater `delay` and `powered`, or comparator `mode` |
 | Redstone wire, pressure plates, daylight detectors | `power` for signal strength, `powered` for binary plates and `inverted` for daylight detectors |
