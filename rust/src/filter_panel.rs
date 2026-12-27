@@ -123,11 +123,15 @@ impl Studio {
         {
             let visible = self.visible.get(self.camera, world);
             if visible.len() <= viewport::MAX_TERRAIN {
+                let tx = self.tx.clone();
                 return Progress::with_radius_preview(
                     self.filter.mode,
                     visible.iter().map(|&(r, _)| r),
                     radius,
-                );
+                )
+                .on_first_preview(move || {
+                    let _ = tx.try_send(Message::PreviewReady);
+                });
             }
         }
         Progress::default()

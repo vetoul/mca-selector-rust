@@ -27,6 +27,10 @@ pub(super) struct Expansion {
 }
 
 impl Expansion {
+    pub(super) fn source_count(&self) -> usize {
+        self.hits.len()
+    }
+
     pub(super) fn schedule<'a>(
         queue: &mut Vec<Tile<'a>>,
         regions: &'a BTreeMap<Region, Mask>,
@@ -88,11 +92,12 @@ impl Expansion {
         queue: &[Tile<'_>],
         masks: &HashMap<Region, OnceLock<Mask>>,
         active: impl Fn() -> bool,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let Some(slot) = self.hits.get(i) else {
-            return Ok(());
+            return Ok(false);
         };
         let _ = slot.set(found);
+        let mut published = false;
         for batch in &self.batches {
             if i >= batch.end || batch.remaining.fetch_sub(1, Ordering::AcqRel) != 1 {
                 continue;
@@ -110,8 +115,9 @@ impl Expansion {
             for r in batch.targets.keys() {
                 let _ = masks[r].set(grown.mask(*r));
             }
+            published = true;
         }
-        Ok(())
+        Ok(published)
     }
 }
 

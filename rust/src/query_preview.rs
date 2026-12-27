@@ -7,7 +7,7 @@ use rayon::prelude::*;
 use std::{
     collections::{BTreeMap, HashMap, hash_map::Entry},
     sync::{
-        OnceLock,
+        Once, OnceLock,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -21,6 +21,7 @@ mod radius;
 pub(super) struct Preview {
     mode: Combine,
     radius: i32,
+    notify: Option<Box<dyn Fn() + Send + Sync>>,
     order: Vec<Region>,
     // Only allocated on a scan. A hit in the desktop's in-memory index
     // can finish before the first progress frame.
@@ -50,12 +51,23 @@ impl Progress {
                 Box::new(Preview {
                     mode,
                     radius,
+                    notify: None,
                     order,
                     masks: OnceLock::new(),
                 })
             }),
             ..Self::default()
         }
+    }
+
+    /// Wake the display once, after the first complete preview becomes
+    /// readable. The callback runs on a scan worker and must not block.
+    /// Cache hits and scans without visible results need no extra redraw.
+    pub fn on_first_preview(mut self, notify: impl Fn() + Send + Sync + 'static) -> Self {
+        if let Some(preview) = &mut self.preview {
+            preview.notify = Some(Box::new(notify));
+        }
+        self
     }
 
     /// None keeps the committed mask visible. An empty mask can be a
@@ -119,17 +131,43 @@ impl Preview {
         );
         let masks = self.masks.get().unwrap();
         let next = AtomicUsize::new(0);
-        (0..queue.len())
+        let first = Once::new();
+        // Claim the camera neighborhood a tile at a time. Once those
+        // reads are in flight, keep each worker on contiguous runs like
+        // the ordinary parallel scan, without waiting for a slow tile.
+        let front = expansion.as_ref().map_or(masks.len(), |e| e.source_count());
+        let tail = queue.len() - front;
+        let block = (tail / (8 * rayon::current_num_threads())).clamp(1, 64);
+        (0..front + tail.div_ceil(block))
             .into_par_iter()
-            .map(|_| {
+            .with_max_len(1)
+            .flat_map_iter(|_| {
                 let i = next.fetch_add(1, Ordering::Relaxed);
+                if i < front {
+                    i..i + 1
+                } else {
+                    let start = front + (i - front) * block;
+                    start..(start + block).min(queue.len())
+                }
+            })
+            .map(|i| {
                 let (&pos, &occupied) = queue[i];
+                if i >= front {
+                    return run(pos, occupied);
+                }
                 let (_, found) = run(pos, occupied)?;
-                if let Some(expansion) = &expansion {
-                    expansion.record(i, found, &queue, masks, &active)?;
-                } else if i < masks.len() {
+                let published = if let Some(expansion) = &expansion {
+                    expansion.record(i, found, &queue, masks, &active)?
+                } else {
                     // The queue contains this key exactly once.
-                    let _ = masks[&pos].set(found);
+                    masks[&pos].set(found).is_ok()
+                };
+                if published && let Some(notify) = &self.notify {
+                    first.call_once(|| {
+                        if active() {
+                            notify();
+                        }
+                    });
                 }
                 Ok((pos, found))
             })
@@ -203,6 +241,60 @@ mod tests {
     }
 
     #[test]
+    fn parallel_scan_visits_every_region_once_including_the_short_final_run() -> Result<()> {
+        let regions: BTreeMap<_, _> = (-2048..=2048).map(|x| (Region(x, 0), Mask::FULL)).collect();
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build()?;
+        for radius in [0, 1, 128] {
+            let p = Progress::with_radius_preview(Combine::Replace, [Region(0, 0)], radius);
+            let rows = pool.install(|| {
+                p.preview.as_ref().unwrap().scan(
+                    &regions,
+                    None,
+                    || true,
+                    |r, occupied| Ok((r, occupied)),
+                )
+            })?;
+            assert_eq!(rows.len(), regions.len());
+            assert_eq!(rows.into_iter().collect::<BTreeMap<_, _>>(), regions);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn one_wakeup_per_search_after_a_mask_is_readable_even_for_empty_hits() -> Result<()> {
+        let regions: BTreeMap<_, _> = (-5..=5)
+            .flat_map(|x| (-5..=5).map(move |z| (Region(x, z), Mask::FULL)))
+            .collect();
+        let visible: Vec<_> = regions.keys().copied().collect();
+        for radius in [0, 1, 128] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let p = Arc::new_cyclic(|progress: &std::sync::Weak<Progress>| {
+                let progress = progress.clone();
+                let calls = calls.clone();
+                let tiles = visible.clone();
+                Progress::with_radius_preview(Combine::Replace, visible.iter().copied(), radius)
+                    .on_first_preview(move || {
+                        let p = progress.upgrade().unwrap();
+                        assert!(
+                            tiles
+                                .iter()
+                                .any(|&r| p.preview_mask(r, Mask::FULL) == Some(Mask::default()))
+                        );
+                        calls.fetch_add(1, Ordering::Relaxed);
+                    })
+            });
+            p.preview.as_ref().unwrap().scan(
+                &regions,
+                None,
+                || true,
+                |r, _| Ok((r, Mask::default())),
+            )?;
+            assert_eq!(calls.load(Ordering::Relaxed), 1);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn radius_one_waits_for_edge_neighbors_but_not_diagonals() -> Result<()> {
         let center = Region(0, 0);
         let diagonal = Region(-1, -1);
@@ -220,7 +312,10 @@ mod tests {
         expected.set(0, 2, true);
         expected.set(5, 31, true);
         let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build()?;
-        let p = Progress::with_radius_preview(Combine::Replace, [center, center], 1);
+        let (wake, rx) = std::sync::mpsc::channel();
+        let rx = Mutex::new(rx);
+        let p = Progress::with_radius_preview(Combine::Replace, [center, center], 1)
+            .on_first_preview(move || wake.send(()).unwrap());
         let rows = pool.install(|| {
             p.preview.as_ref().unwrap().scan(
                 &regions,
@@ -228,6 +323,7 @@ mod tests {
                 || !p.cancelled(),
                 |r, _| {
                     let ready = (r == diagonal).then(|| expected.mask(center));
+                    assert_eq!(rx.lock().unwrap().try_recv().is_ok(), ready.is_some());
                     assert_eq!(p.preview_mask(center, Mask::FULL), ready);
                     assert_eq!(p.preview_mask(r, Mask::FULL), None);
                     Ok((r, seeds.mask(r)))
@@ -300,7 +396,8 @@ mod tests {
     fn radius_preview_discards_an_incomplete_neighborhood_on_error() -> Result<()> {
         let center = Region(0, 0);
         let regions = BTreeMap::from([(center, Mask::FULL), (Region(1, 0), Mask::FULL)]);
-        let p = Progress::with_radius_preview(Combine::Replace, [center], 1);
+        let p = Progress::with_radius_preview(Combine::Replace, [center], 1)
+            .on_first_preview(|| panic!("incomplete neighborhood"));
         let result = p.preview.as_ref().unwrap().scan(
             &regions,
             None,
@@ -379,7 +476,8 @@ mod tests {
                 assert_eq!(p.preview_mask(pos, Mask::FULL), Some(hits.mask(pos)));
             }
             if limit.is_none() {
-                let repeat = Progress::with_preview(Combine::Add, world.regions.keys().copied());
+                let repeat = Progress::with_preview(Combine::Add, world.regions.keys().copied())
+                    .on_first_preview(|| panic!("cached result"));
                 assert_eq!(index.select(&query, &world, None, &repeat)?, hits);
                 assert!(repeat.used_index());
                 assert!(repeat.preview.unwrap().masks.get().is_none());

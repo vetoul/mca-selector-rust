@@ -439,7 +439,8 @@ impl Studio {
         cx: &mut Context<Self>,
     ) -> Self {
         // Only the UI schedules work. The number of outstanding messages is
-        // bounded by tile batches, two marker jobs, a field preview, a placement count and one foreground command.
+        // bounded by tile batches, two marker jobs, a field preview, a
+        // placement count, one foreground command and its first preview.
         let (tx, rx) = async_channel::unbounded();
         cx.spawn(async move |this, cx| {
             while let Ok(message) = rx.recv().await {
@@ -614,6 +615,9 @@ impl Studio {
     fn poll(&mut self, cx: &mut Context<Self>) {
         while let Some(msg) = self.inbox.pop_front() {
             match msg {
+                // Receiving the message already scheduled a draw. The
+                // scene reads only the current, uncancelled scan's masks.
+                Message::PreviewReady => {}
                 Message::Job(result) => {
                     let opening_from = self.opening_from.take();
                     self.busy = false;
