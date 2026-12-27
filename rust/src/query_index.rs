@@ -591,6 +591,7 @@ pub(super) fn aligned(
     let light = Column::from_cache(&mut cached, "lightpopulated", region, mask);
     let status = Column::from_cache(&mut cached, "status", region, mask);
     let version = Column::from_cache(&mut cached, "dataversion", region, mask);
+    let y = Column::from_cache(&mut cached, "ypos", region, mask);
     let (x, z) = region.chunk(0);
     let x = Column::X(i64::from(x));
     let z = Column::Z(i64::from(z));
@@ -602,6 +603,7 @@ pub(super) fn aligned(
         "lightpopulated" => light.as_ref().expect("checked light flag"),
         "status" => status.as_ref().expect("checked status"),
         "dataversion" => version.as_ref().expect("checked data version"),
+        "ypos" => y.as_ref().expect("checked vertical position"),
         _ => unreachable!("only checked tile fields"),
     })
 }
@@ -671,7 +673,7 @@ impl Capture<'_> {
                     match name {
                         "xpos" => Column::X(i64::from(x)),
                         "zpos" => Column::Z(i64::from(z)),
-                        "inhabitedtime" | "lastupdate" | "status" | "dataversion"
+                        "inhabitedtime" | "lastupdate" | "status" | "dataversion" | "ypos"
                         | "lightpopulated" => Column::from_cache(&mut cached, name, region, mask)
                             .expect("checked column"),
                         _ => unreachable!("only checked tile fields"),
@@ -1132,6 +1134,11 @@ mod tests {
             assert_eq!(progress.used_index(), indexed, "{expr}");
             Ok(found)
         };
+        let heights = new_index();
+        let below = check(&heights, "yPos = -4", 4, false)?;
+        assert!(below.contains(1, 0) && !below.contains(0, 0));
+        assert!(!check(&heights, "yPos != -4", 0, true)?.contains(0, 0));
+        assert!(check(&heights, "!(yPos = -4)", 0, true)?.contains(0, 0));
         let lights = new_index();
         assert!(check(&lights, "LightPopulated = 1", 4, false)?.contains(0, 0));
         assert!(!check(&lights, "LightPopulated = 0", 0, true)?.contains(0, 0));

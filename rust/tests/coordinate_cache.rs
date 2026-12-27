@@ -244,6 +244,74 @@ fn light_cache_respects_format_boundaries_holes_and_misplaced_chunks() -> Result
 }
 
 #[test]
+fn height_checks_keep_signed_values_and_repair_only_missing_columns() -> Result<()> {
+    let s = Session::new()?;
+    let modern = |x: i32, y: i32| nbt!({"DataVersion":2844,"xPos":x,"yPos":y,"zPos":0});
+    let file = region(
+        &s.world,
+        Region(0, 0),
+        &[
+            (0, modern(0, -4)),
+            (1, modern(1, 0)),
+            (2, modern(2, i32::MIN)),
+            (3, modern(3, i32::MAX)),
+            (4, chunk(4, 0)),
+            (5, nbt!({"DataVersion":3465,"xPos":5,"yPos":-4i8,"zPos":0})),
+            (
+                6,
+                nbt!({"DataVersion":2843,"yPos":42,"Level":{"xPos":6,"yPos":42,"zPos":0}}),
+            ),
+            (7, modern(-999, 17)),
+        ],
+    )?;
+    let original = fs::read(&file)?;
+    region(&s.world, Region(-1, 0), &[(0, modern(-32, 16))])?;
+    let expr = "yPos != 0";
+    s.compare("InhabitedTime < 1200", None, 0)?;
+    let hits = s.compare(expr, None, 2)?;
+    for x in 0..8 {
+        assert_eq!(hits.contains(x, 0), matches!(x, 0 | 2 | 3 | 7));
+    }
+    assert!(hits.contains(-32, 0));
+    assert!(s.compare("yPos = 0", None, 2)?.contains(1, 0));
+    assert!(s.compare("!(yPos != 0)", None, 2)?.contains(6, 0));
+    assert!(
+        s.compare("xPos = -999 AND yPos = 17", None, 2)?
+            .contains(7, 0)
+    );
+    s.compare("yPos = -2147483648 OR yPos = 2147483647", None, 2)?;
+    s.compare(
+        "yPos < 0 AND (DataVersion = 2844 OR Palette contains stone)",
+        None,
+        2,
+    )?;
+
+    let db = Connection::open(&s.db)?;
+    db.execute_batch("ALTER TABLE coordinate_checks DROP COLUMN y_pos")?;
+    s.compare("DataVersion >= 2844", None, 2)?;
+    assert_eq!(s.compare(expr, None, 0)?, hits);
+    assert_eq!(s.compare(expr, None, 2)?, hits);
+    for damage in [
+        "data_version",
+        "(SELECT y_pos FROM coordinate_checks WHERE x=-1)",
+        "NULL",
+    ] {
+        db.execute_batch(&format!(
+            "UPDATE coordinate_checks SET y_pos={damage} WHERE x=0"
+        ))?;
+        assert_eq!(s.compare(expr, None, 1)?, hits);
+        assert_eq!(s.compare(expr, None, 2)?, hits);
+        s.compare("DataVersion >= 2844", None, 2)?;
+    }
+    assert_eq!(fs::read(&file)?, original);
+    fs::rename(&file, s.temp.path().join("old.mca"))?;
+    region(&s.world, Region(0, 0), &[(0, modern(0, 0))])?;
+    assert!(!s.compare(expr, None, 1)?.contains(0, 0));
+    assert!(s.compare("yPos = 0", None, 2)?.contains(0, 0));
+    Ok(())
+}
+
+#[test]
 fn light_cache_migrates_and_repairs_only_binary_flags_from_unchanged_regions() -> Result<()> {
     let s = Session::new()?;
     for (x, flag) in [(-32, 0i8), (0, 1), (32, -1)] {

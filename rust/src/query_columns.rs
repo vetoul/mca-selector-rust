@@ -21,10 +21,13 @@ pub(super) enum Kind {
     Light,
     Status,
     DataVersion,
+    YPosition,
 }
 use Kind::*;
 
 impl Kind {
+    const ALL: [Self; 6] = [Activity, LastUpdate, Status, DataVersion, Light, YPosition];
+
     fn checksum(self, token: &[u8], payload: &[u8]) -> [u8; 32] {
         // Codes depend on the order of the built-in stages. A changed
         // catalog must not reinterpret saved codes from an earlier build.
@@ -40,6 +43,7 @@ impl Kind {
             Light => Sha256::new().chain_update(b"light-populated-v1"),
             Status => STATUS.clone(),
             DataVersion => Sha256::new().chain_update(b"data-version-i32-v1"),
+            YPosition => Sha256::new().chain_update(b"y-position-i32-v1"),
         };
         prefix
             .chain_update(token)
@@ -61,6 +65,7 @@ pub(super) struct Columns<T, S = T, V = T, L = T> {
     pub(super) last_update: Option<T>,
     pub(super) status: Option<S>,
     pub(super) data_version: Option<V>,
+    pub(super) y_pos: Option<V>,
     pub(super) light: Option<L>,
 }
 
@@ -71,6 +76,7 @@ impl<T, S, V, L> Default for Columns<T, S, V, L> {
             last_update: None,
             status: None,
             data_version: None,
+            y_pos: None,
             light: None,
         }
     }
@@ -82,18 +88,19 @@ impl<T, S, V, L> Columns<T, S, V, L> {
             && self.last_update.is_none()
             && self.status.is_none()
             && self.data_version.is_none()
+            && self.y_pos.is_none()
             && self.light.is_none()
     }
 }
 
-const VERSION_BYTES: usize = SLOTS * 4;
-const OPTIONAL_BYTES: usize = VERSION_BYTES + SLOTS / 8;
+const INT_BYTES: usize = SLOTS * 4;
+const OPTIONAL_BYTES: usize = INT_BYTES + SLOTS / 8;
 
 // Collect and decompress directly in the on-disk representation. The
 // general i64 index only needs a wider copy if it takes this column.
-pub(super) struct Versions(Box<[u8; OPTIONAL_BYTES]>);
+pub(super) struct OptionalInts(Box<[u8; OPTIONAL_BYTES]>);
 
-impl Versions {
+impl OptionalInts {
     pub(super) fn new() -> Self {
         Self(Box::new([0; OPTIONAL_BYTES]))
     }
@@ -104,7 +111,7 @@ impl Versions {
         if let Some(v) = value {
             self.0.as_chunks_mut::<4>().0[i] = v.to_le_bytes();
         } else {
-            self.0[VERSION_BYTES + i / 8] |= 1 << (i % 8);
+            self.0[INT_BYTES + i / 8] |= 1 << (i % 8);
         }
     }
 
@@ -113,11 +120,11 @@ impl Versions {
     }
 
     pub(super) fn get(&self, i: usize) -> Option<i64> {
-        (self.0[VERSION_BYTES + i / 8] & (1 << (i % 8)) == 0).then(|| self.value(i))
+        (self.0[INT_BYTES + i / 8] & (1 << (i % 8)) == 0).then(|| self.value(i))
     }
 
     fn missing(&self) -> Mask {
-        let words = self.0[VERSION_BYTES..].as_chunks::<8>().0;
+        let words = self.0[INT_BYTES..].as_chunks::<8>().0;
         Mask(std::array::from_fn(|i| u64::from_le_bytes(words[i])))
     }
 
@@ -129,7 +136,7 @@ impl Versions {
     }
 }
 
-pub(super) type Decoded = Columns<Box<Row>, Box<[u8; SLOTS]>, Versions, Box<Mask>>;
+pub(super) type Decoded = Columns<Box<Row>, Box<[u8; SLOTS]>, OptionalInts, Box<Mask>>;
 pub(super) type Packed = Columns<Box<[u8]>>;
 
 impl Decoded {
@@ -142,7 +149,8 @@ impl Decoded {
             activity: wanted(Activity).then(|| Box::new([0; SLOTS])),
             last_update: wanted(LastUpdate).then(|| Box::new([0; SLOTS])),
             status: wanted(Status).then(|| Box::new([0; SLOTS])),
-            data_version: wanted(DataVersion).then(Versions::new),
+            data_version: wanted(DataVersion).then(OptionalInts::new),
+            y_pos: wanted(YPosition).then(OptionalInts::new),
             light: wanted(Light).then(Box::default),
         }
     }
@@ -160,6 +168,7 @@ impl Decoded {
                 Box::new(std::array::from_fn(|i| i64::from(codes[i])))
             }
             "dataversion" => return Some(self.data_version.take()?.expand()),
+            "ypos" => return Some(self.y_pos.take()?.expand()),
             _ => return None,
         };
         Some((row, Mask::default()))
@@ -171,6 +180,7 @@ impl Decoded {
             && (!needs.light || self.light.is_some())
             && (!needs.status || self.status.is_some())
             && (!needs.data_version || self.data_version.is_some())
+            && (!needs.y_pos || self.y_pos.is_some())
     }
 
     pub(super) fn record(&mut self, i: usize, fields: &Fields) {
@@ -192,6 +202,9 @@ impl Decoded {
         if let Some(row) = &mut self.data_version {
             row.record(i, fields.data_version());
         }
+        if let Some(row) = &mut self.y_pos {
+            row.record(i, fields.coordinate("ypos"));
+        }
         if let Some(row) = &mut self.status {
             row[i] = fields.status().and_then(index::status_code).unwrap_or(0);
         }
@@ -211,7 +224,8 @@ impl Decoded {
             activity: self.activity.as_deref().and_then(pack_ticks),
             last_update: self.last_update.as_deref().and_then(pack_updates),
             light: self.light.as_deref().map(pack_light),
-            data_version: self.data_version.as_ref().and_then(pack_versions),
+            data_version: self.data_version.as_ref().and_then(pack_optional_ints),
+            y_pos: self.y_pos.as_ref().and_then(pack_optional_ints),
             status: self
                 .status
                 .map(|row| compress(row.as_ref()).into_boxed_slice()),
@@ -242,19 +256,23 @@ impl Packed {
                 .data_version
                 .as_deref()
                 .map(|payload| DataVersion.bind(token, payload)),
+            y_pos: self
+                .y_pos
+                .as_deref()
+                .map(|payload| YPosition.bind(token, payload)),
         }
     }
 }
 
 // Keep the previous four-byte constant and 4 KiB expanded row formats.
-// If any version is absent, append a 1024-bit mask before compression.
+// If any integer is absent, append a 1024-bit mask before compression.
 // Older readers cannot inflate this larger row into their 4 KiB buffer
 // and fall back to the source. The checksum covers the entire payload.
-fn pack_versions(row: &Versions) -> Option<Box<[u8]>> {
+fn pack_optional_ints(row: &OptionalInts) -> Option<Box<[u8]>> {
     if !row.missing().is_empty() {
         return bounded_payload(row.0.as_ref());
     }
-    let bytes = &row.0[..VERSION_BYTES];
+    let bytes = &row.0[..INT_BYTES];
     let values = bytes.as_chunks::<4>().0;
     if values.iter().all(|v| *v == values[0]) {
         return Some(Box::new(values[0]));
@@ -452,6 +470,7 @@ impl Store {
             &mut packed.data_version,
             &mut packed.last_update,
             &mut packed.light,
+            &mut packed.y_pos,
         ] {
             if let Some(data) = part {
                 let size = 32 + data.len();
@@ -500,7 +519,7 @@ impl Store {
     }
 
     pub(super) fn remove(&mut self, pos: Region) {
-        for kind in [Activity, LastUpdate, Status, DataVersion, Light] {
+        for kind in Kind::ALL {
             if let Some(payload) = self.rows.remove(&(pos, kind)) {
                 // insert charges the checksum as well as the stored payload.
                 self.bytes -= 32 + payload.len();
@@ -516,6 +535,7 @@ impl Store {
                 Light => needs.light,
                 Status => needs.status,
                 DataVersion => needs.data_version,
+                YPosition => needs.y_pos,
             };
             requested && !self.rows.contains_key(&(pos, kind))
         })
@@ -531,19 +551,20 @@ impl Store {
                 .and_then(|bytes| unpack_light(bytes))
                 .map(Box::new),
             status: self.status(pos),
-            data_version: self.versions(pos),
+            data_version: self.optional_ints(pos, DataVersion),
+            y_pos: self.optional_ints(pos, YPosition),
         }
     }
 
-    fn versions(&self, pos: Region) -> Option<Versions> {
-        let payload = self.rows.get(&(pos, DataVersion))?;
-        let mut row = Versions::new();
+    fn optional_ints(&self, pos: Region, kind: Kind) -> Option<OptionalInts> {
+        let payload = self.rows.get(&(pos, kind))?;
+        let mut row = OptionalInts::new();
         if let Ok(constant) = <[u8; 4]>::try_from(payload.as_ref()) {
-            row.0[..VERSION_BYTES].as_chunks_mut::<4>().0.fill(constant);
+            row.0[..INT_BYTES].as_chunks_mut::<4>().0.fill(constant);
             return Some(row);
         }
         match decompress_into(payload, row.0.as_mut()).ok()? {
-            VERSION_BYTES => row.0[VERSION_BYTES..].fill(0),
+            INT_BYTES => row.0[INT_BYTES..].fill(0),
             OPTIONAL_BYTES => {
                 let mask = row.missing();
                 if mask.is_empty() || mask.indices().any(|i| row.value(i) != 0) {
@@ -661,6 +682,7 @@ mod tests {
             last_update: Some(payload.clone()),
             status: Some(payload.clone()),
             data_version: Some(payload.clone()),
+            y_pos: Some(payload.clone()),
             light: Some(payload),
         };
         store.reserve(&mut queued, &mut packed);
@@ -686,17 +708,17 @@ mod tests {
         let mut store = Store::default();
         let stale = Region(-1, 0);
         let kept = Region(0, -1);
-        for kind in [Activity, LastUpdate, Status, DataVersion, Light] {
+        for kind in Kind::ALL {
             let blob = kind.bind(b"stamp", &[1]);
             for pos in [stale, kept] {
                 store.insert(pos, kind, b"stamp", &blob);
             }
         }
-        assert_eq!(store.bytes, 10 * (32 + 1));
+        assert_eq!(store.bytes, 2 * Kind::ALL.len() * (32 + 1));
         store.remove(stale);
         store.remove(stale);
-        assert_eq!(store.bytes, 5 * (32 + 1));
-        assert_eq!(store.rows.len(), 5);
+        assert_eq!(store.bytes, Kind::ALL.len() * (32 + 1));
+        assert_eq!(store.rows.len(), Kind::ALL.len());
         assert!(store.rows.keys().all(|(pos, _)| *pos == kept));
     }
 
@@ -894,11 +916,11 @@ mod tests {
         mixed[0] = i32::MIN;
         mixed[1023] = i32::MAX;
         for values in [mixed, [3465; SLOTS], [-1; SLOTS]] {
-            let mut row = Versions::new();
+            let mut row = OptionalInts::new();
             for (i, value) in values.into_iter().enumerate() {
                 row.record(i, Some(value));
             }
-            let payload = pack_versions(&row).unwrap();
+            let payload = pack_optional_ints(&row).unwrap();
             assert_eq!(payload.len() == 4, values[0] == values[1]);
             let blob = DataVersion.bind(b"saved", &payload);
             let mut store = Store::default();
@@ -907,7 +929,7 @@ mod tests {
             store.insert(pos, DataVersion, b"changed", &blob);
             assert!(store.rows.is_empty());
             store.insert(pos, DataVersion, b"saved", &blob);
-            let decoded = store.versions(pos).unwrap();
+            let decoded = store.optional_ints(pos, DataVersion).unwrap();
             let (actual, missing) = decoded.expand();
             assert_eq!(*actual, values.map(i64::from));
             assert!(missing.is_empty());
@@ -917,13 +939,13 @@ mod tests {
             store
                 .rows
                 .insert((pos, DataVersion), compress(&vec![0; len]).into());
-            assert!(store.versions(pos).is_none());
+            assert!(store.optional_ints(pos, DataVersion).is_none());
         }
     }
 
     #[test]
     fn absent_versions_do_not_alias_signed_values_or_older_rows() {
-        let mut input = Versions::new();
+        let mut input = OptionalInts::new();
         input.record(1, Some(i32::MIN));
         input.record(2, Some(i32::MAX));
         let mut mask = Mask::default();
@@ -931,18 +953,18 @@ mod tests {
             mask.set(i, true);
             input.record(i, None);
         }
-        let payload = pack_versions(&input).unwrap();
+        let payload = pack_optional_ints(&input).unwrap();
         assert_ne!(payload.len(), 4);
-        assert!(decompress_into(&payload, &mut [0; VERSION_BYTES]).is_err());
+        assert!(decompress_into(&payload, &mut [0; INT_BYTES]).is_err());
         let pos = Region(7, -1);
         let mut store = Store::default();
         let mut blob = DataVersion.bind(b"layout", &payload);
         *blob.last_mut().unwrap() ^= 1;
         store.insert(pos, DataVersion, b"layout", &blob);
-        assert!(store.versions(pos).is_none());
+        assert!(store.optional_ints(pos, DataVersion).is_none());
         *blob.last_mut().unwrap() ^= 1;
         store.insert(pos, DataVersion, b"layout", &blob);
-        let decoded = store.versions(pos).unwrap();
+        let decoded = store.optional_ints(pos, DataVersion).unwrap();
         assert_eq!(decoded.missing(), mask);
         assert_eq!(decoded.0, input.0);
         assert_eq!(decoded.get(0), None);
@@ -954,18 +976,18 @@ mod tests {
         }
 
         let mut invalid = [0; OPTIONAL_BYTES];
-        for len in [VERSION_BYTES + 1, OPTIONAL_BYTES - 1, OPTIONAL_BYTES] {
+        for len in [INT_BYTES + 1, OPTIONAL_BYTES - 1, OPTIONAL_BYTES] {
             store
                 .rows
                 .insert((pos, DataVersion), compress(&invalid[..len]).into());
-            assert!(store.versions(pos).is_none());
+            assert!(store.optional_ints(pos, DataVersion).is_none());
         }
         invalid[0] = 1;
-        invalid[VERSION_BYTES] = 1;
+        invalid[INT_BYTES] = 1;
         store
             .rows
             .insert((pos, DataVersion), compress(&invalid).into());
-        assert!(store.versions(pos).is_none());
+        assert!(store.optional_ints(pos, DataVersion).is_none());
     }
 
     #[test]

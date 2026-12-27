@@ -181,6 +181,7 @@ struct Needs {
     light: bool,
     status: bool,
     data_version: bool,
+    y_pos: bool,
     surrounded: Option<bool>,
     neighbors: bool,
     timestamps: bool,
@@ -209,7 +210,12 @@ enum Payload {
 
 impl Needs {
     fn shared_columns(&self) -> bool {
-        self.activity || self.last_update || self.status || self.data_version || self.light
+        self.activity
+            || self.last_update
+            || self.status
+            || self.data_version
+            || self.y_pos
+            || self.light
     }
 
     fn uses_layout(&self) -> bool {
@@ -917,6 +923,7 @@ impl Expr {
                 n.last_update |= matches!(t, Test::Number(name, ..) if name == "lastupdate");
                 n.light |= matches!(t, Test::Number(name, ..) if name == "lightpopulated");
                 n.data_version |= matches!(t, Test::Number(name, ..) if name == "dataversion");
+                n.y_pos |= matches!(t, Test::Number(name, ..) if name == "ypos");
                 n.stored_axes |=
                     matches!(t, Test::Number(name, ..) if matches!(name.as_str(), "xpos" | "zpos"));
             }

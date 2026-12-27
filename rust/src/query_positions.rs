@@ -109,6 +109,7 @@ impl CsvQuery {
                     | "LastUpdate"
                     | "Status"
                     | "DataVersion"
+                    | "yPos"
                     | "LightPopulated"
             )
         }) || !every(&rule, |name| {
@@ -267,9 +268,12 @@ impl Expr {
                 }
                 return Bounds::exact(true, hits);
             }
-            if name == "dataversion"
-                && let Some(row) = &cached.data_version
-            {
+            let integers = match name.as_str() {
+                "dataversion" => cached.data_version.as_ref(),
+                "ypos" => cached.y_pos.as_ref(),
+                _ => None,
+            };
+            if let Some(row) = integers {
                 for i in terrain.indices() {
                     hits.set(i, row.get(i).is_some_and(|n| op.compare(n, *threshold)));
                 }
@@ -490,6 +494,8 @@ mod tests {
             "LightPopulated != 1 AND (xPos < -5 OR Status != full)",
             "!(LastUpdate > 300 OR (InhabitedTime < 100 AND Palette contains stone))",
             "DataVersion >= 3000 AND (xPos < 0 OR Palette contains stone)",
+            "yPos != -4 AND (DataVersion >= 3000 OR Palette contains stone)",
+            "!(yPos < 1 OR xPos > -10) AND Status = full",
             "!(DataVersion != 3000 AND (InhabitedTime > 0 OR Status = full))",
             "!(Status = full OR InhabitedTime >= 0)",
             "InhabitedTime < 20 OR (Palette contains stone AND InhabitedTime > 600)",
@@ -513,12 +519,19 @@ mod tests {
                             light: (flags & 1 == 0)
                                 .then(|| Box::new(Mask([0x5555_3333_7777_0000; 16]))),
                             data_version: (flags >= 4).then(|| {
-                                let mut versions = super::super::columns::Versions::new();
+                                let mut versions = super::super::columns::OptionalInts::new();
                                 for i in 0..1024 {
                                     let present = flags < 8 || i % 3 != 0;
                                     versions.record(i, present.then_some(2998 + (i % 5) as i32));
                                 }
                                 versions
+                            }),
+                            y_pos: (flags & 2 != 0).then(|| {
+                                let mut heights = super::super::columns::OptionalInts::new();
+                                for i in 0..1024 {
+                                    heights.record(i, (i % 3 != 1).then_some((i % 7) as i32 - 4));
+                                }
+                                heights
                             }),
                             status: (flags & 2 != 0)
                                 .then(|| Box::new(std::array::from_fn(|i| (i % 4) as u8))),
@@ -544,6 +557,11 @@ mod tests {
                                             (flags >= 4).then(|| {
                                                 (flags < 8 || i % 3 != 0)
                                                     && op.compare(2998 + (i % 5) as i64, *n)
+                                            })
+                                        }
+                                        Test::Number(name, op, n) if name == "ypos" => {
+                                            (flags & 2 != 0).then(|| {
+                                                i % 3 != 1 && op.compare((i % 7) as i64 - 4, *n)
                                             })
                                         }
                                         Test::Number(name, op, n) if name == "lightpopulated" => {
