@@ -1153,6 +1153,7 @@ impl Studio {
                 }
             }
 
+            Action::Rules(rule_builder::Edit::Browse) => self.choose_rule_path(None, win, cx),
             Action::Rules(edit) => self.rules(edit),
             Action::Fields(edit) => self.fields(edit),
             Action::Filter(purpose) => self.run_filter(purpose),

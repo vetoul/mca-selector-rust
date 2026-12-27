@@ -16,7 +16,7 @@ The desktop remembers the monitor, normal window size, position and maximized st
 
 If a saved setting fails to load, open **Details** in the status bar to see which setting was affected. Other valid settings still apply. For example, an unreadable timing log won’t reset the map view or saves folder.
 
-You can drag a save folder, `level.dat`, a dimension folder or its `region` directory from Explorer onto the editor. Dropping one or more `r.x.z.mca` files from the same `region` directory opens the containing map. With a world open, drop a single CSV to apply the current [selection mode](#select-and-filter-chunks).
+You can drag a save folder, `level.dat`, a dimension folder or its `region` directory from Explorer onto the map. Dropping one or more `r.x.z.mca` files from the same `region` directory opens the containing map. With a world open, drop a single CSV onto the map to apply the current [selection mode](#select-and-filter-chunks). Dropping it onto a **Selection** rule in **Edit rules** sets the draft path instead.
 
 To open a world with a saved selection, run this in PowerShell from the extracted folder.
 
@@ -189,7 +189,11 @@ In **Edit rules** and **Edit fields**, type a translated name or a filter or com
 
 **Edit rules** opens a visual version of the text filter. Choose a field, comparison and value. Select a condition or group, then use **+ AND**, **+ OR** or **NOT** to build a nested expression. Selecting AND or OR lets you switch the group operator. **Use filter** updates the query text. **Run filter** also starts a scan. **Cancel** leaves the previous text intact. To start over, clear the text before opening the editor. Text-only scripts starting with `Script:` stay in the text editor. Player paths, CSV selections and custom scripts are resolved when you run the filter.
 
-Open the save root and choose **PlayerLocation** or **PlayerSpawn** in the rule editor. Leave `@world` in the value box to search the current dimension. Join the two rules with **OR** to find both player positions and personal respawn points. Run the filter and check the highlighted chunks before expanding the selection. [Player folder options](cli.md) also work with older saves.
+Choose **Selection** in the rule editor to use a saved CSV as a condition. Click **Browse…** or drop the CSV onto the rule panel. Use `=` to match chunks in the file or `!=` to exclude them. The current map selection stays intact until you run the filter.
+
+For **PlayerLocation** or **PlayerSpawn**, use **@world** to search the current save and dimension. Join the rules with **OR** to find both player positions and personal respawn points. To search a different folder, click **Browse…** or drop the folder containing the players’ `.dat` files onto the rule panel. The editor keeps an explicit dimension or fills in the current one. Click the value to edit the full path and dimension, for example `D:\Backup\playerdata;-1`. See [player folder options](cli.md) for older saves.
+
+If you drop several items, the editor uses the first matching file or folder. It checks the path in the background. **Use filter** updates the query, **Run filter** reads the data and **Cancel** discards the draft.
 
 **Options → Export matches** writes the matching chunks to a new folder. **Save copy without matches** creates a new world with those chunks removed. Both commands respect the radius and **Search inside selection**. The dialog shows how many chunks match. Replace, Add and Subtract only affect selection changes. Direct outputs leave the map selection and its undo history alone. Press Esc during the scan to discard the result or cancel the folder dialog before writing.
 

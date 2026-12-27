@@ -257,6 +257,24 @@ impl Studio {
                         .then(|| self.panel_scroll(ScrollPanel::View).clone()),
                 ));
         } else {
+            field = field.on_click(
+                cx.listener(move |this, _, win, cx| this.act(Action::Edit(kind), win, cx)),
+            );
+            if kind == Field::RuleValue
+                && let Some(path) = self
+                    .builder
+                    .as_ref()
+                    .and_then(rule_builder::Builder::rule_path)
+            {
+                // Keep the filename visible. On focus the ordinary input
+                // restores the complete path, including any dimension.
+                let start = path.char_indices().rev().nth(159).map_or(0, |(i, _)| i);
+                let mut text = path[start..].replace(['\r', '\n', '\t'], " ");
+                if start != 0 {
+                    text.insert(0, '…');
+                }
+                return field.child(div().truncate().text_ellipsis_start().child(text));
+            }
             let end = value
                 .char_indices()
                 .nth(160)
@@ -274,11 +292,7 @@ impl Studio {
             } else if end < value.len() {
                 text.push('…');
             }
-            field = field
-                .on_click(
-                    cx.listener(move |this, _, win, cx| this.act(Action::Edit(kind), win, cx)),
-                )
-                .child(div().truncate().child(text));
+            field = field.child(div().truncate().child(text));
         }
         field
     }

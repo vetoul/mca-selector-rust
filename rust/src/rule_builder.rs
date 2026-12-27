@@ -5,6 +5,9 @@ use mca_selector::query::syntax::{FIELDS, Op, Rule};
 
 use status_picker::{Choice, Target};
 
+#[path = "rule_paths.rs"]
+mod paths;
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Pick {
     Replace,
@@ -23,6 +26,8 @@ pub(super) enum Edit {
     Pick(Pick),
     Back,
     Field(usize),
+    Browse,
+    CurrentWorld,
     Status(Choice),
     Compare(Op),
     Negate,
@@ -40,6 +45,7 @@ pub(super) struct Builder {
     root: Rule,
     path: Vec<Branch>,
     picker: Option<Pick>,
+    pending_path: Option<Rc<()>>,
 }
 
 // Move a subtree without cloning its child expressions or values.
@@ -83,6 +89,7 @@ impl Builder {
             root,
             path: Vec::new(),
             picker: None,
+            pending_path: None,
         })
     }
     fn rows(&self) -> Vec<(Vec<Branch>, &Rule)> {
@@ -117,6 +124,7 @@ impl Builder {
         value
     }
     pub(super) fn value_mut(&mut self) -> &mut String {
+        self.pending_path = None;
         let Rule::Check(_, _, value) = at_mut(&mut self.root, &self.path) else {
             unreachable!("only conditions have a text input")
         };
@@ -141,7 +149,11 @@ impl Builder {
     }
     fn edit(&mut self, command: Edit) -> anyhow::Result<()> {
         use anyhow::{Context as _, ensure};
+        self.pending_path = None;
         match command {
+            Edit::CurrentWorld if self.source_kind() == Some(paths::Kind::Players) => {
+                *self.value_mut() = "@world".into();
+            }
             Edit::Select(index) => {
                 let path = self
                     .rows()
@@ -272,6 +284,7 @@ impl Studio {
         match edit {
             Edit::Cancel => self.builder = None,
             Edit::Use | Edit::Run => {
+                anyhow::ensure!(builder.pending_path.is_none(), "{}", tr("Checking path…"));
                 if matches!(edit, Edit::Run) && self.busy {
                     anyhow::bail!("A job is already running");
                 }
@@ -316,7 +329,8 @@ impl Builder {
                     "{} {} {}",
                     field.name,
                     op.label(),
-                    value
+                    paths::Kind::for_field(field.name)
+                        .map_or(value.as_str(), |kind| kind.filename(value))
                         .chars()
                         .take(80)
                         .collect::<String>()
@@ -362,7 +376,9 @@ impl Builder {
             )
             .child(div().h(px(1.)).bg(rgb(EDGE)).my_1());
         match selected {
-            Rule::Check(field, op, _) => {
+            Rule::Check(field, op, value) => {
+                let source = self.source_kind();
+                let dimension = source.and_then(|kind| kind.parts(value).1);
                 controls = controls
                     .child(
                         row()
@@ -403,6 +419,19 @@ impl Builder {
                         row()
                             .flex_wrap()
                             .child(label("VALUE"))
+                            .when_some(dimension, |d, id| {
+                                d.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_right()
+                                        .text_size(px(12.))
+                                        .text_color(rgb(ACCENT))
+                                        .truncate()
+                                        .text_ellipsis_middle()
+                                        .child(id.chars().take(128).collect::<String>()),
+                                )
+                            })
                             .when(field.name == "Rectangle", |d| {
                                 d.child(div().flex_1()).child(label("X1;Z1;X2;Z2"))
                             })
@@ -416,6 +445,9 @@ impl Builder {
                             }),
                     )
                     .child(studio.entry(cx, Field::RuleValue));
+                if let Some(kind) = source {
+                    controls = controls.child(kind.controls(self, cx));
+                }
                 if let Some(value) = self.status_value() {
                     controls = controls.child(Target::Filter.controls(value, cx));
                 }
@@ -482,6 +514,15 @@ impl Builder {
             .bg(rgb(PANEL))
             .border_r_1()
             .border_color(rgb(EDGE))
+            .when(self.source_kind().is_some() && !studio.busy, |panel| {
+                panel
+                    .drag_over::<ExternalPaths>(|style, _, _, _| {
+                        style.bg(rgb(0x1e4648)).border_color(rgb(ACCENT))
+                    })
+                    .on_drop(cx.listener(|studio, files: &ExternalPaths, win, cx| {
+                        studio.choose_rule_path(Some(files.clone()), win, cx)
+                    }))
+            })
             .p_4()
             .child(panel)
             .into_any_element()
