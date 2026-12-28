@@ -3,7 +3,7 @@
 //! before the user answers the native prompt.
 use super::*;
 use mca_selector::changes::fields::{self, DuplicateField, InvalidAssignment, Problem};
-use mca_selector::query::syntax::{FIELDS, FilterInput};
+use mca_selector::query::syntax::{FIELDS, FieldSpec, FilterInput, Op, SyntaxProblem};
 use std::borrow::Cow;
 use std::cmp::Ordering;
 
@@ -56,6 +56,37 @@ fn assignment_hint(issue: &InvalidAssignment) -> String {
     format!("{} {}   ·   {hint}", tr("Field"), issue.index + 1)
 }
 
+fn operator_hint(field: &FieldSpec) -> String {
+    let choices = field
+        .operators
+        .iter()
+        .map(|op| op.label())
+        .collect::<Vec<_>>()
+        .join("  ");
+    format!(
+        "{}   ·   {}   ·   {choices}",
+        tr("Use one of these operators."),
+        field.name
+    )
+}
+
+fn value_hint(field: &FieldSpec, op: Op, hint: &str) -> String {
+    let example = match field.name {
+        "InhabitedTime" | "LastUpdate" => r#""1 minute""#,
+        "Timestamp" => r#""2025-01-31 12:30:00""#,
+        "Selection" => r#""selection.csv""#,
+        "Custom" => r#""return true""#,
+        _ => field.initial,
+    };
+    format!(
+        "{}   ·   {}   ·   {} {} {example}",
+        tr(hint),
+        tr("Example"),
+        field.name,
+        op.label()
+    )
+}
+
 fn filter_hint(problem: &FilterInput) -> String {
     match problem {
         FilterInput::Field(name) => match suggested_filter(name) {
@@ -63,33 +94,32 @@ fn filter_hint(problem: &FilterInput) -> String {
             None => tr("Check the filter name.").to_owned(),
         },
         FilterInput::Comparator(field, _) | FilterInput::Unsupported(field, _) => {
-            let choices = field
-                .operators
-                .iter()
-                .map(|op| op.label())
-                .collect::<Vec<_>>()
-                .join("  ");
-            format!(
-                "{}   ·   {}   ·   {choices}",
-                tr("Use one of these operators."),
-                field.name
-            )
+            operator_hint(field)
         }
-        FilterInput::Value(field, op) => {
-            let example = match field.name {
-                "InhabitedTime" | "LastUpdate" => r#""1 minute""#,
-                "Timestamp" => r#""2025-01-31 12:30:00""#,
-                _ => field.initial,
-            };
-            format!(
-                "{}   ·   {}   ·   {} {} {example}",
-                tr("Invalid value"),
-                tr("Example"),
-                field.name,
-                op.label()
-            )
-        }
+        FilterInput::Value(field, op) => value_hint(field, *op, "Invalid value"),
     }
+}
+
+fn syntax_hint(problem: &SyntaxProblem) -> String {
+    let key = match problem {
+        SyntaxProblem::MissingOperator(field) => return operator_hint(field),
+        SyntaxProblem::MissingValue(field, op) | SyntaxProblem::ReservedValue(field, op) => {
+            // An incomplete predicate has not reached operator validation yet.
+            if !field.operators.contains(op) {
+                return operator_hint(field);
+            }
+            return value_hint(field, *op, "Enter a value after the filter comparison");
+        }
+        SyntaxProblem::Incomplete => "incomplete filter",
+        SyntaxProblem::Parenthesis => "expected closing parenthesis",
+        SyntaxProblem::Quote => "unterminated quote",
+        SyntaxProblem::Length => "Shorten the filter or split it into steps.",
+        SyntaxProblem::Depth => "Use fewer nested conditions.",
+        SyntaxProblem::Trailing => "Join conditions with AND or OR, or remove the extra text.",
+        SyntaxProblem::Script => "Edit scripts in text mode.",
+        SyntaxProblem::Representation => "Check quotes and backslashes in the value.",
+    };
+    tr(key).to_owned()
 }
 
 /// Only decorate known validation failures. Raw paths, scripts and nested OS
@@ -141,6 +171,15 @@ pub(super) fn job_error(error: &anyhow::Error) -> String {
             Duplicate(_) => "Rename the tag before moving it. That name is already in use.",
         };
         return format!("{}\n{error:#}", tr(hint));
+    }
+    if let Some(problem) = error.downcast_ref::<SyntaxProblem>() {
+        let hint = syntax_hint(problem);
+        let details = format!("{error:#}");
+        return if hint == details {
+            details
+        } else {
+            format!("{hint}\n{details}")
+        };
     }
     if let Some(problem) = error.downcast_ref::<FilterInput>() {
         return format!("{}\n{error:#}", filter_hint(problem));
@@ -439,6 +478,86 @@ mod tests {
     }
 
     #[test]
+    fn structural_hints_keep_context_and_never_translate_arbitrary_errors() {
+        use mca_selector::query::syntax::Rule;
+        let long = "xPos = 0 OR ".repeat(129);
+        let deep = format!("{}xPos = 0", "NOT ".repeat(128));
+        let cases = [
+            ("Script: true", "Edit scripts in text mode."),
+            ("xPos=0 AND", "incomplete filter"),
+            ("Status = \"full", "unterminated quote"),
+            ("(xPos=1", "expected closing parenthesis"),
+            (
+                "xPos=1 yPos=2",
+                "Join conditions with AND or OR, or remove the extra text.",
+            ),
+            (&long, "Shorten the filter or split it into steps."),
+            (&deep, "Use fewer nested conditions."),
+        ];
+        for (source, key) in cases {
+            let err = Rule::parse(source).unwrap_err().context("draft α");
+            let raw = format!("{err:#}");
+            for (index, language) in crate::language::LANGUAGES.iter().enumerate() {
+                ui_language::set(index);
+                let hint = tr(key);
+                assert_eq!(hint == key, index == 0, "{}", language.code);
+                assert_eq!(job_error(&err), format!("{hint}\n{raw}"));
+                assert_eq!(job_error(&anyhow::Error::msg(raw.clone())), raw);
+                if source == "xPos=1 yPos=2" {
+                    assert!(hint.contains("AND") && hint.contains("OR"));
+                }
+            }
+        }
+        ui_language::set(0);
+        let err = Rule::parse("(xPos=1").unwrap_err();
+        assert_eq!(job_error(&err), "expected closing parenthesis");
+    }
+
+    #[test]
+    fn incomplete_predicates_show_accepted_operators_and_examples_without_opening_files() {
+        use mca_selector::query::syntax::Rule;
+        for (index, language) in crate::language::LANGUAGES.iter().enumerate() {
+            ui_language::set(index);
+            for (source, expected) in [
+                ("Circle", "Circle   ·   contains  !contains"),
+                ("Circle <", "Circle   ·   contains  !contains"),
+                ("Selection", "Selection   ·   =  !="),
+            ] {
+                let err = Rule::parse(source).unwrap_err();
+                let hint = tr("Use one of these operators.");
+                assert_eq!(
+                    job_error(&err),
+                    format!("{hint}   ·   {expected}\nincomplete filter")
+                );
+            }
+            for field in FIELDS {
+                for &op in field.operators {
+                    let prefix = format!("{} {}", field.name, op.label());
+                    for suffix in ["", " AND"] {
+                        let err = Rule::parse(&format!("{prefix}{suffix}")).unwrap_err();
+                        let text = job_error(&err);
+                        let (hint, details) = text.split_once('\n').unwrap();
+                        assert_eq!(details, err.to_string());
+                        let key = "Enter a value after the filter comparison";
+                        assert_eq!(tr(key) == key, index == 0, "{}", language.code);
+                        assert!(hint.starts_with(tr(key)));
+                        let sample = hint.rsplit("   ·   ").next().unwrap();
+                        assert!(sample.starts_with(&prefix));
+                        let Rule::Check(parsed, actual, value) =
+                            Rule::parse(sample).unwrap_or_else(|e| panic!("{sample}: {e}"))
+                        else {
+                            panic!("expected a single example for {}", field.name);
+                        };
+                        assert_eq!((parsed, actual), (field, op));
+                        assert!(!value.is_empty());
+                    }
+                }
+            }
+        }
+        ui_language::set(0);
+    }
+
+    #[test]
     fn localized_filter_hints_keep_parser_details_and_use_valid_examples() -> anyhow::Result<()> {
         use mca_selector::query::Query;
         assert_eq!(suggested_filter("inhabietdTIME"), Some("InhabitedTime"));
@@ -511,11 +630,30 @@ mod tests {
                 "Status = \"full",
             ] {
                 let error = Query::parse(source).err().unwrap();
-                let key = job_error(&error);
+                let display = job_error(&error);
                 if source.contains(',') {
-                    assert!(tr(&key).contains("Status != full AND Status != empty"));
+                    assert!(tr(&display).contains("Status != full AND Status != empty"));
+                    assert_eq!(
+                        tr(&display) == display,
+                        index == 0,
+                        "{} {display}",
+                        lang.code
+                    );
+                    continue;
                 }
-                assert_eq!(tr(&key) == key, index == 0, "{} {key}", lang.code);
+                let raw = error.to_string();
+                let hint = display.lines().next().unwrap();
+                let key = if source.starts_with("Status !=") {
+                    assert!(hint.ends_with("Status != full"));
+                    "Enter a value after the filter comparison"
+                } else {
+                    raw.as_str()
+                };
+                assert!(hint.starts_with(tr(key)));
+                assert_eq!(tr(key) == key, index == 0, "{} {key}", lang.code);
+                if hint != raw {
+                    assert_eq!(display, format!("{hint}\n{raw}"));
+                }
             }
             let error = Query::parse("Status != minecraft:ful").err().unwrap();
             let display = job_error(&error);

@@ -184,11 +184,44 @@ fn compact_rule_queries_in_every_language() -> anyhow::Result<()> {
                             == Some("xPos = 0\nAND (zPos = 1\nOR yPos = 2)")
                     );
                     let editor = win.render_to_image()?;
-                    view.update(cx, |s, cx| {
-                        s.replace_text_in_range(None, "xPos >= 3\nAND !(zPos = 0", win, cx)
-                    });
-                    click(&view, 1, win, cx)?;
-                    ensure!(view.read(cx).error && draft(view.read(cx)).root.source()? == QUERY);
+                    // Each rejected draft must keep the caret and the unapplied tree.
+                    for (text, key, detail, frame) in [
+                        (
+                            "xPos",
+                            "Use one of these operators.",
+                            "xPos   ·   =  !=  <  <=  >  >=",
+                            "operators",
+                        ),
+                        (
+                            " >= ",
+                            "Enter a value after the filter comparison",
+                            "xPos >= 0",
+                            "example",
+                        ),
+                        (
+                            "3\nAND !(zPos = 0",
+                            "expected closing parenthesis",
+                            "",
+                            "parenthesis",
+                        ),
+                    ] {
+                        view.update(cx, |s, cx| s.replace_text_in_range(None, text, win, cx));
+                        click(&view, 1, win, cx)?;
+                        let s = view.read(cx);
+                        ensure!(s.error && draft(s).root.source()? == QUERY);
+                        let message = s.status.lines().next().unwrap_or_default();
+                        ensure!(
+                            message.starts_with(tr(key)) && message.ends_with(detail),
+                            "{} {frame} {}",
+                            lang.code,
+                            s.status
+                        );
+                        if let Some(dir) = &output {
+                            win.draw(cx).clear(cx);
+                            win.render_to_image()?
+                                .save(dir.join(format!("{frame}-{}.png", lang.code)))?;
+                        }
+                    }
                     view.update(cx, |s, cx| s.replace_text_in_range(None, ")", win, cx));
                     click(&view, 1, win, cx)?;
                     let expected = "xPos >= 3 AND !(zPos = 0)";

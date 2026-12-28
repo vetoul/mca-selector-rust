@@ -183,7 +183,7 @@ If part of a filter can skip terrain or entity data, the editor only reuses the 
 
 In **Edit rules**, choose **Status** and use **Choose status** to pick one of 25 generation stages. New status rules start with `=`. Turn on **Exact name** to match only the displayed spelling. The **minecraft:** button adds or removes that prefix without changing the stage. For a custom stage, enter a name such as `mod:phase` or a single-quoted literal such as `'legacy'`. To exclude two stages, join two `!=` rules with **AND**. **Esc** closes the stage list without changing the rule.
 
-If a filter fails, check the status bar. A misspelled field can show a suggested name. An invalid comparison lists the operators that field accepts. For time, compression, circle and rectangle values, the editor shows an example using your comparison. Open **Details** for the original error. Suggestions leave the query unchanged.
+If a filter fails, check the status bar. A misspelled field can show a suggested name. A missing or invalid comparison lists the operators that field accepts. If you enter `xPos >=` without a value, the editor shows `xPos >= 0` as an example. If two conditions run together, join them with `AND` or `OR`. Open **Details** for the original error. Suggestions leave the query unchanged.
 
 In **Edit rules** and **Edit fields**, type a translated name or a filter or command identifier in **Find field**. For example, `last up` finds `LastUpdate`, and `#Entities` finds the entity count. Click a result or use **↑** and **↓**, then **Enter**. When replacing a condition, the current field starts highlighted. **Esc** clears the search. With an empty search, **Esc** goes back. Choosing a field only changes the draft.
 

@@ -91,6 +91,42 @@ impl std::fmt::Display for FilterInput {
 }
 impl std::error::Error for FilterInput {}
 
+/// Structural failures retain their precise CLI message. Desktop callers can
+/// distinguish incomplete input from a file or script with the same error text.
+#[derive(Debug)]
+pub enum SyntaxProblem {
+    Script,
+    Trailing,
+    Representation,
+    Quote,
+    Length,
+    Depth,
+    Parenthesis,
+    Incomplete,
+    MissingOperator(&'static FieldSpec),
+    MissingValue(&'static FieldSpec, Op),
+    ReservedValue(&'static FieldSpec, Op),
+}
+
+impl std::fmt::Display for SyntaxProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Script => "Use text mode to edit a script",
+            Self::Trailing => "unexpected trailing query text",
+            Self::Representation => "Value cannot be represented in query syntax",
+            Self::Quote => "unterminated quote",
+            Self::Length => "query too long",
+            Self::Depth => "filter nesting is too deep",
+            Self::Parenthesis => "expected closing parenthesis",
+            Self::Incomplete | Self::MissingOperator(_) | Self::MissingValue(..) => {
+                "incomplete filter"
+            }
+            Self::ReservedValue(..) => "Enter a value after the filter comparison",
+        })
+    }
+}
+impl std::error::Error for SyntaxProblem {}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rule {
     And(Box<Rule>, Box<Rule>),
@@ -145,16 +181,13 @@ impl Rule {
     pub fn parse(source: &str) -> Result<Self> {
         ensure!(
             !source.trim_start().starts_with("Script:"),
-            "Use text mode to edit a script"
+            SyntaxProblem::Script
         );
         let mut parser = Parser {
             words: tokenize(source)?.into_iter().peekable(),
         };
         let rule = parser.expr(0, 0)?;
-        ensure!(
-            parser.words.next().is_none(),
-            "unexpected trailing query text"
-        );
+        ensure!(parser.words.next().is_none(), SyntaxProblem::Trailing);
         Ok(rule)
     }
 
@@ -172,10 +205,7 @@ impl Rule {
     fn checked_source(&self, layout: Layout) -> Result<String> {
         let mut text = String::new();
         self.write(&mut text, 0, layout);
-        ensure!(
-            Self::parse(&text)? == *self,
-            "Value cannot be represented in query syntax"
-        );
+        ensure!(Self::parse(&text)? == *self, SyntaxProblem::Representation);
         Ok(text)
     }
 
@@ -261,7 +291,7 @@ impl Token {
         !self.quoted && self.text.eq_ignore_ascii_case(word)
     }
 
-    fn value(self, field: &FieldSpec) -> Result<String> {
+    fn value(self, field: &'static FieldSpec, op: Op) -> Result<String> {
         // The rule editor puts double quotes around name lists. Check their
         // individual entries too. Explicit single quotes preserve literal names.
         let missing = if matches!(
@@ -272,7 +302,7 @@ impl Token {
         } else {
             !self.quoted && reserved(&self.text)
         };
-        ensure!(!missing, "Enter a value after the filter comparison");
+        ensure!(!missing, SyntaxProblem::ReservedValue(field, op));
         Ok(self.text)
     }
 }
@@ -299,7 +329,7 @@ fn tokenize(s: &str) -> Result<Vec<Token>> {
                     Some('"') => break,
                     Some('\\') if p.peek() == Some(&'"') => token.push(p.next().unwrap()),
                     Some(c) => token.push(c),
-                    None => bail!("unterminated quote"),
+                    None => bail!(SyntaxProblem::Quote),
                 }
             }
         } else {
@@ -319,7 +349,7 @@ fn tokenize(s: &str) -> Result<Vec<Token>> {
             text: token,
             quoted: c == '"',
         });
-        ensure!(tokens.len() <= 512, "query too long");
+        ensure!(tokens.len() <= 512, SyntaxProblem::Length);
     }
     Ok(tokens)
 }
@@ -328,8 +358,8 @@ struct Parser {
     words: std::iter::Peekable<std::vec::IntoIter<Token>>,
 }
 impl Parser {
-    fn take(&mut self) -> Result<Token> {
-        self.words.next().context("incomplete filter")
+    fn take(&mut self, missing: SyntaxProblem) -> Result<Token> {
+        self.words.next().context(missing)
     }
     fn eat(&mut self, s: &str) -> bool {
         if self.words.peek().is_some_and(|t| t.is(s)) {
@@ -340,12 +370,12 @@ impl Parser {
         }
     }
     fn expr(&mut self, min: u8, depth: u8) -> Result<Rule> {
-        ensure!(depth < 128, "filter nesting is too deep");
+        ensure!(depth < 128, SyntaxProblem::Depth);
         let mut left = if self.eat("!") || self.eat("not") {
             Rule::Not(Box::new(self.expr(3, depth + 1)?))
         } else if self.eat("(") {
             let e = self.expr(0, depth + 1)?;
-            ensure!(self.eat(")"), "expected closing parenthesis");
+            ensure!(self.eat(")"), SyntaxProblem::Parenthesis);
             e
         } else {
             self.predicate()?
@@ -362,12 +392,12 @@ impl Parser {
         Ok(left)
     }
     fn predicate(&mut self) -> Result<Rule> {
-        let name = self.take()?.text;
+        let name = self.take(SyntaxProblem::Incomplete)?.text;
         let field = FIELDS
             .iter()
             .find(|field| field.name.eq_ignore_ascii_case(&name))
             .ok_or(FilterInput::Field(name))?;
-        let comparator = self.take()?.text;
+        let comparator = self.take(SyntaxProblem::MissingOperator(field))?.text;
         let op = Op::parse(&comparator).ok_or(FilterInput::Comparator(field, comparator))?;
         // Earlier Rust previews used the set operators for CSV masks. Keep
         // loading those queries, and emit the original editor's syntax.
@@ -376,7 +406,9 @@ impl Parser {
             ("Selection", Op::None) => Op::Ne,
             _ => op,
         };
-        let value = self.take()?.value(field)?;
+        let value = self
+            .take(SyntaxProblem::MissingValue(field, op))?
+            .value(field, op)?;
         ensure!(
             field.operators.contains(&op),
             FilterInput::Unsupported(field, op)
@@ -407,6 +439,30 @@ mod tests {
         ] {
             let err = Query::parse(source).err().expect("invalid filter");
             assert!(err.is::<FilterInput>(), "{source}");
+            assert_eq!(format!("{err:#}"), expected);
+        }
+    }
+
+    #[test]
+    fn structural_errors_retain_the_cli_diagnostic_and_exact_limits() {
+        let limit = format!("NOT {}", vec!["xPos=0"; 128].join(" AND "));
+        assert!(Rule::parse(&limit).is_ok()); // 512 tokens
+        let deep = format!("{}xPos=0", "! ".repeat(127));
+        assert!(Rule::parse(&deep).is_ok());
+        for (source, expected) in [
+            ("Script: x", "Use text mode to edit a script"),
+            ("xPos=0 zPos=2", "unexpected trailing query text"),
+            ("xPos=0 OR", "incomplete filter"),
+            ("xPos", "incomplete filter"),
+            ("xPos <", "incomplete filter"),
+            ("xPos < AND", "Enter a value after the filter comparison"),
+            ("(xPos = 0", "expected closing parenthesis"),
+            ("Biome = \"plains", "unterminated quote"),
+            (&format!("{limit} )"), "query too long"),
+            (&format!("! {deep}"), "filter nesting is too deep"),
+        ] {
+            let err = Rule::parse(source).unwrap_err();
+            assert!(err.is::<SyntaxProblem>(), "{source}");
             assert_eq!(format!("{err:#}"), expected);
         }
     }

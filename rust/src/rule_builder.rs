@@ -225,7 +225,8 @@ impl Builder {
                 if pick != Pick::Replace {
                     ensure!(
                         self.path.len() < 125 && self.rows().len() < 254,
-                        "Filter is too complex"
+                        "{}",
+                        tr("Shorten the filter or split it into steps.")
                     );
                 }
                 let node = at_mut(&mut self.root, &self.path);
@@ -264,7 +265,8 @@ impl Builder {
                 let node = at_mut(&mut self.root, &self.path);
                 ensure!(
                     !full || matches!(node, Rule::Not(_)),
-                    "Filter is too complex"
+                    "{}",
+                    tr("Shorten the filter or split it into steps.")
                 );
                 *node = match take_node(node) {
                     Rule::Not(inner) => *inner,
