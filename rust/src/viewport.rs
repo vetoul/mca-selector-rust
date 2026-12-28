@@ -284,25 +284,18 @@ impl Rect {
                 };
                 Some((r, paint))
             });
-        if self.whole && base.regions.is_empty() {
-            // The first overview drag can cover the entire world. Keep the
-            // previous empty state for undo instead of a second set of masks.
-            if self.add == base.inverted {
+        if self.whole {
+            let n = base.regions.len();
+            if n == 0 && self.add == base.inverted {
                 return None;
             }
-            let next = Selection {
-                inverted: base.inverted,
-                regions: regions.collect(),
-            };
-            return (!next.regions.is_empty()).then(|| SelectionEdit::Replace(Arc::new(next)));
-        }
-        if self.whole && self.add == base.inverted {
             let area = (i64::from(x1 >> 5) - i64::from(x0 >> 5) + 1)
                 * (i64::from(z1 >> 5) - i64::from(z0 >> 5) + 1);
-            let n = base.regions.len();
-            // Avoid scanning a large selection to erase a small rectangle.
-            if area >= n.div_ceil(2) as i64 && world.regions.len() <= n.saturating_mul(4) {
-                return SelectionEdit::erase_regions(base, regions);
+            // Avoid scanning a large selection to paint a small rectangle.
+            if n == 0
+                || (area >= n.div_ceil(2) as i64 && world.regions.len() <= n.saturating_mul(4))
+            {
+                return SelectionEdit::sweep(base, self.add, regions);
             }
         }
         SelectionEdit::paint(base, self.add, regions)

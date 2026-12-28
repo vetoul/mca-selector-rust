@@ -28,6 +28,8 @@ Add `--live` to include the anonymous GitHub update check. Without it the report
 
 For the zoomed-out desktop map, run `cargo test --release --locked --bin mca-selector viewport::coverage::` to compare every pixel and region count with the original Rust renderer. The cases cover clipped borders, overlapping markers, inverted selections, live brush strokes, cancellation, world changes and views larger than the 1.5 MiB marker cache. Use `--only compare_overview_frames --only coverage_cost` with the optional runner for CPU timings. These tests exclude texture uploads and window painting.
 
+Run `cargo test --release --locked --bin mca-selector viewport::selection_edit::` for drag, undo and redo checks across region gaps, inverted CSVs and world reloads. Use `--only time_selection_history` with the optional runner to time 20 wide drags followed by 20 undos and 20 redos on 65,536 synthetic regions. It validates every selected mask and the live chunk count after each step, outside the timed sections.
+
 To compare command names and translation exports with Java, set `$checkout` to the [2.9 source tree](https://github.com/Querz/mcaselector/tree/88884a9b41dc834189eb90a872388fb226d77985). Run the following on Windows with the generated NTFS fixture above.
 
 ```powershell

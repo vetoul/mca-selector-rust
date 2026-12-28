@@ -3,11 +3,15 @@
 use super::{Mask, Region, Selection, World};
 use std::sync::Arc;
 
+#[path = "selection_runs.rs"]
+mod runs;
+use runs::Changes;
+
 pub enum SelectionEdit {
     Replace(Arc<Selection>),
     Invert,
     InvertRegions(Vec<Region>),
-    Toggle(Vec<(Region, Mask)>),
+    Toggle(Changes),
 }
 
 impl SelectionEdit {
@@ -16,38 +20,34 @@ impl SelectionEdit {
         add: bool,
         regions: impl Iterator<Item = (Region, Mask)>,
     ) -> Option<Self> {
-        let mut changes = Vec::new();
+        let mut changes = Changes::default();
         for (r, paint) in regions {
             let current = base.mask(r);
             let changed = paint.intersect(if add { current.inverted() } else { current });
-            if !changed.is_empty() {
-                changes.push((r, changed));
-            }
+            changes.push(r, changed);
         }
-        (!changes.is_empty()).then_some(Self::Toggle(changes))
+        (changes.len() != 0).then_some(Self::Toggle(changes))
     }
 
-    // For a large region erase, keep the remaining selection. Both sets are
-    // ordered, so a single merge also preserves CSV entries outside the world.
-    pub(super) fn erase_regions(
+    /// Region drags set all slots, including empty ones. Both the drag and
+    /// the raw CSV exceptions are ordered, so a sweep needs no tree lookups.
+    pub(super) fn sweep(
         base: &Selection,
+        add: bool,
         regions: impl Iterator<Item = (Region, Mask)>,
     ) -> Option<Self> {
-        let mut removing = regions.map(|(r, _)| r).peekable();
-        let kept = base
-            .regions
-            .iter()
-            .filter_map(|(&r, &mask)| {
-                while removing.next_if(|key| *key < r).is_some() {}
-                (removing.peek() != Some(&r)).then_some((r, mask))
-            })
-            .collect::<std::collections::BTreeMap<_, _>>();
-        (kept.len() != base.regions.len()).then(|| {
-            Self::Replace(Arc::new(Selection {
-                regions: kept,
-                inverted: base.inverted,
-            }))
-        })
+        let mut old = base.regions.iter().peekable();
+        let fill = add != base.inverted;
+        let mut changes = Changes::default();
+        for (r, _) in regions {
+            while old.next_if(|(key, _)| **key < r).is_some() {}
+            if let Some((_, &mask)) = old.next_if(|(key, _)| **key == r) {
+                changes.push(r, if fill { mask.inverted() } else { mask });
+            } else if fill {
+                changes.push_full(r);
+            }
+        }
+        (changes.len() != 0).then_some(Self::Toggle(changes))
     }
 
     /// Apply or undo this edit. Counts use the live region masks because
@@ -82,13 +82,20 @@ impl SelectionEdit {
                     .extend(missing.into_iter().map(|r| (r, Mask::FULL)));
                 *count = world.map_or(0, |w| w.count_selected(selected));
             }
+            Self::Toggle(changes)
+                // Preserve cheap in-place edits for small strokes and sparse drags.
+                if changes.len() >= 256 && changes.len() >= selection.regions.len().div_ceil(3) =>
+            {
+                *selection = Arc::new(changes.merged(selection));
+                *count = world.map_or(0, |w| w.count_selected(selection));
+            }
             Self::Toggle(changes) => {
                 // Keep job snapshots immutable and invalidate weak overview
                 // and field preview caches even with a single strong owner.
                 let selected = Arc::make_mut(selection);
-                for &(r, bits) in changes.iter() {
+                for (r, bits) in changes.iter() {
                     let before = selected.mask(r);
-                    let after = Mask(std::array::from_fn(|i| before.0[i] ^ bits.0[i]));
+                    let after = runs::xor(&before, bits);
                     if let Some(present) = world.and_then(|w| w.regions.get(&r)) {
                         *count -= u64::from(before.intersect(*present).len());
                         *count += u64::from(after.intersect(*present).len());
@@ -101,13 +108,17 @@ impl SelectionEdit {
 }
 
 #[cfg(test)]
+#[path = "selection_history_tests.rs"]
+mod history_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::viewport::Rect;
 
     impl Rect {
         // Previous drag implementation as an independent scalar reference.
-        fn scalar(self, selection: &mut Selection, world: &World) {
+        pub(super) fn scalar(self, selection: &mut Selection, world: &World) {
             let (x0, z0, x1, z1) = self.bounds();
             for (&r, present) in world
                 .regions
@@ -138,7 +149,7 @@ mod tests {
             }
         }
     }
-    fn world(side: i32) -> World {
+    pub(super) fn world(side: i32) -> World {
         World {
             base: Default::default(),
             root: Default::default(),
@@ -238,7 +249,7 @@ mod tests {
             let mut selected = Arc::new(original.clone());
             let mut count = w.count_selected(&original);
             let mut edit = drag.finish(&original, &w).unwrap();
-            assert!(matches!(edit, SelectionEdit::Replace(_)));
+            assert!(matches!(edit, SelectionEdit::Toggle(_)));
             edit.swap(&mut selected, &mut count, Some(&w));
             assert_eq!(*selected, expected);
             assert_eq!(count, w.count_selected(&selected));
