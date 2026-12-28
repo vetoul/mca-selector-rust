@@ -47,7 +47,7 @@ impl Default for Display {
     }
 }
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -85,6 +85,8 @@ pub struct Tiles {
     prefix: String,
     key: String,
     display: Display,
+    // Only populated by batch jobs. Interactive callers own their pixels.
+    scratch: Vec<u8>,
 }
 
 pub(crate) use crate::world::fingerprint;
@@ -198,6 +200,7 @@ impl Tiles {
             key,
             prefix,
             display,
+            scratch: Vec::new(),
         })
     }
     /// Budget at most four parallel decoders and reuse one connection per worker.
@@ -232,17 +235,16 @@ impl Tiles {
             return Ok(0);
         }
         // Establish WAL before multiple workers connect to a fresh database.
-        let first = Self::open_world(world, db, display)?;
+        let mut first = Self::open_world(world, db, display)?;
         let writes = Mutex::new(());
-        let render = |cache: &Self, region| -> Result<()> {
-            progress.check()?;
-            cache.tile_at(region, 1, None, Some(&writes), || progress.cancelled())?;
+        let render = |cache: &mut Self, region| -> Result<()> {
+            cache.load_batch(region, 1, progress, &writes)?;
             progress.prepared();
             Ok(())
         };
         if regions.len() == 1 || rayon::current_num_threads() == 1 {
             for &region in &regions {
-                render(&first, region)?;
+                render(&mut first, region)?;
             }
         } else {
             for_each_region(&regions, || Self::open_world(world, db, display), render)?;
@@ -309,9 +311,10 @@ impl Tiles {
         mut preview: Option<&mut Preview<'_>>,
     ) -> Result<Rendered> {
         let progress = preview.as_ref().map(|p| &p.session.progress);
-        let mut pixels = self.tile_at(r, stride, preview.as_deref_mut(), None, || {
-            progress.is_some_and(Progress::cancelled)
-        })?;
+        let mut pixels =
+            self.tile_at(r, stride, preview.as_deref_mut(), None, Vec::new(), || {
+                progress.is_some_and(Progress::cancelled)
+            })?;
         let values = if let Some(overlay) = overlay {
             let allowed = preview
                 .as_ref()
@@ -347,22 +350,33 @@ impl Tiles {
         };
         Ok(Rendered { pixels, values })
     }
+    fn load_batch(
+        &mut self,
+        r: Region,
+        stride: usize,
+        progress: &WriteProgress,
+        writes: &Mutex<()>,
+    ) -> Result<()> {
+        progress.check()?;
+        let pixels = std::mem::take(&mut self.scratch);
+        self.scratch = self.tile_at(r, stride, None, Some(writes), pixels, || {
+            progress.cancelled()
+        })?;
+        progress.check()
+    }
+
     /// Export needs only the selected overlays. In particular, never
     /// evaluate a user script on an unselected chunk just to crop it out.
     pub(crate) fn export_tile(
-        &self,
+        &mut self,
         r: Region,
         mask: &crate::selection::Mask,
         scale: PngScale,
         overlay: Option<&Overlay>,
         progress: &WriteProgress,
         writes: &Mutex<()>,
-    ) -> Result<Vec<u8>> {
-        progress.check()?;
-        let mut pixels = self.tile_at(r, scale.blocks(), None, Some(writes), || {
-            progress.cancelled()
-        })?;
-        progress.check()?;
+    ) -> Result<&[u8]> {
+        self.load_batch(r, scale.blocks(), progress, writes)?;
         if let Some(overlay) = overlay {
             let samples = overlay.export_samples(mask, scale.blocks());
             let scope = crate::overlay::Scope {
@@ -377,13 +391,13 @@ impl Tiles {
                 scope,
                 preview: false,
             };
-            overlay.paint_selection(&mut pixels, &values, mask, tile, scale.blocks())?;
+            overlay.paint_selection(&mut self.scratch, &values, mask, tile, scale.blocks())?;
         }
-        Ok(pixels)
+        Ok(&self.scratch)
     }
 
     pub fn tile(&self, r: Region) -> Result<Vec<u8>> {
-        self.tile_at(r, 1, None, None, || false)
+        self.tile_at(r, 1, None, None, Vec::new(), || false)
     }
     fn tile_at(
         &self,
@@ -391,6 +405,7 @@ impl Tiles {
         stride: usize,
         mut preview: Option<&mut Preview<'_>>,
         writes: Option<&Mutex<()>>,
+        mut buffer: Vec<u8>,
         cancelled: impl Fn() -> bool,
     ) -> Result<Vec<u8>> {
         ensure!(
@@ -415,23 +430,38 @@ impl Tiles {
         } else {
             "SELECT stamp,data FROM tiles WHERE world=?1 AND x=?2 AND z=?3"
         };
-        let row: Option<(String, Vec<u8>)> = self
-            .db
-            .prepare_cached(lookup)?
-            .query_row(params![key, r.0, r.1], |row| Ok((row.get(0)?, row.get(1)?)))
-            .optional()?;
-        if let Some((saved, data)) = row
+        // Borrow the compressed bytes while the SQLite row is live. Release
+        // the read transaction before checking external files or rendering.
+        let saved = {
+            let mut statement = self.db.prepare_cached(lookup)?;
+            let mut rows = statement.query(params![key, r.0, r.1])?;
+            if let Some(row) = rows.next()?
+                && let Ok(saved) = row.get_ref(0)?.as_str()
+                && saved.split('|').next() == Some(stamp.as_str())
+                && let Ok(data) = row.get_ref(1)?.as_blob()
+            {
+                buffer.resize(bytes, 0);
+                match lz4_flex::block::decompress_into(data, &mut buffer) {
+                    Ok(n) if n == bytes => Some(saved.to_owned()),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(saved) = saved
             // If a previously cached external payload disappeared, reread the
             // region so the preview can identify its slot. Exports stay strict.
             && matches_stamp(&saved, &stamp, &path, r).unwrap_or(false)
-            && let Ok(pixels) = lz4_flex::block::decompress(&data, bytes)
-            && pixels.len() == bytes
         {
             if let Some(p) = preview {
                 p.stamp = Some(saved);
             }
-            return Ok(pixels);
+            return Ok(buffer);
         }
+        // A miss renders into a new image. Don't keep the previous tile
+        // alive, including any partially decoded bytes from a bad cache row.
+        drop(buffer);
         let mut stamp = stamp;
         let slot = preview
             .as_ref()
@@ -656,6 +686,90 @@ mod tests {
     use std::cell::Cell;
 
     #[test]
+    fn cached_batches_reuse_pixels_across_regions_and_scales() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("world");
+        let regions = root.join("region");
+        fs::create_dir_all(&regions)?;
+        let positions = [Region(-1, 0), Region(0, 1)];
+        for (r, index) in positions.into_iter().zip([0, 1023]) {
+            let (x, z) = r.chunk(index);
+            let mut writer = crate::region::Writer::create(&regions.join(r.name()))?;
+            writer.push(index, 1, &crate::fixture::chunk(x, z, true)?)?;
+            writer.finish()?;
+        }
+        let mut tiles = Tiles::open(&root, &tmp.path().join("cache"), Display::default())?;
+        let progress = WriteProgress::default();
+        let writes = Mutex::new(());
+        let mut expected = vec![];
+        for scale in PngScale::ALL {
+            for r in positions {
+                let image = tiles.render_at(r, None, scale.blocks())?;
+                expected.push((scale, r, image.pixels));
+            }
+        }
+        assert_ne!(expected[0].2, expected[1].2);
+        // Reject a fallback render even if the allocator returns the same address.
+        tiles.db.execute_batch(
+            "CREATE TRIGGER cold BEFORE INSERT ON tiles BEGIN SELECT RAISE(ABORT,'miss'); END;
+             CREATE TRIGGER coarse BEFORE INSERT ON previews BEGIN SELECT RAISE(ABORT,'miss'); END;",
+        )?;
+        tiles.scratch = vec![0; BYTES];
+        let storage = tiles.scratch.as_ptr();
+        for (scale, region, expected) in expected.iter().chain(expected.iter().rev()) {
+            // A real export can paint an overlay into the worker's buffer.
+            tiles.scratch.fill(0x5a);
+            let actual =
+                tiles.export_tile(*region, &Mask::FULL, *scale, None, &progress, &writes)?;
+            assert_eq!(storage, actual.as_ptr());
+            assert_eq!(expected.as_slice(), actual);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stale_or_incomplete_cache_reads_are_repaired_before_reuse() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("world");
+        crate::fixture::generate(&root, 1, false)?;
+        let mut tiles = Tiles::open(&root, &tmp.path().join("cache"), Display::default())?;
+        let r = Region(0, 0);
+        let progress = WriteProgress::default();
+        let writes = Mutex::new(());
+        let stamp = fingerprint(&root.join("region").join(r.name()))?;
+        for (stride, table) in [(1, "tiles"), (16, "previews")] {
+            let expected = tiles.render_at(r, None, stride)?.pixels;
+            let len = expected.len();
+            let poison = lz4_flex::block::compress(&vec![99; len]);
+            for (saved, bytes) in [
+                (stamp.clone(), vec![0xff]),
+                (stamp.clone(), lz4_flex::block::compress(&vec![5; len - 1])),
+                (stamp.clone(), lz4_flex::block::compress(&vec![6; len + 1])),
+                (format!("{stamp}|0=missing"), poison.clone()),
+                ("stale".to_string(), poison),
+            ] {
+                let n = tiles.db.execute(
+                    &format!("UPDATE {table} SET stamp=?1,data=?2"),
+                    params![saved, bytes],
+                )?;
+                assert_eq!(n, 1);
+                tiles.scratch.fill(17);
+                tiles.load_batch(r, stride, &progress, &writes)?;
+                assert_eq!(tiles.scratch, expected);
+                let (repaired, data): (String, Vec<u8>) =
+                    tiles
+                        .db
+                        .query_row(&format!("SELECT stamp,data FROM {table}"), [], |row| {
+                            Ok((row.get(0)?, row.get(1)?))
+                        })?;
+                assert_eq!(repaired, stamp);
+                assert_eq!(lz4_flex::block::decompress(&data, len)?, expected);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn cancelled_batch_does_not_publish_after_waiting_for_the_writer() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let root = tmp.path().join("world");
@@ -668,7 +782,7 @@ mod tests {
 
         // Simulate cancellation at the moment this worker gets the write
         // slot. No sleeps or assumptions about how often the decoder polls.
-        let result = first.tile_at(region, 1, None, Some(&writes), || {
+        let result = first.tile_at(region, 1, None, Some(&writes), Vec::new(), || {
             matches!(writes.try_lock(), Err(std::sync::TryLockError::WouldBlock))
         });
         assert_eq!(result.unwrap_err().to_string(), "Export cancelled");
@@ -684,9 +798,9 @@ mod tests {
             assert_eq!(count("coordinate_checks")?, 0);
         }
 
-        let pixels = second.tile_at(region, 1, None, Some(&writes), || false)?;
+        let pixels = second.tile_at(region, 1, None, Some(&writes), Vec::new(), || false)?;
         assert_eq!(count("tiles")?, 1);
-        let cached = first.tile_at(region, 1, None, Some(&writes), || {
+        let cached = first.tile_at(region, 1, None, Some(&writes), Vec::new(), || {
             assert!(writes.try_lock().is_ok(), "cache hit waited for a writer");
             false
         })?;
@@ -732,10 +846,11 @@ mod tests {
                 recording: None,
             };
             // Stop after the first readable chunk and part of the streaming pass.
-            let result = tiles.tile_at(region, stride, Some(&mut preview), None, || {
-                polls.set(polls.get() + 1);
-                polls.get() >= 100
-            });
+            let result =
+                tiles.tile_at(region, stride, Some(&mut preview), None, Vec::new(), || {
+                    polls.set(polls.get() + 1);
+                    polls.get() >= 100
+                });
             assert_eq!(result.unwrap_err().to_string(), "Preview cancelled");
             assert!(polls.get() < 200);
             assert!(preview.unreadable.slots.is_empty());

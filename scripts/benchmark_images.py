@@ -3,6 +3,7 @@
 Requires Python 3.10+, Pillow, NumPy and nbtlib. Supply the original Java
 2.9 JAR and a JavaFX module path for a three-way, empty-cache comparison.
 Without Java, test two Rust builds with both empty and populated caches.
+Use --cache-only to time reading the same populated SQLite tiles without PNG work.
 """
 import argparse
 import csv
@@ -61,14 +62,47 @@ def generate(root, cli, side, mixed):
     return world, selection, regions
 
 
-def cache(home, regions):
+def cache(home, regions, *, include_saved=False):
     path = home / "MCA Selector" / "tiles.sqlite"
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
         assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
-        rows = db.execute("SELECT x, z, stamp, data FROM tiles")
-        tiles = {(x, z): (stamp, sha256(data).digest()) for x, z, stamp, data in rows}
+        rows = db.execute("SELECT x, z, stamp, data, saved FROM tiles")
+        tiles = {(x, z): (stamp, sha256(data).digest(), saved if include_saved else None)
+                 for x, z, stamp, data, saved in rows}
         assert tiles.keys() == regions.keys()
         return tiles
+
+
+def compare_reads(root, args, writer):
+    """Measure repeated SQLite reads without image encoding or cache refreshes."""
+    programs = {"previous": args.previous.resolve(strict=True), "rust": args.cli.resolve(strict=True)}
+    world, selection, regions = generate(root, programs["previous"], args.side, args.mixed)
+    before, selection_hash = snapshot(world), digest(selection)
+    print(f"{len(regions)} regions with {sum(regions.values()):,} chunks")
+    home = root / "primed"
+    home.mkdir()
+    env = environment(home)
+    options = ["-m", "cache", "-w", world, "-s", selection, "--write-threads", "1"]
+    subprocess.run([programs["previous"], *options, "--process-threads", "4"], cwd=home, env=env,
+                   capture_output=True, timeout=180, creationflags=FLAGS, check=True)
+    reference = cache(home, regions, include_saved=True)
+    samples = {}
+    for turn in range(1 + 2 * args.cycles):
+        order = list(programs) if turn % 2 == 0 else list(reversed(programs))
+        for workers in (1, 4):
+            for position, name in enumerate(order):
+                cmd = [programs[name], *options, "--process-threads", str(workers)]
+                ms, peak = timed(cmd, home, env=dict(env, RAYON_NUM_THREADS=str(workers)), creationflags=FLAGS)
+                # Changing even a save timestamp indicates a cache rewrite.
+                assert cache(home, regions, include_saved=True) == reference, (turn, workers, name)
+                writer.writerow([turn, position, name, workers, round(ms, 3), peak, len(reference)])
+                if turn:
+                    samples.setdefault((workers, name), []).append(ms)
+        print("Verified round", turn, flush=True)
+    assert snapshot(world) == before and digest(selection) == selection_hash
+    for (workers, name), times in samples.items():
+        label = "worker" if workers == 1 else "workers"
+        print(f"{workers} {label} {name} {median(times):.2f} ms")
 
 
 def compare(root, args, writer):
@@ -119,7 +153,8 @@ def main():
     parser.add_argument("cli", type=Path)
     parser.add_argument("previous", type=Path)
     parser.add_argument("csv", type=Path)
-    parser.add_argument("--side", type=int, choices=(4, 8), default=8)
+    parser.add_argument("--side", type=int, choices=(4, 8, 16), default=8)
+    parser.add_argument("--cache-only", action="store_true", help="Time populated Rust cache reads with 1 and 4 workers")
     parser.add_argument("--cycles", type=int, default=1, help="Repetitions of all launch orders after warmup")
     parser.add_argument("--mixed", action="store_true", help="Leave three in four regions nearly empty")
     parser.add_argument("--jar", type=Path)
@@ -127,10 +162,18 @@ def main():
     args = parser.parse_args()
     if not __debug__ or args.cycles < 1:
         parser.error("Enable assertions and request at least one cycle")
+    if args.cache_only and (args.jar or args.javafx):
+        parser.error("Cache reads compare the two Rust executables only")
+    if args.side == 16 and not args.cache_only:
+        parser.error("Use --cache-only for a 16 by 16 region test")
     if bool(args.jar) != bool(args.javafx) or (args.jar and digest(args.jar).hex() != JAVA_SHA256):
         parser.error("Supply both the original 2.9 JAR and the JavaFX module path, or neither")
     with TemporaryDirectory(prefix="png-exports-") as folder, args.csv.open("x", encoding="utf8", newline="") as stream:
         writer = csv.writer(stream)
+        if args.cache_only:
+            writer.writerow(["round", "position", "program", "workers", "ms", "peak_MiB", "regions"])
+            compare_reads(Path(folder), args, writer)
+            return
         writer.writerow(["round", "position", "program", "state", "ms", "peak_MiB", "rgba_sha256"])
         compare(Path(folder), args, writer)
 

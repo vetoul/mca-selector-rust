@@ -268,7 +268,7 @@ impl Layout {
             // The first finished tile requests the recycled strip. Each
             // column has a fixed destination, including the slices in later
             // bands, so workers can deliver tiles in any order. Keep only
-            // one tile per worker and release it before the next claim.
+            // one tile per worker and reuse its buffer on cache hits.
             let mut pixels = None;
             let commit = Mutex::new(|i: usize, tile: &[u8]| -> Result<()> {
                 progress.check()?;
@@ -296,7 +296,7 @@ impl Layout {
                     let tile =
                         tiles.export_tile(*r, mask, self.scale, overlay, progress, &writes)?;
                     let mut copy = commit.lock().unwrap_or_else(|err| err.into_inner());
-                    copy(i, &tile)
+                    copy(i, tile)
                 })
             })?;
             let pixels = match pixels {

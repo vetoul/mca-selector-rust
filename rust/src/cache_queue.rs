@@ -39,7 +39,7 @@ impl RegionQueue {
 pub(crate) fn for_each_region<T>(
     regions: &[Region],
     open: impl Fn() -> Result<T> + Sync,
-    render: impl Fn(&T, Region) -> Result<()> + Sync,
+    render: impl Fn(&mut T, Region) -> Result<()> + Sync,
 ) -> Result<()> {
     let queue = RegionQueue::new(regions.len());
     let workers = regions.len().min(rayon::current_num_threads()).min(4);
