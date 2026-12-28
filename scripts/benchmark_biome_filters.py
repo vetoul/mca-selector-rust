@@ -4,6 +4,7 @@ All selections are checked against the fixture coordinates. Only temporary
 copies are read by the editors. Rust-only checks cover pending biome upgrades.
 """
 import argparse
+from collections import Counter
 from contextlib import nullcontext
 import csv
 import io
@@ -99,7 +100,7 @@ def generate(world, version, side):
             (region / f"r.{rx}.{rz}.mca").write_bytes(data)
 
 
-def run_case(root, programs, case, query, side, writer):
+def run_case(root, programs, case, query, side, threads, writer):
     world = root / "source"
     files = {p: digest(p) for p in (world / "region").glob("*.mca")}
     assert len(files) == side * side
@@ -112,11 +113,15 @@ def run_case(root, programs, case, query, side, writer):
         for position, name in enumerate(order):
             output = root / f"{case}-{turn}-{name}.csv"
             command = [*programs[name], "-m", "select", "-w", world, "-q", query,
-                       "--process-threads", "4", "--write-threads", "1", "-o", output]
+                       "--process-threads", str(threads), "--write-threads", "1", "-o", output]
             ms, peak = timed(command, root)
             assert output.is_file(), (case, name, "missing selection", query)
             selected = coordinates(output)
-            assert selected == expected, (case, name, len(selected), len(expected))
+            if selected != expected:
+                missing = Counter((x // 32, z // 32) for x, z in expected - selected)
+                raise AssertionError((case, name, turn, threads, len(selected), len(expected),
+                                      "missing by region", missing.most_common(8),
+                                      "extra", len(selected - expected)))
             if turn:
                 samples[name].append(ms)
                 writer.writerow([case, turn, position, name, len(files) * 1024,
@@ -134,20 +139,27 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("previous", type=Path)
     parser.add_argument("cli", type=Path)
-    parser.add_argument("jar", type=Path)
+    parser.add_argument("jar", type=Path, nargs="?", help="Include Java 2.9 in compatible cases")
+    # Java 2.9 predates the concurrent selection merge fix in Querz/mcaselector#636.
+    parser.add_argument("--threads", type=int, default=1, help="Processing threads per editor")
     parser.add_argument("--side", type=int, default=1, help="Regions along each axis")
     parser.add_argument("--csv", type=Path, help="Also run six timed rounds after warmup")
     parser.add_argument("--javafx", help="JavaFX module path")
     args = parser.parse_args()
     if not __debug__ or not 1 <= args.side <= 32:
         parser.error("Enable assertions and choose a side between 1 and 32")
-    if digest(args.jar).hex() != JAVA_SHA256:
+    if not 1 <= args.threads <= 64:
+        parser.error("Choose between 1 and 64 processing threads")
+    if args.jar and digest(args.jar).hex() != JAVA_SHA256:
         parser.error("Expected the pinned Java 2.9 JAR")
     rust = {"previous": [args.previous.resolve(strict=True)], "rust": [args.cli.resolve(strict=True)]}
-    java = [java_runtime(), "-Djava.awt.headless=true", "-XX:ActiveProcessorCount=4", "-Xmx1g"]
-    if args.javafx:
-        java.extend(["--module-path", args.javafx, "--add-modules", "javafx.controls,javafx.swing"])
-    java.extend(["-jar", args.jar.resolve()])
+    programs = dict(rust)
+    if args.jar:
+        java = [java_runtime(), "-Djava.awt.headless=true", "-XX:ActiveProcessorCount=4", "-Xmx1g"]
+        if args.javafx:
+            java.extend(["--module-path", args.javafx, "--add-modules", "javafx.controls,javafx.swing"])
+        java.extend(["-jar", args.jar.resolve()])
+        programs["java"] = java
     with args.csv.open("x", newline="") if args.csv else nullcontext() as out:
         writer = csv.writer(out) if out else None
         if writer:
@@ -158,8 +170,8 @@ def main():
                 generate(root / "source", version, args.side)
                 for case, (target, query) in CASES.items():
                     if version == target:
-                        programs = rust if version >= 5116 else {**rust, "java": java}
-                        run_case(root, programs, case, query, args.side, writer)
+                        selected = rust if version >= 5116 else programs
+                        run_case(root, selected, case, query, args.side, args.threads, writer)
 
 
 if __name__ == "__main__":
