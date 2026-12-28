@@ -6,6 +6,7 @@ https://github.com/MestreLion/mcworldlib/tree/f9d8970049e4894487d5711a94c29e63ea
 """
 
 import argparse
+from collections import Counter
 from hashlib import sha1
 import json
 import os
@@ -109,6 +110,36 @@ def compare_scalar_scripts(exe, src, root):
                                          "--overlay-data", overlay], timeout=90)
         assert int(total) == sum(values.values())
         print(layer, "verified", len(expected), "script matches and sum", int(total))
+
+
+def path_totals(src):
+    # Compute expected values from the original records, including sparse
+    # layers, out-of-range indices and sections with no stored block states.
+    expected = Counter()
+    for _, raw in slots(src, "region").values():
+        level = parse(raw)["Level"]
+        sections = level.get("Sections", [])
+        expected["region/Level/InhabitedTime"] += int(level.get("InhabitedTime", 0))
+        expected["region/Level/Sections.size"] += len(sections)
+        if len(sections) > 1:
+            expected["region/Level/Sections/[1]/Palette.size"] += len(sections[1].get("Palette", []))
+        if len(sections) > 8:
+            expected["region/Level/Sections/[8]/BlockStates.size"] += len(sections[8].get("BlockStates", []))
+        if len(level.get("Biomes", [])) > 5:
+            expected["region/Level/Biomes/[5]"] += int(level["Biomes"][5])
+    expected["region/Level/Sections/[2048]/Y"] = 0
+    for _, raw in slots(src, "entities").values():
+        expected["entities/Entities.size"] += len(parse(raw)["Entities"])
+    assert len(expected) == 7 and expected["entities/Entities.size"] == 395
+    return expected
+
+
+def compare_paths(exe, src):
+    for path, total in path_totals(src).items():
+        result = subprocess.check_output([exe, "-m", "sum", "-w", src, "--overlay-type", "Path",
+                                          "--overlay-data", path], timeout=90)
+        assert int(result) == total, (path, total, result)
+    print("Verified seven path totals across terrain and entity records")
 
 
 def mixed_filters(src):
@@ -399,6 +430,7 @@ def main():
             compare_filter(["java", "-jar", args.jar.resolve()], src, root / "java.csv")
         compare_mixed(args.exe.resolve(), src, root)
         compare_scalar_scripts(args.exe.resolve(), src, root)
+        compare_paths(args.exe.resolve(), src)
         check_entity_deletion(args.exe.resolve(), src, root)
         repaired = root / "heights"
         run(args.exe.resolve(), "-m", "change", "-w", src, "-o", repaired, "--fields", "FixHeightmaps=1")

@@ -101,7 +101,11 @@ impl Data {
             values[i] = match (self, &mut counter) {
                 (_, Some(counter)) => counter.count(bytes)?,
                 (Self::Path { steps, size, .. }, None) => {
-                    value(&fastnbt::from_bytes(bytes)?, steps, *size).unwrap_or(0)
+                    crate::nbt_wire::overlay_number(bytes, steps, *size).or_else(|_| {
+                        // Keep the previous decoder's behavior for nonstandard NBT.
+                        fastnbt::from_bytes(bytes)
+                            .map(|root| value(&root, steps, *size).unwrap_or(0))
+                    })?
                 }
                 _ => unreachable!(),
             };
@@ -117,5 +121,96 @@ fn value(node: &Value, steps: &[String], size: bool) -> Option<i64> {
         tags::length(node).map(|n| n as i64)
     } else {
         node.as_i64().or_else(|| node.as_f64().map(|x| x as i64))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fastnbt::{ByteArray, IntArray, LongArray, Value, nbt};
+
+    #[test]
+    fn overlay_projection_agrees_with_full_decode_on_scalars_arrays_and_lists() -> Result<()> {
+        let root = nbt!({
+            "Level": {
+                "Sections":[
+                    {"Y":-4i8,"Palette":[{"Name":"stone"}],"words":LongArray::new(vec![0, i64::MIN])},
+                    {"Y":11i8,"Palette":[],"words":LongArray::new(vec![i64::MAX])}
+                ],
+                "bytes":ByteArray::new(vec![-128, 0, 127]),
+                "ints":IntArray::new(vec![i32::MIN, i32::MAX]),
+                "nested":[[3i16,4i16],[5i16,6i16]],
+                "height":-33.875f32,
+                "weight":8.9f64,
+                "plain":"123",
+                "水💎":{"data":123i64},
+                "1":42i8
+            }
+        });
+        let input = fastnbt::to_bytes(&root)?;
+        let decoded: Value = fastnbt::from_bytes(&input)?;
+        for tail in [
+            "",
+            "/Sections",
+            "/Sections/0/Y",
+            "/Sections/1/words",
+            "/Sections/1/words/0",
+            "/Sections/0/words/1",
+            "/Sections/0/Palette/0",
+            "/Sections/1/Palette",
+            "/Sections/3",
+            "/Sections/not_a_number",
+            "/Sections/0/Y/bad",
+            "/bytes",
+            "/bytes/0",
+            "/bytes/2",
+            "/bytes/3",
+            "/ints/1",
+            "/ints/1/0",
+            "/nested/1/1",
+            "/nested/0",
+            "/height",
+            "/weight",
+            "/plain",
+            "/水💎/data",
+            "/1",
+            "/absent",
+        ] {
+            let path: Vec<_> = format!("Level{tail}")
+                .split('/')
+                .map(str::to_owned)
+                .collect();
+            for size in [false, true] {
+                let expected = value(&decoded, &path, size).unwrap_or(0);
+                assert_eq!(
+                    crate::nbt_wire::overlay_number(&input, &path, size)?,
+                    expected,
+                    "{path:?}, size={size}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn overlay_projection_checks_skipped_data_and_keeps_last_duplicate() -> Result<()> {
+        let path = ["v".into()];
+        let duplicate = b"\x0a\0\0\x01\0\x01v\x05\x01\0\x01v\xff\0";
+        let decoded: Value = fastnbt::from_bytes(duplicate)?;
+        for (steps, size) in [(&path[..], false), (&[][..], true)] {
+            assert_eq!(
+                crate::nbt_wire::overlay_number(duplicate, steps, size)?,
+                value(&decoded, steps, size).unwrap()
+            );
+        }
+        let input = b"\x0a\0\0\x01\0\x01v\x05\x0a\0\x01x\x08\0\x01y\0\x01z\0\0";
+        assert_eq!(crate::nbt_wire::overlay_number(input, &path, false)?, 5);
+        for end in 0..input.len() {
+            assert!(crate::nbt_wire::overlay_number(&input[..end], &path, false).is_err());
+        }
+        let mut bad = input.to_vec();
+        bad[input.len() - 3] = 0xff;
+        assert!(crate::nbt_wire::overlay_number(&bad, &path, false).is_err());
+        Ok(())
     }
 }

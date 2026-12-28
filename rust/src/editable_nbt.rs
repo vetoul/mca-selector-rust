@@ -24,25 +24,30 @@ pub(super) fn decode(
     Ok(root)
 }
 
+#[path = "overlay_path.rs"]
+mod overlay_path;
+pub(crate) use overlay_path::overlay_number;
+
+struct CheckedStrings;
+impl super::StringSink for CheckedStrings {
+    const OBSERVE: bool = true;
+
+    fn observe(&mut self, raw: &[u8], _: usize) -> Result<()> {
+        // Fastnbt interprets array markers specially, even in nested maps.
+        ensure!(!raw.starts_with(b"__fastnbt_"), "reserved array marker");
+        if !raw.is_ascii() {
+            cesu8::from_java_cesu8(raw)?;
+        }
+        Ok(())
+    }
+}
+
 // Scripts that only use scalar getters cannot distinguish a container from
 // an absent field. Still validate every skipped string and container header.
 // Return to fastnbt on nonstandard input so it decides the original outcome.
 pub(crate) fn script_scalars(bytes: &[u8]) -> Result<Value> {
-    struct Check;
-    impl super::StringSink for Check {
-        const OBSERVE: bool = true;
-
-        fn observe(&mut self, raw: &[u8], _: usize) -> Result<()> {
-            // Fastnbt interprets array markers specially, even in nested maps.
-            ensure!(!raw.starts_with(b"__fastnbt_"), "reserved array marker");
-            if !raw.is_ascii() {
-                cesu8::from_java_cesu8(raw)?;
-            }
-            Ok(())
-        }
-    }
     ensure!(bytes.len() <= LIMIT, "NBT exceeds 32 MiB");
-    let (mut input, _) = Walk::with_strings(bytes, Check)?;
+    let (mut input, _) = Walk::with_strings(bytes, CheckedStrings)?;
     let mut fields = HashMap::new();
     let mut ignore = |_: &[u8], _: &str, _: usize| Ok(());
     loop {
