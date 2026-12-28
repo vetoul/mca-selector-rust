@@ -1,4 +1,5 @@
 #![cfg_attr(all(windows, feature = "windowed"), windows_subsystem = "windows")]
+mod alternate;
 #[cfg(feature = "desktop")]
 mod clipboard;
 #[cfg(feature = "desktop")]
@@ -95,6 +96,9 @@ struct Args {
     /// Write CLI or desktop timings to the local app data directory.
     #[arg(long, short)]
     debug: bool,
+    /// Reparse joined arguments using the quoting rules of MCA Selector 2.9.
+    #[arg(long, conflicts_with = "trusted_groovy_jar")]
+    use_alternative_command_parsing: bool,
     /// Print version.
     #[arg(long, short = 'v', visible_short_alias = 'V', action = clap::ArgAction::Version)]
     version: Option<bool>,
@@ -289,6 +293,35 @@ fn quantity(n: u64, unit: &str) -> String {
 mod launcher;
 
 impl Args {
+    fn from_command_line() -> Result<Self> {
+        let argv: Vec<_> = std::env::args_os().collect();
+        let Some((name, args)) = argv
+            .split_first()
+            .filter(|(_, args)| args.iter().any(|arg| arg == alternate::FLAG))
+        else {
+            // Preserve native paths and argument boundaries in ordinary commands.
+            return Ok(Self::parse_from(argv));
+        };
+        let mut line = String::new();
+        for arg in args {
+            line.push(' ');
+            line.push_str(
+                arg.to_str()
+                    .context("Alternative parsing requires Unicode arguments")?,
+            );
+        }
+        let words = alternate::split(&line).map_err(anyhow::Error::msg)?;
+        let parsed = Self::parse_from(
+            std::iter::once(name.clone()).chain(words.into_iter().map(Into::into)),
+        );
+        anyhow::ensure!(
+            parsed.use_alternative_command_parsing,
+            "Pass {} outside quoted arguments",
+            alternate::FLAG
+        );
+        Ok(parsed)
+    }
+
     fn opens_editor(&self) -> bool {
         matches!(self.mode, None | Some(Mode::Open))
     }
@@ -342,7 +375,7 @@ impl Args {
 }
 
 fn main() -> Result<()> {
-    let mut args = Args::parse();
+    let mut args = Args::from_command_line()?;
     args.resolve_inputs()?;
     #[cfg(all(windows, feature = "package-cli", not(feature = "desktop")))]
     if args.opens_editor() {

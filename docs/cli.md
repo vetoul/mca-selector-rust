@@ -25,6 +25,8 @@ Run `mca-selector-cli.exe` from the Windows package. Use `-m open` or omit the m
 ./mca-selector-cli.exe -m cache -w WorldCopy -o TileImages --zoom-level 4
 ```
 
+For older scripts that pass one command string, use `--use-alternative-command-parsing`. This joins the arguments and reads them again using Java 2.9’s quoting rules. Start a quoted value with single or double quotes. Inside it, escape a matching quote or a backslash with a backslash. In PowerShell, for example, run `./mca-selector-cli.exe --use-alternative-command-parsing '-m scan -w "World Copy"'`. Pass ordinary separate arguments for trusted Groovy scripts. The compatibility switch cannot be combined with `--trusted-groovy-jar`.
+
 ## Folders and execution options
 
 * Use `--world WorldCopy --dimension the_nether` to keep all dimensions when saving a copy. Use `--world WorldCopy/DIM-1` for a dimension-only output. With an enclosing `level.dat`, direct paths to `DIM-1`, `DIM1`, numbered mod folders, `dimensions/<namespace>/<path>` or their `region` folders retain their dimension ID for imports. This also applies to `--source-world`. Detached folders default to the Overworld.
