@@ -15,6 +15,13 @@ enum Container {
     Smoker,
 }
 
+pub(super) fn is_chest(id: &str) -> bool {
+    matches!(
+        Container::block(id),
+        Some(Container::Chest | Container::TrappedChest)
+    )
+}
+
 impl Container {
     fn block(id: &str) -> Option<Self> {
         Some(match id {

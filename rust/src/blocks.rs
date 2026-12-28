@@ -1119,7 +1119,7 @@ impl Target {
                 _ => bail!("invalid properties for {}", self.name),
             };
             if let Some(Value::Compound(edits)) = &self.props {
-                props.extend(edits.clone());
+                self.edit.merge(&mut props, edits)?;
             }
             Some(Value::Compound(props))
         } else {

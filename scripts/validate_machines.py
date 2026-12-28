@@ -8,7 +8,8 @@ import nbtlib as n
 from validate_anvil import REGION, parse, records
 from validate_inventories import FACES, container
 from validate_scripts import canonical
-from validate_storage import FURNACES, entity
+from validate_storage import CHESTS, FURNACES, entity, entity_id
+from validate_materials import scheduled_water
 from validate_versions import fixture
 
 
@@ -41,6 +42,9 @@ def settings(name):
 
 
 def machine_entity(version, pos, name):
+    if name in CHESTS:
+        kind = "chest" if version < 1624 else entity_id(name)
+        return container(version, pos, "minecraft:" + kind)
     if name in FURNACES:
         return entity(version, pos, name)
     tile = container(version, pos, "minecraft:" + name)
@@ -53,23 +57,72 @@ def machine_entity(version, pos, name):
 
 
 def machines(version):
-    sections, tiles = n.List[n.Compound](), n.List[n.Compound]()
     before, after, rules = {}, {}, {}
-    modern = version >= 5141
     for y, (name, target, key, value) in enumerate(examples(version)):
         rules[name] = f"{{Name:{target},Properties:{{{key}:'{value}'}}}}"
-        palette = n.List([n.Compound({"" if modern else "Name": n.String("minecraft:air")})])
-        data = [0] * 256
         for x, props in enumerate(settings(name)):
             pos = x, 16 * y, 1
             before[pos] = ("minecraft:" + name, props)
             after[pos] = ("minecraft:" + target, {**props, key: value})
+    return build_chunk(version, before), rules, before, after
+
+
+def chestwater(version):
+    """Drain paired and single chests without changing their material."""
+    return chest_edits(version, False)
+
+
+def chestturn(version):
+    """Reverse each pair and change material without moving any inventories."""
+    return chest_edits(version, True)
+
+
+def chest_edits(version, turn):
+    before, after, rules = {}, {}, {}
+    names = CHESTS if version >= 4554 else CHESTS[:2]
+    # Offset from left to right, looking in the direction the chest faces.
+    offsets = {"north": (1, 0), "east": (0, 1), "south": (-1, 0), "west": (0, -1)}
+    directions = list(offsets)
+    for i, name in enumerate(names):
+        target = names[(i + 1) % len(names)] if turn else name
+        other = directions[(i + 2) % 4]
+        field = f"facing:{other}" if turn else "waterlogged:'false'"
+        rules[name] = f"{{Name:{target},Properties:{{{field}}}}}"
+        for j in range(4):
+            face = directions[i % 4] if turn else directions[j]
+            dx, dz = offsets[face]
+            x, z = 2 + 6 * (j % 2), 2 + 6 * (j // 2)
+            wet = "true" if not turn or j % 2 else "false"
+            for side, new_side, a, b in [
+                    ("left", "right", x, z),
+                    ("right", "left", x + dx, z + dz),
+                    ("single", "single", x + 3, z + 3)]:
+                pos = a, 16 * i, b
+                assert pos not in before
+                props = dict(facing=face, type=side, waterlogged=wet)
+                before[pos] = ("minecraft:" + name, props)
+                edited = dict(props, facing=other, type=new_side) if turn else dict(props, waterlogged="false")
+                after[pos] = ("minecraft:" + target, edited)
+    return build_chunk(version, before), rules, before, after
+
+
+def build_chunk(version, before):
+    """Four bits per block, with records in the same order as the test positions."""
+    sections, tiles = n.List[n.Compound](), n.List[n.Compound]()
+    modern = version >= 5141
+    for y in sorted({pos[1] // 16 for pos in before}):
+        palette = n.List([n.Compound({"" if modern else "Name": n.String("minecraft:air")})])
+        data = [0] * 256
+        for pos, (block, props) in before.items():
+            x, height, z = pos
+            if height // 16 != y:
+                continue
+            assert height % 16 == 0 and len(palette) < 16 and 0 <= x < 15 and 0 <= z < 16
             attrs = n.Compound({k: n.String(v) for k, v in props.items()})
-            block = n.String(before[pos][0])
-            data[1] |= len(palette) << (4 * x)
-            palette.append(n.Compound(id=block, properties=attrs) if modern
-                           else n.Compound(Name=block, Properties=attrs))
-            tiles.append(machine_entity(version, pos, name))
+            data[z] |= len(palette) << (4 * x)
+            palette.append(n.Compound(id=n.String(block), properties=attrs) if modern
+                           else n.Compound(Name=n.String(block), Properties=attrs))
+            tiles.append(machine_entity(version, pos, block.removeprefix("minecraft:")))
         section = n.Compound(Y=n.Byte(y))
         if version < 2800:
             section.update(Palette=palette, BlockStates=n.LongArray(data))
@@ -77,6 +130,9 @@ def machines(version):
             section["block_states"] = n.Compound(palette=palette, data=n.LongArray(data))
         sections.append(section)
     body = n.Compound(xPos=n.Int(0), zPos=n.Int(0))
+    water = scheduled_water((pos, name, props, 0) for pos, (name, props) in before.items())
+    if water:
+        body["LiquidTicks" if version < 2800 else "fluid_ticks"] = water
     if version < 2800:
         body.update(Status=n.String("full"), Sections=sections, TileEntities=tiles)
         body = n.Compound(Level=body)
@@ -85,7 +141,7 @@ def machines(version):
         body["status" if modern else "Status"] = n.String("minecraft:full")
     buf = io.BytesIO()
     n.File(dict(body, DataVersion=n.Int(version))).write(buf)
-    return bytes(fixture(buf.getvalue(), 0, 0)), rules, before, after
+    return bytes(fixture(buf.getvalue(), 0, 0))
 
 
 def check_machines(case, version, expected):
@@ -97,6 +153,11 @@ def check_machines(case, version, expected):
     body = chunk.get("Level", chunk)
     sections = {int(s["Y"]): s for s in body.get("sections", body.get("Sections"))}
     tiles = body.get("block_entities", body.get("TileEntities"))
+    actual = body.get("LiquidTicks", body.get("fluid_ticks", []))
+    water = scheduled_water((pos, name, props, 0) for pos, (name, props) in expected.items())
+    assert len(actual) == len(water)
+    for old, new in zip(water, actual, strict=True):
+        assert canonical(old) == canonical(new)
     for tile, (pos, (name, props)) in zip(tiles, expected.items(), strict=True):
         x, y, z = pos
         section = sections[y // 16]

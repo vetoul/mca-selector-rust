@@ -60,6 +60,7 @@ import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
 import net.minecraft.world.level.block.entity.BannerBlockEntity;
@@ -86,6 +87,7 @@ import net.minecraft.world.level.block.entity.vault.VaultConfig;
 import net.minecraft.world.level.block.entity.vault.VaultServerData;
 import net.minecraft.world.level.block.entity.vault.VaultSharedData;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.ChestType;
 import net.minecraft.world.level.block.state.properties.Property;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.PalettedContainerFactory;
@@ -414,6 +416,24 @@ class VanillaCheck {
         return live;
     }
 
+    private static void checkChestPairs(Map<BlockPos, BlockState> states) {
+        int halves = 0;
+        for (var entry : states.entrySet()) {
+            var pos = entry.getKey();
+            var state = entry.getValue();
+            if (state.getValue(ChestBlock.TYPE) == ChestType.SINGLE) continue;
+            var other = pos.relative(ChestBlock.getConnectedDirection(state));
+            var partner = states.get(other);
+            check(partner != null && partner.getBlock() == state.getBlock()
+                    && partner.getValue(ChestBlock.FACING) == state.getValue(ChestBlock.FACING)
+                    && partner.getValue(ChestBlock.TYPE) != ChestType.SINGLE
+                    && other.relative(ChestBlock.getConnectedDirection(partner)).equals(pos),
+                    "Disconnected chest at " + pos + " facing " + other);
+            halves++;
+        }
+        check(halves * 3 == states.size() * 2 && halves > 0, "Unexpected number of halves " + halves);
+    }
+
     private void verify(Path root, int version) throws IOException {
         var original = read(root.resolve("control"), true);
         var control = inspect(root.resolve("before.tsv"), original, version);
@@ -422,8 +442,9 @@ class VanillaCheck {
         var live = inspect(expected, chunk, version);
         if (root.getFileName().toString().startsWith("mounted-") && version >= 2230) verifyBedClaims(root, chunk);
         boolean devices = root.getFileName().toString().startsWith("devices-");
-        if (root.getFileName().toString().startsWith("storage-")
-                || root.getFileName().toString().startsWith("machines-")) {
+        String sample = root.getFileName().toString();
+        boolean chestEdit = sample.startsWith("chestturn-") || sample.startsWith("chestwater-");
+        if (chestEdit || sample.startsWith("storage-") || sample.startsWith("machines-")) {
             // Ask the target block which entity it creates. The entity ID is
             // the only part of each saved payload that may have changed.
             for (var entry : states(expected, chunk).entrySet()) {
@@ -465,6 +486,18 @@ class VanillaCheck {
                     root + " original diode ticks " + updates.size());
             check(updates.equals(controlTicks(chunk, states(expected, chunk))), root + " edited diode ticks");
             check(updates.equals(controlTicks(saved, states(expected, saved))), root + " resaved diode ticks");
+        }
+        if (chestEdit) {
+            var before = states(root.resolve("before.tsv"), original);
+            checkChestPairs(before);
+            var water = waterTicks(original, before);
+            check(!water.isEmpty(), "Missing control water ticks " + root);
+            if (sample.startsWith("chestwater-")) water = Map.of();
+            for (var stage : List.of(chunk, saved)) {
+                var after = states(expected, stage);
+                checkChestPairs(after);
+                check(water.equals(waterTicks(stage, after)), "Chest water ticks " + root);
+            }
         }
         if (root.getFileName().toString().startsWith("storage-") && version >= 3465) {
             var updates = controlTicks(original, states(root.resolve("before.tsv"), original));
@@ -981,9 +1014,9 @@ class VanillaCheck {
             if (args.length > 1 && List.of("--storage", "--command-modes", "--diodes").contains(args[0])) {
                 String prefix = args[0].equals("--command-modes") ? "commands-" : args[0].substring(2) + "-";
                 for (int i = 1; i < args.length; i++) {
-                    String kind = prefix.equals("storage-") && args[i].startsWith("machines-") ? "machines-" : prefix;
+                    String kind = prefix.equals("storage-") ? "(storage|machines|chestwater|chestturn)-" : prefix;
                     check(args[i].matches(kind + "[0-9]{4}"), args[i]);
-                    test.verify(Path.of(args[i]), Integer.parseInt(args[i].substring(kind.length())));
+                    test.verify(Path.of(args[i]), Integer.parseInt(args[i].substring(args[i].lastIndexOf('-') + 1)));
                 }
                 return;
             }
@@ -1047,7 +1080,7 @@ class VanillaCheck {
             test.verifyListeners(Path.of("shift"), new Vec3(93.5, 93.25, 74.75));
             System.out.println("Minecraft decoded copied and shifted memories, anger, listeners, impact positions, trades and trial spawners");
             for (String sample : args) {
-                check(sample.matches("(shulkers|chests|devices|storage|machines|commands|diodes|mounted|materials|doors|notes|air)-[0-9]{3,4}"), sample);
+                check(sample.matches("(shulkers|chests|devices|storage|machines|chestwater|chestturn|commands|diodes|mounted|materials|doors|notes|air)-[0-9]{3,4}"), sample);
                 int version = Integer.parseInt(sample.split("-")[1]);
                 if (sample.startsWith("air-")) test.verifyAir(Path.of(sample), version);
                 else if (sample.matches("(materials|doors|notes)-[0-9]{3,4}")) test.verifyMaterials(Path.of(sample));

@@ -24,7 +24,7 @@ from validate_anvil import REGION, parse, records
 from validate_inventories import DEVICE_VERSIONS, chests, devices
 from validate_materials import VERSIONS as MATERIAL_VERSIONS, doors, materials
 from validate_storage import VERSIONS as STORAGE_VERSIONS, storage
-from validate_machines import check_machines, machines
+from validate_machines import check_machines, chestturn, chestwater, machines
 from validate_layer_filters import coordinates, create
 import validate_mounts as mounts
 import validate_shulkers as boxes
@@ -193,7 +193,7 @@ def generate(root, exe, factory, version):
     fields = ",".join(f"{old}={new}" for old, new in rules.items())
     run(exe, "-m", "change", "-w", folder, "-o", case / "edited", "--fields", f'ReplaceBlocks="{fields}"')
     assert (folder / REGION).read_bytes() == source
-    if factory is machines:
+    if factory in (machines, chestwater, chestturn):
         check_machines(case, version, after)
     if sites:
         assert sites[0].read_bytes() == sites[1]
@@ -1040,8 +1040,9 @@ def verify(args):
         if not args.command_modes and not args.diodes:
             samples = [generate(root, args.exe.resolve(), storage, v)
                        for v in STORAGE_VERSIONS if v <= DATA_VERSIONS[args.version]]
-            samples.extend(generate(root, args.exe.resolve(), machines, v)
-                           for v in (1519, 1631, *STORAGE_VERSIONS) if v <= DATA_VERSIONS[args.version])
+            for factory in (machines, chestwater, chestturn):
+                samples.extend(generate(root, args.exe.resolve(), factory, v)
+                               for v in (1519, 1631, *STORAGE_VERSIONS) if v <= DATA_VERSIONS[args.version])
         if args.storage:
             log = run_client(root, [*command, "--storage", *samples])
             assert all(f"Verified {sample} " in log for sample in samples)
@@ -1106,7 +1107,7 @@ if __name__ == "__main__":
     parser.add_argument("minecraft", type=Path, help="Game folder containing versions and libraries")
     fixture = parser.add_mutually_exclusive_group()
     fixture.add_argument("--materials", action="store_true", help="Load and resave block state replacements")
-    fixture.add_argument("--storage", action="store_true", help="Load and resave storage swaps and partial machine settings")
+    fixture.add_argument("--storage", action="store_true", help="Load and resave storage swaps, machine settings and double chest edits")
     fixture.add_argument("--command-modes", action="store_true", help="Load and resave command block mode changes")
     fixture.add_argument("--diodes", action="store_true", help="Load and resave comparator and repeater edits")
     fixture.add_argument("--compasses", action="store_true", help="Upgrade stored compass targets and read vault rewards")

@@ -1,6 +1,6 @@
 //! Explicit properties normally describe a replacement state. For a partial
 //! edit, validate only the supplied fields and keep the other stored settings.
-use super::{BlockChange, doors, notes};
+use super::{BlockChange, Tags, container_changes, doors, notes};
 use anyhow::{Result, bail, ensure};
 use fastnbt::Value;
 
@@ -11,6 +11,7 @@ pub(super) enum PropertyEdit {
     Note(notes::Patch),
     Diode,
     Machine,
+    Chest,
 }
 
 impl PropertyEdit {
@@ -59,6 +60,18 @@ impl PropertyEdit {
                     ("mode", &["compare", "subtract"]),
                 ],
             ),
+            "minecraft:ender_chest" => (
+                Self::Chest,
+                &[("facing", HORIZONTAL), ("waterlogged", FLAG)],
+            ),
+            _ if container_changes::is_chest(to) => (
+                Self::Chest,
+                &[
+                    ("facing", HORIZONTAL),
+                    ("type", &["single", "left", "right"]),
+                    ("waterlogged", FLAG),
+                ],
+            ),
             "minecraft:furnace" | "minecraft:blast_furnace" | "minecraft:smoker" => {
                 (Self::Machine, &[("facing", HORIZONTAL), ("lit", FLAG)])
             }
@@ -90,6 +103,38 @@ impl PropertyEdit {
         Ok(kind)
     }
 
+    pub(super) fn merge(self, original: &mut Tags, edits: &Tags) -> Result<()> {
+        if matches!(self, Self::Chest)
+            && !edits.contains_key("type")
+            && let Some(facing) = edits.get("facing").and_then(Value::as_str)
+            && let Some(side @ ("left" | "right")) = original.get("type").and_then(Value::as_str)
+        {
+            // A half is left/right relative to the front. Reversing both
+            // halves must keep each connected to the same neighboring block.
+            let old = match original.get("facing") {
+                Some(Value::String(s)) => s.as_str(),
+                None => "north",
+                _ => bail!("invalid double chest facing"),
+            };
+            if old != facing {
+                ensure!(
+                    matches!(
+                        (old, facing),
+                        ("north", "south")
+                            | ("south", "north")
+                            | ("east", "west")
+                            | ("west", "east")
+                    ),
+                    "turning a double chest from {old} to {facing} would disconnect it. Set type:single to split the pair explicitly"
+                );
+                let reversed = if side == "left" { "right" } else { "left" };
+                original.insert("type".into(), Value::String(reversed.into()));
+            }
+        }
+        original.extend(edits.clone());
+        Ok(())
+    }
+
     pub(super) fn door(self) -> Option<doors::Patch> {
         if let Self::Door(patch) = self {
             Some(patch)
@@ -98,6 +143,10 @@ impl PropertyEdit {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "chest_properties_tests.rs"]
+mod chest_tests;
 
 #[cfg(test)]
 mod tests {

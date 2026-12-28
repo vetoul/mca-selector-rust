@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import io
+import json
 from pathlib import Path
 import tempfile
 
@@ -289,6 +290,19 @@ def verify_chests(exe, root, version):
                 expected["id"] = n.String(name)
             assert canonical(tile) == canonical(expected) and tile["history"].subtype == n.Long
         world = dest
+    if version != 1343:
+        # Turning a pair sideways changes its axis. A failed edit must leave
+        # neither a destination nor a staging directory, even under --force.
+        for flags in ([], ["--force"]):
+            entries = set(root.iterdir())
+            try:
+                run(exe, "-m", "change", "-w", root / "input", "-o", root / "sideways",
+                    "--fields", 'ReplaceBlocks="chest={Name:chest,Properties:{facing:east}}"', *flags)
+            except RuntimeError as error:
+                assert "double chest" in str(error), error
+            else:
+                raise AssertionError("Implicitly disconnected a double chest")
+            assert set(root.iterdir()) == entries
     # Supplying a replacement block entity is an intentional inventory reset.
     # Check by position because newly created entities can be appended in any order.
     dest = root / "reset"
@@ -323,7 +337,7 @@ def palette_values(section):
     return None
 
 
-def check_chest_records(original, edited, swap):
+def check_chest_records(original, edited, swap, wet=None):
     names = {"minecraft:" + a: "minecraft:" + b for a, b in CHESTS.items()}
     filled = loot = empty = changed = 0
     for src, out in zip(records(original), records(edited), strict=True):
@@ -353,12 +367,69 @@ def check_chest_records(original, edited, swap):
         new_sections = after.get("Sections", after.get("sections"))
         for a, b in zip(old_sections, new_sections, strict=True):
             assert a["Y"] == b["Y"]
-            if swap:
+            if swap or wet is not None:
                 for state in a.get("Palette", a.get("block_states", {}).get("palette", [])):
                     if state["Name"] in names:
-                        state["Name"] = n.String(names[state["Name"]])
+                        if wet is not None:
+                            state["Properties"]["waterlogged"] = n.String(wet)
+                        if swap:
+                            state["Name"] = n.String(names[state["Name"]])
             assert np.array_equal(palette_values(a), palette_values(b)), (src[0], a["Y"])
     return filled, loot, empty, changed
+
+
+def chest_links(region, wet):
+    """Decode the actual state at every chest, including across chunk boundaries."""
+    offsets = {"north": (1, 0), "south": (-1, 0), "east": (0, 1), "west": (0, -1)}
+    pairs = {}
+    count = 0
+    for _, _, raw in records(region):
+        chunk = parse(raw)
+        for section in chunk["sections"]:
+            palette = section.get("block_states", {}).get("palette", [])
+            if not any(s["Name"] in ("minecraft:chest", "minecraft:trapped_chest") for s in palette):
+                continue
+            values = palette_values(section)
+            for encoded in set(values):
+                state = json.loads(encoded)
+                if state["Name"] not in ("minecraft:chest", "minecraft:trapped_chest"):
+                    continue
+                props = state["Properties"]
+                assert props["waterlogged"] == wet
+                indices = np.flatnonzero(values == encoded)
+                count += len(indices)
+                if props["type"] == "single":
+                    continue
+                sign = {"left": 1, "right": -1}[props["type"]]
+                dx, dz = offsets[props["facing"]]
+                for index in indices:
+                    x = int(chunk["xPos"]) * 16 + int(index) % 16
+                    y = int(section["Y"]) * 16 + int(index) // 256
+                    z = int(chunk["zPos"]) * 16 + int(index) // 16 % 16
+                    pairs[x, y, z] = (x + sign * dx, y, z + sign * dz), state["Name"], props["facing"]
+    boundary = 0
+    for pos, (neighbor, name, face) in pairs.items():
+        assert pairs[neighbor] == (pos, name, face), (pos, neighbor)
+        boundary += (pos[0] // 16, pos[2] // 16) != (neighbor[0] // 16, neighbor[2] // 16)
+    assert (count, len(pairs), boundary) == (1120, 1000, 112)
+    return pairs
+
+
+def verify_public_water(exe, source, root, region, expected):
+    links = chest_links(source / region, "false")
+    world = source
+    for label, wet in (("wet", "true"), ("drained", "false")):
+        dest = root / label
+        snapshot = (world / region).read_bytes()
+        rules = ",".join(f"{name}={{Name:{name},Properties:{{waterlogged:'{wet}'}}}}" for name in CHESTS)
+        run(exe, "-m", "change", "-w", world, "-o", dest, "--fields", f'ReplaceBlocks="{rules}"')
+        assert (world / region).read_bytes() == snapshot
+        totals = check_chest_records(source / region, dest / region, swap=False, wet=wet)
+        assert totals == (*expected, 81), totals
+        assert chest_links(dest / region, wet) == links
+        world = dest
+    print(f"{region.name} waterlogged and drained 1120 chests in 81 chunks, "
+          "500 pairs including 56 across chunk boundaries")
 
 
 def verify_public_machines(exe, source, dest, region):
@@ -433,6 +504,7 @@ def verify_public_chests(exe, root, fixture_path, digest, region, expected):
         world = dest
     if region.name == "r.8.-9.mca":
         verify_public_machines(exe, src, root / "machines", region)
+        verify_public_water(exe, src, root, region, expected)
     assert (src / region).read_bytes() == data
     filled, loot, empty, changed = totals
     print(f"{region.name} swapped and restored {filled} filled, {loot} loot and {empty} empty chests "
