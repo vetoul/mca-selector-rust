@@ -12,7 +12,7 @@ use std::{
     collections::BTreeMap,
     io::{Read, Seek, Write},
     path::Path,
-    sync::Mutex,
+    sync::{Mutex, mpsc},
 };
 
 const STRIP_BYTES: usize = 16 * 1024 * 1024;
@@ -168,22 +168,85 @@ impl Layout {
 
     fn write(
         &self,
-        out: &mut impl Write,
+        out: &mut (impl Write + Send),
         workers: &mut [Tiles],
         overlay: Option<&Overlay>,
         progress: &WriteProgress,
         scratch: &Path,
     ) -> Result<()> {
+        let (width, height) = self.bounds.dimensions(self.scale);
+        progress.layer("PNG", height)?;
+        let pitch = width * 4;
+        let mut encode = |pixels: &[u8], lines: usize| -> Result<()> {
+            progress.check()?;
+            out.write_all(&pixels[..lines * pitch])?;
+            progress.advance(lines);
+            Ok(())
+        };
+        // Hand the same strip back after encoding. While it is in flight
+        // Rayon can render the first batch of the next region row. Neither
+        // a slow disk nor an unusually wide selection can queue more strips.
+        let (recycle, free) = mpsc::sync_channel(1);
+        let render = |submit: &mut dyn FnMut(Vec<u8>, usize) -> Result<()>| {
+            self.render(workers, overlay, progress, scratch, free, submit)
+        };
+        if self.rows.len() < 2
+            || width * height < WIDTH * WIDTH
+            || rayon::current_num_threads() == 1
+        {
+            return render(&mut |pixels, lines| {
+                encode(&pixels, lines)?;
+                recycle.send(pixels).context("PNG renderer stopped")
+            });
+        }
+        std::thread::scope(|scope| {
+            let (send, strips) = mpsc::sync_channel::<(Vec<u8>, usize)>(1);
+            let writer =
+                std::thread::Builder::new().spawn_scoped(scope, move || -> Result<()> {
+                    for (pixels, lines) in strips {
+                        encode(&pixels, lines)?;
+                        if recycle.send(pixels).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(())
+                })?;
+            let result = render(&mut |pixels, lines| {
+                send.send((pixels, lines)).context("PNG encoder stopped")
+            });
+            drop(send);
+            writer
+                .join()
+                .map_err(|_| anyhow::anyhow!("PNG encoder panicked"))??;
+            result
+        })
+    }
+
+    fn render(
+        &self,
+        workers: &mut [Tiles],
+        overlay: Option<&Overlay>,
+        progress: &WriteProgress,
+        scratch: &Path,
+        free: mpsc::Receiver<Vec<u8>>,
+        submit: &mut dyn FnMut(Vec<u8>, usize) -> Result<()>,
+    ) -> Result<()> {
         let chunk = self.scale.chunk();
         let tile_row = self.scale.tile_row();
-        let (width, height) = self.bounds.dimensions(self.scale);
-        let row_bytes = width * chunk * 4;
+        let row_bytes = self.bounds.width * chunk * chunk * 4;
         let strip_rows = (STRIP_BYTES / row_bytes).min(32).min(self.bounds.height);
-        let mut pixels = vec![0; strip_rows * row_bytes];
+        let mut first = Some(vec![0; strip_rows * row_bytes]);
+        let mut acquire = |clear: usize| -> Result<Vec<u8>> {
+            if let Some(pixels) = first.take() {
+                return Ok(pixels);
+            }
+            let mut pixels = free.recv().context("PNG encoder stopped")?;
+            pixels[..clear].fill(0);
+            Ok(pixels)
+        };
         let mut top = self.bounds.top;
         let bottom = top + self.bounds.height as i32;
         let writes = Mutex::new(());
-        progress.layer("PNG", height)?;
         while top < bottom {
             progress.check()?;
             let start = top.rem_euclid(32) as usize;
@@ -197,16 +260,27 @@ impl Layout {
             let mut pending: Vec<_> = (0..extra)
                 .map(|_| Band::new(scratch, SPOOL_BYTES / extra))
                 .collect();
-            pixels.fill(0);
-            for (batch_id, batch) in columns.chunks(workers.len().max(1)).enumerate() {
+            let batch_size = workers.len().max(1);
+            // Complete, contiguous regions overwrite every pixel. A missing
+            // column or a partial mask must leave transparent gaps instead.
+            let covered = columns.len() * 32 == self.bounds.width
+                && columns.iter().all(|(_, mask)| *mask == Mask::FULL);
+            let mut strip = |rows| acquire(if covered { 0 } else { rows * row_bytes });
+            let mut batches = columns.chunks(batch_size).map(|batch| {
                 let images = workers
                     .par_iter_mut()
                     .zip(batch.par_iter())
                     .map(|(tiles, (r, mask))| {
                         tiles.export_tile(*r, mask, self.scale, overlay, progress, &writes)
                     })
-                    .collect::<Result<Vec<_>>>()?;
-                for (i, ((r, mask), tile)) in batch.iter().zip(images).enumerate() {
+                    .collect::<Result<Vec<_>>>();
+                (batch, images)
+            });
+            // Start one batch before waiting for the encoder to return the strip.
+            let head = batches.next();
+            let mut pixels = strip(rows.min(strip_rows))?;
+            for (batch_id, (batch, images)) in head.into_iter().chain(batches).enumerate() {
+                for (i, ((r, mask), tile)) in batch.iter().zip(images?).enumerate() {
                     progress.check()?;
                     let area = &tile[start * tile_row..(start + rows) * tile_row];
                     let mut slices = area.chunks(strip_rows * tile_row);
@@ -214,29 +288,23 @@ impl Layout {
                     for (index, (band, slice)) in pending.iter_mut().zip(slices).enumerate() {
                         let y = start + (index + 1) * strip_rows;
                         if (y..y + slice.len() / tile_row).any(|z| selected_columns(mask, z) != 0) {
-                            band.store(batch_id * workers.len() + i, slice)?;
+                            band.store(batch_id * batch_size + i, slice)?;
                         }
                     }
                 }
             }
-            let mut flush = |pixels: &[u8], n: usize| -> Result<()> {
-                progress.check()?;
-                out.write_all(&pixels[..n * row_bytes])?;
-                progress.advance(n * chunk);
-                Ok(())
-            };
-            flush(&pixels, rows.min(strip_rows))?;
+            submit(pixels, rows.min(strip_rows) * chunk)?;
             for (index, mut band) in pending.into_iter().enumerate() {
                 let offset = (index + 1) * strip_rows;
                 let n = (rows - offset).min(strip_rows);
-                pixels.fill(0);
+                let mut pixels = strip(n)?;
                 band.read(n * tile_row, |column, slice| {
                     progress.check()?;
                     let (r, mask) = &columns[column];
                     self.copy(&mut pixels, *r, mask, start + offset, slice);
                     Ok(())
                 })?;
-                flush(&pixels, n)?;
+                submit(pixels, n * chunk)?;
             }
             top += rows as i32;
         }
@@ -426,6 +494,50 @@ impl PngExport<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encoder_errors_on_first_and_last_strip_abort_publication() -> Result<()> {
+        use crate::{fixture, region::Writer};
+
+        let dir = tempfile::tempdir()?;
+        let regions = dir.path().join("region");
+        std::fs::create_dir(&regions)?;
+        let mut selection = Selection::default();
+        for r in [Region(0, -1), Region(0, 0)] {
+            let mut writer = Writer::create(&regions.join(r.name()))?;
+            writer.push(0, 1, &fixture::chunk(0, r.1 * 32, true)?)?;
+            writer.finish()?;
+            selection.regions.insert(r, Mask::FULL);
+        }
+        let world = World::open(dir.path())?;
+        let layout = Layout::new(&world, &selection, PngScale::FULL)?;
+        let dest = tempfile::tempdir()?;
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build()?;
+        pool.install(|| -> Result<()> {
+            let db = dir.path().join("cache");
+            let mut workers = [Tiles::open_world(&world, &db, Display::default())?];
+            let bytes = WIDTH * WIDTH * 4;
+            for limit in [bytes - 1, 2 * bytes - 1] {
+                // A short sink fails either while the renderer needs the
+                // strip back or after it has handed off the final pixels.
+                let mut sink = vec![0; limit];
+                let progress = WriteProgress::default();
+                let result = progress.save_file(&dest.path().join("map.png"), |_| {
+                    layout.write(
+                        &mut sink.as_mut_slice(),
+                        &mut workers,
+                        None,
+                        &progress,
+                        dest.path(),
+                    )
+                });
+                let err = result.unwrap_err().downcast::<std::io::Error>()?;
+                assert_eq!(err.kind(), std::io::ErrorKind::WriteZero);
+                assert_eq!(std::fs::read_dir(dest.path())?.count(), 0);
+            }
+            Ok(())
+        })
+    }
 
     #[test]
     fn band_spill_round_trips_non_consecutive_columns_in_order() -> Result<()> {

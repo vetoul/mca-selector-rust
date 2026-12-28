@@ -443,7 +443,7 @@ fn stream_sparse_negative_map_across_strip_and_region_boundaries() -> Result<()>
     let dir = root.join("region");
     fs::create_dir(&dir)?;
     let mut s = Selection::default();
-    let points = [(-1, -1), (0, 0), (2, 17), (511, 32)];
+    let points = [(-1, -1), (0, 0), (2, 17), (511, 64)];
     for (x, z) in points {
         s.set(x, z, true);
     }
@@ -455,16 +455,27 @@ fn stream_sparse_negative_map_across_strip_and_region_boundaries() -> Result<()>
         }
         writer.finish()?;
     }
-    let out = root.join("sparse.png");
-    export_image(
-        &World::open(root)?,
-        &s,
-        &out,
-        &root.join("cache"),
-        Display::default(),
-    )?;
-    let im = image::open(&out)?.into_rgba8();
-    assert_eq!(im.dimensions(), (8208, 544));
+    let world = World::open(root)?;
+    let render = |threads| -> Result<_> {
+        let out = root.join(format!("sparse-{threads}.png"));
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()?
+            .install(|| export_image(&world, &s, &out, &root.join("cache"), Display::default()))?;
+        Ok(fs::read(out)?)
+    };
+    let parallel = render(4)?;
+    assert!(parallel == render(1)?);
+    let im = image::load_from_memory(&parallel)?.into_rgba8();
+    assert_eq!(im.dimensions(), (8208, 1056));
+    // The empty region row must not retain pixels from the recycled strip.
+    assert!(
+        im.rows()
+            .skip(528)
+            .take(512)
+            .flatten()
+            .all(|p| p.0 == [0; 4])
+    );
     for (x, z) in points {
         for d in [0, 15] {
             assert_eq!(
