@@ -68,11 +68,11 @@ fn detector(id: &str) -> bool {
 }
 
 pub(super) fn needs_index(from: &str, to: &Target) -> bool {
-    if detector(from) && detector(&to.name) {
+    if detector(from) && detector(&to.state.name) {
         return true;
     }
-    compatible(from, &to.name)
-        && (to.props.is_none()
+    compatible(from, &to.state.name)
+        && (to.state.props.is_none()
             || matches!(
                 kind(from),
                 Some(
@@ -184,9 +184,10 @@ fn waterlogged(props: Option<&Value>) -> bool {
 // edit can inherit the wet flag even when other properties are explicit.
 pub(super) fn carries_water(rule: &Target) -> bool {
     rule.inherits_placement()
-        || waterlogged(rule.props.as_ref())
+        || waterlogged(rule.state.props.as_ref())
         || (rule.edit.can_inherit_water()
             && rule
+                .state
                 .props
                 .as_ref()
                 .and_then(|p| get(p, "waterlogged"))
@@ -249,11 +250,11 @@ impl ControlTicks {
                 {
                     let props = super::properties(&states.palette[old]);
                     change.keep_water = waterlogged(props) && carries_water(rule);
-                    if compatible(from, &rule.name)
+                    if compatible(from, &rule.state.name)
                         && (rule.inherits_placement()
                             || matches!(rule.edit, super::PropertyEdit::Diode)
                             || (active_properties(from, props)
-                                && active_properties(&rule.name, rule.props.as_ref())))
+                                && active_properties(&rule.state.name, rule.state.props.as_ref())))
                     {
                         change.block = Some(Change::Named {
                             from: from.into(),
@@ -273,7 +274,7 @@ impl ControlTicks {
                 let from = state >> 4;
                 if let Some(rule) = rules.states.get(state as usize).and_then(Option::as_ref)
                     && let Some(next) = rule.state
-                    && keep_numeric_update(state, next, rule.target.props.is_some())
+                    && keep_numeric_update(state, next, rule.target.state.props.is_some())
                 {
                     change.block = Some(Change::Numeric {
                         from,
@@ -330,7 +331,7 @@ impl ControlTicks {
                 if id.strip_prefix("minecraft:").unwrap_or(id)
                     == from.strip_prefix("minecraft:").unwrap_or(from) =>
             {
-                id.clone_from(&to.name);
+                id.clone_from(&to.state.name);
             }
             _ => return false,
         }

@@ -420,7 +420,7 @@ fn poi_group(id: &str) -> Option<&str> {
 impl Target {
     pub(super) fn keeps_poi(&self, source: &str, props: Option<&Value>) -> bool {
         if let Some(group) = poi_group(source) {
-            return poi_group(&self.name) == Some(group);
+            return poi_group(&self.state.name) == Some(group);
         }
         if !matches!(self.change, BlockChange::Same | BlockChange::Compatible)
             || !matches!(family(source), Some((Family::Bed, _)))
@@ -432,6 +432,7 @@ impl Target {
         };
         matches!(part, "head" | "foot")
             && self
+                .state
                 .props
                 .as_ref()
                 .is_none_or(|new| get(new, "part").and_then(Value::as_str) == Some(part))
@@ -440,7 +441,7 @@ impl Target {
 
 #[cfg(test)]
 mod tests {
-    use super::super::PropertyEdit;
+    use super::super::{Destination, PropertyEdit};
     use super::*;
     use fastnbt::nbt;
 
@@ -683,22 +684,33 @@ mod tests {
         }
     }
 
+    fn literal_target(from: &str, to: &str, props: Option<Value>) -> Target {
+        Target {
+            state: Destination {
+                name: to.to_owned(),
+                props,
+                tile: None,
+            }
+            .into(),
+            change: BlockChange::between(from, to),
+            edit: PropertyEdit::Literal,
+        }
+    }
+
     #[test]
     fn explicit_crop_age_overrides_inherited_growth() -> Result<()> {
         use super::super::Format;
-        let mut target = Target {
-            name: "minecraft:carrots".into(),
-            change: BlockChange::between("minecraft:wheat", "minecraft:carrots"),
-            edit: PropertyEdit::Literal,
-            props: None,
-            tile: None,
-        };
+        let target = literal_target("minecraft:wheat", "minecraft:carrots", None);
         let mature = nbt!({"id":"minecraft:wheat","properties":{"age":"7"}});
         assert_eq!(
             target.value(Format::Modern, &mature)?,
             nbt!({"id":"minecraft:carrots","properties":{"age":"7"}})
         );
-        target.props = Some(nbt!({"age":"0"}));
+        let target = literal_target(
+            "minecraft:wheat",
+            "minecraft:carrots",
+            Some(nbt!({"age":"0"})),
+        );
         assert_eq!(
             target.value(Format::Modern, &mature)?,
             nbt!({"id":"minecraft:carrots","properties":{"age":"0"}})
@@ -709,19 +721,17 @@ mod tests {
     #[test]
     fn fluid_level_override_can_still_request_a_source() -> Result<()> {
         use super::super::Format;
-        let mut target = Target {
-            name: "minecraft:lava".into(),
-            change: BlockChange::between("minecraft:water", "minecraft:lava"),
-            edit: PropertyEdit::Literal,
-            props: None,
-            tile: None,
-        };
+        let target = literal_target("minecraft:water", "minecraft:lava", None);
         let old = nbt!({"Name":"minecraft:water","Properties":{"level":"11"}});
         assert_eq!(
             target.value(Format::Classic, &old)?,
             nbt!({"Name":"minecraft:lava","Properties":{"level":"11"}})
         );
-        target.props = Some(nbt!({"level":"0"}));
+        let target = literal_target(
+            "minecraft:water",
+            "minecraft:lava",
+            Some(nbt!({"level":"0"})),
+        );
         assert_eq!(
             target.value(Format::Classic, &old)?,
             nbt!({"Name":"minecraft:lava","Properties":{"level":"0"}})
@@ -745,13 +755,7 @@ mod tests {
         .map(|id| format!("minecraft:{id}"));
         for from in &plants {
             for to in plants.iter().filter(|to| *to != from) {
-                let mut target = Target {
-                    name: to.clone(),
-                    change: BlockChange::between(from, to),
-                    edit: PropertyEdit::Literal,
-                    props: None,
-                    tile: None,
-                };
+                let target = literal_target(from, to, None);
                 for half in ["lower", "upper"] {
                     let old = nbt!({"Name":from.as_str(),"Properties":{"half":half}});
                     let expected = nbt!({"Name":to.as_str(),"Properties":{"half":half}});
@@ -769,7 +773,7 @@ mod tests {
                     );
                 }
                 let old = nbt!({"Name":from.as_str(),"Properties":{"half":"upper"}});
-                target.props = Some(nbt!({"half":"lower"}));
+                let target = literal_target(from, to, Some(nbt!({"half":"lower"})));
                 assert_eq!(
                     target.value(Format::Classic, &old)?,
                     nbt!({"Name":to.as_str(),"Properties":{"half":"lower"}})
@@ -784,15 +788,7 @@ mod tests {
         let same = |from: &str, to: &str| {
             let source = format!("minecraft:{from}");
             let name = format!("minecraft:{to}");
-            let change = BlockChange::between(&source, &name);
-            Target {
-                name,
-                change,
-                edit: PropertyEdit::Literal,
-                props: None,
-                tile: None,
-            }
-            .keeps_poi(&source, None)
+            literal_target(&source, &name, None).keeps_poi(&source, None)
         };
         assert!(same("water_cauldron", "powder_snow_cauldron"));
         assert!(same("waxed_oxidized_lightning_rod", "lightning_rod"));

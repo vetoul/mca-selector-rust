@@ -233,6 +233,20 @@ If you used **Preview 20 or earlier**, compare your copy with an untouched backu
 * `FixStructureReferences=true` applies the Java CLI's distance rule. If a reference differs from the chunk's stored position by more than eight chunks on either axis, it points the reference at the chunk itself. This can replace valid long-distance references in modded saves. It does not search for missing starts.
 * Compact repacks all region files into a fresh copy by default. Supply `--selection` or `--query` to repack only regions touched by that selection. In the desktop app, select chunks before choosing **Compact selected regions**. Files outside the operation keep their exact bytes, including unused sectors. Unmodified chunk payloads retain their encoded bytes and timestamps.
 
+### Block name patterns
+
+**Development builds after Preview 25.** To recolor red and blue wool together, run this on a closed copy. Check the output before using a broader pattern.
+
+```powershell
+./mca-selector-cli.exe -m change -w WorldCopy -o Recolored --fields 'ReplaceBlocks="minecraft:(red|blue)_wool=white_wool"'
+```
+
+Patterns match the entire original ID in a named palette. Start with `minecraft:` or enclose the source in single quotes, as in `'mod:lamp_[0-9]{1,2}'=glass`. Double those single quotes inside a single-quoted PowerShell argument. The [Rust regex engine](https://github.com/rust-lang/regex) supports common ASCII expressions, including groups, alternatives, character classes and repetition. Lookaround, backreferences and excessively large expressions are rejected.
+
+* Valid resource IDs stay literal, including dots. Use `.*` to match any sequence of characters.
+* Exact sources take priority. If two patterns still match one palette ID, the edit stops. Replacements never trigger another rule.
+* Use exact names for pre-1.13 numeric blocks. A pattern can replace stored air. Only an explicit `air` source can fill missing sections.
+
 ### Numeric block properties
 
 **New in Preview 25.** On a copy of a pre-1.13 world, use **Change fields** to turn off furnaces without changing their facing or inventory. The example below also sets rails to run east–west. Try a small selection first.

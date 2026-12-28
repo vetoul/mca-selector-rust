@@ -90,6 +90,9 @@ pub(crate) use air_sections::clear_blocks;
 #[path = "block_change.rs"]
 mod block_change;
 use block_change::BlockChange;
+#[path = "block_patterns.rs"]
+mod block_patterns;
+use block_patterns::{ChunkRules, Patterns};
 #[path = "block_properties.rs"]
 mod block_properties;
 use block_properties::PropertyEdit;
@@ -105,17 +108,33 @@ mod legacy_properties;
 mod notes;
 use container_changes::ContainerChanges;
 
-struct Target {
+// A pattern can cover many different source IDs. Share even large, user-
+// supplied state and block entity compounds across all of them.
+struct Destination {
     name: String,
-    change: BlockChange,
-    edit: PropertyEdit,
     props: Option<Value>,
     tile: Option<(Tags, usize)>,
 }
+
+struct Target {
+    state: Arc<Destination>,
+    change: BlockChange,
+    edit: PropertyEdit,
+}
 impl Target {
+    fn resolve(from: &str, state: Arc<Destination>) -> Result<Arc<Self>> {
+        let change = BlockChange::between(from, &state.name);
+        let edit = PropertyEdit::parse(from, &state.name, change, state.props.as_ref())?;
+        Ok(Arc::new(Self {
+            state,
+            change,
+            edit,
+        }))
+    }
+
     // Explicit states must qualify for scheduled updates from their own properties.
     fn inherits_placement(&self) -> bool {
-        self.props.is_none()
+        self.state.props.is_none()
             && matches!(
                 self.change,
                 BlockChange::Material
@@ -137,11 +156,11 @@ impl Target {
     fn settings_only(&self) -> bool {
         matches!(self.edit, PropertyEdit::Note(_) | PropertyEdit::Storage)
             && self.change == BlockChange::Same
-            && self.tile.is_none()
+            && self.state.tile.is_none()
     }
 
     fn identity(&self) -> bool {
-        self.change == BlockChange::Same && self.props.is_none() && self.tile.is_none()
+        self.change == BlockChange::Same && self.state.props.is_none() && self.state.tile.is_none()
     }
 }
 
@@ -158,13 +177,14 @@ impl NumericRule {
     // are errors only if the world actually contains a matching numeric block.
     fn placed(&self, source: Option<u16>, placement: Option<u16>, targets: &[u16]) -> Self {
         let mut rule = self.clone();
-        rule.state = match (&self.target.props, self.target.edit.door()) {
+        rule.state = match (&self.target.state.props, self.target.edit.door()) {
             (_, Some(door)) => placement.and_then(|base| door.apply(base)),
             (Some(Value::Compound(props)), None) => match self.variant {
                 None => placement
                     .and_then(|base| legacy_properties::resolve(source, base, targets, props)),
                 Some(Variant::Head(head))
-                    if self.target.name != "minecraft:skull" && self.target.tile.is_none() =>
+                    if self.target.state.name != "minecraft:skull"
+                        && self.target.state.tile.is_none() =>
                 {
                     legacy_properties::head_orientation(head.wall, props).map(|value| {
                         let head = head.oriented(value);
@@ -279,10 +299,10 @@ impl NumericRules {
                 let Some(rule) = rule else {
                     return Some(DirectEdit::Keep);
                 };
-                if rule.target.tile.is_some() {
+                if rule.target.state.tile.is_some() {
                     return None;
                 }
-                let explicit = rule.target.props.is_some();
+                let explicit = rule.target.state.props.is_some();
                 if rule.same_block && !explicit {
                     return Some(DirectEdit::Keep);
                 }
@@ -353,6 +373,7 @@ impl NumericRules {
 
 pub(crate) struct Replacements {
     named: HashMap<String, Arc<Target>>,
+    patterns: Option<Box<Patterns>>,
     numeric: OnceLock<Result<NumericRules, NumericBlockError>>,
     changes_controls: bool,
     changes_doors: bool,
@@ -361,11 +382,12 @@ pub(crate) struct Replacements {
 
 impl Replacements {
     pub(crate) fn is_identity(&self) -> bool {
-        self.named.values().all(|target| target.identity())
+        self.patterns.is_none() && self.named.values().all(|target| target.identity())
     }
 
     pub(crate) fn parse(text: &str) -> Result<Self> {
         let mut rules = HashMap::new();
+        let mut patterns = Vec::new();
         for clause in split(text, ',')? {
             let (from, to) = clause.split_once('=').context("expected source=target")?;
             let parts = split(to, ';')?;
@@ -403,26 +425,29 @@ impl Replacements {
             } else {
                 None
             };
-            let from = id(from)?;
-            let change = BlockChange::between(&from, &to);
-            let edit = PropertyEdit::parse(&from, &to, change, props.as_ref())?;
-            ensure!(
-                rules
-                    .insert(
-                        from,
-                        Arc::new(Target {
-                            name: to,
-                            change,
-                            edit,
-                            props,
-                            tile
-                        })
-                    )
-                    .is_none(),
-                "duplicate replacement rule"
-            );
+            let state = Arc::new(Destination {
+                name: to,
+                props,
+                tile,
+            });
+            match id(from) {
+                Ok(block) => {
+                    let target = Target::resolve(&block, state)?;
+                    ensure!(
+                        rules.insert(block, target).is_none(),
+                        "duplicate replacement rule"
+                    );
+                }
+                Err(error) => {
+                    let Some(pattern) = block_patterns::source(from.trim()) else {
+                        return Err(error);
+                    };
+                    patterns.push((pattern, state));
+                }
+            }
         }
         Ok(Self {
+            patterns: Patterns::compile(patterns)?,
             changes_doors: rules.values().any(|rule| rule.edit.door().is_some()),
             check_water_ticks: rules
                 .values()
@@ -562,13 +587,13 @@ impl Replacements {
                 let mut states = vec![None; 4096];
                 let mut by_name = HashMap::new();
                 for (name, target) in &self.named {
-                    let targets = crate::legacy::variants(&target.name);
+                    let targets = crate::legacy::variants(&target.state.name);
                     let rule = NumericRule {
                         target: target.clone(),
                         state: targets.first().copied(),
-                        variant: Variant::target(&target.name),
+                        variant: Variant::target(&target.state.name),
                         same_block: target.change == BlockChange::Same
-                            || numeric_aliases(name, &target.name),
+                            || numeric_aliases(name, &target.state.name),
                     };
                     if let Some(kind) = Variant::named(name) {
                         let placed = rule.placed(None, rule.state, targets);
@@ -690,12 +715,12 @@ impl Replacements {
             };
             let Some(rule) = rule else { continue };
             let target = &rule.target;
-            if rule.same_block && target.tile.is_none() && target.props.is_none() {
+            if rule.same_block && target.state.tile.is_none() && target.state.props.is_none() {
                 continue;
             }
             if let PropertyEdit::Note(patch) = target.edit
                 && patch.numeric()
-                && target.tile.is_none()
+                && target.state.tile.is_none()
             {
                 // Both names resolve to the single state 25:0. Overlap
                 // checks ensure that only one patch can match in a chunk.
@@ -705,26 +730,26 @@ impl Replacements {
                 ensure!(positions.mark(y, i), "duplicate note block position");
                 continue;
             }
-            let explicit = target.props.is_some();
+            let explicit = target.state.props.is_some();
             ensure!(
                 !explicit || rule.state.is_some(),
-                NumericBlockError::Properties(target.name.clone())
+                NumericBlockError::Properties(target.state.name.clone())
             );
             let variant = rule
                 .variant
-                .map(|kind| kind.for_record(&target.name, stored));
+                .map(|kind| kind.for_record(&target.state.name, stored));
             // An exact head name covers several metadata values, so its
             // no-drop flag is only known at the matching position.
             let placement = match variant {
                 Some(Variant::Head(head)) if explicit => Some(head.state(state)),
                 _ => rule.state,
             };
-            if target.tile.is_none() {
+            if target.state.tile.is_none() {
                 // A record can change while the physical state remains
                 // identical. Conversely, an identity edit must not drop
                 // custom tag data, stale metadata or ticks.
-                if (target.name == "minecraft:skull" && tiles::is_skull(state))
-                    || (target.name == "minecraft:bed" && tiles::is_bed(state))
+                if (target.state.name == "minecraft:skull" && tiles::is_skull(state))
+                    || (target.state.name == "minecraft:bed" && tiles::is_bed(state))
                 {
                     continue;
                 }
@@ -754,15 +779,14 @@ impl Replacements {
                 !matches!(kind, Variant::Pot(_))
                     || version > 0
                     || stored.is_some()
-                    || target.tile.is_some()
+                    || target.state.tile.is_some()
             });
             let next = match (explicit, rule.same_block, variant) {
                 // A block entity template alone does not reset metadata.
                 (false, true, _) => state,
                 (false, _, Some(kind)) => kind.state(state),
-                _ => {
-                    placement.with_context(|| NumericBlockError::UnknownId(target.name.clone()))?
-                }
+                _ => placement
+                    .with_context(|| NumericBlockError::UnknownId(target.state.name.clone()))?,
             };
             let compatible = tiles::remap_state(state, next);
             let next = if explicit {
@@ -778,17 +802,18 @@ impl Replacements {
             } else {
                 next
             };
-            if next == state && target.tile.is_none() && variant.is_none() && stored.is_none() {
+            if next == state && target.state.tile.is_none() && variant.is_none() && stored.is_none()
+            {
                 continue;
             }
             // Explicit facing can repair a reserved direction, but
             // a material change must never propagate it.
             ensure!(
                 next == state || !crate::legacy::reserved_facing(next),
-                NumericBlockError::Properties(target.name.clone())
+                NumericBlockError::Properties(target.state.name.clone())
             );
             write(i, next);
-            if let Some(tile) = &target.tile {
+            if let Some(tile) = &target.state.tile {
                 work.insert(tile, chunk, y, i)?;
             } else if compatible.is_some()
                 || (explicit
@@ -828,7 +853,9 @@ impl Replacements {
         }
         Ok(())
     }
+}
 
+impl ChunkRules<'_> {
     fn section(
         &self,
         t: &mut Tags,
@@ -838,7 +865,9 @@ impl Replacements {
         sites: Option<&mut Affected>,
     ) -> Result<Option<PaletteOrder>> {
         if t.contains_key("Blocks") {
-            self.numeric_section(t, version, chunk, work, sites)?;
+            if !self.base.named.is_empty() {
+                self.base.numeric_section(t, version, chunk, work, sites)?;
+            }
             return Ok(None);
         }
         let Some(states) = States::read(t)? else {
@@ -855,8 +884,8 @@ impl Replacements {
             .map(|entry| {
                 let block = name(entry).context("missing block ID")?;
                 let props = properties(entry);
-                let matched = self.named.get(block).filter(|rule| {
-                    rule.tile.is_some()
+                let matched = self.get(block).filter(|rule| {
+                    rule.state.tile.is_some()
                         || rule.change != BlockChange::Same
                         || rule.changes_properties(props)
                 });
@@ -869,11 +898,9 @@ impl Replacements {
         work.control_ticks.named(y, &states, &rules)?;
         let strings = states.palette[0].as_str().is_some();
         let fmt = if strings
-            && !rules
-                .iter()
-                .flatten()
-                .any(|(r, _)| r.props.is_some() || matches!(r.change, BlockChange::Mount { .. }))
-        {
+            && !rules.iter().flatten().any(|(r, _)| {
+                r.state.props.is_some() || matches!(r.change, BlockChange::Mount { .. })
+            }) {
             Format::Strings
         } else if strings || get(&states.palette[0], "Name").is_none() {
             Format::Modern
@@ -890,7 +917,7 @@ impl Replacements {
         // A single-state section with no stored indices (or the classic
         // all-zero array) needs one remap. Explicit tile templates still
         // need every coordinate, and nonzero words need full validation.
-        let uniform = matches!(rules.as_slice(), [Some((rule, _))] if rule.tile.is_none())
+        let uniform = matches!(rules.as_slice(), [Some((rule, _))] if rule.state.tile.is_none())
             && (states.words.is_empty()
                 || (states.words.len() == 256 && states.words.iter().all(|&word| word == 0)));
         let count = if uniform { 1 } else { indices.len() };
@@ -913,7 +940,7 @@ impl Replacements {
                 if remove_site {
                     remove_sites[i / 64] |= bit;
                 }
-                if let Some(tile) = &rule.tile {
+                if let Some(tile) = &rule.state.tile {
                     work.insert(tile, chunk, y, i)?;
                 } else if !matches!(
                     rule.change,
@@ -935,7 +962,9 @@ impl Replacements {
 
             use block_palette::Entry;
             let entry = match rules[old] {
-                Some((rule, _)) if rule.change != BlockChange::Same || rule.props.is_some() => {
+                Some((rule, _))
+                    if rule.change != BlockChange::Same || rule.state.props.is_some() =>
+                {
                     rule.edit.check_version(version)?;
                     Entry::Changed(rule.value(fmt, &states.palette[old])?)
                 }
@@ -1017,7 +1046,9 @@ impl Replacements {
         states.insert(p.into(), Value::List(palette));
         Ok(track_indices.then_some(remap))
     }
+}
 
+impl Replacements {
     pub fn apply(
         &self,
         t: &mut Tags,
@@ -1039,25 +1070,26 @@ impl Replacements {
             tiles: Tiles::read(t, version)?,
             ..Pending::default()
         };
-        if self.changes_controls || self.check_water_ticks {
-            work.control_ticks = control_ticks::ControlTicks::read(
-                t,
-                chunk,
-                self.changes_controls,
-                self.check_water_ticks,
-            );
-        }
         let section_key = if t.contains_key("sections") {
             "sections"
         } else {
             "Sections"
         };
+        let rules = ChunkRules::resolve(self, t.get(section_key))?;
+        if rules.changes_controls || rules.check_water_ticks {
+            work.control_ticks = control_ticks::ControlTicks::read(
+                t,
+                chunk,
+                rules.changes_controls,
+                rules.check_water_ticks,
+            );
+        }
         if let Some(list) = t.get_mut(section_key) {
             let Value::List(sections) = list else {
                 bail!("invalid section list")
             };
-            if self.changes_doors {
-                self.validate_doors(sections, &work.tiles)?;
+            if rules.changes_doors {
+                rules.validate_doors(sections, &work.tiles)?;
             }
             work.edges = crate::legacy::PlantEdges::read(sections)?;
             for (index, section) in sections.iter_mut().enumerate() {
@@ -1065,7 +1097,7 @@ impl Replacements {
                     bail!("invalid terrain section")
                 };
                 if let Some(order) =
-                    self.section(tags, version, chunk, &mut work, sites.as_deref_mut())?
+                    rules.section(tags, version, chunk, &mut work, sites.as_deref_mut())?
                 {
                     moves.palette(section_key, index, order);
                 }
@@ -1131,12 +1163,12 @@ enum Format {
 impl Target {
     fn changes_properties(&self, original: Option<&Value>) -> bool {
         if self.merges_properties()
-            && let Some(Value::Compound(edits)) = &self.props
+            && let Some(Value::Compound(edits)) = &self.state.props
             && let Some(Value::Compound(old)) = original
         {
             return edits.iter().any(|(key, value)| old.get(key) != Some(value));
         }
-        self.props.is_some() && original != self.props.as_ref()
+        self.state.props.is_some() && original != self.state.props.as_ref()
     }
 
     fn value(&self, fmt: Format, original: &Value) -> Result<Value> {
@@ -1145,14 +1177,14 @@ impl Target {
                 Some(Value::Compound(old)) => old.clone(),
                 _ if self.edit.door().is_some() => bail!("missing door properties"),
                 None => Tags::new(),
-                _ => bail!("invalid properties for {}", self.name),
+                _ => bail!("invalid properties for {}", self.state.name),
             };
-            if let Some(Value::Compound(edits)) = &self.props {
+            if let Some(Value::Compound(edits)) = &self.state.props {
                 self.edit.merge(&mut props, edits)?;
             }
             Some(Value::Compound(props))
         } else {
-            self.props.clone()
+            self.state.props.clone()
         };
         // Changing properties on the same block leaves its extension data
         // in place. The compact empty-key spelling needs an explicit id
@@ -1178,7 +1210,7 @@ impl Target {
             state.insert(key.into(), props);
             return Ok(Value::Compound(state));
         }
-        let n = Value::String(self.name.clone());
+        let n = Value::String(self.state.name.clone());
         if fmt == Format::Strings {
             return Ok(n);
         }

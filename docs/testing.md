@@ -206,6 +206,8 @@ Run `python scripts/validate_status.py PATH_TO_CLI --jar PATH_TO_MCA_SELECTOR_2.
 
 Java 2.9 ran on separate generated copies at 13 versions and passed 119 of 126 checks against its own spelling rules. Its section lookup missed all seven flat-format `FixStatus` repairs. The [upstream patch](https://github.com/Querz/mcaselector/pull/645) passed the original 96 cases.
 
+Run `python scripts/validate_block_patterns.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar` to check regular expressions in `ReplaceBlocks`. It decodes all 4,096 positions in each generated test chunk at DataVersions 2230, 2730, 3465 and 5023. It also checks that ambiguous and invalid edits leave no output, exact names take priority and pattern matches leave missing sections empty. Add `--csv patterns.csv --chunks 128 --previous PREVIOUS_CLI` to time six pairs in alternating order after one warmup pair. The pattern test compares Rust with Java. The literal test compares the two Rust builds. Each timed launch receives fresh input and the output check runs after timing.
+
 Run `python scripts/validate_air.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar` to compare air replacement at DataVersions 1343, 2230, 2730, 3465 and 5023. The test checks 278,528 block positions, section heights, timestamps and biome palettes on temporary copies. In the optional Minecraft test, the game also upgrades these five edited chunks, writes them out and reads every block again.
 
 For the mounted-block cases at DataVersions 2230, 2730 and 3465, the verifier gives Minecraft’s point-of-interest scanner the edited sections. All 48 recolored bed heads must keep their original ticket counts, covering 24 claimed and 24 available beds. Before the fix, the first occupied bed became available after the scan.

@@ -1,6 +1,6 @@
 //! Partial door edits address both halves. Numeric chunks store each property
 //! in only one of them, while named palettes repeat the properties on both.
-use super::{Replacements, States, Target, Tiles, name, properties};
+use super::{ChunkRules, States, Target, Tiles, name, properties};
 use crate::{legacy::Section, query::get};
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::Value;
@@ -55,7 +55,7 @@ impl Patch {
     }
 }
 
-impl Replacements {
+impl ChunkRules<'_> {
     // Check the original sections in height order without changing their NBT
     // order. Only one pending lower half per column is needed. Each source
     // rule owns a distinct target, even if two rules share a destination.
@@ -97,7 +97,7 @@ impl Replacements {
                 Ok(())
             };
             if let Some(blocks) = Section::read(tags)? {
-                let rules = self.numeric_rules()?;
+                let rules = self.base.numeric_rules()?;
                 if !rules.may_match(blocks.blocks, tiles) {
                     continue;
                 }
@@ -114,7 +114,7 @@ impl Replacements {
                     .palette
                     .iter()
                     .map(|entry| {
-                        let target = self.named.get(name(entry)?)?;
+                        let target = self.get(name(entry)?)?;
                         target.edit.door()?;
                         Some((
                             target,

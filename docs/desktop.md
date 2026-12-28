@@ -290,6 +290,8 @@ Use `Status=noise_biomes` to find chunks waiting for a Minecraft 26.4 biome upgr
 
 **Tools → Edit fields** opens the current command as a list. Choose **Add field**, select a field and enter a value. New fields start blank. Choosing a field again reopens its row. **Remove field** drops that row. Use the text editor for standalone scripts or more than 128 fields.
 
+In development builds after Preview 25, enter `minecraft:(red|blue)_wool=white_wool` in the **ReplaceBlocks** value to change both colors in named palettes. Check the [pattern rules](cli.md#block-name-patterns) before matching a whole family of blocks.
+
 In Preview 25, choose **Edit command** or press **Ctrl+N** while viewing the rows to edit them together. For example, enter `LastUpdate=200,InhabitedTime=600`. **Shift+Enter** adds a line. **Enter** or **Update fields** checks the command and returns to the rows. If a value is rejected, correct it in place or press **Esc** to restore the previous rows. Choose **Use fields** to copy the draft to the main command box. Neither step starts a world edit.
 
 If a field name is unknown, **Edit fields** selects it in the text box. For example, if you enter `LastUdpate=7`, the status bar suggests `LastUpdate`. Type the corrected name to keep the value and surrounding fields. If a command repeats a field that can only appear once, **Use fields** opens the duplicate row for review.
