@@ -273,6 +273,8 @@ Add `--fastanvil PATH_TO_1.19.4.mca --rust-anvil ASSETS_DIRECTORY` to the invent
 
 ## Terrain and overlays
 
+Run `python scripts/validate_shading.py PATH_TO_CLI` with nbtlib, NumPy and Pillow to compare six maps against Java 2.9 pixel hashes. The generated region covers all elevations from −64 to 319, submerged blocks and 24 missing chunks. To render both implementations in the same run, add `--jar PATH_TO_TRUSTED_2.9_JAR --javafx "$mods"`.
+
 Run `cargo test --release --locked --lib cache_queue` to check load balancing and error handling for PNG exports and SQLite cache warming. One test blocks the worker rendering the first region until another worker finishes the remaining 63 regions. For a timing comparison, group full regions at one end of the world and nearly empty regions at the other. Compare both that world and a selection containing only the full regions with four processing threads and fresh cache directories.
 
 Run `cargo test --release --locked --test render cache` to compare isolated zoom exports with the complete set. The zoom-32 test uses a sparse region at negative coordinates, out-of-order sectors and missing external files. A missing sampled record or a bad location table must leave no output folder. For an independent pixel comparison, use the [upstream zoom-32 correction](https://github.com/Querz/mcaselector/commit/06097dcf7b3f863ca671c66a09f2213221c818e0) with Java 2.9.
