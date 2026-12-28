@@ -273,6 +273,8 @@ Add `--fastanvil PATH_TO_1.19.4.mca --rust-anvil ASSETS_DIRECTORY` to the invent
 
 ## Terrain and overlays
 
+Run `cargo test --release --locked --lib cache_queue` to check load balancing and error handling for PNG exports and SQLite cache warming. One test blocks the worker rendering the first region until another worker finishes the remaining 63 regions. For a timing comparison, group full regions at one end of the world and nearly empty regions at the other. Compare both that world and a selection containing only the full regions with four processing threads and fresh cache directories.
+
 Run `cargo test --release --locked --test render cache` to compare isolated zoom exports with the complete set. The zoom-32 test uses a sparse region at negative coordinates, out-of-order sectors and missing external files. A missing sampled record or a bad location table must leave no output folder. For an independent pixel comparison, use the [upstream zoom-32 correction](https://github.com/Querz/mcaselector/commit/06097dcf7b3f863ca671c66a09f2213221c818e0) with Java 2.9.
 
 Run `python scripts/validate_paths.py PATH_TO_CLI` with the [fixture dependencies](#public-anvil-fixtures). It generates a full region for each of the terrain, POI and entity layers. Each layer has different values so a read from the wrong file changes the expected total. The check covers numeric compound keys, lists, arrays, escaped names and the 256-level nesting limit. It also verifies that a malformed tag after a match prevents a partial sum and that all three files retain their original hashes.

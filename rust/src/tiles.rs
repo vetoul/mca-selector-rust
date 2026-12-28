@@ -3,6 +3,8 @@ pub use crate::map_export::{
 };
 #[path = "cache_clear.rs"]
 mod cache_clear;
+#[path = "cache_queue.rs"]
+mod cache_queue;
 #[path = "tile_damage.rs"]
 mod damage;
 #[path = "preview_rows.rs"]
@@ -19,13 +21,13 @@ use crate::selection::{Mask, Region, Selection};
 use crate::world::World;
 use crate::write_progress::WriteProgress;
 use anyhow::{Result, ensure};
+pub(crate) use cache_queue::for_each_region;
 pub use conic_worldmap::VerticalView;
 use conic_worldmap::{
     RenderOptions, RenderRequest, WorldError, render_prepared, render_streamed_recording,
 };
 pub use damage::Unreadable;
 pub use preview_rows::{PreviewRows, PreviewSession};
-use rayon::prelude::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Display {
@@ -197,7 +199,7 @@ impl Tiles {
             display,
         })
     }
-    /// Budget at most four parallel decoders and reuse one connection per batch.
+    /// Budget at most four parallel decoders and reuse one connection per worker.
     pub fn warm(
         world: &World,
         db: &Path,
@@ -228,28 +230,20 @@ impl Tiles {
             progress.publishing()?;
             return Ok(0);
         }
-        let jobs = rayon::current_num_threads().min(4);
-        let batch = regions.len().div_ceil(jobs);
         // Establish WAL before multiple workers connect to a fresh database.
         let first = Self::open_world(world, db, display)?;
-        if jobs == 1 || regions.len() == 1 {
+        let render = |cache: &Self, region| -> Result<()> {
+            progress.check()?;
+            cache.tile(region)?;
+            progress.prepared();
+            Ok(())
+        };
+        if regions.len() == 1 || rayon::current_num_threads() == 1 {
             for &region in &regions {
-                progress.check()?;
-                first.tile(region)?;
-                progress.prepared();
+                render(&first, region)?;
             }
         } else {
-            regions
-                .par_chunks(batch)
-                .try_for_each(|chunk| -> Result<()> {
-                    let cache = Self::open_world(world, db, display)?;
-                    for &region in chunk {
-                        progress.check()?;
-                        cache.tile(region)?;
-                        progress.prepared();
-                    }
-                    Ok(())
-                })?;
+            for_each_region(&regions, || Self::open_world(world, db, display), render)?;
         }
         progress.publishing()?;
         Ok(regions.len())

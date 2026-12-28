@@ -1,12 +1,11 @@
 //! Region PNG directory layout used by the Java cache command.
 use crate::{
     selection::Selection,
-    tiles::{Display, WIDTH, fingerprint, matches_stamp, render_levels},
+    tiles::{Display, WIDTH, fingerprint, for_each_region, matches_stamp, render_levels},
     world::World,
 };
 use anyhow::{Context, Result, ensure};
 use md5::{Digest, Md5};
-use rayon::prelude::*;
 use std::{
     fs,
     io::{BufWriter, Write},
@@ -88,26 +87,25 @@ pub fn export_cache(
         .filter(|&r| !selected.mask(r).is_empty())
         .collect::<Vec<_>>();
     ensure!(!regions.is_empty(), "No regions selected");
-    let batch = regions.len().div_ceil(rayon::current_num_threads().min(4));
-    regions
-        .par_chunks(batch)
-        .try_for_each(|group| -> Result<()> {
-            for &r in group {
-                let path = source.join(r.name());
-                let mut stamp = fingerprint(&path)?;
-                let images = render_levels(source, r, display, &mut stamp, levels)
-                    .with_context(|| format!("Rendering {}", r.name()))?;
-                ensure!(
-                    matches_stamp(&stamp, &fingerprint(&path)?, &path, r)?,
-                    "Region changed while rendering"
-                );
-                let name = format!("r.{}.{}.png", r.0, r.1);
-                for ((dir, scale), pixels) in dirs.iter().zip(levels).zip(images) {
-                    write_tile(&dir.join(&name), WIDTH / scale, &pixels)?;
-                }
+    for_each_region(
+        &regions,
+        || Ok(()),
+        |_, r| {
+            let path = source.join(r.name());
+            let mut stamp = fingerprint(&path)?;
+            let images = render_levels(source, r, display, &mut stamp, levels)
+                .with_context(|| format!("Rendering {}", r.name()))?;
+            ensure!(
+                matches_stamp(&stamp, &fingerprint(&path)?, &path, r)?,
+                "Region changed while rendering"
+            );
+            let name = format!("r.{}.{}.png", r.0, r.1);
+            for ((dir, scale), pixels) in dirs.iter().zip(levels).zip(images) {
+                write_tile(&dir.join(&name), WIDTH / scale, &pixels)?;
             }
             Ok(())
-        })?;
+        },
+    )?;
     crate::publish_directory(stage, output)?;
     Ok(regions.len() * levels.len())
 }
