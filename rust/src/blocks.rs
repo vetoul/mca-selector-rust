@@ -104,6 +104,7 @@ struct Target {
     name: String,
     change: BlockChange,
     door: Option<doors::Patch>,
+    diode_patch: bool,
     props: Option<Value>,
     tile: Option<(Tags, usize)>,
 }
@@ -376,6 +377,7 @@ impl Replacements {
             let from = id(from)?;
             let change = BlockChange::between(&from, &to);
             let door = doors::Patch::parse(&from, &to, props.as_ref())?;
+            let diode_patch = control_ticks::diode_patch(&from, &to, props.as_ref())?;
             ensure!(
                 rules
                     .insert(
@@ -384,6 +386,7 @@ impl Replacements {
                             name: to,
                             change,
                             door,
+                            diode_patch,
                             props,
                             tile
                         })
@@ -1019,7 +1022,7 @@ enum Format {
 
 impl Target {
     fn changes_properties(&self, original: Option<&Value>) -> bool {
-        if self.door.is_some()
+        if (self.door.is_some() || self.diode_patch)
             && let Some(Value::Compound(edits)) = &self.props
             && let Some(Value::Compound(old)) = original
         {
@@ -1029,9 +1032,12 @@ impl Target {
     }
 
     fn value(&self, fmt: Format, original: &Value) -> Result<Value> {
-        let mut explicit = if self.door.is_some() {
-            let Some(Value::Compound(mut props)) = properties(original).cloned() else {
-                bail!("missing door properties")
+        let mut explicit = if self.door.is_some() || self.diode_patch {
+            let mut props = match properties(original) {
+                Some(Value::Compound(old)) => old.clone(),
+                None if self.diode_patch => Tags::new(),
+                _ if self.diode_patch => bail!("invalid diode properties"),
+                _ => bail!("missing door properties"),
             };
             if let Some(Value::Compound(edits)) = &self.props {
                 props.extend(edits.clone());

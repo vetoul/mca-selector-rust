@@ -241,6 +241,14 @@ pub(super) fn resolve(
             }
             (127, "age") => (12, number(value, 0, 2)? << 2),
             (149 | 150, "mode") => (4, index(&["compare", "subtract"], value)? << 2),
+            // 1.12 stores a comparator's powered flag in metadata as well
+            // as having two registry IDs. Minecraft's upgrade reads bit 3
+            // even on ID 150. Keep both in sync on explicit power edits.
+            (149 | 150, "powered") => {
+                let powered = flag(value)?;
+                id = 149 + powered;
+                (8, powered << 3)
+            }
             // Some states change the block ID and leave the metadata alone.
             (61 | 62, "lit")
             | (73 | 74, "lit")
@@ -303,6 +311,16 @@ mod tests {
             ("repeater", "repeater", "delay:'3'", 94, 94, 12, 8),
             ("repeater", "repeater", "powered:'true'", 93, 94, 0, 0),
             ("comparator", "comparator", "mode:compare", 150, 150, 4, 0),
+            ("comparator", "comparator", "powered:'true'", 149, 150, 8, 8),
+            (
+                "comparator",
+                "comparator",
+                "powered:'false'",
+                150,
+                149,
+                8,
+                0,
+            ),
             ("leaves", "leaves", "persistent:'true'", 18, 18, 4, 4),
             ("lever", "lever", "powered:'true'", 69, 69, 8, 8),
             ("jukebox", "jukebox", "has_record:'false'", 84, 84, 1, 0),

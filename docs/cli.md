@@ -125,6 +125,8 @@ Swapping suspicious sand and suspicious gravel in those builds can erase buried 
 
 In pre-1.13 worlds, Preview 23 can reset repeater delays, comparator modes and facing when changing between powered and unpowered IDs. It can also drop saved outputs and scheduled updates. Repeat affected edits from an untouched backup.
 
+Through Preview 24, editing individual repeater or comparator properties can drop scheduled updates and reset omitted settings in named palettes. If you used a partial state such as `repeater={Name:repeater,Properties:{delay:'3'}}`, check the circuit against your backup before running the world. Redo affected edits on an untouched copy using a newer build.
+
 **Swaps in Preview 23 and earlier** can misdirect links from a moved chunk to another chunk in the same dimension. Check villager homes and job sites, lodestone compasses, bee hives and flowers, creaking hearts, fence leashes and end gateway exits. Repeat the swap from the original backup with a corrected build.
 
 **Preview 23 and earlier** can leave a lodestone compass pointing at its old location after moving chunks. Check compasses saved in [24w09a](https://www.minecraft.net/en-us/article/minecraft-snapshot-24w09a), inside [food conversion items](https://www.minecraft.net/en-us/article/minecraft-java-edition-1-21), or in a vault’s key, display or pending rewards. Preview 24 moves targets in the source dimension and leaves other dimensions alone. For affected imports, repeat the operation from an untouched backup.
@@ -193,6 +195,7 @@ If you used **Preview 20 or earlier**, compare your copy with an untouched backu
 * **Scheduled releases.** Changing a pressed button’s direction or material keeps its pending release, including the delay and priority. An explicit edit to a button, pressure plate, tripwire or hook carries over a matching update only when the control stays powered and the target is the same kind of control. Turning it off clears that update. The editor never creates a missing release. Setting `powered` to `true` by hand can leave a control on until the game updates it.
 * **Command blocks.** Source builds after Preview 24 keep the command, facing, conditional flag and saved activation settings when switching between `command_block`, `chain_command_block` and `repeating_command_block`. An explicit block entity after `;` replaces the entire record. Review automatic and powered blocks before loading the copy. A different mode can change when and how often commands run.
 * **Pre-1.13 redstone.** In Preview 24, swapping `unpowered_repeater` and `powered_repeater` keeps the facing and delay. Swapping `unpowered_comparator` and `powered_comparator` keeps the facing, mode, separate power flag and saved output. Matching scheduled updates follow the new ID. These names change the stored block ID. Minecraft may recalculate the signal when the circuit runs. Preview 23 can reset these settings and drop comparator records and updates. Redo affected edits on a fresh copy of your backup.
+* **Individual redstone settings.** After Preview 24, `repeater={Name:repeater,Properties:{delay:'3'}}` changes only the delay. A comparator edit such as `comparator={Name:comparator,Properties:{mode:subtract}}` keeps its direction, power and saved output. Both keep matching pending updates with their original timing. In pre-1.13 worlds, setting `powered` explicitly on a comparator changes both the ID and the power flag. Use the plain ID swaps above to leave that flag alone. Repeater `locked` can be saved only in named palettes.
 * **Copper and lighting.** Changing the finish of a lightning rod preserves direction, waterlogging, power and its scheduled release. Copper bulb swaps keep light and power. Grates keep waterlogging, chains keep their axis and waterlogging, and lanterns retain their hanging and waterlogged states. For example, `lantern=soul_lantern` leaves a submerged hanging lantern in place.
 * **Waterlogging.** A pending water update keeps its original timing when a replacement inherits a waterlogged state. Source builds after Preview 24 also keep that update when the replacement explicitly sets `waterlogged:'true'`. Omitting the flag from an explicit property list or setting it to `'false'` clears the update. Making a dry block wet does not create a new update.
 * **Ground and cauldrons.** Swaps among grass blocks, podzol and mycelium keep snow cover. Switching between water and powder snow cauldrons preserves the fill level. Empty and lava cauldrons have no level to transfer.
@@ -229,7 +232,7 @@ ReplaceBlocks="furnace={Name:furnace,Properties:{lit:'false'}},rail={Name:rail,P
 
 Property values are strings. Quote numbers, booleans and namespaced IDs in the compound. In PowerShell, double each single quote inside a single-quoted argument, for example `--fields 'ReplaceBlocks="repeater={Name:repeater,Properties:{delay:''3''}}"'`.
 
-The editor applies the normal placement rules, then sets the requested properties. A partial edit within one block family keeps other stored settings. For example, changing a powered rail’s shape leaves its power bit alone. Plain targets keep their existing defaults. In a named palette, an explicit compound still specifies the full target state.
+The editor applies the normal placement rules, then sets the requested properties. A partial edit within one block family keeps other stored settings. For example, changing a powered rail’s shape leaves its power bit alone. Plain targets keep their existing defaults. In a named palette, explicit properties normally specify the full target state. Exceptions include paired door edits and changing settings on an existing repeater or comparator.
 
 | Numeric targets | Stored properties |
 | --- | --- |
@@ -247,7 +250,7 @@ The editor applies the normal placement rules, then sets the requested propertie
 | Pistons and sticky pistons | `facing` and `extended` on the base. A separate `piston_head` stores `facing` and `type` (`normal` or `sticky`). Setting `extended` does not create or remove a head. |
 | Giant mushroom caps and stems | `north`, `east`, `south`, `west`, `up`, `down`. Caps can expose all faces, no faces, or the top with up to two adjacent sides. Stems can expose all faces or just the four sides. |
 | Rails | `shape`. Powered, detector and activator rails also accept `powered` and cannot bend. |
-| Repeaters, comparators | `facing` plus repeater `delay` and `powered`, or comparator `mode` |
+| Repeaters, comparators | `facing`, `powered` and repeater `delay` or comparator `mode` |
 | Redstone wire, pressure plates, daylight detectors | `power` for signal strength, `powered` for binary plates and `inverted` for daylight detectors |
 | Paired doors | Lower half stores `facing` and `open`. Upper half stores `hinge` and `powered`. Omit `half`. |
 | Trapdoors, fence gates | `facing` and `open`, plus trapdoor `half` or gate `powered` |

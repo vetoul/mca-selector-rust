@@ -689,6 +689,7 @@ mod tests {
             name: "minecraft:carrots".into(),
             change: BlockChange::between("minecraft:wheat", "minecraft:carrots"),
             door: None,
+            diode_patch: false,
             props: None,
             tile: None,
         };
@@ -712,6 +713,7 @@ mod tests {
             name: "minecraft:lava".into(),
             change: BlockChange::between("minecraft:water", "minecraft:lava"),
             door: None,
+            diode_patch: false,
             props: None,
             tile: None,
         };
@@ -748,6 +750,7 @@ mod tests {
                     name: to.clone(),
                     change: BlockChange::between(from, to),
                     door: None,
+                    diode_patch: false,
                     props: None,
                     tile: None,
                 };
@@ -788,6 +791,7 @@ mod tests {
                 name,
                 change,
                 door: None,
+                diode_patch: false,
                 props: None,
                 tile: None,
             }

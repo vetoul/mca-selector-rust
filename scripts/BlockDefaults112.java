@@ -30,6 +30,9 @@ public final class BlockDefaults112 {
                 if (id == 176 || id == 177) {
                     output.println("BANNER " + (id * 16 + data) + " " + state);
                 }
+                if (id == 149 || id == 150) {
+                    output.println("COMPARATOR " + (id * 16 + data) + " " + state);
+                }
                 if (pairs.containsKey(id) || pairs.containsValue(id)) {
                     devices.computeIfAbsent(id, key -> new HashSet<>())
                            .add(new StoredState(data, state.t()));

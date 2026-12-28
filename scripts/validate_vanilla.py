@@ -28,6 +28,7 @@ from validate_layer_filters import coordinates, create
 import validate_mounts as mounts
 import validate_shulkers as boxes
 import validate_command_modes as modes
+import validate_diodes as circuits
 from validate_scripts import canonical, run
 from validate_transfers import START, put, terrain
 from validate_versions import fixture as chunk_fixture
@@ -1004,13 +1005,23 @@ def verify(args):
             assert all(f"Verified {sample} " in log for sample in samples)
             return
         samples = []
-        if not args.command_modes:
+        if not args.command_modes and not args.diodes:
             samples = [generate(root, args.exe.resolve(), storage, v)
                        for v in STORAGE_VERSIONS if v <= DATA_VERSIONS[args.version]]
         if args.storage:
             log = run_client(root, [*command, "--storage", *samples])
             assert log.count("Verified storage-") == len(samples)
             return
+        if not args.command_modes:
+            diodes = [generate(root, args.exe.resolve(), circuits.diodes, v)
+                      for v in circuits.VERSIONS if v <= DATA_VERSIONS[args.version]]
+            for sample in diodes:
+                circuits.check_records(root / sample)
+            if args.diodes:
+                log = run_client(root, [*command, "--diodes", *diodes])
+                assert log.count("Verified diodes-") == len(diodes)
+                return
+            samples += diodes
         commands = [generate(root, args.exe.resolve(), modes.commands, v)
                     for v in modes.VERSIONS if v <= DATA_VERSIONS[args.version]]
         for sample in commands:
@@ -1064,6 +1075,7 @@ if __name__ == "__main__":
     fixture.add_argument("--materials", action="store_true", help="Load and resave block state replacements")
     fixture.add_argument("--storage", action="store_true", help="Load and resave storage material swaps")
     fixture.add_argument("--command-modes", action="store_true", help="Load and resave command block mode changes")
+    fixture.add_argument("--diodes", action="store_true", help="Load and resave comparator and repeater edits")
     fixture.add_argument("--compasses", action="store_true", help="Upgrade stored compass targets and read vault rewards")
     fixture.add_argument("--entity-links", action="store_true", help="Load and resave copied mob targets in Minecraft")
     fixture.add_argument("--biome-upgrades", type=Path, help="Compare pinned numeric registries with game upgrades")

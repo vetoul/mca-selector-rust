@@ -100,7 +100,7 @@ def client_registry(jar, classpath):
             ["java", "-Djava.awt.headless=true", f"-Dlog4j2.configurationFile={config.as_uri()}",
              "-cp", cp, helper], cwd=tmp, timeout=60, encoding="utf8")
     names, defaults, opacity, stored = {}, {}, {}, set()
-    banners = {}
+    banners, comparators = {}, {}
     states = 0
     for line in text.splitlines():
         if line.startswith("BANNER "):
@@ -109,6 +109,16 @@ def client_registry(jar, classpath):
             key, value = prop.split("=")
             assert int(code) not in banners
             banners[int(code)] = f"{{Name:{name},Properties:{{{key}:'{value}'}}}}"
+        elif line.startswith("COMPARATOR "):
+            _, code, state = line.split()
+            _, raw = state.removesuffix("]").split("[")
+            props = dict(pair.split("=") for pair in raw.split(","))
+            number, meta = divmod(int(code), 16)
+            assert number in (149, 150) and int(code) not in comparators
+            assert props == {"powered": str(bool(meta & 8)).lower(),
+                             "mode": "subtract" if meta & 4 else "compare",
+                             "facing": ("south", "west", "north", "east")[meta & 3]}, state
+            comparators[int(code)] = props
         elif line.startswith("BLOCK "):
             _, number, key, meta, light, count, mask = line.split()
             assert key.startswith("minecraft:") and int(number) not in names
@@ -123,6 +133,8 @@ def client_registry(jar, classpath):
     assert states == 5485
     assert len(stored) == 1674
     assert len(banners) == 20
+    assert len(comparators) == 32
+    print("Matched all 32 comparator metadata values to the client registry")
     return names, defaults, opacity, stored, banners
 
 
@@ -407,7 +419,7 @@ def property_targets(path):
     allow([131], "facing attached powered")
     allow([132], "attached powered disarmed")
     allow([137, 210, 211], "conditional facing")
-    allow([149, 150], "facing mode")
+    allow([149, 150], "facing mode powered")
     allow([151, 178], "power inverted")
     allow([154], "facing enabled")
     allow([218], "facing powered")
@@ -422,6 +434,11 @@ def property_targets(path):
         name, raw = state[:-1].split("[")
         name = LEGACY_NAMES.get(block, name.removeprefix("minecraft:"))
         props = dict(item.split("=") for item in raw.split(","))
+        # The pinned table infers comparator power from its ID. The 1.12.2
+        # registry and Minecraft upgrade read bit 3. For an explicit target
+        # require the encodings to agree and check divergent sources separately.
+        if block in (149, 150) and bool(meta & 8) != (block == 150):
+            continue
         # A button on a horizontal surface has no stored direction. The
         # flattened table fills in a facing that can even vary with power.
         if block in (77, 143) and props["face"] != "wall":
@@ -432,7 +449,7 @@ def property_targets(path):
         rule = "{Name:" + name + ",Properties:{" + ",".join(values) + "}}"
         code = block * 16 + meta
         targets[rule] = min(code, targets.get(rule, code))
-    assert len(targets) == 1233 and len({state // 16 for state in targets.values()}) == 150
+    assert len(targets) == 1241 and len({state // 16 for state in targets.values()}) == 151
     return sorted(targets.items())
 
 

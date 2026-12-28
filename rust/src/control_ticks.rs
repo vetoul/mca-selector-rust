@@ -3,7 +3,7 @@
 //! source block before redirecting a tick, even for simultaneous swaps.
 use super::{NumericRules, Point, States, Tags, Target, get, name};
 use crate::legacy;
-use anyhow::Result;
+use anyhow::{Result, bail, ensure};
 use fastnbt::Value;
 use std::{collections::HashMap, sync::Arc};
 
@@ -58,6 +58,37 @@ pub(super) fn compatible(from: &str, to: &str) -> bool {
     kind(from).is_some_and(|group| Some(group) == kind(to))
 }
 
+// Only a same-block edit of a vanilla diode can inherit the other
+// properties. A repeater and a comparator have different state schemas.
+pub(super) fn diode_patch(from: &str, to: &str, props: Option<&Value>) -> Result<bool> {
+    let Some(Value::Compound(edits)) = props else {
+        return Ok(false);
+    };
+    if edits.is_empty()
+        || from != to
+        || !matches!(from, "minecraft:repeater" | "minecraft:comparator")
+    {
+        return Ok(false);
+    }
+    let repeater = from == "minecraft:repeater";
+    for (key, value) in edits {
+        let choices: &[&str] = match key.as_str() {
+            "facing" => &["north", "south", "east", "west"],
+            "powered" => &["true", "false"],
+            "delay" if repeater => &["1", "2", "3", "4"],
+            "locked" if repeater => &["true", "false"],
+            "mode" if !repeater => &["compare", "subtract"],
+            _ => bail!("unknown {from} property {key}"),
+        };
+        ensure!(
+            value.as_str().is_some_and(|s| choices.contains(&s)),
+            "invalid {from} {key}, expected {}",
+            choices.join(" or ")
+        );
+    }
+    Ok(true)
+}
+
 // These are distinct registry keys only before flattening. Keep the
 // numeric special case out of named palette conversions.
 fn detector(id: &str) -> bool {
@@ -75,7 +106,15 @@ pub(super) fn needs_index(from: &str, to: &Target) -> bool {
         && (to.props.is_none()
             || matches!(
                 kind(from),
-                Some(Kind::Button | Kind::Plate | Kind::Weighted | Kind::Wire | Kind::Hook)
+                Some(
+                    Kind::Button
+                        | Kind::Plate
+                        | Kind::Weighted
+                        | Kind::Wire
+                        | Kind::Hook
+                        | Kind::Repeater
+                        | Kind::Comparator
+                )
             ))
 }
 
@@ -138,9 +177,12 @@ fn old_name(id: u16) -> Option<&'static str> {
 
 fn keep_numeric_update(state: u16, next: u16, explicit: bool) -> bool {
     let (from, to) = (state >> 4, next >> 4);
-    // Detectors update even with zero power. An inversion or signal edit
-    // should not cancel an update already scheduled for this detector.
-    if matches!((from, to), (151 | 178, 151 | 178)) {
+    // Detectors and diodes can have a pending update even when unpowered.
+    // Keep only the original device's update, including across ID changes.
+    if matches!(
+        (from, to),
+        (151 | 178, 151 | 178) | (93 | 94, 93 | 94) | (149 | 150, 149 | 150)
+    ) {
         return true;
     }
     (!explicit || (active_state(state) && active_state(next)))
@@ -233,6 +275,7 @@ impl ControlTicks {
                     change.keep_water = waterlogged(props) && carries_water(rule);
                     if compatible(from, &rule.name)
                         && (rule.inherits_placement()
+                            || rule.diode_patch
                             || (active_properties(from, props)
                                 && active_properties(&rule.name, rule.props.as_ref())))
                     {
@@ -586,6 +629,95 @@ mod tests {
     }
 
     #[test]
+    fn named_diode_patches_preserve_settings_records_and_matching_ticks() -> Result<()> {
+        let comparator = "minecraft:comparator";
+        let repeater = "minecraft:repeater";
+        let tick = |x, id: &str| nbt!({"x":x,"y":0,"z":0,"i":id,"t":13,"p":-1});
+        let tiles = nbt!([{"id":comparator,"x":0,"y":0,"z":0,"OutputSignal":9,"extra":23i64}]);
+        let mut words = vec![0i64; 256];
+        words[0] = 0x21;
+        let Value::Compound(mut body) = nbt!({
+            "sections":[{"Y":0i8,"block_states":{
+                "palette":[{"Name":"minecraft:air"},
+                    {"Name":comparator,"Properties":{"mode":"subtract","facing":"east","powered":"false"},"ext":4i64},
+                    {"Name":repeater,"Properties":{"delay":"4","locked":"true","facing":"west","powered":"true"}}],
+                "data":fastnbt::LongArray::new(words)
+            }}],
+            "block_entities":tiles.clone(),
+            "block_ticks":[tick(0,"comparator"),tick(1,repeater),tick(1,comparator),
+                tick(0,"mod:comparator"),tick(2,"stone")]
+        }) else {
+            unreachable!()
+        };
+        let rules = Replacements::parse(
+            "comparator={Name:comparator,Properties:{mode:compare}},\
+             repeater={Name:repeater,Properties:{delay:'2',powered:'false'}}",
+        )?;
+        assert!(rules.replace(
+            &mut body,
+            3465,
+            (0, 0),
+            false,
+            &mut Records::default(),
+            None
+        )?);
+        let Value::List(sections) = &body["sections"] else {
+            unreachable!()
+        };
+        let Value::Compound(section) = &sections[0] else {
+            unreachable!()
+        };
+        let states = States::read(section)?.unwrap();
+        assert_eq!(
+            states.palette[states.index(0)?],
+            nbt!({
+                "Name":comparator,"Properties":{"mode":"compare","facing":"east","powered":"false"},"ext":4i64
+            })
+        );
+        assert_eq!(
+            states.palette[states.index(1)?],
+            nbt!({
+                "Name":repeater,"Properties":{"delay":"2","locked":"true","facing":"west","powered":"false"}
+            })
+        );
+        assert_eq!(body["block_entities"], tiles);
+        assert_eq!(
+            body["block_ticks"],
+            nbt!([tick(0, comparator), tick(1, repeater), tick(2, "stone")])
+        );
+        let edited = body.clone();
+        assert!(!rules.replace(
+            &mut body,
+            3465,
+            (0, 0),
+            false,
+            &mut Records::default(),
+            None
+        )?);
+        assert_eq!(body, edited);
+        Ok(())
+    }
+
+    #[test]
+    fn diode_property_validation_is_limited_to_the_matching_vanilla_block() {
+        for (block, prop) in [
+            ("comparator", "mode:off"),
+            ("comparator", "delay:'1'"),
+            ("repeater", "powered:yes"),
+            ("repeater", "facing:up"),
+            ("repeater", "delay:'5'"),
+            ("repeater", "mode:compare"),
+        ] {
+            let rule = format!("{block}={{Name:{block},Properties:{{{prop}}}}}");
+            assert!(Replacements::parse(&rule).is_err(), "{rule}");
+        }
+        assert!(
+            Replacements::parse("mod:repeater={Name:'mod:repeater',Properties:{delay:'5'}}")
+                .is_ok()
+        );
+    }
+
+    #[test]
     fn numeric_diode_swaps_keep_settings_records_and_matching_ticks() -> Result<()> {
         let mut blocks = vec![0i8; 4096];
         blocks[..4].copy_from_slice(&[93, 94, 149u8 as i8, 150u8 as i8]);
@@ -634,6 +766,46 @@ mod tests {
                     named(-15, second),
                     named(-14, third),
                     tick(-13, Value::Int(fourth))
+                ])
+            );
+        }
+        // Both rising and falling edges can have scheduled updates.
+        // Preserve the original comparator outputs even when clearing power.
+        for (power, id, bits, target) in [
+            ("true", 150, 0xfcu8, "powered_comparator"),
+            ("false", 149, 0x74, "unpowered_comparator"),
+        ] {
+            let mut edited = body.clone();
+            let rule = Replacements::parse(&format!(
+                "comparator={{Name:comparator,Properties:{{powered:'{power}'}}}},\
+                 repeater={{Name:repeater,Properties:{{delay:'1'}}}}"
+            ))?;
+            assert!(rule.replace(
+                &mut edited,
+                1343,
+                (-1, 0),
+                true,
+                &mut Records::default(),
+                None
+            )?);
+            let mut ids = blocks.clone();
+            ids[2..4].fill(id as i8);
+            let mut expected = data.clone();
+            expected[..2].copy_from_slice(&[0x31, bits as i8]);
+            assert_eq!(
+                edited["Sections"],
+                nbt!([{
+                    "Y":0i8,"Blocks":ByteArray::new(ids),"Data":ByteArray::new(expected)
+                }])
+            );
+            assert_eq!(edited["TileEntities"], tiles);
+            assert_eq!(
+                edited["TileTicks"],
+                nbt!([
+                    tick(-16, Value::Int(93)),
+                    named(-15, "powered_repeater"),
+                    named(-14, target),
+                    tick(-13, Value::Int(id))
                 ])
             );
         }

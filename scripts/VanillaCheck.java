@@ -67,6 +67,7 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BrushableBlockEntity;
 import net.minecraft.world.level.block.entity.CampfireBlockEntity;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
+import net.minecraft.world.level.block.entity.ComparatorBlockEntity;
 import net.minecraft.world.level.block.entity.CommandBlockEntity;
 import net.minecraft.world.level.block.entity.CopperGolemStatueBlockEntity;
 import net.minecraft.world.level.block.entity.DispenserBlockEntity;
@@ -227,6 +228,8 @@ class VanillaCheck {
         switch (entity) {
             case ShulkerBoxBlockEntity box -> verifyInventory(box.getItem(2), pos);
             case ChestBlockEntity chest -> verifyInventory(chest.getItem(2), pos);
+            case ComparatorBlockEntity comparator ->
+                check(comparator.getOutputSignal() == x + 8 * ((y - 1) % 2), pos);
             case CommandBlockEntity block -> {
                 var saved = block.getCommandBlock();
                 check(("fixture-" + x + "-" + y + "-\u96ea").equals(saved.getCommand()), pos);
@@ -388,7 +391,8 @@ class VanillaCheck {
             check(live.put(pos, saved) == null, pos);
         }
         // 26.3 upgrades beds to block states without a block entity.
-        check(!live.isEmpty() && live.size() + beds == states.size(), expected);
+        long repeaters = states.values().stream().filter(s -> s.is(Blocks.REPEATER)).count();
+        check(!live.isEmpty() && live.size() + beds + repeaters == states.size(), expected);
         return live;
     }
 
@@ -433,6 +437,16 @@ class VanillaCheck {
         }
         var saved = read(roundTrip, false);
         var reloaded = inspect(expected, saved, version);
+        if (root.getFileName().toString().startsWith("diodes-")) {
+            var updates = controlTicks(original, states(root.resolve("before.tsv"), original));
+            // Upgrading the eight packed-zero positions in 1.12.2 drops
+            // their ticks. The raw MCA comparison covers them all. Require
+            // every other position, and identical game behavior on both saves.
+            check(updates.keySet().stream().filter(pos -> pos.getZ() == 1).count() == 64,
+                    root + " original diode ticks " + updates.size());
+            check(updates.equals(controlTicks(chunk, states(expected, chunk))), root + " edited diode ticks");
+            check(updates.equals(controlTicks(saved, states(expected, saved))), root + " resaved diode ticks");
+        }
         if (root.getFileName().toString().startsWith("storage-") && version >= 3465) {
             var updates = controlTicks(original, states(root.resolve("before.tsv"), original));
             check(updates.size() == 8, root + " original brushable block updates " + updates);
@@ -945,8 +959,8 @@ class VanillaCheck {
                 }
                 return;
             }
-            if (args.length > 1 && (args[0].equals("--storage") || args[0].equals("--command-modes"))) {
-                String prefix = args[0].equals("--storage") ? "storage-" : "commands-";
+            if (args.length > 1 && List.of("--storage", "--command-modes", "--diodes").contains(args[0])) {
+                String prefix = args[0].equals("--command-modes") ? "commands-" : args[0].substring(2) + "-";
                 for (int i = 1; i < args.length; i++) {
                     check(args[i].matches(prefix + "[0-9]{4}"), args[i]);
                     test.verify(Path.of(args[i]), Integer.parseInt(args[i].substring(prefix.length())));
@@ -1013,7 +1027,7 @@ class VanillaCheck {
             test.verifyListeners(Path.of("shift"), new Vec3(93.5, 93.25, 74.75));
             System.out.println("Minecraft decoded copied and shifted memories, anger, listeners, impact positions, trades and trial spawners");
             for (String sample : args) {
-                check(sample.matches("(shulkers|chests|devices|storage|commands|mounted|materials|doors|air)-[0-9]{3,4}"), sample);
+                check(sample.matches("(shulkers|chests|devices|storage|commands|diodes|mounted|materials|doors|air)-[0-9]{3,4}"), sample);
                 int version = Integer.parseInt(sample.split("-")[1]);
                 if (sample.startsWith("air-")) test.verifyAir(Path.of(sample), version);
                 else if (sample.startsWith("materials-") || sample.startsWith("doors-")) test.verifyMaterials(Path.of(sample));
