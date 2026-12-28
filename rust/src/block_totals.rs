@@ -13,6 +13,12 @@ impl<T> States<'_, T> {
                     check_nibbles(self.words, hits.len())?;
                     return Ok(if hits[0] { 4096 } else { 0 });
                 }
+                if let Some(target) = hits.iter().position(|&hit| hit)
+                    && !hits[target + 1..].contains(&true)
+                {
+                    check_nibbles(self.words, hits.len())?;
+                    return Ok(count_nibbles(self.words, target));
+                }
                 aligned::<16>(self.words, hits)
             }
             342 => aligned::<32>(self.words, hits),
@@ -30,6 +36,29 @@ impl<T> States<'_, T> {
             }
         }
     }
+}
+
+// Each word carries 16 four-bit indices. After XOR with the repeated
+// target, a match is exactly a zero nibble. The sum of the low three
+// bits and seven sets bit three for any nonzero low bits, without carry
+// into the next nibble. OR also catches indices differing in bit three.
+fn count_nibbles(words: &[u64], target: usize) -> i64 {
+    const LO: u64 = 0x7777_7777_7777_7777;
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    let repeated = target as u64 * 0x1111_1111_1111_1111;
+    let mut total = 0;
+    // Each byte counts at most two hits per word. Limit it to 128 so
+    // the eight counters never overflow into each other.
+    for group in words.chunks(64) {
+        let mut counts = 0u64;
+        for &word in group {
+            let diff = word ^ repeated;
+            let matches = !(((diff & LO) + LO) | diff);
+            counts += ((matches >> 3) & ONES) + ((matches >> 7) & ONES);
+        }
+        total += counts.to_ne_bytes().into_iter().map(i64::from).sum::<i64>();
+    }
+    total
 }
 
 fn check_nibbles(words: &[u64], len: usize) -> Result<()> {
@@ -117,6 +146,41 @@ mod tests {
                         );
                     }
                     ids[i] = valid;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn single_palette_match_counts_both_lanes_and_checks_unused_codes() -> Result<()> {
+        for size in 2..=16 {
+            let palette = vec![(); size];
+            for target in 0..size {
+                let mut hits = vec![false; size];
+                hits[target] = true;
+                let mut ids = [target as u16; 4096];
+                let packed = pack(&ids, 4, true);
+                let view = States::from_arrays(&palette, Some(&packed))?;
+                assert_eq!(view.count(&hits)?, 4096);
+
+                for (i, id) in ids.iter_mut().enumerate() {
+                    *id = ((i * 17 + i / 16 + i / 1024) % size) as u16;
+                }
+                let expected = ids.iter().filter(|&&v| usize::from(v) == target).count();
+                let packed = pack(&ids, 4, false);
+                let view = States::from_arrays(&palette, Some(&packed))?;
+                assert_eq!(view.count(&hits)?, expected as i64, "{size} {target}");
+
+                if size < 16 {
+                    for slot in [1, 15, 16, 1023, 1024, 2047, 3072, 4095] {
+                        let valid = ids[slot];
+                        ids[slot] = size as u16;
+                        let bad = pack(&ids, 4, false);
+                        let view = States::from_arrays(&palette, Some(&bad))?;
+                        assert!(view.count(&hits).is_err(), "{size} {target} {slot}");
+                        ids[slot] = valid;
+                    }
                 }
             }
         }
