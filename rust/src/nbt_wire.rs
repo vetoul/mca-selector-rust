@@ -175,7 +175,11 @@ impl<'a, S: StringSink> Walk<'a, S> {
     }
 
     fn skip_values(&mut self, kind: Tag, count: usize) -> Result<()> {
-        self.visit_inner::<false>(kind, count, 0, &mut |_, _, _, _| Ok(()))
+        self.skip_values_at(kind, count, 0)
+    }
+
+    fn skip_values_at(&mut self, kind: Tag, count: usize, depth: usize) -> Result<()> {
+        self.visit_inner::<false>(kind, count, depth, &mut |_, _, _, _| Ok(()))
     }
 
     // Only lists and compounds need a new stack frame. In particular, a
@@ -285,18 +289,14 @@ impl<'a, S: StringSink> Walk<'a, S> {
                     if n == 0 {
                         continue;
                     }
-                    if matches!(item, Tag::Compound | Tag::List) {
-                        if TRACK {
-                            for index in 0..n {
-                                self.path.push(Step::Index(index));
-                                self.visit_inner::<TRACK>(item, 1, depth + 1, found)?;
-                                self.path.pop();
-                            }
-                        } else {
-                            self.visit_inner::<TRACK>(item, n, depth + 1, found)?;
+                    if TRACK && matches!(item, Tag::Compound | Tag::List) {
+                        for index in 0..n {
+                            self.path.push(Step::Index(index));
+                            self.visit_inner::<TRACK>(item, 1, depth + 1, found)?;
+                            self.path.pop();
                         }
                     } else {
-                        self.visit_inner::<TRACK>(item, n, depth, found)?;
+                        self.visit_inner::<TRACK>(item, n, depth + 1, found)?;
                     }
                 }
                 _ => unreachable!(),

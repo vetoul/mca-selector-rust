@@ -33,12 +33,22 @@ impl super::StringSink for CheckedStrings {
     const OBSERVE: bool = true;
 
     fn observe(&mut self, raw: &[u8], _: usize) -> Result<()> {
-        // Fastnbt interprets array markers specially, even in nested maps.
-        ensure!(!raw.starts_with(b"__fastnbt_"), "reserved array marker");
         if !raw.is_ascii() {
             cesu8::from_java_cesu8(raw)?;
         }
         Ok(())
+    }
+}
+
+// Only scripts need to reproduce fastnbt's special treatment of array
+// markers. An NBT path sees ordinary names and strings, as stored on disk.
+struct ScriptStrings;
+impl super::StringSink for ScriptStrings {
+    const OBSERVE: bool = true;
+
+    fn observe(&mut self, raw: &[u8], remaining: usize) -> Result<()> {
+        ensure!(!raw.starts_with(b"__fastnbt_"), "reserved array marker");
+        super::StringSink::observe(&mut CheckedStrings, raw, remaining)
     }
 }
 
@@ -47,7 +57,7 @@ impl super::StringSink for CheckedStrings {
 // Return to fastnbt on nonstandard input so it decides the original outcome.
 pub(crate) fn script_scalars(bytes: &[u8]) -> Result<Value> {
     ensure!(bytes.len() <= LIMIT, "NBT exceeds 32 MiB");
-    let (mut input, _) = Walk::with_strings(bytes, CheckedStrings)?;
+    let (mut input, _) = Walk::with_strings(bytes, ScriptStrings)?;
     let mut fields = HashMap::new();
     let mut ignore = |_: &[u8], _: &str, _: usize| Ok(());
     loop {

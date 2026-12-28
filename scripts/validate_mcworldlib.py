@@ -138,11 +138,12 @@ def path_totals(src):
 
 
 def compare_paths(exe, src):
-    for path, total in path_totals(src).items():
+    totals = path_totals(src)
+    for path, total in totals.items():
         result = subprocess.check_output([exe, "-m", "sum", "-w", src, "--overlay-type", "Path",
                                           "--overlay-data", path], timeout=90)
         assert int(result) == total, (path, total, result)
-    print("Verified seven path totals across terrain and entity records")
+    print(f"Verified {len(totals)} path totals across terrain and entity records")
 
 
 def mixed_filters(src):

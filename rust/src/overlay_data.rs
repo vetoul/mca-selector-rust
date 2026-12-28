@@ -1,7 +1,6 @@
 //! Compile a custom overlay once, then reuse it across background tile jobs.
-use crate::{blocks, overlay::Metric, region::LAYERS, selection::Region, tags};
+use crate::{blocks, overlay::Metric, region::LAYERS, selection::Region};
 use anyhow::{Context, Result, bail, ensure};
-use fastnbt::Value;
 use std::collections::HashSet;
 
 #[path = "block_count.rs"]
@@ -124,11 +123,8 @@ impl Data {
             values[i] = match (self, &mut counter) {
                 (_, Some(counter)) => counter.count(bytes)?,
                 (Self::Path { steps, size, .. }, None) => {
-                    crate::nbt_wire::overlay_number(bytes, steps, *size).or_else(|_| {
-                        // Keep the previous decoder's behavior for nonstandard NBT.
-                        fastnbt::from_bytes(bytes)
-                            .map(|root| value(&root, steps, *size).unwrap_or(0))
-                    })?
+                    crate::nbt_wire::overlay_number(bytes, steps, *size)
+                        .with_context(|| format!("invalid NBT in {layer}/{} slot {i}", r.name()))?
                 }
                 _ => unreachable!(),
             };
@@ -137,31 +133,35 @@ impl Data {
     }
 }
 
-fn value(node: &Value, steps: &[PathStep], size: bool) -> Option<i64> {
-    let Some((step, rest)) = steps.split_first() else {
-        return if size {
-            tags::length(node).map(|n| n as i64)
-        } else {
-            node.as_i64()
-        };
-    };
-    match (node, step) {
-        (Value::Compound(fields), PathStep::Field(name)) => value(fields.get(name)?, rest, size),
-        (Value::List(list), PathStep::Index(i)) => value(list.get(*i)?, rest, size),
-        (_, PathStep::Index(i)) if rest.is_empty() && !size => match node {
-            Value::ByteArray(a) => Some(i64::from(*a.get(*i)?)),
-            Value::IntArray(a) => Some(i64::from(*a.get(*i)?)),
-            Value::LongArray(a) => a.get(*i).copied(),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tags;
     use fastnbt::{ByteArray, IntArray, LongArray, Value, nbt};
+
+    // Independent oracle on records that can be fully decoded.
+    fn value(node: &Value, steps: &[PathStep], size: bool) -> Option<i64> {
+        let Some((step, rest)) = steps.split_first() else {
+            return if size {
+                tags::length(node).map(|n| n as i64)
+            } else {
+                node.as_i64()
+            };
+        };
+        match (node, step) {
+            (Value::Compound(fields), PathStep::Field(name)) => {
+                value(fields.get(name)?, rest, size)
+            }
+            (Value::List(list), PathStep::Index(i)) => value(list.get(*i)?, rest, size),
+            (_, PathStep::Index(i)) if rest.is_empty() && !size => match node {
+                Value::ByteArray(a) => Some(i64::from(*a.get(*i)?)),
+                Value::IntArray(a) => Some(i64::from(*a.get(*i)?)),
+                Value::LongArray(a) => a.get(*i).copied(),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
 
     #[test]
     fn overlay_paths_distinguish_compound_keys_from_collection_indices() -> Result<()> {
@@ -282,6 +282,40 @@ mod tests {
                     expected,
                     "{path:?}, size={size}"
                 );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn skipped_siblings_count_the_whole_path_toward_the_depth_limit() -> Result<()> {
+        use crate::nbt_wire::{editable, overlay_number};
+
+        for (path, size) in [
+            ("absent", false),
+            ("a/a/a/absent", false),
+            ("a/a", true),
+            ("a/a/[0]", false),
+        ] {
+            let (steps, _) = path_steps(path)?;
+            for depth in [256, 257] {
+                // A primitive and a one-item list ending at the same depth.
+                for list in [false, true] {
+                    let mut bytes = b"\x0a\0\0".to_vec();
+                    let containers = depth - 1 - usize::from(list);
+                    for _ in 0..containers {
+                        bytes.extend(b"\x0a\0\x01a");
+                    }
+                    if list {
+                        bytes.extend(b"\x09\0\x01x\x01\0\0\0\x01\x03");
+                    } else {
+                        bytes.extend(b"\x01\0\x01x\x03");
+                    }
+                    bytes.resize(bytes.len() + containers + 1, 0);
+                    let accepted = overlay_number(&bytes, &steps, size).is_ok();
+                    assert_eq!(accepted, depth == 256, "{path} at {depth}, list={list}");
+                    assert_eq!(accepted, editable(&bytes).is_ok());
+                }
             }
         }
         Ok(())

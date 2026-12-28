@@ -448,6 +448,29 @@ fn standalone_region_layers_caves_and_changed_files() -> Result<()> {
     Ok(())
 }
 #[test]
+fn path_overlay_reads_literal_names_and_rejects_trailing_bytes() -> Result<()> {
+    use mca_selector::overlay::{Metric, Overlay};
+
+    let temp = tempfile::tempdir()?;
+    let region = temp.path().join("region");
+    fs::create_dir_all(&region)?;
+    let read = |bytes: &[u8]| -> Result<i64> {
+        let mut writer = Writer::create(&region.join("r.0.0.mca"))?;
+        writer.push(0, 1, &encode(bytes)?)?;
+        writer.finish()?;
+        let overlay = Overlay::preset(Metric::Path).with_data("region/__fastnbt_key")?;
+        Ok(overlay.read(temp.path(), Region(0, 0))?[0])
+    };
+    let mut raw = b"\x0a\0\0\x01\0\x0d__fastnbt_key\x09\0".to_vec();
+    assert_eq!(read(&raw)?, 9);
+    fs::remove_file(region.join("r.0.0.mca"))?;
+    raw.push(1);
+    let error = read(&raw).unwrap_err();
+    assert!(format!("{error:#}").contains("trailing NBT data"));
+    Ok(())
+}
+
+#[test]
 fn custom_overlay_data_reads_paths_counts_and_export_pixels() -> Result<()> {
     use fastnbt::{LongArray, nbt};
     use mca_selector::{
