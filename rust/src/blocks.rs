@@ -98,6 +98,8 @@ mod control_ticks;
 mod doors;
 #[path = "legacy_properties.rs"]
 mod legacy_properties;
+#[path = "note_blocks.rs"]
+mod notes;
 use container_changes::ContainerChanges;
 
 struct Target {
@@ -105,6 +107,7 @@ struct Target {
     change: BlockChange,
     door: Option<doors::Patch>,
     diode_patch: bool,
+    note_patch: Option<notes::Patch>,
     props: Option<Value>,
     tile: Option<(Tags, usize)>,
 }
@@ -120,6 +123,12 @@ impl Target {
                     | BlockChange::Rail { .. }
                     | BlockChange::Mount { .. }
             )
+    }
+
+    fn merges_properties(&self) -> bool {
+        self.door.is_some()
+            || self.diode_patch
+            || (self.change == BlockChange::Same && self.note_patch.is_some())
     }
 
     fn identity(&self) -> bool {
@@ -268,7 +277,7 @@ impl NumericRules {
                 if rule.same_block && !explicit {
                     return Some(DirectEdit::Keep);
                 }
-                if explicit && rule.state.is_none() {
+                if rule.target.note_patch.is_some() || (explicit && rule.state.is_none()) {
                     return Some(DirectEdit::CheckProperties);
                 }
                 let next = rule.state?;
@@ -387,6 +396,7 @@ impl Replacements {
             let change = BlockChange::between(&from, &to);
             let door = doors::Patch::parse(&from, &to, props.as_ref())?;
             let diode_patch = control_ticks::diode_patch(&from, &to, props.as_ref())?;
+            let note_patch = notes::Patch::parse(&from, &to, props.as_ref())?;
             ensure!(
                 rules
                     .insert(
@@ -396,6 +406,7 @@ impl Replacements {
                             change,
                             door,
                             diode_patch,
+                            note_patch,
                             props,
                             tile
                         })
@@ -418,11 +429,20 @@ impl Replacements {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    Unchanged,
+    Settings,
+    Terrain,
+}
+
 #[derive(Default)]
 struct Pending {
+    retuned: bool,
     edges: crate::legacy::PlantEdges,
     tiles: Tiles,
     update_tiles: HashMap<(i32, usize), Variant>,
+    notes: Option<(notes::Patch, Affected)>,
     control_ticks: control_ticks::ControlTicks,
     // Compatible changes keep the original block entity.
     preserve_entities: Affected,
@@ -665,6 +685,18 @@ impl Replacements {
             if rule.same_block && target.tile.is_none() && target.props.is_none() {
                 continue;
             }
+            if let Some(patch) = target.note_patch
+                && patch.numeric()
+                && target.tile.is_none()
+            {
+                // Both names resolve to the single state 25:0. Overlap
+                // checks ensure that only one patch can match in a chunk.
+                let (_, positions) = work
+                    .notes
+                    .get_or_insert_with(|| (patch, Affected::default()));
+                ensure!(positions.mark(y, i), "duplicate note block position");
+                continue;
+            }
             let explicit = target.props.is_some();
             ensure!(
                 !explicit || rule.state.is_some(),
@@ -857,9 +889,16 @@ impl Replacements {
         if !uniform {
             states.unpack(&mut indices)?;
         }
+        let mut retuned = false;
         for (i, dst) in indices[..count].iter_mut().enumerate() {
             let old = usize::from(*dst);
-            if let Some((rule, remove_site)) = rules[old] {
+            // Retuning leaves geometry, lighting, scheduled updates and
+            // records intact even when another rule replaces nearby blocks.
+            if matches!(rules[old], Some((rule, _)) if rule.note_patch.is_some()
+                && rule.change == BlockChange::Same && rule.tile.is_none())
+            {
+                retuned = true;
+            } else if let Some((rule, remove_site)) = rules[old] {
                 let bit = 1 << (i % 64);
                 mask[i / 64] |= bit;
                 if remove_site {
@@ -905,9 +944,10 @@ impl Replacements {
                 }
             }
         }
-        if mask.iter().all(|v| *v == 0) {
+        if !retuned && mask.iter().all(|v| *v == 0) {
             return Ok(None);
         }
+        work.retuned |= retuned;
         ensure!(
             work.affected.0.insert(y, mask).is_none(),
             "duplicate section Y"
@@ -954,7 +994,7 @@ impl Replacements {
         Ok(track_indices.then_some(remap))
     }
 
-    pub fn replace(
+    pub fn apply(
         &self,
         t: &mut Tags,
         version: i64,
@@ -962,7 +1002,7 @@ impl Replacements {
         legacy: bool,
         moves: &mut Records,
         mut sites: Option<&mut Affected>,
-    ) -> Result<bool> {
+    ) -> Result<Outcome> {
         for (key, coord) in [("xPos", chunk.0), ("zPos", chunk.1)] {
             if let Some(tag) = t.get(key) {
                 ensure!(
@@ -1007,8 +1047,25 @@ impl Replacements {
                 }
             }
         }
+        let retuned = match &work.notes {
+            Some((patch, positions)) => patch.apply(t, chunk, positions)?,
+            None => false,
+        };
+        if work.retuned
+            && work
+                .affected
+                .0
+                .values()
+                .all(|mask| mask.iter().all(|word| *word == 0))
+        {
+            return Ok(Outcome::Settings);
+        }
         if work.affected.0.is_empty() {
-            return Ok(false);
+            return Ok(if retuned {
+                Outcome::Settings
+            } else {
+                Outcome::Unchanged
+            });
         }
         work.clean(t, chunk, moves)?;
         if !work.new_tiles.is_empty() {
@@ -1026,7 +1083,7 @@ impl Replacements {
             tiles.extend(work.new_tiles);
         }
         sections::invalidate_blocks(t);
-        Ok(true)
+        Ok(Outcome::Terrain)
     }
 }
 
@@ -1043,7 +1100,7 @@ enum Format {
 
 impl Target {
     fn changes_properties(&self, original: Option<&Value>) -> bool {
-        if (self.door.is_some() || self.diode_patch)
+        if self.merges_properties()
             && let Some(Value::Compound(edits)) = &self.props
             && let Some(Value::Compound(old)) = original
         {
@@ -1053,10 +1110,11 @@ impl Target {
     }
 
     fn value(&self, fmt: Format, original: &Value) -> Result<Value> {
-        let mut explicit = if self.door.is_some() || self.diode_patch {
+        let mut explicit = if self.merges_properties() {
             let mut props = match properties(original) {
                 Some(Value::Compound(old)) => old.clone(),
-                None if self.diode_patch => Tags::new(),
+                None if self.door.is_none() => Tags::new(),
+                _ if self.note_patch.is_some() => bail!("invalid note block properties"),
                 _ if self.diode_patch => bail!("invalid diode properties"),
                 _ => bail!("missing door properties"),
             };
@@ -1171,6 +1229,14 @@ impl Affected {
         self.0.is_empty()
     }
 
+    fn mark(&mut self, section: i32, i: usize) -> bool {
+        let word = &mut self.0.entry(section).or_insert([0; 64])[i / 64];
+        let bit = 1 << (i % 64);
+        let fresh = *word & bit == 0;
+        *word |= bit;
+        fresh
+    }
+
     fn hit(&self, chunk: Point, x: i32, y: i32, z: i32) -> bool {
         if (x >> 4, z >> 4) != chunk {
             return false;
@@ -1262,6 +1328,20 @@ impl Pending {
 mod tests {
     use super::*;
     use fastnbt::nbt;
+
+    impl Replacements {
+        pub(super) fn replace(
+            &self,
+            t: &mut Tags,
+            version: i64,
+            chunk: Point,
+            legacy: bool,
+            moves: &mut Records,
+            sites: Option<&mut Affected>,
+        ) -> Result<bool> {
+            Ok(self.apply(t, version, chunk, legacy, moves, sites)? != Outcome::Unchanged)
+        }
+    }
 
     #[test]
     fn ordinary_replacements_skip_tick_indexing() -> Result<()> {

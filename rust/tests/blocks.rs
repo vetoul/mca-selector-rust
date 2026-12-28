@@ -20,6 +20,8 @@ mod doors;
 mod heads;
 #[path = "blocks/legacy_heights.rs"]
 mod legacy_heights;
+#[path = "blocks/notes.rs"]
+mod notes;
 #[path = "blocks/pistons.rs"]
 mod pistons;
 

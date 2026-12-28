@@ -235,7 +235,9 @@ ReplaceBlocks="furnace={Name:furnace,Properties:{lit:'false'}},rail={Name:rail,P
 
 Property values are strings. Quote numbers, booleans and namespaced IDs in the compound. In PowerShell, double each single quote inside a single-quoted argument, for example `--fields 'ReplaceBlocks="repeater={Name:repeater,Properties:{delay:''3''}}"'`.
 
-The editor applies the normal placement rules, then sets the requested properties. A partial edit within one block family keeps other stored settings. For example, changing a powered rail’s shape leaves its power bit alone. Plain targets keep their existing defaults. In a named palette, explicit properties normally specify the full target state. Exceptions include paired door edits and changing settings on an existing repeater or comparator.
+The editor applies the normal placement rules, then sets the requested properties. A partial edit within one block family keeps other stored settings. For example, changing a powered rail’s shape leaves its power bit alone. Plain targets keep their existing defaults. In a named palette, explicit properties normally specify the full target state. Exceptions include paired door edits and changes to an existing repeater, comparator or note block.
+
+For example, `ReplaceBlocks="note_block={Name:note_block,Properties:{note:'17'}}"` sets the pitch without changing the instrument or power state. In named palettes, you can also change `instrument`. Before 1.13, the block underneath determines the instrument. The editor requires one matching note block record per position with a byte for each setting you edit. It stops before publishing the copy if a record is missing, duplicated or incompatible.
 
 | Numeric targets | Stored properties |
 | --- | --- |
@@ -244,6 +246,7 @@ The editor applies the normal placement rules, then sets the requested propertie
 | Leaves, saplings, vines | `persistent`, `stage`, or the vine’s four horizontal side flags |
 | Crops, stems, cocoa, cactus, sugar cane, fire, chorus flowers, frosted ice | `age` within each block’s range. Cocoa also accepts `facing`. |
 | Farmland, snow layers, cake, fluids, cauldrons | `moisture`, `layers`, `bites` or `level` as applicable |
+| Note blocks | `note` from 0 to 24 or `powered` on an existing note block. Both are stored in the block entity. |
 | Brewing stands, jukeboxes | `has_bottle_0`, `has_bottle_1`, `has_bottle_2` or `has_record`. These flags change the block state only. They leave saved bottles and discs untouched. |
 | Furnaces, redstone torches, lamps and ore | `lit`. Furnaces and wall torches also accept `facing`. |
 | Chests, wall signs, ladders, wall torches, carved pumpkins, jack o’lanterns, anvils, end rods, shulker boxes, glazed terracotta | `facing`. Standing signs use `rotation` from 0 to 15. |

@@ -690,6 +690,7 @@ mod tests {
             change: BlockChange::between("minecraft:wheat", "minecraft:carrots"),
             door: None,
             diode_patch: false,
+            note_patch: None,
             props: None,
             tile: None,
         };
@@ -714,6 +715,7 @@ mod tests {
             change: BlockChange::between("minecraft:water", "minecraft:lava"),
             door: None,
             diode_patch: false,
+            note_patch: None,
             props: None,
             tile: None,
         };
@@ -751,6 +753,7 @@ mod tests {
                     change: BlockChange::between(from, to),
                     door: None,
                     diode_patch: false,
+                    note_patch: None,
                     props: None,
                     tile: None,
                 };
@@ -792,6 +795,7 @@ mod tests {
                 change,
                 door: None,
                 diode_patch: false,
+                note_patch: None,
                 props: None,
                 tile: None,
             }

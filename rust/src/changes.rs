@@ -1,5 +1,5 @@
 pub use crate::blocks::NumericBlockError;
-use crate::blocks::{Affected, Replacements, split};
+use crate::blocks::{Affected, Outcome, Replacements, split};
 use crate::chunk_status;
 pub use crate::chunk_status::PendingGeneration;
 pub use crate::heights::UnknownHeightBlock;
@@ -553,12 +553,12 @@ impl Batch {
                         version,
                         span.context("missing terrain dimensions")?,
                     )?;
-                    rules.replace(body, version, chunk, legacy, records, sites)?
+                    rules.apply(body, version, chunk, legacy, records, sites)?
                 }
-                None => false,
+                None => Outcome::Unchanged,
             };
-            changed |= replaced;
-            if self.fix_heights || replaced {
+            changed |= replaced != Outcome::Unchanged;
+            if self.fix_heights || replaced == Outcome::Terrain {
                 changed |= crate::heights::repair(
                     body,
                     span.context("missing terrain dimensions")?,

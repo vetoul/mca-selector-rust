@@ -345,6 +345,13 @@ class VanillaCheck {
                 check(originalProps.get("half").equals(editedProps.get("half")), pos);
                 continue;
             }
+            if (root.getFileName().toString().startsWith("notes-")) {
+                // The TSVs check every pitch and power value before and after.
+                originalProps.remove("note");
+                editedProps.remove("note");
+                originalProps.remove("powered");
+                editedProps.remove("powered");
+            }
             // Only the redstone member of the wall torch family carries power.
             // Both the input and the new redstone targets in this fixture are lit.
             if (before.getBlock() == Blocks.REDSTONE_WALL_TORCH) {
@@ -954,7 +961,7 @@ class VanillaCheck {
             var test = new VanillaCheck();
             if (args.length > 1 && args[0].equals("--materials")) {
                 for (int i = 1; i < args.length; i++) {
-                    check(args[i].matches("(materials|doors)-[0-9]{4}"), args[i]);
+                    check(args[i].matches("(materials|doors|notes)-[0-9]{3,4}"), args[i]);
                     test.verifyMaterials(Path.of(args[i]));
                 }
                 return;
@@ -1027,10 +1034,10 @@ class VanillaCheck {
             test.verifyListeners(Path.of("shift"), new Vec3(93.5, 93.25, 74.75));
             System.out.println("Minecraft decoded copied and shifted memories, anger, listeners, impact positions, trades and trial spawners");
             for (String sample : args) {
-                check(sample.matches("(shulkers|chests|devices|storage|commands|diodes|mounted|materials|doors|air)-[0-9]{3,4}"), sample);
+                check(sample.matches("(shulkers|chests|devices|storage|commands|diodes|mounted|materials|doors|notes|air)-[0-9]{3,4}"), sample);
                 int version = Integer.parseInt(sample.split("-")[1]);
                 if (sample.startsWith("air-")) test.verifyAir(Path.of(sample), version);
-                else if (sample.startsWith("materials-") || sample.startsWith("doors-")) test.verifyMaterials(Path.of(sample));
+                else if (sample.matches("(materials|doors|notes)-[0-9]{3,4}")) test.verifyMaterials(Path.of(sample));
                 else test.verify(Path.of(sample), version);
             }
             test.generateHeights();

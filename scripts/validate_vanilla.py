@@ -29,6 +29,7 @@ import validate_mounts as mounts
 import validate_shulkers as boxes
 import validate_command_modes as modes
 import validate_diodes as circuits
+from validate_notes import check_numeric_notes, notes
 from validate_scripts import canonical, run
 from validate_transfers import START, put, terrain
 from validate_versions import fixture as chunk_fixture
@@ -201,6 +202,17 @@ def generate(root, exe, factory, version):
             for pos, (name, properties) in states.items():
                 print(*pos, name, *(f"{k}={v}" for k, v in properties.items()), sep="\t", file=out)
     return sample
+
+
+def generate_materials(root, exe, release):
+    versions = [v for v in MATERIAL_VERSIONS if v <= DATA_VERSIONS[release]]
+    samples = [generate(root, exe, factory, v) for factory in (materials, doors) for v in versions]
+    for version in (512, 703, 704, 922, *versions):
+        sample = generate(root, exe, notes, version)
+        if version <= 1343:
+            check_numeric_notes(root / sample, version)
+        samples.append(sample)
+    return samples
 
 
 def generate_player(root):
@@ -1017,8 +1029,7 @@ def verify(args):
         if args.rust_anvil:
             return rust_anvil(root, args.exe.resolve(), args.rust_anvil, command)
         if args.materials:
-            samples = [generate(root, args.exe.resolve(), factory, v) for factory in (materials, doors)
-                       for v in MATERIAL_VERSIONS if v <= DATA_VERSIONS[args.version]]
+            samples = generate_materials(root, args.exe.resolve(), args.version)
             log = run_client(root, [*command, "--materials", *samples])
             assert all(f"Verified {sample} " in log for sample in samples)
             return
@@ -1062,8 +1073,7 @@ def verify(args):
         samples += [generate(root, args.exe.resolve(), chests, v) for v in (1343, 1519, 1631, 2230, 2730, 3465, 4189)]
         samples += [generate(root, args.exe.resolve(), devices, v) for v in DEVICE_VERSIONS]
         samples += [generate(root, args.exe.resolve(), mounted, v) for v in (1343, 1631, 2230, 2730, 3465)]
-        samples += [generate(root, args.exe.resolve(), factory, v) for factory in (materials, doors)
-                    for v in MATERIAL_VERSIONS if v <= DATA_VERSIONS[args.version]]
+        samples += generate_materials(root, args.exe.resolve(), args.version)
         for version in validate_air.VERSIONS:
             validate_air.generate(root, args.exe.resolve(), version)
             samples.append(f"air-{version}")
