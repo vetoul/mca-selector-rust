@@ -15,7 +15,7 @@ use crate::query::{
     coordinates::{Layout, TileCheck},
 };
 use crate::region::Reader;
-use crate::selection::{Region, Selection};
+use crate::selection::{Mask, Region, Selection};
 use crate::world::World;
 use crate::write_progress::WriteProgress;
 use anyhow::{Result, ensure};
@@ -529,6 +529,18 @@ impl Tiles {
     }
 }
 
+// Region tiles are aligned to 512 blocks. At zoom 32 each pixel samples
+// the origin of the even X, even Z chunk in a 2×2 group. Each mask word
+// covers two rows of 32 chunks, so only its low half has samples. Finer
+// levels (including the full pyramid) need every occupied chunk.
+fn sampled_slots(levels: &[usize]) -> Mask {
+    if levels == [32] {
+        Mask([0x5555_5555; 16])
+    } else {
+        Mask::FULL
+    }
+}
+
 pub(crate) fn render_levels(
     region: &Path,
     r: Region,
@@ -537,7 +549,7 @@ pub(crate) fn render_levels(
     levels: &[usize],
 ) -> Result<Vec<Vec<u8>>> {
     render_levels_inner(
-        Reader::open(region, r)?,
+        Reader::open_for_scan(region, r, &sampled_slots(levels), false)?,
         &mut None,
         display,
         stamp,
@@ -589,7 +601,7 @@ fn render_levels_inner(
         display.view,
         levels,
         reader
-            .scan_order(reader.mask)
+            .scan_order(sampled_slots(levels))
             .take_while(|_| !cancelled())
             .map(|i| r.chunk(i)),
         |x, z, out| {

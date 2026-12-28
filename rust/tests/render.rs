@@ -184,6 +184,79 @@ fn cache_actions_respect_dimensions_inversion_and_all_view_variants() -> Result<
 }
 
 #[test]
+fn zoom_32_cache_reads_only_sampled_chunks_but_checks_the_entire_header() -> Result<()> {
+    use mca_selector::cache_export::export_cache;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("source");
+    let dir = root.join("region");
+    fs::create_dir_all(&dir)?;
+    let region = Region(-2, -1);
+    let path = dir.join(region.name());
+    let mut writer = Writer::create(&path)?;
+    // Chunk order is unrelated to the pixel grid. Missing external chunks
+    // with an odd X or Z do not contribute to the coarsest level.
+    for i in [990, 1, 64, 32, 2, 1023, 0] {
+        let (x, z) = region.chunk(i);
+        if x % 2 == 0 && z % 2 == 0 {
+            writer.push(i, 31, &fixture::chunk(x, z, true)?)?;
+        } else {
+            writer.push(i, 32, &[0, 0, 0, 1, 130])?;
+        }
+    }
+    writer.finish()?;
+    let original = fs::read(&path)?;
+    let world = World::open(&root)?;
+    let all = Selection {
+        inverted: true,
+        ..Default::default()
+    };
+    let export = |name: &str, zoom| {
+        export_cache(
+            &world,
+            &all,
+            &temp.path().join(name),
+            Display::default(),
+            zoom,
+        )
+    };
+    assert_eq!(export("coarse", Some(32))?, 1);
+    let cache = fs::read_dir(temp.path().join("coarse"))?
+        .next()
+        .unwrap()?
+        .path();
+    let tile = image::open(cache.join("32/r.-2.-1.png"))?.into_rgba8();
+    assert_eq!(tile.dimensions(), (16, 16));
+    for (x, z, pixel) in tile.enumerate_pixels() {
+        let occupied = matches!((x, z), (0, 0) | (1, 0) | (0, 1) | (15, 15));
+        assert_eq!(pixel[3] != 0, occupied, "pixel {x},{z}");
+    }
+    for (name, zoom) in [("all", None), ("finer", Some(16))] {
+        assert!(export(name, zoom).is_err());
+        assert!(!temp.path().join(name).exists());
+    }
+    assert_eq!(fs::read(&path)?, original);
+
+    // A missing external payload at a sampled position is still fatal.
+    let mut swapped = original.clone();
+    for i in 0..4 {
+        swapped.swap(i, i + 4);
+    }
+    fs::write(&path, &swapped)?;
+    assert!(export("missing", Some(32)).is_err());
+    assert!(!temp.path().join("missing").exists());
+    assert_eq!(fs::read(&path)?, swapped);
+
+    // Invalid sectors in even an unsampled slot must stop publication.
+    let mut invalid = original;
+    invalid[4..8].copy_from_slice(&[0, 0, 1, 1]);
+    fs::write(&path, &invalid)?;
+    assert!(export("invalid", Some(32)).is_err());
+    assert!(!temp.path().join("invalid").exists());
+    assert_eq!(fs::read(&path)?, invalid);
+    Ok(())
+}
+
+#[test]
 fn exported_png_cache_preserves_coverage_at_every_zoom() -> Result<()> {
     use mca_selector::cache_export::export_cache;
     let temp = tempfile::tempdir()?;
