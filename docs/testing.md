@@ -26,6 +26,8 @@ The runner checks the JAR digest and the twelve sample files, copies the sample 
 
 Add `--live` to include the anonymous GitHub update check. Without it the report marks this test skipped. To repeat a subset in a **new** results directory, add one or more name fragments such as `--only compact_imports --only search_radius`. Every fragment must match. Use `--threads` to adjust the Rayon worker count from its default of 12.
 
+For the zoomed-out desktop map, run `cargo test --release --locked --bin mca-selector viewport::coverage::` to compare every pixel and region count with the original Rust renderer. The cases cover clipped borders, overlapping markers, inverted selections, live brush strokes, cancellation, world changes and views larger than the 1.5 MiB marker cache. Use `--only compare_overview_frames --only coverage_cost` with the optional runner for CPU timings. These tests exclude texture uploads and window painting.
+
 To compare command names and translation exports with Java, set `$checkout` to the [2.9 source tree](https://github.com/Querz/mcaselector/tree/88884a9b41dc834189eb90a872388fb226d77985). Run the following on Windows with the generated NTFS fixture above.
 
 ```powershell

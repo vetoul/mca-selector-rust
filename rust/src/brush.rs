@@ -131,6 +131,18 @@ impl Stroke {
         }
     }
 
+    // Source order matches the overview's vertical runs. The overview
+    // intersects the Z range in each column when it clips those runs.
+    pub(super) fn touched_regions(
+        &self,
+        [left, top, right, bottom]: [i32; 4],
+    ) -> impl Iterator<Item = &Region> {
+        self.touched
+            .regions
+            .range(Region(left, top)..=Region(right, bottom))
+            .map(|(r, _)| r)
+    }
+
     pub fn preview(&self, r: Region, current: Mask) -> Mask {
         let Some(paint) = self.touched.regions.get(&r) else {
             return current;

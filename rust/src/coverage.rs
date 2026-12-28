@@ -1,7 +1,7 @@
 //! Draw a screen-sized overview when a whole region fits under eight
 //! pixels or the viewport would require too many individual textures.
-use super::{Camera, Highlights, Region, RenderImage, Selection, Stroke, World};
-use image::{Rgba, RgbaImage};
+use super::{Camera, Highlights, Mask, Region, RenderImage, Selection, Stroke, World};
+use image::RgbaImage;
 use std::sync::{Arc, Weak};
 
 #[derive(Clone)]
@@ -10,16 +10,23 @@ pub struct Coverage {
     pub regions: usize,
 }
 
+#[path = "coverage_runs.rs"]
+mod runs;
+use runs::Runs;
+
 struct Entry {
     camera: Camera,
-    world: Weak<World>,
-    selected: Weak<Selection>,
     frame: Coverage,
     colors: [u32; 2],
 }
 
 #[derive(Default)]
-pub struct CoverageCache(Option<Entry>);
+pub struct CoverageCache {
+    world: Weak<World>,
+    selected: Weak<Selection>,
+    frame: Option<Entry>,
+    runs: Runs,
+}
 
 impl CoverageCache {
     pub fn get(
@@ -31,27 +38,31 @@ impl CoverageCache {
         highlights: Highlights,
     ) -> Coverage {
         let colors = [highlights.chunk >> 8, highlights.region >> 8];
-        // Pointer motion without a camera or selection change needs no
-        // new map walk. A live stroke is transient and never cached.
+        if self.world.as_ptr() != Arc::as_ptr(world)
+            || self.selected.as_ptr() != Arc::as_ptr(selected)
+        {
+            self.world = Arc::downgrade(world);
+            self.selected = Arc::downgrade(selected);
+            self.frame = None;
+            self.runs = Runs::default();
+        }
+        // A live stroke uses the committed runs without replacing the
+        // cached image. Cancelling it can immediately restore that image.
         if stroke.is_none()
-            && let Some(old) = &self.0
+            && let Some(old) = &self.frame
             && old.camera == camera
             && old.colors == colors
-            && old.world.as_ptr() == Arc::as_ptr(world)
-            && old.selected.as_ptr() == Arc::as_ptr(selected)
         {
             return old.frame.clone();
         }
-        let (pixels, regions) = raster(camera, world, selected, stroke, colors);
+        let (pixels, regions) = project(camera, world, selected, stroke, colors, &mut self.runs);
         let frame = Coverage {
             image: Arc::new(RenderImage::new([image::Frame::new(pixels)])),
             regions,
         };
         if stroke.is_none() {
-            self.0 = Some(Entry {
+            self.frame = Some(Entry {
                 camera,
-                world: Arc::downgrade(world),
-                selected: Arc::downgrade(selected),
                 frame: frame.clone(),
                 colors,
             });
@@ -64,19 +75,19 @@ pub(super) fn marker_size(world: &World) -> f64 {
     if world.regions.len() <= 128 { 11. } else { 5. }
 }
 
-fn raster(
+fn project(
     c: Camera,
     world: &World,
     selection: &Selection,
     stroke: Option<&Stroke>,
     colors: [u32; 2],
+    runs: &mut Runs,
 ) -> (RgbaImage, usize) {
     // At most 4 MiB of BGRA regardless of the world size or display DPI.
     let ratio = (1024. / c.width.max(c.height)).min(1.);
     let width = (c.width * ratio).round().max(1.) as u32;
     let height = (c.height * ratio).round().max(1.) as u32;
     let mut frame = RgbaImage::new(width, height);
-    let [left, top, right, bottom] = c.region_bounds();
     let edge = 32. * c.scale;
     let extent = edge.max(marker_size(world));
     let span = |region: i32, center: f64, size: u32, length: f64| {
@@ -86,224 +97,61 @@ fn raster(
         let pixel = |p: f64| (p.round() as u32).min(size);
         pixel(point - half)..pixel(point + half)
     };
-    let mut count = 0;
-    // Traverse actual region keys only, including for worlds whose outposts
-    // are separated by tens of thousands of empty region columns.
-    let bounds = Region(left, i32::MIN)..=Region(right, i32::MAX);
-    // Both indexes are ordered by region. Advance the selection iterator
-    // with the world instead of doing a tree lookup per visible region.
-    let mut masks = selection.regions.range(bounds.clone()).peekable();
-    for (&r, present) in world.regions.range(bounds) {
-        if r.1 < top || r.1 > bottom || present.is_empty() {
-            continue;
+    // Order the channels for GPUI's BGRA textures. Every intensity
+    // corresponds to exactly one color for this frame.
+    let color = |alpha: u8| match alpha {
+        242.. => {
+            let [b, g, r, _] = colors[usize::from(alpha == 255)].to_le_bytes();
+            [b, g, r, alpha]
         }
-        count += 1;
-        while masks.peek().is_some_and(|(key, _)| **key < r) {
-            masks.next();
-        }
-        let explicit = masks.next_if(|(key, _)| **key == r).map(|(_, mask)| *mask);
-        let density = if *present == super::Mask::FULL {
-            1024
-        } else {
-            present.len()
-        };
-        let selected = match (stroke, explicit) {
-            (Some(stroke), mask) => {
-                let base = mask.unwrap_or_default();
-                let base = if selection.inverted {
-                    base.inverted()
-                } else {
-                    base
-                };
-                stroke.preview(r, base).intersect(*present).len()
-            }
-            (None, mask) => {
-                let n = mask.map_or(0, |m| m.intersect(*present).len());
-                if selection.inverted { density - n } else { n }
-            }
-        };
-        // When several regions fall into the same pixel, selection wins
-        // over terrain, then the denser coverage wins within each class.
-        let color = if selected > 0 {
-            // At sub-pixel zoom these are occupancy markers, not fills.
-            // Their alpha encodes density, independent of fill opacity.
-            let [b, g, r, _] = colors[usize::from(selected == density)].to_le_bytes();
-            Rgba([b, g, r, 242 + (13 * selected / density) as u8])
-        } else if world.regions.len() <= 128 {
-            Rgba([252, 184, 108, 240])
-        } else {
-            Rgba([154, 151, 71, 164 + (28 * density / 1024) as u8])
-        };
-        let columns = span(r.0, c.x, width, c.width);
-        for z in span(r.1, c.z, height, c.height) {
-            for x in columns.clone() {
-                let pixel = frame.get_pixel_mut(x, z);
-                if pixel[3] < color[3] {
-                    *pixel = color;
+        240 => [252, 184, 108, 240],
+        _ => [154, 151, 71, alpha],
+    };
+    let pixels = frame.as_mut().as_chunks_mut::<4>().0;
+    let mut column = None;
+    // Merge a run into one rectangle only with clear overlap. When two
+    // floating-point edges just meet, round both independently as before.
+    let overlap = (extent - edge) * f64::from(height) >= 0.5 * c.height;
+    let count = runs.visit(
+        world,
+        selection,
+        stroke,
+        c.region_bounds(),
+        |x, first, last, alpha| {
+            let (_, start, end) = match column {
+                Some(previous @ (prev, _, _)) if prev == x => previous,
+                _ => {
+                    let columns = span(x, c.x, width, c.width);
+                    let next = (x, columns.start as usize, columns.end as usize);
+                    column = Some(next);
+                    next
+                }
+            };
+            let value = color(alpha);
+            let mut fill = |rows: std::ops::Range<u32>| {
+                for z in rows {
+                    let base = (width * z) as usize;
+                    for pixel in &mut pixels[base + start..base + end] {
+                        if pixel[3] < alpha {
+                            *pixel = value;
+                        }
+                    }
+                }
+            };
+            if overlap && first != last {
+                fill(
+                    span(first, c.z, height, c.height).start..span(last, c.z, height, c.height).end,
+                );
+            } else {
+                for z in first..=last {
+                    fill(span(z, c.z, height, c.height));
                 }
             }
-        }
-    }
+        },
+    );
     (frame, count)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::viewport::Mask;
-
-    fn sample() -> World {
-        World {
-            base: Default::default(),
-            root: Default::default(),
-            layers: Default::default(),
-            revision: Default::default(),
-            dimensions: vec![],
-            dimension: 0,
-            count: 3072,
-            regions: [
-                (Region(-58000, -30000), Mask::FULL),
-                (Region(-57999, -30000), Mask::FULL),
-                (Region(58000, 30000), Mask::FULL),
-            ]
-            .into(),
-        }
-    }
-
-    #[test]
-    #[ignore = "manual timing of CPU coverage, excludes indexing, texture upload and paint"]
-    fn coverage_cost() {
-        use std::{hint::black_box, time::Instant};
-        let mut w = sample();
-        w.regions = (-128..128)
-            .flat_map(|x| (-128..128).map(move |z| (Region(x, z), Mask::FULL)))
-            .collect();
-        w.count = w.regions.len() as u64 * 1024;
-        let w = Arc::new(w);
-        let mut c = Camera {
-            width: 1008.,
-            height: 724.,
-            ..Default::default()
-        };
-        c.fit(&w);
-        let mut sel = Selection::default();
-        for r in w.regions.keys().step_by(10) {
-            sel.set_mask(*r, Mask::FULL);
-        }
-        let sel = Arc::new(sel);
-        let mut cache = CoverageCache::default();
-        let mut timings = Vec::new();
-        for _ in 0..51 {
-            c.x += 1.;
-            let start = Instant::now();
-            let image = black_box(cache.get(c, &w, &sel, None, Highlights::default()));
-            timings.push(start.elapsed().as_secs_f64() * 1000.);
-            assert_eq!(image.regions, 65536);
-        }
-        let start = Instant::now();
-        for _ in 0..10000 {
-            black_box(cache.get(black_box(c), &w, &sel, None, Highlights::default()));
-        }
-        let reuse = start.elapsed().as_secs_f64() * 100_000.;
-        timings.sort_unstable_by(f64::total_cmp);
-        eprintln!(
-            "65536 regions: raster median {:.3} ms, p95 {:.3} ms, cached lookup {reuse:.2} ns",
-            timings[25], timings[48]
-        );
-    }
-
-    #[test]
-    fn inverted_selection_and_live_brush_respect_missing_regions() {
-        let w = sample();
-        let mut c = Camera::default();
-        c.fit(&w);
-        let mut selection = Selection {
-            inverted: true,
-            ..Default::default()
-        };
-        for &r in w
-            .regions
-            .keys()
-            .chain([Region(0, 0), Region(-58000, -30001)].iter())
-        {
-            selection.set_mask(r, Mask::default());
-        }
-        let highlight = |stroke: Option<&Stroke>| {
-            let (image, count) = raster(c, &w, &selection, stroke, [0x123456, 0x654321]);
-            assert_eq!(count, 3);
-            image.pixels().any(|p| p[3] >= 242)
-        };
-        assert!(!highlight(None));
-        let stroke = Stroke::new((58000 * 32, 30000 * 32), true, true, &w);
-        assert!(highlight(Some(&stroke)));
-        assert!(!highlight(None));
-        let mut selected = Arc::new(selection);
-        let mut count = w.count_selected(&selected);
-        stroke
-            .finish(&selected)
-            .unwrap()
-            .swap(&mut selected, &mut count, Some(&w));
-        assert_eq!(count, w.count_selected(&selected));
-        let (image, _) = raster(c, &w, &selected, None, [0x123456, 0x654321]);
-        assert!(image.pixels().any(|p| p[3] >= 242));
-    }
-
-    #[test]
-    fn overlap_preserves_selection_and_interaction() {
-        let w = Arc::new(sample());
-        let mut camera = Camera {
-            width: 8192.,
-            height: 4608.,
-            ..Default::default()
-        };
-        camera.fit(&w);
-        assert_eq!(camera.percentage(), "0.01%");
-        let mut small = Camera::default();
-        small.fit(&w);
-        assert_eq!(small.percentage(), "<0.01%");
-        let mut selected = Selection::default();
-        selected.set(-58000 * 32, -30000 * 32, true);
-        let (frame, count) = raster(camera, &w, &selected, None, [0x123456, 0x654321]);
-        assert_eq!(count, 3);
-        assert!(frame.len() <= 4 * 1024 * 1024);
-        assert!(frame.pixels().any(|p| p[3] >= 242));
-        assert!(frame.pixels().any(|p| (1..242).contains(&p[3])));
-        let (x, z) = Region(58000, 30000).chunk(0);
-        let p = (
-            camera.width * 0.5 + (x as f64 - camera.x) * camera.scale + 2.,
-            camera.height * 0.5 + (z as f64 - camera.z) * camera.scale - 2.,
-        );
-        let hit = camera.pick(p, &w);
-        assert_eq!(Region::at(hit.0, hit.1).0, Region(58000, 30000));
-        let mut cache = CoverageCache::default();
-        let sel = Arc::new(selected);
-        let a = cache.get(camera, &w, &sel, None, Highlights::default());
-        let b = cache.get(camera, &w, &sel, None, Highlights::default());
-        assert!(Arc::ptr_eq(&a.image, &b.image));
-        let next = Highlights {
-            chunk: 0x12345680,
-            region: 0x12345680,
-            ..Default::default()
-        };
-        let different = cache.get(camera, &w, &sel, None, next);
-        assert!(!Arc::ptr_eq(&different.image, &a.image));
-        assert!(
-            different
-                .image
-                .as_bytes(0)
-                .unwrap()
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .any(|p| p[..3] == [0x56, 0x34, 0x12])
-        );
-        let c = cache.get(
-            camera,
-            &w,
-            &Arc::new(Selection::default()),
-            None,
-            Highlights::default(),
-        );
-        assert!(!Arc::ptr_eq(&a.image, &c.image));
-    }
-}
+#[path = "coverage_tests.rs"]
+mod tests;
