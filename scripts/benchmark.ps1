@@ -242,10 +242,10 @@ $rows=foreach ($i in 0..$Runs) {
             $first | Export-Csv -LiteralPath "$work/first.csv" -Append
         }
         $result=Measure-SelectorRun $program "$work/$program-$i.$extension"
+        # Keep each sample linked to its verified output even after sorting the CSV.
+        $result | Add-Member -NotePropertyName Run -NotePropertyValue $i
         if ($FirstQuery) {
-            # Pair by program and run, even after sorting the CSV by duration.
             $total=[math]::Round($first.Milliseconds + $result.Milliseconds, 2)
-            $result | Add-Member -NotePropertyName Run -NotePropertyValue $i
             $result | Add-Member -NotePropertyName PairMilliseconds -NotePropertyValue $total
         }
         if ($i) { $result } else { $result | Export-Csv -LiteralPath "$work/warmup.csv" -Append }
