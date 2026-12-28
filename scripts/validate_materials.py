@@ -538,6 +538,63 @@ def verify(exe, root, version):
     print(f"DataVersion {version} changed and restored {len(before)} blocks across {len(sections)} sections")
 
 
+def buildings(version):
+    """Patch one field per placement. Keep wet positions and tick delays fixed."""
+    source, _, before, _ = materials(version)
+    after = before.copy()
+    rules = {}
+    patches = {}
+
+    def group(names, key, value):
+        names = list(names)
+        for name, target in zip(names, names[1:] + names[:1], strict=True):
+            patches[name] = target, key, value
+            rules[name] = f"{{Name:{target},Properties:{{{key}:'{value}'}}}}"
+
+    group(STAIRS, "half", "top")
+    group(GATES, "open", "false")
+    group(HATCHES, "facing", "west")
+    if version == 1343:
+        # The two old IDs group all six species. Work from the actual
+        # numeric metadata, independent of the named fixture's test values.
+        rules["wooden_slab"] = "{Name:wooden_slab,Properties:{type:double}}"
+        rules["double_wooden_slab"] = "{Name:wooden_slab,Properties:{type:top}}"
+    else:
+        for names in named_families(version):
+            if names[0].endswith("_slab"):
+                group(names, "type", "top")
+            elif names[0].endswith("_wall"):
+                group(names, "west", "true" if version < 2503 else "tall")
+            else:
+                group(names, "north", "true")
+
+    for pos, name, props, meta in layout(version):
+        if version == 1343:
+            if name in STAIRS:
+                props = dict(facing=("east", "west", "south", "north")[meta & 3],
+                             half="top" if meta & 4 else "bottom")
+            elif name in GATES:
+                props = dict(facing=("south", "west", "north", "east")[meta & 3],
+                             open=flag(meta & 4), powered=flag(meta & 8))
+            elif name in HATCHES:
+                props = dict(facing=("north", "south", "west", "east")[meta & 3],
+                             half="top" if meta & 8 else "bottom", open=flag(meta & 4))
+            elif SLABS.get(name.removesuffix("_top"), (None,))[0] == 126:
+                goal = "top" if props["type"] == "double" else "double"
+                after[pos] = before[pos][0], dict(type=goal)
+                continue
+            else:
+                continue
+            before[pos] = "minecraft:" + name, props
+        if name in patches:
+            target, key, value = patches[name]
+            # The game reads booleans as low or absent sides after upgrading.
+            if name.endswith("_wall") and version < 2503:
+                value = "low"
+            after[pos] = "minecraft:" + target, before[pos][1] | {key: value}
+    return source, rules, before, after
+
+
 def door_changes(step):
     names = list(DOORS)
     patches = [
@@ -640,6 +697,10 @@ def verify_water_edits(exe, root, version, entries, original):
         x, y, z = pos
         actual = json.loads(sections[y // 16][(y % 16) * 256 + z * 16 + x])
         block = "minecraft:" + name
+        # The spruce patch changes placement without specifying water.
+        # The jungle rule crosses families and supplies a literal slab.
+        if name.endswith("_stairs"):
+            attrs = props | attrs
         expected = dict(id=block, properties=attrs) if version >= 5141 else dict(Name=block, Properties=attrs)
         assert actual == expected, (version, pos, actual, expected)
         checked += 1
@@ -648,7 +709,7 @@ def verify_water_edits(exe, root, version, entries, original):
                 kept += 1
             else:
                 removed.add(pos)
-    assert (checked, kept, len(removed)) == (40, 12, 8)
+    assert (checked, kept, len(removed)) == (40, 16, 4)
     water = body["LiquidTicks" if version < 2800 else "fluid_ticks"]
     wanted = n.List[n.Compound]([t for t in scheduled_water(entries) if (t["x"], t["y"], t["z"]) not in removed])
     assert canonical(water) == canonical(wanted), (version, "explicit water", len(water), len(wanted))

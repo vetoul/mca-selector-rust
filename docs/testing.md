@@ -220,7 +220,11 @@ The 790 giant mushroom cap edits cover both colors, all 11 numeric face patterns
 
 The 466 additional placements cover snowy ground, partly filled cauldrons, lanterns, chains, grates, bulbs and lightning rods. The latest fixture tests eight rod finishes in all six orientations, both power states and both water states. Across the seven formats, the tests compare 1,178 scheduled block updates, including 96 rod releases, and 5,309 water updates for waterlogged blocks. The Minecraft check compares tick positions, types, delays and priorities after a second save.
 
-A separate pass makes 240 explicit stair edits across the six formats with named palettes. It checks that 72 existing water updates survive changes in orientation, material or block type, 48 clear when the result is dry, and no updates appear at the 120 previously dry positions.
+A separate pass makes 240 explicit stair edits across the six formats with named palettes. It checks that 96 existing water updates survive changes in orientation, material or block type, 24 clear when the result is dry, and no updates appear at the 120 previously dry positions.
+
+The Minecraft `--materials` check also exercises partial building edits across seven save formats. It compares 9,670 edits (4,376 waterlogged), 11,083 controls and 5,309 scheduled water updates against the upgraded originals after a second save. Together the 32 samples cover 62,809 positions.
+
+Run `python scripts/benchmark_materials.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar ASSETS_DIRECTORY partial.csv --previous PREVIOUS_CLI --placement partial` with the pinned rust-anvil samples. This changes slab and fence materials at 13,816 positions, sets slab waterlogging to false and connects fences to the north. The verifier checks every omitted property. Repeat with `complete.csv` and `--placement complete` to specify every property explicitly. Compare timings only for runs with the same verified outcome. Run zero warms up each executable. Use `--cycles 2` for two measured rotations.
 
 The 424 plant cases cover all eight ages of five crops and stems, both stages of each tree sapling in the fixture and all four directions of an attached stem in named palettes. Add `--materials` to the [local Minecraft check](#block-edits-and-minecraft-compatibility) to compare each edited block with its independently upgraded original and reload the game’s second save. The fixtures exercise stored properties without advancing crop growth.
 

@@ -22,7 +22,7 @@ import validate_colors
 import validate_biome_grids as grids
 from validate_anvil import REGION, parse, records
 from validate_inventories import DEVICE_VERSIONS, chests, devices
-from validate_materials import VERSIONS as MATERIAL_VERSIONS, doors, materials
+from validate_materials import VERSIONS as MATERIAL_VERSIONS, buildings, doors, materials
 from validate_storage import VERSIONS as STORAGE_VERSIONS, storage
 from validate_machines import (check_bee_sites, check_campfire_conflicts, check_machines,
                                chestturn, chestwater, furnishings, machines)
@@ -214,7 +214,7 @@ def generate(root, exe, factory, version):
 
 def generate_materials(root, exe, release):
     versions = [v for v in MATERIAL_VERSIONS if v <= DATA_VERSIONS[release]]
-    samples = [generate(root, exe, factory, v) for factory in (materials, doors) for v in versions]
+    samples = [generate(root, exe, factory, v) for factory in (materials, doors, buildings) for v in versions]
     for version in (512, 703, 704, 922, *versions):
         sample = generate(root, exe, notes, version)
         if version <= 1343:

@@ -5,6 +5,9 @@ use super::{BlockChange, Tags, container_changes, doors, notes};
 use anyhow::{Result, bail, ensure};
 use fastnbt::Value;
 
+const FLAG: &[&str] = &["true", "false"];
+const HORIZONTAL: &[&str] = &["north", "south", "east", "west"];
+
 #[derive(Clone, Copy)]
 pub(super) enum PropertyEdit {
     Literal,
@@ -16,6 +19,7 @@ pub(super) enum PropertyEdit {
     // membership, block entities and scheduled updates unchanged.
     Storage,
     Waterloggable,
+    WallSides { boolean: bool },
     Campfire,
     Chest,
 }
@@ -39,6 +43,11 @@ impl PropertyEdit {
         if let Some(patch) = notes::Patch::parse(from, to, props)? {
             return Ok(Self::Note(patch));
         }
+        if matches!(change, BlockChange::Same | BlockChange::Material)
+            && let Some(edit) = Self::building(to, edits)?
+        {
+            return Ok(edit);
+        }
         // A family must share a saved layout. Never infer one from a
         // modded suffix or carry state across a change of mount.
         if !matches!(
@@ -47,8 +56,6 @@ impl PropertyEdit {
         ) {
             return Ok(Self::Literal);
         }
-        const FLAG: &[&str] = &["true", "false"];
-        const HORIZONTAL: &[&str] = &["north", "south", "east", "west"];
         const ALL: &[&str] = &["down", "up", "north", "south", "east", "west"];
         const OUTLETS: &[&str] = &["down", "north", "south", "east", "west"];
         let (kind, schema): (_, &[(&str, &[&str])]) = match to {
@@ -142,6 +149,11 @@ impl PropertyEdit {
                 _ => return Ok(Self::Literal),
             },
         };
+        Self::validate(to, edits, schema)?;
+        Ok(kind)
+    }
+
+    fn validate(to: &str, edits: &Tags, schema: &[(&str, &[&str])]) -> Result<()> {
         for (key, value) in edits {
             let Some((_, choices)) = schema.iter().find(|(name, _)| key == name) else {
                 bail!("unknown {to} property {key}");
@@ -152,7 +164,106 @@ impl PropertyEdit {
                 choices.join(" or ")
             );
         }
-        Ok(kind)
+        Ok(())
+    }
+
+    // A Material transition already requires matching vanilla suffixes.
+    // Same-name rules can also name mods, so verify registry membership
+    // before assigning a layout even when no material changes.
+    fn building(to: &str, edits: &Tags) -> Result<Option<Self>> {
+        let mut kind = Self::Waterloggable;
+        const HALF: &[&str] = &["bottom", "top"];
+        let schema: &[(&str, &[&str])] = if to.ends_with("_stairs") {
+            &[
+                ("facing", HORIZONTAL),
+                ("half", HALF),
+                (
+                    "shape",
+                    &[
+                        "straight",
+                        "inner_left",
+                        "inner_right",
+                        "outer_left",
+                        "outer_right",
+                    ],
+                ),
+                ("waterlogged", FLAG),
+            ]
+        } else if to.ends_with("_slab") {
+            &[
+                ("type", &["bottom", "top", "double"]),
+                ("waterlogged", FLAG),
+            ]
+        } else if to.ends_with("_trapdoor") {
+            &[
+                ("facing", HORIZONTAL),
+                ("half", HALF),
+                ("open", FLAG),
+                ("powered", FLAG),
+                ("waterlogged", FLAG),
+            ]
+        } else if to.ends_with("_fence_gate") {
+            kind = Self::Simple;
+            &[
+                ("facing", HORIZONTAL),
+                ("open", FLAG),
+                ("powered", FLAG),
+                ("in_wall", FLAG),
+            ]
+        } else if to.ends_with("_wall") {
+            // WallPropertyFix changed all four sides together. A single
+            // rule may be applied to chunks written by different versions.
+            let sides: &[&str] =
+                if let Some(side) = HORIZONTAL.iter().find_map(|&key| edits.get(key)) {
+                    let boolean = matches!(side.as_str(), Some("true" | "false"));
+                    kind = Self::WallSides { boolean };
+                    if boolean {
+                        FLAG
+                    } else {
+                        &["none", "low", "tall"]
+                    }
+                } else {
+                    FLAG
+                };
+            &[
+                ("north", sides),
+                ("south", sides),
+                ("east", sides),
+                ("west", sides),
+                ("up", FLAG),
+                ("waterlogged", FLAG),
+            ]
+        } else if to.ends_with("_fence") || to.ends_with("_pane") || to.ends_with("_bars") {
+            &[
+                ("north", FLAG),
+                ("south", FLAG),
+                ("east", FLAG),
+                ("west", FLAG),
+                ("waterlogged", FLAG),
+            ]
+        } else {
+            return Ok(None);
+        };
+        if !crate::heights::known_block(to) {
+            return Ok(None);
+        }
+        Self::validate(to, edits, schema)?;
+        Ok(Some(kind))
+    }
+
+    pub(super) fn check_version(self, version: i64) -> Result<()> {
+        if let Self::WallSides { boolean } = self {
+            ensure!(
+                version == 0 || boolean == (version < 2503),
+                "wall sides at DataVersion {version} require {}",
+                if version < 2503 {
+                    "true or false"
+                } else {
+                    "none, low or tall"
+                }
+            );
+        }
+        Ok(())
     }
 
     pub(super) fn merge(self, original: &mut Tags, edits: &Tags) -> Result<()> {
@@ -199,7 +310,10 @@ impl PropertyEdit {
     }
 
     pub(super) fn can_inherit_water(self) -> bool {
-        matches!(self, Self::Chest | Self::Waterloggable | Self::Campfire)
+        matches!(
+            self,
+            Self::Chest | Self::Waterloggable | Self::WallSides { .. } | Self::Campfire
+        )
     }
 
     pub(super) fn door(self) -> Option<doors::Patch> {
@@ -210,6 +324,10 @@ impl PropertyEdit {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "building_properties_tests.rs"]
+mod building_tests;
 
 #[cfg(test)]
 #[path = "chest_properties_tests.rs"]

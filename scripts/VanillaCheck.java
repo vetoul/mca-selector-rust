@@ -358,6 +358,22 @@ class VanillaCheck {
                 check(originalProps.get("half").equals(editedProps.get("half")), pos);
                 continue;
             }
+            // The building fixture changes one field per family. Both
+            // TSVs check that field. Compare all other game properties,
+            // including values filled in by the numeric block data fixer.
+            if (root.getFileName().toString().startsWith("buildings-")) {
+                String name = BuiltInRegistries.BLOCK.getKey(before.getBlock()).getPath();
+                String field = null;
+                if (name.endsWith("_stairs")) field = "half";
+                else if (name.endsWith("_slab")) field = "type";
+                else if (name.endsWith("_trapdoor")) field = "facing";
+                else if (name.endsWith("_fence_gate")) field = "open";
+                else if (name.endsWith("_wall")) field = "west";
+                else if (name.endsWith("_fence") || name.endsWith("_pane") || name.endsWith("_bars")) field = "north";
+                if (field != null) {
+                    check(originalProps.remove(field) != null && editedProps.remove(field) != null, pos);
+                }
+            }
             if (root.getFileName().toString().startsWith("notes-")) {
                 // The TSVs check every pitch and power value before and after.
                 originalProps.remove("note");
@@ -1040,7 +1056,7 @@ class VanillaCheck {
             var test = new VanillaCheck();
             if (args.length > 1 && args[0].equals("--materials")) {
                 for (int i = 1; i < args.length; i++) {
-                    check(args[i].matches("(materials|doors|notes)-[0-9]{3,4}"), args[i]);
+                    check(args[i].matches("(materials|doors|buildings|notes)-[0-9]{3,4}"), args[i]);
                     test.verifyMaterials(Path.of(args[i]));
                 }
                 return;
@@ -1115,10 +1131,10 @@ class VanillaCheck {
             test.verifyListeners(Path.of("shift"), new Vec3(93.5, 93.25, 74.75));
             System.out.println("Minecraft decoded copied and shifted memories, anger, listeners, impact positions, trades and trial spawners");
             for (String sample : args) {
-                check(sample.matches("(shulkers|chests|devices|storage|machines|chestwater|chestturn|furnishings|commands|diodes|mounted|materials|doors|notes|air)-[0-9]{3,4}"), sample);
+                check(sample.matches("(shulkers|chests|devices|storage|machines|chestwater|chestturn|furnishings|commands|diodes|mounted|materials|doors|buildings|notes|air)-[0-9]{3,4}"), sample);
                 int version = Integer.parseInt(sample.split("-")[1]);
                 if (sample.startsWith("air-")) test.verifyAir(Path.of(sample), version);
-                else if (sample.matches("(materials|doors|notes)-[0-9]{3,4}")) test.verifyMaterials(Path.of(sample));
+                else if (sample.matches("(materials|doors|buildings|notes)-[0-9]{3,4}")) test.verifyMaterials(Path.of(sample));
                 else test.verify(Path.of(sample), version);
             }
             test.generateHeights();

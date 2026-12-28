@@ -26,9 +26,31 @@ JAVA_SHA256 = "8e35eaa6a5119ce711b53530c22aaac531332e8fdffda2357d16eb6f52327267"
 class Workload(NamedTuple):
     rules: dict[str, str]
     total: int
+    placement: str | None = None
+
+    def edits(self, target):
+        if not self.placement:
+            return {}
+        if target == "quartz_slab":
+            patch = dict(waterlogged="false")
+            if self.placement == "complete":
+                patch.update(type="top")
+        else:
+            assert target == "spruce_fence"
+            patch = dict(north="true")
+            if self.placement == "complete":
+                patch.update(south="false", east="false", west="false", waterlogged="false")
+        return patch
 
     def fields(self):
-        return 'ReplaceBlocks="' + ",".join(f"{a}={b}" for a, b in self.rules.items()) + '"'
+        rules = []
+        for name, target in self.rules.items():
+            props = self.edits(target)
+            if props:
+                fields = ",".join(f"{key}:'{value}'" for key, value in props.items())
+                target = f"{{Name:'minecraft:{target}',Properties:{{{fields}}}}}"
+            rules.append(f"{name}={target}")
+        return 'ReplaceBlocks="' + ",".join(rules) + '"'
 
 
 BUILDING = Workload({"smooth_stone_slab": "quartz_slab", "prismarine_brick_slab": "quartz_slab",
@@ -54,6 +76,8 @@ def expected_positions(source, workload):
                     if workload == CROPS:
                         assert state["Properties"] == {"age": "7"}
                     state["Name"] = targets[state["Name"]]
+                    if workload.placement:
+                        state["Properties"].update(workload.edits(state["Name"].removeprefix("minecraft:")))
                     points.setdefault(slot, []).append((int(section["Y"]), indices, state))
     assert sum(len(indices) for rows in points.values() for _, indices, _ in rows) == workload.total
     return points
@@ -117,7 +141,7 @@ def compare(args):
     commands["java"] = [java_runtime(), "-Xmx2g", "-jar", jar]
     order = list(commands)
     samples = {name: [] for name in order}
-    workload = CROPS if args.crops else BUILDING
+    workload = CROPS if args.crops else BUILDING._replace(placement=args.placement)
     points = expected_positions(source, workload)
     with args.csv.open("x", encoding="utf-8", newline="") as out:
         writer = csv.writer(out)
@@ -146,7 +170,10 @@ if __name__ == "__main__":
     parser.add_argument("assets", type=Path, help="Pinned rust-anvil assets directory")
     parser.add_argument("csv", type=Path, help="New output file, run 0 is a warm-up")
     parser.add_argument("--previous", type=Path)
-    parser.add_argument("--crops", action="store_true", help="Replace 114 mature crops and stems")
+    features = parser.add_mutually_exclusive_group()
+    features.add_argument("--crops", action="store_true", help="Replace 114 mature crops and stems")
+    features.add_argument("--placement", choices=("partial", "complete"),
+                          help="Specify one or all placement properties on each building material")
     parser.add_argument("--cycles", type=int, default=1, help="Complete rotations after warm-up")
     args = parser.parse_args()
     if args.cycles < 1:

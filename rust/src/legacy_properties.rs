@@ -81,12 +81,26 @@ fn mushroom_state(base: u16, targets: &[u16], props: &Tags) -> Option<u16> {
         .find(|&state| state >> 4 == base >> 4 && mushroom_faces(state) == Some(faces))
 }
 
-fn slab(base: u16, targets: &[u16], value: &str) -> Option<u16> {
+fn slab(source: Option<u16>, base: u16, targets: &[u16], value: &str) -> Option<u16> {
     let &first = targets.first()?;
     if !matches!(first >> 4, 44 | 126 | 182 | 205) {
         return None;
     }
-    // The grouped wooden_slab alias includes six species in both halves.
+    // The wooden_slab alias groups all six species, but its doubles
+    // live under a separate ID. Moving between IDs must not turn every
+    // double into oak. Specific targets still select their own material.
+    if first >> 4 == 126 && targets == crate::legacy::variants("wooden_slab") {
+        let species = match source {
+            Some(old) if matches!(old >> 4, 125 | 126) && old & 7 < 6 => old & 7,
+            _ => first & 7,
+        };
+        return match value {
+            "bottom" => Some(126 * 16 + species),
+            "top" => Some(126 * 16 + species + 8),
+            "double" => Some(125 * 16 + species),
+            _ => None,
+        };
+    }
     let single = if base >> 4 == first >> 4 { base } else { first };
     match value {
         "bottom" if targets.contains(&(single & !8)) => Some(single & !8),
@@ -176,7 +190,7 @@ pub(super) fn resolve(
         if props.len() != 1 {
             return None;
         }
-        return slab(base, targets, kind.as_str()?);
+        return slab(source, base, targets, kind.as_str()?);
     }
     if matches!(block, 69 | 77 | 143) {
         return control_state(base, props).filter(|state| targets.contains(state));
@@ -363,6 +377,25 @@ mod tests {
                 4,
             ),
             ("wooden_slab", "wooden_slab", "type:top", 126, 126, 8, 8),
+            ("wooden_slab", "wooden_slab", "type:double", 126, 125, 8, 0),
+            (
+                "double_wooden_slab",
+                "wooden_slab",
+                "type:top",
+                125,
+                126,
+                8,
+                8,
+            ),
+            (
+                "double_wooden_slab",
+                "wooden_slab",
+                "type:bottom",
+                125,
+                126,
+                8,
+                0,
+            ),
         ] {
             let rule = format!("{from}={{Name:{to},Properties:{{{prop}}}}}");
             let parsed = Replacements::parse(&rule)?;

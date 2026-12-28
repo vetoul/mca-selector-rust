@@ -936,6 +936,7 @@ impl Replacements {
             use block_palette::Entry;
             let entry = match rules[old] {
                 Some((rule, _)) if rule.change != BlockChange::Same || rule.props.is_some() => {
+                    rule.edit.check_version(version)?;
                     Entry::Changed(rule.value(fmt, &states.palette[old])?)
                 }
                 _ if strings && fmt == Format::Modern => Entry::Changed(Value::Compound(
