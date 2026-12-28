@@ -393,6 +393,39 @@ fn trusted_path_presets_match_the_map() -> Result<()> {
             assert presets[1].multiValues().toList() == ['entities', '雪']
             assert presets[2].multiValues().toList() == ['poi','Sections','0','Records.size']
             assert presets[10].multiValues().toList() == ['entities', 'a/b']
+
+            // Changing the path must give the same result as installing a
+            // native preset, including escaped names and numeric arrays.
+            def changing = presets[0]
+            def paths = presets.collect { it.getRawMultiValues() }
+            def names = presets.collect { it.multiValues().toList() }
+            paths.eachWithIndex { path, i ->
+                assert changing.setMultiValuesString(path)
+                assert changing.getRawMultiValues() == path
+                assert changing.multiValues().toList() == names[i]
+                assert changing.parseValue(data) == actual[i]
+                def json = new com.google.gson.JsonObject()
+                changing.writeCustomJSON(json)
+                assert json.getAsJsonArray('path').size() == names[i].size() - 1
+            }
+
+            assert changing.setMultiValuesString('region/coords/[01]')
+            assert changing.parseValue(data) == 7
+            assert changing.setMultiValuesString('region/coords/[2147483647]')
+            assert changing.parseValue(data) == 0
+            def deep = 'region' + '/x' * 64
+            def wide = 'region/x' + '雪' * 21842 + 'xx'
+            assert changing.setMultiValuesString(deep)
+            assert changing.setMultiValuesString(wide)
+            for (def bad : [null, '', 'region', 'other/foo', 'region/', 'region//x',
+                            'region/a/', 'region/a\\', 'region/.size', deep + '/x', wide + 'x',
+                            'region/coords/[2147483648]', 'region/coords/[999999999999].size']) {
+                assert changing.setMultiValuesString('region/coords/[1]')
+                assert changing.parseValue(data) == 7
+                assert !changing.setMultiValuesString(bad)
+                assert changing.multiValues().length == 0
+                assert changing.parseValue(data) == 0
+            }
             return actual.sum()
         }
     "
