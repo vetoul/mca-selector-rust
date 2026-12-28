@@ -480,7 +480,7 @@ fn custom_overlay_data_reads_paths_counts_and_export_pixels() -> Result<()> {
                 0,
                 1,
                 &encode(&fastnbt::to_bytes(
-                    &nbt!({"Entities":[{"custom/name":15i64,"Damage":-2.25}]}),
+                    &nbt!({"Entities":[{"custom/name":15i64,"Damage":-2.25,"[x]":41,"[1]":42,"weight.size":43}]}),
                 )?)?,
             )?,
         }
@@ -494,12 +494,25 @@ fn custom_overlay_data_reads_paths_counts_and_export_pixels() -> Result<()> {
         ("entities/Entities/[0]/Damage", [-2, 0, 0]),
         (r"entities/Entities/[0]/custom\/name", [15, 0, 0]),
         ("entities/Entities/[2]/Health", [0, 0, 0]),
+        ("region/sections/0/Y", [0, 0, 0]),
+        ("poi/Sections/[1]/Records.size", [0, 0, 0]),
+        ("entities/Entities/[0]/[x]", [41, 0, 0]),
+        (r"entities/Entities/[0]/\[1]", [42, 0, 0]),
+        (r"entities/Entities/[0]/weight\.size", [43, 0, 0]),
     ] {
         let overlay = Overlay::preset(Metric::Path).with_data(path)?;
         assert_eq!(&overlay.read(&root, r)?[..3], expected, "{path}");
     }
-    for path in ["foo/root", "poi/", "region/sections/[x]", "entities//id"] {
-        assert!(Overlay::preset(Metric::Path).with_data(path).is_err());
+    for path in [
+        "foo/root",
+        "poi/",
+        "region/sections/[2147483648]",
+        "entities//id",
+    ] {
+        assert!(
+            Overlay::preset(Metric::Path).with_data(path).is_err(),
+            "{path}"
+        );
     }
     assert_eq!(Metric::parse("Custom")?, Metric::Path);
     let blocks = Overlay::preset(Metric::Blocks).with_data("sand, minecraft:water,water")?;

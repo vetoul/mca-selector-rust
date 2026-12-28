@@ -7,6 +7,59 @@ use std::collections::HashSet;
 #[path = "block_count.rs"]
 mod block_count;
 
+// A POI section key such as "1" is a compound field. Only "[1]"
+// indexes a list or numeric array. Keep this distinction in both readers.
+#[derive(Debug, PartialEq)]
+pub(crate) enum PathStep {
+    Field(String),
+    Index(usize),
+}
+
+impl PathStep {
+    fn new(text: String, escaped: bool) -> Result<Self> {
+        ensure!(!text.is_empty(), "empty path component");
+        if !escaped
+            && let Some(digits) = text.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
+            && !digits.is_empty()
+            && digits.bytes().all(|b| b.is_ascii_digit())
+        {
+            // NBT stores collection lengths as signed 32-bit integers.
+            let index = digits.parse::<i32>().context("invalid list index")?;
+            return Ok(Self::Index(index as usize));
+        }
+        Ok(Self::Field(text))
+    }
+}
+
+fn path_steps(path: &str) -> Result<(Vec<PathStep>, bool)> {
+    let mut steps = Vec::new();
+    let mut field = String::new();
+    let mut escaped = false;
+    let mut size = false;
+    let mut chars = path.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\\' => {
+                let (_, literal) = chars.next().context("incomplete escape at end of path")?;
+                field.push(literal);
+                escaped = true;
+            }
+            '/' => {
+                steps.push(PathStep::new(std::mem::take(&mut field), escaped)?);
+                ensure!(steps.len() < 64, "path exceeds 64 steps");
+                escaped = false;
+            }
+            '.' if &path[i..] == ".size" => {
+                size = true;
+                break;
+            }
+            _ => field.push(c),
+        }
+    }
+    steps.push(PathStep::new(field, escaped)?);
+    Ok((steps, size))
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) enum Data {
     Blocks(HashSet<String>),
@@ -15,7 +68,7 @@ pub(crate) enum Data {
     Map(crate::overlay::live::Reader),
     Path {
         layer: String,
-        steps: Vec<String>,
+        steps: Vec<PathStep>,
         size: bool,
     },
 }
@@ -35,37 +88,7 @@ impl Data {
                     .split_once('/')
                     .context("use layer/path, for example region/sections.size")?;
                 ensure!(LAYERS.contains(&layer), "expected region, entities or poi");
-                let size = tail.ends_with(".size") && !tail.ends_with(r"\.size");
-                let tail = if size { &tail[..tail.len() - 5] } else { tail };
-                let mut steps = vec![];
-                let mut step = String::new();
-                let mut escaped = false;
-                for c in tail.chars() {
-                    if escaped {
-                        step.push(c);
-                        escaped = false;
-                    } else if c == '\\' {
-                        escaped = true;
-                    } else if c == '/' {
-                        steps.push(std::mem::take(&mut step));
-                    } else {
-                        step.push(c);
-                    }
-                }
-                ensure!(!escaped, "incomplete escape at end of path");
-                steps.push(step);
-                ensure!(steps.len() <= 64, "path exceeds 64 steps");
-                for k in &mut steps {
-                    ensure!(!k.is_empty(), "empty path component");
-                    if k.starts_with('[') {
-                        *k = k[1..]
-                            .strip_suffix(']')
-                            .context("expected [index]")?
-                            .parse::<usize>()
-                            .context("invalid list index")?
-                            .to_string();
-                    }
-                }
+                let (steps, size) = path_steps(tail)?;
                 Ok(Self::Path {
                     layer: layer.to_owned(),
                     steps,
@@ -114,13 +137,24 @@ impl Data {
     }
 }
 
-fn value(node: &Value, steps: &[String], size: bool) -> Option<i64> {
-    if let Some((key, rest)) = steps.split_first() {
-        value(tags::child(node, key).ok()?.as_ref(), rest, size)
-    } else if size {
-        tags::length(node).map(|n| n as i64)
-    } else {
-        node.as_i64().or_else(|| node.as_f64().map(|x| x as i64))
+fn value(node: &Value, steps: &[PathStep], size: bool) -> Option<i64> {
+    let Some((step, rest)) = steps.split_first() else {
+        return if size {
+            tags::length(node).map(|n| n as i64)
+        } else {
+            node.as_i64()
+        };
+    };
+    match (node, step) {
+        (Value::Compound(fields), PathStep::Field(name)) => value(fields.get(name)?, rest, size),
+        (Value::List(list), PathStep::Index(i)) => value(list.get(*i)?, rest, size),
+        (_, PathStep::Index(i)) if rest.is_empty() && !size => match node {
+            Value::ByteArray(a) => Some(i64::from(*a.get(*i)?)),
+            Value::IntArray(a) => Some(i64::from(*a.get(*i)?)),
+            Value::LongArray(a) => a.get(*i).copied(),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -128,6 +162,70 @@ fn value(node: &Value, steps: &[String], size: bool) -> Option<i64> {
 mod tests {
     use super::*;
     use fastnbt::{ByteArray, IntArray, LongArray, Value, nbt};
+
+    #[test]
+    fn overlay_paths_distinguish_compound_keys_from_collection_indices() -> Result<()> {
+        let mut fields = fastnbt::nbt!({
+            "group":{"1":42i32, "[1]":91i32, "[key]":29i32, "[]":13i8},
+            "row":[18i32,71i32],
+            "items":IntArray::new(vec![22,26]),
+            "label.size":9i32, "a/b":7i8
+        });
+        let Value::Compound(ref mut map) = fields else {
+            unreachable!()
+        };
+        map.insert("name\\".into(), nbt!([1i32, 2i32]));
+        let bytes = fastnbt::to_bytes(&fields)?;
+        let decoded: Value = fastnbt::from_bytes(&bytes)?;
+        for (path, expected) in [
+            ("group/1", 42),
+            ("group/[1]", 0),
+            (r"group/\[1]", 91),
+            ("group/[key]", 29),
+            ("group/[]", 13),
+            ("row/1", 0),
+            ("row/[1]", 71),
+            ("row/[01]", 71),
+            (r"row/\[1]", 0),
+            ("row/[2147483647]", 0),
+            ("items/1", 0),
+            ("items/[1]", 26),
+            (r"label\.size", 9),
+            (r"name\\.size", 2),
+            (r"a\/b", 7),
+        ] {
+            let (steps, size) = path_steps(path)?;
+            assert_eq!(
+                value(&decoded, &steps, size).unwrap_or(0),
+                expected,
+                "{path}"
+            );
+            assert_eq!(
+                crate::nbt_wire::overlay_number(&bytes, &steps, size)?,
+                expected,
+                "{path}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_paths_fail_during_compilation() {
+        for path in [
+            "",
+            ".size",
+            "bad/",
+            "/bad",
+            "a//b",
+            "x\\",
+            "list/[2147483648]",
+            "list/[999999999999999999999].size",
+        ] {
+            assert!(path_steps(path).is_err(), "{path:?}");
+        }
+        assert!(path_steps(&["x"; 64].join("/")).is_ok());
+        assert!(path_steps(&["x"; 65].join("/")).is_err());
+    }
 
     #[test]
     fn overlay_projection_agrees_with_full_decode_on_scalars_arrays_and_lists() -> Result<()> {
@@ -152,23 +250,23 @@ mod tests {
         for tail in [
             "",
             "/Sections",
-            "/Sections/0/Y",
-            "/Sections/1/words",
-            "/Sections/1/words/0",
-            "/Sections/0/words/1",
-            "/Sections/0/Palette/0",
-            "/Sections/1/Palette",
-            "/Sections/3",
+            "/Sections/[0]/Y",
+            "/Sections/[1]/words",
+            "/Sections/[1]/words/[0]",
+            "/Sections/[0]/words/[1]",
+            "/Sections/[0]/Palette/[0]",
+            "/Sections/[1]/Palette",
+            "/Sections/[3]",
             "/Sections/not_a_number",
-            "/Sections/0/Y/bad",
+            "/Sections/[0]/Y/bad",
             "/bytes",
-            "/bytes/0",
-            "/bytes/2",
-            "/bytes/3",
-            "/ints/1",
-            "/ints/1/0",
-            "/nested/1/1",
-            "/nested/0",
+            "/bytes/[0]",
+            "/bytes/[2]",
+            "/bytes/[3]",
+            "/ints/[1]",
+            "/ints/[1]/[0]",
+            "/nested/[1]/[1]",
+            "/nested/[0]",
             "/height",
             "/weight",
             "/plain",
@@ -176,10 +274,7 @@ mod tests {
             "/1",
             "/absent",
         ] {
-            let path: Vec<_> = format!("Level{tail}")
-                .split('/')
-                .map(str::to_owned)
-                .collect();
+            let (path, _) = path_steps(&format!("Level{tail}"))?;
             for size in [false, true] {
                 let expected = value(&decoded, &path, size).unwrap_or(0);
                 assert_eq!(
@@ -194,7 +289,7 @@ mod tests {
 
     #[test]
     fn overlay_projection_checks_skipped_data_and_keeps_last_duplicate() -> Result<()> {
-        let path = ["v".into()];
+        let path = [PathStep::Field("v".into())];
         let duplicate = b"\x0a\0\0\x01\0\x01v\x05\x01\0\x01v\xff\0";
         let decoded: Value = fastnbt::from_bytes(duplicate)?;
         for (steps, size) in [(&path[..], false), (&[][..], true)] {

@@ -1,11 +1,12 @@
 //! Read a numeric path without allocating sibling lists or arrays. Visit
 //! the entire record even after a match so corrupt siblings still fail.
 use super::{CheckedStrings, LIMIT, Walk};
+use crate::overlay_data::PathStep;
 use anyhow::{Result, ensure};
 use fastnbt::Tag;
 use std::collections::HashSet;
 
-pub(crate) fn overlay_number(bytes: &[u8], path: &[String], size: bool) -> Result<i64> {
+pub(crate) fn overlay_number(bytes: &[u8], path: &[PathStep], size: bool) -> Result<i64> {
     ensure!(bytes.len() <= LIMIT, "NBT exceeds 32 MiB");
     ensure!(path.len() <= 64, "path exceeds 64 steps");
     let (mut input, _) = Walk::with_strings(bytes, CheckedStrings)?;
@@ -15,9 +16,9 @@ pub(crate) fn overlay_number(bytes: &[u8], path: &[String], size: bool) -> Resul
 }
 
 impl Walk<'_, CheckedStrings> {
-    fn path_value(&mut self, kind: Tag, path: &[String], size: bool) -> Result<i64> {
+    fn path_value(&mut self, kind: Tag, path: &[PathStep], size: bool) -> Result<i64> {
         match (kind, path.split_first()) {
-            (Tag::Compound, Some((key, rest))) => {
+            (Tag::Compound, Some((PathStep::Field(key), rest))) => {
                 let mut found = 0;
                 loop {
                     let tag = self.tag()?;
@@ -57,13 +58,12 @@ impl Walk<'_, CheckedStrings> {
                 if len == 0 {
                     return Ok(0);
                 }
-                if let Some((key, rest)) = step
-                    && let Ok(i) = key.parse::<usize>()
-                    && i < len
+                if let Some((PathStep::Index(i), rest)) = step
+                    && *i < len
                 {
-                    self.skip_values(item, i)?;
+                    self.skip_values(item, *i)?;
                     let found = self.path_value(item, rest, size)?;
-                    self.skip_values(item, len - i - 1)?;
+                    self.skip_values(item, len - *i - 1)?;
                     return Ok(found);
                 }
                 self.skip_values(item, len)?;

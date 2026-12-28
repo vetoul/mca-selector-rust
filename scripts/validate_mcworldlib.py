@@ -127,10 +127,13 @@ def path_totals(src):
             expected["region/Level/Sections/[8]/BlockStates.size"] += len(sections[8].get("BlockStates", []))
         if len(level.get("Biomes", [])) > 5:
             expected["region/Level/Biomes/[5]"] += int(level["Biomes"][5])
+    # A bare number is a compound key, even when the parent is a list.
+    expected["region/Level/Sections/1/Palette.size"] = 0
     expected["region/Level/Sections/[2048]/Y"] = 0
     for _, raw in slots(src, "entities").values():
         expected["entities/Entities.size"] += len(parse(raw)["Entities"])
-    assert len(expected) == 7 and expected["entities/Entities.size"] == 395
+    assert len(expected) == 8 and expected["entities/Entities.size"] == 395
+    assert expected["region/Level/Sections/[1]/Palette.size"] > 0
     return expected
 
 
