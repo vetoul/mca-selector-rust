@@ -215,24 +215,21 @@ impl Layout {
         })
     }
 
-    /// Called only after the renderer checks the final file stamp and
-    /// accepts the tile. Cache failure must never invalidate map pixels.
-    pub(crate) fn save_tile(&self, db: &Connection, check: TileCheck) -> rusqlite::Result<()> {
-        if !check.remaining.is_empty() || check.exceptions == check.occupied {
-            return Ok(());
-        }
-        let token = encode(
-            &check.token,
-            (!check.exceptions.is_empty()).then_some(&check.exceptions),
-        );
-        let columns = check.columns.pack().bind(&token);
-        let tx = db.unchecked_transaction()?;
-        tx.prepare_cached(INSERT)?.execute(params![
+    /// Optional filter metadata shares the tile commit, but an invalid
+    /// metadata table must not prevent storage of a good image.
+    pub(crate) fn save_tile(
+        &self,
+        tx: &mut rusqlite::Transaction<'_>,
+        row: TileRow,
+    ) -> rusqlite::Result<()> {
+        let point = tx.savepoint()?;
+        let columns = row.columns;
+        point.prepare_cached(INSERT)?.execute(params![
             self.key,
-            check.pos.0,
-            check.pos.1,
-            token.as_ref(),
-            slots(&check.occupied),
+            row.pos.0,
+            row.pos.1,
+            row.token,
+            slots(&row.occupied),
             columns.activity,
             columns.status,
             columns.data_version,
@@ -240,9 +237,16 @@ impl Layout {
             columns.light,
             columns.y_pos
         ])?;
-        trim(&tx)?;
-        tx.commit()
+        trim(&point)?;
+        point.commit()
     }
+}
+
+pub(crate) struct TileRow {
+    columns: super::columns::Columns<Vec<u8>>,
+    pos: Region,
+    token: Vec<u8>,
+    occupied: Mask,
 }
 
 pub(crate) struct TileCheck {
@@ -255,6 +259,24 @@ pub(crate) struct TileCheck {
 }
 
 impl TileCheck {
+    /// Compress and bind the columns in parallel, before taking the SQLite
+    /// writer. Only complete, verifiable scans can seed future searches.
+    pub(crate) fn finish(self) -> Option<TileRow> {
+        if !self.remaining.is_empty() || self.exceptions == self.occupied {
+            return None;
+        }
+        let token = encode(
+            &self.token,
+            (!self.exceptions.is_empty()).then_some(&self.exceptions),
+        );
+        Some(TileRow {
+            columns: self.columns.pack().bind(&token),
+            pos: self.pos,
+            token: token.into_owned(),
+            occupied: self.occupied,
+        })
+    }
+
     /// Use the filter reader's type and version rules, including legacy
     /// Level tags. A renderable chunk is not necessarily a valid query row.
     pub(crate) fn accept(&mut self, i: usize, method: u8, bytes: &[u8]) -> bool {

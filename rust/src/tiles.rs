@@ -5,6 +5,12 @@ pub use crate::map_export::{
 mod cache_clear;
 #[path = "cache_queue.rs"]
 mod cache_queue;
+#[path = "tile_store.rs"]
+mod store;
+#[cfg(test)]
+#[path = "tile_store_tests.rs"]
+mod store_tests;
+use store::WriteMode;
 #[path = "tile_damage.rs"]
 mod damage;
 #[path = "preview_rows.rs"]
@@ -52,7 +58,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::Mutex,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 pub const WIDTH: usize = 512;
@@ -149,7 +155,7 @@ impl Tiles {
         // separate windows. SQLite may skip its busy handler when upgrading
         // the journal lock. Retry only this idempotent initialization.
         let started = Instant::now();
-        let timeout = Duration::from_secs(4);
+        let timeout = store::BUSY_TIMEOUT;
         let mut delay = Duration::from_millis(2);
         loop {
             db.busy_timeout(timeout.saturating_sub(started.elapsed()))?;
@@ -238,7 +244,7 @@ impl Tiles {
         let mut first = Self::open_world(world, db, display)?;
         let writes = Mutex::new(());
         let render = |cache: &mut Self, region| -> Result<()> {
-            cache.load_batch(region, 1, progress, &writes)?;
+            cache.load_batch(region, 1, progress, WriteMode::Warm(&writes))?;
             progress.prepared();
             Ok(())
         };
@@ -311,10 +317,14 @@ impl Tiles {
         mut preview: Option<&mut Preview<'_>>,
     ) -> Result<Rendered> {
         let progress = preview.as_ref().map(|p| &p.session.progress);
-        let mut pixels =
-            self.tile_at(r, stride, preview.as_deref_mut(), None, Vec::new(), || {
-                progress.is_some_and(Progress::cancelled)
-            })?;
+        let mut pixels = self.tile_at(
+            r,
+            stride,
+            preview.as_deref_mut(),
+            WriteMode::View,
+            Vec::new(),
+            || progress.is_some_and(Progress::cancelled),
+        )?;
         let values = if let Some(overlay) = overlay {
             let allowed = preview
                 .as_ref()
@@ -355,13 +365,11 @@ impl Tiles {
         r: Region,
         stride: usize,
         progress: &WriteProgress,
-        writes: &Mutex<()>,
+        mode: WriteMode<'_>,
     ) -> Result<()> {
         progress.check()?;
         let pixels = std::mem::take(&mut self.scratch);
-        self.scratch = self.tile_at(r, stride, None, Some(writes), pixels, || {
-            progress.cancelled()
-        })?;
+        self.scratch = self.tile_at(r, stride, None, mode, pixels, || progress.cancelled())?;
         progress.check()
     }
 
@@ -376,7 +384,7 @@ impl Tiles {
         progress: &WriteProgress,
         writes: &Mutex<()>,
     ) -> Result<&[u8]> {
-        self.load_batch(r, scale.blocks(), progress, writes)?;
+        self.load_batch(r, scale.blocks(), progress, WriteMode::Export(writes))?;
         if let Some(overlay) = overlay {
             let samples = overlay.export_samples(mask, scale.blocks());
             let scope = crate::overlay::Scope {
@@ -397,14 +405,14 @@ impl Tiles {
     }
 
     pub fn tile(&self, r: Region) -> Result<Vec<u8>> {
-        self.tile_at(r, 1, None, None, Vec::new(), || false)
+        self.tile_at(r, 1, None, WriteMode::View, Vec::new(), || false)
     }
     fn tile_at(
         &self,
         r: Region,
         stride: usize,
         mut preview: Option<&mut Preview<'_>>,
-        writes: Option<&Mutex<()>>,
+        mode: WriteMode<'_>,
         mut buffer: Vec<u8>,
         cancelled: impl Fn() -> bool,
     ) -> Result<Vec<u8>> {
@@ -529,39 +537,14 @@ impl Tiles {
             p.stamp = Some(stamp.clone());
         }
         let packed = lz4_flex::block::compress(&pixels);
-        // SQLite has one WAL writer. A batch shares this lock so sibling
-        // connections wake on release instead of sleeping in SQLite's
-        // busy handler. Keep decoding, compression and cache hits parallel.
-        let _writer = writes.map(|lock| lock.lock().unwrap_or_else(|err| err.into_inner()));
-        if writes.is_some() {
-            ensure!(!cancelled(), "Export cancelled");
-        }
-        if let (Some(layout), Some(check)) = (&self.layout, check) {
-            let _ = layout.save_tile(&self.db, check);
-        }
-        if coarse {
-            // The insertion trigger expires old row IDs with one index
-            // range scan. Replacing a key gives the new data a fresh ID.
-            self.db
-                .prepare_cached(
-                    "INSERT OR REPLACE INTO previews(world,x,z,stamp,data) VALUES(?,?,?,?,?)",
-                )?
-                .execute(params![key, r.0, r.1, stamp, packed])?;
-            return Ok(pixels);
-        }
-        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64;
-        self.db.execute(
-            "INSERT OR REPLACE INTO tiles(world,x,z,stamp,saved,data) VALUES(?,?,?,?,?,?)",
-            params![key, r.0, r.1, stamp, now, packed],
-        )?;
-        // Limit stored tile count independently of the visible texture budget.
-        if self
-            .db
-            .query_row("SELECT count(*) FROM tiles", [], |row| row.get::<_, i64>(0))?
-            > 2048
-        {
-            self.db.execute("DELETE FROM tiles WHERE (world,x,z) IN (SELECT world,x,z FROM tiles ORDER BY saved LIMIT 128)",[])?;
-        }
+        let row = check.and_then(TileCheck::finish);
+        mode.write(&self.db, cancelled, |tx| {
+            store::insert(tx, key, r, &stamp, &packed, coarse)?;
+            if let (Some(layout), Some(row)) = (&self.layout, row) {
+                let _ = layout.save_tile(tx, row);
+            }
+            Ok(())
+        })?;
         Ok(pixels)
     }
 }
@@ -754,7 +737,7 @@ mod tests {
                 )?;
                 assert_eq!(n, 1);
                 tiles.scratch.fill(17);
-                tiles.load_batch(r, stride, &progress, &writes)?;
+                tiles.load_batch(r, stride, &progress, WriteMode::Warm(&writes))?;
                 assert_eq!(tiles.scratch, expected);
                 let (repaired, data): (String, Vec<u8>) =
                     tiles
@@ -782,9 +765,14 @@ mod tests {
 
         // Simulate cancellation at the moment this worker gets the write
         // slot. No sleeps or assumptions about how often the decoder polls.
-        let result = first.tile_at(region, 1, None, Some(&writes), Vec::new(), || {
-            matches!(writes.try_lock(), Err(std::sync::TryLockError::WouldBlock))
-        });
+        let result = first.tile_at(
+            region,
+            1,
+            None,
+            WriteMode::Export(&writes),
+            Vec::new(),
+            || matches!(writes.try_lock(), Err(std::sync::TryLockError::WouldBlock)),
+        );
         assert_eq!(result.unwrap_err().to_string(), "Export cancelled");
         let count = |table: &str| {
             second
@@ -798,12 +786,26 @@ mod tests {
             assert_eq!(count("coordinate_checks")?, 0);
         }
 
-        let pixels = second.tile_at(region, 1, None, Some(&writes), Vec::new(), || false)?;
+        let pixels = second.tile_at(
+            region,
+            1,
+            None,
+            WriteMode::Export(&writes),
+            Vec::new(),
+            || false,
+        )?;
         assert_eq!(count("tiles")?, 1);
-        let cached = first.tile_at(region, 1, None, Some(&writes), Vec::new(), || {
-            assert!(writes.try_lock().is_ok(), "cache hit waited for a writer");
-            false
-        })?;
+        let cached = first.tile_at(
+            region,
+            1,
+            None,
+            WriteMode::Export(&writes),
+            Vec::new(),
+            || {
+                assert!(writes.try_lock().is_ok(), "cache hit waited for a writer");
+                false
+            },
+        )?;
         assert_eq!(cached, pixels);
         Ok(())
     }
@@ -846,11 +848,17 @@ mod tests {
                 recording: None,
             };
             // Stop after the first readable chunk and part of the streaming pass.
-            let result =
-                tiles.tile_at(region, stride, Some(&mut preview), None, Vec::new(), || {
+            let result = tiles.tile_at(
+                region,
+                stride,
+                Some(&mut preview),
+                WriteMode::View,
+                Vec::new(),
+                || {
                     polls.set(polls.get() + 1);
                     polls.get() >= 100
-                });
+                },
+            );
             assert_eq!(result.unwrap_err().to_string(), "Preview cancelled");
             assert!(polls.get() < 200);
             assert!(preview.unreadable.slots.is_empty());
