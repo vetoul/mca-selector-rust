@@ -5,6 +5,8 @@ from itertools import product
 
 import nbtlib as n
 
+import validate_mounts as mounts
+
 from validate_anvil import REGION, parse, records
 from validate_inventories import FACES, container
 from validate_scripts import canonical, run
@@ -44,6 +46,16 @@ def settings(name):
 
 
 def machine_entity(version, pos, name):
+    if name == "sign" or name.endswith("_sign"):
+        x, y, z = pos
+        kind = "hanging_sign" if name.endswith("_hanging_sign") else "sign"
+        tile = mounts.entity(version, x, y // 16, kind)
+        tile.update(z=n.Int(z), history=n.List[n.Long]())
+        if version >= 4325:
+            for side in ("front_text", "back_text"):
+                tile[side]["messages"] = n.List([n.String(f"世界 {x},{y // 16}"), n.String(side),
+                                                n.String(""), n.String("")])
+        return tile
     if name in CHESTS:
         kind = "chest" if version < 1624 else entity_id(name)
         return container(version, pos, "minecraft:" + kind)
@@ -56,6 +68,65 @@ def machine_entity(version, pos, name):
         tile.update(BrewTime=n.Short(24), Fuel=n.Byte(6))
         tile["Items"][0].update(id=n.String("minecraft:blaze_powder"), Slot=n.Byte(4))
     return tile
+
+
+def signs(version):
+    return sign_edits(version, False)
+
+
+def hanging(version):
+    return sign_edits(version, True)
+
+
+def sign_edits(version, suspended):
+    """Vary the old direction, attachment and water state independently of the edit."""
+    before, after, rules = {}, {}, {}
+    sign, wall = ("sign", "wall_sign") if version == 1631 else ("oak_sign", "oak_wall_sign")
+    for section in range(16):
+        facing = list(mounts.STANDING)[section % 4]
+        for z, wet in enumerate(("false", "true"), 1):
+            standing = dict(rotation=str(section), waterlogged=wet)
+            on_wall = dict(facing=facing, waterlogged=wet)
+            if not suspended:
+                cases = [
+                    (sign, sign, standing, "rotation:'13'", dict(standing, rotation="13")),
+                    (wall, wall, on_wall, "facing:east", dict(on_wall, facing="east")),
+                ]
+                if version >= 1976:
+                    cases.extend([
+                        ("spruce_sign", "birch_sign", standing, "rotation:'6'", dict(standing, rotation="6")),
+                        ("birch_wall_sign", "spruce_wall_sign", on_wall, "facing:west", dict(on_wall, facing="west")),
+                        ("jungle_sign", "jungle_wall_sign", standing, "facing:north", dict(on_wall, facing="north")),
+                        ("jungle_wall_sign", "jungle_sign", on_wall, "rotation:'5'", dict(standing, rotation="5")),
+                    ])
+                    if wet == "true":
+                        cases.extend([
+                            ("acacia_sign", "birch_wall_sign", standing, "waterlogged:'true'",
+                             dict(on_wall, facing=mounts.WALL[section])),
+                            ("acacia_wall_sign", "birch_sign", on_wall, "waterlogged:'true'",
+                             dict(standing, rotation=mounts.STANDING[facing])),
+                        ])
+            else:
+                ceiling = dict(standing, attached="true" if section % 2 else "false")
+                cases = [
+                    ("spruce_hanging_sign", "cherry_hanging_sign", ceiling, "attached:'false'",
+                     dict(ceiling, attached="false")),
+                    ("oak_hanging_sign", "oak_hanging_sign", ceiling, "rotation:'9'", dict(ceiling, rotation="9")),
+                    ("cherry_wall_hanging_sign", "birch_hanging_sign", on_wall, "attached:'true'",
+                     dict(ceiling, rotation=mounts.STANDING[facing], attached="true")),
+                    ("oak_wall_hanging_sign", "birch_hanging_sign", on_wall, "rotation:'5'",
+                     dict(ceiling, rotation="5", attached="false")),
+                    ("jungle_hanging_sign", "oak_wall_hanging_sign", ceiling, "facing:west",
+                     dict(on_wall, facing="west")),
+                    ("acacia_wall_hanging_sign", "spruce_wall_hanging_sign", on_wall, "facing:north",
+                     dict(on_wall, facing="north")),
+                ]
+            for x, (old, new, initial, patch, target) in enumerate(cases):
+                pos = (x, section * 16, z)
+                before[pos] = "minecraft:" + old, initial
+                after[pos] = "minecraft:" + new, target
+                rules[old] = f"{{Name:{new},Properties:{{{patch}}}}}"
+    return build_chunk(version, before), rules, before, after
 
 
 def machines(version):
@@ -164,21 +235,34 @@ def check_bee_sites(exe, case, version, source, before):
             assert int(actual[key]["Valid"]) == int(len(expected) == len(section["Records"]))
 
 
+def check_rejected_edit(exe, case, source, rule, reason):
+    entries = set(case.iterdir())
+    for flags in ([], ["--force"]):
+        try:
+            run(exe, "-m", "change", "-w", case / "input", "-o", case / "conflict",
+                "--fields", f'ReplaceBlocks="{rule}"', *flags)
+        except RuntimeError as error:
+            assert reason in str(error), error
+        else:
+            raise AssertionError(f"Accepted invalid block edit {rule}")
+        assert set(case.iterdir()) == entries
+        assert (case / "input" / REGION).read_bytes() == source
+
+
 def check_campfire_conflicts(exe, case, source):
     """The same chunk contains a dry lit campfire and a submerged unlit one."""
-    entries = set(case.iterdir())
     for field in ("lit", "waterlogged"):
-        for flags in ([], ["--force"]):
-            rule = f"campfire={{Name:campfire,Properties:{{{field}:'true'}}}}"
-            try:
-                run(exe, "-m", "change", "-w", case / "input", "-o", case / "conflict",
-                    "--fields", f'ReplaceBlocks="{rule}"', *flags)
-            except RuntimeError as error:
-                assert "waterlogged campfire" in str(error), error
-            else:
-                raise AssertionError(f"Accepted contradictory campfire settings via {field}")
-            assert set(case.iterdir()) == entries
-            assert (case / "input" / REGION).read_bytes() == source
+        rule = f"campfire={{Name:campfire,Properties:{{{field}:'true'}}}}"
+        check_rejected_edit(exe, case, source, rule, "waterlogged campfire")
+
+
+def check_sign_conflicts(exe, case, source):
+    check_rejected_edit(exe, case, source, "oak_hanging_sign={Name:oak_hanging_sign,Properties:{rotation:'16'}}",
+                        "invalid minecraft:oak_hanging_sign rotation")
+    # A pattern defers validation until it matches a block in the chunk.
+    for name in ("oak_hanging_sign", "minecraft:oak_hanging_s[i]gn"):
+        rule = name + "={Name:oak_wall_hanging_sign,Properties:{attached:'true'}}"
+        check_rejected_edit(exe, case, source, rule, "unknown minecraft:oak_wall_hanging_sign property attached")
 
 
 def build_chunk(version, before):

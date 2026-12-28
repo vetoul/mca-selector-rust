@@ -337,7 +337,7 @@ impl BlockChange {
             }
             return Ok(Some(Value::Compound(state)));
         }
-        let Self::Mount { wall, hanging } = self else {
+        let Self::Mount { .. } = self else {
             return Ok(match self {
                 Self::Compatible | Self::Material | Self::Container(_) => {
                     properties(original).cloned()
@@ -350,6 +350,27 @@ impl BlockChange {
             Some(Value::Compound(t)) => t.clone(),
             _ => anyhow::bail!("invalid properties for a change of mount"),
         };
+        self.remount(&mut props, None)?;
+        Ok(Some(Value::Compound(props)))
+    }
+
+    pub(super) fn remount(self, props: &mut Tags, edits: Option<&Tags>) -> Result<()> {
+        let Self::Mount { wall, hanging } = self else {
+            return Ok(());
+        };
+        // An explicit target direction can repair an invalid source. Still
+        // remove properties that have no meaning on the new mount.
+        if hanging {
+            if wall {
+                props.remove("attached");
+            } else {
+                props.insert("attached".into(), Value::String("false".into()));
+            }
+        }
+        if edits.is_some_and(|e| e.contains_key(if wall { "facing" } else { "rotation" })) {
+            props.remove(if wall { "rotation" } else { "facing" });
+            return Ok(());
+        }
         // Numeric and named rotations both count clockwise from south.
         const DIRECTIONS: [&str; 4] = ["south", "west", "north", "east"];
         if wall {
@@ -363,9 +384,6 @@ impl BlockChange {
             ensure!(rotation < 16, "rotation must be between 0 and 15");
             let facing = DIRECTIONS[(rotation + 2) / 4 % 4];
             props.insert("facing".into(), Value::String(facing.into()));
-            if hanging {
-                props.remove("attached");
-            }
         } else {
             let facing = props.remove("facing");
             let facing = match &facing {
@@ -377,11 +395,8 @@ impl BlockChange {
                 .position(|&d| facing == d)
                 .context("invalid wall facing")?;
             props.insert("rotation".into(), Value::String((index * 4).to_string()));
-            if hanging {
-                props.insert("attached".into(), Value::String("false".into()));
-            }
         }
-        Ok(Some(Value::Compound(props)))
+        Ok(())
     }
 }
 

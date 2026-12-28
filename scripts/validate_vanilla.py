@@ -25,7 +25,8 @@ from validate_inventories import DEVICE_VERSIONS, chests, devices
 from validate_materials import VERSIONS as MATERIAL_VERSIONS, buildings, doors, materials
 from validate_storage import VERSIONS as STORAGE_VERSIONS, storage
 from validate_machines import (check_bee_sites, check_campfire_conflicts, check_machines,
-                               chestturn, chestwater, furnishings, machines)
+                               check_sign_conflicts, chestturn, chestwater, furnishings,
+                               hanging, machines, signs)
 from validate_layer_filters import coordinates, create
 import validate_mounts as mounts
 import validate_shulkers as boxes
@@ -194,8 +195,16 @@ def generate(root, exe, factory, version):
     fields = ",".join(f"{old}={new}" for old, new in rules.items())
     run(exe, "-m", "change", "-w", folder, "-o", case / "edited", "--fields", f'ReplaceBlocks="{fields}"')
     assert (folder / REGION).read_bytes() == source
-    if factory in (machines, chestwater, chestturn, furnishings):
+    if factory in (machines, chestwater, chestturn, furnishings, signs, hanging):
         check_machines(case, version, after)
+    if factory is signs and version == 1631:
+        # Keep checking the actual 1.13 names above. The game upgrades
+        # both sign block IDs when reading these saves.
+        aliases = {"minecraft:sign": "minecraft:oak_sign", "minecraft:wall_sign": "minecraft:oak_wall_sign"}
+        before = {pos: (aliases[name], props) for pos, (name, props) in before.items()}
+        after = {pos: (aliases[name], props) for pos, (name, props) in after.items()}
+    if factory is hanging:
+        check_sign_conflicts(exe, case, source)
     if factory is furnishings:
         check_campfire_conflicts(exe, case, source)
         if version >= 2230:
@@ -1042,10 +1051,20 @@ def verify(args):
             assert all(f"Verified {sample} " in log for sample in samples)
             return
         samples = []
+        if args.signs or not (args.command_modes or args.diodes or args.storage):
+            for version in (1631, *STORAGE_VERSIONS):
+                if version <= DATA_VERSIONS[args.version]:
+                    samples.append(generate(root, args.exe.resolve(), signs, version))
+                    if version >= 3465:
+                        samples.append(generate(root, args.exe.resolve(), hanging, version))
+        if args.signs:
+            log = run_client(root, [*command, "--signs", *samples])
+            assert all(f"Verified {sample} " in log for sample in samples)
+            return
         if not args.command_modes and not args.diodes:
-            samples = [generate(root, args.exe.resolve(), factory, v)
-                       for factory in (storage, furnishings)
-                       for v in STORAGE_VERSIONS if v <= DATA_VERSIONS[args.version]]
+            samples.extend(generate(root, args.exe.resolve(), factory, v)
+                           for factory in (storage, furnishings)
+                           for v in STORAGE_VERSIONS if v <= DATA_VERSIONS[args.version])
             for factory in (machines, chestwater, chestturn):
                 samples.extend(generate(root, args.exe.resolve(), factory, v)
                                for v in (1519, 1631, *STORAGE_VERSIONS) if v <= DATA_VERSIONS[args.version])
@@ -1113,6 +1132,7 @@ if __name__ == "__main__":
     parser.add_argument("minecraft", type=Path, help="Game folder containing versions and libraries")
     fixture = parser.add_mutually_exclusive_group()
     fixture.add_argument("--materials", action="store_true", help="Load and resave block state replacements")
+    fixture.add_argument("--signs", action="store_true", help="Load and resave partial sign edits and water ticks")
     fixture.add_argument("--storage", action="store_true", help="Load and resave storage swaps and partial block entity edits")
     fixture.add_argument("--command-modes", action="store_true", help="Load and resave command block mode changes")
     fixture.add_argument("--diodes", action="store_true", help="Load and resave comparator and repeater edits")

@@ -1207,6 +1207,7 @@ impl Target {
                 _ => bail!("invalid properties for {}", self.state.name),
             };
             if let Some(Value::Compound(edits)) = &self.state.props {
+                self.change.remount(&mut props, Some(edits))?;
                 self.edit.merge(&mut props, edits)?;
             }
             Some(Value::Compound(props))

@@ -7,6 +7,9 @@ use fastnbt::Value;
 
 const FLAG: &[&str] = &["true", "false"];
 const HORIZONTAL: &[&str] = &["north", "south", "east", "west"];
+const ROTATIONS: &[&str] = &[
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
+];
 
 #[derive(Clone, Copy)]
 pub(super) enum PropertyEdit {
@@ -48,11 +51,14 @@ impl PropertyEdit {
         {
             return Ok(edit);
         }
-        // A family must share a saved layout. Never infer one from a
-        // modded suffix or carry state across a change of mount.
+        // Only compatible vanilla pairs share placement. A changed sign
+        // mount converts its direction before applying the requested edits.
         if !matches!(
             change,
-            BlockChange::Same | BlockChange::Container(_) | BlockChange::Compatible
+            BlockChange::Same
+                | BlockChange::Container(_)
+                | BlockChange::Compatible
+                | BlockChange::Mount { .. }
         ) {
             return Ok(Self::Literal);
         }
@@ -109,15 +115,31 @@ impl PropertyEdit {
                     ("has_bottle_2", FLAG),
                 ],
             ),
-            _ => match family(to).map(|(kind, _)| kind) {
-                Some(Family::Hive) => (
+            _ => match family(to) {
+                Some((Family::Sign | Family::HangingSign, true)) => (
+                    Self::Waterloggable,
+                    &[("facing", HORIZONTAL), ("waterlogged", FLAG)],
+                ),
+                Some((Family::Sign, false)) => (
+                    Self::Waterloggable,
+                    &[("rotation", ROTATIONS), ("waterlogged", FLAG)],
+                ),
+                Some((Family::HangingSign, false)) => (
+                    Self::Waterloggable,
+                    &[
+                        ("rotation", ROTATIONS),
+                        ("attached", FLAG),
+                        ("waterlogged", FLAG),
+                    ],
+                ),
+                Some((Family::Hive, _)) => (
                     Self::Storage,
                     &[
                         ("facing", HORIZONTAL),
                         ("honey_level", &["0", "1", "2", "3", "4", "5"]),
                     ],
                 ),
-                Some(Family::Campfire) => (
+                Some((Family::Campfire, _)) => (
                     Self::Campfire,
                     &[
                         ("facing", HORIZONTAL),
@@ -126,7 +148,7 @@ impl PropertyEdit {
                         ("waterlogged", FLAG),
                     ],
                 ),
-                Some(Family::Shelf) => (
+                Some((Family::Shelf, _)) => (
                     Self::Waterloggable,
                     &[
                         ("facing", HORIZONTAL),
@@ -135,7 +157,7 @@ impl PropertyEdit {
                         ("waterlogged", FLAG),
                     ],
                 ),
-                Some(Family::CopperStatue) => (
+                Some((Family::CopperStatue, _)) => (
                     Self::Waterloggable,
                     &[
                         ("facing", HORIZONTAL),
@@ -324,6 +346,10 @@ impl PropertyEdit {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "sign_properties_tests.rs"]
+mod sign_tests;
 
 #[cfg(test)]
 #[path = "building_properties_tests.rs"]

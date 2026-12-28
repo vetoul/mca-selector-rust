@@ -537,7 +537,7 @@ class VanillaCheck {
             check(updates.equals(controlTicks(chunk, states(expected, chunk))), root + " edited diode ticks");
             check(updates.equals(controlTicks(saved, states(expected, saved))), root + " resaved diode ticks");
         }
-        if (chestEdit || furnishingEdit) {
+        if (chestEdit || furnishingEdit || sample.startsWith("signs-") || sample.startsWith("hanging-")) {
             var before = states(root.resolve("before.tsv"), original);
             if (chestEdit) checkChestPairs(before);
             var water = waterTicks(original, before);
@@ -1061,11 +1061,12 @@ class VanillaCheck {
                 }
                 return;
             }
-            if (args.length > 1 && List.of("--storage", "--command-modes", "--diodes").contains(args[0])) {
+            if (args.length > 1 && List.of("--storage", "--command-modes", "--diodes", "--signs").contains(args[0])) {
                 if (args[0].equals("--storage")) verifyStorageSettings();
                 String prefix = args[0].equals("--command-modes") ? "commands-" : args[0].substring(2) + "-";
                 for (int i = 1; i < args.length; i++) {
                     String kind = prefix.equals("storage-") ? "(storage|machines|chestwater|chestturn|furnishings)-" : prefix;
+                    if (prefix.equals("signs-")) kind = "(signs|hanging)-";
                     check(args[i].matches(kind + "[0-9]{4}"), args[i]);
                     test.verify(Path.of(args[i]), Integer.parseInt(args[i].substring(args[i].lastIndexOf('-') + 1)));
                 }
@@ -1131,7 +1132,7 @@ class VanillaCheck {
             test.verifyListeners(Path.of("shift"), new Vec3(93.5, 93.25, 74.75));
             System.out.println("Minecraft decoded copied and shifted memories, anger, listeners, impact positions, trades and trial spawners");
             for (String sample : args) {
-                check(sample.matches("(shulkers|chests|devices|storage|machines|chestwater|chestturn|furnishings|commands|diodes|mounted|materials|doors|buildings|notes|air)-[0-9]{3,4}"), sample);
+                check(sample.matches("(shulkers|chests|devices|storage|machines|chestwater|chestturn|furnishings|commands|diodes|mounted|signs|hanging|materials|doors|buildings|notes|air)-[0-9]{3,4}"), sample);
                 int version = Integer.parseInt(sample.split("-")[1]);
                 if (sample.startsWith("air-")) test.verifyAir(Path.of(sample), version);
                 else if (sample.matches("(materials|doors|buildings|notes)-[0-9]{3,4}")) test.verifyMaterials(Path.of(sample));
