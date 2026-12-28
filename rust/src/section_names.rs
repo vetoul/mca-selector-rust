@@ -227,6 +227,17 @@ fn section<'a, const BLOCKS: bool, const BIOMES: bool>(
         }
         match input.string().ok()? {
             b"Blocks" if BLOCKS => return None,
+            // Biome-only scans of numeric chunks pass these arrays in every
+            // section. Their lengths are in bytes, regardless of chunk version.
+            b"Blocks" | b"Data" | b"Add" | b"BlockLight" | b"SkyLight"
+                if !BLOCKS && tag == Tag::ByteArray =>
+            {
+                let len = input.len().ok()?;
+                input.bytes = input.bytes.get(len..)?;
+            }
+            b"Y" if tag == Tag::Byte => {
+                input.bytes = input.bytes.get(1..)?;
+            }
             key @ (b"Palette" | b"block_states") if BLOCKS => {
                 if blocks {
                     return None;
@@ -246,6 +257,11 @@ fn section<'a, const BLOCKS: bool, const BIOMES: bool>(
                 };
                 if range.is_some() || tag != Tag::Compound {
                     return None;
+                }
+                // A standard Overworld column has 24 sections. Allocate
+                // only on the first biome field, never from a file count.
+                if names.biomes.capacity() == 0 {
+                    names.biomes.reserve(24);
                 }
                 let start = names.biomes.len();
                 storage(input, &mut names.biomes)?;
@@ -367,6 +383,90 @@ mod tests {
                         .as_ptr_range()
                         .contains(&raw.biomes[0].as_str().as_ptr())
                 );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn biome_scans_check_skipped_section_arrays_and_the_next_tag() -> anyhow::Result<()> {
+        // Keep the arrays in front of a required field. The contents also
+        // contain NBT tag bytes, so a scan for the next key would be wrong.
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct Section {
+            y: i8,
+            blocks: ByteArray,
+            data: ByteArray,
+            add: ByteArray,
+            block_light: ByteArray,
+            sky_light: ByteArray,
+            #[serde(rename = "biomes")]
+            biomes: fastnbt::Value,
+        }
+        #[derive(serde::Serialize)]
+        struct Body {
+            sections: [Section; 1],
+        }
+        let bytes = fastnbt::to_bytes(&Body {
+            sections: [Section {
+                y: -4,
+                blocks: ByteArray::new(b"\x0a\0\x06biomes".iter().map(|&b| b as i8).collect()),
+                data: ByteArray::new(vec![7, 0, 0]),
+                add: ByteArray::new(vec![]),
+                block_light: ByteArray::new(vec![-1; 11]),
+                sky_light: ByteArray::new(vec![0; 31]),
+                biomes: nbt!({"palette":["pack:ridge"]}),
+            }],
+        })?;
+        let raw = SectionNames::biomes(&bytes).unwrap();
+        assert!(raw.biomes.iter().map(Name::as_str).eq(["pack:ridge"]));
+        assert!(SectionNames::both(&bytes).is_none());
+        for end in 0..bytes.len() {
+            assert!(SectionNames::biomes(&bytes[..end]).is_none(), "{end}");
+        }
+        for key in ["Blocks", "Data", "Add", "BlockLight", "SkyLight"] {
+            let offset = bytes
+                .windows(key.len())
+                .position(|b| b == key.as_bytes())
+                .unwrap()
+                + key.len();
+            for len in [-1i32, i32::MAX] {
+                let mut invalid = bytes.clone();
+                invalid[offset..offset + 4].copy_from_slice(&len.to_be_bytes());
+                assert!(SectionNames::biomes(&invalid).is_none(), "{key} {len}");
+            }
+        }
+        let wrong_tag = fastnbt::to_bytes(&nbt!({"sections":[
+            {"Y":1,"biomes":ByteArray::new(vec![])}
+        ]}))?;
+        assert!(SectionNames::biomes(&wrong_tag).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn tall_and_sparse_sections_keep_biome_order_after_growth() -> anyhow::Result<()> {
+        let mut sections = Vec::new();
+        for i in 0..80 {
+            sections.push(nbt!({ "Y": i * 2 }));
+            let name = format!("pack:full_{i}");
+            let other = format!("pack:noise_{i}");
+            sections.push(nbt!({
+                "Y": i * 2 + 1,
+                "biomes":{"palette":[name]},
+                "noise_biomes":{"palette":[other]}
+            }));
+        }
+        let bytes = fastnbt::to_bytes(&nbt!({
+            "sections": fastnbt::Value::List(sections),
+            "status": "minecraft:noise_biomes",
+            "DataVersion": 5141
+        }))?;
+        for raw in [SectionNames::biomes(&bytes), SectionNames::both(&bytes)] {
+            let names = raw.unwrap().biomes;
+            assert_eq!(names.len(), 80);
+            for (i, name) in names.iter().enumerate() {
+                assert_eq!(name.as_str(), format!("pack:noise_{i}"));
             }
         }
         Ok(())
