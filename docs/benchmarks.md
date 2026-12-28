@@ -32,6 +32,29 @@ python scripts/verify_scale_benchmark.py OUTPUT_DIRECTORY
 
 The [import test](https://github.com/vetoul/mca-selector-rust/blob/c130ff15acc4ace7f9af5c282560d625e16c12e1/scripts/benchmark_positions.py) moved 1,024 generated chunks containing 8,192 entities and 1,024 gateways one region east and one north. It checked timestamps and typed NBT outside the timed interval. Six timed runs per program used all launch orders with a previous Rust build. Java used a 1 GiB heap limit. Each run used a fresh destination.
 
+## Block counts and custom overlays
+
+Each cell reports median time including startup and median peak working set on Windows. All three builds used the same selection, one worker, one writer and a fresh profile. One warmup preceded six measured runs per build and query in all six launch orders. Java 2.9 used its unmodified desktop sum API on JDK 24 with a 512 MiB heap limit. Runs used below-normal priority on a shared PC.
+
+| World and query | Verified total | Preview 25 | [Build 390](https://github.com/vetoul/mca-selector-rust/commit/fcfc68d06442b5d72e99fd5fc26276989b5d4c8a) | Java 2.9 |
+| --- | ---: | ---: | ---: | ---: |
+| Generated terrain, activity path | 884,754,720 | 810.30 ms / 6.53 MiB | 436.19 ms / 6.32 MiB | 2,510.54 ms / 415.48 MiB |
+| Generated terrain, stone | 272,182,742 | 697.61 ms / 6.58 MiB | 598.20 ms / 6.58 MiB | 3,479.77 ms / 416.52 MiB |
+| MCWorldLib, activity path | 883,502 | 166.68 ms / 8.04 MiB | 48.65 ms / 6.55 MiB | 1,097.32 ms / 328.74 MiB |
+| MCWorldLib, stone | 17,622,689 | 110.67 ms / 6.90 MiB | 88.83 ms / 6.93 MiB | 1,572.57 ms / 328.30 MiB |
+
+The generated world has 147,456 chunks, each with one terrain section. The benchmark checked 603,979,776 indices and verified the 145 source files and their copies by SHA-256. The [MCWorldLib sample](https://github.com/MestreLion/mcworldlib/tree/f9d8970049e4894487d5711a94c29e63eabefbbc/data/New%20World) has 1,967 terrain chunks. Every reported total matched an independent Python calculation. The activity measurement uses the custom NBT path to `InhabitedTime`. The dedicated activity overlay has a separate implementation.
+
+In a separate 24-pair run on the smaller sample, stone took 81.15 ms in Preview 25 and 77.68 ms in Build 390. Diamond ore took 78.38 and 78.85 ms, and the absent barrier block took 94.60 and 97.45 ms. The timing ranges overlapped for all three filters.
+
+To repeat these checks, use the [generated terrain fixture and pinned sample](testing.md#run-the-optional-windows-tests). Set `$previous` and `$current` to the two extracted CLI paths, `$jar` to the trusted 2.9 JAR and `$entities` to the MCWorldLib sample directory. Run each command again with `--paths` to time the custom overlays.
+
+```powershell
+$env:JDK_JAVA_OPTIONS='-XX:ActiveProcessorCount=4 -Djava.awt.headless=true'
+python scripts/benchmark_counts.py $previous $current target/terrain12 --terrain-side 12 --jar $jar --runs 6
+python scripts/benchmark_counts.py $previous $current $entities --jar $jar --runs 6
+```
+
 ## Verifying edited chunks
 
 The [current writer](https://github.com/vetoul/mca-selector-rust/commit/b7ad79ed11826e328ce2505f4232a0f24c87dd60) reads editable NBT directly into fastnbt values and unpacks aligned block indices a word at a time. The [previous build](https://github.com/vetoul/mca-selector-rust/commit/86305e5090b25216b2fdbf27430fadc312109c51) already updates existing numeric fields in place. Both check the result before saving.

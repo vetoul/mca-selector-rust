@@ -1,19 +1,22 @@
-"""Time checked #Blocks or Path totals on the pinned MCWorldLib test save."""
+"""Time checked #Blocks and Path totals on MCWorldLib or generated terrain."""
 import argparse
 from collections import Counter
 from hashlib import file_digest
 from itertools import permutations
 import os
 from pathlib import Path
+from shutil import copyfile
 from statistics import median
 import subprocess
 from tempfile import TemporaryDirectory
 
 import numpy as np
 
-from benchmark_import import java_runtime
+from benchmark_import import digest, java_runtime
 from benchmark_totals import measure
+from validate_anvil import records
 from validate_mcworldlib import indices, parse, path_totals, sample, slots
+from verify_optional import generated
 
 
 def expected(world):
@@ -31,7 +34,40 @@ def expected(world):
     return counts
 
 
-def compare(args, world):
+def terrain_counts(world, side):
+    """Independently check each chunk and count the two indices in each byte."""
+    frequencies = np.zeros(256, dtype=np.uint64)
+    ticks = chunks = 0
+    for path in sorted((world / "region").glob("r.*.mca")):
+        rx, rz = map(int, path.stem.split(".")[1:])
+        data = bytearray()
+        for slot, _, raw in records(path):
+            chunk = parse(raw)
+            x, z = rx * 32 + slot % 32, rz * 32 + slot // 32
+            assert (chunk["xPos"], chunk["zPos"]) == (x, z)
+            expected_ticks = (193 * x + 317 * z) % 12000
+            assert chunk["InhabitedTime"] == expected_ticks
+            ticks += expected_ticks
+            section, = chunk["sections"]
+            states = section["block_states"]
+            palette = [str(e["Name"]) for e in states["palette"]]
+            assert len(palette) == 7 and palette[4] == "minecraft:stone" and palette.count("minecraft:stone") == 1
+            assert len(states["data"]) == 256
+            data.extend(states["data"].tobytes())
+            chunks += 1
+        frequencies += np.bincount(np.frombuffer(data, dtype=np.uint8), minlength=256).astype(np.uint64)
+    assert chunks == side * side * 1024 and int(frequencies.sum()) * 2 == chunks * 4096
+    stone = 0
+    for byte, count in enumerate(frequencies):
+        if count:
+            high, low = divmod(byte, 16)
+            assert high < 7 and low < 7
+            stone += int(count) * ((low == 4) + (high == 4))
+    print(f"Verified {chunks:,} chunks and {chunks * 4096:,} block indices")
+    return {"stone": stone, "region/InhabitedTime": ticks}
+
+
+def compare(args, world, terrain=None):
     root = world.parent
     selection = root / "all.csv"
     regions = sorted(p.stem.split(".")[1:] for p in (world / "region").glob("r.*.mca"))
@@ -50,7 +86,10 @@ def compare(args, world):
         with path.open("rb") as source:
             print(path, file_digest(source, "sha256").hexdigest())
 
-    if args.paths:
+    if terrain is not None:
+        counts = terrain
+        names = ["region/InhabitedTime"] if args.paths else ["stone"]
+    elif args.paths:
         counts = path_totals(world)
         # Numeric array indexing is specific to Rust. Use paths supported
         # by both readers and available on every chunk in the sample.
@@ -89,6 +128,7 @@ def main():
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("sample", type=Path)
+    parser.add_argument("--terrain-side", type=int, help="Use a generated --terrain fixture of this even side length")
     parser.add_argument("--paths", action="store_true", help="Measure numeric, list length and nested paths")
     parser.add_argument("--jar", type=Path, help="Also run MCA Selector 2.9 via its desktop sum API (requires a JDK)")
     parser.add_argument("--runs", type=int, default=12, help="Use multiples of 6 with --jar for balanced order")
@@ -97,9 +137,26 @@ def main():
         parser.error("--runs must be positive")
     with TemporaryDirectory() as tmp:
         world = Path(tmp) / "sample"
-        sample(args.sample, world)
-        compare(args, world)
-        sample(world)
+        if args.terrain_side is None:
+            sample(args.sample, world)
+            compare(args, world)
+            sample(world)
+        else:
+            side = args.terrain_side
+            if not 2 <= side <= 64 or side % 2:
+                parser.error("Use an even --terrain-side from 2 through 64")
+            source = generated(args.sample, side, terrain=True)
+            before = {p: digest(p) for p in source}
+            for path in source:
+                dest = world / path.relative_to(args.sample)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                copyfile(path, dest)
+                assert digest(dest) == before[path]
+            compare(args, world, terrain_counts(world, side))
+            assert generated(args.sample, side, terrain=True) == source
+            for path, expected_hash in before.items():
+                assert digest(path) == digest(world / path.relative_to(args.sample)) == expected_hash
+            print(f"Verified {len(before)} unchanged source and copy hashes")
 
 
 if __name__ == "__main__":
