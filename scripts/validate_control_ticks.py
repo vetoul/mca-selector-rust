@@ -19,10 +19,31 @@ from validate_vanilla import classpath, run_client
 WORLD = Path("simulations/run")
 DIMENSION = WORLD / "dimensions/minecraft/overworld"
 SITE_CHUNKS = (-1, 0, 32)
-RULES = ("stone_button={Name:oak_button,Properties:{face:wall,facing:east,powered:'true'}},"
-         "oak_button={Name:stone_button,Properties:{face:wall,facing:west,powered:'true'}},"
-         "oak_fence={Name:spruce_fence,Properties:{waterlogged:'true',"
-         "north:'false',south:'false',east:'false',west:'false'}}")
+BUTTONS = ("stone_button={Name:oak_button,Properties:{face:wall,facing:east,powered:'true'}},"
+           "oak_button={Name:stone_button,Properties:{face:wall,facing:west,powered:'true'}}")
+FENCES = {
+    "explicit": "oak_fence={Name:spruce_fence,Properties:{waterlogged:'true',"
+                "north:'false',south:'false',east:'false',west:'false'}}",
+    "partial": "oak_fence={Name:spruce_fence,Properties:{north:'false'}}",
+}
+
+
+def check_completion(output, mode, delays):
+    # A clean server exit alone doesn't prove that its callback ran.
+    completed = []
+    for line in output.splitlines():
+        if "CONTROL_FAILED " in line:
+            raise AssertionError(line)
+        if "CONTROL_OK " in line:
+            completed.append(line.split("CONTROL_OK ", 1)[1])
+    assert len(completed) == 1, (mode, completed)
+    actual, tick = completed[0].split()
+    assert actual == mode, (mode, actual)
+    if mode in ("populate", "intact", "trapped", "shifted"):
+        assert 12 <= int(tick) <= 100, (mode, tick)
+    else:
+        expected = max(delays) + 6 if delays else 12
+        assert int(tick) == expected, (mode, tick, expected)
 
 
 def simulate(command, folder, mode, fixture=None, delays=()):
@@ -33,7 +54,7 @@ def simulate(command, folder, mode, fixture=None, delays=()):
         shutil.copyfile(fixture, folder / "fixture.mca")
     # The default game test can finish and stop the server while our tick
     # callback is still waiting. Give it a setup period longer than our
-    # checks. The callback still has to report the exact completion tick.
+    # checks. The callback reports completion before the server stops.
     if fixture is None or not fixture.is_dir():
         pack = folder / WORLD / "datapacks/mca"
         tests = pack / "data/mca/test_instance"
@@ -45,14 +66,7 @@ def simulate(command, folder, mode, fixture=None, delays=()):
                 "setup_ticks": 200, "max_ticks": 1}
         (tests / "controls.json").write_text(json.dumps(test), encoding="utf-8")
     output = run_client(folder, [*command, mode, *map(str, delays)])
-    # The server can shut itself down cleanly before the test finishes.
-    end = max(delays) + 6 if delays else 12
-    for line in output.splitlines():
-        if "CONTROL_FAILED " in line:
-            raise AssertionError(line)
-    assert sum(
-        line.endswith(f"CONTROL_OK {mode} {end}") for line in output.splitlines()
-    ) == 1, f"Server stopped before {mode} completed"
+    check_completion(output, mode, delays)
     return folder / DIMENSION / REGION
 
 
@@ -78,21 +92,23 @@ def check(exe, command, root):
     assert delays == [13, 23, 13], delays
     simulate(command, root / "original", "original", capture, delays)
 
-    src, dst = root / "source", root / "edited"
+    src = root / "source"
     (src / REGION).parent.mkdir(parents=True)
     shutil.copyfile(capture, src / REGION)
-    run(exe, "-m", "change", "-w", src, "-o", dst, "--fields", f'ReplaceBlocks="{RULES}"')
-    assert (src / REGION).read_bytes() == capture.read_bytes() == original
-    simulate(command, root / "replay", "edited", dst / REGION, delays)
-
     # Only the two swapped block IDs should change in the saved queue.
     ticks[0]["i"], ticks[1]["i"] = ticks[1]["i"], ticks[0]["i"]
-    updated, fluids = pending_updates(dst / REGION)
-    assert canonical(updated) == canonical(ticks)
-    assert canonical(fluids) == canonical(water)
-    assert list(records(dst / REGION))[1:] == list(records(capture))[1:]
+    for label, fence in FENCES.items():
+        dst = root / label
+        run(exe, "-m", "change", "-w", src, "-o", dst, "--fields", f'ReplaceBlocks="{BUTTONS},{fence}"')
+        assert (src / REGION).read_bytes() == capture.read_bytes() == original
+        updated, fluids = pending_updates(dst / REGION)
+        assert canonical(updated) == canonical(ticks)
+        assert canonical(fluids) == canonical(water)
+        assert list(records(dst / REGION))[1:] == list(records(capture))[1:]
+        simulate(command, root / f"replay-{label}", "edited", dst / REGION, delays)
     print(f"Minecraft 26.4.1 released all three buttons at {delays} ticks before and after editing, "
-          "with lamps switching off four ticks later. Water flowed below both fences on tick 5.")
+          "with lamps switching off four ticks later. Water flowed on tick 5 in the original, "
+          "explicit and partial fence cases.")
 
 
 def world_records(world):

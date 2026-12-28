@@ -14,6 +14,7 @@ import net.minecraft.world.entity.ai.village.poi.PoiTypes;
 import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -109,7 +110,17 @@ public final class ControlTickCheck {
         }
     }
 
-    private static void checkSite(ServerLevel level, BlockPos pos, boolean trapped) {
+    private static boolean checkSiteWhenReady(ServerLevel level, BlockPos pos, boolean trapped, long elapsed) {
+        // Terrain can be available before the separate entity region has
+        // loaded. Once Minecraft reports readiness, a missing stand fails
+        // immediately. Never poll for the expected entity itself.
+        var chunk = ChunkPos.containing(pos);
+        if (!level.areEntitiesActuallyLoadedAndTicking(chunk)) {
+            if (elapsed >= 100) {
+                throw new AssertionError("Entities never ready in " + level.dimension() + " at " + chunk);
+            }
+            return false;
+        }
         Block expected = trapped ? Blocks.TRAPPED_CHEST : Blocks.CHEST;
         if (!level.getBlockState(pos).is(expected)
                 || !(level.getBlockEntity(pos) instanceof ChestBlockEntity chest)) {
@@ -127,7 +138,10 @@ public final class ControlTickCheck {
         for (var entity : level.getAllEntities()) {
             if (entity instanceof ArmorStand && entity.blockPosition().equals(pos.west())) stands++;
         }
-        if (stands != 1) throw new AssertionError(stands + " armor stands at " + pos.west());
+        if (stands != 1) {
+            throw new AssertionError(stands + " armor stands in " + level.dimension() + " at " + pos.west());
+        }
+        return true;
     }
 
     // Exercise three different regions in each dimension on the same save.
@@ -145,15 +159,15 @@ public final class ControlTickCheck {
                     level.setChunkForced(chunk, chunk, true);
                     level.getChunk(chunk, chunk);
                     if (mode.equals("populate")) installSite(level, pos);
-                } else {
-                    checkSite(level, pos, mode.equals("trapped") || mode.equals("shifted"));
+                } else if (!checkSiteWhenReady(level, pos, mode.equals("trapped") || mode.equals("shifted"), elapsed)) {
+                    return;
                 }
                 if (mode.equals("shifted")) {
                     if (elapsed == 0) {
                         level.setChunkForced(chunk + 33, chunk - 35, true);
                         level.getChunk(chunk + 33, chunk - 35);
-                    } else {
-                        checkSite(level, pos.offset(33 * 16, 0, -35 * 16), false);
+                    } else if (!checkSiteWhenReady(level, pos.offset(33 * 16, 0, -35 * 16), false, elapsed)) {
+                        return;
                     }
                 }
             }
