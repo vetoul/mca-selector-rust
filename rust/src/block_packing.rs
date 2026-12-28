@@ -34,6 +34,42 @@ impl<T> States<'_, T> {
     }
 }
 
+// Every palette entry has one output index and one cleanup decision. Cache
+// them together while visiting positions in storage order. The insertion
+// order and absence of unused entries must match the general editor.
+pub(super) fn remap_plain(
+    indices: &mut [u16; 4096],
+    remap: &mut [Option<u16>],
+    affected: &mut [u64; 64],
+    mut resolve: impl FnMut(usize) -> Result<(u16, bool)>,
+) -> Result<()> {
+    for (word, group) in affected.iter_mut().zip(indices.as_chunks_mut::<64>().0) {
+        let mut bits = 0;
+        for (bit, slot) in group.iter_mut().enumerate() {
+            let old = usize::from(*slot);
+            let code = match remap[old] {
+                Some(code) => code,
+                None => {
+                    let (id, changed) = resolve(old)?;
+                    // At most 4,096 output states. Use the low bit for the
+                    // cleanup mask until we hand the map to the NBT writer.
+                    debug_assert!(id < 4096);
+                    let code = (id << 1) | u16::from(changed);
+                    remap[old] = Some(code);
+                    code
+                }
+            };
+            *slot = code >> 1;
+            bits |= u64::from(code & 1) << bit;
+        }
+        *word = bits;
+    }
+    for id in remap.iter_mut().flatten() {
+        *id >>= 1;
+    }
+    Ok(())
+}
+
 fn unpack_words<const BITS: usize>(words: &[u64], out: &mut [u16; 4096]) {
     for (&word, group) in words.iter().zip(out.chunks_mut(64 / BITS)) {
         for (i, id) in group.iter_mut().enumerate() {
@@ -68,6 +104,47 @@ pub(crate) fn pack(values: &[u16], bits: usize, padded: bool) -> LongArray {
 mod tests {
     use super::*;
     use crate::packing::Packing;
+
+    #[test]
+    fn plain_remap_visits_each_used_state_once_and_tracks_original_positions() -> Result<()> {
+        for len in [2usize, 3, 16, 17, 255, 256, 4095, 4096] {
+            let original = std::array::from_fn::<_, 4096, _>(|i| ((i * 7919 + 97) % len) as u16);
+            let mut slots = original;
+            let mut map = vec![None; len + 1];
+            let mut mask = [0; 64];
+            let mut visits = Vec::new();
+            remap_plain(&mut slots, &mut map, &mut mask, |old| {
+                visits.push(old);
+                // Include collapsed states and the largest legal index.
+                let next = if len == 4096 { 4095 - old } else { old / 2 };
+                Ok((next as u16, !old.is_multiple_of(3)))
+            })?;
+            let mut seen = vec![false; len];
+            let mut expected = Vec::new();
+            for (i, &source) in original.iter().enumerate() {
+                let old = usize::from(source);
+                if !std::mem::replace(&mut seen[old], true) {
+                    expected.push(old);
+                }
+                assert_eq!(
+                    slots[i],
+                    if len == 4096 {
+                        4095 - source
+                    } else {
+                        source / 2
+                    }
+                );
+                assert_eq!(map[old], Some(slots[i]));
+                assert_eq!(
+                    (mask[i / 64] >> (i % 64)) & 1,
+                    u64::from(!source.is_multiple_of(3))
+                );
+            }
+            assert_eq!(visits, expected);
+            assert_eq!(map[len], None);
+        }
+        Ok(())
+    }
 
     #[test]
     fn packed_words_match_individual_writes_including_partial_tails() -> Result<()> {

@@ -153,6 +153,20 @@ impl Target {
         }
     }
 
+    fn preserves_entity(&self) -> bool {
+        !matches!(
+            self.change,
+            BlockChange::Replace
+                | BlockChange::Material
+                | BlockChange::Rail { .. }
+                | BlockChange::WallTorch { .. }
+        )
+    }
+
+    fn simple_replacement(&self) -> bool {
+        self.state.tile.is_none() && !self.preserves_entity() && !self.settings_only()
+    }
+
     fn settings_only(&self) -> bool {
         matches!(self.edit, PropertyEdit::Note(_) | PropertyEdit::Storage)
             && self.change == BlockChange::Same
@@ -924,42 +938,7 @@ impl ChunkRules<'_> {
         if !uniform {
             states.unpack(&mut indices)?;
         }
-        let mut settings_changed = false;
-        for (i, dst) in indices[..count].iter_mut().enumerate() {
-            let old = usize::from(*dst);
-            // Keep these positions out of the cleanup mask even in a
-            // mixed edit that removes records on neighboring blocks.
-            if let Some((rule, _)) = rules[old]
-                && rule.settings_only()
-            {
-                settings_changed = true;
-                work.storage_changed |= matches!(rule.edit, PropertyEdit::Storage);
-            } else if let Some((rule, remove_site)) = rules[old] {
-                let bit = 1 << (i % 64);
-                mask[i / 64] |= bit;
-                if remove_site {
-                    remove_sites[i / 64] |= bit;
-                }
-                if let Some(tile) = &rule.state.tile {
-                    work.insert(tile, chunk, y, i)?;
-                } else if !matches!(
-                    rule.change,
-                    BlockChange::Replace
-                        | BlockChange::Material
-                        | BlockChange::Rail { .. }
-                        | BlockChange::WallTorch { .. }
-                ) {
-                    preserve_entities[i / 64] |= bit;
-                    if let BlockChange::Container(kind) = rule.change {
-                        work.containers.mark(y, i, kind, uniform, version);
-                    }
-                }
-            }
-            if let Some(mapped) = remap[old] {
-                *dst = mapped;
-                continue;
-            }
-
+        let mut resolve = |old: usize| -> Result<u16> {
             use block_palette::Entry;
             let entry = match rules[old] {
                 Some((rule, _))
@@ -973,8 +952,56 @@ impl ChunkRules<'_> {
                 )),
                 _ => Entry::Original(old),
             };
-            *dst = output.insert(states.palette, entry);
-            remap[old] = Some(*dst);
+            Ok(output.insert(states.palette, entry))
+        };
+        let mut settings_changed = false;
+        if !uniform
+            && rules
+                .iter()
+                .flatten()
+                .all(|(rule, remove)| rule.simple_replacement() && (sites.is_none() || *remove))
+        {
+            // No per-position block entity or settings work. All of these
+            // changes remove obsolete POIs if a companion file is present.
+            block_packing::remap_plain(&mut indices, &mut remap, &mut mask, |old| {
+                Ok((resolve(old)?, rules[old].is_some()))
+            })?;
+            if sites.is_some() {
+                remove_sites = mask;
+            }
+        } else {
+            for (i, dst) in indices[..count].iter_mut().enumerate() {
+                let old = usize::from(*dst);
+                // Keep these positions out of the cleanup mask even in a
+                // mixed edit that removes records on neighboring blocks.
+                if let Some((rule, _)) = rules[old]
+                    && rule.settings_only()
+                {
+                    settings_changed = true;
+                    work.storage_changed |= matches!(rule.edit, PropertyEdit::Storage);
+                } else if let Some((rule, remove_site)) = rules[old] {
+                    let bit = 1 << (i % 64);
+                    mask[i / 64] |= bit;
+                    if remove_site {
+                        remove_sites[i / 64] |= bit;
+                    }
+                    if let Some(tile) = &rule.state.tile {
+                        work.insert(tile, chunk, y, i)?;
+                    } else if rule.preserves_entity() {
+                        preserve_entities[i / 64] |= bit;
+                        if let BlockChange::Container(kind) = rule.change {
+                            work.containers.mark(y, i, kind, uniform, version);
+                        }
+                    }
+                }
+                if let Some(mapped) = remap[old] {
+                    *dst = mapped;
+                    continue;
+                }
+
+                *dst = resolve(old)?;
+                remap[old] = Some(*dst);
+            }
         }
         if uniform {
             for bits in [&mut mask, &mut preserve_entities, &mut remove_sites] {
@@ -1592,6 +1619,54 @@ mod tests {
             None
         )?);
         assert_eq!(body, original);
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_poi_rules_keep_only_compatible_sites_on_palette_collapse() -> Result<()> {
+        let data = pack(
+            &std::array::from_fn::<_, 4096, _>(|i| (i % 3) as u16),
+            4,
+            true,
+        );
+        let Value::Compound(original) = nbt!({
+            "sections":[{"Y":0i8,"block_states":{"palette":[
+                {"Name":"minecraft:cauldron"},{"Name":"minecraft:stone"},{"Name":"minecraft:water_cauldron"}],
+                "data":data}}]
+        }) else {
+            unreachable!()
+        };
+        for (edit, removed) in [
+            ("cauldron=stone,water_cauldron=stone", [true, false, true]),
+            (
+                "cauldron=water_cauldron,stone=water_cauldron",
+                [false, true, false],
+            ),
+        ] {
+            let mut body = original.clone();
+            let mut sites = Affected::default();
+            assert!(Replacements::parse(edit)?.replace(
+                &mut body,
+                3465,
+                (0, 0),
+                false,
+                &mut Records::default(),
+                Some(&mut sites)
+            )?);
+            for i in 0..4096 {
+                assert_eq!(
+                    sites.hit((0, 0), i & 15, i >> 8, (i >> 4) & 15),
+                    removed[(i % 3) as usize]
+                );
+            }
+            let Value::List(sections) = &body["sections"] else {
+                unreachable!()
+            };
+            let Value::Compound(section) = &sections[0] else {
+                unreachable!()
+            };
+            assert_eq!(States::read(section)?.unwrap().palette.len(), 1);
+        }
         Ok(())
     }
 
