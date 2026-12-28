@@ -444,7 +444,8 @@ class VanillaCheck {
         boolean devices = root.getFileName().toString().startsWith("devices-");
         String sample = root.getFileName().toString();
         boolean chestEdit = sample.startsWith("chestturn-") || sample.startsWith("chestwater-");
-        if (chestEdit || sample.startsWith("storage-") || sample.startsWith("machines-")) {
+        boolean furnishingEdit = sample.startsWith("furnishings-");
+        if (chestEdit || furnishingEdit || sample.startsWith("storage-") || sample.startsWith("machines-")) {
             // Ask the target block which entity it creates. The entity ID is
             // the only part of each saved payload that may have changed.
             for (var entry : states(expected, chunk).entrySet()) {
@@ -487,16 +488,16 @@ class VanillaCheck {
             check(updates.equals(controlTicks(chunk, states(expected, chunk))), root + " edited diode ticks");
             check(updates.equals(controlTicks(saved, states(expected, saved))), root + " resaved diode ticks");
         }
-        if (chestEdit) {
+        if (chestEdit || furnishingEdit) {
             var before = states(root.resolve("before.tsv"), original);
-            checkChestPairs(before);
+            if (chestEdit) checkChestPairs(before);
             var water = waterTicks(original, before);
             check(!water.isEmpty(), "Missing control water ticks " + root);
             if (sample.startsWith("chestwater-")) water = Map.of();
             for (var stage : List.of(chunk, saved)) {
                 var after = states(expected, stage);
-                checkChestPairs(after);
-                check(water.equals(waterTicks(stage, after)), "Chest water ticks " + root);
+                if (chestEdit) checkChestPairs(after);
+                check(water.equals(waterTicks(stage, after)), "Water ticks after a partial edit " + root);
             }
         }
         if (root.getFileName().toString().startsWith("storage-") && version >= 3465) {
@@ -1014,7 +1015,7 @@ class VanillaCheck {
             if (args.length > 1 && List.of("--storage", "--command-modes", "--diodes").contains(args[0])) {
                 String prefix = args[0].equals("--command-modes") ? "commands-" : args[0].substring(2) + "-";
                 for (int i = 1; i < args.length; i++) {
-                    String kind = prefix.equals("storage-") ? "(storage|machines|chestwater|chestturn)-" : prefix;
+                    String kind = prefix.equals("storage-") ? "(storage|machines|chestwater|chestturn|furnishings)-" : prefix;
                     check(args[i].matches(kind + "[0-9]{4}"), args[i]);
                     test.verify(Path.of(args[i]), Integer.parseInt(args[i].substring(args[i].lastIndexOf('-') + 1)));
                 }
@@ -1080,7 +1081,7 @@ class VanillaCheck {
             test.verifyListeners(Path.of("shift"), new Vec3(93.5, 93.25, 74.75));
             System.out.println("Minecraft decoded copied and shifted memories, anger, listeners, impact positions, trades and trial spawners");
             for (String sample : args) {
-                check(sample.matches("(shulkers|chests|devices|storage|machines|chestwater|chestturn|commands|diodes|mounted|materials|doors|notes|air)-[0-9]{3,4}"), sample);
+                check(sample.matches("(shulkers|chests|devices|storage|machines|chestwater|chestturn|furnishings|commands|diodes|mounted|materials|doors|notes|air)-[0-9]{3,4}"), sample);
                 int version = Integer.parseInt(sample.split("-")[1]);
                 if (sample.startsWith("air-")) test.verifyAir(Path.of(sample), version);
                 else if (sample.matches("(materials|doors|notes)-[0-9]{3,4}")) test.verifyMaterials(Path.of(sample));

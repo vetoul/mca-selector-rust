@@ -180,12 +180,12 @@ fn waterlogged(props: Option<&Value>) -> bool {
         == Some("true")
 }
 
-// A water tick belongs to the fluid at this position. A partial chest
+// A water tick belongs to the fluid at this position. A partial state
 // edit can inherit the wet flag even when other properties are explicit.
 pub(super) fn carries_water(rule: &Target) -> bool {
     rule.inherits_placement()
         || waterlogged(rule.props.as_ref())
-        || (matches!(rule.edit, super::PropertyEdit::Chest)
+        || (rule.edit.can_inherit_water()
             && rule
                 .props
                 .as_ref()

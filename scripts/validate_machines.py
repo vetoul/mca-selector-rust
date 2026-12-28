@@ -7,9 +7,11 @@ import nbtlib as n
 
 from validate_anvil import REGION, parse, records
 from validate_inventories import FACES, container
-from validate_scripts import canonical
-from validate_storage import CHESTS, FURNACES, entity, entity_id
+from validate_scripts import canonical, run
+from validate_storage import (CHESTS, FIRES, FURNACES, HIVES, STATUES, entity, entity_id,
+                              families, placements)
 from validate_materials import scheduled_water
+from validate_transfers import put
 from validate_versions import fixture
 
 
@@ -45,7 +47,7 @@ def machine_entity(version, pos, name):
     if name in CHESTS:
         kind = "chest" if version < 1624 else entity_id(name)
         return container(version, pos, "minecraft:" + kind)
-    if name in FURNACES:
+    if name in FURNACES or name in FIRES or name in HIVES or name in STATUES or name.endswith("_shelf"):
         return entity(version, pos, name)
     tile = container(version, pos, "minecraft:" + name)
     if name == "hopper":
@@ -104,6 +106,79 @@ def chest_edits(version, turn):
                 edited = dict(props, facing=other, type=new_side) if turn else dict(props, waterlogged="false")
                 after[pos] = ("minecraft:" + target, edited)
     return build_chunk(version, before), rules, before, after
+
+
+def furnishings(version):
+    """Edit one property on blocks that retain their original block entity."""
+    rules, before, after = {}, {}, {}
+    swaps = {"campfire": "campfire"}
+    for family in families(version):
+        if family in (FIRES, HIVES, STATUES) or family[0].endswith("_shelf"):
+            swaps.update(zip(family, family[1:] + family[:1], strict=True))
+    for row, (name, target) in enumerate(swaps.items()):
+        if name in HIVES:
+            field = ("honey_level", "1") if name == "bee_nest" else ("facing", "east")
+        elif name in FIRES:
+            field = ("lit", "false") if name == "campfire" else ("signal_fire", "true")
+        elif name in STATUES:
+            field = ("copper_golem_pose", "sitting")
+        else:
+            field = ("powered", "false")
+        key, value = field
+        rules[name] = f"{{Name:{target},Properties:{{{key}:'{value}'}}}}"
+        for x, props in placements(name):
+            pos = x, (row // 3) * 16, (row % 3) * 4
+            if name in FIRES and x in (0, 6):
+                props.update(lit="false", waterlogged="true")
+            before[pos] = "minecraft:" + name, props
+            after[pos] = "minecraft:" + target, {**props, key: value}
+    return build_chunk(version, before), rules, before, after
+
+
+def check_bee_sites(exe, case, version, source, before):
+    """Keep occupied nest sites on a honey edit. A changed type needs a rescan."""
+    sections = n.Compound()
+    for pos, (name, _) in before.items():
+        if name not in ("minecraft:bee_nest", "minecraft:beehive"):
+            continue
+        site = n.Compound(type=n.String(name), pos=n.IntArray(pos), free_tickets=n.Int(0))
+        section = sections.setdefault(str(pos[1] // 16), n.Compound(Valid=n.Byte(1), Records=n.List[n.Compound]()))
+        section["Records"].append(site)
+    assert sum(len(section["Records"]) for section in sections.values()) == 8
+    world = case / "sites"
+    (world / REGION).parent.mkdir(parents=True)
+    (world / REGION).write_bytes(source)
+    poi, raw = put(world, "poi", n.File(dict(Sections=sections, DataVersion=n.Int(version))), (0, 0))
+    for target in ("bee_nest", "beehive"):
+        rule = f"bee_nest={{Name:{target},Properties:{{honey_level:'0'}}}}"
+        dest = case / target
+        run(exe, "-m", "change", "-w", world, "-o", dest, "--fields", f'ReplaceBlocks="{rule}"')
+        assert poi.read_bytes() == raw and (world / REGION).read_bytes() == source
+        [(_, _, record)] = records(dest / "poi" / REGION.name)
+        actual = parse(record)["Sections"]
+        assert set(actual) == set(sections)
+        for key, section in sections.items():
+            expected = [r for r in section["Records"]
+                        if target == "bee_nest" or r["type"] != "minecraft:bee_nest"]
+            assert list(map(canonical, actual[key]["Records"])) == list(map(canonical, expected))
+            assert int(actual[key]["Valid"]) == int(len(expected) == len(section["Records"]))
+
+
+def check_campfire_conflicts(exe, case, source):
+    """The same chunk contains a dry lit campfire and a submerged unlit one."""
+    entries = set(case.iterdir())
+    for field in ("lit", "waterlogged"):
+        for flags in ([], ["--force"]):
+            rule = f"campfire={{Name:campfire,Properties:{{{field}:'true'}}}}"
+            try:
+                run(exe, "-m", "change", "-w", case / "input", "-o", case / "conflict",
+                    "--fields", f'ReplaceBlocks="{rule}"', *flags)
+            except RuntimeError as error:
+                assert "waterlogged campfire" in str(error), error
+            else:
+                raise AssertionError(f"Accepted contradictory campfire settings via {field}")
+            assert set(case.iterdir()) == entries
+            assert (case / "input" / REGION).read_bytes() == source
 
 
 def build_chunk(version, before):

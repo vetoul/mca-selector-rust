@@ -5,7 +5,7 @@ use anyhow::{Context, Result, ensure};
 use fastnbt::Value;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Family<'a> {
+pub(super) enum Family<'a> {
     Command,
     Shulker,
     Shelf,
@@ -19,7 +19,7 @@ enum Family<'a> {
     Head(&'a str),
 }
 
-fn family(id: &str) -> Option<(Family<'_>, bool)> {
+pub(super) fn family(id: &str) -> Option<(Family<'_>, bool)> {
     let name = id.strip_prefix("minecraft:")?;
     let kind = if matches!(
         name,

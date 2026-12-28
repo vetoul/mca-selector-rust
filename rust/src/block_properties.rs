@@ -1,5 +1,6 @@
 //! Explicit properties normally describe a replacement state. For a partial
 //! edit, validate only the supplied fields and keep the other stored settings.
+use super::block_change::{Family, family};
 use super::{BlockChange, Tags, container_changes, doors, notes};
 use anyhow::{Result, bail, ensure};
 use fastnbt::Value;
@@ -10,7 +11,9 @@ pub(super) enum PropertyEdit {
     Door(doors::Patch),
     Note(notes::Patch),
     Diode,
-    Machine,
+    Simple,
+    Waterloggable,
+    Campfire,
     Chest,
 }
 
@@ -33,9 +36,12 @@ impl PropertyEdit {
         if let Some(patch) = notes::Patch::parse(from, to, props)? {
             return Ok(Self::Note(patch));
         }
-        // Container changes are classified by the exact source and target
-        // IDs. Never infer a shared layout from a modded suffix.
-        if !matches!(change, BlockChange::Same | BlockChange::Container(_)) {
+        // A family must share a saved layout. Never infer one from a
+        // modded suffix or carry state across a change of mount.
+        if !matches!(
+            change,
+            BlockChange::Same | BlockChange::Container(_) | BlockChange::Compatible
+        ) {
             return Ok(Self::Literal);
         }
         const FLAG: &[&str] = &["true", "false"];
@@ -61,7 +67,7 @@ impl PropertyEdit {
                 ],
             ),
             "minecraft:ender_chest" => (
-                Self::Chest,
+                Self::Waterloggable,
                 &[("facing", HORIZONTAL), ("waterlogged", FLAG)],
             ),
             _ if container_changes::is_chest(to) => (
@@ -73,22 +79,60 @@ impl PropertyEdit {
                 ],
             ),
             "minecraft:furnace" | "minecraft:blast_furnace" | "minecraft:smoker" => {
-                (Self::Machine, &[("facing", HORIZONTAL), ("lit", FLAG)])
+                (Self::Simple, &[("facing", HORIZONTAL), ("lit", FLAG)])
             }
             "minecraft:dispenser" | "minecraft:dropper" => {
-                (Self::Machine, &[("facing", ALL), ("triggered", FLAG)])
+                (Self::Simple, &[("facing", ALL), ("triggered", FLAG)])
             }
-            "minecraft:hopper" => (Self::Machine, &[("facing", OUTLETS), ("enabled", FLAG)]),
-            "minecraft:barrel" => (Self::Machine, &[("facing", ALL), ("open", FLAG)]),
+            "minecraft:hopper" => (Self::Simple, &[("facing", OUTLETS), ("enabled", FLAG)]),
+            "minecraft:barrel" => (Self::Simple, &[("facing", ALL), ("open", FLAG)]),
             "minecraft:brewing_stand" => (
-                Self::Machine,
+                Self::Simple,
                 &[
                     ("has_bottle_0", FLAG),
                     ("has_bottle_1", FLAG),
                     ("has_bottle_2", FLAG),
                 ],
             ),
-            _ => return Ok(Self::Literal),
+            _ => match family(to).map(|(kind, _)| kind) {
+                Some(Family::Hive) => (
+                    Self::Simple,
+                    &[
+                        ("facing", HORIZONTAL),
+                        ("honey_level", &["0", "1", "2", "3", "4", "5"]),
+                    ],
+                ),
+                Some(Family::Campfire) => (
+                    Self::Campfire,
+                    &[
+                        ("facing", HORIZONTAL),
+                        ("lit", FLAG),
+                        ("signal_fire", FLAG),
+                        ("waterlogged", FLAG),
+                    ],
+                ),
+                Some(Family::Shelf) => (
+                    Self::Waterloggable,
+                    &[
+                        ("facing", HORIZONTAL),
+                        ("powered", FLAG),
+                        ("side_chain", &["unconnected", "left", "center", "right"]),
+                        ("waterlogged", FLAG),
+                    ],
+                ),
+                Some(Family::CopperStatue) => (
+                    Self::Waterloggable,
+                    &[
+                        ("facing", HORIZONTAL),
+                        (
+                            "copper_golem_pose",
+                            &["standing", "sitting", "running", "star"],
+                        ),
+                        ("waterlogged", FLAG),
+                    ],
+                ),
+                _ => return Ok(Self::Literal),
+            },
         };
         for (key, value) in edits {
             let Some((_, choices)) = schema.iter().find(|(name, _)| key == name) else {
@@ -132,7 +176,22 @@ impl PropertyEdit {
             }
         }
         original.extend(edits.clone());
+        // A campfire defaults to lit when the setting is absent. Never
+        // silently drain water or relight a submerged fire during a patch.
+        if matches!(self, Self::Campfire)
+            && (edits.contains_key("lit") || edits.contains_key("waterlogged"))
+            && original.get("waterlogged").and_then(Value::as_str) == Some("true")
+        {
+            ensure!(
+                original.get("lit").and_then(Value::as_str) == Some("false"),
+                "a waterlogged campfire cannot be lit. Set lit:'false' to extinguish it or waterlogged:'false' to drain it"
+            );
+        }
         Ok(())
+    }
+
+    pub(super) fn can_inherit_water(self) -> bool {
+        matches!(self, Self::Chest | Self::Waterloggable | Self::Campfire)
     }
 
     pub(super) fn door(self) -> Option<doors::Patch> {
@@ -155,8 +214,32 @@ mod tests {
     use fastnbt::{Value, nbt};
 
     #[test]
-    fn partial_machine_edits_override_only_supplied_settings() -> Result<()> {
+    fn partial_storage_edits_override_only_supplied_settings() -> Result<()> {
         for (from, to, edit, retained) in [
+            (
+                "bee_nest",
+                "beehive",
+                "honey_level:'0'",
+                nbt!({"facing":"south","honey_level":"0","custom":"keep"}),
+            ),
+            (
+                "campfire",
+                "soul_campfire",
+                "signal_fire:'true'",
+                nbt!({"facing":"west","lit":"false","signal_fire":"true","waterlogged":"true"}),
+            ),
+            (
+                "oak_shelf",
+                "birch_shelf",
+                "powered:'false'",
+                nbt!({"facing":"west","side_chain":"right","powered":"false","waterlogged":"true"}),
+            ),
+            (
+                "waxed_copper_golem_statue",
+                "exposed_copper_golem_statue",
+                "facing:south",
+                nbt!({"facing":"south","copper_golem_pose":"running","waterlogged":"true"}),
+            ),
             (
                 "furnace",
                 "furnace",
@@ -222,8 +305,37 @@ mod tests {
     }
 
     #[test]
-    fn machine_edits_validate_faces_flags_and_block_families() -> Result<()> {
+    fn campfire_edits_require_explicit_drainage_or_extinguishing() -> Result<()> {
+        let change = |old: &Value, props: &str| -> Result<Value> {
+            let rules = Replacements::parse(&format!(
+                "campfire={{Name:campfire,Properties:{{{props}}}}}"
+            ))?;
+            rules.named["minecraft:campfire"].value(Format::Classic, old)
+        };
+        let dry =
+            nbt!({"Name":"minecraft:campfire","Properties":{"waterlogged":"false","lit":"true"}});
+        let wet =
+            nbt!({"Name":"minecraft:campfire","Properties":{"waterlogged":"true","lit":"false"}});
+        assert!(change(&wet, "lit:'true'").is_err());
+        assert!(change(&dry, "waterlogged:'true'").is_err());
+        assert!(change(&nbt!({"Name":"minecraft:campfire"}), "waterlogged:'true'").is_err());
+        assert_eq!(change(&dry, "waterlogged:'true',lit:'false'")?, wet);
+        assert_eq!(change(&wet, "waterlogged:'false',lit:'true'")?, dry);
+        Ok(())
+    }
+
+    #[test]
+    fn storage_edits_validate_faces_flags_and_block_families() -> Result<()> {
         for (name, prop) in [
+            ("bee_nest", "honey_level:'6'"),
+            ("beehive", "facing:down"),
+            ("soul_campfire", "signal_fire:'1'"),
+            ("oak_shelf", "side_chain:middle"),
+            ("cherry_shelf", "facing:up"),
+            (
+                "waxed_exposed_copper_golem_statue",
+                "copper_golem_pose:walking",
+            ),
             ("hopper", "facing:up"),
             ("furnace", "facing:down"),
             ("smoker", "lit:'1'"),
@@ -237,6 +349,10 @@ mod tests {
             assert!(Replacements::parse(&rule).is_err(), "{rule}");
         }
         for (from, to) in [
+            ("mod:oak_shelf", "mod:oak_shelf"),
+            ("minecraft:unknown_shelf", "minecraft:unknown_shelf"),
+            ("campfire", "beehive"),
+            ("beehive", "birch_shelf"),
             ("mod:furnace", "mod:furnace"),
             ("mod:hopper", "hopper"),
             ("dropper", "hopper"),
