@@ -200,6 +200,10 @@ impl Offset<'_> {
     }
 
     pub(super) fn entity(&self, t: &mut Tags, depth: usize) -> Result<()> {
+        self.entity_data(t, depth, None)
+    }
+
+    fn entity_data(&self, t: &mut Tags, depth: usize, template_id: Option<&str>) -> Result<()> {
         nested(depth)?;
         // Shared fields also apply to modded entities. Keep the generic
         // Mob home position separate from the older turtle-only tags.
@@ -220,13 +224,13 @@ impl Offset<'_> {
             }
         }
         self.memories(t)?;
-        if !id(t).contains(':')
+        if !template_id.unwrap_or_else(|| id(t)).contains(':')
             && let Some(pos) = t.get_mut("current_explosion_impact_pos")
         {
             vec3(pos, self.blocks, self.dy)?;
         }
         vibrations(t, |event| self.positions_at(event, &["pos"]))?;
-        match id(t) {
+        match template_id.unwrap_or_else(|| id(t)) {
             // Type-specific keys are not coordinates on unrelated records.
             // Keep old and new encodings paired across a game upgrade.
             "phantom" => {
@@ -357,8 +361,23 @@ impl Offset<'_> {
         self.inventory(t, depth + 1)
     }
 
+    // Before 1.9, the entity ID lived beside its data. Read it from the
+    // enclosing spawner or weighted entry without adding an id to the template.
+    fn legacy_template(&self, parent: &mut Tags, keys: [&str; 2], depth: usize) -> Result<()> {
+        if let [Some(Value::String(name)), Some(Value::Compound(data))] =
+            parent.get_disjoint_mut(keys)
+        {
+            let name = name.strip_prefix("minecraft:").unwrap_or(name);
+            self.entity_data(data, depth, Some(name))?;
+        }
+        Ok(())
+    }
+
     fn spawner(&self, t: &mut Tags, depth: usize) -> Result<()> {
-        if let Some(data) = child(t, "SpawnData") {
+        let legacy = matches!(id(t), "MobSpawner" | "MinecartSpawner");
+        if legacy && matches!(t.get("EntityId"), Some(Value::String(_))) {
+            self.legacy_template(t, ["EntityId", "SpawnData"], depth)?;
+        } else if let Some(data) = child(t, "SpawnData") {
             if let Some(entity) = child(data, "entity") {
                 self.entity(entity, depth)?;
             } else {
@@ -366,6 +385,9 @@ impl Offset<'_> {
             }
         }
         each(t, "SpawnPotentials", |entry| {
+            if legacy {
+                self.legacy_template(entry, ["Type", "Properties"], depth)?;
+            }
             if let Some(entity) = child(entry, "Entity") {
                 self.entity(entity, depth)?;
             }

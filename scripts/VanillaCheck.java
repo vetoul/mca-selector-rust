@@ -998,6 +998,8 @@ class VanillaCheck {
                     Path.of("upgraded/players/data").resolve(player));
             for (String name : List.of("stationary", "moved")) {
                 upgrade(DataFixTypes.ENTITY_CHUNK, Path.of("old", name + ".dat"), Path.of("upgraded", name + ".dat"));
+                upgrade(DataFixTypes.CHUNK, Path.of("old", name + "-spawners.dat"),
+                        Path.of("upgraded", name + "-spawners.dat"));
                 var points = upgrade(DataFixTypes.POI_CHUNK, Path.of("old", name + "-poi.dat"),
                         Path.of("upgraded", name + "-poi.dat"));
                 verifyHomes(points, name.equals("moved") ? new BlockPos(93, 93, 74) : new BlockPos(61, 93, 122));

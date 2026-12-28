@@ -180,6 +180,8 @@ A separate comparison renders compact palettes and explicit defaults from Minecr
 
 The test also moves 18 entities two chunks east and three north. It compares importing before and after Minecraft upgrades the entities from DataVersion 3465. Both routes must produce identical typed NBT. Checks cover attachment points, patrol targets, a phantom’s anchor, a vex’s bound position, a turtle’s home, a bee’s hive and flower, an end crystal’s beam and a wandering trader’s destination. A pig carries custom tags with the same names. Its body and sleeping position must move while those tags stay unchanged.
 
+The same comparison covers a legacy spawner block and a spawner minecart. Minecraft upgrades `EntityId` and each weighted `Type` into an entity ID. A painting must keep the correct attachment point, while the same tags on a pig must stay unchanged. Both positions and both weights are checked.
+
 Minecraft loads and repacks both bed records. The villager’s home memory and sleeping position must point to the claimed bed, and the adjacent bed must stay free. The source and destination files must remain byte-identical to their inputs.
 
 Add `--entity-links` to the local client command to test imports at the original coordinates and two chunks east and three north. Minecraft loads and saves the creaking heart and conduit. The test compares their targets with the new mob UUIDs and reads both attacker references, the player reference and elapsed ticks. Minecraft also upgrades a 1.15.2 conduit and its target from their two different UUID formats. These checks passed with 26.3, 26.4 and 26.4.1. The Rust tests in `entity_copies` cover region boundaries, targets outside the selection and similarly named mod tags.

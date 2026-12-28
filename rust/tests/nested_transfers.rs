@@ -168,6 +168,37 @@ fn move_known_positions_once_across_regions_heights_and_dimensions() -> Result<(
 }
 
 #[test]
+fn legacy_spawner_templates_inherit_their_entity_type_without_writing_it() -> Result<()> {
+    let payload = |x: i32, z: i32| {
+        let body = nbt!([x as f64 + 0.5, 70., z as f64 + 0.5]);
+        let painting = nbt!({"Pos":body.clone(),"TileX":x,"TileY":70,"TileZ":z,
+            "Motive":"Kebab","Direction":2i8});
+        let potentials = nbt!([
+            {"Type":"Painting","Weight":2,"Properties":painting.clone()},
+            {"Type":"mod:Painting","Weight":5,"Properties":{"Pos":body.clone(),"TileX":7,"TileZ":9}},
+            {"Type":"Pig","Weight":3,"Properties":{"Pos":body.clone(),"TileX":7,"TileZ":9,
+                "Riding":{"id":"ItemFrame","TileX":x,"TileY":70,"TileZ":z}}},
+            {"Type":"Zombie","Weight":4},
+            {"Properties":{"Pos":[7.5,70.,9.5]}}
+        ]);
+        nbt!({"Level":{"xPos":x>>4,"zPos":z>>4,
+            "TileEntities":[
+                {"id":"MobSpawner","x":x,"y":70,"z":z,"EntityId":"Painting",
+                "SpawnData":painting.clone(),"SpawnPotentials":potentials.clone()},
+                {"id":"mod:MobSpawner","x":x,"y":70,"z":z,"EntityId":"Painting",
+                "SpawnData":{"Pos":[7.5,70.,9.5],"TileX":7,"TileZ":9}}
+            ],
+            "Entities":[{"id":"MinecartSpawner","Pos":body,"EntityId":"Painting",
+                "SpawnData":painting,"SpawnPotentials":potentials}]
+        }})
+    };
+    let input = fastnbt::to_bytes(&payload(7, 9))?;
+    let output = mca_selector::relocate::translate(&input, "region", (0, 0), (2, -3))?;
+    assert_eq!(fastnbt::from_bytes::<Value>(&output)?, payload(39, -39));
+    Ok(())
+}
+
+#[test]
 fn legacy_containers_and_projectile_targets_keep_types() -> Result<()> {
     let payload = |x: i32, z: i32| {
         let compass = nbt!({"id":"minecraft:compass","tag":{"LodestonePos":{"X":x,"Y":10,"Z":z}}});

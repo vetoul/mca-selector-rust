@@ -407,6 +407,57 @@ def generate_listeners(root, exe):
             record.save(case / f"{layer}.dat", gzipped=True)
 
 
+def generate_spawners(root, exe):
+    """A pre-1.9 spawner keeps each entity type outside its template."""
+    def position():
+        return nbt.List[nbt.Double]([55.5, 72., 121.75])
+
+    def template():
+        return nbt.Compound(Pos=position(), TileX=nbt.Int(61), TileY=nbt.Int(93), TileZ=nbt.Int(122),
+                            Direction=nbt.Byte(2), Motive=nbt.String("Kebab"))
+
+    def spawner(name):
+        potentials = nbt.List([nbt.Compound(Type=nbt.String(kind), Weight=nbt.Int(weight), Properties=template())
+                               for kind, weight in [("Painting", 3), ("Pig", 5)]])
+        return nbt.Compound(id=nbt.String(name), EntityId=nbt.String("Painting"),
+                            SpawnData=template(), SpawnPotentials=potentials)
+
+    tile, cart = spawner("MobSpawner"), spawner("MinecartSpawner")
+    tile.update(x=nbt.Int(61), y=nbt.Int(93), z=nbt.Int(122))
+    cart["Pos"] = position()
+    blocks = nbt.ByteArray([0] * 4096)
+    blocks[(13 << 8) | (10 << 4) | 13] = 52
+    section = nbt.Compound(Y=nbt.Byte(5), Blocks=blocks, Data=nbt.ByteArray([0] * 2048))
+    level = nbt.Compound(xPos=nbt.Int(START[0]), zPos=nbt.Int(START[1]), LastUpdate=nbt.Long(125),
+                         TerrainPopulated=nbt.Byte(1), Biomes=nbt.ByteArray([1] * 256),
+                         Entities=nbt.List([cart]), TileEntities=nbt.List([tile]), Sections=nbt.List([section]))
+    old = nbt.File({"DataVersion": nbt.Int(99), "Level": level})
+    moved = import_records(root / "old-spawners", exe, {"region": old})["region"]
+    for name, chunk in [("stationary", old), ("moved", moved)]:
+        chunk.save(root / "old" / f"{name}-spawners.dat", gzipped=True)
+
+
+def check_spawners(root, exe):
+    before = nbt.load(root / "upgraded/stationary-spawners.dat")
+    after = nbt.load(root / "upgraded/moved-spawners.dat")
+    moved = import_records(root / "new-spawners", exe, {"region": before})["region"]
+    for key in ("block_entities", "entities"):
+        assert canonical(moved[key]) == canonical(after[key]), key
+        holder, = moved[key]
+        painted, pig = holder["SpawnPotentials"]
+        assert (painted["weight"], pig["weight"]) == (3, 5)
+        # The game converts Direction 2 to a north-facing painting one block north.
+        for entity in (holder["SpawnData"]["entity"], painted["data"]["entity"]):
+            assert entity["id"] == "minecraft:painting"
+            assert list(entity["block_pos"]) == [93, 93, 73]
+            assert list(entity["Pos"]) == [87.5, 72., 73.75]
+        other = pig["data"]["entity"]
+        assert other["id"] == "minecraft:pig"
+        assert list(other["Pos"]) == [87.5, 72., 73.75]
+        assert [other["Tile" + axis] for axis in "XYZ"] == [61, 93, 122]
+    print("Spawner block and minecart templates matched before and after the game upgrade")
+
+
 def generate_entities(root, exe):
     def mob(name, **fields):
         return nbt.Compound({"id": nbt.String("minecraft:" + name),
@@ -973,6 +1024,7 @@ def verify(args):
         generate_statuses(root / "statuses", args.exe.resolve(), args.version)
         player = generate_player(root)
         generate_entities(root, args.exe.resolve())
+        generate_spawners(root, args.exe.resolve())
         generate_listeners(root, args.exe.resolve())
         generate_compasses(root, args.exe.resolve(), args.version)
         generate_targets(root, args.exe.resolve(), args.version)
@@ -994,6 +1046,7 @@ def verify(args):
         validate_colors.check_mixed(root / "mixed", args.exe.resolve())
         check_player(root, args.exe.resolve(), player)
         check_entities(root, args.exe.resolve())
+        check_spawners(root, args.exe.resolve())
         if args.version != "26.3":
             check_pending_grid(root, args.exe.resolve())
             check_retrogen(root / "retrogen")
