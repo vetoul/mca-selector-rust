@@ -92,7 +92,11 @@ pub fn print_missing(mut out: impl Write) -> Result<()> {
     Ok(())
 }
 
-pub fn export(path: &Path) -> Result<()> {
+#[path = "translation_import.rs"]
+mod translation_import;
+pub(crate) use translation_import::import;
+
+fn publish(path: &Path, write: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
     ensure!(
         !path.try_exists()?,
         "translation output must be a new folder"
@@ -102,10 +106,17 @@ pub fn export(path: &Path) -> Result<()> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let tmp = tempfile::tempdir_in(parent)?;
-    for lang in LANGUAGES {
-        std::fs::write(tmp.path().join(format!("{}.txt", lang.code)), lang.text)?;
-    }
+    write(tmp.path())?;
     mca_selector::publish_directory(tmp, path)
+}
+
+pub fn export(path: &Path) -> Result<()> {
+    publish(path, |folder| {
+        for lang in LANGUAGES {
+            std::fs::write(folder.join(format!("{}.txt", lang.code)), lang.text)?;
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]

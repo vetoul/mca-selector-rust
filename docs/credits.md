@@ -8,7 +8,7 @@ The optional [game-format check](testing.md#block-edits-and-minecraft-compatibil
 
 ## MCA Selector
 
-[Querz/MCA Selector](https://github.com/Querz/mcaselector) supplies the reference behavior, formats and color mapping data, numeric block and biome registries, versioned heightmap tables and the [19 language files](https://github.com/Querz/mcaselector/tree/88884a9b41dc834189eb90a872388fb226d77985/src/main/resources/lang) in `rust/data/lang`. Thanks to the [upstream translation contributors](https://github.com/Querz/mcaselector/wiki/Translation).
+[Querz/MCA Selector](https://github.com/Querz/mcaselector) supplies the reference behavior, formats and color mapping data, numeric block and biome registries, versioned heightmap tables and the [19 language files](https://github.com/Querz/mcaselector/tree/88884a9b41dc834189eb90a872388fb226d77985/src/main/resources/lang) in `rust/data/lang`. The importer also uses [five additional region defragmentation labels](https://github.com/Querz/mcaselector/tree/399704b5be04946f715aee350326d452d9741778/src/main/resources/lang) from the same MIT-licensed project in `rust/data/translation_additions.tsv`. Thanks to the [upstream translation contributors](https://github.com/Querz/mcaselector/wiki/Translation).
 
 Structure matching and the marker menu use the [Java 2.9 structure registry](https://github.com/Querz/mcaselector/blob/88884a9b41dc834189eb90a872388fb226d77985/src/main/resources/mapping/registry/structures.json) in `rust/data/structures.json` under the [upstream MIT license](../licenses/mca-selector.txt). The editor draws its own markers.
 

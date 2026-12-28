@@ -41,6 +41,9 @@ enum Mode {
     /// Report missing translations.
     #[value(name = "printMissingTranslations")]
     PrintMissingTranslations,
+    /// Merge a translation batch into complete catalogs in a new folder.
+    #[value(name = "importTranslations")]
+    ImportTranslations,
     /// Report the indexed regions and chunks in a dimension.
     Scan,
     /// Sum unscaled overlay values over the selected generated chunks.
@@ -98,6 +101,9 @@ struct Args {
     /// Translation locale, for example de_DE or zh_TW.
     #[arg(long)]
     locale: Option<String>,
+    /// UTF-8 file containing locale headers and key;value lines for importTranslations.
+    #[arg(long, requires = "mode", conflicts_with = "locale")]
+    import_file: Option<PathBuf>,
     /// Input world or dimension folder. For imports, the destination world to copy.
     #[arg(long, short)]
     world: Option<PathBuf>,
@@ -288,6 +294,10 @@ impl Args {
     }
 
     fn resolve_inputs(&mut self) -> Result<()> {
+        anyhow::ensure!(
+            self.import_file.is_none() || self.mode == Some(Mode::ImportTranslations),
+            "--import-file requires importTranslations mode"
+        );
         // The desktop loader accepts a standard region directory directly.
         // Let its worker locate the world and dimension. In particular, don't
         // use the parent of an arbitrary custom layer as the world to copy.
@@ -383,6 +393,13 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
         "--include-structures, --include-structure-pieces and --exclude-partial-structures require select mode. Review the output CSV before editing."
     );
     match args.mode {
+        Some(Mode::ImportTranslations) => {
+            let file = args
+                .import_file
+                .as_deref()
+                .context("--import-file required")?;
+            return language::import(file, args.output.as_deref());
+        }
         Some(Mode::PrintTranslationKeys) => return language::print_keys(std::io::stdout().lock()),
         Some(Mode::PrintMissingTranslations) => {
             return language::print_missing(std::io::stdout().lock());
