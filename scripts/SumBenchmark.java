@@ -22,9 +22,14 @@ public final class SumBenchmark {
             var done = new CountDownLatch(1);
             var progress = new CLIProgress("sum");
             progress.onDone(done::countDown);
-            var overlay = args.length == 3 ? OverlayType.BLOCK_AMOUNT.instance() : OverlayType.INHABITED_TIME.instance();
-            if (args.length == 3 && !overlay.setMultiValuesString(args[2])) {
-                throw new IllegalArgumentException("Invalid block filter " + args[2]);
+            var type = args.length == 2 ? OverlayType.INHABITED_TIME : switch (args[2]) {
+                case "#Blocks" -> OverlayType.BLOCK_AMOUNT;
+                case "Path" -> OverlayType.PATH;
+                default -> throw new IllegalArgumentException("Invalid overlay " + args[2]);
+            };
+            var overlay = type.instance();
+            if (args.length != 2 && !overlay.setMultiValuesString(args[3])) {
+                throw new IllegalArgumentException("Invalid overlay data " + args[3]);
             }
             var sum = SelectionSummer.sumSelection(selection, overlay, progress);
             if (!done.await(180, TimeUnit.SECONDS) || progress.taskCancelled() || sum.get() < 0) {
