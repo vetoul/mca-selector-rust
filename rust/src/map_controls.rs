@@ -18,7 +18,6 @@ pub(super) enum Control {
     Section(Section),
     Go,
     Focus,
-    Move(i32, i32, bool),
     ResetZoom,
     ResetView,
     Cycle,
@@ -267,13 +266,6 @@ impl Studio {
                     self.section(Section::Map);
                     self.edit(Field::Jump);
                 }
-                return;
-            }
-            Control::Move(x, z, fast) => {
-                let distance = if fast { 260. } else { 64. } / self.camera.scale;
-                self.camera.x += x as f64 * distance;
-                self.camera.z += z as f64 * distance;
-                self.hover = None;
                 return;
             }
             Control::ResetZoom => {

@@ -97,7 +97,7 @@ On Windows, **Check for updates** requests the public list of releases from GitH
 | Left drag, right drag | Add or subtract chunks. Below four pixels per chunk, a new drag selects whole regions. Changing zoom during a drag or brush stroke keeps its starting mode until you release the button. |
 | B or Shift + left or right drag | B toggles the brush. Paint or erase a continuous freehand stroke. Esc cancels the stroke. |
 | Scroll wheel, middle drag | Zoom around the pointer, pan |
-| WASD or arrow keys, Shift | Pan, hold Shift for larger steps |
+| WASD or arrow keys | Hold to pan, combine directions to move diagonally, hold Shift for double speed |
 | Ctrl+P | Save a PNG of the current map view, including visible selections, coordinates, markers and grids. |
 | Ctrl+G, Ctrl+0 | Jump to coordinates, reset zoom to 100% |
 | E | Open or close the **Style** tab for rendering settings |

@@ -49,6 +49,8 @@ mod help;
 mod history_panel;
 #[path = "inputs.rs"]
 mod inputs;
+#[path = "keyboard_pan.rs"]
+mod keyboard_pan;
 #[path = "map_controls.rs"]
 mod map_controls;
 #[path = "map_style.rs"]
@@ -270,6 +272,7 @@ enum Action {
     Invert,
     Fit,
     Zoom(f64),
+    Navigate(keyboard_pan::PanKey, bool),
     Edit(Field),
     Tag(Tool),
     Vertical(i32),
@@ -368,6 +371,7 @@ struct Studio {
     visible: viewport::Visible,
     coverage_cache: viewport::CoverageCache,
     camera: Camera,
+    navigation: keyboard_pan::KeyboardPan,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     selected: Arc<Selection>,
     saved_selection: Option<Arc<Selection>>,
@@ -468,6 +472,7 @@ impl Studio {
         Self::guard_close(window, cx);
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        keyboard_pan::watch_focus(&focus, window, cx);
         Self {
             focus,
             tools: Default::default(),
@@ -491,6 +496,7 @@ impl Studio {
             writing: None,
             world: None,
             camera: Camera::default(),
+            navigation: Default::default(),
             bounds: Default::default(),
             selected: Arc::default(),
             saved_selection: None,
@@ -945,6 +951,7 @@ impl Studio {
         self.status = ui_language::selection_message(before, self.count);
     }
     fn accept_index(&mut self, world: Arc<World>) {
+        self.navigation = Default::default();
         self.height_picker.preview = None;
         self.stop_groovy_map();
         self.scripts.total = None;
@@ -1022,6 +1029,9 @@ impl Studio {
         });
     }
     fn act(&mut self, action: Action, win: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(action, Action::Navigate(..)) {
+            self.navigation = Default::default();
+        }
         if action.replaces_world() {
             return self.guard_open(win, cx, move |s, win, cx| s.dispatch(action, win, cx));
         }
@@ -1190,6 +1200,7 @@ impl Studio {
             Action::Job(Command::Paste) if !self.can_import() => {}
             Action::Job(cmd) => self.run_job(cmd, self.selected.clone()),
             Action::Map(control) => self.control(control),
+            Action::Navigate(key, fast) => self.begin_pan(key, fast, win, cx),
             Action::Tools => {
                 self.map.open = false;
                 self.tools_open = !self.tools_open;
@@ -1363,6 +1374,7 @@ impl Studio {
         }
     }
     fn down(&mut self, e: &MouseDownEvent, win: &mut Window, cx: &mut Context<Self>) {
+        self.navigation = Default::default();
         self.focus.focus(win, cx);
         self.editing = None;
         let p = viewport::local(e.position, self.bounds.get());
@@ -1431,7 +1443,18 @@ impl Studio {
             self.camera.x -= (p.0 - a) / self.camera.scale;
             self.camera.z -= (p.1 - b) / self.camera.scale;
             self.last = Some(p);
-        } else if let Some((x, z)) = self.grab
+        } else if !self.extend_pointer(cell) && self.hover == Some(cell) {
+            return;
+        }
+        self.hover = Some(if self.last.is_some() {
+            self.camera.chunk_at(p)
+        } else {
+            cell
+        });
+        cx.notify();
+    }
+    fn extend_pointer(&mut self, cell: (i32, i32)) -> bool {
+        if let Some((x, z)) = self.grab
             && self.tools.offset.is_some()
         {
             let delta = |cell: i32, anchor: i64| {
@@ -1442,15 +1465,10 @@ impl Studio {
             stroke.extend(cell, world);
         } else if let Some(d) = &mut self.drag {
             d.end = cell;
-        } else if self.hover == Some(cell) {
-            return;
-        }
-        self.hover = Some(if self.last.is_some() {
-            self.camera.chunk_at(p)
         } else {
-            cell
-        });
-        cx.notify();
+            return false;
+        }
+        true
     }
     fn up(&mut self, e: &MouseUpEvent, win: &mut Window, cx: &mut Context<Self>) {
         if e.button == MouseButton::Left && self.height_picker.preview.take().is_some() {
@@ -1476,6 +1494,9 @@ impl Studio {
     }
     fn key(&mut self, e: &KeyDownEvent, win: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
+        if k.key == "escape" || k.modifiers.control || k.modifiers.alt || k.modifiers.platform {
+            self.navigation = Default::default();
+        }
         if k.key == "q" && k.modifiers.control && !k.modifiers.alt && !k.modifiers.shift {
             if !e.is_held {
                 Self::quit(win, cx);
@@ -1566,10 +1587,6 @@ impl Studio {
                 "n" if !self.map.presets.is_empty() => Some(Action::Map(Control::Group)),
                 "n" => Some(Action::Map(Control::Cycle)),
                 "o" if self.world.is_some() && self.map.active => Some(Action::Map(Control::Range)),
-                "up" | "w" => Some(Action::Map(Control::Move(0, -1, k.modifiers.shift))),
-                "down" | "s" => Some(Action::Map(Control::Move(0, 1, k.modifiers.shift))),
-                "left" | "a" => Some(Action::Map(Control::Move(-1, 0, k.modifiers.shift))),
-                "right" | "d" => Some(Action::Map(Control::Move(1, 0, k.modifiers.shift))),
                 "pageup" => Some(Action::Height(1)),
                 "pagedown" => Some(Action::Height(-1)),
                 "b" => Some(if self.pointer == PointerMode::Brush {
@@ -1584,6 +1601,8 @@ impl Studio {
                 "c" => Some(Action::Clear),
                 "+" | "=" => Some(Action::Zoom(1.4)),
                 "-" => Some(Action::Zoom(1. / 1.4)),
+                key if !e.is_held && !k.modifiers.platform => keyboard_pan::PanKey::parse(key)
+                    .map(|key| Action::Navigate(key, k.modifiers.shift)),
                 _ => None,
             };
             if let Some(action) = action {
@@ -1669,6 +1688,7 @@ impl Render for Studio {
         self.camera.width = (f32::from(sz.width) - panel_width()).max(1.) as f64;
         self.camera.height = (f32::from(sz.height) - 96.).max(1.) as f64;
         self.poll(cx);
+        self.pan_frame(window, cx);
         self.check_groovy_map();
         // Scans and writes update an atomic counter between completion messages.
         // Redraw their status at most ten times per second when otherwise idle.
@@ -2019,6 +2039,8 @@ impl Render for Studio {
             .font_family("Segoe UI")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
+            .on_key_up(cx.listener(Self::release_pan))
+            .on_modifiers_changed(cx.listener(Self::pan_modifiers))
             .when(!self.busy, |root| {
                 root.drag_over::<ExternalPaths>(|style, _, _, _| {
                     style.border_2().border_color(rgb(ACCENT))
@@ -2034,6 +2056,19 @@ impl Render for Studio {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::up))
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::up))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::up))
+            // After a key press GPUI suppresses hover until the mouse moves.
+            // A stationary release then follows the outside path even on the map.
+            .when(
+                self.drag.is_some()
+                    || self.stroke.is_some()
+                    || self.grab.is_some()
+                    || self.last.is_some(),
+                |root| {
+                    root.on_mouse_up_out(MouseButton::Left, cx.listener(Self::up))
+                        .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::up))
+                        .on_mouse_up_out(MouseButton::Right, cx.listener(Self::up))
+                },
+            )
             .child(top)
             .child(row().flex_1().gap_0().min_h_0().child(side).child(map))
             .child(bottom)
