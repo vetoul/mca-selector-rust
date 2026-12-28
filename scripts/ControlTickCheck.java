@@ -146,7 +146,15 @@ public final class ControlTickCheck {
                     level.getChunk(chunk, chunk);
                     if (mode.equals("populate")) installSite(level, pos);
                 } else {
-                    checkSite(level, pos, mode.equals("trapped"));
+                    checkSite(level, pos, mode.equals("trapped") || mode.equals("shifted"));
+                }
+                if (mode.equals("shifted")) {
+                    if (elapsed == 0) {
+                        level.setChunkForced(chunk + 33, chunk - 35, true);
+                        level.getChunk(chunk + 33, chunk - 35);
+                    } else {
+                        checkSite(level, pos.offset(33 * 16, 0, -35 * 16), false);
+                    }
                 }
             }
         }
@@ -206,7 +214,7 @@ public final class ControlTickCheck {
             test.addTickable(() -> {
                 try {
                     switch (mode) {
-                        case "populate", "intact", "trapped" -> check.sites(test, mode);
+                        case "populate", "intact", "trapped", "shifted" -> check.sites(test, mode);
                         case "capture", "original", "edited" -> check.tick(test, mode, delays);
                         default -> throw new AssertionError("Unknown simulation " + mode);
                     }

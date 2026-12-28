@@ -1,4 +1,4 @@
-"""Test button releases and water flow after edits using temporary Minecraft 26.4.1 test worlds.
+"""Test scheduled updates, chest edits and imports in temporary Minecraft 26.4.1 test worlds.
 
 Requires the same installed client, JDK 25 and Python libraries as validate_vanilla.
 The game test server and editor use only disposable copies. No player saves or credentials are needed.
@@ -136,6 +136,41 @@ def check_site_edit(before, after, dimension):
     print(f"{dimension} verified {len(changed)} changed records and {len(before) - len(changed)} unchanged")
 
 
+def check_site_import(source, before, after, dimension):
+    """Only the three new terrain, entity and POI records per site may differ."""
+    destinations = {(dimension, layer, c + 33, c - 35)
+                    for layer in ("region", "entities", "poi") for c in SITE_CHUNKS}
+    assert after.keys() == before.keys() | destinations
+    assert all(after[key] == before[key] for key in before.keys() - destinations)
+    for key in destinations:
+        _, layer, x, z = key
+        stamp, raw = source[dimension, layer, x - 33, z + 35]
+        new_stamp, updated = after[key]
+        assert new_stamp == stamp, key
+        old, new = parse(raw), parse(updated)
+        if layer == "region":
+            old.update(xPos=n.Int(x), zPos=n.Int(z))
+            for name in ("block_entities", "block_ticks", "fluid_ticks"):
+                for entry in old.get(name, ()):
+                    entry["x"] = n.Int(entry["x"] + 33 * 16)
+                    entry["z"] = n.Int(entry["z"] - 35 * 16)
+        elif layer == "entities":
+            old["Position"] = n.IntArray([x, z])
+            original, = old["Entities"]
+            copied, = new["Entities"]
+            assert original["id"] == "minecraft:armor_stand"
+            assert list(original["UUID"]) != list(copied["UUID"])
+            original["UUID"] = copied["UUID"]
+            original["Pos"][0] = n.Double(original["Pos"][0] + 33 * 16)
+            original["Pos"][2] = n.Double(original["Pos"][2] - 35 * 16)
+        else:
+            bell, = old["Sections"]["4"]["Records"]
+            px, py, pz = map(int, bell["pos"])
+            bell["pos"] = n.IntArray([px + 33 * 16, py, pz - 35 * 16])
+        assert canonical(new) == canonical(old), key
+    print(f"{dimension} verified all nine imported records and unchanged surroundings")
+
+
 def check_dimensions(exe, command, root):
     def hashes(folder):
         return {p.relative_to(folder): hashlib.sha256(p.read_bytes()).digest()
@@ -163,6 +198,28 @@ def check_dimensions(exe, command, root):
     assert hashes(source) == initial
     print("Minecraft verified all nine chests, inventories, bell meeting points and armor stands after reopening.")
 
+    # Keep the trapped chests and import a second set of ordinary chests.
+    # Minecraft must load original and copied armor stands at the same time.
+    original = world_records(source)
+    for dimension in ("overworld", "the_nether", "the_end"):
+        target = root / ("shift-" + dimension)
+        saved = hashes(previous)
+        run(exe, "-m", "import", "-w", previous, "--dimension", dimension, "--source-world", source,
+            "--source-dimension", dimension, "--source-selection", selection, "--x-offset", "33",
+            "--z-offset", "-35", "-o", target)
+        assert hashes(previous) == saved and hashes(source) == initial
+        after = world_records(target)
+        check_site_import(original, before, after, dimension)
+        before, previous = after, target
+    # Check uniqueness across dimensions as well as within each loaded level.
+    stands = [tuple(mob["UUID"]) for (_, layer, _, _), (_, raw) in before.items()
+              if layer == "entities" for mob in parse(raw)["Entities"]
+              if mob["id"] == "minecraft:armor_stand"]
+    assert len(stands) == len(set(stands)) == 18
+    simulate(command, root / "shifted", "shifted", previous)
+    assert hashes(source) == initial
+    print("Minecraft reopened the original and copied sites in all three dimensions.")
+
 
 def main():
     if not __debug__:
@@ -172,7 +229,7 @@ def main():
     parser.add_argument("minecraft", type=Path)
     parser.add_argument("--java", default="java")
     parser.add_argument("--dimensions", action="store_true",
-                        help="Also test chest edits across three dimensions in a disposable save")
+                        help="Also test chest edits and shifted imports across three dimensions in a disposable save")
     args = parser.parse_args()
     command = [args.java, "-Xmx2g", "-Djava.awt.headless=true", "-cp",
                classpath(args.minecraft, "26.4.1"), Path(__file__).resolve().with_name("ControlTickCheck.java")]
