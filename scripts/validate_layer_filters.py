@@ -45,6 +45,11 @@ def create(world, *, mixed_statuses=False):
                             value["Status"] = nbt.String("mod:phase")
                         elif i == 11:
                             del value["Status"]
+                            # Two distinct block names expose false positives for
+                            # an exact query that accidentally lists stone twice.
+                            clay = nbt.Compound(Name=nbt.String("minecraft:clay"))
+                            value["sections"].append(nbt.Compound(
+                                Y=nbt.Byte(4), block_states=nbt.Compound(palette=nbt.List([clay]))))
                     if ix == 1:
                         value["Position"] = nbt.IntArray([region * 32 + i, 0])
                 value.write(stream)
@@ -106,6 +111,12 @@ def cases(player):
     center = row(36)
     pigs = row(*(offset + i for offset in (0, 32) for i in (2, 4, 5, 8, 10, 11)))
     return {
+        'Palette = "stone,stone"': set(),
+        'Palette != "stone,minecraft:stone"': all_slots,
+        'Palette = "stone,clay"': row(11),
+        'Palette contains "stone,stone"': terrain - row(0, 4),
+        'Palette !contains "stone,clay"': all_slots - row(11),
+        'Biome contains desert AND Palette intersects "sand,clay"': row(0, 4, 11),
         'Custom = "return region == null"': all_slots - terrain,
         'Custom != "return region != null"': all_slots - terrain,
         'Biome !contains desert AND Custom = "return true"': all_slots - terrain,
@@ -156,6 +167,8 @@ def searches(player, scope):
     yield getter, included - expected['Custom = "return region == null"'], ["--selection", scope]
     yield getter.replace("Custom =", "Custom !="), included & expected['Custom = "return region == null"'], ["--selection", scope]
     for query in (
+        'Palette != "stone,minecraft:stone"',
+        'Palette = "stone,clay"',
         'Custom = "return region == null"',
         'Entities contains pig AND Custom = "return region == null && poi != null"',
         "Compression = GZIP",

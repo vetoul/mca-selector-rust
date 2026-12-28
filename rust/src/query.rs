@@ -92,6 +92,8 @@ mod border;
 mod columns;
 #[path = "query_coordinates.rs"]
 pub(crate) mod coordinates;
+#[path = "palette_filter.rs"]
+mod palette_filter;
 #[path = "query_palettes.rs"]
 mod palettes;
 #[path = "query_positions.rs"]
@@ -146,6 +148,7 @@ impl Op {
 enum Test {
     Number(String, Op, i64),
     Names(String, Op, Vec<String>),
+    Blocks(Op, Box<palette_filter::Blocks>),
     Biomes(Op, Box<biomes::Filter>),
     Stages(index::Stages),
     ExactStatus(bool, String),
@@ -377,6 +380,12 @@ impl Test {
                     && let Some(stages) = index::Stages::aliases(op, &names)
                 {
                     return Ok(Test::Stages(stages));
+                }
+                if field == "palette" {
+                    return Ok(Test::Blocks(
+                        op,
+                        Box::new(palette_filter::Blocks::new(names)),
+                    ));
                 }
                 if field == "biome" {
                     return Ok(Test::Biomes(op, Box::new(biomes::Filter::new(names))));
@@ -677,39 +686,15 @@ impl<'a> Record<'a> {
         })
     }
 
-    fn names(&self, field: &str) -> HashSet<&str> {
-        let mut out = HashSet::new();
-        if field == "entities"
-            && let Some(c) = &self.lists
-        {
-            return c.names.iter().map(|s| short(s)).collect();
+    fn entity_names(&self) -> HashSet<&str> {
+        if let Some(lists) = &self.lists {
+            return lists.names.iter().map(|s| short(s)).collect();
         }
-        if let Some(p) = &self.palettes {
-            return p.blocks.iter().map(|name| short(name.as_str())).collect();
-        }
-        let Some(body) = self.body() else { return out };
-        match field {
-            "entities" => {
-                for e in self.entries() {
-                    if let Some(id) = get(e, "id").and_then(Value::as_str) {
-                        out.insert(short(id));
-                    }
-                }
-            }
-            _ => {
-                for section in list(get(body, "sections").or_else(|| get(body, "Sections"))) {
-                    let entries = get(section, "block_states")
-                        .and_then(|b| get(b, "palette"))
-                        .or_else(|| get(section, "Palette"));
-                    for entry in list(entries) {
-                        if let Some(name) = crate::blocks::name(entry) {
-                            out.insert(short(name));
-                        }
-                    }
-                }
-            }
-        }
-        out
+        self.entries()
+            .iter()
+            .filter_map(|item| get(item, "id").and_then(Value::as_str))
+            .map(short)
+            .collect()
     }
 }
 impl Test {
@@ -720,7 +705,7 @@ impl Test {
             }
             Self::Number(s, ..) if s == "timestamp" => Phase::Header,
             Self::Number(s, ..) if s == "compression" => Phase::Compression,
-            Self::Custom { .. } | Self::Biomes(..) => Phase::Full,
+            Self::Custom { .. } | Self::Blocks(..) | Self::Biomes(..) => Phase::Full,
             Self::Number(s, ..) if s.starts_with('#') => Phase::Counts,
             Self::Names(s, ..) if matches!(s.as_str(), "structures" | "structurestarts") => {
                 Phase::Structures
@@ -764,6 +749,7 @@ impl Test {
             Test::ExactStatus(equal, value) => {
                 *equal == (r.fields.status() == Some(value.as_str()))
             }
+            Test::Blocks(op, filter) => filter.matches(*op, r),
             Test::Biomes(op, filter) => filter.matches(*op, r),
             Test::Names(field, op, wanted) => {
                 if field == "status" {
@@ -788,27 +774,8 @@ impl Test {
                         || r.starts.iter().all(|n| wanted.contains(n)),
                     );
                 }
-                if field == "palette"
-                    && let Some(found) = &r.legacy_blocks
-                {
-                    return op.names(
-                        wanted,
-                        |s| found.contains_name(s),
-                        || found.only_names(wanted),
-                    );
-                }
-                if field == "palette"
-                    && matches!(op, Op::All | Op::Any | Op::None)
-                    && wanted.len() <= 4
-                    && let Some(p) = r.palettes
-                {
-                    return op.names(
-                        wanted,
-                        |name| p.blocks.iter().any(|e| short(e.as_str()) == name),
-                        || unreachable!("membership does not need equality"),
-                    );
-                }
-                let found = r.names(field);
+                debug_assert_eq!(field, "entities");
+                let found = r.entity_names();
                 op.names(
                     wanted,
                     |s| found.contains(s.as_str()),
@@ -944,7 +911,7 @@ impl Expr {
                     n.entities |= program.mentions("entities");
                     n.poi |= program.mentions("poi");
                 }
-                n.palette |= matches!(t,Test::Names(k,..) if k=="palette");
+                n.palette |= matches!(t, Test::Blocks(..));
                 n.biomes |= matches!(t, Test::Biomes(..));
                 if matches!(t,Test::Names(k,..) if k=="entities") {
                     n.entity_names = true;

@@ -782,6 +782,16 @@ fn selective_palette_queries_match_full_nbt_across_formats() -> Result<()> {
         ("Biome contains 3", 2),
         ("Biome contains plains", 2),
         ("Palette = \"stone,custom:rock\"", 3),
+        // A repeated requirement cannot cover the unrelated rock in a
+        // named palette. Legacy numeric sections compare states instead.
+        (r#"Palette = "stone,minecraft:stone""#, 1),
+        (r#"Palette != "stone,stone""#, 3),
+        (r#"Palette contains "stone,minecraft:stone""#, 4),
+        (r#"Palette = "stone,stone" AND Biome contains 3"#, 0),
+        (
+            r#"Palette != "stone,stone" AND Palette contains custom:rock"#,
+            3,
+        ),
         ("Palette contains custom:rock AND Biome = plains", 1),
         (
             "Palette contains stone AND Biome intersects \"plains,windswept_hills\"",
@@ -798,6 +808,47 @@ fn selective_palette_queries_match_full_nbt_across_formats() -> Result<()> {
         assert_eq!(filtered, full, "{filter}");
         assert_eq!(mixed, full, "{filter}");
         assert_eq!(world.count_selected(&filtered), expected, "{filter}");
+    }
+    Ok(())
+}
+
+#[test]
+fn exact_block_palettes_require_all_distinct_names_across_sections() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let names: Vec<_> = (0..137).map(|i| format!("pack:block_{i}")).collect();
+    let chunk = |end: usize| {
+        let sections: Vec<_> = names[..end].chunks(16).map(|items| {
+            nbt!({"block_states":{"palette":items.to_vec()},"biomes":{"palette":["minecraft:forest"]}})
+        }).collect();
+        nbt!({"DataVersion":5141,"sections":Value::List(sections)})
+    };
+    let sizes = [1, 4, 5, 63, 64, 65, 128, 137];
+    let world = write(tmp.path(), &sizes.map(chunk))?;
+    for (slot, &size) in sizes.iter().enumerate() {
+        let wanted = names[..size].join(",");
+        let mut repeated = names[..size].to_vec();
+        repeated[size - 1].clone_from(&names[0]);
+        if size == 1 {
+            repeated.push(names[0].clone());
+        }
+        for (op, items, expected) in [
+            ("=", wanted.clone(), vec![slot]),
+            ("=", repeated.join(","), vec![]),
+            ("contains", wanted, (slot..sizes.len()).collect()),
+        ] {
+            let mut selection = Selection::default();
+            for x in expected {
+                selection.set(x as i32, 0, true);
+            }
+            for suffix in [
+                "",
+                " AND Biome contains forest",
+                r#" AND Custom = "return true""#,
+            ] {
+                let text = format!(r#"Palette {op} "{items}"{suffix}"#);
+                assert_eq!(Query::parse(&text)?.run(&world, None)?, selection, "{text}");
+            }
+        }
     }
     Ok(())
 }

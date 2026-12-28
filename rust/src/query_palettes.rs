@@ -84,8 +84,8 @@ impl<'a> Projection<'a> {
         if query.needs.biomes {
             return Self::Full;
         }
-        if let Expr::Test(_, Test::Names(_, Op::All | Op::Any | Op::None, names)) = &query.expr
-            && let [name] = names.as_slice()
+        if let Expr::Test(_, Test::Blocks(Op::All | Op::Any | Op::None, filter)) = &query.expr
+            && let [name] = filter.names.as_slice()
             && !legacy::tiles::needs_record(name)
             && let [first, rest @ ..] = legacy::variants(name)
             && rest.iter().all(|state| state >> 4 == first >> 4)

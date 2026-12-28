@@ -1,8 +1,57 @@
-//! Compiled biome names for one era of numeric-to-palette conversions.
-//! Duplicate names and numeric aliases occupy the same slot. Only exact
-//! comparisons reject entries outside the requested set.
-use super::{Op, legacy};
+//! A compiled name table per block filter or biome naming era. Each slot
+//! represents one distinct name. Only exact matches reject extra entries.
+use super::{Op, Record, get, list, short};
+use crate::legacy;
 use std::collections::{HashMap, HashSet};
+
+pub(super) struct Blocks {
+    // Numeric chunks need the original names for metadata and tile lookups.
+    pub(super) names: Vec<String>,
+    named: PaletteSet,
+}
+
+impl Blocks {
+    pub(super) fn new(names: Vec<String>) -> Self {
+        Self {
+            named: PaletteSet::compile(&names, Some),
+            names,
+        }
+    }
+
+    pub(super) fn matches(&self, op: Op, r: &Record<'_>) -> bool {
+        if let Some(found) = &r.legacy_blocks {
+            return op.names(
+                &self.names,
+                |s| found.contains_name(s),
+                || found.only_names(&self.names),
+            );
+        }
+        // Java compares the distinct saved names to the size of the original
+        // request as well as checking membership in both directions. A repeated
+        // input can never stand in for a different block in the saved palette.
+        if matches!(op, Op::Eq | Op::Ne) && self.named.len() != self.names.len() {
+            return op == Op::Ne;
+        }
+        if let Some(p) = r.palettes {
+            return self
+                .named
+                .matches(op, p.blocks.iter().map(|name| short(name.as_str())));
+        }
+        let sections = r
+            .body()
+            .and_then(|body| get(body, "sections").or_else(|| get(body, "Sections")));
+        let found = list(sections).iter().flat_map(|section| {
+            let entries = get(section, "block_states")
+                .and_then(|b| get(b, "palette"))
+                .or_else(|| get(section, "Palette"));
+            list(entries)
+                .iter()
+                .filter_map(crate::blocks::name)
+                .map(short)
+        });
+        self.named.matches(op, found)
+    }
+}
 
 pub(super) struct PaletteSet {
     slots: Slots,
@@ -15,10 +64,21 @@ enum Slots {
 }
 
 impl PaletteSet {
-    pub(super) fn new(names: &[String], version: i64) -> Self {
+    pub(super) fn biomes(names: &[String], version: i64) -> Self {
+        Self::compile(names, |s| legacy::palette_biome(s, version))
+    }
+
+    fn len(&self) -> usize {
+        match &self.slots {
+            Slots::Few(names) => names.len(),
+            Slots::Many(ids) => ids.len(),
+        }
+    }
+
+    fn compile<'a>(names: &'a [String], resolve: impl Fn(&'a str) -> Option<&'a str>) -> Self {
         let mut unresolved = false;
         let resolved = names.iter().filter_map(|name| {
-            let value = legacy::palette_biome(name, version);
+            let value = resolve(name);
             unresolved |= value.is_none();
             value
         });
@@ -102,6 +162,6 @@ fn compare<'a>(
         Op::Any => false,
         Op::All | Op::Eq => remaining == 0,
         Op::None | Op::Ne => remaining != 0,
-        _ => unreachable!("biome comparator"),
+        _ => unreachable!("palette comparator"),
     }
 }

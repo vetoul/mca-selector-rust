@@ -5,9 +5,7 @@ use crate::legacy::{self, BiomeGrid};
 use fastnbt::Value;
 use std::{collections::HashSet, sync::OnceLock};
 
-#[path = "biome_palette_filter.rs"]
-mod palette;
-use palette::PaletteSet;
+use super::palette_filter::PaletteSet;
 
 #[derive(Default, PartialEq)]
 pub(super) struct Ids {
@@ -148,7 +146,7 @@ impl Filter {
     fn palette(&self, version: i64) -> &PaletteSet {
         let era = usize::from(version >= legacy::BIOME_RENAMES)
             + usize::from(version >= legacy::MERGE_DEEP_WARM_OCEAN);
-        self.palettes[era].get_or_init(|| PaletteSet::new(&self.names, version))
+        self.palettes[era].get_or_init(|| PaletteSet::biomes(&self.names, version))
     }
 }
 

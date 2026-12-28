@@ -420,7 +420,7 @@ The [status verifier](#block-edits-and-minecraft-compatibility) also checks that
 
 Run `python scripts/validate_inflate.py PATH_TO_CLI` with nbtlib for 84 checks on temporary worlds. The reader can borrow plain NBT directly for metadata searches and sums. Tests cover a 255-sector inline record, external `.mcc` records at the 32 MiB limit and one byte over, and GZIP and ZLIB checksum failures. Restricted edits must preserve skipped records byte for byte. Run `cargo test --release --locked --lib region::tests` for buffer boundaries, rereads, truncated files and external streams in all four formats.
 
-Run `python scripts/validate_layer_filters.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar` with nbtlib. It checks 25 filters against explicit coordinates across two synthetic regions, including one with only entity and POI records. Eight filters run again inside an 18-position CSV to exercise short reads across all three layers.
+Run `python scripts/validate_layer_filters.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar` with nbtlib. It checks 38 queries against explicit coordinates across two synthetic regions, including one with only entity and POI records. The cases include inline scripts on missing terrain and exact palette comparisons with repeated block names. Another 14 searches use an 18-position CSV to exercise restricted reads across all three layers.
 
 Run `python scripts/validate_sparse.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar` to check 2,179 chunks across 12 generated regions. The test compares seven selections and their generated chunk counts with independently calculated results. Five also run in Java. The two Rust-only searches check stored coordinates that disagree with their region filenames. Omit the JAR to run just the Rust checks.
 
