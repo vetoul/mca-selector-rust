@@ -22,7 +22,11 @@ public final class SumBenchmark {
             var done = new CountDownLatch(1);
             var progress = new CLIProgress("sum");
             progress.onDone(done::countDown);
-            var sum = SelectionSummer.sumSelection(selection, OverlayType.INHABITED_TIME.instance(), progress);
+            var overlay = args.length == 3 ? OverlayType.BLOCK_AMOUNT.instance() : OverlayType.INHABITED_TIME.instance();
+            if (args.length == 3 && !overlay.setMultiValuesString(args[2])) {
+                throw new IllegalArgumentException("Invalid block filter " + args[2]);
+            }
+            var sum = SelectionSummer.sumSelection(selection, overlay, progress);
             if (!done.await(180, TimeUnit.SECONDS) || progress.taskCancelled() || sum.get() < 0) {
                 throw new IllegalStateException("Java sum failed or timed out");
             }

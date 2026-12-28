@@ -2,14 +2,17 @@
 import argparse
 from collections import Counter
 from hashlib import file_digest
+from itertools import permutations
+import os
 from pathlib import Path
 from statistics import median
 import subprocess
 from tempfile import TemporaryDirectory
-from time import perf_counter_ns
 
 import numpy as np
 
+from benchmark_import import java_runtime
+from benchmark_totals import measure
 from validate_mcworldlib import indices, parse, sample, slots
 
 
@@ -29,27 +32,45 @@ def expected(world):
 
 
 def compare(args, world):
-    binaries = [args.baseline.resolve(), args.candidate.resolve()]
-    for path in binaries:
+    root = world.parent
+    selection = root / "all.csv"
+    regions = sorted(p.stem.split(".")[1:] for p in (world / "region").glob("r.*.mca"))
+    selection.write_text("".join(f"{x};{z}\n" for x, z in regions), encoding="ascii")
+    flags = ["-w", world, "--process-threads", "1", "--write-threads", "1",
+             "-m", "sum", "-s", selection, "--overlay-type", "#Blocks", "--overlay-data"]
+    apps = {"baseline": [args.baseline.resolve(), *flags], "candidate": [args.candidate.resolve(), *flags]}
+    if args.jar:
+        jar = args.jar.resolve(strict=True)
+        subprocess.run(["javac", "-proc:none", "-cp", jar, "-d", root,
+                        Path(__file__).resolve().with_name("SumBenchmark.java")], check=True)
+        apps["java"] = [java_runtime(), "-Xmx512m", "-Djava.awt.headless=true",
+                        "-cp", os.pathsep.join(map(str, (root, jar))), "SumBenchmark", world, selection]
+    for path in [args.baseline, args.candidate] + ([args.jar] if args.jar else []):
         with path.open("rb") as source:
             print(path, file_digest(source, "sha256").hexdigest())
+
     counts = expected(world)
+    orders = list(permutations(apps))
     for name in ["stone", "diamond_ore", "air", "barrier"]:
-        elapsed = [[], []]
-        flags = ["--process-threads", "1", "-w", world, "-m", "sum",
-                 "--overlay-type", "#Blocks", "--overlay-data", name]
-        for i in range(args.runs + 1):
-            for k in (i % 2, 1 - i % 2):
-                start = perf_counter_ns()
-                result = subprocess.check_output([binaries[k], *flags], timeout=60)
-                ms = (perf_counter_ns() - start) / 1e6
+        samples = {app: [] for app in apps}
+        for turn in range(args.runs + 1):
+            for app in orders[turn % len(orders)]:
+                profile = root / f"{name}-{app}-{turn}"
+                profile.mkdir()
+                env = dict(os.environ, LOCALAPPDATA=str(profile), APPDATA=str(profile))
+                cmd = [*apps[app], name]
+                if app == "java":
+                    cmd[1:1] = [f"-Duser.home={profile}", f"-DlogDir={profile}"]
+                result, ms, peak = measure(cmd, profile, env)
                 if int(result) != counts[name]:
-                    raise ValueError(f"{binaries[k]}: expected {counts[name]} for {name}, got {result!r}")
-                if i:
-                    elapsed[k].append(ms)
+                    raise ValueError(f"{app}: expected {counts[name]} for {name}, got {result!r}")
+                if turn:
+                    samples[app].append((ms, peak))
         print(name, counts[name])
-        for build, times in zip(("baseline", "candidate"), elapsed, strict=True):
-            print(build, f"{median(times):.2f} ms", *(f"{t:.2f}" for t in times))
+        for app, values in samples.items():
+            times, memory = zip(*values)
+            usage = "" if memory[0] is None else f" / {median(memory):.2f} MiB"
+            print(app, f"{median(times):.2f} ms{usage}", *(f"{t:.2f}" for t in times))
 
 
 def main():
@@ -59,7 +80,8 @@ def main():
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("sample", type=Path)
-    parser.add_argument("--runs", type=int, default=12)
+    parser.add_argument("--jar", type=Path, help="Also run MCA Selector 2.9 via its desktop sum API (requires a JDK)")
+    parser.add_argument("--runs", type=int, default=12, help="Use multiples of 6 with --jar for balanced order")
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("--runs must be positive")
