@@ -313,6 +313,8 @@ Run `python scripts/benchmark_biome_filters.py PREVIOUS_CLI CURRENT_CLI PATH_TO_
 
 Add `--sets` to run the 24-biome cases instead. The script generates one biome per section. Only chunks with even X coordinates contain the entire set. Both editors search by name and by numeric ID. The Rust builds also check exact equality with an extra ID for forest. IDs 4 and 18 both mean forest in this save format, so the matching coordinates must stay the same. Use a new CSV for each run.
 
+Use `--blocks` for classic and modern block palettes. Three quarters of the chunks have exactly eight block names. The rest also have a gold block in section 14. A combined forest and gold query must return one eighth of all chunks, including when terrain generation still uses the noise biome palette. Repeat with `--vary-palettes` and a new CSV to rotate each section’s palette and remap its packed indices. This keeps every block in place while preventing reuse of adjacent block lists.
+
 The script checks every selection against the expected coordinates and compares input hashes before and after each case. It runs one warmup and six timed rounds per program, rotating launch order with one processing thread and one writer. Times include process startup. Windows also reports peak working set. Omit `--csv` for a single correctness pass.
 
 Use `python scripts/benchmark_biome_filters.py PREVIOUS_CLI CURRENT_CLI --side 4 --threads 4 --csv Parallel.csv` to measure the Rust builds with four workers. Java 2.9 predates the concurrent selection merge fix in Querz/mcaselector#636. In one four-worker run it returned 1,920 of 2,048 expected chunks for the combined query. Discard the partial CSV if a comparison stops on a mismatch.

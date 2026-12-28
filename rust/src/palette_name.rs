@@ -7,7 +7,7 @@ use serde::{
 };
 use std::{borrow::Cow, fmt};
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Name<'a>(Cow<'a, str>);
 
 impl<'a> Name<'a> {

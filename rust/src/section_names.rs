@@ -25,13 +25,34 @@ struct Body<'a> {
 #[derive(Default)]
 struct Sections<'a> {
     blocks: Vec<Name<'a>>,
+    previous_blocks: Option<(&'a [u8], Range<usize>)>,
     biomes: Vec<Name<'a>>,
     // DataVersion and status can follow the sections. Only sections with
     // noise storage need to record which of two ranges must be discarded.
     choices: Vec<(Range<usize>, Range<usize>)>,
 }
 
-impl Sections<'_> {
+impl<'a> Sections<'a> {
+    fn block_palette(&mut self, input: &mut Walk<'a>) -> Option<()> {
+        // Consecutive sections often have the same palette and different
+        // packed indices. Compare only the complete, already validated NBT
+        // list (including its type and length). The surrounding compound
+        // still needs to be checked for trailing fields and duplicate keys.
+        if let Some((encoded, entries)) = &self.previous_blocks
+            && let Some(rest) = input.bytes.strip_prefix(*encoded)
+        {
+            input.bytes = rest;
+            self.blocks.extend_from_within(entries.clone());
+            return Some(());
+        }
+        let bytes = input.bytes;
+        let start = self.blocks.len();
+        palette(input, &mut self.blocks)?;
+        let encoded = &bytes[..bytes.len() - input.bytes.len()];
+        self.previous_blocks = Some((encoded, start..self.blocks.len()));
+        Some(())
+    }
+
     fn choose_biomes(&mut self, pending: bool) {
         if self.choices.is_empty() {
             return;
@@ -244,8 +265,8 @@ fn section<'a, const BLOCKS: bool, const BIOMES: bool>(
                 }
                 blocks = true;
                 match (key, tag) {
-                    (b"Palette", Tag::List) => palette(input, &mut names.blocks)?,
-                    (b"block_states", Tag::Compound) => storage(input, &mut names.blocks)?,
+                    (b"Palette", Tag::List) => names.block_palette(input)?,
+                    (b"block_states", Tag::Compound) => storage(input, |r| names.block_palette(r))?,
                     _ => return None,
                 }
             }
@@ -264,7 +285,7 @@ fn section<'a, const BLOCKS: bool, const BIOMES: bool>(
                     names.biomes.reserve(24);
                 }
                 let start = names.biomes.len();
-                storage(input, &mut names.biomes)?;
+                storage(input, |r| palette(r, &mut names.biomes))?;
                 *range = Some(start..names.biomes.len());
             }
             key => skip_field(input, key, tag)?,
@@ -276,7 +297,10 @@ fn section<'a, const BLOCKS: bool, const BIOMES: bool>(
     Some(())
 }
 
-fn storage<'a>(input: &mut Walk<'a>, names: &mut Vec<Name<'a>>) -> Option<()> {
+fn storage<'a>(
+    input: &mut Walk<'a>,
+    mut read: impl FnMut(&mut Walk<'a>) -> Option<()>,
+) -> Option<()> {
     let mut found = false;
     loop {
         let kind = input.tag().ok()?;
@@ -288,7 +312,7 @@ fn storage<'a>(input: &mut Walk<'a>, names: &mut Vec<Name<'a>>) -> Option<()> {
             if found || kind != Tag::List {
                 return None;
             }
-            palette(input, names)?;
+            read(input)?;
             found = true;
         } else {
             skip_field(input, key, kind)?;
@@ -333,6 +357,72 @@ fn palette<'a>(input: &mut Walk<'a>, names: &mut Vec<Name<'a>>) -> Option<()> {
 mod tests {
     use super::*;
     use fastnbt::{ByteArray, IntArray, LongArray, nbt};
+
+    #[test]
+    fn adjacent_block_lists_preserve_every_name_and_other_section_fields() -> anyhow::Result<()> {
+        let repeated = nbt!([{"Name":"minecraft:stone"},{"Name":"pack:🧱"}]);
+        let data = fastnbt::to_bytes(&nbt!({
+            "DataVersion":5141,
+            "sections":[
+                {"Palette":repeated.clone(),"biomes":{"palette":["pack:a"]}},
+                {"block_states":{"palette":repeated.clone(),"data":LongArray::new(vec![0])},
+                    "biomes":{"palette":["pack:b"]}},
+                {"block_states":{"palette":repeated.clone(),"data":LongArray::new(vec![1])}},
+                {"block_states":{"palette":[{"Name":"minecraft:stone"},{"Name":"pack:🪵"}]}},
+                {"block_states":{"palette":repeated.clone()}},
+                {"Palette":["minecraft:stone","pack:🧱"]},
+                {"Palette":["minecraft:stone","pack:🧱"]}
+            ],
+            "block_entities":[{},{}]
+        }))?;
+        let raw = SectionNames::both(&data).unwrap();
+        let expected: Vec<_> = (0..7)
+            .flat_map(|i| {
+                [
+                    "minecraft:stone",
+                    if i == 3 { "pack:🪵" } else { "pack:🧱" },
+                ]
+            })
+            .collect();
+        assert!(raw.blocks.iter().map(Name::as_str).eq(expected));
+        assert!(raw.biomes.iter().map(Name::as_str).eq(["pack:a", "pack:b"]));
+        assert_eq!(raw.lists.blocks, 2);
+        for end in 0..data.len() {
+            assert!(SectionNames::both(&data[..end]).is_none(), "{end}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_block_lists_do_not_hide_invalid_trailing_fields() -> anyhow::Result<()> {
+        #[derive(serde::Serialize)]
+        struct Storage {
+            palette: [&'static str; 1],
+            palettx: [&'static str; 1],
+        }
+        #[derive(serde::Serialize)]
+        struct Section {
+            block_states: Storage,
+        }
+        #[derive(serde::Serialize)]
+        struct Chunk {
+            sections: [Section; 2],
+        }
+        let mut data = fastnbt::to_bytes(&Chunk {
+            sections: std::array::from_fn(|_| Section {
+                block_states: Storage {
+                    palette: ["minecraft:stone"],
+                    palettx: ["minecraft:dirt"],
+                },
+            }),
+        })?;
+        assert_eq!(SectionNames::blocks(&data).unwrap().blocks.len(), 2);
+        let key = data.windows(7).rposition(|b| b == b"palettx").unwrap();
+        data[key + 6] = b'e';
+        assert!(SectionNames::blocks(&data).is_none());
+        assert!(SectionNames::both(&data).is_none());
+        Ok(())
+    }
 
     #[test]
     fn late_status_selects_each_sections_own_biome_source() -> anyhow::Result<()> {

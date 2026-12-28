@@ -1,7 +1,7 @@
 """Compare biome and combined filters on identical synthetic region files.
 
 All selections are checked against the fixture coordinates. Only temporary
-copies are read by the editors. Rust-only checks cover pending biome upgrades and exact set equality.
+copies are read by the editors. Rust-only checks cover pending biome upgrades and exact biome sets.
 """
 import argparse
 from collections import Counter
@@ -29,6 +29,20 @@ CASES = {"columns": (1343, BIOME), "cells": (2730, BIOME), "names": (3465, BIOME
          "combined": (3465, BOTH), "pending": (5141, BOTH)}
 
 
+# Each section has eight blocks. In one quarter of the chunks, section
+# 14 replaces coal ore with gold. The whole column then contains nine.
+COMMON = "stone,dirt,gravel,cobblestone,air,sand,bedrock"
+HAS_GOLD = f'Palette contains "{COMMON},coal_ore,gold_block"'
+NO_GOLD = f'Palette = "{COMMON},coal_ore"'
+BLOCK_CASES = {
+    "classic": (2730, NO_GOLD),
+    "block-all": (3465, HAS_GOLD),
+    "block-exact": (3465, NO_GOLD),
+    "combined": (3465, BOTH),
+    "pending": (5141, BOTH),
+}
+
+
 # A vertical slice with 24 different section biomes. Odd columns lack forest.
 SET_NAMES = ("ocean plains desert taiga swamp river frozen_ocean frozen_river mushroom_fields beach "
              "jungle deep_ocean snowy_beach birch_forest dark_forest snowy_taiga savanna savanna_plateau "
@@ -46,7 +60,7 @@ def biome(name):
     return nbt.Compound(palette=nbt.List([nbt.String("minecraft:" + name)]))
 
 
-def template(version, forest, gold, sets=False):
+def template(version, forest, gold, sets=False, vary=False):
     """Save the decisive names near the end and status after sections."""
     rows = nbt.List[nbt.Compound]()
     for y in range(-4 if version >= 2834 else 0, 20 if version >= 2834 else 16):
@@ -56,9 +70,17 @@ def template(version, forest, gold, sets=False):
         else:
             ids = ["stone", "dirt", "gravel", "cobblestone", "air", "sand", "bedrock",
                    "gold_block" if gold and y == 14 else "coal_ore"]
+            if vary:
+                # Rotate both the palette and its indices. Neighboring lists
+                # differ on disk, but every block stays in its original place.
+                shift = y % len(ids)
+                ids = ids[shift:] + ids[:shift]
+                word = sum(((i - shift) % len(ids)) << (4 * i) for i in range(16))
+            else:
+                word = 0x7654321076543210
             names = [nbt.String("minecraft:" + name) for name in ids]
             palette = nbt.List(names if version >= 5009 else [nbt.Compound(Name=s) for s in names])
-            data = nbt.LongArray([0x7654321076543210] * 256)
+            data = nbt.LongArray([word] * 256)
             if version < 2834:
                 row.update(Palette=palette, BlockStates=data)
             else:
@@ -97,10 +119,10 @@ def template(version, forest, gold, sets=False):
     return data, x, z
 
 
-def generate(world, version, side, sets=False):
+def generate(world, version, side, sets=False, vary=False):
     region = world / "region"
     region.mkdir(parents=True)
-    layouts = {(f, g): template(version, f, g, sets) for f in (True, False) for g in (True, False)}
+    layouts = {(f, g): template(version, f, g, sets, vary) for f in (True, False) for g in (True, False)}
     for rx in range(-(side // 2), side - side // 2):
         for rz in range(side):
             data = bytearray(8192)
@@ -122,8 +144,13 @@ def run_case(root, programs, case, query, side, threads, writer):
     files = {p: digest(p) for p in (world / "region").glob("*.mca")}
     assert len(files) == side * side
     start = -32 * (side // 2)
-    expected = {(x, z) for x in range(start, start + 32 * side, 2)
-                for z in range(32 * side) if query != BOTH or z % 4 == 1}
+    stride = 1 if query in (HAS_GOLD, NO_GOLD) else 2
+    rows = range(32 * side)
+    if query in (HAS_GOLD, BOTH):
+        rows = range(1, 32 * side, 4)
+    elif query == NO_GOLD:
+        rows = [z for z in rows if z % 4 != 1]
+    expected = {(x, z) for x in range(start, start + 32 * side, stride) for z in rows}
     samples = {key: [] for key in programs}
     orders = list(permutations(programs))
     for turn, order in enumerate([tuple(programs)] + orders * (6 // len(orders))):
@@ -160,7 +187,10 @@ def main():
     # Java 2.9 predates the concurrent selection merge fix in Querz/mcaselector#636.
     parser.add_argument("--threads", type=int, default=1, help="Processing threads per editor")
     parser.add_argument("--side", type=int, default=1, help="Regions along each axis")
-    parser.add_argument("--sets", action="store_true", help="Exercise 24-biome lists and merged numeric IDs")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--sets", action="store_true", help="Exercise 24-biome lists and merged numeric IDs")
+    mode.add_argument("--blocks", action="store_true", help="Check exact and combined block filters")
+    parser.add_argument("--vary-palettes", action="store_true", help="Rotate block order for every section")
     parser.add_argument("--csv", type=Path, help="Also run six timed rounds after warmup")
     parser.add_argument("--javafx", help="JavaFX module path")
     args = parser.parse_args()
@@ -182,11 +212,11 @@ def main():
         writer = csv.writer(out) if out else None
         if writer:
             writer.writerow(["case", "round", "position", "program", "chunks", "selected", "ms", "peak_mib"])
-        cases = SET_CASES if args.sets else CASES
+        cases = BLOCK_CASES if args.blocks else SET_CASES if args.sets else CASES
         for version in sorted({v for v, _ in cases.values()}):
             with TemporaryDirectory(prefix="mca-filter-") as temp:
                 root = Path(temp)
-                generate(root / "source", version, args.side, args.sets)
+                generate(root / "source", version, args.side, args.sets, args.vary_palettes)
                 for case, (target, query) in cases.items():
                     if version == target:
                         selected = rust if version >= 5116 or case == "set-exact" else programs
