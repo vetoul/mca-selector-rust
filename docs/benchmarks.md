@@ -8,6 +8,30 @@ The current `benchmark.ps1` passes both `-Threads` and `-WriteThreads` to each p
 
 Selection benchmarks use an empty application cache for each process by default. Add `-ReuseQueryCache` for repeated searches. Each program then keeps its own private cache across runs. Compare the first launch in `warmup.csv` with the later launches in `runs.csv`. Neither mode clears the Windows file cache.
 
+## Selecting and moving chunks
+
+These Windows CLI medians include startup. Each cell gives elapsed time and peak working set. The [Rust build](https://github.com/vetoul/mca-selector-rust/commit/c130ff15acc4ace7f9af5c282560d625e16c12e1) and Java used the same inputs, worker counts and one writer. We excluded one warm-up per program.
+
+| Workload | Rust | Java |
+| --- | ---: | ---: |
+| Search, 1 worker, Java 2.9 | 9,376.47 ms / 13.54 MiB | 32,429.93 ms / 745.60 MiB |
+| Search, 12 workers, Java 2.9 with the merge fix | 1,302.82 ms / 17.29 MiB | 5,986.85 ms / 930.03 MiB |
+| Shifted import, 4 workers, Java 2.9 | 69.94 ms / 7.38 MiB | 789.97 ms / 213.81 MiB |
+
+The search ran `InhabitedTime < 1200 AND Status = full` on 4,194,304 generated chunks. Each comparison used four alternating pairs, fresh application caches and a warm Windows file cache. Every included CSV matched all 419,428 expected coordinates. All 4,097 input files kept their hashes.
+
+We excluded the unmodified Java 2.9 results with 12 workers. Across five launches it missed 190 to 489 matching chunks per launch, always in whole regions. The second row uses a local Java 2.9 build with only the [merged callback fix](https://github.com/Querz/mcaselector/pull/636) applied. Both Java search configurations used JDK 24 with a 2 GiB heap limit.
+
+To repeat the first row, use the [generated scale64 world](testing.md#run-the-optional-windows-tests) and a new PowerShell session with JDK 24. Set `$jar` to the original 2.9 JAR and `$cli` to the Rust CLI. Replace `OUTPUT_DIRECTORY` with the folder printed by the [benchmark](https://github.com/vetoul/mca-selector-rust/blob/cfb6c8e081717c23458d01c1400432deb8abd9c7/scripts/benchmark.ps1).
+
+```powershell
+$env:JDK_JAVA_OPTIONS='-Xmx2g'
+./scripts/benchmark.ps1 -World target/scale64 -Jar $jar -Rust $cli -Threads 1 -WriteThreads 1 -Runs 4 -TimeoutSeconds 300 -Query 'InhabitedTime < 1200 AND Status = full'
+python scripts/verify_scale_benchmark.py OUTPUT_DIRECTORY
+```
+
+The [import test](https://github.com/vetoul/mca-selector-rust/blob/c130ff15acc4ace7f9af5c282560d625e16c12e1/scripts/benchmark_positions.py) moved 1,024 generated chunks containing 8,192 entities and 1,024 gateways one region east and one north. It checked timestamps and typed NBT outside the timed interval. Six timed runs per program used all launch orders with a previous Rust build. Java used a 1 GiB heap limit. Each run used a fresh destination.
+
 ## Verifying edited chunks
 
 The [current writer](https://github.com/vetoul/mca-selector-rust/commit/b7ad79ed11826e328ce2505f4232a0f24c87dd60) reads editable NBT directly into fastnbt values and unpacks aligned block indices a word at a time. The [previous build](https://github.com/vetoul/mca-selector-rust/commit/86305e5090b25216b2fdbf27430fadc312109c51) already updates existing numeric fields in place. Both check the result before saving.
