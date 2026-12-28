@@ -17,9 +17,9 @@ pub(crate) use list_types::{IndexEdit, ListEdit};
 #[path = "query_fields.rs"]
 mod query_fields;
 pub(crate) use query_fields::Fields;
-#[path = "block_names.rs"]
-mod block_names;
-pub(crate) use block_names::BlockNames;
+#[path = "section_names.rs"]
+mod section_names;
+pub(crate) use section_names::SectionNames;
 #[path = "byte_array_ref.rs"]
 mod byte_array_ref;
 pub(crate) use byte_array_ref::ByteArrayRef;

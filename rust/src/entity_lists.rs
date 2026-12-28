@@ -97,7 +97,7 @@ pub(crate) struct EntityLists {
 
 impl EntityLists {
     pub fn terrain(bytes: &[u8], names: bool) -> Result<Self> {
-        if !names && let Some(counts) = crate::nbt_wire::BlockNames::counts(bytes) {
+        if !names && let Some(counts) = crate::nbt_wire::SectionNames::counts(bytes) {
             return Ok(counts);
         }
         Self::read(bytes, names, true)

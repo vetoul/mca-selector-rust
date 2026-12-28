@@ -624,20 +624,24 @@ pub fn palette(root: &Value) -> Result<Option<Palette>> {
 
 /// Numeric columns store unsigned IDs in a byte. Later grids use signed
 /// 32-bit IDs and custom vertical ranges, with 64 cells per section.
+#[derive(Clone, Copy)]
 pub(crate) enum BiomeGrid<'a> {
     Columns(&'a [i8]),
     Cells(&'a [i32]),
+    // NBT integer arrays can start at any byte boundary. Compare the four
+    // bytes directly for a single ID and decode only distinct runs for sets.
+    Encoded(&'a [[u8; 4]]),
 }
 
 impl<'a> BiomeGrid<'a> {
+    pub(crate) fn valid_cells(count: usize) -> bool {
+        (64..=64 * 256).contains(&count) && count.is_multiple_of(64)
+    }
+
     pub fn read(value: &'a Value) -> Result<Self> {
         match value {
             Value::ByteArray(ids) if ids.len() == 256 => Ok(Self::Columns(ids)),
-            Value::IntArray(ids)
-                if (64..=64 * 256).contains(&ids.len()) && ids.len().is_multiple_of(64) =>
-            {
-                Ok(Self::Cells(ids))
-            }
+            Value::IntArray(ids) if Self::valid_cells(ids.len()) => Ok(Self::Cells(ids)),
             _ => bail!("invalid numeric biome array"),
         }
     }
@@ -654,6 +658,14 @@ impl<'a> BiomeGrid<'a> {
                     ids.iter().all(|&v| v == id as i8)
                 } else {
                     memchr::memchr(id, bytemuck::cast_slice(ids)).is_some()
+                }
+            }
+            Self::Encoded(ids) => {
+                let bytes = id.to_be_bytes();
+                if exact {
+                    ids.iter().all(|v| *v == bytes)
+                } else {
+                    ids.contains(&bytes)
                 }
             }
             Self::Cells(ids) => {
@@ -673,6 +685,7 @@ impl<'a> BiomeGrid<'a> {
                 .chunk_by(|a, b| a == b)
                 .map(|run| i32::from(run[0] as u8))
                 .collect(),
+            Self::Encoded(ids) => ids.iter().copied().map(i32::from_be_bytes).collect(),
             Self::Cells(ids) => ids.chunk_by(|a, b| a == b).map(|run| run[0]).collect(),
         }
     }

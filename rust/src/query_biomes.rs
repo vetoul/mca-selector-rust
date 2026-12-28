@@ -24,6 +24,7 @@ impl Ids {
         match grid {
             BiomeGrid::Columns(values) => Self::from_rows(values, |v| i32::from(v as u8)),
             BiomeGrid::Cells(values) => Self::from_rows(values, |v| v),
+            BiomeGrid::Encoded(values) => Self::from_rows(values, i32::from_be_bytes),
         }
     }
 
@@ -119,8 +120,8 @@ impl Filter {
     }
 
     pub(super) fn matches(&self, op: Op, r: &Record<'_>) -> bool {
-        if let Some(found) = &r.legacy_biomes {
-            return self.numeric(op, found, matches!(r.grid(), Some(Value::ByteArray(_))));
+        if let Some((found, columns)) = &r.legacy_biomes {
+            return self.numeric(op, found, *columns);
         }
         let wanted = &self.names;
         if matches!(op, Op::All | Op::Any | Op::None)
@@ -230,12 +231,17 @@ fn numeric_sets_preserve_signed_ids_aliases_and_incomplete_matches() {
         let filter = Filter::new(input.split(',').map(str::to_owned).collect());
         for op in [Op::Eq, Op::Ne, Op::All, Op::None, Op::Any] {
             for data in &cases {
-                let grid = || BiomeGrid::read(data).unwrap();
-                assert_eq!(
-                    filter.reference(op, grid()),
-                    filter.evaluate(op, grid()),
-                    "{op:?} {input}"
-                );
+                let grid = BiomeGrid::read(data).unwrap();
+                let expected = filter.reference(op, grid);
+                assert_eq!(expected, filter.evaluate(op, grid), "{op:?} {input}");
+                if let BiomeGrid::Cells(ids) = grid {
+                    let bytes: Vec<_> = ids.iter().copied().map(i32::to_be_bytes).collect();
+                    assert_eq!(
+                        expected,
+                        filter.evaluate(op, BiomeGrid::Encoded(&bytes)),
+                        "encoded {op:?} {input}"
+                    );
+                }
             }
         }
     }

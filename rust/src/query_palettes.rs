@@ -107,11 +107,25 @@ pub(super) enum Lists {
     Names,
 }
 
+pub(super) enum Grid<'a> {
+    Borrowed(legacy::BiomeGrid<'a>),
+    Decoded(Value),
+}
+
+impl Grid<'_> {
+    pub(super) fn view(&self) -> anyhow::Result<legacy::BiomeGrid<'_>> {
+        match self {
+            Self::Borrowed(grid) => Ok(*grid),
+            Self::Decoded(value) => legacy::BiomeGrid::read(value),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Palettes<'a> {
     pub version: i64,
     pending: bool,
-    pub grid: Option<Value>,
+    pub grid: Option<Grid<'a>>,
     pub lists: Option<EntityLists>,
     pub blocks: Vec<Name<'a>>,
     pub biomes: Vec<Name<'a>>,
@@ -122,13 +136,19 @@ impl<'a> Palettes<'a> {
     // An unsupported or malformed projection falls back to the full
     // decoder so invalid arrays still report the original chunk error.
     pub fn read(bytes: &'a [u8], projection: Projection<'_>, lists: Lists) -> Option<Self> {
-        if matches!(projection, Projection::Blocks | Projection::Single { .. })
-            && lists != Lists::Names
-            && let Some(raw) = crate::nbt_wire::BlockNames::read(bytes)
+        use crate::nbt_wire::SectionNames;
+        if lists != Lists::Names
+            && let Some(raw) = match projection {
+                Projection::Blocks | Projection::Single { .. } => SectionNames::blocks(bytes),
+                Projection::Biomes => SectionNames::biomes(bytes),
+                Projection::Full => SectionNames::both(bytes),
+            }
         {
             return Some(Self {
                 version: raw.version,
                 blocks: raw.blocks,
+                biomes: raw.biomes,
+                grid: raw.grid.map(Grid::Borrowed),
                 lists: (lists == Lists::Counts).then_some(raw.lists),
                 ..Self::default()
             });
@@ -242,7 +262,7 @@ impl<'a> Palettes<'a> {
         if matches!(&body.grid, Some(Value::IntArray(ids)) if ids.is_empty()) {
             return None;
         }
-        self.grid = body.grid;
+        self.grid = body.grid.map(Grid::Decoded);
         self.lists =
             collect(body.entities, body.blocks, proto).map(|lists| lists.for_terrain(self.version));
         Some(body.sections.unwrap_or_default())
@@ -261,6 +281,64 @@ mod tests {
     use super::super::Query;
     use super::*;
     use fastnbt::{ByteArray, nbt};
+
+    #[test]
+    fn combined_projection_matches_serde_regardless_of_storage_order() -> anyhow::Result<()> {
+        use crate::nbt_wire::SectionNames;
+        let ordinary = nbt!({"palette":["minecraft:forest","minecraft:river"]});
+        let pending = nbt!({"palette":["minecraft:plains","pack:🌳"]});
+        let a = nbt!({"biomes":ordinary.clone(),"noise_biomes":pending.clone(),
+            "block_states":{"palette":[{"id":"minecraft:hay_block"}]}});
+        let b = nbt!({"biomes":ordinary,"Palette":[{"Name":"minecraft:stone"}]});
+        let c = nbt!({"noise_biomes":pending});
+        for (version, status) in [
+            (2837, "full"),
+            (3465, "minecraft:full"),
+            (5115, "noise_biomes"),
+            (5141, "noise_biomes"),
+        ] {
+            for _ in 0..16 {
+                let body = nbt!({"sections":[a.clone(),b.clone(),c.clone(),a.clone()],
+                    "status":status,"block_entities":[{},{}],"Entities":[{}]});
+                let data = if version == 2837 {
+                    fastnbt::to_bytes(&nbt!({"Level":body,"DataVersion":version,"entities":[{}]}))?
+                } else {
+                    let Value::Compound(mut body) = body else {
+                        unreachable!()
+                    };
+                    body.insert("DataVersion".into(), Value::Int(version));
+                    fastnbt::to_bytes(&body)?
+                };
+                assert!(SectionNames::both(&data).is_some());
+                for projection in [Projection::Biomes, Projection::Full] {
+                    let actual = Palettes::read(&data, projection, Lists::Counts).unwrap();
+                    let expected =
+                        Palettes::decode_palettes(&data, projection, Lists::Counts).unwrap();
+                    assert_eq!(actual.version, expected.version);
+                    assert!(
+                        actual
+                            .biomes
+                            .iter()
+                            .map(Name::as_str)
+                            .eq(expected.biomes.iter().map(Name::as_str))
+                    );
+                    assert!(
+                        actual
+                            .blocks
+                            .iter()
+                            .map(Name::as_str)
+                            .eq(expected.blocks.iter().map(Name::as_str))
+                    );
+                    let (a, b) = (actual.lists.unwrap(), expected.lists.unwrap());
+                    assert_eq!(
+                        (a.entities, a.blocks, a.proto),
+                        (b.entities, b.blocks, b.proto)
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn only_standalone_membership_queries_can_use_a_partial_palette() -> anyhow::Result<()> {
@@ -372,10 +450,13 @@ mod tests {
             let mut file = Reader::open(&world.layers.region, pos)?;
             for slot in mask.indices() {
                 file.decode(slot, &mut buf, &mut nbt)?;
-                if let Some(grid) = Palettes::read(&nbt, Projection::Biomes, Lists::Skip)
-                    .unwrap()
-                    .grid
-                {
+                let direct = Palettes::read(&nbt, Projection::Biomes, Lists::Skip).unwrap();
+                let decoded =
+                    Palettes::decode_palettes(&nbt, Projection::Biomes, Lists::Skip).unwrap();
+                assert_eq!(direct.grid.is_some(), decoded.grid.is_some());
+                if let Some(Grid::Decoded(grid)) = decoded.grid {
+                    let view = direct.grid.as_ref().unwrap().view()?;
+                    assert_eq!(view.distinct(), legacy::BiomeGrid::read(&grid)?.distinct());
                     grids.push(grid);
                 }
             }

@@ -536,7 +536,7 @@ struct Record<'a> {
     references: HashSet<String>,
     starts: Vec<String>,
     legacy_blocks: Option<crate::legacy::Palette>,
-    legacy_biomes: Option<biomes::Ids>,
+    legacy_biomes: Option<(biomes::Ids, bool)>,
     world: ScanWorld<'a>,
 }
 impl<'a> Record<'a> {
@@ -564,9 +564,9 @@ impl<'a> Record<'a> {
     fn body(&self) -> Option<&Value> {
         self.root.as_deref().map(|r| get(r, "Level").unwrap_or(r))
     }
-    fn grid(&self) -> Option<&Value> {
+    fn grid(&self) -> Option<Result<crate::legacy::BiomeGrid<'_>>> {
         if let Some(p) = &self.palettes {
-            return p.grid.as_ref();
+            return Some(p.grid.as_ref()?.view());
         }
         let Value::Compound(body) = self.body()? else {
             return None;
@@ -580,7 +580,7 @@ impl<'a> Record<'a> {
                 return None;
             }
         }
-        Some(grid)
+        Some(crate::legacy::BiomeGrid::read(grid))
     }
     fn live_source(&self) -> LiveSource {
         let version = self
@@ -954,16 +954,16 @@ impl Expr {
 impl Query {
     fn test_record(&self, mut rec: Record<'_>) -> Result<bool> {
         if self.needs.biomes
-            && let Some(value) = rec.grid()
+            && let Some(grid) = rec.grid()
         {
-            let grid = crate::legacy::BiomeGrid::read(value)
-                .with_context(|| format!("Biomes in chunk {},{}", rec.x, rec.z))?;
+            let grid = grid.with_context(|| format!("Biomes in chunk {},{}", rec.x, rec.z))?;
             if let Expr::Test(_, Test::Biomes(op, filter)) = &self.expr
                 && let Some(hit) = filter.direct(*op, &grid)
             {
                 return Ok(hit);
             }
-            rec.legacy_biomes = Some(biomes::Ids::read(grid));
+            let columns = matches!(grid, crate::legacy::BiomeGrid::Columns(_));
+            rec.legacy_biomes = Some((biomes::Ids::read(grid), columns));
         }
         self.expr
             .evaluate(&rec, Phase::Full)?

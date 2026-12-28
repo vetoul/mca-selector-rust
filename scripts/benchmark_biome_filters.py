@@ -1,0 +1,166 @@
+"""Compare biome and combined filters on identical synthetic region files.
+
+All selections are checked against the fixture coordinates. Only temporary
+copies are read by the editors. Rust-only checks cover pending biome upgrades.
+"""
+import argparse
+from contextlib import nullcontext
+import csv
+import io
+from itertools import permutations
+from pathlib import Path
+from statistics import median
+import struct
+from tempfile import TemporaryDirectory
+import zlib
+
+import nbtlib as nbt
+
+from benchmark_import import digest, java_runtime
+from benchmark_layer_edits import timed
+from validate_layer_filters import coordinates
+from verify_optional import JAVA_SHA256
+
+
+BIOME = "Biome contains forest"
+BOTH = BIOME + ' AND Palette contains "gold_block"'
+CASES = {"columns": (1343, BIOME), "cells": (2730, BIOME), "names": (3465, BIOME),
+         "combined": (3465, BOTH), "pending": (5141, BOTH)}
+
+
+def biome(name):
+    return nbt.Compound(palette=nbt.List([nbt.String("minecraft:" + name)]))
+
+
+def template(version, forest, gold):
+    """Save the decisive names near the end and status after sections."""
+    rows = nbt.List[nbt.Compound]()
+    for y in range(-4 if version >= 2834 else 0, 20 if version >= 2834 else 16):
+        row = nbt.Compound(Y=nbt.Byte(y))
+        if version < 1451:
+            row.update(Blocks=nbt.ByteArray([1] * 4096), Data=nbt.ByteArray([0] * 2048))
+        else:
+            ids = ["stone", "dirt", "gravel", "cobblestone", "air", "sand", "bedrock",
+                   "gold_block" if gold and y == 14 else "coal_ore"]
+            names = [nbt.String("minecraft:" + name) for name in ids]
+            palette = nbt.List(names if version >= 5009 else [nbt.Compound(Name=s) for s in names])
+            data = nbt.LongArray([0x7654321076543210] * 256)
+            if version < 2834:
+                row.update(Palette=palette, BlockStates=data)
+            else:
+                row["block_states"] = nbt.Compound(palette=palette, data=data)
+                chosen = biome("forest" if forest and y == 13 else "plains")
+                if version >= 5116:
+                    row["noise_biomes"] = chosen
+                    row["biomes"] = biome("desert" if forest else "forest")
+                else:
+                    row["biomes"] = chosen
+        rows.append(row)
+    body = nbt.Compound(xPos=nbt.Int(0), zPos=nbt.Int(0))
+    if version < 2834:
+        values = [1] * (256 if version < 1451 else 1024)
+        values[-1] = 4 if forest else 1
+        body.update(Sections=rows, Status=nbt.String("full"),
+                    Biomes=nbt.ByteArray(values) if version < 1451 else nbt.IntArray(values))
+        body = nbt.Compound(Level=body)
+    else:
+        body.update(sections=rows, yPos=nbt.Int(-4))
+        if version >= 5116:
+            body["status"] = nbt.String("minecraft:noise_biomes")
+        else:
+            body["Status"] = nbt.String("minecraft:full")
+    body["DataVersion"] = nbt.Int(version)
+    stream = io.BytesIO()
+    nbt.File(body).write(stream)
+    data = bytearray(stream.getvalue())
+    fields = b"\x03\x00\x04xPos", b"\x03\x00\x04zPos"
+    assert all(data.count(key) == 1 for key in fields)
+    x, z = (data.index(key) + len(key) for key in fields)
+    return data, x, z
+
+
+def generate(world, version, side):
+    region = world / "region"
+    region.mkdir(parents=True)
+    layouts = {(f, g): template(version, f, g) for f in (True, False) for g in (True, False)}
+    for rx in range(-(side // 2), side - side // 2):
+        for rz in range(side):
+            data = bytearray(8192)
+            for slot in range(1024):
+                x, z = rx * 32 + slot % 32, rz * 32 + slot // 32
+                raw, px, pz = layouts[x % 2 == 0, z % 4 == 1]
+                struct.pack_into(">i", raw, px, x)
+                struct.pack_into(">i", raw, pz, z)
+                payload = b"\x02" + zlib.compress(raw, level=1)
+                assert len(payload) + 4 <= 4096
+                struct.pack_into(">I", data, slot * 4, (slot + 2) * 256 + 1)
+                struct.pack_into(">I", data, 4096 + slot * 4, 1700000000)
+                data.extend((struct.pack(">I", len(payload)) + payload).ljust(4096, b"\0"))
+            (region / f"r.{rx}.{rz}.mca").write_bytes(data)
+
+
+def run_case(root, programs, case, query, side, writer):
+    world = root / "source"
+    files = {p: digest(p) for p in (world / "region").glob("*.mca")}
+    assert len(files) == side * side
+    start = -32 * (side // 2)
+    expected = {(x, z) for x in range(start, start + 32 * side, 2)
+                for z in range(32 * side) if query == BIOME or z % 4 == 1}
+    samples = {key: [] for key in programs}
+    orders = list(permutations(programs))
+    for turn, order in enumerate([tuple(programs)] + orders * (6 // len(orders))):
+        for position, name in enumerate(order):
+            output = root / f"{case}-{turn}-{name}.csv"
+            command = [*programs[name], "-m", "select", "-w", world, "-q", query,
+                       "--process-threads", "4", "--write-threads", "1", "-o", output]
+            ms, peak = timed(command, root)
+            assert output.is_file(), (case, name, "missing selection", query)
+            selected = coordinates(output)
+            assert selected == expected, (case, name, len(selected), len(expected))
+            if turn:
+                samples[name].append(ms)
+                writer.writerow([case, turn, position, name, len(files) * 1024,
+                                 len(selected), round(ms, 3), peak])
+        if not writer:
+            break
+    assert files == {p: digest(p) for p in (world / "region").glob("*.mca")}
+    print(f"{case}, {len(expected)} selected, all coordinates and inputs verified")
+    if writer:
+        for name, times in samples.items():
+            print(f"  {name} median {median(times):.2f} ms")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("previous", type=Path)
+    parser.add_argument("cli", type=Path)
+    parser.add_argument("jar", type=Path)
+    parser.add_argument("--side", type=int, default=1, help="Regions along each axis")
+    parser.add_argument("--csv", type=Path, help="Also run six timed rounds after warmup")
+    parser.add_argument("--javafx", help="JavaFX module path")
+    args = parser.parse_args()
+    if not __debug__ or not 1 <= args.side <= 32:
+        parser.error("Enable assertions and choose a side between 1 and 32")
+    if digest(args.jar).hex() != JAVA_SHA256:
+        parser.error("Expected the pinned Java 2.9 JAR")
+    rust = {"previous": [args.previous.resolve(strict=True)], "rust": [args.cli.resolve(strict=True)]}
+    java = [java_runtime(), "-Djava.awt.headless=true", "-XX:ActiveProcessorCount=4", "-Xmx1g"]
+    if args.javafx:
+        java.extend(["--module-path", args.javafx, "--add-modules", "javafx.controls,javafx.swing"])
+    java.extend(["-jar", args.jar.resolve()])
+    with args.csv.open("x", newline="") if args.csv else nullcontext() as out:
+        writer = csv.writer(out) if out else None
+        if writer:
+            writer.writerow(["case", "round", "position", "program", "chunks", "selected", "ms", "peak_mib"])
+        for version in sorted({v for v, _ in CASES.values()}):
+            with TemporaryDirectory(prefix="mca-filter-") as temp:
+                root = Path(temp)
+                generate(root / "source", version, args.side)
+                for case, (target, query) in CASES.items():
+                    if version == target:
+                        programs = rust if version >= 5116 else {**rust, "java": java}
+                        run_case(root, programs, case, query, args.side, writer)
+
+
+if __name__ == "__main__":
+    main()
