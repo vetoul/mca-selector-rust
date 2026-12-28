@@ -51,6 +51,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::Mutex,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -232,9 +233,10 @@ impl Tiles {
         }
         // Establish WAL before multiple workers connect to a fresh database.
         let first = Self::open_world(world, db, display)?;
+        let writes = Mutex::new(());
         let render = |cache: &Self, region| -> Result<()> {
             progress.check()?;
-            cache.tile(region)?;
+            cache.tile_at(region, 1, None, Some(&writes), || progress.cancelled())?;
             progress.prepared();
             Ok(())
         };
@@ -307,7 +309,7 @@ impl Tiles {
         mut preview: Option<&mut Preview<'_>>,
     ) -> Result<Rendered> {
         let progress = preview.as_ref().map(|p| &p.session.progress);
-        let mut pixels = self.tile_at(r, stride, preview.as_deref_mut(), || {
+        let mut pixels = self.tile_at(r, stride, preview.as_deref_mut(), None, || {
             progress.is_some_and(Progress::cancelled)
         })?;
         let values = if let Some(overlay) = overlay {
@@ -354,9 +356,12 @@ impl Tiles {
         scale: PngScale,
         overlay: Option<&Overlay>,
         progress: &WriteProgress,
+        writes: &Mutex<()>,
     ) -> Result<Vec<u8>> {
         progress.check()?;
-        let mut pixels = self.tile_at(r, scale.blocks(), None, || progress.cancelled())?;
+        let mut pixels = self.tile_at(r, scale.blocks(), None, Some(writes), || {
+            progress.cancelled()
+        })?;
         progress.check()?;
         if let Some(overlay) = overlay {
             let samples = overlay.export_samples(mask, scale.blocks());
@@ -378,13 +383,14 @@ impl Tiles {
     }
 
     pub fn tile(&self, r: Region) -> Result<Vec<u8>> {
-        self.tile_at(r, 1, None, || false)
+        self.tile_at(r, 1, None, None, || false)
     }
     fn tile_at(
         &self,
         r: Region,
         stride: usize,
         mut preview: Option<&mut Preview<'_>>,
+        writes: Option<&Mutex<()>>,
         cancelled: impl Fn() -> bool,
     ) -> Result<Vec<u8>> {
         ensure!(
@@ -470,7 +476,7 @@ impl Tiles {
                 &mut stamp,
                 &[stride],
                 preview.as_deref_mut(),
-                cancelled,
+                &cancelled,
             )?
             .remove(0)
         };
@@ -492,10 +498,17 @@ impl Tiles {
             }
             p.stamp = Some(stamp.clone());
         }
+        let packed = lz4_flex::block::compress(&pixels);
+        // SQLite has one WAL writer. A batch shares this lock so sibling
+        // connections wake on release instead of sleeping in SQLite's
+        // busy handler. Keep decoding, compression and cache hits parallel.
+        let _writer = writes.map(|lock| lock.lock().unwrap_or_else(|err| err.into_inner()));
+        if writes.is_some() {
+            ensure!(!cancelled(), "Export cancelled");
+        }
         if let (Some(layout), Some(check)) = (&self.layout, check) {
             let _ = layout.save_tile(&self.db, check);
         }
-        let packed = lz4_flex::block::compress(&pixels);
         if coarse {
             // The insertion trigger expires old row IDs with one index
             // range scan. Replacing a key gives the new data a fresh ID.
@@ -643,6 +656,45 @@ mod tests {
     use std::cell::Cell;
 
     #[test]
+    fn cancelled_batch_does_not_publish_after_waiting_for_the_writer() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("world");
+        crate::fixture::generate(&root, 1, false)?;
+        let db = tmp.path().join("tiles.sqlite");
+        let first = Tiles::open(&root, &db, Display::default())?;
+        let second = Tiles::open(&root, &db, Display::default())?;
+        let region = Region(0, 0);
+        let writes = Mutex::new(());
+
+        // Simulate cancellation at the moment this worker gets the write
+        // slot. No sleeps or assumptions about how often the decoder polls.
+        let result = first.tile_at(region, 1, None, Some(&writes), || {
+            matches!(writes.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+        });
+        assert_eq!(result.unwrap_err().to_string(), "Export cancelled");
+        let count = |table: &str| {
+            second
+                .db
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                    row.get::<_, i64>(0)
+                })
+        };
+        assert_eq!(count("tiles")?, 0);
+        if first.layout.is_some() {
+            assert_eq!(count("coordinate_checks")?, 0);
+        }
+
+        let pixels = second.tile_at(region, 1, None, Some(&writes), || false)?;
+        assert_eq!(count("tiles")?, 1);
+        let cached = first.tile_at(region, 1, None, Some(&writes), || {
+            assert!(writes.try_lock().is_ok(), "cache hit waited for a writer");
+            false
+        })?;
+        assert_eq!(cached, pixels);
+        Ok(())
+    }
+
+    #[test]
     fn interrupted_stream_is_neither_cached_nor_reported_as_corrupt() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let root = tmp.path().join("world");
@@ -680,7 +732,7 @@ mod tests {
                 recording: None,
             };
             // Stop after the first readable chunk and part of the streaming pass.
-            let result = tiles.tile_at(region, stride, Some(&mut preview), || {
+            let result = tiles.tile_at(region, stride, Some(&mut preview), None, || {
                 polls.set(polls.get() + 1);
                 polls.get() >= 100
             });

@@ -12,6 +12,7 @@ use std::{
     collections::BTreeMap,
     io::{Read, Seek, Write},
     path::Path,
+    sync::Mutex,
 };
 
 const STRIP_BYTES: usize = 16 * 1024 * 1024;
@@ -181,6 +182,7 @@ impl Layout {
         let mut pixels = vec![0; strip_rows * row_bytes];
         let mut top = self.bounds.top;
         let bottom = top + self.bounds.height as i32;
+        let writes = Mutex::new(());
         progress.layer("PNG", height)?;
         while top < bottom {
             progress.check()?;
@@ -201,7 +203,7 @@ impl Layout {
                     .par_iter_mut()
                     .zip(batch.par_iter())
                     .map(|(tiles, (r, mask))| {
-                        tiles.export_tile(*r, mask, self.scale, overlay, progress)
+                        tiles.export_tile(*r, mask, self.scale, overlay, progress, &writes)
                     })
                     .collect::<Result<Vec<_>>>()?;
                 for (i, ((r, mask), tile)) in batch.iter().zip(images).enumerate() {
