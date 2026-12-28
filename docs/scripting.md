@@ -92,7 +92,7 @@ Use this option only for a jar and scripts you have reviewed and trust. **They r
 
 The desktop and CLI use the native engine by default. To run existing standalone Groovy programs with imports, shared fields and lifecycle hooks, supply a local [MCA Selector 2.9 jar](https://github.com/Querz/mcaselector/releases/tag/2.9) and Java 21 or newer via `JAVA_HOME` or `PATH`. This option uses the jar's [Apache Groovy](https://groovy-lang.org/) runtime and Querz chunk API. The ZIP does not include Java or the jar.
 
-Some builds include a [precompiled adapter](development.md#optional-groovy-precompilation) to reduce startup time. Each worker writes this one class to a fresh temporary folder and removes the folder on exit. The adapter receives the script and chunk data in memory. If the folder cannot be used, Java compiles the same adapter from source at startup.
+Some builds include a [precompiled adapter](development.md#optional-groovy-precompilation) to reduce startup time. Each worker writes its two adapter classes to a fresh temporary folder and removes the folder on exit. The adapter receives the script and chunk data in memory. If the folder cannot be used, Java compiles the same adapter from source at startup.
 
 ### Desktop commands
 
@@ -168,7 +168,9 @@ With **Script files**, `GLOBAL.getRecentFilterScripts()`, `getRecentChangeScript
 
 With **World folders**, `GLOBAL.getRecentWorlds()` returns Java `RecentWorld` entries. Each stores the terrain directory’s parent in `recentWorld()` and the folders known at open time in `dimensionDirectories()`. Even an offline save retains its original list. The most recent entry wins when two opens point to the same terrain folder. The list excludes older entries until you reopen them, along with directory lists that cannot be encoded as Unicode or exceed 1 MiB of JSON. Clearing world history invalidates results and approvals that use it.
 
-Each preset is a Java overlay. `isActive()` reports whether it participates in keyboard rotation. Block lists retain modded identifiers and paths use Java’s path parser. `getRawMin()` and `getRawMax()` return decimal values in the metric’s units. For a bound outside Java’s signed 32-bit range, the corresponding `min()` or `max()` returns `null` and `isValid()` is false. A script can change its own list without changing the editor. Editing the list in the desktop stops a live Groovy map and invalidates earlier totals.
+Each preset is a Java overlay. `isActive()` reports whether it participates in keyboard rotation. Block lists retain modded identifiers. Saved Path overlays use the [same field and index rules as the map](cli.md#tile-cache-and-image-export). `getRawMin()` and `getRawMax()` return decimal values in the metric’s units. For a bound outside Java’s signed 32-bit range, the corresponding `min()` or `max()` returns `null` and `isValid()` is false. A script can change its own list without changing the editor. Editing the list in the desktop stops a live Groovy map and invalidates earlier totals.
+
+Call `preset.parseValue(data)` to read a saved Path overlay as a Java `int`. Missing fields and out-of-range indices return zero. For example, `region/sections/[0]/Y` reads the first section’s Y coordinate even with the Java 2.9 JAR. One-character names, numeric arrays and escaped field names work in saved paths. Replacing the path from within a script with `setMultiValuesString` uses the JAR’s parser for the new text.
 
 The dimension list follows Java 2.9’s grouping. Modern Overworld, Nether and End folders come first, then custom dimensions in the editor’s order, then the legacy world root, `DIM-1`, `DIM1` and numbered mod folders such as `DIM7`. Use `WORLD.getWorldDirs()` for the active dimension’s resolved layers. Opening a dimension by itself keeps the list scoped to that folder. CLI scripts see `null` for the list.
 

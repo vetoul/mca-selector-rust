@@ -314,6 +314,111 @@ fn a_groovy_total_belongs_to_one_script_selection_and_world(cx: &mut TestAppCont
 
 #[test]
 #[ignore = "requires a trusted local MCA Selector 2.9 JAR and Java"]
+fn trusted_path_presets_match_the_map() -> Result<()> {
+    use fastnbt::nbt;
+    use mca_selector::region::{Writer, encode};
+
+    let jar = PathBuf::from(
+        std::env::var_os("MCA_SELECTOR_REFERENCE_JAR").context("Specify the trusted 2.9 JAR")?,
+    );
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("Generated");
+    let mut originals = Vec::new();
+    for (layer, data) in [
+        (
+            "region",
+            nbt!({"DataVersion":3465, "xPos":0, "zPos":0,
+            "sections":[{"Y":-3i8}], "coords":[I;6,7,8], "key.size":9, "[1]":10}),
+        ),
+        (
+            "poi",
+            nbt!({"DataVersion":3465, "Sections":{"0":{"Records":[{"pos":[I;1,17,3]}]}}}),
+        ),
+        (
+            "entities",
+            nbt!({"DataVersion":3465, "Position":[I;0,0], "雪":27, "a/b":32}),
+        ),
+    ] {
+        std::fs::create_dir_all(root.join(layer))?;
+        let path = root.join(layer).join("r.0.0.mca");
+        let mut writer = Writer::create(&path)?;
+        writer.push(0, 1, &encode(&fastnbt::to_bytes(&data)?)?)?;
+        writer.finish()?;
+        originals.push((std::fs::read(&path)?, path));
+    }
+    let mut map = Settings::default();
+    let mut expected = Vec::new();
+    for (path, number) in [
+        ("region/sections/[0]/Y", -3),
+        ("entities/雪", 27),
+        ("poi/Sections/0/Records.size", 1),
+        ("poi/Sections/0/Records/[0]/pos/[1]", 17),
+        ("region/coords/[1]", 7),
+        ("region/sections/[7]/Y", 0),
+        ("region/sections/0/Y", 0),
+        ("region/coords.size", 3),
+        (r"region/key\.size", 9),
+        (r"region/\[1]", 10),
+        (r"entities/a\/b", 32),
+    ] {
+        map.install(Overlay::preset(Metric::Path), path.into());
+        map.remember()?;
+        let values = map
+            .overlay
+            .read(&root, mca_selector::selection::Region(0, 0))?;
+        assert_eq!(values[0], number, "{path}");
+        expected.push(number);
+    }
+    let view = ScriptView {
+        desktop: Some(map.script_settings(
+            Grid {
+                chunks: false,
+                regions: false,
+            },
+            "en_GB",
+            None,
+            2,
+            Limits::default(),
+            false,
+        )),
+        terrain: Display::default(),
+    };
+    let program = r"
+        import net.querz.mcaselector.io.mca.ChunkData
+        def presets = net.querz.mcaselector.config.ConfigProvider.OVERLAY.getOverlays()
+        get = { ChunkData data ->
+            def actual = presets.collect { it.parseValue(data) }
+            assert actual == EXPECTED
+            assert presets[0].multiValues().toList() == ['region', 'sections', '[0]', 'Y']
+            assert presets[1].multiValues().toList() == ['entities', '雪']
+            assert presets[2].multiValues().toList() == ['poi','Sections','0','Records.size']
+            assert presets[10].multiValues().toList() == ['entities', 'a/b']
+            return actual.sum()
+        }
+    "
+    .replace("EXPECTED", &format!("{expected:?}"));
+    let mut selected = Selection::default();
+    selected.set(0, 0, true);
+    let stats = Overlay::trusted_statistics(
+        &jar,
+        &program,
+        &World::open(&root)?,
+        &selected,
+        view,
+        &Default::default(),
+    )?;
+    assert_eq!(
+        stats.sum,
+        expected.into_iter().map(i128::from).sum::<i128>()
+    );
+    for (original, path) in originals {
+        assert_eq!(std::fs::read(path)?, original);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a trusted local MCA Selector 2.9 JAR and Java"]
 fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
     let jar = PathBuf::from(
         std::env::var_os("MCA_SELECTOR_REFERENCE_JAR").context("Specify the trusted 2.9 JAR")?,

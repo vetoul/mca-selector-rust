@@ -8,7 +8,8 @@ mod block_count;
 
 // A POI section key such as "1" is a compound field. Only "[1]"
 // indexes a list or numeric array. Keep this distinction in both readers.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, serde::Serialize)]
+#[serde(untagged)]
 pub(crate) enum PathStep {
     Field(String),
     Index(usize),
@@ -59,17 +60,39 @@ fn path_steps(path: &str) -> Result<(Vec<PathStep>, bool)> {
     Ok((steps, size))
 }
 
+// The bridge needs the same field/index distinction as the native reader.
+// The outer keys follow PathOverlay's JSON format.
+#[derive(Debug, PartialEq, serde::Serialize)]
+pub(crate) struct NbtPath {
+    #[serde(rename = "root")]
+    layer: String,
+    #[serde(rename = "path")]
+    steps: Vec<PathStep>,
+    size: bool,
+}
+
+impl NbtPath {
+    pub(crate) fn parse(input: &str) -> Result<Self> {
+        let (layer, tail) = input
+            .split_once('/')
+            .context("use layer/path, for example region/sections.size")?;
+        ensure!(LAYERS.contains(&layer), "expected region, entities or poi");
+        let (steps, size) = path_steps(tail)?;
+        Ok(Self {
+            layer: layer.to_owned(),
+            steps,
+            size,
+        })
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) enum Data {
     Blocks(HashSet<String>),
     Script(Box<crate::script::Program>),
     Trusted(Box<crate::groovy::Groovy>),
     Map(crate::overlay::live::Reader),
-    Path {
-        layer: String,
-        steps: Vec<PathStep>,
-        size: bool,
-    },
+    Path(NbtPath),
 }
 
 impl Data {
@@ -82,18 +105,7 @@ impl Data {
             Metric::Script => Ok(Self::Script(Box::new(crate::script::Program::compile(
                 input,
             )?))),
-            Metric::Path => {
-                let (layer, tail) = input
-                    .split_once('/')
-                    .context("use layer/path, for example region/sections.size")?;
-                ensure!(LAYERS.contains(&layer), "expected region, entities or poi");
-                let (steps, size) = path_steps(tail)?;
-                Ok(Self::Path {
-                    layer: layer.to_owned(),
-                    steps,
-                    size,
-                })
-            }
+            Metric::Path => Ok(Self::Path(NbtPath::parse(input)?)),
             _ => bail!("{} takes no overlay data", metric.name()),
         }
     }
@@ -108,7 +120,7 @@ impl Data {
             Self::Trusted(program) => return program.scan(root, r, scope, false),
             Self::Map(reader) => return reader.read(root, r, scope),
             Self::Script(program) => return program.overlay_layers(root, r, scope),
-            Self::Path { layer, .. } => (layer.as_str(), None),
+            Self::Path(path) => (path.layer.as_str(), None),
         };
         let dir = root.dir(layer);
         let mut values = Box::new([0; 1024]);
@@ -122,8 +134,8 @@ impl Data {
             let (_, bytes) = reader.decode_view(i, &mut buf, &mut bytes)?;
             values[i] = match (self, &mut counter) {
                 (_, Some(counter)) => counter.count(bytes)?,
-                (Self::Path { steps, size, .. }, None) => {
-                    crate::nbt_wire::overlay_number(bytes, steps, *size)
+                (Self::Path(path), None) => {
+                    crate::nbt_wire::overlay_number(bytes, &path.steps, path.size)
                         .with_context(|| format!("invalid NBT in {layer}/{} slot {i}", r.name()))?
                 }
                 _ => unreachable!(),

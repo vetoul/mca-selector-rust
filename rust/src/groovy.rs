@@ -367,25 +367,27 @@ impl Interrupt {
 }
 
 // Both launch modes run the same adapter. A normal build lets Groovy
-// compile it in the JVM. Release builders can embed one Java 21 class.
+// compile it in the JVM. Release builders can embed the Java 21 classes.
+type Classes = [&'static [u8]; 2];
 #[cfg(precompiled_groovy)]
-const BRIDGE: Option<&[u8]> = Some(include_bytes!(concat!(
-    env!("OUT_DIR"),
-    "/McaSelectorBridge.class"
-)));
+const BRIDGE: Option<Classes> = Some([
+    include_bytes!(concat!(env!("OUT_DIR"), "/McaSelectorBridge.class")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/McaSelectorPath.class")),
+]);
 #[cfg(not(precompiled_groovy))]
-const BRIDGE: Option<&[u8]> = None;
+const BRIDGE: Option<Classes> = None;
 
-fn adapter(cmd: &mut Command, jar: &Path, compiled: Option<&[u8]>) -> Option<tempfile::TempDir> {
+fn adapter(cmd: &mut Command, jar: &Path, compiled: Option<Classes>) -> Option<tempfile::TempDir> {
     // The JVM loads classes by name. Use a fresh directory per operation
     // and keep it alive until the worker exits. Never stage user code or
     // world data here. A full or unsuitable temp volume can use source mode.
-    if let Some(bytes) = compiled
+    if let Some([bridge, path]) = compiled
         && let Ok(dir) = tempfile::Builder::new().prefix("mca-bridge-").tempdir()
         && dir.path().is_absolute()
         && env::split_paths(dir.path()).eq([dir.path()])
         && let Ok(paths) = env::join_paths([dir.path(), jar])
-        && std::fs::write(dir.path().join("McaSelectorBridge.class"), bytes).is_ok()
+        && std::fs::write(dir.path().join("McaSelectorBridge.class"), bridge).is_ok()
+        && std::fs::write(dir.path().join("McaSelectorPath.class"), path).is_ok()
     {
         cmd.arg(paths).arg("McaSelectorBridge");
         return Some(dir);
@@ -736,6 +738,9 @@ impl Worker {
                     .map(crate::blocks::id)
                     .collect::<Result<Vec<_>>>()?;
                 self.text(&ids.join(","))?;
+            } else if preset.metric == crate::overlay::Metric::Path {
+                let path = crate::overlay_data::NbtPath::parse(&preset.data)?;
+                self.text(&serde_json::to_string(&path)?)?;
             }
         }
         Ok(())
@@ -1337,20 +1342,22 @@ mod tests {
                 include_str!("bridge.groovy"),
             ]
         );
-        let class = BRIDGE.unwrap_or(b"placeholder");
+        let classes = BRIDGE.unwrap_or([b"worker", b"path"]);
         let mut one = Command::new("java");
         let mut two = Command::new("java");
-        let first = adapter(&mut one, jar, Some(class)).unwrap();
-        let second = adapter(&mut two, jar, Some(class)).unwrap();
+        let first = adapter(&mut one, jar, Some(classes)).unwrap();
+        let second = adapter(&mut two, jar, Some(classes)).unwrap();
         let path = first.path().to_owned();
         assert_ne!(path, second.path());
         assert!(env::split_paths(one.get_args().next().unwrap()).eq([path.as_path(), jar]));
         assert_eq!(one.get_args().nth(1).unwrap(), "McaSelectorBridge");
-        assert_eq!(std::fs::read_dir(&path).unwrap().count(), 1);
-        assert_eq!(
-            std::fs::read(path.join("McaSelectorBridge.class")).unwrap(),
-            class
-        );
+        assert_eq!(std::fs::read_dir(&path).unwrap().count(), classes.len());
+        for (name, bytes) in ["McaSelectorBridge.class", "McaSelectorPath.class"]
+            .into_iter()
+            .zip(classes)
+        {
+            assert_eq!(std::fs::read(path.join(name)).unwrap(), bytes);
+        }
         drop(first);
         assert!(!path.exists());
         assert!(second.path().exists());

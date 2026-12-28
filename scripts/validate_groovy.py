@@ -527,7 +527,7 @@ get = { ChunkData data ->
     if (resource == null) return 3
     File bridge = new File(resource.toURI())
     assert bridge.parentFile.name.startsWith("mca-bridge-")
-    assert bridge.parentFile.list().toList() == [bridge.name]
+    assert bridge.parentFile.list().toList().sort() == [bridge.name, 'McaSelectorPath.class']
     return 7
 }
 """, encoding="utf-8")

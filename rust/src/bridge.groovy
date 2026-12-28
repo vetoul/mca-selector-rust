@@ -1,5 +1,9 @@
 // Adapter for the Groovy runtime and public chunk API in a user-supplied
 // MCA Selector JAR. Selection, world I/O and staging stay in Rust.
+import com.google.gson.JsonArray
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import com.google.gson.JsonPrimitive
 import groovy.transform.CompileDynamic
 import groovy.transform.CompileStatic
 import javax.script.ScriptContext
@@ -14,8 +18,12 @@ import net.querz.mcaselector.io.WorldDirectories
 import net.querz.mcaselector.io.mca.*
 import net.querz.mcaselector.overlay.Overlay
 import net.querz.mcaselector.overlay.OverlayType
+import net.querz.mcaselector.overlay.overlays.PathOverlay
 import net.querz.mcaselector.util.point.Point2i
+import net.querz.nbt.CollectionTag
 import net.querz.nbt.CompoundTag
+import net.querz.nbt.NumberTag
+import net.querz.nbt.Tag
 import net.querz.nbt.io.NBTReader
 
 @CompileStatic
@@ -89,7 +97,7 @@ final class McaSelectorBridge {
         for (int i = 0; i < count; i++) {
             OverlayType type = OverlayType.getByName(text())
             if (type == null || type == OverlayType.SCRIPT) throw new IOException('Invalid overlay preset')
-            Overlay preset = type.instance()
+            Overlay preset = type == OverlayType.PATH ? new McaSelectorPath() : type.instance()
             preset.setActive(input.readBoolean())
             long low = input.readLong()
             long high = input.readLong()
@@ -106,7 +114,7 @@ final class McaSelectorBridge {
                 preset.setRawMultiValues(raw)
                 preset.setMultiValues(text().split(','))
             } else if (type == OverlayType.PATH) {
-                preset.setMultiValuesString(raw)
+                ((McaSelectorPath) preset).install(raw, text())
             }
             presets.add(preset)
         }
@@ -446,5 +454,77 @@ final class McaSelectorBridge {
             }
             output.flush()
         }
+    }
+}
+
+// Java 2.9 can drop a one-character final field when it splits a path.
+// Use the editor's compiled path. JSON numbers are indices, strings are
+// names (including literal "[1]"). The raw text stays available to scripts.
+@CompileStatic
+final class McaSelectorPath extends PathOverlay {
+    private String layer
+    private Object[] steps
+    private boolean countEntries
+
+    void install(String raw, String encoded) {
+        JsonObject spec = JsonParser.parseString(encoded).getAsJsonObject()
+        layer = spec.get('root').getAsString()
+        countEntries = spec.get('size').getAsBoolean()
+        JsonArray path = spec.getAsJsonArray('path')
+        steps = new Object[path.size()]
+        String[] values = new String[steps.length + 1]
+        values[0] = layer
+        for (int i = 0; i < steps.length; i++) {
+            JsonPrimitive part = path.get(i).getAsJsonPrimitive()
+            if (part.isNumber()) {
+                int index = part.getAsInt()
+                steps[i] = Integer.valueOf(index)
+                values[i + 1] = '[' + Integer.toString(index) + ']'
+                path.set(i, new JsonPrimitive(values[i + 1]))
+            } else {
+                steps[i] = part.getAsString()
+                values[i + 1] = (String) steps[i]
+            }
+        }
+        // Keep PathOverlay's own state for its display and JSON methods.
+        super.readCustomJSON(spec)
+        if (countEntries) values[steps.length] += '.size'
+        setMultiValues(values)
+        setRawMultiValues(raw)
+    }
+
+    @Override
+    int parseValue(ChunkData data) {
+        if (steps == null) return super.parseValue(data)
+        Chunk source = layer == 'region' ? data.region() : layer == 'poi' ? data.poi() : data.entities()
+        Tag value = source?.getData()
+        for (Object step : steps) {
+            if (step instanceof String && value instanceof CompoundTag) {
+                value = ((CompoundTag) value).get((String) step)
+            } else if (step instanceof Integer && value instanceof CollectionTag) {
+                int index = (Integer) step
+                CollectionTag items = (CollectionTag) value
+                if (index >= items.size()) return 0
+                value = (Tag) items.get(index)
+            } else {
+                return 0
+            }
+        }
+        if (!countEntries) return value instanceof NumberTag ? ((NumberTag) value).asInt() : 0
+        if (value instanceof CompoundTag) return ((CompoundTag) value).size()
+        return value instanceof CollectionTag ? ((CollectionTag) value).size() : 0
+    }
+
+    // A script can replace its own copy through the original Java API.
+    @Override
+    boolean setMultiValuesString(String raw) {
+        steps = null
+        return super.setMultiValuesString(raw)
+    }
+
+    @Override
+    void readCustomJSON(JsonObject obj) {
+        steps = null
+        super.readCustomJSON(obj)
     }
 }
