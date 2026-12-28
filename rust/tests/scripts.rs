@@ -46,6 +46,123 @@ fn filter(w: &World, script: &str) -> Result<bool> {
     Ok(Query::parse(&q)?.run(w, None)?.contains(0, 0))
 }
 #[test]
+fn inline_csv_filters_visit_empty_slots_without_expanding_edits() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let world = create(tmp.path())?;
+    let mut limit = Selection::default();
+    limit.set(0, 0, true);
+    limit.set(27, 19, true);
+    let mut hole = Selection::default();
+    hole.set(27, 19, true);
+    let mut occupied = Selection::default();
+    occupied.set(0, 0, true);
+
+    for filter in [
+        r#"Biome !contains plains AND Custom = "return true""#,
+        r#"Custom = "return region == null""#,
+        r#"Custom != "return region != null""#,
+        r#"Custom = "return x == 27 && z == 19""#,
+        r#"Custom != "return region.getInt(\"old\") == 42""#,
+    ] {
+        let q = Query::parse(filter)?;
+        assert_eq!(q.select(&world, Some(&limit))?, hole, "{filter}");
+        assert_eq!(
+            q.run(&world, Some(&limit))?,
+            Selection::default(),
+            "{filter}"
+        );
+    }
+    for filter in [
+        r#"Custom = "return region.getInt(\"old\") == 42""#,
+        "Script: true",
+    ] {
+        let q = Query::parse(filter)?;
+        assert_eq!(q.select(&world, Some(&limit))?, occupied, "{filter}");
+    }
+    let all = Query::parse(r#"Custom = "return true""#)?;
+    assert_eq!(all.select(&world, Some(&limit))?, limit);
+    assert_eq!(all.run(&world, None)?, occupied);
+    let stopped = mca_selector::query::Progress::default();
+    stopped.cancel();
+    assert!(
+        all.select_with_cache(&world, Some(&hole), &stopped)
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn inline_csv_filters_can_read_sidecars_without_terrain() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    create(tmp.path())?;
+    for (layer, tag, positions) in [
+        (
+            "entities",
+            nbt!({"Entities":[{"id":"minecraft:pig"}]}),
+            [0, 33],
+        ),
+        ("poi", nbt!({"marker":34}), [1, 33]),
+    ] {
+        let mut file = Writer::create(&tmp.path().join(layer).join("r.-1.-1.mca"))?;
+        for slot in positions {
+            file.push(slot, 1, &encode(&fastnbt::to_bytes(&tag)?)?)?;
+        }
+        file.finish()?;
+    }
+    let world = World::open(tmp.path())?;
+    let mut within = Selection::default();
+    for x in [-32, -31] {
+        for z in [-32, -31] {
+            within.set(x, z, true);
+        }
+    }
+    for (filter, pos) in [
+        (
+            r#"Custom = "return entities != null && poi == null""#,
+            (-32, -32),
+        ),
+        (
+            r#"Custom = "return entities == null && poi.getInt(\"marker\") == 34""#,
+            (-31, -32),
+        ),
+        (r#"Custom = "return x == -32 && z == -31""#, (-32, -31)),
+        (
+            r#"#Entities = 1 AND Custom = "return poi != null && entities.getList(\"Entities\").size() == 1""#,
+            (-31, -31),
+        ),
+        (
+            r#"Compression = ZLIB AND Custom = "return region == null && entities != null && poi != null""#,
+            (-31, -31),
+        ),
+    ] {
+        let q = Query::parse(filter)?;
+        let mut expected = Selection::default();
+        expected.set(pos.0, pos.1, true);
+        assert_eq!(q.select(&world, Some(&within))?, expected, "{filter}");
+        assert_eq!(q.run(&world, Some(&within))?, Selection::default());
+    }
+    Ok(())
+}
+
+#[test]
+fn failed_sidecar_reads_cannot_turn_into_negative_script_matches() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    create(tmp.path())?;
+    let mut file = Writer::create(&tmp.path().join("poi/r.-1.0.mca"))?;
+    file.push(31, 1, &encode(b"broken poi record")?)?;
+    file.finish()?;
+    let world = World::open(tmp.path())?;
+    let mut scope = Selection::default();
+    scope.set(-1, 0, true);
+    let guard = Query::parse(r#"Biome contains plains AND Custom = "return poi == null""#)?;
+    assert_eq!(guard.select(&world, Some(&scope))?, Selection::default());
+    let q = Query::parse(r#"Custom != "return poi == null""#)?;
+    let error = q.select(&world, Some(&scope)).unwrap_err();
+    assert!(format!("{error:#}").contains("chunk -1,0"), "{error:#}");
+    Ok(())
+}
+
+#[test]
 fn explicit_float_and_double_writes_keep_the_requested_zero_sign() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let mut source = create(&temp.path().join("input"))?;

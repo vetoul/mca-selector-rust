@@ -384,6 +384,23 @@ impl Program {
         .try_cast::<bool>()
         .context("Filter script must return a boolean")
     }
+
+    /// Java evaluates inline Custom clauses even without a terrain record.
+    /// Dereferencing a missing layer or returning a non-boolean is a failed
+    /// equality test there. File and NBT errors are handled before this call.
+    pub(crate) fn test_vacant(
+        &self,
+        entities: Option<&Arc<Value>>,
+        poi: Option<&Arc<Value>>,
+        pos: (i32, i32),
+    ) -> bool {
+        self.evaluate(
+            [None, entities, poi].map(|opt| opt.cloned().map(Root::Read)),
+            pos,
+        )
+        .is_ok_and(|value| value.try_cast::<bool>() == Some(true))
+    }
+
     pub fn change(&self, layer: &str, value: Value, pos: (i32, i32)) -> Result<(Value, bool)> {
         let index = LAYERS
             .iter()

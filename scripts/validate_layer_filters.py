@@ -97,12 +97,22 @@ def cases(player):
         return {(x, 0) for x in xs}
 
     all_slots = {(x, z) for x in range(64) for z in range(32)}
+    terrain = row(0, 1, 2, 3, 4, 5, 10, 11)
+    entities = row(*(offset + i for offset in (0, 32) for i in (2, 4, 5, 6, 8, 10, 11)))
+    poi = row(*(offset + i for offset in (0, 32) for i in (3, 4, 5, 7, 8, 10, 11)))
     gzip_slots = row(0, 5, 6, 7, 35, 37, 38, 39, 43)
     zlib_slots = row(1, 4, 34, 36)
     # At x = 36, the entity chunk has one pig, ZLIB and no terrain.
     center = row(36)
     pigs = row(*(offset + i for offset in (0, 32) for i in (2, 4, 5, 8, 10, 11)))
     return {
+        'Custom = "return region == null"': all_slots - terrain,
+        'Custom != "return region != null"': all_slots - terrain,
+        'Biome !contains desert AND Custom = "return true"': all_slots - terrain,
+        'Custom = "return region == null && entities != null && poi == null"': entities - terrain - poi,
+        'Custom = "return region == null && entities == null && poi != null"': poi - terrain - entities,
+        'Entities contains pig AND Custom = "return region == null && poi != null"': (pigs & poi) - terrain,
+        'Custom = "return region == null && poi == null && entities == null"': all_slots - terrain - poi - entities,
         f'PlayerLocation contains "{player}"': row(1, 10),
         f'PlayerLocation !contains "{player}"': all_slots - row(1, 10),
         f'PlayerSpawn contains "{player}"': row(0, 5),
@@ -140,7 +150,14 @@ def searches(player, scope):
     # slot and some entity and POI records with no corresponding terrain.
     included = {(x, 0) for x in (1, 2, 4, 5, 6, 7, 8, 10, 11, 32, 35, 36, 37, 38, 39, 40, 43, 54)}
     scope.write_text("".join(f"{x // 32};0;{x};0\n" for x, _ in sorted(included)), encoding="utf-8")
+    # Limit the direct getter to a few missing records. Java logs a script
+    # exception on each and treats the equality test as false.
+    getter = r'Custom = "return region.getInt(\"DataVersion\") == 3465"'
+    yield getter, included - expected['Custom = "return region == null"'], ["--selection", scope]
+    yield getter.replace("Custom =", "Custom !="), included & expected['Custom = "return region == null"'], ["--selection", scope]
     for query in (
+        'Custom = "return region == null"',
+        'Entities contains pig AND Custom = "return region == null && poi != null"',
         "Compression = GZIP",
         "Compression = ZLIB",
         "Compression = ZLIB OR InhabitedTime >= 1000",

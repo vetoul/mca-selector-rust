@@ -149,7 +149,11 @@ enum Test {
     Biomes(Op, Box<biomes::Filter>),
     Stages(index::Stages),
     ExactStatus(bool, String),
-    Custom(bool, Box<Program>),
+    Custom {
+        equal: bool,
+        inline: bool,
+        program: Box<Program>,
+    },
     Circle(bool, Vec<(i32, i32, i32)>),
     Rectangle(bool, Vec<ChunkRect>),
     Selection(bool, Selection),
@@ -301,10 +305,11 @@ fn coordinates<const N: usize>(spec: &str, expected: &'static str) -> Result<[i3
 impl Test {
     fn compile(field: String, op: Op, value: String, players: &mut Sources<'_>) -> Result<Self> {
         match field.as_str() {
-            "custom" => Ok(Test::Custom(
-                op == Op::Eq,
-                Box::new(Program::compile(&value)?),
-            )),
+            "custom" => Ok(Test::Custom {
+                equal: op == Op::Eq,
+                inline: true,
+                program: Box::new(Program::compile(&value)?),
+            }),
             "circle" => {
                 let mut circles = Vec::new();
                 for spec in value.split(',') {
@@ -715,7 +720,7 @@ impl Test {
             }
             Self::Number(s, ..) if s == "timestamp" => Phase::Header,
             Self::Number(s, ..) if s == "compression" => Phase::Compression,
-            Self::Custom(..) | Self::Biomes(..) => Phase::Full,
+            Self::Custom { .. } | Self::Biomes(..) => Phase::Full,
             Self::Number(s, ..) if s.starts_with('#') => Phase::Counts,
             Self::Names(s, ..) if matches!(s.as_str(), "structures" | "structurestarts") => {
                 Phase::Structures
@@ -745,7 +750,7 @@ impl Test {
 
     fn matches(&self, r: &Record) -> bool {
         match self {
-            Test::Custom(..) => unreachable!("script evaluation is fallible"),
+            Test::Custom { .. } => unreachable!("script evaluation is fallible"),
             Test::Number(field, op, v)
                 if field == "compression" && !matches!(op, Op::Eq | Op::Ne) =>
             {
@@ -835,18 +840,19 @@ impl Expr {
                 {
                     return Err(Failure::Unavailable);
                 }
-                Test::Custom(on, program) => {
-                    *on == program
-                        .test(
-                            r.root
-                                .as_ref()
-                                .context("Missing script input")
-                                .map_err(Failure::Script)?,
-                            r.entities.as_ref(),
-                            r.poi.as_ref(),
-                            (r.x, r.z),
-                        )
-                        .map_err(Failure::Script)?
+                Test::Custom { equal, program, .. } => {
+                    *equal
+                        == program
+                            .test(
+                                r.root
+                                    .as_ref()
+                                    .context("Missing script input")
+                                    .map_err(Failure::Script)?,
+                                r.entities.as_ref(),
+                                r.poi.as_ref(),
+                                (r.x, r.z),
+                            )
+                            .map_err(Failure::Script)?
                 }
                 _ => test.matches(r),
             }))
@@ -933,7 +939,7 @@ impl Expr {
                 n.entities |= matches!(t, Test::Number(k,..) if k=="#entities");
             }
             Self::Test(Phase::Full, t) => {
-                if let Test::Custom(_, program) = t {
+                if let Test::Custom { program, .. } = t {
                     n.script = true;
                     n.entities |= program.mentions("entities");
                     n.poi |= program.mentions("poi");
@@ -979,10 +985,11 @@ impl Query {
         if let Some(text) = s.trim_start().strip_prefix("Script:") {
             let expr = Expr::Test(
                 Phase::Full,
-                Test::Custom(
-                    true,
-                    Box::new(Program::standalone(text, script::Purpose::Filter)?),
-                ),
+                Test::Custom {
+                    equal: true,
+                    inline: false,
+                    program: Box::new(Program::standalone(text, script::Purpose::Filter)?),
+                },
             );
             let mut needs = Needs::default();
             expr.needs(&mut needs);
@@ -1160,10 +1167,10 @@ impl Query {
                 }
                 // Other predicates in a combined query can need nested values.
                 let scalar_reads =
-                    matches!(&self.expr, Expr::Test(_, Test::Custom(_, p)) if p.scalar_reads());
+                    matches!(&self.expr, Expr::Test(_, Test::Custom { program, .. }) if program.scalar_reads());
                 // Only standalone scripts can declare this callback. An inline
                 // Custom clause is never allowed to suppress other OR branches.
-                if let Expr::Test(_, Test::Custom(true, program)) = &self.expr
+                if let Expr::Test(_, Test::Custom { inline: false, program, .. }) = &self.expr
                     && !mask.intersect(within).is_empty()
                     && !program.matches_region(pos)?
                 {

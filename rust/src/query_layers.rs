@@ -164,7 +164,15 @@ impl super::Expr {
                     (available >= Phase::Compression)
                         .then(|| extra.map_or(*op == Op::Ne, |r| test.matches(r)))
                 }
-                Test::Custom(..) => Some(false),
+                Test::Custom { inline: false, .. } => Some(false),
+                Test::Custom { equal, program, .. } => (available == Phase::Full).then(|| {
+                    *equal
+                        == program.test_vacant(
+                            extra.and_then(|r| r.entities.as_ref()),
+                            extra.and_then(|r| r.poi.as_ref()),
+                            (x, z),
+                        )
+                }),
                 // Java tests player membership only for a present terrain record.
                 Test::Player(on, _) => Some(!on),
                 Test::Stages(stages) => Some(stages.matches(0)),
@@ -236,42 +244,69 @@ impl super::Query {
         }
         let methods = self.needs.layer_methods;
         let counts = self.needs.entities && (self.needs.counts || self.needs.entity_names);
-        let mut occupied = Mask::default();
-        if (counts || methods)
+        // Inline scripts can read x and z even when every layer is absent.
+        // Run those slots individually, with the usual cancellation checks.
+        let mut individual = if self.needs.script {
+            pending
+        } else {
+            Mask::default()
+        };
+        if !self.needs.script
+            && (counts || methods)
             && let Some(file) = entities.open()?
         {
-            occupied = file.mask;
+            individual = file.mask;
         }
-        if methods && let Some(file) = poi.open()? {
-            for (word, extra) in occupied.0.iter_mut().zip(file.mask.0) {
-                *word |= extra;
-            }
+        if !self.needs.script
+            && methods
+            && let Some(file) = poi.open()?
+        {
+            individual = individual.union(file.mask);
         }
         self.classify_vacant(
             pos,
-            pending.intersect(occupied.inverted()),
+            pending.intersect(individual.inverted()),
             &mut result,
             Phase::Full,
         )?;
         let (mut buf, mut data) = (Vec::new(), Vec::new());
-        for i in pending.intersect(occupied).indices() {
+        for i in pending.intersect(individual).indices() {
             check()?;
             let (x, z) = pos.chunk(i);
             let mut rec = Record::empty(entities.world, x, z);
             if methods {
                 entities.add_method(i, &mut rec)?;
                 poi.add_method(i, &mut rec)?;
-                if counts
+                if (counts || self.needs.script)
                     && let Some(hit) = self.expr.vacant(x, z, Phase::Compression, Some(&rec))?
                 {
                     result.set(i, hit);
                     continue;
                 }
             }
-            if counts && let Some(reader) = entities.get(i)? {
+            let script_entities = self.needs.script && self.needs.entities;
+            if (counts || script_entities)
+                && let Some(reader) = entities.get(i)?
+            {
                 let (method, bytes) = reader.filter_data(i, &mut buf, &mut data)?;
-                rec.lists = Some(
-                    crate::entity_lists::EntityLists::sidecar(bytes, self.needs.entity_names)
+                let location = || reader.chunk_error(i, method);
+                if counts {
+                    rec.lists = Some(
+                        crate::entity_lists::EntityLists::sidecar(bytes, self.needs.entity_names)
+                            .with_context(location)?,
+                    );
+                }
+                if script_entities {
+                    rec.entities =
+                        Some(crate::script::read_root(bytes, false).with_context(location)?);
+                }
+            }
+            if self.needs.poi
+                && let Some(reader) = poi.get(i)?
+            {
+                let (method, bytes) = reader.filter_data(i, &mut buf, &mut data)?;
+                rec.poi = Some(
+                    crate::script::read_root(bytes, false)
                         .with_context(|| reader.chunk_error(i, method))?,
                 );
             }
