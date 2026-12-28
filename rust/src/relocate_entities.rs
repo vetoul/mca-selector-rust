@@ -177,38 +177,36 @@ impl Offset<'_> {
         Ok(())
     }
 
+    fn coordinates(&self, t: &mut Tags, [x, y, z]: [&str; 3]) -> Result<()> {
+        pair(t, x, z, self.blocks)?;
+        height(t, y, self.dy)
+    }
+
+    // Older saves split linked block positions into three numeric tags.
+    // A swap must look up the target chunk, not the entity's chunk.
+    fn linked_coordinates(&self, t: &mut Tags, [x, y, z]: [&str; 3]) -> Result<()> {
+        if !t.contains_key(x) && !t.contains_key(y) && !t.contains_key(z) {
+            return Ok(());
+        }
+        if let Some(delta) = self.link_delta(|| Some((axis(t.get(x)?)?, axis(t.get(z)?)?)))? {
+            pair(t, x, z, delta)?;
+            height(t, y, self.dy)?;
+        }
+        Ok(())
+    }
+
+    fn bee_sites(&self, t: &mut Tags) -> Result<()> {
+        self.links_at(t, &["HivePos", "hive_pos", "FlowerPos", "flower_pos"])
+    }
+
     pub(super) fn entity(&self, t: &mut Tags, depth: usize) -> Result<()> {
         nested(depth)?;
-        // Move a mob's body and movement anchors with it. References to
-        // other blocks, including beds and hives, follow those blocks.
-        self.positions_at(
-            t,
-            &[
-                "Pos",
-                "block_pos",
-                "WanderTarget",
-                "wander_target",
-                "bound_pos",
-                "PatrolTarget",
-                "patrol_target",
-            ],
-        )?;
-        self.links_at(
-            t,
-            &[
-                "BeamTarget",
-                "beam_target",
-                "HomePos",
-                "home_pos",
-                "SleepingPos",
-                "sleeping_pos",
-                "treasure_pos",
-                "hive_pos",
-                "flower_pos",
-                "HivePos",
-                "FlowerPos",
-            ],
-        )?;
+        // Shared fields also apply to modded entities. Keep the generic
+        // Mob home position separate from the older turtle-only tags.
+        self.positions_at(t, &["Pos"])?;
+        self.coordinates(t, ["xTile", "yTile", "zTile"])?;
+        self.links_at(t, &["SleepingPos", "sleeping_pos", "home_pos"])?;
+        self.linked_coordinates(t, ["SleepingX", "SleepingY", "SleepingZ"])?;
         for key in ["Leash", "leash"] {
             if let Some(pos) = t.get_mut(key) {
                 // A UUID leash has no block target. Older saves use a
@@ -221,31 +219,6 @@ impl Offset<'_> {
                 self.link(pos)?;
             }
         }
-        for (x, y, z) in [
-            ("xTile", "yTile", "zTile"),
-            ("TileX", "TileY", "TileZ"),
-            ("TravelPosX", "TravelPosY", "TravelPosZ"),
-            ("BoundX", "BoundY", "BoundZ"),
-            ("AX", "AY", "AZ"),
-            ("APX", "APY", "APZ"),
-        ] {
-            pair(t, x, z, self.blocks)?;
-            height(t, y, self.dy)?;
-        }
-        for (x, y, z) in [
-            ("SleepingX", "SleepingY", "SleepingZ"),
-            ("TreasurePosX", "TreasurePosY", "TreasurePosZ"),
-            ("HomePosX", "HomePosY", "HomePosZ"),
-        ] {
-            if matches!(self.mapping, Mapping::Swap(..)) && !t.contains_key(x) && !t.contains_key(z)
-            {
-                continue;
-            }
-            if let Some(delta) = self.link_delta(|| Some((axis(t.get(x)?)?, axis(t.get(z)?)?)))? {
-                pair(t, x, z, delta)?;
-                height(t, y, self.dy)?;
-            }
-        }
         self.memories(t)?;
         if !id(t).contains(':')
             && let Some(pos) = t.get_mut("current_explosion_impact_pos")
@@ -254,9 +227,42 @@ impl Offset<'_> {
         }
         vibrations(t, |event| self.positions_at(event, &["pos"]))?;
         match id(t) {
-            // Since 1.21.5 the phantom's AX/AY/AZ are a single block
-            // position. Other entities can use this name for custom data.
-            "phantom" => self.positions_at(t, &["anchor_pos"])?,
+            // Type-specific keys are not coordinates on unrelated records.
+            // Keep old and new encodings paired across a game upgrade.
+            "phantom" => {
+                self.coordinates(t, ["AX", "AY", "AZ"])?;
+                self.positions_at(t, &["anchor_pos"])?;
+            }
+            "vex" => {
+                self.coordinates(t, ["BoundX", "BoundY", "BoundZ"])?;
+                self.positions_at(t, &["bound_pos"])?;
+            }
+            "shulker" | "Shulker" => self.coordinates(t, ["APX", "APY", "APZ"])?,
+            "turtle" => {
+                self.coordinates(t, ["TravelPosX", "TravelPosY", "TravelPosZ"])?;
+                self.linked_coordinates(t, ["HomePosX", "HomePosY", "HomePosZ"])?;
+                self.links_at(t, &["HomePos"])?;
+            }
+            "dolphin" => {
+                self.linked_coordinates(t, ["TreasurePosX", "TreasurePosY", "TreasurePosZ"])?;
+                self.links_at(t, &["treasure_pos"])?;
+            }
+            "bee" => self.bee_sites(t)?,
+            "end_crystal" | "ender_crystal" | "EnderCrystal" => {
+                self.links_at(t, &["BeamTarget", "beam_target"])?;
+            }
+            "wandering_trader" => {
+                self.positions_at(t, &["WanderTarget", "wander_target"])?;
+                self.offers(t, depth)?;
+            }
+            "evoker" | "vindicator" | "witch" | "ravager" | "illusioner" | "pillager" => {
+                self.positions_at(t, &["PatrolTarget", "patrol_target"])?;
+            }
+            "painting" | "Painting" | "item_frame" | "ItemFrame" | "glow_item_frame"
+            | "leash_knot" | "LeashKnot" | "cushion" => {
+                self.coordinates(t, ["TileX", "TileY", "TileZ"])?;
+                self.positions_at(t, &["block_pos"])?;
+            }
             "shulker_bullet" | "ShulkerBullet" => {
                 for key in ["Owner", "Target"] {
                     if let Some(target) = child(t, key) {
@@ -280,20 +286,7 @@ impl Offset<'_> {
                 self.item_at(t, "FireworksItem", depth + 1)?;
             }
             "spawner_minecart" | "MinecartSpawner" => self.spawner(t, depth + 1)?,
-            "villager" | "wandering_trader" | "zombie_villager" | "Villager" => {
-                // A cured zombie restores its old offers. Item costs can match
-                // specific components, so move those targets with the result.
-                if let Some(offers) = child(t, "Offers") {
-                    each(offers, "Recipes", |recipe| {
-                        for key in ["buy", "buyB", "sell"] {
-                            if let Some(stack) = child(recipe, key) {
-                                self.item(stack, depth + 1)?;
-                            }
-                        }
-                        Ok(())
-                    })?;
-                }
-            }
+            "villager" | "zombie_villager" | "Villager" => self.offers(t, depth)?,
             _ => {}
         }
         each(t, "Passengers", |e| self.entity(e, depth + 1))?;
@@ -305,18 +298,38 @@ impl Offset<'_> {
 }
 
 impl Offset<'_> {
+    // A cured zombie restores its old offers. Item costs can match
+    // specific components, so move those targets with the result.
+    fn offers(&self, t: &mut Tags, depth: usize) -> Result<()> {
+        if let Some(offers) = child(t, "Offers") {
+            each(offers, "Recipes", |recipe| {
+                for key in ["buy", "buyB", "sell"] {
+                    self.item_at(recipe, key, depth + 1)?;
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
     pub(super) fn block_entity(&self, t: &mut Tags, depth: usize) -> Result<()> {
         nested(depth)?;
         pair(t, "x", "z", self.blocks)?;
         height(t, "y", self.dy)?;
-        self.links_at(t, &["ExitPortal", "exit_portal"])?;
         vibrations(t, |event| self.positions_at(event, &["pos"]))?;
         match id(t) {
+            "end_gateway" | "EndGateway" => {
+                self.links_at(t, &["ExitPortal", "exit_portal"])?;
+            }
             "bee_nest" | "beehive" => {
                 self.links_at(t, &["FlowerPos", "flower_pos"])?;
                 for (list, name) in [("Bees", "EntityData"), ("bees", "entity_data")] {
                     each(t, list, |entry| {
                         if let Some(bee) = child(entry, name) {
+                            // An embedded occupant can omit the bee ID.
+                            if !bee.contains_key("id") {
+                                self.bee_sites(bee)?;
+                            }
                             self.entity(bee, depth + 1)?;
                         }
                         Ok(())

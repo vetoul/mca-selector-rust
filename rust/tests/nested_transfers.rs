@@ -343,6 +343,110 @@ fn numeric_folders_never_become_modern_lodestone_registry_keys() -> Result<()> {
 }
 
 #[test]
+fn position_ownership_distinguishes_mod_names_and_unrelated_entities() -> Result<()> {
+    let cases: &[(&[&str], &[&str], &[&str])] = &[
+        (&["phantom"], &["A"], &["anchor_pos"]),
+        (&["vex"], &["Bound"], &["bound_pos"]),
+        (&["shulker", "Shulker"], &["AP"], &[]),
+        (&["turtle"], &["HomePos", "TravelPos"], &["HomePos"]),
+        (&["dolphin"], &["TreasurePos"], &["treasure_pos"]),
+        (
+            &["wandering_trader"],
+            &[],
+            &["WanderTarget", "wander_target"],
+        ),
+        (
+            &["end_crystal", "EnderCrystal", "ender_crystal"],
+            &[],
+            &["BeamTarget", "beam_target"],
+        ),
+        (
+            &["bee"],
+            &[],
+            &["HivePos", "hive_pos", "FlowerPos", "flower_pos"],
+        ),
+        (
+            &[
+                "evoker",
+                "vindicator",
+                "witch",
+                "ravager",
+                "illusioner",
+                "pillager",
+            ],
+            &[],
+            &["PatrolTarget", "patrol_target"],
+        ),
+        (
+            &[
+                "painting",
+                "Painting",
+                "item_frame",
+                "ItemFrame",
+                "glow_item_frame",
+                "leash_knot",
+                "LeashKnot",
+                "cushion",
+            ],
+            &["Tile"],
+            &["block_pos"],
+        ),
+    ];
+    for &(names, triples, vectors) in cases {
+        for name in names {
+            for (namespace, move_fields) in [("", true), ("minecraft:", true), ("mod:", false)] {
+                let id = format!("{namespace}{name}");
+                let payload = |x: i32, z: i32| {
+                    let mut fields = std::collections::HashMap::new();
+                    let (tx, tz) = if move_fields { (x, z) } else { (7, 9) };
+                    for prefix in triples {
+                        for (axis, value) in [("X", tx), ("Y", 63), ("Z", tz)] {
+                            fields.insert(format!("{prefix}{axis}"), Value::Int(value));
+                        }
+                    }
+                    for key in vectors {
+                        fields.insert((*key).into(), nbt!([I;tx,63,tz]));
+                    }
+                    fields.insert("id".into(), Value::String(id.clone()));
+                    fields.insert("Pos".into(), nbt!([x as f64 + 0.5, 64.0, z as f64 + 0.25]));
+                    fields.insert("sleeping_pos".into(), nbt!([I;x,63,z]));
+                    fields.insert("leash".into(), nbt!([I;x,63,z]));
+                    nbt!({"DataVersion":5141,"Position":[I;x>>4,z>>4],
+                        "Entities":[{"id":"minecraft:boat","Passengers":[Value::Compound(fields)]}]})
+                };
+                let input = fastnbt::to_bytes(&payload(7, 9))?;
+                let output =
+                    mca_selector::relocate::translate(&input, "entities", (0, 0), (2, -3))?;
+                assert_eq!(
+                    fastnbt::from_bytes::<Value>(&output)?,
+                    payload(39, -39),
+                    "{id}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn position_ownership_keeps_custom_portal_data_in_legacy_chunks() -> Result<()> {
+    let payload = |x: i32, z: i32| {
+        nbt!({"DataVersion":1343,"Level":{"xPos":x>>4,"zPos":z>>4,
+        "Entities":[{"id":"minecraft:cow","Pos":[x as f64,64.0,z as f64],
+            "AX":1,"AZ":3,"BoundX":"custom","TileX":i32::MAX,"PatrolTarget":[I;3,4]}],
+        "TileEntities":[
+            {"id":"EndGateway","x":x,"y":64,"z":z,"ExitPortal":{"X":x,"Y":64,"Z":z}},
+            {"id":"mod:end_gateway","x":x,"y":64,"z":z,"ExitPortal":{"X":7,"Y":64,"Z":9}},
+            {"id":"minecraft:chest","x":x,"y":64,"z":z,"exit_portal":"custom"}
+        ]}})
+    };
+    let input = fastnbt::to_bytes(&payload(7, 9))?;
+    let output = mca_selector::relocate::translate(&input, "region", (0, 0), (2, -3))?;
+    assert_eq!(fastnbt::from_bytes::<Value>(&output)?, payload(39, -39));
+    Ok(())
+}
+
+#[test]
 fn anchor_positions_are_specific_to_phantoms_and_reject_damaged_data() -> Result<()> {
     let payload = |x: i32, z: i32| {
         nbt!({"DataVersion":4325,"Position":[I;x>>4,z>>4],"Entities":[

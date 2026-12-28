@@ -112,6 +112,8 @@ To remove the rest of a structure as well, use **Include structure pieces** and 
 
 ### Check older edits
 
+**Preview 24** can shift custom tags during an offset import or swap if their names match positions used by other entities. For example, it can move a pig’s custom `WanderTarget` or a modded block’s `ExitPortal`. Later builds check the entity or block entity ID before moving those fields. Shared positions such as `Pos` still move. Compare affected chunks with an untouched backup and redo the transfer if needed.
+
 **Preview 24** drops saved commands when `ReplaceBlocks` switches between impulse, chain and repeating command blocks. Avoid those swaps in the download. If you used them, redo the edit from an untouched backup with a fixed build. An empty block cannot recover its previous command.
 
 In pre-1.13 worlds, **Preview 24** can reset signal strength and remove block entities and scheduled updates when switching between `daylight_detector` and `daylight_detector_inverted`. Redo affected edits from an untouched backup with a fixed build. The `daylight_detector` filter matches both IDs.

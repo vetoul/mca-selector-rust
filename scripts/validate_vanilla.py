@@ -424,9 +424,22 @@ def generate_entities(root, exe):
         mob("painting", **triple("Tile")),
         mob("vex", **triple("Bound")),
         mob("turtle", **triple("HomePos")),
-        mob("bee", HivePos=nbt.Compound(triple(""))),
-        mob("pillager", PatrolTarget=nbt.Compound(triple(""))),
+        mob("bee", HivePos=nbt.Compound(triple("")), FlowerPos=nbt.Compound(triple(""))),
+        mob("end_crystal", BeamTarget=nbt.Compound(triple(""))),
+        mob("wandering_trader", WanderTarget=nbt.Compound(triple(""))),
     ]
+    for name in ("item_frame", "glow_item_frame", "leash_knot"):
+        mobs.append(mob(name, **triple("Tile")))
+    for name in ("pillager", "evoker", "illusioner", "ravager", "vindicator", "witch"):
+        mobs.append(mob(name, PatrolTarget=nbt.Compound(triple(""))))
+
+    # Matching field names on an unrelated mob are custom data. Only
+    # its body and the shared sleeping position should follow the move.
+    extras = {key: nbt.Compound(triple("")) for key in
+              ("WanderTarget", "BeamTarget", "HivePos", "FlowerPos", "PatrolTarget")}
+    for prefix in ("Tile", "A", "AP", "Bound", "HomePos", "TravelPos", "TreasurePos"):
+        extras.update(triple(prefix))
+    mobs.append(mob("pig", **triple("Sleeping"), **extras))
     old = nbt.File({"DataVersion": nbt.Int(3465), "Position": nbt.IntArray(START),
                     "Entities": nbt.List(mobs)})
     beds = nbt.List([
@@ -437,6 +450,8 @@ def generate_entities(root, exe):
     section = nbt.Compound({"Valid": nbt.Byte(1), "Records": beds})
     points = nbt.File({"DataVersion": old["DataVersion"], "Sections": nbt.Compound({"5": section})})
     moved, moved_points = move_entities(root / "legacy", exe, old, points)
+    for key, value in extras.items():
+        assert canonical(moved["Entities"][-1][key]) == canonical(value), key
     for name, entities, poi in [("stationary", old, points), ("moved", moved, moved_points)]:
         entities.save(root / "old" / f"{name}.dat", gzipped=True)
         poi.save(root / "old" / f"{name}-poi.dat", gzipped=True)
@@ -449,20 +464,26 @@ def check_entities(root, exe):
     points = nbt.load(root / "upgraded/stationary-poi.dat")
     want_points = nbt.load(root / "upgraded/moved-poi.dat")
     moved, moved_points = move_entities(root / "modern", exe, start, points)
-    fields = ["anchor_pos", "sleeping_pos", "block_pos", "bound_pos", "home_pos", "hive_pos", "patrol_target"]
+    fields = ["anchor_pos", "sleeping_pos", "block_pos", "bound_pos", "home_pos", "hive_pos",
+              "beam_target", "wander_target"] + ["block_pos"] * 3 + ["patrol_target"] * 6 + ["sleeping_pos"]
     for key, old, new, actual in zip(fields, start["Entities"], want["Entities"], moved["Entities"], strict=True):
         assert list(old[key]) == [61, 93, 122], key
         assert list(new[key]) == [93, 93, 74], key
         assert canonical(actual) == canonical(new), (key, actual, new)
     assert canonical(moved) == canonical(want)
     assert canonical(moved_points) == canonical(want_points)
+    assert list(moved["Entities"][5]["flower_pos"]) == [93, 93, 74]
+    before, after = start["Entities"][-1], moved["Entities"][-1]
+    assert list(after["Pos"]) == [87.5, 72., 73.75]
+    for key in before.keys() - {"Pos", "sleeping_pos"}:
+        assert canonical(before[key]) == canonical(after[key]), key
     villager = moved["Entities"][1]
     home = villager["Brain"]["memories"]["minecraft:home"]["value"]
     assert home["dimension"] == "minecraft:overworld"
     claimed, free = moved_points["Sections"]["5"]["Records"]
     assert (claimed["free_tickets"], free["free_tickets"]) == (0, 1)
     assert list(home["pos"]) == list(villager["sleeping_pos"]) == list(claimed["pos"])
-    print("Seven entity positions, a villager's home and both bed claims matched across the upgrade")
+    print(f"{len(fields)} entities, custom tags, a villager's home and both bed claims matched across the upgrade")
 
 
 def generate_biome_upgrades(root, exe, release, folder):
