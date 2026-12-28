@@ -531,6 +531,23 @@ fn rebuild(tags: &mut Tags, span: Span, explicit: bool) -> Result<bool> {
     if version >= 1503 {
         enabled |= 1;
     }
+    // Terrain edits invalidate live maps before reaching this point.
+    // A same-block settings edit can keep complete maps. Still check the
+    // section range above and rebuild missing or malformed arrays. An
+    // explicit repair always recomputes values, including stale ones.
+    if !explicit && let Some(Value::Compound(saved)) = tags.get("Heightmaps") {
+        let words = if version >= 2529 {
+            256usize.div_ceil(64 / bits)
+        } else {
+            (256 * bits).div_ceil(64)
+        };
+        if NAMES.iter().enumerate().all(|(i, key)| {
+            enabled & (1 << i) == 0
+                || matches!(saved.get(*key), Some(Value::LongArray(v)) if v.len() == words)
+        }) {
+            return Ok(false);
+        }
+    }
     let maps = scan::<5>(&sections, enabled, |state| classify(state, column))?;
     ensure!(
         !span.inferred || maps[0].iter().any(Option::is_some),

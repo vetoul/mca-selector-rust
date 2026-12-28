@@ -12,6 +12,9 @@ pub(super) enum PropertyEdit {
     Note(notes::Patch),
     Diode,
     Simple,
+    // A patch on the same block leaves light propagation, heightmap
+    // membership, block entities and scheduled updates unchanged.
+    Storage,
     Waterloggable,
     Campfire,
     Chest,
@@ -79,15 +82,20 @@ impl PropertyEdit {
                 ],
             ),
             "minecraft:furnace" | "minecraft:blast_furnace" | "minecraft:smoker" => {
-                (Self::Simple, &[("facing", HORIZONTAL), ("lit", FLAG)])
+                let edit = if edits.contains_key("lit") {
+                    Self::Simple
+                } else {
+                    Self::Storage
+                };
+                (edit, &[("facing", HORIZONTAL), ("lit", FLAG)])
             }
             "minecraft:dispenser" | "minecraft:dropper" => {
                 (Self::Simple, &[("facing", ALL), ("triggered", FLAG)])
             }
-            "minecraft:hopper" => (Self::Simple, &[("facing", OUTLETS), ("enabled", FLAG)]),
-            "minecraft:barrel" => (Self::Simple, &[("facing", ALL), ("open", FLAG)]),
+            "minecraft:hopper" => (Self::Storage, &[("facing", OUTLETS), ("enabled", FLAG)]),
+            "minecraft:barrel" => (Self::Storage, &[("facing", ALL), ("open", FLAG)]),
             "minecraft:brewing_stand" => (
-                Self::Simple,
+                Self::Storage,
                 &[
                     ("has_bottle_0", FLAG),
                     ("has_bottle_1", FLAG),
@@ -96,7 +104,7 @@ impl PropertyEdit {
             ),
             _ => match family(to).map(|(kind, _)| kind) {
                 Some(Family::Hive) => (
-                    Self::Simple,
+                    Self::Storage,
                     &[
                         ("facing", HORIZONTAL),
                         ("honey_level", &["0", "1", "2", "3", "4", "5"]),

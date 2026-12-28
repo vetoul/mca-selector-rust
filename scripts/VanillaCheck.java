@@ -434,6 +434,39 @@ class VanillaCheck {
         check(halves * 3 == states.size() * 2 && halves > 0, "Unexpected number of halves " + halves);
     }
 
+    // This uses the game's block registry, independently of the Rust height table.
+    // A facing change may keep a furnace lit. Changing lit itself must recompute light.
+    private static void verifyStorageSettings() {
+        var maps = List.of(Heightmap.Types.WORLD_SURFACE, Heightmap.Types.OCEAN_FLOOR,
+                Heightmap.Types.MOTION_BLOCKING, Heightmap.Types.MOTION_BLOCKING_NO_LEAVES);
+        int pairs = 0;
+        for (var block : List.of(Blocks.BEE_NEST, Blocks.BEEHIVE, Blocks.BARREL, Blocks.HOPPER,
+                Blocks.BREWING_STAND, Blocks.FURNACE, Blocks.SMOKER, Blocks.BLAST_FURNACE)) {
+            var states = block.getStateDefinition().getPossibleStates();
+            for (var before : states) {
+                for (var after : states) {
+                    if (before == after) continue;
+                    if (!java.util.Objects.equals(properties(before).get("lit"), properties(after).get("lit"))) {
+                        check(before.getLightEmission() != after.getLightEmission(), after);
+                        continue;
+                    }
+                    for (var map : maps) {
+                        check(map.isOpaque().test(before) == map.isOpaque().test(after), after);
+                    }
+                    check(before.getLightEmission() == after.getLightEmission()
+                            && before.getLightDampening() == after.getLightDampening()
+                            && before.propagatesSkylightDown() == after.propagatesSkylightDown()
+                            && before.isLightPermeable() == after.isLightPermeable()
+                            && before.getFluidState() == after.getFluidState()
+                            && !before.useShapeForLightOcclusion() && !after.useShapeForLightOcclusion(),
+                            before + " -> " + after);
+                    pairs++;
+                }
+            }
+        }
+        System.out.println("Verified light and height rules for " + pairs + " storage state transitions");
+    }
+
     private void verify(Path root, int version) throws IOException {
         var original = read(root.resolve("control"), true);
         var control = inspect(root.resolve("before.tsv"), original, version);
@@ -1013,6 +1046,7 @@ class VanillaCheck {
                 return;
             }
             if (args.length > 1 && List.of("--storage", "--command-modes", "--diodes").contains(args[0])) {
+                if (args[0].equals("--storage")) verifyStorageSettings();
                 String prefix = args[0].equals("--command-modes") ? "commands-" : args[0].substring(2) + "-";
                 for (int i = 1; i < args.length; i++) {
                     String kind = prefix.equals("storage-") ? "(storage|machines|chestwater|chestturn|furnishings)-" : prefix;

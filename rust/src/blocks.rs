@@ -134,6 +134,12 @@ impl Target {
         }
     }
 
+    fn settings_only(&self) -> bool {
+        matches!(self.edit, PropertyEdit::Note(_) | PropertyEdit::Storage)
+            && self.change == BlockChange::Same
+            && self.tile.is_none()
+    }
+
     fn identity(&self) -> bool {
         self.change == BlockChange::Same && self.props.is_none() && self.tile.is_none()
     }
@@ -434,12 +440,13 @@ impl Replacements {
 pub(crate) enum Outcome {
     Unchanged,
     Settings,
-    Terrain,
+    CheckHeights,
 }
 
 #[derive(Default)]
 struct Pending {
-    retuned: bool,
+    settings_changed: bool,
+    storage_changed: bool,
     edges: crate::legacy::PlantEdges,
     tiles: Tiles,
     update_tiles: HashMap<(i32, usize), Variant>,
@@ -890,15 +897,16 @@ impl Replacements {
         if !uniform {
             states.unpack(&mut indices)?;
         }
-        let mut retuned = false;
+        let mut settings_changed = false;
         for (i, dst) in indices[..count].iter_mut().enumerate() {
             let old = usize::from(*dst);
-            // Retuning leaves geometry, lighting, scheduled updates and
-            // records intact even when another rule replaces nearby blocks.
-            if matches!(rules[old], Some((rule, _)) if matches!(rule.edit, PropertyEdit::Note(_))
-                && rule.change == BlockChange::Same && rule.tile.is_none())
+            // Keep these positions out of the cleanup mask even in a
+            // mixed edit that removes records on neighboring blocks.
+            if let Some((rule, _)) = rules[old]
+                && rule.settings_only()
             {
-                retuned = true;
+                settings_changed = true;
+                work.storage_changed |= matches!(rule.edit, PropertyEdit::Storage);
             } else if let Some((rule, remove_site)) = rules[old] {
                 let bit = 1 << (i % 64);
                 mask[i / 64] |= bit;
@@ -945,10 +953,10 @@ impl Replacements {
                 }
             }
         }
-        if !retuned && mask.iter().all(|v| *v == 0) {
+        if !settings_changed && mask.iter().all(|v| *v == 0) {
             return Ok(None);
         }
-        work.retuned |= retuned;
+        work.settings_changed |= settings_changed;
         ensure!(
             work.affected.0.insert(y, mask).is_none(),
             "duplicate section Y"
@@ -968,6 +976,20 @@ impl Replacements {
             0 | 256 | 512 => nested || version >= 2529,
             words => !words.is_multiple_of(64),
         };
+        // A block's settings can change without changing its palette
+        // index. Only reuse the original words after full index validation
+        // and a width check. Some saves retain oversized packed arrays.
+        let bits = width(remap.len());
+        let word_count = if padded {
+            4096usize.div_ceil(64 / bits)
+        } else {
+            64 * bits
+        };
+        let reuse_words = states.words.len() == word_count
+            && remap
+                .iter()
+                .enumerate()
+                .all(|(i, &new)| new == Some(i as u16));
         let (states, p, d) = if nested {
             let Some(Value::Compound(b)) = t.get_mut("block_states") else {
                 bail!("missing states")
@@ -983,13 +1005,13 @@ impl Replacements {
         let palette = output.finish(original);
         if palette.len() == 1 && nested {
             states.remove(d);
-        } else if uniform {
-            states.insert(d.into(), Value::LongArray(LongArray::new(vec![0; 256])));
-        } else {
-            states.insert(
-                d.into(),
-                Value::LongArray(pack(&indices, width(palette.len()), padded)),
-            );
+        } else if !reuse_words {
+            let data = if uniform {
+                LongArray::new(vec![0; 256])
+            } else {
+                pack(&indices, width(palette.len()), padded)
+            };
+            states.insert(d.into(), Value::LongArray(data));
         }
         states.insert(p.into(), Value::List(palette));
         Ok(track_indices.then_some(remap))
@@ -1052,14 +1074,20 @@ impl Replacements {
             Some((patch, positions)) => patch.apply(t, chunk, positions)?,
             None => false,
         };
-        if work.retuned
+        if work.settings_changed
             && work
                 .affected
                 .0
                 .values()
                 .all(|mask| mask.iter().all(|word| *word == 0))
         {
-            return Ok(Outcome::Settings);
+            // Retuning alone never asks for heightmaps. Storage edits
+            // still fill missing maps without discarding the existing light.
+            return Ok(if work.storage_changed {
+                Outcome::CheckHeights
+            } else {
+                Outcome::Settings
+            });
         }
         if work.affected.0.is_empty() {
             return Ok(if retuned {
@@ -1084,7 +1112,7 @@ impl Replacements {
             tiles.extend(work.new_tiles);
         }
         sections::invalidate_blocks(t);
-        Ok(Outcome::Terrain)
+        Ok(Outcome::CheckHeights)
     }
 }
 

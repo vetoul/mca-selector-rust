@@ -24,6 +24,8 @@ mod legacy_heights;
 mod notes;
 #[path = "blocks/pistons.rs"]
 mod pistons;
+#[path = "blocks/storage_settings.rs"]
+mod storage_settings;
 
 fn store(src: &Path, layer: &str, root: Value) -> Result<()> {
     let dir = src.join(layer);

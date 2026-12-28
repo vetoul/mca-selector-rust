@@ -558,7 +558,7 @@ impl Batch {
                 None => Outcome::Unchanged,
             };
             changed |= replaced != Outcome::Unchanged;
-            if self.fix_heights || replaced == Outcome::Terrain {
+            if self.fix_heights || replaced == Outcome::CheckHeights {
                 changed |= crate::heights::repair(
                     body,
                     span.context("missing terrain dimensions")?,
