@@ -3,7 +3,7 @@
 //! source block before redirecting a tick, even for simultaneous swaps.
 use super::{NumericRules, Point, States, Tags, Target, get, name};
 use crate::legacy;
-use anyhow::{Result, bail, ensure};
+use anyhow::Result;
 use fastnbt::Value;
 use std::{collections::HashMap, sync::Arc};
 
@@ -56,37 +56,6 @@ fn kind(id: &str) -> Option<Kind> {
 
 pub(super) fn compatible(from: &str, to: &str) -> bool {
     kind(from).is_some_and(|group| Some(group) == kind(to))
-}
-
-// Only a same-block edit of a vanilla diode can inherit the other
-// properties. A repeater and a comparator have different state schemas.
-pub(super) fn diode_patch(from: &str, to: &str, props: Option<&Value>) -> Result<bool> {
-    let Some(Value::Compound(edits)) = props else {
-        return Ok(false);
-    };
-    if edits.is_empty()
-        || from != to
-        || !matches!(from, "minecraft:repeater" | "minecraft:comparator")
-    {
-        return Ok(false);
-    }
-    let repeater = from == "minecraft:repeater";
-    for (key, value) in edits {
-        let choices: &[&str] = match key.as_str() {
-            "facing" => &["north", "south", "east", "west"],
-            "powered" => &["true", "false"],
-            "delay" if repeater => &["1", "2", "3", "4"],
-            "locked" if repeater => &["true", "false"],
-            "mode" if !repeater => &["compare", "subtract"],
-            _ => bail!("unknown {from} property {key}"),
-        };
-        ensure!(
-            value.as_str().is_some_and(|s| choices.contains(&s)),
-            "invalid {from} {key}, expected {}",
-            choices.join(" or ")
-        );
-    }
-    Ok(true)
 }
 
 // These are distinct registry keys only before flattening. Keep the
@@ -275,7 +244,7 @@ impl ControlTicks {
                     change.keep_water = waterlogged(props) && carries_water(rule);
                     if compatible(from, &rule.name)
                         && (rule.inherits_placement()
-                            || rule.diode_patch
+                            || matches!(rule.edit, super::PropertyEdit::Diode)
                             || (active_properties(from, props)
                                 && active_properties(&rule.name, rule.props.as_ref())))
                     {

@@ -440,6 +440,7 @@ impl Target {
 
 #[cfg(test)]
 mod tests {
+    use super::super::PropertyEdit;
     use super::*;
     use fastnbt::nbt;
 
@@ -688,9 +689,7 @@ mod tests {
         let mut target = Target {
             name: "minecraft:carrots".into(),
             change: BlockChange::between("minecraft:wheat", "minecraft:carrots"),
-            door: None,
-            diode_patch: false,
-            note_patch: None,
+            edit: PropertyEdit::Literal,
             props: None,
             tile: None,
         };
@@ -713,9 +712,7 @@ mod tests {
         let mut target = Target {
             name: "minecraft:lava".into(),
             change: BlockChange::between("minecraft:water", "minecraft:lava"),
-            door: None,
-            diode_patch: false,
-            note_patch: None,
+            edit: PropertyEdit::Literal,
             props: None,
             tile: None,
         };
@@ -751,9 +748,7 @@ mod tests {
                 let mut target = Target {
                     name: to.clone(),
                     change: BlockChange::between(from, to),
-                    door: None,
-                    diode_patch: false,
-                    note_patch: None,
+                    edit: PropertyEdit::Literal,
                     props: None,
                     tile: None,
                 };
@@ -793,9 +788,7 @@ mod tests {
             Target {
                 name,
                 change,
-                door: None,
-                diode_patch: false,
-                note_patch: None,
+                edit: PropertyEdit::Literal,
                 props: None,
                 tile: None,
             }

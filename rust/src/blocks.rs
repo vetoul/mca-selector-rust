@@ -90,6 +90,9 @@ pub(crate) use air_sections::clear_blocks;
 #[path = "block_change.rs"]
 mod block_change;
 use block_change::BlockChange;
+#[path = "block_properties.rs"]
+mod block_properties;
+use block_properties::PropertyEdit;
 #[path = "container_changes.rs"]
 mod container_changes;
 #[path = "control_ticks.rs"]
@@ -105,9 +108,7 @@ use container_changes::ContainerChanges;
 struct Target {
     name: String,
     change: BlockChange,
-    door: Option<doors::Patch>,
-    diode_patch: bool,
-    note_patch: Option<notes::Patch>,
+    edit: PropertyEdit,
     props: Option<Value>,
     tile: Option<(Tags, usize)>,
 }
@@ -126,9 +127,11 @@ impl Target {
     }
 
     fn merges_properties(&self) -> bool {
-        self.door.is_some()
-            || self.diode_patch
-            || (self.change == BlockChange::Same && self.note_patch.is_some())
+        match self.edit {
+            PropertyEdit::Literal => false,
+            PropertyEdit::Note(_) => self.change == BlockChange::Same,
+            _ => true,
+        }
     }
 
     fn identity(&self) -> bool {
@@ -149,7 +152,7 @@ impl NumericRule {
     // are errors only if the world actually contains a matching numeric block.
     fn placed(&self, source: Option<u16>, placement: Option<u16>, targets: &[u16]) -> Self {
         let mut rule = self.clone();
-        rule.state = match (&self.target.props, self.target.door) {
+        rule.state = match (&self.target.props, self.target.edit.door()) {
             (_, Some(door)) => placement.and_then(|base| door.apply(base)),
             (Some(Value::Compound(props)), None) => match self.variant {
                 None => placement
@@ -277,7 +280,9 @@ impl NumericRules {
                 if rule.same_block && !explicit {
                     return Some(DirectEdit::Keep);
                 }
-                if rule.target.note_patch.is_some() || (explicit && rule.state.is_none()) {
+                if matches!(rule.target.edit, PropertyEdit::Note(_))
+                    || (explicit && rule.state.is_none())
+                {
                     return Some(DirectEdit::CheckProperties);
                 }
                 let next = rule.state?;
@@ -394,9 +399,7 @@ impl Replacements {
             };
             let from = id(from)?;
             let change = BlockChange::between(&from, &to);
-            let door = doors::Patch::parse(&from, &to, props.as_ref())?;
-            let diode_patch = control_ticks::diode_patch(&from, &to, props.as_ref())?;
-            let note_patch = notes::Patch::parse(&from, &to, props.as_ref())?;
+            let edit = PropertyEdit::parse(&from, &to, change, props.as_ref())?;
             ensure!(
                 rules
                     .insert(
@@ -404,9 +407,7 @@ impl Replacements {
                         Arc::new(Target {
                             name: to,
                             change,
-                            door,
-                            diode_patch,
-                            note_patch,
+                            edit,
                             props,
                             tile
                         })
@@ -416,7 +417,7 @@ impl Replacements {
             );
         }
         Ok(Self {
-            changes_doors: rules.values().any(|rule| rule.door.is_some()),
+            changes_doors: rules.values().any(|rule| rule.edit.door().is_some()),
             check_water_ticks: rules
                 .values()
                 .any(|rule| control_ticks::carries_water(rule)),
@@ -685,7 +686,7 @@ impl Replacements {
             if rule.same_block && target.tile.is_none() && target.props.is_none() {
                 continue;
             }
-            if let Some(patch) = target.note_patch
+            if let PropertyEdit::Note(patch) = target.edit
                 && patch.numeric()
                 && target.tile.is_none()
             {
@@ -894,7 +895,7 @@ impl Replacements {
             let old = usize::from(*dst);
             // Retuning leaves geometry, lighting, scheduled updates and
             // records intact even when another rule replaces nearby blocks.
-            if matches!(rules[old], Some((rule, _)) if rule.note_patch.is_some()
+            if matches!(rules[old], Some((rule, _)) if matches!(rule.edit, PropertyEdit::Note(_))
                 && rule.change == BlockChange::Same && rule.tile.is_none())
             {
                 retuned = true;
@@ -1113,10 +1114,9 @@ impl Target {
         let mut explicit = if self.merges_properties() {
             let mut props = match properties(original) {
                 Some(Value::Compound(old)) => old.clone(),
-                None if self.door.is_none() => Tags::new(),
-                _ if self.note_patch.is_some() => bail!("invalid note block properties"),
-                _ if self.diode_patch => bail!("invalid diode properties"),
-                _ => bail!("missing door properties"),
+                _ if self.edit.door().is_some() => bail!("missing door properties"),
+                None => Tags::new(),
+                _ => bail!("invalid properties for {}", self.name),
             };
             if let Some(Value::Compound(edits)) = &self.props {
                 props.extend(edits.clone());

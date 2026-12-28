@@ -361,6 +361,59 @@ def check_chest_records(original, edited, swap):
     return filled, loot, empty, changed
 
 
+def verify_public_machines(exe, source, dest, region):
+    """Check every used state and inventory on the pinned rust-anvil hopper build."""
+    edits = {"minecraft:hopper": ("enabled", "false"), "minecraft:furnace": ("lit", "true"),
+             "minecraft:brewing_stand": ("has_bottle_2", "true")}
+    rules = ",".join(f"{name}={{Name:'{name}',Properties:{{{key}:'{value}'}}}}"
+                     for name, (key, value) in edits.items())
+    run(exe, "-m", "change", "-w", source, "-o", dest, "--fields", f'ReplaceBlocks="{rules}"')
+    seen = dict.fromkeys(edits, 0)
+    loaded = changes = rewritten = 0
+    for src, out in zip(records(source / region), records(dest / region), strict=True):
+        assert src[:2] == out[:2]
+        old = parse(src[2])
+        before = old.get("Level", old)
+        tiles = before.get("TileEntities", before.get("block_entities", []))
+        for tile in tiles:
+            if tile["id"] in edits:
+                seen[tile["id"]] += 1
+                loaded += bool(tile.get("Items"))
+        sections = before.get("Sections", before.get("sections"))
+        changed = False
+        for section in sections:
+            palette = section.get("Palette", section.get("block_states", {}).get("palette", []))
+            original = None
+            for state in palette:
+                if state["Name"] in edits:
+                    key, value = edits[state["Name"]]
+                    if state["Properties"][key] != value:
+                        if original is None:
+                            original = palette_values(section)
+                        state["Properties"][key] = n.String(value)
+            if original is not None:
+                wanted = palette_values(section)
+                count = np.count_nonzero(wanted != original)
+                if count:
+                    changes += count
+                    changed = True
+        if not changed:
+            assert src == out, src[0]
+            continue
+        rewritten += 1
+        new = parse(out[2])
+        after = new.get("Level", new)
+        assert canonical(tiles) == canonical(after.get("TileEntities", after.get("block_entities"))), src[0]
+        for a, b in zip(sections, after.get("Sections", after.get("sections")), strict=True):
+            assert a["Y"] == b["Y"]
+            assert np.array_equal(palette_values(a), palette_values(b)), (src[0], a["Y"])
+    assert seen == {"minecraft:hopper": 822, "minecraft:furnace": 14, "minecraft:brewing_stand": 4}
+    assert loaded == 146
+    assert (changes, rewritten) == (831, 32), (changes, rewritten)
+    print(f"{region.name} verified {changes} machine edits in {rewritten} chunks, "
+          f"{sum(seen.values())} records including {loaded} stocked inventories")
+
+
 def verify_public_chests(exe, root, fixture_path, digest, region, expected):
     data = fixture_path.read_bytes()
     if hashlib.sha256(data).hexdigest() != digest:
@@ -378,6 +431,8 @@ def verify_public_chests(exe, root, fixture_path, digest, region, expected):
         totals = check_chest_records(src / region, dest / region, label == "swapped")
         assert totals[:3] == expected, totals
         world = dest
+    if region.name == "r.8.-9.mca":
+        verify_public_machines(exe, src, root / "machines", region)
     assert (src / region).read_bytes() == data
     filled, loot, empty, changed = totals
     print(f"{region.name} swapped and restored {filled} filled, {loot} loot and {empty} empty chests "

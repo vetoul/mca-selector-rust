@@ -104,7 +104,7 @@ impl Replacements {
                 for i in 0..4096 {
                     let state = blocks.state(i);
                     if let Some(Some(rule)) = rules.states.get(usize::from(state))
-                        && rule.target.door.is_some()
+                        && rule.target.edit.door().is_some()
                     {
                         check(i, &rule.target, state & 8 != 0)?;
                     }
@@ -115,7 +115,7 @@ impl Replacements {
                     .iter()
                     .map(|entry| {
                         let target = self.named.get(name(entry)?)?;
-                        target.door?;
+                        target.edit.door()?;
                         Some((
                             target,
                             properties(entry)

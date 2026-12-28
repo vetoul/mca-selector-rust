@@ -49,6 +49,7 @@ import net.minecraft.world.entity.ai.village.poi.PoiSection;
 import net.minecraft.world.entity.ai.village.poi.PoiType;
 import net.minecraft.world.entity.ai.village.poi.PoiTypes;
 import net.minecraft.world.entity.monster.warden.AngerManagement;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.LodestoneTracker;
@@ -62,8 +63,10 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
 import net.minecraft.world.level.block.entity.BannerBlockEntity;
+import net.minecraft.world.level.block.entity.BarrelBlockEntity;
 import net.minecraft.world.level.block.entity.BeehiveBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.BrewingStandBlockEntity;
 import net.minecraft.world.level.block.entity.BrushableBlockEntity;
 import net.minecraft.world.level.block.entity.CampfireBlockEntity;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
@@ -71,6 +74,7 @@ import net.minecraft.world.level.block.entity.ComparatorBlockEntity;
 import net.minecraft.world.level.block.entity.CommandBlockEntity;
 import net.minecraft.world.level.block.entity.CopperGolemStatueBlockEntity;
 import net.minecraft.world.level.block.entity.DispenserBlockEntity;
+import net.minecraft.world.level.block.entity.HopperBlockEntity;
 import net.minecraft.world.level.block.entity.ShelfBlockEntity;
 import net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity;
 import net.minecraft.world.level.block.entity.SignBlockEntity;
@@ -216,8 +220,12 @@ class VanillaCheck {
     }
 
     private static void verifyInventory(ItemStack stack, BlockPos pos) {
+        verifyInventory(stack, pos, Items.DIAMOND);
+    }
+
+    private static void verifyInventory(ItemStack stack, BlockPos pos, Item item) {
         int x = pos.getX(), section = pos.getY() >> 4;
-        check(stack.getItem() == Items.DIAMOND && stack.getCount() == 1 + x + section, pos);
+        check(stack.getItem() == item && stack.getCount() == 1 + x + section, pos);
         var data = stack.get(DataComponents.CUSTOM_DATA);
         String note = "地図 " + x + "," + section + "," + pos.getZ();
         check(data != null && note.equals(data.copyTag().getStringOr("note", "")), pos);
@@ -237,6 +245,9 @@ class VanillaCheck {
             }
             case DispenserBlockEntity device -> verifyInventory(device.getItem(2), pos);
             case AbstractFurnaceBlockEntity oven -> verifyInventory(oven.getItem(2), pos);
+            case HopperBlockEntity hopper -> verifyInventory(hopper.getItem(2), pos);
+            case BarrelBlockEntity barrel -> verifyInventory(barrel.getItem(2), pos);
+            case BrewingStandBlockEntity stand -> verifyInventory(stand.getItem(4), pos, Items.BLAZE_POWDER);
             case ShelfBlockEntity shelf -> verifyInventory(shelf.getItems().get(2), pos);
             case CampfireBlockEntity fire -> verifyInventory(fire.getItems().get(2), pos);
             case BeehiveBlockEntity hive -> check(hive.getOccupantCount() == 1, pos);
@@ -411,7 +422,8 @@ class VanillaCheck {
         var live = inspect(expected, chunk, version);
         if (root.getFileName().toString().startsWith("mounted-") && version >= 2230) verifyBedClaims(root, chunk);
         boolean devices = root.getFileName().toString().startsWith("devices-");
-        if (root.getFileName().toString().startsWith("storage-")) {
+        if (root.getFileName().toString().startsWith("storage-")
+                || root.getFileName().toString().startsWith("machines-")) {
             // Ask the target block which entity it creates. The entity ID is
             // the only part of each saved payload that may have changed.
             for (var entry : states(expected, chunk).entrySet()) {
@@ -969,8 +981,9 @@ class VanillaCheck {
             if (args.length > 1 && List.of("--storage", "--command-modes", "--diodes").contains(args[0])) {
                 String prefix = args[0].equals("--command-modes") ? "commands-" : args[0].substring(2) + "-";
                 for (int i = 1; i < args.length; i++) {
-                    check(args[i].matches(prefix + "[0-9]{4}"), args[i]);
-                    test.verify(Path.of(args[i]), Integer.parseInt(args[i].substring(prefix.length())));
+                    String kind = prefix.equals("storage-") && args[i].startsWith("machines-") ? "machines-" : prefix;
+                    check(args[i].matches(kind + "[0-9]{4}"), args[i]);
+                    test.verify(Path.of(args[i]), Integer.parseInt(args[i].substring(kind.length())));
                 }
                 return;
             }
@@ -1034,7 +1047,7 @@ class VanillaCheck {
             test.verifyListeners(Path.of("shift"), new Vec3(93.5, 93.25, 74.75));
             System.out.println("Minecraft decoded copied and shifted memories, anger, listeners, impact positions, trades and trial spawners");
             for (String sample : args) {
-                check(sample.matches("(shulkers|chests|devices|storage|commands|diodes|mounted|materials|doors|notes|air)-[0-9]{3,4}"), sample);
+                check(sample.matches("(shulkers|chests|devices|storage|machines|commands|diodes|mounted|materials|doors|notes|air)-[0-9]{3,4}"), sample);
                 int version = Integer.parseInt(sample.split("-")[1]);
                 if (sample.startsWith("air-")) test.verifyAir(Path.of(sample), version);
                 else if (sample.matches("(materials|doors|notes)-[0-9]{3,4}")) test.verifyMaterials(Path.of(sample));
