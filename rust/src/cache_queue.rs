@@ -8,30 +8,50 @@ use anyhow::Result;
 use rayon::prelude::*;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
+/// Workers claim one index at a time. Only the counter is shared between
+/// them, so each SQLite connection stays on the thread using it.
+pub(crate) struct RegionQueue {
+    next: AtomicUsize,
+    len: usize,
+}
+
+impl RegionQueue {
+    pub(crate) fn new(len: usize) -> Self {
+        Self {
+            next: AtomicUsize::new(0),
+            len,
+        }
+    }
+
+    pub(crate) fn drain(&self, mut render: impl FnMut(usize) -> Result<()>) -> Result<()> {
+        // The indices only address immutable inputs. After an error let
+        // in-flight regions finish, but stop handing out further indices.
+        loop {
+            let index = self.next.fetch_add(1, Relaxed);
+            if index >= self.len {
+                return Ok(());
+            }
+            render(index).inspect_err(|_| self.next.store(self.len, Relaxed))?;
+        }
+    }
+}
+
 pub(crate) fn for_each_region<T>(
     regions: &[Region],
     open: impl Fn() -> Result<T> + Sync,
     render: impl Fn(&T, Region) -> Result<()> + Sync,
 ) -> Result<()> {
-    // Relaxed ordering suffices for allocating unique indices. The region
-    // list is immutable and the connection stays on the claiming thread.
-    let next = AtomicUsize::new(0);
-    let work = || -> Result<()> {
-        let claim = || regions.get(next.fetch_add(1, Relaxed));
-        let Some(first) = claim() else {
-            return Ok(());
-        };
-        let local = open()?;
-        for &region in std::iter::once(first).chain(std::iter::from_fn(claim)) {
-            render(&local, region)?;
-        }
-        Ok(())
-    };
+    let queue = RegionQueue::new(regions.len());
     let workers = regions.len().min(rayon::current_num_threads()).min(4);
     (0..workers).into_par_iter().try_for_each(|_| {
-        // Let in-flight regions finish before the caller drops the staging
-        // directory. Stop handing out more work after the first error.
-        work().inspect_err(|_| next.store(regions.len(), Relaxed))
+        let mut local = None;
+        queue.drain(|i| {
+            let cache = match &mut local {
+                Some(cache) => cache,
+                None => local.insert(open()?),
+            };
+            render(cache, regions[i])
+        })
     })
 }
 
@@ -77,6 +97,22 @@ mod tests {
         assert_eq!(opened.load(Relaxed), 2);
         assert!(seen.iter().all(|n| n.load(Relaxed) == 1));
         Ok(())
+    }
+
+    #[test]
+    fn failed_delivery_stops_the_next_worker_before_it_renders() {
+        let queue = RegionQueue::new(8);
+        let mut attempted = Vec::new();
+        let result = queue.drain(|index| {
+            attempted.push(index);
+            anyhow::ensure!(index < 2, "encoder stopped");
+            Ok(())
+        });
+        assert_eq!(result.unwrap_err().to_string(), "encoder stopped");
+        queue
+            .drain(|_| panic!("claimed work after an error"))
+            .unwrap();
+        assert_eq!(attempted, [0, 1, 2]);
     }
 
     #[test]

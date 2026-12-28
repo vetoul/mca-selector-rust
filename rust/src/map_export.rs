@@ -2,7 +2,7 @@
 use crate::{
     overlay::Overlay,
     selection::{Mask, Region, Selection},
-    tiles::{Display, Tiles, WIDTH},
+    tiles::{Display, RegionQueue, Tiles, WIDTH},
     world::World,
     write_progress::WriteProgress,
 };
@@ -184,7 +184,7 @@ impl Layout {
             Ok(())
         };
         // Hand the same strip back after encoding. While it is in flight
-        // Rayon can render the first batch of the next region row. Neither
+        // Rayon can begin rendering the next region row. Neither
         // a slow disk nor an unusually wide selection can queue more strips.
         let (recycle, free) = mpsc::sync_channel(1);
         let render = |submit: &mut dyn FnMut(Vec<u8>, usize) -> Result<()>| {
@@ -236,7 +236,7 @@ impl Layout {
         let row_bytes = self.bounds.width * chunk * chunk * 4;
         let strip_rows = (STRIP_BYTES / row_bytes).min(32).min(self.bounds.height);
         let mut first = Some(vec![0; strip_rows * row_bytes]);
-        let mut acquire = |clear: usize| -> Result<Vec<u8>> {
+        let mut acquire = move |clear: usize| -> Result<Vec<u8>> {
             if let Some(pixels) = first.take() {
                 return Ok(pixels);
             }
@@ -260,39 +260,49 @@ impl Layout {
             let mut pending: Vec<_> = (0..extra)
                 .map(|_| Band::new(scratch, SPOOL_BYTES / extra))
                 .collect();
-            let batch_size = workers.len().max(1);
             // Complete, contiguous regions overwrite every pixel. A missing
             // column or a partial mask must leave transparent gaps instead.
             let covered = columns.len() * 32 == self.bounds.width
                 && columns.iter().all(|(_, mask)| *mask == Mask::FULL);
             let mut strip = |rows| acquire(if covered { 0 } else { rows * row_bytes });
-            let mut batches = columns.chunks(batch_size).map(|batch| {
-                let images = workers
-                    .par_iter_mut()
-                    .zip(batch.par_iter())
-                    .map(|(tiles, (r, mask))| {
-                        tiles.export_tile(*r, mask, self.scale, overlay, progress, &writes)
-                    })
-                    .collect::<Result<Vec<_>>>();
-                (batch, images)
-            });
-            // Start one batch before waiting for the encoder to return the strip.
-            let head = batches.next();
-            let mut pixels = strip(rows.min(strip_rows))?;
-            for (batch_id, (batch, images)) in head.into_iter().chain(batches).enumerate() {
-                for (i, ((r, mask), tile)) in batch.iter().zip(images?).enumerate() {
-                    progress.check()?;
-                    let area = &tile[start * tile_row..(start + rows) * tile_row];
-                    let mut slices = area.chunks(strip_rows * tile_row);
-                    self.copy(&mut pixels, *r, mask, start, slices.next().unwrap());
-                    for (index, (band, slice)) in pending.iter_mut().zip(slices).enumerate() {
-                        let y = start + (index + 1) * strip_rows;
-                        if (y..y + slice.len() / tile_row).any(|z| selected_columns(mask, z) != 0) {
-                            band.store(batch_id * batch_size + i, slice)?;
-                        }
+            // The first finished tile requests the recycled strip. Each
+            // column has a fixed destination, including the slices in later
+            // bands, so workers can deliver tiles in any order. Keep only
+            // one tile per worker and release it before the next claim.
+            let mut pixels = None;
+            let commit = Mutex::new(|i: usize, tile: &[u8]| -> Result<()> {
+                progress.check()?;
+                let out = match &mut pixels {
+                    Some(buffer) => buffer,
+                    None => pixels.insert(strip(rows.min(strip_rows))?),
+                };
+                let (r, mask) = &columns[i];
+                let area = &tile[start * tile_row..(start + rows) * tile_row];
+                let mut slices = area.chunks(strip_rows * tile_row);
+                self.copy(out, *r, mask, start, slices.next().unwrap());
+                for (index, (band, slice)) in pending.iter_mut().zip(slices).enumerate() {
+                    let y = start + (index + 1) * strip_rows;
+                    if (y..y + slice.len() / tile_row).any(|z| selected_columns(mask, z) != 0) {
+                        band.store(i, slice)?;
                     }
                 }
-            }
+                Ok(())
+            });
+            let queue = RegionQueue::new(columns.len());
+            let count = workers.len().min(columns.len());
+            workers[..count].par_iter_mut().try_for_each(|tiles| {
+                queue.drain(|i| {
+                    let (r, mask) = &columns[i];
+                    let tile =
+                        tiles.export_tile(*r, mask, self.scale, overlay, progress, &writes)?;
+                    let mut copy = commit.lock().unwrap_or_else(|err| err.into_inner());
+                    copy(i, &tile)
+                })
+            })?;
+            let pixels = match pixels {
+                Some(buffer) => buffer,
+                None => strip(rows.min(strip_rows))?,
+            };
             submit(pixels, rows.min(strip_rows) * chunk)?;
             for (index, mut band) in pending.into_iter().enumerate() {
                 let offset = (index + 1) * strip_rows;
@@ -503,9 +513,10 @@ mod tests {
         let regions = dir.path().join("region");
         std::fs::create_dir(&regions)?;
         let mut selection = Selection::default();
-        for r in [Region(0, -1), Region(0, 0)] {
+        // Two workers will need the strip again after the first submit.
+        for r in (-1..=0).flat_map(|z| (-1..=1).map(move |x| Region(x, z))) {
             let mut writer = Writer::create(&regions.join(r.name()))?;
-            writer.push(0, 1, &fixture::chunk(0, r.1 * 32, true)?)?;
+            writer.push(0, 1, &fixture::chunk(r.0 * 32, r.1 * 32, true)?)?;
             writer.finish()?;
             selection.regions.insert(r, Mask::FULL);
         }
@@ -515,8 +526,11 @@ mod tests {
         let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build()?;
         pool.install(|| -> Result<()> {
             let db = dir.path().join("cache");
-            let mut workers = [Tiles::open_world(&world, &db, Display::default())?];
-            let bytes = WIDTH * WIDTH * 4;
+            let mut workers = [
+                Tiles::open_world(&world, &db, Display::default())?,
+                Tiles::open_world(&world, &db, Display::default())?,
+            ];
+            let bytes = 3 * WIDTH * WIDTH * 4;
             for limit in [bytes - 1, 2 * bytes - 1] {
                 // A short sink fails either while the renderer needs the
                 // strip back or after it has handed off the final pixels.

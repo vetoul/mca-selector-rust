@@ -21,7 +21,7 @@ use crate::selection::{Mask, Region, Selection};
 use crate::world::World;
 use crate::write_progress::WriteProgress;
 use anyhow::{Result, ensure};
-pub(crate) use cache_queue::for_each_region;
+pub(crate) use cache_queue::{RegionQueue, for_each_region};
 pub use conic_worldmap::VerticalView;
 use conic_worldmap::{
     RenderOptions, RenderRequest, WorldError, render_prepared, render_streamed_recording,

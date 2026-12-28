@@ -1,0 +1,139 @@
+"""Compare full-resolution PNG exports over dense or uneven generated terrain.
+
+Requires Python 3.10+, Pillow, NumPy and nbtlib. Supply the original Java
+2.9 JAR and a JavaFX module path for a three-way, empty-cache comparison.
+Without Java, test two Rust builds with both empty and populated caches.
+"""
+import argparse
+import csv
+from contextlib import closing
+from hashlib import sha256
+from itertools import permutations
+import os
+from pathlib import Path
+import sqlite3
+from statistics import median
+import subprocess
+from tempfile import TemporaryDirectory
+
+from PIL import Image
+
+from benchmark_import import digest, java_runtime
+from benchmark_layer_edits import timed
+from benchmark_materials import JAVA_SHA256
+from benchmark_scripts import snapshot
+from validate_anvil import records
+
+FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def environment(home):
+    return dict(os.environ, APPDATA=str(home), LOCALAPPDATA=str(home), XDG_CACHE_HOME=str(home),
+                HOME=str(home), TEMP=str(home), TMP=str(home), RAYON_NUM_THREADS="4")
+
+
+def generate(root, cli, side, mixed):
+    world = root / "generated terrain"
+    subprocess.run([cli, "-m", "fixture", "--terrain", "--side", str(side), "-o", world],
+                   cwd=root, capture_output=True, timeout=180, env=environment(root),
+                   creationflags=FLAGS, check=True)
+    regions = {}
+    for path in sorted((world / "region").glob("*.mca")):
+        x, z = map(int, path.name.split(".")[1:3])
+        if mixed and x % 4:
+            # Keep the first chunk of three columns out of four. Rebase its
+            # single sector after a fresh header and confirm its record.
+            first = next(records(path))
+            slot, stamp, data = first
+            assert slot == 0 and 5 <= len(data) <= 4096
+            header = bytearray(8192)
+            header[:4] = bytes([0, 0, 2, 1])
+            header[4096:4100] = stamp
+            path.write_bytes(header + data.ljust(4096, b"\0"))
+            assert list(records(path)) == [first]
+            regions[x, z] = 1
+        else:
+            assert sum(1 for _ in records(path)) == 1024
+            regions[x, z] = 1024
+    assert len(regions) == side ** 2
+    selection = root / "all.csv"
+    selection.write_text("".join(f"{x};{z}\n" for x, z in sorted(regions)), encoding="ascii")
+    return world, selection, regions
+
+
+def cache(home, regions):
+    path = home / "MCA Selector" / "tiles.sqlite"
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        rows = db.execute("SELECT x, z, stamp, data FROM tiles")
+        tiles = {(x, z): (stamp, sha256(data).digest()) for x, z, stamp, data in rows}
+        assert tiles.keys() == regions.keys()
+        return tiles
+
+
+def compare(root, args, writer):
+    commands = {"previous": [args.previous.resolve(strict=True)], "rust": [args.cli.resolve(strict=True)]}
+    if args.jar:
+        commands["java"] = [java_runtime(), "-Djava.awt.headless=true", "-Xmx2g", "-XX:ActiveProcessorCount=4",
+                            "--module-path", args.javafx, "--add-modules", "javafx.controls,javafx.swing"]
+    world, selection, regions = generate(root, commands["previous"][0], args.side, args.mixed)
+    before, csv_digest = snapshot(world), digest(selection)
+    print(f"{len(regions)} regions with {sum(regions.values()):,} chunks")
+    orders = [tuple(commands), *list(permutations(commands)) * args.cycles]
+    states = ["empty"] if args.jar else ["empty", "populated"]
+    expected = {}
+    samples = {}
+    for turn, order in enumerate(orders):
+        for position, name in enumerate(order):
+            with TemporaryDirectory(dir=root) as folder:
+                home = Path(folder)
+                command = list(commands[name])
+                if name == "java":
+                    command.extend([f"-Duser.home={home}", f"-DlogDir={home}", "-jar", args.jar.resolve()])
+                for state in states:
+                    png = home / f"{state}.png"
+                    cmd = [*command, "-m", "image", "-w", world, "-s", selection, "-o", png,
+                           "--process-threads", "4", "--write-threads", "1"]
+                    ms, peak = timed(cmd, home, env=environment(home), creationflags=FLAGS)
+                    with Image.open(png) as image:
+                        assert image.size == (512 * args.side,) * 2
+                        rgba = image.convert("RGBA")
+                        assert rgba.getchannel("A").histogram()[255] == sum(regions.values()) * 256
+                        pixels = sha256(rgba.tobytes()).hexdigest()
+                    assert expected.setdefault("pixels", pixels) == pixels, (turn, name, state)
+                    if name != "java":
+                        encoded, tiles = digest(png), cache(home, regions)
+                        assert expected.setdefault("png", encoded) == encoded
+                        assert expected.setdefault("tiles", tiles) == tiles
+                    assert snapshot(world) == before and digest(selection) == csv_digest
+                    writer.writerow([turn, position, name, state, round(ms, 3), peak, pixels])
+                    if turn:
+                        samples.setdefault((name, state), []).append(ms)
+        print("Verified round", turn, flush=True)
+    for key, times in samples.items():
+        print(*key, f"{median(times):.2f} ms")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("cli", type=Path)
+    parser.add_argument("previous", type=Path)
+    parser.add_argument("csv", type=Path)
+    parser.add_argument("--side", type=int, choices=(4, 8), default=8)
+    parser.add_argument("--cycles", type=int, default=1, help="Repetitions of all launch orders after warmup")
+    parser.add_argument("--mixed", action="store_true", help="Leave three in four regions nearly empty")
+    parser.add_argument("--jar", type=Path)
+    parser.add_argument("--javafx", help="Absolute JavaFX module path")
+    args = parser.parse_args()
+    if not __debug__ or args.cycles < 1:
+        parser.error("Enable assertions and request at least one cycle")
+    if bool(args.jar) != bool(args.javafx) or (args.jar and digest(args.jar).hex() != JAVA_SHA256):
+        parser.error("Supply both the original 2.9 JAR and the JavaFX module path, or neither")
+    with TemporaryDirectory(prefix="png-exports-") as folder, args.csv.open("x", encoding="utf8", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["round", "position", "program", "state", "ms", "peak_MiB", "rgba_sha256"])
+        compare(Path(folder), args, writer)
+
+
+if __name__ == "__main__":
+    main()

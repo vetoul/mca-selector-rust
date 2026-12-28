@@ -443,7 +443,21 @@ fn stream_sparse_negative_map_across_strip_and_region_boundaries() -> Result<()>
     let dir = root.join("region");
     fs::create_dir(&dir)?;
     let mut s = Selection::default();
-    let points = [(-1, -1), (0, 0), (2, 17), (511, 64)];
+    // More occupied columns than workers, with gaps and a final chunk
+    // row that spills out of the first 16 MiB strip (513 chunks wide).
+    let points = [
+        (-1, -1),
+        (0, 0),
+        (2, 17),
+        (35, 31),
+        (74, 3),
+        (127, 31),
+        (221, 14),
+        (290, 31),
+        (383, 30),
+        (511, 31),
+        (511, 64),
+    ];
     for (x, z) in points {
         s.set(x, z, true);
     }
@@ -456,16 +470,18 @@ fn stream_sparse_negative_map_across_strip_and_region_boundaries() -> Result<()>
         writer.finish()?;
     }
     let world = World::open(root)?;
-    let render = |threads| -> Result<_> {
-        let out = root.join(format!("sparse-{threads}.png"));
+    let render = |threads, label| -> Result<_> {
+        let out = root.join(format!("sparse-{label}.png"));
+        let db = root.join(format!("cache-{threads}"));
         rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
             .build()?
-            .install(|| export_image(&world, &s, &out, &root.join("cache"), Display::default()))?;
+            .install(|| export_image(&world, &s, &out, &db, Display::default()))?;
         Ok(fs::read(out)?)
     };
-    let parallel = render(4)?;
-    assert!(parallel == render(1)?);
+    let parallel = render(4, "parallel")?;
+    assert!(parallel == render(1, "serial")?);
+    assert!(parallel == render(4, "cached")?);
     let im = image::load_from_memory(&parallel)?.into_rgba8();
     assert_eq!(im.dimensions(), (8208, 1056));
     // The empty region row must not retain pixels from the recycled strip.

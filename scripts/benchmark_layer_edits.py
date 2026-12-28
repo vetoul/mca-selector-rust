@@ -87,9 +87,10 @@ def verify(source, dest, regions, inline, native):
             assert count == 1024
 
 
-def timed(command, cwd, *, timeout=180):
+def timed(command, cwd, *, timeout=180, env=None, creationflags=0):
     start = perf_counter()
-    with subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+    with subprocess.Popen(command, cwd=cwd, env=env, creationflags=creationflags,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
         try:
             out, err = child.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
