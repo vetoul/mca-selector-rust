@@ -49,7 +49,9 @@ def source_world(test):
                               x=nbt.Int(x * 16 + 1), y=nbt.Int(48), z=nbt.Int(z * 16),
                               SkullType=nbt.Byte(kind), Rot=nbt.Byte(i % 16))
         if kind == 3:
-            entity["Owner"] = nbt.Compound(Name=nbt.String("Test"), Score=nbt.Long(i))
+            texture = nbt.Compound(Value=nbt.String(f"skin-{i}"), Signature=nbt.String("signed"))
+            entity["Owner"] = nbt.Compound(Name=nbt.String("Test"), Score=nbt.Long(i),
+                                            Properties=nbt.Compound(textures=nbt.List([texture])))
         if name == "custom":
             entity["id"] = nbt.String("mod:skull")
         elif name == "invalid":
@@ -67,6 +69,48 @@ def source_world(test):
         struct.pack_into(">I", data, 4096 + 4 * i, 1700000000 + i)
         data.extend(record[8192:])
     return data
+
+
+def orientations(exe, root, test, original):
+    # Exercise all rotations and wall directions on each type. The low bit
+    # of the floor mount and the no-drop flag must survive a turn in place.
+    directions = ("north", "south", "west", "east")
+    for turn in range(16):
+        rules = {}
+        for _, _, _, name, _ in test:
+            prop = "facing:" + directions[turn % 4] if "_wall_" in name else f"rotation:'{turn}'"
+            rules[name] = f"{name}={{Name:{name},Properties:{{{prop}}}}}"
+        fields = 'ReplaceBlocks="' + ",".join(rules.values()) + '"'
+        output = root / f"turn-{turn}"
+        repeat = root / f"repeat-{turn}"
+        for src, dst in ((root / "source", output), (output, repeat)):
+            run(exe, "-w", src, "-m", "change", "--fields", fields, "-o", dst)
+        actual = list(records(output / REGION))
+        assert actual == list(records(repeat / REGION)), turn
+        for old, new in zip(original, actual, strict=True):
+            i = old[0]
+            assert old[:2] == new[:2]
+            if i >= len(test):
+                assert old == new, (i, turn)
+                continue
+            _, _, meta, name, _ = test[i]
+            expected = parse(old[2])
+            level = expected["Level"]
+            if "_wall_" in name:
+                section, = level["Sections"]
+                next_meta = (meta & 8) | (2 + turn % 4)
+                section["Data"] = section["Data"].copy()
+                section["Data"][0] = (next_meta * 16 + 5 + 128) % 256 - 128
+                unchanged = meta == next_meta
+            else:
+                entity, = level["TileEntities"]
+                unchanged = entity["Rot"] == turn
+                entity["Rot"] = nbt.Byte(turn)
+            if unchanged:
+                assert old == new, (i, turn)
+            else:
+                assert canonical(expected) == canonical(parse(new[2])), (i, turn)
+    print("Verified 2,304 orientations and byte-identical repeat edits with both skull record formats")
 
 
 def verify(args, root):
@@ -129,6 +173,7 @@ def verify(args, root):
     print("Verified 144 type changes, 24 owner-preserving turns, extended IDs and unknown records")
     bad = subprocess.run(edit("skull=air,player_head=stone", "bad"), timeout=60, capture_output=True)
     assert bad.returncode and b"overlapping numeric" in bad.stderr and not (root / "bad").exists()
+    orientations(args.exe, root, test, original)
     assert data == (world / REGION).read_bytes()
 
 

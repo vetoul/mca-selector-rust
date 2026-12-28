@@ -17,7 +17,10 @@ const NAMES: [[&str; 2]; 6] = [
 #[derive(Clone, Copy)]
 pub(crate) struct Head {
     kind: usize,
-    wall: bool,
+    pub(crate) wall: bool,
+    // Requested direction only. Floor rotation is stored in Rot, wall
+    // facing in the metadata. A plain name inherits the old orientation.
+    orientation: Option<u16>,
 }
 
 impl Head {
@@ -29,7 +32,11 @@ impl Head {
             2..=5 => true,
             _ => return None,
         };
-        Some(Self { kind, wall })
+        Some(Self {
+            kind,
+            wall,
+            orientation: None,
+        })
     }
 
     pub(super) fn named(name: &str) -> Option<Self> {
@@ -40,7 +47,11 @@ impl Head {
         let kind = NAMES
             .iter()
             .position(|pair| pair[usize::from(wall)] == name)?;
-        Some(Self { kind, wall })
+        Some(Self {
+            kind,
+            wall,
+            orientation: None,
+        })
     }
 
     pub(super) fn name(self) -> &'static str {
@@ -51,24 +62,30 @@ impl Head {
         self.kind == old.kind
     }
 
-    pub(super) fn state(self, previous: u16) -> u16 {
-        let direction = if self.wall { 2 } else { 1 };
-        let meta = if previous >> 4 == u16::from(ID) {
-            let old = previous & 7;
-            let keep = if self.wall {
-                (2..=5).contains(&old)
-            } else {
-                old <= 1
-            };
-            if keep {
-                previous & 15
-            } else {
-                (previous & 8) | direction
-            }
+    pub(crate) fn oriented(self, value: u16) -> Self {
+        Self {
+            orientation: Some(value),
+            ..self
+        }
+    }
+
+    pub(super) fn rotation(self) -> Option<i8> {
+        self.orientation.filter(|_| !self.wall).map(|r| r as i8)
+    }
+
+    pub(crate) fn state(self, previous: u16) -> u16 {
+        let id = u16::from(ID) << 4;
+        let old = (previous & !15 == id).then_some(previous & 15);
+        let facing = old.map(|meta| meta & 7);
+        let direction = if self.wall {
+            self.orientation
+                .or_else(|| facing.filter(|f| (2..=5).contains(f)))
+                .unwrap_or(2)
         } else {
-            direction
+            facing.filter(|&f| f <= 1).unwrap_or(1)
         };
-        (u16::from(ID) << 4) | meta
+        // Only another skull can supply the no-drop flag.
+        id | (old.unwrap_or(0) & 8) | direction
     }
 
     pub(super) fn tile(self, version: i64, rotation: i8) -> (Tags, usize) {
@@ -80,7 +97,10 @@ impl Head {
         let tags = Tags::from([
             ("id".into(), Value::String(id.into())),
             ("SkullType".into(), Value::Byte(self.kind as i8)),
-            ("Rot".into(), Value::Byte(rotation)),
+            (
+                "Rot".into(),
+                Value::Byte(self.rotation().unwrap_or(rotation)),
+            ),
         ]);
         (tags, 128)
     }

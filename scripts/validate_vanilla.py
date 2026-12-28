@@ -83,7 +83,7 @@ def shulkers(version):
     return boxes.source(version, names), rules, before, after
 
 
-def numeric_banners(version):
+def numeric_mounts(version):
     """Check mount, orientation and dye conversion together across a game upgrade."""
     # Before flattening, banner dye damage ran in reverse color order.
     colors = boxes.COLORS[::-1]
@@ -123,8 +123,26 @@ def numeric_banners(version):
             tiles.append(nbt.Compound(id=nbt.String("minecraft:banner"), Base=nbt.Int(x),
                                       x=nbt.Int(x), y=nbt.Int(y * 16), z=nbt.Int(z),
                                       CustomName=nbt.String(f"Tile {y}/{i}"), Patterns=nbt.List([pattern])))
+        # Skull direction moves between the metadata nibble and the Rot
+        # field. Check both directions through Minecraft's own data fixer.
+        for i in range(32, 64):
+            x, z = i % 16, i // 16
+            wall = z == 3
+            old = 2 + x % 4 if wall else 1
+            blocks[i] = 144
+            data[i // 2] |= (old | (y & 8)) << (4 * (i % 2))
+            source = "player_wall_head" if wall else "player_head"
+            target = "player_head" if wall else "player_wall_head"
+            pos = (x, y * 16, z)
+            before[pos] = ("minecraft:" + source, properties(wall, old if wall else x))
+            after[pos] = ("minecraft:" + target, properties(not wall, 7 if wall else 4))
+            tiles.append(nbt.Compound(id=nbt.String("minecraft:skull"), SkullType=nbt.Byte(3),
+                                      x=nbt.Int(x), y=nbt.Int(y * 16), z=nbt.Int(z), Rot=nbt.Byte(x),
+                                      Owner=nbt.Compound(Name=nbt.String("Player"))))
         sections.append(nbt.Compound(Y=nbt.Byte(y), Blocks=array(blocks), Data=array(data)))
 
+    rules["player_head"] = "{Name:player_wall_head,Properties:{facing:west}}"
+    rules["player_wall_head"] = "{Name:player_head,Properties:{rotation:'7'}}"
     body = nbt.Compound(xPos=nbt.Int(0), zPos=nbt.Int(0), TerrainPopulated=nbt.Byte(1),
                         LightPopulated=nbt.Byte(1), HeightMap=nbt.IntArray([0] * 256),
                         Biomes=array(bytearray([1] * 256)), Entities=nbt.List([]),
@@ -136,7 +154,7 @@ def numeric_banners(version):
 
 def mounted(version):
     if version == 1343:
-        return numeric_banners(version)
+        return numeric_mounts(version)
     source, _, _, rules = mounts.source(version)
     before, after = {}, {}
     aliases = {"sign": "oak_sign", "wall_sign": "oak_wall_sign"}

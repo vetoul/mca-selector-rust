@@ -145,6 +145,15 @@ impl NumericRule {
             (Some(Value::Compound(props)), None) => match self.variant {
                 None => placement
                     .and_then(|base| legacy_properties::resolve(source, base, targets, props)),
+                Some(Variant::Head(head))
+                    if self.target.name != "minecraft:skull" && self.target.tile.is_none() =>
+                {
+                    legacy_properties::head_orientation(head.wall, props).map(|value| {
+                        let head = head.oriented(value);
+                        rule.variant = Some(Variant::Head(head));
+                        head.state(source.unwrap_or(0))
+                    })
+                }
                 // Color names have no standalone numeric states. The mount
                 // supplies the ID and the explicit property fills the nibble.
                 Some(Variant::Banner(banner)) => {
@@ -664,6 +673,12 @@ impl Replacements {
             let variant = rule
                 .variant
                 .map(|kind| kind.for_record(&target.name, stored));
+            // An exact head name covers several metadata values, so its
+            // no-drop flag is only known at the matching position.
+            let placement = match variant {
+                Some(Variant::Head(head)) if explicit => Some(head.state(state)),
+                _ => rule.state,
+            };
             if target.tile.is_none() {
                 // A record can change while the physical state remains
                 // identical. Conversely, an identity edit must not drop
@@ -676,11 +691,14 @@ impl Replacements {
                 if let Some(kind) = variant {
                     let unchanged = match stored {
                         Some(old) => {
-                            old.name() == kind.name() && (!explicit || rule.state == Some(state))
+                            old.name() == kind.name()
+                                && (!explicit
+                                    || (placement == Some(state)
+                                        && kind.rotation().is_none_or(|r| old.rotation == Some(r))))
                         }
                         // An explicit color needs a new record even when
                         // the requested orientation is already stored.
-                        None => rule.state == Some(state) && (!explicit || rule.same_block),
+                        None => placement == Some(state) && (!explicit || rule.same_block),
                     };
                     if unchanged {
                         continue;
@@ -702,9 +720,9 @@ impl Replacements {
                 // A block entity template alone does not reset metadata.
                 (false, true, _) => state,
                 (false, _, Some(kind)) => kind.state(state),
-                _ => rule
-                    .state
-                    .with_context(|| NumericBlockError::UnknownId(target.name.clone()))?,
+                _ => {
+                    placement.with_context(|| NumericBlockError::UnknownId(target.name.clone()))?
+                }
             };
             let compatible = tiles::remap_state(state, next);
             let next = if explicit {
@@ -733,7 +751,10 @@ impl Replacements {
             if let Some(tile) = &target.tile {
                 work.insert(tile, chunk, y, i)?;
             } else if compatible.is_some()
-                || (explicit && state >> 4 == next >> 4 && (variant.is_none() || rule.same_block))
+                || (explicit
+                    && state >> 4 == next >> 4
+                    && (variant.is_none() || rule.same_block)
+                    && variant.and_then(Variant::rotation).is_none())
             {
                 // A color change still needs the variant update below,
                 // even if the numeric block ID stays the same.

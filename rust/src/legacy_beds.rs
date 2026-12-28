@@ -8,7 +8,7 @@ pub(super) const FIRST_COLORED: i64 = 1125;
 pub(super) const RED: Stored = Stored {
     variant: Some(Variant::Bed(Bed(14))),
     numeric: false,
-    rotation: 0,
+    rotation: None,
 };
 
 const NAMES: [&str; 16] = [

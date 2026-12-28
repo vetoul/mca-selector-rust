@@ -116,7 +116,7 @@ mod tests {
             for version in [0, 169, 704, 1343] {
                 let old = Stored {
                     variant: None,
-                    rotation: 0,
+                    rotation: None,
                     numeric: true,
                 };
                 let (tags, _) = plant.tile(version, Some(&old));

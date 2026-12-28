@@ -100,7 +100,7 @@ def client_registry(jar, classpath):
             ["java", "-Djava.awt.headless=true", f"-Dlog4j2.configurationFile={config.as_uri()}",
              "-cp", cp, helper], cwd=tmp, timeout=60, encoding="utf8")
     names, defaults, opacity, stored = {}, {}, {}, set()
-    banners, comparators = {}, {}
+    banners, comparators, skulls = {}, {}, set()
     states = 0
     for line in text.splitlines():
         if line.startswith("BANNER "):
@@ -109,6 +109,15 @@ def client_registry(jar, classpath):
             key, value = prop.split("=")
             assert int(code) not in banners
             banners[int(code)] = f"{{Name:{name},Properties:{{{key}:'{value}'}}}}"
+        elif line.startswith("SKULL "):
+            _, code, state = line.split()
+            name, raw = state.removesuffix("]").split("[")
+            props = dict(pair.split("=") for pair in raw.split(","))
+            number, meta = divmod(int(code), 16)
+            assert number == 144 and name == "minecraft:skull" and meta not in skulls
+            assert props == {"nodrop": str(bool(meta & 8)).lower(),
+                             "facing": ("down", "up", "north", "south", "west", "east")[meta & 7]}, state
+            skulls.add(meta)
         elif line.startswith("COMPARATOR "):
             _, code, state = line.split()
             _, raw = state.removesuffix("]").split("[")
@@ -133,6 +142,8 @@ def client_registry(jar, classpath):
     assert states == 5485
     assert len(stored) == 1674
     assert len(banners) == 20
+    assert len(skulls) == 12
+    print("Matched all 12 skull directions and no-drop flags to the client registry")
     assert len(comparators) == 32
     print("Matched all 32 comparator metadata values to the client registry")
     return names, defaults, opacity, stored, banners

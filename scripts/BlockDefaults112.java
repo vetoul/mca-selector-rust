@@ -27,6 +27,9 @@ public final class BlockDefaults112 {
                 int data = block.e(state);
                 if (data < 0 || data > 15) throw new AssertionError(state);
                 stored |= 1 << data;
+                if (id == 144) {
+                    output.println("SKULL " + (id * 16 + data) + " " + state);
+                }
                 if (id == 176 || id == 177) {
                     output.println("BANNER " + (id * 16 + data) + " " + state);
                 }

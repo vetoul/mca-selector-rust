@@ -125,7 +125,7 @@ impl Variant {
     pub fn tile(self, version: i64, old: Option<&Stored>) -> (Tags, usize) {
         match self {
             Self::Pot(p) => p.tile(version, old),
-            Self::Head(h) => h.tile(version, old.map_or(0, |v| v.rotation)),
+            Self::Head(h) => h.tile(version, old.and_then(|v| v.rotation).unwrap_or(0)),
             Self::Banner(b) => b.tile(version),
             Self::Bed(b) => b.tile(),
         }
@@ -140,8 +140,20 @@ impl Variant {
         }
     }
 
+    pub fn rotation(self) -> Option<i8> {
+        match self {
+            Self::Head(h) => h.rotation(),
+            _ => None,
+        }
+    }
+
     pub fn update_kept(self, tags: &mut Tags) {
         match self {
+            Self::Head(head) => {
+                if let Some(rotation) = head.rotation() {
+                    tags.insert("Rot".into(), Value::Byte(rotation));
+                }
+            }
             Self::Banner(b) => b.recolor(tags),
             Self::Bed(b) => b.recolor(tags),
             _ => {}
@@ -190,7 +202,7 @@ pub fn matches(name: &str, wanted: &str) -> bool {
 pub(crate) struct Stored {
     pub variant: Option<Variant>,
     numeric: bool,
-    rotation: i8,
+    pub rotation: Option<i8>,
 }
 
 impl Stored {
@@ -327,9 +339,8 @@ impl<'a> Locations<'a> {
                         .as_ref()
                         .and_then(integer)
                         .and_then(|v| i8::try_from(v).ok())
-                        .unwrap_or(0)
                 } else {
-                    0
+                    None
                 },
             };
             ensure!(

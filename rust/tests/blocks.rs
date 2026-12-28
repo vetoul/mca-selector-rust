@@ -16,6 +16,8 @@ mod banners;
 mod command_modes;
 #[path = "blocks/doors.rs"]
 mod doors;
+#[path = "blocks/heads.rs"]
+mod heads;
 #[path = "blocks/legacy_heights.rs"]
 mod legacy_heights;
 #[path = "blocks/pistons.rs"]

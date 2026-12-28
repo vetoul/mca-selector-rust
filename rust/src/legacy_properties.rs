@@ -38,6 +38,17 @@ fn number(value: &str, min: u16, max: u16) -> Option<u16> {
     (min..=max).contains(&n).then_some(n)
 }
 
+pub(super) fn head_orientation(wall: bool, props: &Tags) -> Option<u16> {
+    if props.len() != 1 {
+        return None;
+    }
+    if wall {
+        Some(2 + index(&SIDES, props.get("facing")?.as_str()?)?)
+    } else {
+        number(props.get("rotation")?.as_str()?, 0, 15)
+    }
+}
+
 fn flag(value: &str) -> Option<u16> {
     index(&["false", "true"], value)
 }
