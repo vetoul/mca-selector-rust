@@ -1,6 +1,9 @@
 use super::*;
 use image::Rgba;
 
+#[path = "marker_pick_tests.rs"]
+mod marker_pick;
+
 // Keep the pre-optimization renderer as an independent pixel oracle.
 fn reference(
     c: Camera,

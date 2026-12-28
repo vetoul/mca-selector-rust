@@ -88,13 +88,7 @@ impl Camera {
         let (x, z) = self.at(p);
         let mut hit = None;
         let mut distance = f64::INFINITY;
-        for (&r, mask) in world
-            .regions
-            .range(Region(lo.0 >> 5, i32::MIN)..=Region(hi.0 >> 5, i32::MAX))
-        {
-            if r.1 < lo.1 >> 5 || r.1 > hi.1 >> 5 {
-                continue;
-            }
+        let mut consider = |r: Region, mask: &Mask| {
             let dx = f64::from(r.0) * 32. + 16. - x;
             let dz = f64::from(r.1) * 32. + 16. - z;
             let d = dx * dx + dz * dz;
@@ -103,6 +97,25 @@ impl Camera {
             {
                 distance = d;
                 hit = Some(r.chunk(first));
+            }
+        };
+        let min = Region(lo.0 >> 5, lo.1 >> 5);
+        let max = Region(hi.0 >> 5, hi.1 >> 5);
+        // Small targets can cross a few region columns. Bound Z inside each
+        // one to avoid visiting its entire length. For a distant overview,
+        // traverse the stored keys once instead of seeking across empty space.
+        if max.0 - min.0 < 8 {
+            for column in min.0..=max.0 {
+                let keys = Region(column, min.1)..=Region(column, max.1);
+                for (&r, mask) in world.regions.range(keys) {
+                    consider(r, mask);
+                }
+            }
+        } else {
+            for (&r, mask) in world.regions.range(min..=max) {
+                if (min.1..=max.1).contains(&r.1) {
+                    consider(r, mask);
+                }
             }
         }
         hit.unwrap_or(cell)
