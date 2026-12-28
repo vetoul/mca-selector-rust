@@ -460,7 +460,7 @@ impl PngExport<'_> {
                 .min(rayon::current_num_threads())
                 .min(4);
             let mut workers = (0..workers)
-                .map(|_| Tiles::open_world(world, db, display))
+                .map(|_| Tiles::for_rendering(world, db, display))
                 .collect::<Result<Vec<_>>>()?;
             let scripted;
             let overlay = if let Some(script) = script {

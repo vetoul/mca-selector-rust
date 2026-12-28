@@ -1,5 +1,6 @@
 //! Verify PNG and preview delivery separately from durable cache operations.
 use super::*;
+use rusqlite::Connection;
 use std::cell::Cell;
 
 fn count(db: &Connection, table: &str) -> rusqlite::Result<i64> {
@@ -37,12 +38,35 @@ fn busy_cache_delivers_both_resolutions_and_retries_on_next_render() -> Result<(
             renderer.export_tile(region, &Mask::FULL, scale, None, &progress, &gate)?,
             expected
         );
-        check_idle(&renderer.db)?;
+        check_idle(&renderer.store().db)?;
         assert_eq!(count(&writer, table(stride))?, 0);
         writer.execute_batch("ROLLBACK")?;
         assert_eq!(renderer.render_at(region, None, stride)?.pixels, expected);
         assert_eq!(count(&writer, table(stride))?, 1);
     }
+    Ok(())
+}
+
+#[test]
+fn failed_initialization_only_bypasses_a_busy_writer() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("world");
+    crate::fixture::generate(&root, 1, false)?;
+    let world = World::open(&root)?;
+    let file = dir.path().join("cache");
+    let invalid = [0x77; 4096];
+    std::fs::write(&file, invalid)?;
+    let error = Tiles::for_rendering(&world, &file, Display::default())
+        .err()
+        .expect("invalid database should not be ignored");
+    assert_eq!(
+        error
+            .downcast_ref::<rusqlite::Error>()
+            .unwrap()
+            .sqlite_error_code(),
+        Some(rusqlite::ErrorCode::NotADatabase)
+    );
+    assert_eq!(std::fs::read(&file)?, invalid);
     Ok(())
 }
 
@@ -104,20 +128,21 @@ fn cancellation_after_insert_rolls_back_pixels_and_filter_columns() -> Result<()
             WriteMode::Warm(&gate),
             Vec::new(),
             || {
-                if tiles.db.is_autocommit() || count(&tiles.db, table).unwrap() == 0 {
+                if tiles.store().db.is_autocommit() || count(&tiles.store().db, table).unwrap() == 0
+                {
                     return false;
                 }
-                if tiles.layout.is_some() {
-                    assert_eq!(count(&tiles.db, "coordinate_checks").unwrap(), 1);
+                if tiles.store().layout.is_some() {
+                    assert_eq!(count(&tiles.store().db, "coordinate_checks").unwrap(), 1);
                 }
                 true
             },
         );
         assert_eq!(result.unwrap_err().to_string(), "Export cancelled");
-        check_idle(&tiles.db)?;
-        assert_eq!(count(&tiles.db, table)?, 0);
-        if tiles.layout.is_some() {
-            assert_eq!(count(&tiles.db, "coordinate_checks")?, 0);
+        check_idle(&tiles.store().db)?;
+        assert_eq!(count(&tiles.store().db, table)?, 0);
+        if tiles.store().layout.is_some() {
+            assert_eq!(count(&tiles.store().db, "coordinate_checks")?, 0);
         }
     }
     Ok(())
@@ -129,28 +154,28 @@ fn optional_metadata_failure_keeps_pixels_but_tile_errors_propagate() -> Result<
     let root = dir.path().join("world");
     crate::fixture::generate(&root, 1, false)?;
     let tiles = Tiles::open(&root, &dir.path().join("db"), Display::default())?;
-    if tiles.layout.is_some() {
+    if tiles.store().layout.is_some() {
         // FAIL leaves the offending row in place unless the savepoint is
         // rolled back. The image must still be a valid committed tile.
-        tiles.db.execute_batch(
+        tiles.store().db.execute_batch(
             "CREATE TRIGGER metadata_failure AFTER INSERT ON coordinate_checks
             BEGIN SELECT RAISE(FAIL,'test metadata error'); END;",
         )?;
     }
     let r = Region(0, 0);
     assert_eq!(tiles.tile(r)?.len(), BYTES);
-    if tiles.layout.is_some() {
-        assert_eq!(count(&tiles.db, "coordinate_checks")?, 0);
+    if tiles.store().layout.is_some() {
+        assert_eq!(count(&tiles.store().db, "coordinate_checks")?, 0);
     }
-    assert_eq!(count(&tiles.db, "tiles")?, 1);
-    tiles.db.execute_batch(
+    assert_eq!(count(&tiles.store().db, "tiles")?, 1);
+    tiles.store().db.execute_batch(
         "DELETE FROM tiles;
         CREATE TRIGGER pixel_failure AFTER INSERT ON tiles
         BEGIN SELECT RAISE(FAIL,'test pixel error'); END;",
     )?;
     let result = tiles.tile(r);
     assert!(format!("{:#}", result.unwrap_err()).contains("test pixel error"));
-    check_idle(&tiles.db)?;
-    assert_eq!(count(&tiles.db, "tiles")?, 0);
+    check_idle(&tiles.store().db)?;
+    assert_eq!(count(&tiles.store().db, "tiles")?, 0);
     Ok(())
 }

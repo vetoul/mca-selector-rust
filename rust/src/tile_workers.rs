@@ -73,14 +73,14 @@ impl TileWorkers {
         // attempt to upgrade the journal lock. Never hold this lock to render.
         let open = || -> Result<Worker> {
             Ok(Worker {
-                tiles: Tiles::open_world(world, &path()?, display)?,
+                tiles: Tiles::for_rendering(world, &path()?, display)?,
                 world: world.clone(),
                 display,
             })
         };
         if !idle.initialized {
             let worker = open()?;
-            idle.initialized = true;
+            idle.initialized = worker.tiles.has_cache();
             return Ok(worker);
         }
         drop(idle);
@@ -88,6 +88,10 @@ impl TileWorkers {
     }
 
     fn release(&self, worker: Worker) {
+        // Retry database initialization on the next batch after contention.
+        if !worker.tiles.has_cache() {
+            return;
+        }
         let mut idle = self.idle.lock().unwrap_or_else(|err| err.into_inner());
         if idle.available.len() < IDLE_LIMIT {
             idle.available.push(worker);
@@ -211,6 +215,38 @@ mod tests {
         assert_eq!(other.tiles.clear_visible(bounds)?, 0);
         assert_eq!(leases[0].tiles.tile(region)?, expected);
         assert_eq!(other.tiles.clear_visible(bounds)?, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn first_view_under_a_writer_renders_without_pooling_a_disabled_cache() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("world");
+        mca_selector::fixture::generate(&root, 1, true)?;
+        let db = tmp.path().join("cache.sqlite");
+        let world = Arc::new(World::open(&root)?);
+        let display = Display::default();
+        let pool = TileWorkers::new(Default::default(), Default::default());
+        let open = || Ok(db.clone());
+        let writer = rusqlite::Connection::open(&db)?;
+        writer.execute_batch("PRAGMA journal_mode=WAL; BEGIN IMMEDIATE")?;
+        let mut first = pool.acquire(&world, display, open)?;
+        assert!(!first.tiles.has_cache());
+        let region = Region(0, 0);
+        let (image, damage) = first.tiles.preview_at(region, None, 1)?;
+        assert!(damage.is_none());
+        assert!(first.tiles.clear_visible([0; 4]).is_err());
+        pool.release(first);
+        assert!(pool.idle.lock().unwrap().available.is_empty());
+        assert!(!writer.table_exists(None, "tiles")?);
+        writer.execute_batch("ROLLBACK")?;
+
+        let mut retry = pool.acquire(&world, display, open)?;
+        assert!(retry.tiles.has_cache());
+        assert_eq!(retry.tiles.tile(region)?, image.pixels);
+        assert_eq!(retry.tiles.clear_visible([0; 4])?, 1);
+        pool.release(retry);
+        assert_eq!(pool.idle.lock().unwrap().available.len(), 1);
         Ok(())
     }
 

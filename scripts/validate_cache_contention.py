@@ -21,6 +21,47 @@ def run(home, command):
     return result, 1000 * (perf_counter() - start)
 
 
+def first_view(root, cli, reference):
+    world, selection, regions = generate(root, reference, 2, False)
+    original = snapshot(world), digest(selection)
+    result, _ = run(root, [cli, "-m", "select", "-w", world, "--process-threads", "2",
+                           "-q", "InhabitedTime < 1200 AND Status = full", "-o", root / "filter.csv"])
+    assert result.returncode == 0, result.stderr
+    cache = root / "MCA Selector/tiles.sqlite"
+
+    def render(exe, label, scale):
+        out = root / f"{label}-{scale}.png"
+        result, ms = run(root, [exe, "-m", "image", "-w", world, "-s", selection,
+                                "--process-threads", "4", "--blocks-per-pixel", str(scale), "-o", out])
+        assert result.returncode == 0, result.stderr
+        return digest(out), ms
+
+    with closing(sqlite3.connect(cache.as_uri() + "?mode=rw", uri=True)) as db:
+        def tables():
+            return {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+
+        assert tables() == {"coordinate_checks"}
+        saved = db.execute("SELECT * FROM coordinate_checks ORDER BY id").fetchall()
+        assert len(saved) == len(regions)
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            results = {s: render(cli, "first", s) for s in (1, 16)}
+        finally:
+            db.rollback()
+        assert tables() == {"coordinate_checks"}
+        assert db.execute("SELECT * FROM coordinate_checks ORDER BY id").fetchall() == saved
+        for scale, table in [(1, "tiles"), (16, "previews")]:
+            actual, ms = results[scale]
+            assert render(cli, "retry", scale)[0] == actual
+            assert set(db.execute(f"SELECT x,z FROM {table}")) == regions.keys()
+            with db:
+                db.execute(f"DELETE FROM {table}")
+            assert render(reference, "unlocked", scale)[0] == actual
+            print(f"First view at scale {scale} matched with no tile tables in {ms:.2f} ms")
+        assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+    assert original == (snapshot(world), digest(selection))
+
+
 def check(root, cli, reference):
     world, selection, regions = generate(root, reference, 2, False)
     original = snapshot(world), digest(selection)
@@ -87,8 +128,11 @@ def main():
     args = parser.parse_args()
     if not __debug__:
         parser.error("Enable assertions")
-    with TemporaryDirectory(prefix="mca-writer-") as tmp:
-        check(Path(tmp), args.cli.resolve(strict=True), (args.previous or args.cli).resolve(strict=True))
+    cli = args.cli.resolve(strict=True)
+    reference = (args.previous or args.cli).resolve(strict=True)
+    for case in (first_view, check):
+        with TemporaryDirectory(prefix="mca-writer-") as tmp:
+            case(Path(tmp), cli, reference)
 
 
 if __name__ == "__main__":

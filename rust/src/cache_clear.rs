@@ -1,7 +1,7 @@
 //! Invalidate all matching display variants of one dimension, in one
 //! transaction. The app can capture a view without enumerating the world.
 use super::{Region, Selection, Tiles};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 enum Area<'a> {
@@ -35,6 +35,9 @@ impl Tiles {
         let lower = &self.prefix;
         let upper = format!("{};", lower.strip_suffix(':').expect("tile key delimiter"));
         let tx = self
+            .store
+            .as_mut()
+            .context("Tile cache unavailable")?
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut count = 0;

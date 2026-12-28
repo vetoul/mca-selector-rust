@@ -10,7 +10,7 @@ mod store;
 #[cfg(test)]
 #[path = "tile_store_tests.rs"]
 mod store_tests;
-use store::WriteMode;
+use store::{OpenMode, Store, WriteMode};
 #[path = "tile_damage.rs"]
 mod damage;
 #[path = "preview_rows.rs"]
@@ -53,12 +53,12 @@ impl Default for Display {
     }
 }
 
-use rusqlite::{Connection, params};
+#[cfg(test)]
+use rusqlite::params;
 use std::{
     fs,
     path::{Path, PathBuf},
     sync::Mutex,
-    time::{Duration, Instant},
 };
 
 pub const WIDTH: usize = 512;
@@ -85,8 +85,7 @@ pub(crate) fn cache_prefix(root: &Path, region: &Path) -> Result<String> {
 
 /// A connection belongs to a worker. Only the persistent SQLite cache is shared.
 pub struct Tiles {
-    db: Connection,
-    layout: Option<Layout>,
+    store: Option<Store>,
     layers: crate::world::Layers,
     prefix: String,
     key: String,
@@ -139,69 +138,59 @@ struct Preview<'a> {
 
 impl Tiles {
     pub fn open(root: &Path, db: &Path, display: Display) -> Result<Self> {
-        Self::open_layers(root, crate::world::Layers::standard(root), db, display)
+        Self::open_layers(
+            root,
+            crate::world::Layers::standard(root),
+            db,
+            display,
+            OpenMode::Required,
+        )
     }
     pub fn open_world(world: &World, db: &Path, display: Display) -> Result<Self> {
-        Self::open_layers(&world.root, world.layers.clone(), db, display)
+        Self::open_layers(
+            &world.root,
+            world.layers.clone(),
+            db,
+            display,
+            OpenMode::Required,
+        )
     }
+
+    /// Use an uncached batch if another process holds the writer during
+    /// first-time table creation. Explicit clears and fills use open_world.
+    pub fn for_rendering(world: &World, db: &Path, display: Display) -> Result<Self> {
+        Self::open_layers(
+            &world.root,
+            world.layers.clone(),
+            db,
+            display,
+            OpenMode::Render,
+        )
+    }
+
+    pub fn has_cache(&self) -> bool {
+        self.store.is_some()
+    }
+
+    #[cfg(test)]
+    fn store(&self) -> &Store {
+        self.store
+            .as_ref()
+            .expect("expected a persistent tile cache")
+    }
+
     fn open_layers(
         root: &Path,
         layers: crate::world::Layers,
         db: &Path,
         display: Display,
+        mode: OpenMode,
     ) -> Result<Self> {
-        let db = Connection::open(db)?;
-        // Several renderers can arrive here in the first frame, even from
-        // separate windows. SQLite may skip its busy handler when upgrading
-        // the journal lock. Retry only this idempotent initialization.
-        let started = Instant::now();
-        let timeout = store::BUSY_TIMEOUT;
-        let mut delay = Duration::from_millis(2);
-        loop {
-            db.busy_timeout(timeout.saturating_sub(started.elapsed()))?;
-            let result = db.execute_batch(
-                "PRAGMA journal_mode=WAL;
-            PRAGMA synchronous=NORMAL;
-            PRAGMA cache_size=-2048;
-            CREATE TABLE IF NOT EXISTS tiles(
-                world TEXT, x INTEGER, z INTEGER, stamp TEXT NOT NULL,
-                saved INTEGER NOT NULL, data BLOB NOT NULL,
-                PRIMARY KEY(world,x,z)
-            ) WITHOUT ROWID;
-            CREATE INDEX IF NOT EXISTS oldest_tile ON tiles(saved);
-            CREATE TABLE IF NOT EXISTS previews(
-                id INTEGER PRIMARY KEY, world TEXT NOT NULL,
-                x INTEGER NOT NULL, z INTEGER NOT NULL, stamp TEXT NOT NULL,
-                data BLOB NOT NULL, UNIQUE(world,x,z)
-            ) STRICT;
-            CREATE TRIGGER IF NOT EXISTS evict_previews AFTER INSERT ON previews
-            BEGIN
-                DELETE FROM previews WHERE id <= NEW.id - 8192;
-            END;",
-            );
-            match result {
-                Ok(()) => break,
-                Err(err)
-                    if matches!(
-                        err.sqlite_error_code(),
-                        Some(
-                            rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
-                        )
-                    ) && started.elapsed() < timeout =>
-                {
-                    std::thread::sleep(delay);
-                    delay = (delay * 2).min(Duration::from_millis(64));
-                }
-                Err(err) => return Err(err.into()),
-            }
-        }
-        db.busy_timeout(timeout)?;
         let prefix = cache_prefix(root, &layers.region)?;
         // grid9 includes heights outside 0–255 in wrapped 1.18 section palettes.
         let key = format!("{prefix}grid9:{display:?}");
         Ok(Self {
-            layout: Layout::for_tiles(&layers.region, &prefix, &db),
-            db,
+            store: Store::open(db, &layers.region, &prefix, mode)?,
             layers,
             key,
             prefix,
@@ -433,31 +422,8 @@ impl Tiles {
         // Keep small distant views in a separate FIFO. A scan over a
         // multi-million chunk world must not evict the detail cache.
         let coarse = stride >= 8;
-        let lookup = if coarse {
-            "SELECT stamp,data FROM previews WHERE world=?1 AND x=?2 AND z=?3"
-        } else {
-            "SELECT stamp,data FROM tiles WHERE world=?1 AND x=?2 AND z=?3"
-        };
-        // Borrow the compressed bytes while the SQLite row is live. Release
-        // the read transaction before checking external files or rendering.
-        let saved = {
-            let mut statement = self.db.prepare_cached(lookup)?;
-            let mut rows = statement.query(params![key, r.0, r.1])?;
-            if let Some(row) = rows.next()?
-                && let Ok(saved) = row.get_ref(0)?.as_str()
-                && saved.split('|').next() == Some(stamp.as_str())
-                && let Ok(data) = row.get_ref(1)?.as_blob()
-            {
-                buffer.resize(bytes, 0);
-                match lz4_flex::block::decompress_into(data, &mut buffer) {
-                    Ok(n) if n == bytes => Some(saved.to_owned()),
-                    _ => None,
-                }
-            } else {
-                None
-            }
-        };
-        if let Some(saved) = saved
+        if let Some(store) = &self.store
+            && let Some(saved) = store.read(key, r, &stamp, coarse, bytes, &mut buffer)?
             // If a previously cached external payload disappeared, reread the
             // region so the preview can identify its slot. Exports stay strict.
             && matches_stamp(&saved, &stamp, &path, r).unwrap_or(false)
@@ -503,10 +469,11 @@ impl Tiles {
                     estimate,
                 );
             }
-            check = self
-                .layout
-                .as_ref()
-                .and_then(|layout| layout.begin(&self.db, r, reader.mask, &stamp));
+            if let Some(store) = &self.store
+                && let Some(layout) = &store.layout
+            {
+                check = layout.begin(&store.db, r, reader.mask, &stamp);
+            }
             render_levels_inner(
                 reader,
                 &mut check,
@@ -536,11 +503,19 @@ impl Tiles {
             }
             p.stamp = Some(stamp.clone());
         }
+        let Some(store) = &self.store else {
+            ensure!(
+                !matches!(mode, WriteMode::Warm(_)),
+                "Tile cache unavailable"
+            );
+            mode.check(cancelled())?;
+            return Ok(pixels);
+        };
         let packed = lz4_flex::block::compress(&pixels);
         let row = check.and_then(TileCheck::finish);
-        mode.write(&self.db, cancelled, |tx| {
+        mode.write(&store.db, cancelled, |tx| {
             store::insert(tx, key, r, &stamp, &packed, coarse)?;
-            if let (Some(layout), Some(row)) = (&self.layout, row) {
+            if let (Some(layout), Some(row)) = (&store.layout, row) {
                 let _ = layout.save_tile(tx, row);
             }
             Ok(())
@@ -693,7 +668,7 @@ mod tests {
         }
         assert_ne!(expected[0].2, expected[1].2);
         // Reject a fallback render even if the allocator returns the same address.
-        tiles.db.execute_batch(
+        tiles.store().db.execute_batch(
             "CREATE TRIGGER cold BEFORE INSERT ON tiles BEGIN SELECT RAISE(ABORT,'miss'); END;
              CREATE TRIGGER coarse BEFORE INSERT ON previews BEGIN SELECT RAISE(ABORT,'miss'); END;",
         )?;
@@ -731,7 +706,7 @@ mod tests {
                 (format!("{stamp}|0=missing"), poison.clone()),
                 ("stale".to_string(), poison),
             ] {
-                let n = tiles.db.execute(
+                let n = tiles.store().db.execute(
                     &format!("UPDATE {table} SET stamp=?1,data=?2"),
                     params![saved, bytes],
                 )?;
@@ -739,12 +714,11 @@ mod tests {
                 tiles.scratch.fill(17);
                 tiles.load_batch(r, stride, &progress, WriteMode::Warm(&writes))?;
                 assert_eq!(tiles.scratch, expected);
-                let (repaired, data): (String, Vec<u8>) =
-                    tiles
-                        .db
-                        .query_row(&format!("SELECT stamp,data FROM {table}"), [], |row| {
-                            Ok((row.get(0)?, row.get(1)?))
-                        })?;
+                let (repaired, data): (String, Vec<u8>) = tiles.store().db.query_row(
+                    &format!("SELECT stamp,data FROM {table}"),
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
                 assert_eq!(repaired, stamp);
                 assert_eq!(lz4_flex::block::decompress(&data, len)?, expected);
             }
@@ -776,13 +750,14 @@ mod tests {
         assert_eq!(result.unwrap_err().to_string(), "Export cancelled");
         let count = |table: &str| {
             second
+                .store()
                 .db
                 .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
                     row.get::<_, i64>(0)
                 })
         };
         assert_eq!(count("tiles")?, 0);
-        if first.layout.is_some() {
+        if first.store().layout.is_some() {
             assert_eq!(count("coordinate_checks")?, 0);
         }
 
@@ -820,20 +795,21 @@ mod tests {
         for (stride, table) in [(16, "previews"), (1, "tiles")] {
             let count = || {
                 tiles
+                    .store()
                     .db
                     .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
                         row.get::<_, i64>(0)
                     })
             };
             let checks = || -> Result<i64> {
-                if tiles.layout.is_none() {
+                if tiles.store().layout.is_none() {
                     return Ok(0);
                 }
-                Ok(tiles
-                    .db
-                    .query_row("SELECT count(*) FROM coordinate_checks", [], |row| {
-                        row.get(0)
-                    })?)
+                Ok(tiles.store().db.query_row(
+                    "SELECT count(*) FROM coordinate_checks",
+                    [],
+                    |row| row.get(0),
+                )?)
             };
             let before = checks()?;
             let polls = Cell::new(0);
