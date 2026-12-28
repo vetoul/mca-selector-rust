@@ -509,7 +509,7 @@ python scripts/benchmark_csv.py $world $previous $cli $jar grouped.csv
 python scripts/benchmark_csv.py $world $previous $cli $jar interleaved.csv --interleaved
 ```
 
-## Radius previews after Preview 24
+## Radius previews in Preview 25
 
 On a generated world with 4,194,304 chunks, [181ea19](https://github.com/vetoul/mca-selector-rust/commit/181ea198114cc13be7f0af7fab47671cb3e693c6) drew the first matching chunks near the center of the map while the search continued. [9c08ea0](https://github.com/vetoul/mca-selector-rust/commit/9c08ea0e43e81b7bd5a041e7dfceed293eaa41ad) waited for the full selection. Both produced the same selections and identical maps after completion, undo and redo.
 

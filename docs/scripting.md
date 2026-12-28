@@ -100,7 +100,7 @@ Load a standalone script in the corresponding editor. Read the entire script bef
 
 If another script is open, **Run with drafts** starts the requested operation and shares the listed editors’ text and paths with that worker. This includes unsaved edits and a script kept in the overlay editor while you view another metric. Review the list before choosing this option. **Run once** and **Start Groovy** share only the active editor’s text.
 
-In Preview 24, choose **Recent paths…** to share **Script files**, **World folders** or **Both lists**. Review the counts before starting. Each list is optional and independent of **Run with drafts**. This shares paths and history keys for one operation or live map. The editor reads SQLite without visiting saved paths. A trusted script can still open files itself.
+Choose **Recent paths…** to share **Script files**, **World folders** or **Both lists**. Review the counts before starting. Each list is optional and independent of **Run with drafts**. This shares paths and history keys for one operation or live map. The editor reads SQLite without visiting saved paths. A trusted script can still open files itself.
 
 | Editor | Action | Effect |
 | --- | --- | --- |
@@ -115,7 +115,7 @@ You can cancel during processing. On Windows this stops the Java worker and disc
 
 **Check edits made with Preview 24.** A trusted Groovy change could read a typed empty NBT list as untyped. Copied lists could lose their element types, and overwriting an empty list could leave the previous type in place. If your script inspected or changed empty lists, repeat the edit from an untouched backup with a build that includes the fix.
 
-In the current source, `getElementType()` reports the stored type in terrain, entities and POI. Reordering records carries the types with them. Returning a new empty `ListTag(Tag.Type.BYTE)` changes the stored type even if no items were added. As in Java 2.9, clearing the last item can reset the type. When a specific type matters, construct the empty list with that type.
+In Preview 25, `getElementType()` reports the stored type in terrain, entities and POI. Reordering records carries the types with them. Returning a new empty `ListTag(Tag.Type.BYTE)` changes the stored type even if no items were added. As in Java 2.9, clearing the last item can reset the type. When a specific type matters, construct the empty list with that type.
 
 Trusted filters, changes and overlays accept NBT text in Java’s modified UTF-8 and ordinary UTF-8. This includes supplementary characters in keys and string values. Each string must fit the 65,535-byte limit after conversion to Java’s encoding. Searching or drawing an overlay leaves the original files untouched.
 

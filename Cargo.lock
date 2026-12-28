@@ -3146,7 +3146,7 @@ dependencies = [
 
 [[package]]
 name = "mca-selector"
-version = "0.1.0-preview.24+dev"
+version = "0.1.0-preview.25"
 dependencies = [
  "anyhow",
  "async-channel",
