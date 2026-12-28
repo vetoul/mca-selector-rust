@@ -252,6 +252,9 @@ const NUMERIC_BIOME_ALIASES: &[(&str, i32)] = &[
     ("mutated_mesa_clear_rock", 167),
 ];
 
+pub(crate) const BIOME_RENAMES: i64 = 2838;
+pub(crate) const MERGE_DEEP_WARM_OCEAN: i64 = 2843;
+
 // DataVersion 2838 (21w40a) merged height variants and renamed biomes.
 // Translate only numeric inputs. Literal palette names can belong to a data
 // pack and must remain exact. New names map back to just their base ID.
@@ -312,25 +315,25 @@ pub fn biome_name(id: i32, version: i64) -> Option<&'static str> {
     if id == -1 {
         return None;
     }
-    if version < 2838 {
+    if version < BIOME_RENAMES {
         return REGISTRY.names.get(&id).copied();
     }
     if let Some(&(name, _)) = RENAMED_BIOMES.iter().find(|(_, ids)| ids.contains(&id)) {
         return Some(name);
     }
     let base = match id {
-        15 => 14,                    // mushroom fields
-        17 | 130 => 2,               // desert
-        18 => 4,                     // forest
-        19 | 133 => 5,               // taiga
-        22 | 149 => 21,              // jungle
-        28 => 27,                    // birch forest
-        31 | 158 => 30,              // snowy taiga
-        39 | 167 => 37,              // badlands
-        47 if version >= 2843 => 44, // deep warm ocean merged into warm ocean
-        134 => 6,                    // swamp
-        157 => 29,                   // dark forest
-        169 => 168,                  // bamboo jungle
+        15 => 14,       // mushroom fields
+        17 | 130 => 2,  // desert
+        18 => 4,        // forest
+        19 | 133 => 5,  // taiga
+        22 | 149 => 21, // jungle
+        28 => 27,       // birch forest
+        31 | 158 => 30, // snowy taiga
+        39 | 167 => 37, // badlands
+        47 if version >= MERGE_DEEP_WARM_OCEAN => 44,
+        134 => 6,   // swamp
+        157 => 29,  // dark forest
+        169 => 168, // bamboo jungle
         _ => id,
     };
     REGISTRY.names.get(&base).copied()

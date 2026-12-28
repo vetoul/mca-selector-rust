@@ -311,6 +311,8 @@ Run `cargo test --release --locked --lib compare_structure_icon_visibility -- --
 
 Run `python scripts/benchmark_biome_filters.py PREVIOUS_CLI CURRENT_CLI PATH_TO_MCA_SELECTOR_2.9.jar --javafx "$mods" --side 4 --csv Single.csv` with nbtlib and NumPy. Each case uses 16 generated regions with 16,384 chunks. The first three search for forest in byte columns, integer cells and named palettes. The fourth also requires a gold block. The fifth tests pending biome conversion with conflicting saved palettes on the two Rust builds, since Java 2.9 predates this format.
 
+Add `--sets` to run the 24-biome cases instead. The script generates one biome per section. Only chunks with even X coordinates contain the entire set. Both editors search by name and by numeric ID. The Rust builds also check exact equality with an extra ID for forest. IDs 4 and 18 both mean forest in this save format, so the matching coordinates must stay the same. Use a new CSV for each run.
+
 The script checks every selection against the expected coordinates and compares input hashes before and after each case. It runs one warmup and six timed rounds per program, rotating launch order with one processing thread and one writer. Times include process startup. Windows also reports peak working set. Omit `--csv` for a single correctness pass.
 
 Use `python scripts/benchmark_biome_filters.py PREVIOUS_CLI CURRENT_CLI --side 4 --threads 4 --csv Parallel.csv` to measure the Rust builds with four workers. Java 2.9 predates the concurrent selection merge fix in Querz/mcaselector#636. In one four-worker run it returned 1,920 of 2,048 expected chunks for the combined query. Discard the partial CSV if a comparison stops on a mismatch.

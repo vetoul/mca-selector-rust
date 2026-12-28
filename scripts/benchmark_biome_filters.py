@@ -1,7 +1,7 @@
 """Compare biome and combined filters on identical synthetic region files.
 
 All selections are checked against the fixture coordinates. Only temporary
-copies are read by the editors. Rust-only checks cover pending biome upgrades.
+copies are read by the editors. Rust-only checks cover pending biome upgrades and exact set equality.
 """
 import argparse
 from collections import Counter
@@ -29,11 +29,24 @@ CASES = {"columns": (1343, BIOME), "cells": (2730, BIOME), "names": (3465, BIOME
          "combined": (3465, BOTH), "pending": (5141, BOTH)}
 
 
+# A vertical slice with 24 different section biomes. Odd columns lack forest.
+SET_NAMES = ("ocean plains desert taiga swamp river frozen_ocean frozen_river mushroom_fields beach "
+             "jungle deep_ocean snowy_beach birch_forest dark_forest snowy_taiga savanna savanna_plateau "
+             "badlands warm_ocean lukewarm_ocean cold_ocean deep_lukewarm_ocean forest").split()
+SET_IDS = "0,1,2,5,6,7,10,11,14,16,21,24,26,27,29,30,35,36,37,44,45,46,48,4"
+SET_CASES = {
+    "set-names": (3465, 'Biome contains "' + ",".join(SET_NAMES) + '"'),
+    "set-ids": (3465, f'Biome contains "{SET_IDS}"'),
+    # In this format both 4 and 18 refer to forest.
+    "set-exact": (3465, f'Biome = "{SET_IDS},18"'),
+}
+
+
 def biome(name):
     return nbt.Compound(palette=nbt.List([nbt.String("minecraft:" + name)]))
 
 
-def template(version, forest, gold):
+def template(version, forest, gold, sets=False):
     """Save the decisive names near the end and status after sections."""
     rows = nbt.List[nbt.Compound]()
     for y in range(-4 if version >= 2834 else 0, 20 if version >= 2834 else 16):
@@ -50,7 +63,11 @@ def template(version, forest, gold):
                 row.update(Palette=palette, BlockStates=data)
             else:
                 row["block_states"] = nbt.Compound(palette=palette, data=data)
-                chosen = biome("forest" if forest and y == 13 else "plains")
+                if sets:
+                    name = SET_NAMES[y + 4]
+                    chosen = biome("plains" if name == "forest" and not forest else name)
+                else:
+                    chosen = biome("forest" if forest and y == 13 else "plains")
                 if version >= 5116:
                     row["noise_biomes"] = chosen
                     row["biomes"] = biome("desert" if forest else "forest")
@@ -80,10 +97,10 @@ def template(version, forest, gold):
     return data, x, z
 
 
-def generate(world, version, side):
+def generate(world, version, side, sets=False):
     region = world / "region"
     region.mkdir(parents=True)
-    layouts = {(f, g): template(version, f, g) for f in (True, False) for g in (True, False)}
+    layouts = {(f, g): template(version, f, g, sets) for f in (True, False) for g in (True, False)}
     for rx in range(-(side // 2), side - side // 2):
         for rz in range(side):
             data = bytearray(8192)
@@ -106,7 +123,7 @@ def run_case(root, programs, case, query, side, threads, writer):
     assert len(files) == side * side
     start = -32 * (side // 2)
     expected = {(x, z) for x in range(start, start + 32 * side, 2)
-                for z in range(32 * side) if query == BIOME or z % 4 == 1}
+                for z in range(32 * side) if query != BOTH or z % 4 == 1}
     samples = {key: [] for key in programs}
     orders = list(permutations(programs))
     for turn, order in enumerate([tuple(programs)] + orders * (6 // len(orders))):
@@ -143,6 +160,7 @@ def main():
     # Java 2.9 predates the concurrent selection merge fix in Querz/mcaselector#636.
     parser.add_argument("--threads", type=int, default=1, help="Processing threads per editor")
     parser.add_argument("--side", type=int, default=1, help="Regions along each axis")
+    parser.add_argument("--sets", action="store_true", help="Exercise 24-biome lists and merged numeric IDs")
     parser.add_argument("--csv", type=Path, help="Also run six timed rounds after warmup")
     parser.add_argument("--javafx", help="JavaFX module path")
     args = parser.parse_args()
@@ -164,13 +182,14 @@ def main():
         writer = csv.writer(out) if out else None
         if writer:
             writer.writerow(["case", "round", "position", "program", "chunks", "selected", "ms", "peak_mib"])
-        for version in sorted({v for v, _ in CASES.values()}):
+        cases = SET_CASES if args.sets else CASES
+        for version in sorted({v for v, _ in cases.values()}):
             with TemporaryDirectory(prefix="mca-filter-") as temp:
                 root = Path(temp)
-                generate(root / "source", version, args.side)
-                for case, (target, query) in CASES.items():
+                generate(root / "source", version, args.side, args.sets)
+                for case, (target, query) in cases.items():
                     if version == target:
-                        selected = rust if version >= 5116 else programs
+                        selected = rust if version >= 5116 or case == "set-exact" else programs
                         run_case(root, selected, case, query, args.side, args.threads, writer)
 
 

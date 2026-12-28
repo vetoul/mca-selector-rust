@@ -803,6 +803,50 @@ fn selective_palette_queries_match_full_nbt_across_formats() -> Result<()> {
 }
 
 #[test]
+fn mixed_named_biome_sets_use_each_chunks_version_and_pending_status() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut chunks = vec![
+        palette(2843, "minecraft:warm_ocean"),
+        palette(2842, "minecraft:deep_warm_ocean"),
+        palette(2837, "minecraft:mountains"),
+        palette(2838, "minecraft:windswept_hills"),
+        palette(2842, "minecraft:warm_ocean"),
+        palette(2843, "minecraft:deep_warm_ocean"),
+    ];
+    for status in ["minecraft:noise_biomes", "minecraft:full"] {
+        chunks.push(nbt!({"DataVersion":5141,"status":status,"sections":[
+            {"Y":0i8,"biomes":{"palette":["minecraft:mountains"]},
+             "noise_biomes":{"palette":["minecraft:windswept_hills"]}},
+            {"Y":1i8,"biomes":{"palette":["minecraft:warm_ocean"]}}
+        ]}));
+    }
+    let world = write(tmp.path(), &chunks)?;
+    for (filter, slots) in [
+        ("Biome = 47", &[0, 1][..]),
+        (r#"Biome = "47,44""#, &[0]),
+        (r#"Biome = "3,20""#, &[3]),
+        (r#"Biome = "3,20,44,47,warm_ocean""#, &[6]),
+        (r#"Biome !contains "47,44,20""#, &[0, 1, 2, 3, 4, 5, 7]),
+        (r#"Biome intersects "3,47""#, &[0, 1, 2, 3, 6, 7]),
+        (r#"Biome != "mountains,warm_ocean""#, &[0, 1, 2, 3, 4, 5, 6]),
+    ] {
+        let mut wanted = Selection::default();
+        for &slot in slots {
+            wanted.set(slot, 0, true);
+        }
+        for suffix in [
+            "",
+            " AND #TileEntities >= 0",
+            r#" AND Custom = "return true""#,
+        ] {
+            let query = format!("({filter}){suffix}");
+            assert_eq!(Query::parse(&query)?.run(&world, None)?, wanted, "{query}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn qualified_numeric_biome_paths_do_not_select_unrelated_terrain() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let mut input = numeric(3).to_vec();

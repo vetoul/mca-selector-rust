@@ -3,7 +3,11 @@
 use super::{Op, Record, get, short};
 use crate::legacy::{self, BiomeGrid};
 use fastnbt::Value;
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::OnceLock};
+
+#[path = "biome_palette_filter.rs"]
+mod palette;
+use palette::PaletteSet;
 
 #[derive(Default, PartialEq)]
 pub(super) struct Ids {
@@ -68,6 +72,9 @@ impl Ids {
 
 pub(super) struct Filter {
     names: Vec<String>,
+    // Share resolution across Rayon workers. Purely numeric grids never
+    // need a name table, and most worlds need only one of the three.
+    palettes: [OnceLock<PaletteSet>; 3],
     cells: Ids,
     columns: Ids,
     unknown: bool,
@@ -93,6 +100,7 @@ impl Filter {
         }
         Self {
             names,
+            palettes: Default::default(),
             cells,
             columns,
             unknown,
@@ -123,43 +131,24 @@ impl Filter {
         if let Some((found, columns)) = &r.legacy_biomes {
             return self.numeric(op, found, *columns);
         }
-        let wanted = &self.names;
-        if matches!(op, Op::All | Op::Any | Op::None)
-            && wanted.len() <= 4
-            && let Some(p) = r.palettes
-        {
-            return op.names(
-                wanted,
-                |name| {
-                    legacy::palette_biome(name, p.version)
-                        .is_some_and(|id| p.biomes.iter().any(|e| short(e.as_str()) == id))
-                },
-                || unreachable!("membership does not need equality"),
-            );
+        if let Some(p) = r.palettes {
+            return self
+                .palette(p.version)
+                .matches(op, p.biomes.iter().map(|name| short(name.as_str())));
         }
-        let found = r.names("biome");
         let version = r
-            .palettes
-            .as_ref()
-            .map(|p| p.version)
-            .or_else(|| {
-                r.root
-                    .as_deref()
-                    .and_then(|v| get(v, "DataVersion"))
-                    .and_then(Value::as_i64)
-            })
+            .root
+            .as_deref()
+            .and_then(|v| get(v, "DataVersion"))
+            .and_then(Value::as_i64)
             .unwrap_or_default();
-        op.names(
-            wanted,
-            |s| legacy::palette_biome(s, version).is_some_and(|n| found.contains(n)),
-            || {
-                found.iter().all(|&n| {
-                    wanted
-                        .iter()
-                        .any(|s| legacy::palette_biome(s, version) == Some(n))
-                })
-            },
-        )
+        self.palette(version).matches(op, r.biome_names(version))
+    }
+
+    fn palette(&self, version: i64) -> &PaletteSet {
+        let era = usize::from(version >= legacy::BIOME_RENAMES)
+            + usize::from(version >= legacy::MERGE_DEEP_WARM_OCEAN);
+        self.palettes[era].get_or_init(|| PaletteSet::new(&self.names, version))
     }
 }
 
@@ -187,6 +176,86 @@ impl Filter {
         let columns = matches!(grid, BiomeGrid::Columns(_));
         self.direct(op, &grid)
             .unwrap_or_else(|| self.numeric(op, &Ids::read(grid), columns))
+    }
+}
+
+#[cfg(test)]
+fn compare_named(filter: &Filter, version: i64, actual: &[&str]) {
+    let found: HashSet<_> = actual.iter().copied().collect();
+    let table = filter.palette(version);
+    for op in [Op::Eq, Op::Ne, Op::All, Op::None, Op::Any] {
+        let expected = op.names(
+            &filter.names,
+            |s| legacy::palette_biome(s, version).is_some_and(|n| found.contains(n)),
+            || {
+                found.iter().all(|&name| {
+                    filter
+                        .names
+                        .iter()
+                        .any(|s| legacy::palette_biome(s, version) == Some(name))
+                })
+            },
+        );
+        assert_eq!(
+            expected,
+            table.matches(op, actual.iter().copied()),
+            "{op:?} version {version}, wanted {:?}, found {actual:?}",
+            filter.names
+        );
+    }
+}
+
+#[test]
+fn named_biomes_resolve_aliases_per_version_and_keep_literal_paths() {
+    let available = [
+        "3",
+        "mountains",
+        "mountain_edge",
+        "windswept_hills",
+        "deep_warm_ocean",
+        "warm_ocean",
+        "pack:森林",
+    ];
+    for names in [
+        "3",
+        "3,20",
+        "3,20,3,minecraft:windswept_hills",
+        "minecraft:3",
+        "-1",
+        "47,44",
+        "47,44,minecraft:3,3,pack:森林",
+        "minecraft:3,3,20,-1,pack:森林",
+        "9999,44",
+        "3,20,3,3,20",
+    ] {
+        let filter = Filter::new(names.split(',').map(String::from).collect());
+        for version in [5141, 2837, 2842, 2843, 2838, 0] {
+            for bits in 0..(1 << available.len()) {
+                let mut actual = Vec::new();
+                for (i, name) in available.iter().enumerate() {
+                    if bits & (1 << i) != 0 {
+                        actual.extend([*name, *name]);
+                    }
+                }
+                compare_named(&filter, version, &actual);
+            }
+        }
+    }
+}
+
+#[test]
+fn names_beyond_one_word_count_once_even_when_repeated() {
+    for len in [63, 64, 65, 128, 137] {
+        let names: Vec<_> = (0..len).map(|i| format!("pack:biome_{i}")).collect();
+        let filter = Filter::new(names.clone());
+        let mut actual: Vec<_> = names.iter().rev().map(String::as_str).collect();
+        actual.extend_from_within(..2);
+        compare_named(&filter, 3465, &actual);
+        actual.push("pack:unrelated");
+        compare_named(&filter, 3465, &actual);
+        actual.pop();
+        actual.remove(2);
+        compare_named(&filter, 3465, &actual);
     }
 }
 

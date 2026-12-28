@@ -653,6 +653,25 @@ impl<'a> Record<'a> {
             _ => unreachable!(),
         })
     }
+    fn biome_names(&self, version: i64) -> impl Iterator<Item = &str> {
+        self.body().into_iter().flat_map(move |body| {
+            let pending =
+                crate::chunk_status::pending(version, get(body, "status").and_then(Value::as_str));
+            list(get(body, "sections").or_else(|| get(body, "Sections")))
+                .iter()
+                .flat_map(move |section| {
+                    let noise = pending.then(|| get(section, "noise_biomes")).flatten();
+                    list(
+                        noise
+                            .or_else(|| get(section, "biomes"))
+                            .and_then(|b| get(b, "palette")),
+                    )
+                })
+                .filter_map(crate::blocks::name)
+                .map(short)
+        })
+    }
+
     fn names(&self, field: &str) -> HashSet<&str> {
         let mut out = HashSet::new();
         if field == "entities"
@@ -661,12 +680,7 @@ impl<'a> Record<'a> {
             return c.names.iter().map(|s| short(s)).collect();
         }
         if let Some(p) = &self.palettes {
-            let entries = if field == "biome" {
-                &p.biomes
-            } else {
-                &p.blocks
-            };
-            return entries.iter().map(|name| short(name.as_str())).collect();
+            return p.blocks.iter().map(|name| short(name.as_str())).collect();
         }
         let Some(body) = self.body() else { return out };
         match field {
@@ -678,26 +692,10 @@ impl<'a> Record<'a> {
                 }
             }
             _ => {
-                let pending = field == "biome"
-                    && crate::chunk_status::pending(
-                        self.root
-                            .as_deref()
-                            .and_then(|r| get(r, "DataVersion"))
-                            .and_then(Value::as_i64)
-                            .unwrap_or_default(),
-                        get(body, "status").and_then(Value::as_str),
-                    );
                 for section in list(get(body, "sections").or_else(|| get(body, "Sections"))) {
-                    let entries = if field == "biome" {
-                        let noise = pending.then(|| get(section, "noise_biomes")).flatten();
-                        noise
-                            .or_else(|| get(section, "biomes"))
-                            .and_then(|b| get(b, "palette"))
-                    } else {
-                        get(section, "block_states")
-                            .and_then(|b| get(b, "palette"))
-                            .or_else(|| get(section, "Palette"))
-                    };
+                    let entries = get(section, "block_states")
+                        .and_then(|b| get(b, "palette"))
+                        .or_else(|| get(section, "Palette"));
                     for entry in list(entries) {
                         if let Some(name) = crate::blocks::name(entry) {
                             out.insert(short(name));
