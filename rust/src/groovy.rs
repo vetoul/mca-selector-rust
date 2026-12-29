@@ -238,10 +238,16 @@ impl Hook {
     }
 
     fn configure(&self, cmd: &mut Command, custom_options: bool) {
+        if custom_options {
+            return;
+        }
+        // HotSpot can otherwise commit the full 512 MiB heap at launch on
+        // large machines. Leave room to grow for retained state and large NBT.
+        cmd.arg("-Xms64m");
         // For one pass over up to 16 regions (16,384 chunk callbacks),
-        // HotSpot can spend more time compiling than it saves. Preserve
-        // the JVM defaults for large jobs and repeat visits on a live map.
-        if !custom_options && matches!(self.region_bound, Some(0..=16)) {
+        // HotSpot can spend more time compiling than it saves. Keep normal
+        // compilation for large jobs and repeat visits on a live map.
+        if matches!(self.region_bound, Some(0..=16)) {
             cmd.args([
                 "-XX:+IgnoreUnrecognizedVMOptions",
                 "-XX:TieredStopAtLevel=1",
@@ -250,7 +256,7 @@ impl Hook {
     }
 }
 
-/// A private profile or a JavaFX module path doesn't change the compiler.
+/// A private profile or a JavaFX module path doesn't change heap or compiler settings.
 /// Recognize only simple assignments. Leave ambiguous quoting, argument
 /// files and all other VM settings to the launcher. Never rewrite the input.
 fn startup_compatible(options: &std::ffi::OsStr) -> bool {
@@ -1416,6 +1422,9 @@ mod tests {
     fn vm_flags_unknown_options_and_ambiguous_quoting_keep_user_settings() {
         for options in [
             "-Xint",
+            "-Xms128m",
+            "-Duser.home=/tmp -XX:InitialHeapSize=96m",
+            "-XX:InitialRAMPercentage=0.5",
             "-XX:TieredStopAtLevel=4 -Duser.home=x",
             r#"-DlogDir="a b" -XX:-TieredCompilation"#,
             "--module-path=fx.jar @more.args",
@@ -1461,6 +1470,7 @@ mod tests {
             (overlay(16), true, false),
             (overlay(17), false, false),
             (Hook::live_overlay(Display::default().into()), false, false),
+            (Hook::live_overlay(Display::default().into()), true, false),
         ] {
             let mut cmd = Command::new("java");
             hook.configure(&mut cmd, custom);
@@ -1468,8 +1478,11 @@ mod tests {
                 cmd.get_args().any(|arg| arg == "-XX:TieredStopAtLevel=1"),
                 expected
             );
-            if !expected {
+            if custom {
                 assert_eq!(cmd.get_args().count(), 0);
+            } else {
+                assert_eq!(cmd.get_args().filter(|&arg| arg == "-Xms64m").count(), 1);
+                assert_eq!(cmd.get_args().count(), if expected { 3 } else { 1 });
             }
         }
     }

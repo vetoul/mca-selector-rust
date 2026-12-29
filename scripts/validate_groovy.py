@@ -650,28 +650,79 @@ def options = ManagementFactory.runtimeMXBean.inputArguments
 def tiers = options.findAll {
     it.startsWith('-XX:TieredStopAtLevel=')
 }
+def heaps = options.findAll { it.startsWith('-Xms') }
+assert options.findAll { it.startsWith('-Xmx') } == ['-Xmx512m']
 assert new File(System.getProperty('user.home')).name == 'separate profile'
 // MCA Selector 2.9 resets logDir after launch. Check the original argument.
 assert options.contains('-DlogDir=' + System.getProperty('user.home'))
 assert System.getProperty('user.language') == 'en'
-int level = tiers == ['-XX:TieredStopAtLevel=1'] ? 1 :
-            tiers == ['-XX:TieredStopAtLevel=3'] ? 3 : 0
+int level = 0
+if (tiers == ['-XX:TieredStopAtLevel=1'] && heaps == ['-Xms64m']) level = 1
+if (tiers == ['-XX:TieredStopAtLevel=3'] && heaps.isEmpty()) level = 3
+if (tiers.isEmpty() && heaps == ['-Xms96m']) level = 4
 get = { ChunkData data -> level }
 """, encoding="utf-8")
-    # Each child gets a controlled profile. One explicit compiler option in
-    # any of the three sources should suppress our own startup flag.
+    # An explicit heap or compiler option in any source suppresses both defaults.
     sources = dict(JAVA_TOOL_OPTIONS="-Duser.language=en", _JAVA_OPTIONS="",
                    JDK_JAVA_OPTIONS=f'-Duser.home="{home}" -DlogDir="{home}" '
                                     f'--module-path="{modules}" --add-modules=java.management')
-    for override in [None, *sources]:
+    cases = [(None, "", b"3")]
+    for source in sources:
+        cases.extend([(source, " -XX:TieredStopAtLevel=3", b"9"), (source, " -Xms96m", b"12")])
+    for override, option, expected in cases:
         env = dict(os.environ, **sources, APPDATA=str(home), LOCALAPPDATA=str(home))
         if override:
-            env[override] += " -XX:TieredStopAtLevel=3"
+            env[override] += option
         result = subprocess.run([*trusted, "-m", "sum", "-w", world, "--overlay-type", "Script",
                                  "--overlay-script", script], env=env, capture_output=True, timeout=90)
         # Three chunks. Zero also catches duplicate or missing flags.
-        assert result.returncode == 0 and result.stdout.strip() == (b"9" if override else b"3"), result
-    print("Verified fast startup with profile and module paths and all three JVM overrides", flush=True)
+        assert result.returncode == 0 and result.stdout.strip() == expected, (override, option, result)
+    print("Verified startup heap and compiler options, quoted paths and all three JVM overrides", flush=True)
+
+
+def check_heap_growth(root, trusted):
+    """Retain 160 MiB across callbacks while editing 24 MiB of typed arrays."""
+    from benchmark_world_edit import LargeArrays
+
+    data = LargeArrays()
+    src, dest = root / "large arrays", root / "large result"
+    data.stage(src)
+    script = root / "retained state.groovy"
+    script.write_text("""import java.lang.management.ManagementFactory
+import groovy.transform.Field
+def options = ManagementFactory.runtimeMXBean.inputArguments
+assert options.contains('-Xms64m') && options.contains('-Xmx512m')
+@Field byte[][] keep
+@Field int calls = 0
+void before() {
+    keep = new byte[640][]
+    for (int i = 0; i < keep.length; i++) {
+        keep[i] = new byte[262144]
+        Arrays.fill(keep[i], (byte) (i % 127))
+    }
+}
+void apply(data) {
+    calls++
+    if (data.region() == null) return
+    assert calls == 1
+    def tag = data.region().getData()
+    assert tag.getInt('DataVersion') == 3463
+    tag.putInt('DataVersion', 3465)
+}
+void after() {
+    assert calls == 1024
+    for (int i = 0; i < keep.length; i++) {
+        assert keep[i].length == 262144 && keep[i][262143] == i % 127
+    }
+}
+""", encoding="utf-8")
+    env = dict(os.environ, JAVA_TOOL_OPTIONS="", _JAVA_OPTIONS="",
+               JDK_JAVA_OPTIONS=f'-Duser.home="{root}" -DlogDir="{root}"')
+    result = subprocess.run([*trusted, "-m", "change", "-w", src, "-o", dest, "--change-script", script],
+                            env=env, cwd=root, capture_output=True, timeout=120)
+    assert result.returncode == 0, result.stderr[-1000:]
+    data.verify(src, dest)
+    print("Verified 160 MiB retained script state and all 24 MiB of typed arrays", flush=True)
 
 
 def check_adapter(root, world, trusted, script, precompiled):
@@ -789,6 +840,7 @@ void after() { assert calls.get() == 1024 }
         check_scan_text(root, trusted)
         if args.adapter:
             check_startup_options(root, world, trusted)
+            check_heap_growth(root, trusted)
             check_adapter(root, world, trusted, root / "adapter.groovy", args.adapter == "precompiled")
         out = root / "must not exist"
         # A file extension, query string or jar argument alone cannot switch
