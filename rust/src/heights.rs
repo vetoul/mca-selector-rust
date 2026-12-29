@@ -252,6 +252,53 @@ pub(crate) struct Span {
     stored: StoredMaps,
 }
 
+// A shifted 1.17 dimension can still be exactly 256 blocks tall.
+// Preserve the evidence for a nonstandard origin across later edits.
+fn grid_origin(tags: &Tags, layers: usize, version: i64) -> Result<(i32, bool)> {
+    use conic_worldmap::GridOrigin;
+
+    let terrain = sections(tags)?;
+    let heights = terrain.iter().map(|(y, _)| *y);
+    let fallback = match GridOrigin::for_sections(layers, i32::try_from(version)?, heights) {
+        GridOrigin::Fixed(y) => return Ok((y, false)),
+        GridOrigin::FromSurface { fallback } => fallback,
+    };
+    let surface = tags
+        .get("Heightmaps")
+        .and_then(|maps| get(maps, "WORLD_SURFACE"));
+    let Some(Value::LongArray(words)) = surface else {
+        return fallback
+            .map(|y| (y, false))
+            .context("missing WORLD_SURFACE for custom biome grid");
+    };
+    let [tops] = scan(&terrain, 1, |state| {
+        let id = name(state).context("missing block ID")?;
+        Ok(u8::from(!matches!(
+            id,
+            "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
+        )))
+    })?;
+    let min = conic_worldmap::infer_grid_base(layers, words, &tops)
+        .or(fallback)
+        .context("cannot verify custom biome grid origin from WORLD_SURFACE")?;
+    if Some(min) == fallback {
+        return Ok((min, false));
+    }
+    ensure!(
+        terrain
+            .iter()
+            .all(|(y, _)| (min..min + layers as i32).contains(y)),
+        "terrain outside inferred biome grid"
+    );
+    if let Some(Value::List(rows)) = tags.get("PostProcessing") {
+        ensure!(
+            rows.len() == layers,
+            "biome and post-processing grids disagree"
+        );
+    }
+    Ok((min, true))
+}
+
 impl Span {
     pub fn read(root: &Value) -> Result<Self> {
         let version = get(root, "DataVersion")
@@ -276,37 +323,15 @@ impl Span {
             }
             _ => bail!("unsupported legacy biome array shape"),
         };
-        let mut inferred = false;
-        let min = match (tags.get("yPos"), grid) {
-            (Some(y), _) => i32::from(i8::try_from(y.as_i64().context("invalid yPos")?)?),
-            (None, Some(16)) => 0,
-            (None, Some(24)) if version < 2724 => -4,
-            (None, Some(layers)) => {
-                if let Some(Value::List(rows)) = tags.get("PostProcessing") {
-                    ensure!(
-                        rows.len() == layers,
-                        "biome and post-processing grids disagree"
-                    );
-                }
-                let Some(Value::LongArray(words)) = tags
-                    .get("Heightmaps")
-                    .and_then(|maps| get(maps, "WORLD_SURFACE"))
-                else {
-                    bail!("missing WORLD_SURFACE for custom biome grid")
-                };
-                let [tops] = scan(&sections(tags)?, 1, |state| {
-                    let id = name(state).context("missing block ID")?;
-                    Ok(u8::from(!matches!(
-                        id,
-                        "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
-                    )))
-                })?;
-                inferred = true;
-                conic_worldmap::infer_grid_base(layers, words, &tops)
-                    .context("cannot verify custom biome grid origin from WORLD_SURFACE")?
-            }
-            (None, None) if version >= 2834 => -4,
-            _ => 0,
+        let (min, inferred) = match (tags.get("yPos"), grid) {
+            (Some(y), _) => (
+                i32::from(i8::try_from(y.as_i64().context("invalid yPos")?)?),
+                false,
+            ),
+            (None, Some(16)) if version < 2694 => (0, false),
+            (None, Some(layers)) => grid_origin(tags, layers, version)?,
+            (None, None) if version >= 2834 => (-4, false),
+            _ => (0, false),
         };
         if let Some(layers) = grid {
             ensure!(

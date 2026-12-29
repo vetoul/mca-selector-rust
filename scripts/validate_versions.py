@@ -102,6 +102,7 @@ def verify_tints(src, raw, x, z, scope, rust, java, images):
     root.write(buf)
     (varied / REGION).write_bytes(fixture(buf.getvalue(), x, z))
     assert np.array_equal(render(rust, "varied", varied, scope), images[0])
+    root = shifted_grid(raw)
     for name, cmd, biome, expected in (
         ("java-id19", java, 19, images[0]),
         ("rust-id0", rust, 0, images[1]),
@@ -119,7 +120,7 @@ def verify_tints(src, raw, x, z, scope, rust, java, images):
     print("117 custom-height pixels differ. All three biome controls match all 256 pixels.")
 
 
-def check_heightmaps(src, raw, x, z, rust):
+def check_heightmaps(src, raw, x, z, rust, *, shifted=False):
     expected = nbt.File.parse(io.BytesIO(raw))
     level = expected.get("Level", expected)
     root = src.parent
@@ -145,12 +146,13 @@ def check_heightmaps(src, raw, x, z, rust):
     assert slot == x + 32 * z and int.from_bytes(timestamp, "big") == 1700000000
     assert canonical(parse(payload)) == canonical(expected), "height repair changed unrelated tags"
     print("Verified pristine chunk record and restored a damaged heightmap")
-    if len(level.get("Biomes", [])) != 2560:
+    if not shifted and len(level.get("Biomes", [])) != 2560:
         return
     # One conflicting column must prevent guessing a grid offset, even
     # though all the remaining columns agree on section -8.
     surface = np.asarray(changed["Heightmaps"]["WORLD_SURFACE"]).copy()
-    surface[42] = int(surface[42]) ^ (1 << 30)
+    bits = 9 if shifted else 10
+    surface[-1] = int(surface[-1]) ^ (1 << (bits * (255 % (64 // bits))))
     changed["Heightmaps"]["WORLD_SURFACE"] = nbt.LongArray(surface)
     buf = io.BytesIO()
     damaged_root.write(buf)
@@ -164,6 +166,46 @@ def check_heightmaps(src, raw, x, z, rust):
     else:
         raise AssertionError("contradictory origin was accepted")
     assert not refused.exists() and (damaged / REGION).read_bytes() == before
+
+
+def shifted_grid(raw):
+    # The 1.17.1 sample has no terrain above section 5. Keep the bottom
+    # 16 sections (-8..7) and the original origin. The resulting grid has
+    # the same length as an ordinary overworld but starts at Y=-128.
+    chunk = nbt.File.parse(io.BytesIO(raw))
+    level = chunk["Level"]
+    assert "yPos" not in level and max(s["Y"] for s in level["Sections"]) < 8
+    del level["PostProcessing"][16:]
+    level["Biomes"] = nbt.IntArray(np.asarray(level["Biomes"])[:1024].copy())
+    for key, words in level["Heightmaps"].items():
+        # Repack all 256 relative heights from 10 to 9 bits without
+        # changing a single value. Neither layout straddles a long.
+        packed = [0] * 37
+        for i in range(256):
+            height = (int(words[i // 6]) >> (10 * (i % 6))) & 1023
+            assert height <= 256
+            packed[i // 7] |= height << (9 * (i % 7))
+        level["Heightmaps"][key] = nbt.LongArray(packed)
+    return chunk
+
+
+def check_shifted_grid(src, raw, x, z, scope, rust, expected):
+    chunk = shifted_grid(raw)
+    # Sampling from Y=0 would use the wrong biome at the surface.
+    chunk["Level"]["Biomes"][:512] = 0
+    buf = io.BytesIO()
+    chunk.write(buf)
+    sample = src.parent / "shifted" / "sample"
+    sample.parent.mkdir()
+    run(*rust, "-m", "fixture", "--side", "1", "-o", sample)
+    original = fixture(buf.getvalue(), x, z)
+    (sample / REGION).write_bytes(original)
+    pixels = render(rust, "shifted", sample, scope)
+    mismatch = np.any(pixels != expected, axis=2).sum()
+    assert not mismatch, (int(mismatch), "pixels changed after trimming empty top sections")
+    check_heightmaps(sample, buf.getvalue(), x, z, rust, shifted=True)
+    assert (sample / REGION).read_bytes() == original
+    print("Shifted 1024-cell grid preserved all 256 pixels and all four heightmaps")
 
 
 def check_lilac(src, raw, rust, java):
@@ -242,6 +284,8 @@ def validate(src, raw, rust, java):
         assert out.read_text().splitlines() == [row], (name, query, out.read_text()[:100])
         images.append(render(cmd, name, src, scope))
     assert (src / REGION).read_bytes() == original
+    if len(data.get("Biomes", [])) == 2560:
+        check_shifted_grid(src, raw, x, z, scope, rust, images[0])
     if len(images) == 2:
         if len(data.get("Biomes", [])) == 2560:
             verify_tints(src, raw, x, z, scope, rust, java, images)

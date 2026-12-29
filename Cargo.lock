@@ -944,7 +944,7 @@ dependencies = [
 [[package]]
 name = "conic-worldmap"
 version = "0.3.0"
-source = "git+https://github.com/vetoul/conic-worldmap?rev=57adf1763e3be713579f112365867ca7717e1341#57adf1763e3be713579f112365867ca7717e1341"
+source = "git+https://github.com/vetoul/conic-worldmap?rev=0a67eb063d469e3463b3538c28582dd29d1d6773#0a67eb063d469e3463b3538c28582dd29d1d6773"
 dependencies = [
  "cesu8",
  "flate2",

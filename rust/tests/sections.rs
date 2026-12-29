@@ -366,19 +366,31 @@ fn invalid_legacy_entity_arrays_reject_changes_and_copies() -> Result<()> {
     Ok(())
 }
 
-fn grid_world(path: &Path, size: usize, from: i8, marker: i32) -> Result<World> {
+fn grid_world(path: &Path, size: usize, bottom: i32, from: i8, marker: i32) -> Result<World> {
     let dir = path.join("region");
     fs::create_dir_all(&dir)?;
     let mut writer = Writer::create(&dir.join("r.0.0.mca"))?;
     let cells = (0..size).map(|i| marker + i as i32).collect::<Vec<_>>();
-    let mut level = nbt!({"DataVersion":match size {1536=>2694,2560=>2730,_=>2586},
+    let version = match (size, bottom) {
+        (1536, -4) => 2694,
+        (_, 0) => 2586,
+        _ => 2730,
+    };
+    let mut level = nbt!({"DataVersion":version,
          "Level":{"xPos":0,"zPos":0,"Biomes":fastnbt::IntArray::new(cells),
           "Sections":[{"Y":from,"Palette":[{"Name":"minecraft:stone"}],"source":marker}]}});
-    if size == 2560 {
-        // Forty layers start at section -8. Only one layer has terrain.
-        let mut words = vec![0i64; 43];
+    if version == 2730 {
+        // Only one layer has terrain. The section list alone does not
+        // determine the bottom, including for a 1024-cell grid.
+        let (bits, per_word, len) = if size == 2560 {
+            (10, 6, 43)
+        } else {
+            (9, 7, 37)
+        };
+        let mut words = vec![0i64; len];
+        let height = (i64::from(from) + 1 - i64::from(bottom)) * 16;
         for i in 0..256 {
-            words[i / 6] |= ((i64::from(from) + 9) * 16) << (10 * (i % 6));
+            words[i / per_word] |= height << (bits * (i % per_word));
         }
         let Value::Compound(ref mut root) = level else {
             unreachable!()
@@ -401,14 +413,18 @@ fn three_dimensional_biome_rows_follow_partial_transfers() -> Result<()> {
     for (size, bottom, source_y, dy) in [
         (1024, 0, 6, -3),
         (1024, 0, 0, 15),
+        (1024, -4, -4, 15),
+        (1024, -4, 1, -5),
+        (1024, 4, 6, 13),
+        (1024, 4, 19, -15),
         (1536, -4, -2, 2),
         (1536, -4, 0, -4),
         (2560, -8, -8, 39),
         (2560, -8, 27, -35),
     ] {
         let tmp = tempfile::tempdir()?;
-        let src = grid_world(&tmp.path().join("src"), size, source_y, 10000)?;
-        let dst = grid_world(&tmp.path().join("dst"), size, 10, 20000)?;
+        let src = grid_world(&tmp.path().join("src"), size, bottom, source_y, 10000)?;
+        let dst = grid_world(&tmp.path().join("dst"), size, bottom, 10, 20000)?;
         let range = Sections::parse(&source_y.to_string(), dy)?;
         for x in [0, 1] {
             let out = tmp.path().join(format!("world{x}"));
@@ -430,21 +446,26 @@ fn three_dimensional_biome_rows_follow_partial_transfers() -> Result<()> {
             let Some(Value::IntArray(cells)) = get(body, "Biomes") else {
                 panic!()
             };
-            if size == 2560 {
+            if size == 2560 || (size == 1024 && bottom != 0) {
                 assert!(get(body, "yPos").is_none());
                 let maps = get(body, "Heightmaps").unwrap();
                 let Some(Value::LongArray(words)) = get(maps, "WORLD_SURFACE") else {
                     panic!()
                 };
-                assert_eq!(words.len(), 43);
+                let (bits, per_word, len) = if size == 2560 {
+                    (10, 6, 43)
+                } else {
+                    (9, 7, 37)
+                };
+                assert_eq!(words.len(), len);
                 let mut top = i32::from(source_y) + dy;
                 if x == 0 {
                     top = top.max(10);
                 }
                 for i in 0..256 {
                     assert_eq!(
-                        (words[i / 6] >> ((i % 6) * 10)) & 1023,
-                        (i64::from(top) + 9) * 16
+                        (words[i / per_word] >> ((i % per_word) * bits)) & ((1 << bits) - 1),
+                        i64::from(top + 1 - bottom) * 16
                     );
                 }
             }
@@ -470,15 +491,49 @@ fn three_dimensional_biome_rows_follow_partial_transfers() -> Result<()> {
     Ok(())
 }
 #[test]
+fn sparse_shifted_grids_keep_their_origin_or_abort_staging() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    // Both populated sections fit inside the usual 0..16 range, but their
+    // biome rows are relative to different physical heights.
+    let src = grid_world(&tmp.path().join("src"), 1024, -4, 6, 10000)?;
+    let dst = grid_world(&tmp.path().join("dst"), 1024, 4, 10, 20000)?;
+    let before = fs::read(dst.root.join("region/r.0.0.mca"))?;
+    let range = Sections::parse("6", 0)?;
+    let clear = Changes::parse("DeleteSections=10", false)?;
+    let out = tmp.path().join("output");
+    for (edit, reason) in [
+        (
+            Edit::Paste {
+                structure_links: None,
+                source: &src,
+                offset: (0, 0),
+                destination: None,
+                overwrite: true,
+                sections: Some(&range),
+            },
+            "different dimension minimum heights",
+        ),
+        (Edit::Change(&clear), "remove the last surface"),
+    ] {
+        let error = apply(&dst, &selected(), edit, &out).unwrap_err();
+        assert!(format!("{error:#}").contains(reason), "{error:#}");
+        assert!(!out.exists());
+        assert_eq!(before, fs::read(dst.root.join("region/r.0.0.mca"))?);
+    }
+    Ok(())
+}
+
+#[test]
 fn legacy_grid_conflicts_and_out_of_height_shifts_abort_staging() -> Result<()> {
     let tmp = tempfile::tempdir()?;
-    let src = grid_world(&tmp.path().join("src"), 1024, 0, 10000)?;
-    let dst = grid_world(&tmp.path().join("dst"), 1024, 2, 20000)?;
+    let src = grid_world(&tmp.path().join("src"), 1024, 0, 0, 10000)?;
+    let dst = grid_world(&tmp.path().join("dst"), 1024, 0, 2, 20000)?;
     let before = fs::read(dst.root.join("region/r.0.0.mca"))?;
     for (size, dy) in [(1024, -1), (1024, 16), (256, 0), (1000, 0)] {
         let other = grid_world(
             &tmp.path().join(format!("test-{size}-{dy}")),
             size,
+            0,
             0,
             10000,
         )?;

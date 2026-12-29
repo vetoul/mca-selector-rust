@@ -208,7 +208,7 @@ impl Tiles {
     ) -> Result<Self> {
         let prefix = cache_prefix(root, &layers.region)?;
         // grid9 includes heights outside 0–255 in wrapped 1.18 section palettes.
-        let key = format!("{prefix}grid9:{display:?}");
+        let key = format!("{prefix}grid10:{display:?}");
         Ok(Self {
             store: Store::open(db, &layers.region, &prefix, mode)?,
             layers,
