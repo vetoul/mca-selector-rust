@@ -700,7 +700,7 @@ impl<'a> Record<'a> {
 
     fn matches_entities(&self, op: Op, wanted: &palette_filter::PaletteSet) -> bool {
         if let Some(lists) = &self.lists {
-            return wanted.matches(op, lists.names.iter().map(String::as_str));
+            return wanted.matches(op, lists.names.iter().map(AsRef::as_ref));
         }
         let found = self
             .entries()

@@ -1,6 +1,7 @@
 //! Entity queries only need list lengths and, for name filters, top-level
 //! identifiers. Skip inventories, passenger trees and all other NBT values.
 use anyhow::Result;
+use hashbrown::HashSet;
 use serde::{
     Deserialize,
     de::{
@@ -64,8 +65,21 @@ pub(crate) struct Named {
     id: Option<String>,
 }
 
-pub(crate) fn identifiers(entries: Vec<Named>) -> Vec<String> {
-    entries.into_iter().filter_map(|e| e.id).collect()
+// The query operators only use set membership. Keep the number of list
+// entries separately so repeated and unnamed mobs still contribute to counts.
+pub(crate) type Identifiers = HashSet<Box<str>>;
+
+pub(crate) fn identifiers(entries: Vec<Named>) -> Identifiers {
+    entries
+        .into_iter()
+        .filter_map(|e| e.id.map(String::into_boxed_str))
+        .collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Layer {
+    Terrain,
+    Sidecar,
 }
 
 /// The terrain chunk's own version selects the authoritative storage.
@@ -92,19 +106,16 @@ pub(crate) struct EntityLists {
     pub entities: Option<i64>,
     pub blocks: i64,
     pub proto: Option<i64>,
-    pub names: Vec<String>,
+    pub names: Identifiers,
 }
 
 impl EntityLists {
     pub fn terrain(bytes: &[u8], names: bool) -> Result<Self> {
-        if !names && let Some(counts) = crate::nbt_wire::SectionNames::counts(bytes) {
-            return Ok(counts);
-        }
-        Self::read(bytes, names, true)
+        Self::read(bytes, names, Layer::Terrain)
     }
 
     pub fn sidecar(bytes: &[u8], names: bool) -> Result<Self> {
-        let lists = Self::read(bytes, names, false)?;
+        let lists = Self::read(bytes, names, Layer::Sidecar)?;
         anyhow::ensure!(
             lists.entities.is_some(),
             "Expected an entity list in the entity region"
@@ -136,7 +147,15 @@ impl EntityLists {
         Ok(())
     }
 
-    fn read(bytes: &[u8], names: bool, terrain: bool) -> Result<Self> {
+    fn read(bytes: &[u8], names: bool, layer: Layer) -> Result<Self> {
+        if let Some(lists) = crate::nbt_wire::SectionNames::lists(bytes, names, layer) {
+            return Ok(lists);
+        }
+        Self::decode(bytes, names, layer)
+    }
+
+    pub(crate) fn decode(bytes: &[u8], names: bool, layer: Layer) -> Result<Self> {
+        let terrain = layer == Layer::Terrain;
         if names {
             Ok(Self::collect(
                 fastnbt::from_bytes(bytes)?,
@@ -148,14 +167,14 @@ impl EntityLists {
             Ok(Self::collect(
                 fastnbt::from_bytes(bytes)?,
                 terrain,
-                |_: Vec<IgnoredAny>| Vec::new(),
+                |_: Vec<IgnoredAny>| Identifiers::new(),
             ))
         }
     }
     fn collect<T>(
         mut raw: Raw<T>,
         terrain: bool,
-        names: impl FnOnce(Vec<T>) -> Vec<String>,
+        names: impl FnOnce(Vec<T>) -> Identifiers,
     ) -> Self {
         // Java's #ProtoEntities reads the root list, including on chunks
         // whose live entities and block entities still live under Level.
@@ -176,7 +195,7 @@ impl EntityLists {
         entities: Option<Entries<T>>,
         blocks: Option<Vec<IgnoredAny>>,
         proto: Option<Vec<IgnoredAny>>,
-        names: impl FnOnce(Vec<T>) -> Vec<String>,
+        names: impl FnOnce(Vec<T>) -> Identifiers,
     ) -> Self {
         let (count, entities) = match entities {
             Some(Entries::List(entries)) => (Some(entries.len() as i64), entries),
@@ -199,7 +218,7 @@ impl EntityLists {
             entities,
             blocks,
             proto,
-            names: Vec::new(),
+            names: Identifiers::new(),
         }
     }
 }
@@ -226,7 +245,7 @@ mod tests {
                     nbt!({"DataVersion":version,"Level":{"Entities":live.clone(),"entities":[{}]}}),
                 ] {
                     let bytes = fastnbt::to_bytes(&data)?;
-                    let expected = EntityLists::read(&bytes, false, true)?;
+                    let expected = EntityLists::decode(&bytes, false, Layer::Terrain)?;
                     let actual = EntityLists::terrain(&bytes, false)?;
                     assert_eq!(actual.accepts_sidecar(), expected.accepts_sidecar());
                     assert_eq!(actual.entities, expected.entities);
@@ -234,6 +253,80 @@ mod tests {
                     assert_eq!(actual.proto, expected.proto);
                     assert!(actual.names.is_empty());
                 }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn direct_ids_are_distinct_but_counts_include_unnamed_and_repeated_mobs() -> Result<()> {
+        use crate::nbt_wire::SectionNames;
+
+        let mobs = nbt!([
+            {"id":"pig","Passengers":[{"id":"cow","Passengers":[{"id":"horse"}]}]},
+            {"id":"pig","Items":[{"id":"stone"}]},
+            {"Name":"wolf","data":{"id":"cow"}},
+            {"id":"mod:\u{1f984}\0"},
+            {"id":"minecraft:pig"},
+        ]);
+        let side = fastnbt::to_bytes(&nbt!({"DataVersion":3465, "Entities":mobs.clone()}))?;
+        for version in [0, 1343, 2680, 2681, 3465] {
+            let terrain = fastnbt::to_bytes(&nbt!({
+                "DataVersion":version, "entities":[{}], "Entities":[{"id":"stray"}],
+                "Level":{"TileEntities":[{},{}], "Entities":mobs.clone()}
+            }))?;
+            for (data, layer) in [(&terrain, Layer::Terrain), (&side, Layer::Sidecar)] {
+                for names in [false, true] {
+                    let scan = SectionNames::lists(data, names, layer).unwrap();
+                    let checked = EntityLists::decode(data, names, layer)?;
+                    assert_eq!(scan.names, checked.names);
+                    assert_eq!(scan.entities, checked.entities);
+                    assert_eq!(scan.proto, checked.proto);
+                    assert_eq!(scan.blocks, checked.blocks);
+                    if !names {
+                        assert!(scan.names.is_empty());
+                    }
+                }
+            }
+            let mut lists = EntityLists::terrain(&terrain, true)?;
+            if version >= 2681 {
+                assert_eq!(lists.entities, Some(0));
+                assert!(lists.names.is_empty());
+            }
+            lists.use_sidecar(&side, true)?;
+            assert_eq!(lists.entities, Some(5));
+            assert_eq!((lists.blocks, lists.proto), (2, Some(1)));
+            assert_eq!(lists.names.len(), 3);
+            for id in ["pig", "mod:\u{1f984}\0", "minecraft:pig"] {
+                assert!(lists.names.contains(id));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn entity_ids_never_hide_invalid_tags_or_trailing_damage() -> Result<()> {
+        use crate::nbt_wire::SectionNames;
+
+        let mut duplicate = fastnbt::to_bytes(&nbt!({"Entities":[{"id":"a","ix":"b"}]}))?;
+        let ix = duplicate.windows(2).position(|s| s == b"ix").unwrap();
+        duplicate[ix + 1] = b'd';
+        for data in [
+            duplicate,
+            fastnbt::to_bytes(&nbt!({"Entities":[{"id":"pig"},{"id":12}]}))?,
+            fastnbt::to_bytes(&nbt!({"Entities":[1,2]}))?,
+        ] {
+            for layer in [Layer::Sidecar, Layer::Terrain] {
+                assert!(SectionNames::lists(&data, true, layer).is_none());
+                assert!(EntityLists::read(&data, true, layer).is_err());
+            }
+        }
+        let data = fastnbt::to_bytes(&nbt!({
+            "DataVersion":3465,"Entities":[{"id":"pig","Passengers":[{"id":"cow"}]},{"id":"wolf"}]
+        }))?;
+        for end in 0..data.len() {
+            for names in [false, true] {
+                assert!(EntityLists::sidecar(&data[..end], names).is_err(), "{end}");
             }
         }
         Ok(())
@@ -248,7 +341,7 @@ mod tests {
             nbt!({"Level":{"entities":123}}),
         ] {
             let bytes = fastnbt::to_bytes(&data)?;
-            assert!(EntityLists::read(&bytes, false, true).is_err());
+            assert!(EntityLists::decode(&bytes, false, Layer::Terrain).is_err());
             assert!(EntityLists::terrain(&bytes, false).is_err());
         }
         let bytes = fastnbt::to_bytes(&nbt!({"Entities":[{"item":{"components":[1,2,3]}}]}))?;

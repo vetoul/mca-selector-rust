@@ -138,19 +138,18 @@ impl<'a> Palettes<'a> {
     // decoder so invalid arrays still report the original chunk error.
     pub fn read(bytes: &'a [u8], projection: Projection<'_>, lists: Lists) -> Option<Self> {
         use crate::nbt_wire::SectionNames;
-        if lists != Lists::Names
-            && let Some(raw) = match projection {
-                Projection::Blocks | Projection::Single { .. } => SectionNames::blocks(bytes),
-                Projection::Biomes => SectionNames::biomes(bytes),
-                Projection::Full => SectionNames::both(bytes),
-            }
-        {
+        let names = lists == Lists::Names;
+        if let Some(raw) = match projection {
+            Projection::Blocks | Projection::Single { .. } => SectionNames::blocks(bytes, names),
+            Projection::Biomes => SectionNames::biomes(bytes, names),
+            Projection::Full => SectionNames::both(bytes, names),
+        } {
             return Some(Self {
                 version: raw.version,
                 blocks: raw.blocks,
                 biomes: raw.biomes,
                 grid: raw.grid.map(Grid::Borrowed),
-                lists: (lists == Lists::Counts).then_some(raw.lists),
+                lists: (lists != Lists::Skip).then_some(raw.lists),
                 ..Self::default()
             });
         }
@@ -231,7 +230,7 @@ impl<'a> Palettes<'a> {
             }),
             Lists::Counts => self.decode(bytes, |e, b, p| {
                 Some(EntityLists::from_parts(e, b, p, |_: Vec<IgnoredAny>| {
-                    Vec::new()
+                    Default::default()
                 }))
             }),
             Lists::Names => self.decode(bytes, |e, b, p| {
@@ -289,6 +288,7 @@ mod tests {
         let b = nbt!({"biomes":ordinary,"Palette":[{"Name":"minecraft:stone"}]});
         let c = nbt!({"noise_biomes":pending});
         for (version, status) in [
+            (2586, "full"),
             (2837, "full"),
             (3465, "minecraft:full"),
             (5115, "noise_biomes"),
@@ -296,8 +296,8 @@ mod tests {
         ] {
             for _ in 0..16 {
                 let body = nbt!({"sections":[a.clone(),b.clone(),c.clone(),a.clone()],
-                    "status":status,"block_entities":[{},{}],"Entities":[{}]});
-                let data = if version == 2837 {
+                    "status":status,"block_entities":[{},{}],"Entities":[{"id":"pig"},{"id":"pig"}]});
+                let data = if version <= 2837 {
                     fastnbt::to_bytes(&nbt!({"Level":body,"DataVersion":version,"entities":[{}]}))?
                 } else {
                     let Value::Compound(mut body) = body else {
@@ -306,31 +306,37 @@ mod tests {
                     body.insert("DataVersion".into(), Value::Int(version));
                     fastnbt::to_bytes(&body)?
                 };
-                assert!(SectionNames::both(&data).is_some());
-                for projection in [Projection::Biomes, Projection::Full] {
-                    let actual = Palettes::read(&data, projection, Lists::Counts).unwrap();
-                    let expected =
-                        Palettes::decode_palettes(&data, projection, Lists::Counts).unwrap();
-                    assert_eq!(actual.version, expected.version);
-                    assert!(
-                        actual
-                            .biomes
-                            .iter()
-                            .map(Name::as_str)
-                            .eq(expected.biomes.iter().map(Name::as_str))
-                    );
-                    assert!(
-                        actual
-                            .blocks
-                            .iter()
-                            .map(Name::as_str)
-                            .eq(expected.blocks.iter().map(Name::as_str))
-                    );
-                    let (a, b) = (actual.lists.unwrap(), expected.lists.unwrap());
-                    assert_eq!(
-                        (a.entities, a.blocks, a.proto),
-                        (b.entities, b.blocks, b.proto)
-                    );
+                for lists in [Lists::Counts, Lists::Names] {
+                    assert!(SectionNames::both(&data, lists == Lists::Names).is_some());
+                    for projection in [Projection::Biomes, Projection::Full] {
+                        let actual = Palettes::read(&data, projection, lists).unwrap();
+                        let expected = Palettes::decode_palettes(&data, projection, lists).unwrap();
+                        assert_eq!(actual.version, expected.version);
+                        assert!(
+                            actual
+                                .biomes
+                                .iter()
+                                .map(Name::as_str)
+                                .eq(expected.biomes.iter().map(Name::as_str))
+                        );
+                        assert!(
+                            actual
+                                .blocks
+                                .iter()
+                                .map(Name::as_str)
+                                .eq(expected.blocks.iter().map(Name::as_str))
+                        );
+                        let (a, b) = (actual.lists.unwrap(), expected.lists.unwrap());
+                        assert_eq!(a.names, b.names);
+                        assert_eq!(
+                            a.names.contains("pig"),
+                            lists == Lists::Names && version == 2586
+                        );
+                        assert_eq!(
+                            (a.entities, a.blocks, a.proto),
+                            (b.entities, b.blocks, b.proto)
+                        );
+                    }
                 }
             }
         }
@@ -413,8 +419,8 @@ mod tests {
                     "{pos:?} {slot}"
                 );
                 let lists = actual.lists.unwrap();
-                // Request names to force the independent Serde decoder.
-                let reference = EntityLists::terrain(&nbt, true)?;
+                let reference =
+                    EntityLists::decode(&nbt, true, crate::entity_lists::Layer::Terrain)?;
                 for counts in [&lists, &EntityLists::terrain(&nbt, false)?] {
                     assert_eq!(counts.entities, reference.entities);
                     assert_eq!(counts.accepts_sidecar(), reference.accepts_sidecar());

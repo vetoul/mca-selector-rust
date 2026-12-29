@@ -81,6 +81,7 @@ For older scripts that pass one command string, use `--use-alternative-command-p
 **Recheck selections made with Preview 22 before editing.** Entity filters could select extra chunks when the expected list was missing or when the terrain contained stale records.
 
 * `#Entities` counts live entities and `Entities` matches their names. Starting at DataVersion 2681, both read the separate entity region. Earlier versioned chunks use `Level.Entities`. A missing live list counts as zero. Some 1.16 spawn chunks have an empty long array instead. Like Java 2.9, the filter skips these chunks when it reaches a live entity test.
+* Entity filters inspect the top-level list. Passengers inside other entities are excluded. Repeated IDs count separately. An entry missing its `id` still counts and contributes no name. Java 2.9 can skip that chunk if it reaches the missing ID before a match, so a multi-name search on malformed data may select different chunks. Check the CSV before editing.
 * `#ProtoEntities = 0` looks for an **empty** lowercase `entities` list at the root of a terrain chunk. A missing list excludes the chunk even under negation. To include all full chunks as well, put that test first, as in `Status = full OR #ProtoEntities = 0`. The first match skips the second check.
 * `#TileEntities` counts block entities such as chests. These stay in the terrain record.
 

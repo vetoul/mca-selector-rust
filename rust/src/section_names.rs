@@ -1,7 +1,12 @@
-//! Read requested section palettes, biome grids and list lengths in one bounded NBT walk.
+//! Read requested section palettes, biome grids, list lengths and entity IDs in one bounded NBT walk.
 //! Numeric block sections and unusual field shapes use the existing Serde reader.
 use super::Walk;
-use crate::{chunk_status, entity_lists::EntityLists, legacy::BiomeGrid, palette_name::Name};
+use crate::{
+    chunk_status,
+    entity_lists::{EntityLists, Identifiers, Layer},
+    legacy::BiomeGrid,
+    palette_name::Name,
+};
 use fastnbt::Tag;
 use std::ops::Range;
 
@@ -19,6 +24,7 @@ struct Body<'a> {
     status: Option<Name<'a>>,
     grid: Option<BiomeGrid<'a>>,
     entities: Option<i64>,
+    names: Identifiers,
     tiles: Option<i64>,
 }
 
@@ -72,23 +78,27 @@ impl<'a> Sections<'a> {
 }
 
 impl<'a> SectionNames<'a> {
-    pub(crate) fn blocks(bytes: &'a [u8]) -> Option<Self> {
-        Self::scan::<true, false>(bytes)
+    pub(crate) fn blocks(bytes: &'a [u8], names: bool) -> Option<Self> {
+        Self::scan::<true, false>(bytes, names, Layer::Terrain)
     }
 
-    pub(crate) fn biomes(bytes: &'a [u8]) -> Option<Self> {
-        Self::scan::<false, true>(bytes)
+    pub(crate) fn biomes(bytes: &'a [u8], names: bool) -> Option<Self> {
+        Self::scan::<false, true>(bytes, names, Layer::Terrain)
     }
 
-    pub(crate) fn both(bytes: &'a [u8]) -> Option<Self> {
-        Self::scan::<true, true>(bytes)
+    pub(crate) fn both(bytes: &'a [u8], names: bool) -> Option<Self> {
+        Self::scan::<true, true>(bytes, names, Layer::Terrain)
     }
 
-    pub(crate) fn counts(bytes: &'a [u8]) -> Option<EntityLists> {
-        Self::scan::<false, false>(bytes).map(|p| p.lists)
+    pub(crate) fn lists(bytes: &'a [u8], names: bool, layer: Layer) -> Option<EntityLists> {
+        Self::scan::<false, false>(bytes, names, layer).map(|p| p.lists)
     }
 
-    fn scan<const BLOCKS: bool, const BIOMES: bool>(bytes: &'a [u8]) -> Option<Self> {
+    fn scan<const BLOCKS: bool, const BIOMES: bool>(
+        bytes: &'a [u8],
+        names: bool,
+        layer: Layer,
+    ) -> Option<Self> {
         let (mut input, _) = Walk::new(bytes).ok()?;
         let mut version = None;
         let mut proto = None;
@@ -109,7 +119,7 @@ impl<'a> SectionNames<'a> {
                 // Proto-entities are always read from the root, even for Level chunks.
                 b"entities" => count(&mut input, tag, &mut proto)?,
                 b"Level" => {
-                    if level.is_some() || tag != Tag::Compound {
+                    if layer == Layer::Sidecar || level.is_some() || tag != Tag::Compound {
                         return None;
                     }
                     let mut body = Body::default();
@@ -119,20 +129,24 @@ impl<'a> SectionNames<'a> {
                             break;
                         }
                         let name = input.string().ok()?;
-                        body.field::<BLOCKS, BIOMES>(&mut input, name, tag)?;
+                        body.field::<BLOCKS, BIOMES>(&mut input, name, tag, names)?;
                     }
                     level = Some(body);
                 }
-                name => flat.field::<BLOCKS, BIOMES>(&mut input, name, tag)?,
+                name => flat.field::<BLOCKS, BIOMES>(&mut input, name, tag, names)?,
             }
         }
         let body = level.unwrap_or(flat);
         let version = version.unwrap_or_default();
-        let lists = EntityLists::counts(
+        let mut lists = EntityLists::counts(
             Some(body.entities.unwrap_or(0)),
             body.tiles.unwrap_or(0),
             proto,
         );
+        lists.names = body.names;
+        if layer == Layer::Terrain {
+            lists = lists.for_terrain(version);
+        }
         let mut sections = body.sections.unwrap_or_default();
         if BIOMES {
             sections.choose_biomes(chunk_status::pending(
@@ -145,7 +159,7 @@ impl<'a> SectionNames<'a> {
             blocks: sections.blocks,
             biomes: sections.biomes,
             grid: body.grid,
-            lists: lists.for_terrain(version),
+            lists,
         })
     }
 }
@@ -156,11 +170,19 @@ impl<'a> Body<'a> {
         input: &mut Walk<'a>,
         name: &[u8],
         tag: Tag,
+        names: bool,
     ) -> Option<()> {
         match name {
             // Only a nested Level reaches these arms. Keep the Serde reader's
             // type checks for unexpected copies of root-only fields.
             b"DataVersion" | b"entities" | b"Level" => None,
+            b"Entities" if names => {
+                if self.entities.is_some() || tag != Tag::List {
+                    return None;
+                }
+                self.entities = Some(entity_ids(input, &mut self.names)?);
+                Some(())
+            }
             b"Entities" => count(input, tag, &mut self.entities),
             b"block_entities" | b"TileEntities" => count(input, tag, &mut self.tiles),
             b"status" if BIOMES => {
@@ -218,6 +240,37 @@ fn skip_field(input: &mut Walk<'_>, key: &[u8], tag: Tag) -> Option<()> {
         return None;
     }
     input.skip_value(tag).ok()
+}
+
+// Read only direct children of Entities. Passengers, inventories and
+// other nested compounds can have their own unrelated id fields.
+fn entity_ids(input: &mut Walk<'_>, names: &mut Identifiers) -> Option<i64> {
+    let element = input.tag().ok()?;
+    let len = input.len().ok()?;
+    if len != 0 && element != Tag::Compound {
+        return None;
+    }
+    for _ in 0..len {
+        let mut found = false;
+        loop {
+            let tag = input.tag().ok()?;
+            if tag == Tag::End {
+                break;
+            }
+            let key = input.string().ok()?;
+            if key == b"id" {
+                if found || tag != Tag::String {
+                    return None;
+                }
+                found = true;
+                let id = Name::from_nbt(input.string().ok()?)?;
+                names.get_or_insert_with(id.as_str(), |s| s.into());
+            } else {
+                skip_field(input, key, tag)?;
+            }
+        }
+    }
+    Some(len as i64)
 }
 
 // Keep a missing proto list distinct from an empty one. A legacy spawn
@@ -458,7 +511,7 @@ mod tests {
                 }),
             }],
         })?;
-        let names = SectionNames::both(&bytes).unwrap();
+        let names = SectionNames::both(&bytes, false).unwrap();
         assert!(
             names
                 .blocks
@@ -467,11 +520,11 @@ mod tests {
                 .eq(["minecraft:stone", "pack:🧱"])
         );
         for end in 0..bytes.len() {
-            assert!(SectionNames::both(&bytes[..end]).is_none(), "{end}");
+            assert!(SectionNames::both(&bytes[..end], false).is_none(), "{end}");
         }
         let key = bytes.windows(4).rposition(|b| b == b"Note").unwrap();
         bytes[key..key + 4].copy_from_slice(b"Name");
-        assert!(SectionNames::both(&bytes).is_none());
+        assert!(SectionNames::both(&bytes, false).is_none());
         Ok(())
     }
 
@@ -492,7 +545,7 @@ mod tests {
             ],
             "block_entities":[{},{}]
         }))?;
-        let raw = SectionNames::both(&data).unwrap();
+        let raw = SectionNames::both(&data, false).unwrap();
         let expected: Vec<_> = (0..7)
             .flat_map(|i| {
                 [
@@ -505,7 +558,7 @@ mod tests {
         assert!(raw.biomes.iter().map(Name::as_str).eq(["pack:a", "pack:b"]));
         assert_eq!(raw.lists.blocks, 2);
         for end in 0..data.len() {
-            assert!(SectionNames::both(&data[..end]).is_none(), "{end}");
+            assert!(SectionNames::both(&data[..end], false).is_none(), "{end}");
         }
         Ok(())
     }
@@ -533,11 +586,11 @@ mod tests {
                 },
             }),
         })?;
-        assert_eq!(SectionNames::blocks(&data).unwrap().blocks.len(), 2);
+        assert_eq!(SectionNames::blocks(&data, false).unwrap().blocks.len(), 2);
         let key = data.windows(7).rposition(|b| b == b"palettx").unwrap();
         data[key + 6] = b'e';
-        assert!(SectionNames::blocks(&data).is_none());
-        assert!(SectionNames::both(&data).is_none());
+        assert!(SectionNames::blocks(&data, false).is_none());
+        assert!(SectionNames::both(&data, false).is_none());
         Ok(())
     }
 
@@ -576,8 +629,8 @@ mod tests {
                 ["a", "b", "c", "d", "pack:🌲", "e"]
             };
             for (both, raw) in [
-                (false, SectionNames::biomes(&bytes)),
-                (true, SectionNames::both(&bytes)),
+                (false, SectionNames::biomes(&bytes, false)),
+                (true, SectionNames::both(&bytes, false)),
             ] {
                 let raw = raw.unwrap();
                 assert_eq!(raw.blocks.len(), usize::from(both));
@@ -626,7 +679,7 @@ mod tests {
                 biomes: nbt!({"palette":[format!("pack:biome_{i}")]}),
             }),
         })?;
-        let scan = SectionNames::biomes(&bytes).unwrap();
+        let scan = SectionNames::biomes(&bytes, false).unwrap();
         assert!(scan.blocks.is_empty());
         assert!(scan.biomes.iter().map(Name::as_str).eq([
             "pack:biome_0",
@@ -634,7 +687,10 @@ mod tests {
             "pack:biome_2"
         ]));
         for end in 0..bytes.len() {
-            assert!(SectionNames::biomes(&bytes[..end]).is_none(), "{end}");
+            assert!(
+                SectionNames::biomes(&bytes[..end], false).is_none(),
+                "{end}"
+            );
         }
         for key in [b"before".as_slice(), b"after", b"palette"] {
             let second = bytes
@@ -648,7 +704,7 @@ mod tests {
             for size in [-1i32, i32::MAX] {
                 let mut invalid = bytes.clone();
                 invalid[len..len + 4].copy_from_slice(&size.to_be_bytes());
-                assert!(SectionNames::biomes(&invalid).is_none());
+                assert!(SectionNames::biomes(&invalid, false).is_none());
             }
         }
         Ok(())
@@ -736,11 +792,14 @@ mod tests {
                 biomes: nbt!({"palette":["pack:ridge"]}),
             }],
         })?;
-        let raw = SectionNames::biomes(&bytes).unwrap();
+        let raw = SectionNames::biomes(&bytes, false).unwrap();
         assert!(raw.biomes.iter().map(Name::as_str).eq(["pack:ridge"]));
-        assert!(SectionNames::both(&bytes).is_none());
+        assert!(SectionNames::both(&bytes, false).is_none());
         for end in 0..bytes.len() {
-            assert!(SectionNames::biomes(&bytes[..end]).is_none(), "{end}");
+            assert!(
+                SectionNames::biomes(&bytes[..end], false).is_none(),
+                "{end}"
+            );
         }
         for key in ["Blocks", "Data", "Add", "BlockLight", "SkyLight"] {
             let offset = bytes
@@ -751,13 +810,16 @@ mod tests {
             for len in [-1i32, i32::MAX] {
                 let mut invalid = bytes.clone();
                 invalid[offset..offset + 4].copy_from_slice(&len.to_be_bytes());
-                assert!(SectionNames::biomes(&invalid).is_none(), "{key} {len}");
+                assert!(
+                    SectionNames::biomes(&invalid, false).is_none(),
+                    "{key} {len}"
+                );
             }
         }
         let wrong_tag = fastnbt::to_bytes(&nbt!({"sections":[
             {"Y":1,"biomes":ByteArray::new(vec![])}
         ]}))?;
-        assert!(SectionNames::biomes(&wrong_tag).is_none());
+        assert!(SectionNames::biomes(&wrong_tag, false).is_none());
         Ok(())
     }
 
@@ -779,7 +841,10 @@ mod tests {
             "status": "minecraft:noise_biomes",
             "DataVersion": 5141
         }))?;
-        for raw in [SectionNames::biomes(&bytes), SectionNames::both(&bytes)] {
+        for raw in [
+            SectionNames::biomes(&bytes, false),
+            SectionNames::both(&bytes, false),
+        ] {
             let names = raw.unwrap().biomes;
             assert_eq!(names.len(), 80);
             for (i, name) in names.iter().enumerate() {
@@ -792,7 +857,7 @@ mod tests {
     #[test]
     fn numeric_grids_borrow_unsigned_columns_and_big_endian_cells() -> anyhow::Result<()> {
         let data = fastnbt::to_bytes(&nbt!({"Level":{"Biomes":ByteArray::new(vec![-1;256])}}))?;
-        let grid = SectionNames::biomes(&data).unwrap().grid.unwrap();
+        let grid = SectionNames::biomes(&data, false).unwrap().grid.unwrap();
         let BiomeGrid::Columns(columns) = grid else {
             panic!()
         };
@@ -803,7 +868,7 @@ mod tests {
             let mut ids = vec![0x01234567; len];
             ids[len - 1] = -1;
             let data = fastnbt::to_bytes(&nbt!({"Level":{"Biomes":IntArray::new(ids)}}))?;
-            let grid = SectionNames::both(&data).unwrap().grid.unwrap();
+            let grid = SectionNames::both(&data, false).unwrap().grid.unwrap();
             let BiomeGrid::Encoded(cells) = grid else {
                 panic!()
             };
@@ -830,17 +895,17 @@ mod tests {
             nbt!({"status":123,"sections":[]}),
         ] {
             let data = fastnbt::to_bytes(&root)?;
-            assert!(SectionNames::biomes(&data).is_none());
-            assert!(SectionNames::both(&data).is_none());
+            assert!(SectionNames::biomes(&data, false).is_none());
+            assert!(SectionNames::both(&data, false).is_none());
         }
         let bytes = fastnbt::to_bytes(
             &nbt!({"Level":{"Sections":[{"biomes":{"palette":["minecraft:plains"]}}],
             "Biomes":IntArray::new(vec![0;64])}}),
         )?;
-        assert!(SectionNames::both(&bytes).is_some());
+        assert!(SectionNames::both(&bytes, false).is_some());
         for end in 0..bytes.len() {
             assert!(
-                SectionNames::both(&bytes[..end]).is_none(),
+                SectionNames::both(&bytes[..end], false).is_none(),
                 "accepted {end} bytes"
             );
         }
@@ -861,7 +926,7 @@ mod tests {
             "Entities":[{"id":"unused"}],
             "entities":[{}, {}, {}]
         }))?;
-        let names = SectionNames::blocks(&data).unwrap();
+        let names = SectionNames::blocks(&data, false).unwrap();
         assert_eq!(names.version, 5141);
         assert!(names.blocks.iter().map(Name::as_str).eq([
             "minecraft:stone",
@@ -895,7 +960,7 @@ mod tests {
             "sections":[{"Palette":["ignore"]}],
             "Entities":[], "block_entities":[{},{}], "entities":[]
         }))?;
-        let p = SectionNames::blocks(&data).unwrap();
+        let p = SectionNames::blocks(&data, false).unwrap();
         assert_eq!(p.blocks.len(), 1);
         assert_eq!(p.blocks[0].as_str(), "minecraft:chest");
         assert_eq!(p.lists.entities, Some(1));
@@ -903,9 +968,12 @@ mod tests {
         assert_eq!(p.lists.blocks, 1);
         assert_eq!(p.lists.proto, Some(0));
         let missing = fastnbt::to_bytes(&nbt!({"Level":{}}))?;
-        assert_eq!(SectionNames::blocks(&missing).unwrap().lists.proto, None);
+        assert_eq!(
+            SectionNames::blocks(&missing, false).unwrap().lists.proto,
+            None
+        );
         let nested = fastnbt::to_bytes(&nbt!({"Level":{"entities":[{}]}}))?;
-        assert!(SectionNames::counts(&nested).is_none());
+        assert!(SectionNames::lists(&nested, false, Layer::Terrain).is_none());
         assert_eq!(EntityLists::terrain(&nested, false)?.proto, None);
         Ok(())
     }
@@ -923,7 +991,7 @@ mod tests {
             nbt!({"DataVersion": 100i16}),
         ] {
             assert!(
-                SectionNames::blocks(&fastnbt::to_bytes(&value)?).is_none(),
+                SectionNames::blocks(&fastnbt::to_bytes(&value)?, false).is_none(),
                 "{value:?}"
             );
         }
@@ -933,7 +1001,7 @@ mod tests {
     #[test]
     fn key_validation_matches_the_checked_reader() -> anyhow::Result<()> {
         let invalid = [10, 0, 0, 1, 0, 1, 0xff, 1, 0];
-        assert!(SectionNames::counts(&invalid).is_none());
+        assert!(SectionNames::lists(&invalid, false, Layer::Terrain).is_none());
         assert!(EntityLists::terrain(&invalid, false).is_err());
         let valid = fastnbt::to_bytes(&nbt!({"世界":"🧱","block_entities":[{}]}))?;
         assert_eq!(EntityLists::terrain(&valid, false)?.blocks, 1);
@@ -949,10 +1017,10 @@ mod tests {
             "sections":[{"block_states":{"palette":[{"Name":"x"}],"data":LongArray::new(vec![42;32])}}],
             "block_entities":[{"Items":[{"tag":{"v":[1,2,3]}}]}]
         }))?;
-        assert!(SectionNames::blocks(&bytes).is_some());
+        assert!(SectionNames::blocks(&bytes, false).is_some());
         for end in 0..bytes.len() {
             assert!(
-                SectionNames::blocks(&bytes[..end]).is_none(),
+                SectionNames::blocks(&bytes[..end], false).is_none(),
                 "accepted {end} bytes"
             );
         }

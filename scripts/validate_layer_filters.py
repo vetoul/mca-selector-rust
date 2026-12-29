@@ -22,7 +22,7 @@ SLOTS = (
 )
 
 
-def create(world, *, mixed_names=False):
+def create(world, *, mixed_names=False, unnamed=False):
     originals = {}
     for region in range(2):
         for ix, layer in enumerate(("region", "entities", "poi")):
@@ -65,6 +65,15 @@ def create(world, *, mixed_names=False):
                         if mixed_names and i in (5, 10):
                             # Two IDs at 5, only the bare one at 10.
                             value["Entities"][-1]["id"] = nbt.String("pig")
+                        if mixed_names and i in (4, 10, 11):
+                            # Nested IDs do not participate in name or count filters.
+                            cow = nbt.Compound(id=nbt.String("minecraft:cow"))
+                            value["Entities"][0]["Passengers"] = nbt.List([cow])
+                        if mixed_names and i == 11:
+                            extra = nbt.Compound()
+                            if not unnamed:
+                                extra["id"] = nbt.String("minecraft:sheep")
+                            value["Entities"].append(extra)
                 value.write(stream)
                 raw = stream.getvalue()
                 packed = gzip.compress(raw, mtime=0) if codec == 1 else zlib.compress(raw)
@@ -170,6 +179,10 @@ def cases(player):
         "InhabitedTime < 1200 AND Compression = GZIP": gzip_slots,
         "InhabitedTime < 1200": all_slots,
         "#Entities > 0": live,
+        "#Entities = 2 AND Entities contains pig": row(2, 5, 8, 34, 37, 40),
+        "#Entities = 3 AND Entities contains pig": row(11, 43),
+        "Entities contains cow": set(),
+        'Entities intersects "cow,pig" AND Palette contains stone': pigs & stone,
         "Entities contains pig": pigs,
         'Entities contains "\'minecraft:pig\'"': pigs,
         'Entities contains "\'pig\'"': bare_pigs,
@@ -217,12 +230,32 @@ def searches(player, scope):
         "Compression = ZLIB",
         "Compression = ZLIB OR InhabitedTime >= 1000",
         "#Entities > 0",
+        "#Entities = 3 AND Entities contains pig",
+        "Entities contains cow",
+        'Entities intersects "cow,pig" AND Palette contains stone',
         "Entities contains pig",
         "Compression = GZIP AND Entities contains pig",
         "!(Compression = GZIP OR #Entities = 0)",
         "InhabitedTime > 0 AND Entities contains pig",
     ):
         yield query, expected[query] & included, ["--selection", scope]
+
+
+def check_unnamed(root, tools):
+    # Java 2.9 drops a chunk if it reaches a missing id before finding
+    # a match. Rust counts the record and skips it for name lookups.
+    world = root / "unnamed"
+    originals = create(world, mixed_names=True, unnamed=True)
+    for i, names in enumerate(("cow,pig", "pig,cow")):
+        query = f'#Entities = 3 AND Entities intersects "{names}"'
+        for name, cmd in tools.items():
+            output = root / f"{name}-unnamed-{i}.csv"
+            run(*cmd, "-m", "select", "-w", world, "-q", query, "-o", output)
+            expected = set() if name == "Java" and names == "cow,pig" else {(11, 0), (43, 0)}
+            assert coordinates(output) == expected, (name, query)
+            print("Unnamed", name, query, len(expected), "coordinates verified", flush=True)
+    for path, data in originals.items():
+        assert path.read_bytes() == data, path
 
 
 def main():
@@ -242,6 +275,7 @@ def main():
         tools["Java"] = ["java", "-jar", args.jar.resolve(), "--process-threads", "1"]
     with TemporaryDirectory() as directory:
         root = Path(directory)
+        check_unnamed(root, tools)
         world = root / "sparse"
         originals = create(world, mixed_names=True)
         player = player_cases(world, originals)
