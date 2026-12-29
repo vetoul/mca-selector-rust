@@ -31,7 +31,7 @@ pub(crate) use overlay_path::overlay_number;
 struct CheckedStrings;
 impl super::StringSink for CheckedStrings {
     // A high bit in a length or either string takes the normal checked path.
-    fn can_skip_scalar(text: &[u8]) -> bool {
+    fn can_skip_leaf(text: &[u8]) -> bool {
         text.is_ascii()
     }
 
@@ -168,11 +168,16 @@ mod tests {
     use crate::nbt_wire::{encode, same_tags};
 
     #[test]
-    fn path_scans_validate_skipped_scalar_runs_like_the_full_walk() -> Result<()> {
+    fn path_scans_validate_skipped_leaf_fields_like_the_full_walk() -> Result<()> {
         use crate::overlay_data::PathStep;
         let key = [PathStep::Field("x".into())];
         let mut input = b"\x0a\0\0\x01\0\x01x\x05\x0a\0\x01y".to_vec();
         input.extend(b"\x08\0\x04Name\0\x0dminecraft:air\x04\0\x02id");
+        input.extend(i64::MIN.to_be_bytes());
+        // Validate array names as strings, but leave all payload bytes opaque.
+        input.extend(b"\x07\0\x03raw\0\0\0\x04\xff\xc0\0\xfe");
+        input.extend(b"\x0b\0\x02\xc3\xb8\0\0\0\x01\xff\xff\xff\xff");
+        input.extend(b"\x0c\0\x01L\0\0\0\x01");
         input.extend(i64::MIN.to_be_bytes());
         input.extend(b"\x08\0\x02\xc3\xa9\0\x02\xc0\x80\x08\0\0\0\x80");
         input.extend([b'a'; 128]);

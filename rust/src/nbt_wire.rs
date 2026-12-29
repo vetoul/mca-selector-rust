@@ -86,16 +86,16 @@ const MAX_DEPTH: usize = 256;
 // Read-only clients can observe string boundaries without building a Value
 // tree or tracking list paths. Other walks keep their usual skip behavior.
 trait StringSink {
-    // A sink can bypass both string callbacks for a complete scalar field.
+    // A sink can bypass the string callbacks for a complete leaf field.
     // String payloads include the value's two length bytes after the key.
-    fn can_skip_scalar(_: &[u8]) -> bool {
+    fn can_skip_leaf(_: &[u8]) -> bool {
         false
     }
     fn observe(&mut self, text: &[u8], remaining: usize) -> Result<()>;
 }
 
 impl StringSink for () {
-    fn can_skip_scalar(_: &[u8]) -> bool {
+    fn can_skip_leaf(_: &[u8]) -> bool {
         true
     }
 
@@ -232,11 +232,11 @@ impl<'a, S: StringSink> Walk<'a, S> {
         }
     }
 
-    // A palette entry or scheduled tick often contains several scalars.
-    // Leave the cursor at the first container, array or incomplete field
-    // so the ordinary walk handles it with its usual checks and errors.
-    fn skip_scalar_compound(&mut self) -> bool {
-        while let Some(rest) = Self::after_named_scalar(self.bytes) {
+    // Pass over runs of simple fields such as palette names and light
+    // arrays. Leave nested containers and incomplete fields for the
+    // ordinary walk so it retains its depth checks and diagnostics.
+    fn skip_leaf_fields(&mut self) -> bool {
+        while let Some(rest) = Self::after_named_leaf(self.bytes) {
             self.bytes = rest;
         }
         if let [0, rest @ ..] = self.bytes {
@@ -247,10 +247,11 @@ impl<'a, S: StringSink> Walk<'a, S> {
     }
 
     #[inline]
-    fn after_named_scalar(bytes: &[u8]) -> Option<&[u8]> {
+    fn after_named_leaf(bytes: &[u8]) -> Option<&[u8]> {
         let ([id, hi, lo], rest) = bytes.split_first_chunk()?;
         let key = usize::from(u16::from_be_bytes([*hi, *lo]));
-        let n = match Tag::try_from(*id).ok()? {
+        let kind = Tag::try_from(*id).ok()?;
+        let n = match kind {
             Tag::Byte => 1,
             Tag::Short => 2,
             Tag::Int | Tag::Float => 4,
@@ -258,6 +259,19 @@ impl<'a, S: StringSink> Walk<'a, S> {
             Tag::String => {
                 let len = rest.get(key..)?.first_chunk()?;
                 2 + usize::from(u16::from_be_bytes(*len))
+            }
+            Tag::ByteArray | Tag::IntArray | Tag::LongArray => {
+                let (len, payload) = rest.get(key..)?.split_first_chunk()?;
+                let len = usize::try_from(i32::from_be_bytes(*len)).ok()?;
+                let width = match kind {
+                    Tag::ByteArray => 1,
+                    Tag::IntArray => 4,
+                    _ => 8,
+                };
+                let tail = payload.get(len.checked_mul(width)?..)?;
+                // Only the name needs string validation. An array can
+                // hold arbitrary bytes, including encoded NBT tags.
+                return S::can_skip_leaf(&rest[..key]).then_some(tail);
             }
             _ => return None,
         };
@@ -267,7 +281,7 @@ impl<'a, S: StringSink> Walk<'a, S> {
         } else {
             &field[..key]
         };
-        S::can_skip_scalar(text).then_some(tail)
+        S::can_skip_leaf(text).then_some(tail)
     }
 
     fn containers<const TRACK: bool>(
@@ -277,12 +291,12 @@ impl<'a, S: StringSink> Walk<'a, S> {
         depth: usize,
         found: &mut impl FnMut(&[Step<'a>], Tag, usize, usize) -> Result<()>,
     ) -> Result<()> {
-        // Each scalar counts as one more nesting level than its compound.
-        let skip_scalars = !TRACK && !self.check_strings && depth < MAX_DEPTH;
+        // Each leaf counts as one more nesting level than its compound.
+        let skip_leaves = !TRACK && !self.check_strings && depth < MAX_DEPTH;
         for _ in 0..count {
             match kind {
                 Tag::Compound => loop {
-                    if skip_scalars && self.skip_scalar_compound() {
+                    if skip_leaves && self.skip_leaf_fields() {
                         break;
                     }
                     let next = self.tag()?;
@@ -461,7 +475,7 @@ mod tests {
         let mut bytes = b"\x08\0\x04Name\0\x0dminecraft:air\0".to_vec();
         bytes.extend(b"\x08\0\x04Name\0\x04test\x0a\0\x0aProperties\x08\0\x01a\0\x01b\0\0");
         bytes.extend([8, 0, 0, 0, 0, 0]);
-        // Mixed numeric fields, an array, then another scalar run. The
+        // Mixed numeric fields, arrays, then another scalar run. The
         // byte after the compound belongs to the parent.
         for (tag, width) in [
             (Tag::Byte, 1),
@@ -474,7 +488,11 @@ mod tests {
             bytes.extend([tag as u8, 0, 1, b'a' + tag as u8]);
             bytes.extend(&[0xff; 8][..width]);
         }
-        bytes.extend([Tag::IntArray as u8, 0, 1, b'A', 0, 0, 0, 1, 0, 0, 0, 7]);
+        for (tag, width) in [(Tag::ByteArray, 1), (Tag::IntArray, 4), (Tag::LongArray, 8)] {
+            bytes.extend([tag as u8, 0, 1, b'A', 0, 0, 0, 2]);
+            bytes.extend_from_slice(&[0xff; 16][..2 * width]);
+            bytes.extend([tag as u8, 0, 0, 0, 0, 0, 0]);
+        }
         bytes.extend(b"\x08\0\x01i\0\x0fminecraft:water\x03\0\x01x\0\0\0\x09\0");
         let end = bytes.len();
         bytes.extend([1, 0, 0, 42, 0]);
