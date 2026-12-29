@@ -355,7 +355,20 @@ impl Studio {
             } else if end < value.len() {
                 text.push('…');
             }
-            field = field.child(div().truncate().child(text));
+            // Let users review combined conditions and assignments before
+            // running them. Keep long scripts from displacing the actions.
+            let preview = if matches!(kind, Field::Query | Field::Changes | Field::OverlayData) {
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .line_height(px(18.))
+                    .line_clamp(3)
+                    .text_ellipsis()
+            } else {
+                div().truncate()
+            };
+            field = field.child(preview.child(text));
         }
         field
     }
@@ -1079,6 +1092,63 @@ mod tests {
             }
             Ok(())
         })
+    }
+
+    #[gpui::test]
+    fn inactive_expressions_wrap_within_three_rows(cx: &mut TestAppContext) {
+        use gpui::{
+            AppContext, Context, Entity, IntoElement, ParentElement, Pixels, Render, Styled,
+            Window, div, px,
+        };
+        use std::{cell::Cell, rc::Rc};
+
+        struct Preview {
+            studio: Entity<Studio>,
+            field: Field,
+            height: Rc<Cell<Pixels>>,
+        }
+
+        impl Render for Preview {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let entry = self.studio.update(cx, |s, cx| s.entry(cx, self.field));
+                let height = self.height.clone();
+                div()
+                    .w(px(224.))
+                    .child(entry)
+                    .on_children_prepainted(move |children, _, _| {
+                        height.set(children[0].size.height);
+                    })
+            }
+        }
+
+        let (view, cx) = cx.add_window_view(|win, cx| Preview {
+            studio: cx.new(|cx| Studio::empty(None, win, cx)),
+            field: Field::Query,
+            height: Rc::default(),
+        });
+        let mut measure = |field, source: &str| {
+            view.update(cx, |preview, cx| {
+                preview.field = field;
+                preview
+                    .studio
+                    .update(cx, |s, _| *s.text(field) = source.to_owned());
+                cx.notify();
+            });
+            cx.update(|win, cx| win.draw(cx).clear(cx));
+            view.read_with(cx, |preview, cx| {
+                assert_eq!(preview.studio.read(cx).field_value(field).1, source);
+                preview.height.get()
+            })
+        };
+        let short = measure(Field::Query, "Status = full");
+        let combined = measure(Field::Query, "InhabitedTime < 6000 AND Status = full");
+        assert!(combined > short);
+        let long = "InhabitedTime = 6000, LastUpdate = 100, ".repeat(100);
+        for field in [Field::Query, Field::Changes, Field::OverlayData] {
+            let height = measure(field, &long);
+            assert!(height > combined && height <= short + px(36.));
+        }
+        assert_eq!(measure(Field::Name, &long), measure(Field::Name, "name"));
     }
 
     #[gpui::test]
