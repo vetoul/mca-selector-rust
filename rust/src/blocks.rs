@@ -306,7 +306,8 @@ impl NumericRule {
                 _ => None,
             },
             (Some(_), None) => None,
-            (None, None) => placement,
+            (None, None) if self.same_block => placement,
+            (None, None) => placement.map(crate::legacy::stored_placement),
         };
         rule
     }
@@ -373,7 +374,7 @@ struct NumericRules {
     states: Vec<Option<NumericRule>>,
     by_name: HashMap<&'static str, NumericRule>,
     source_ids: Box<[u8]>,
-    direct: Option<DirectTable>,
+    direct: Option<DirectLookup>,
 }
 
 enum DirectTable {
@@ -389,90 +390,120 @@ enum DirectEdit {
     CheckProperties,
 }
 
-impl NumericRules {
-    // Compile simple material changes once. Keep the general path for
-    // rules that need a neighbor or a block entity. One reserved encoding
-    // must not slow down all valid placements of the same block.
-    fn direct_states(states: &[Option<NumericRule>]) -> Option<DirectTable> {
-        let edits: Box<[DirectEdit]> = states
-            .iter()
-            .enumerate()
-            .map(|(source, rule)| {
-                let source = source as u16;
-                let Some(rule) = rule else {
-                    return Some(DirectEdit::Keep);
-                };
-                if rule.target.state.tile.is_some() {
-                    return None;
+impl DirectEdit {
+    fn compile(source: u16, rule: &NumericRule) -> Option<Self> {
+        if rule.target.state.tile.is_some() {
+            return None;
+        }
+        let explicit = rule.target.state.props.is_some();
+        if rule.same_block && !explicit {
+            return Some(Self::Keep);
+        }
+        if matches!(
+            rule.target.edit,
+            PropertyEdit::Note(_) | PropertyEdit::Structure(_)
+        ) || (explicit && rule.state.is_none())
+        {
+            return Some(Self::CheckProperties);
+        }
+        let next = rule.state?;
+        let compatible = tiles::remap_state(source, next);
+        if rule.variant.is_some()
+            || crate::legacy::plant_base(source)
+            || (compatible.is_some() && rule.target.change != BlockChange::Compatible)
+        {
+            return None;
+        }
+        // Compatible pairs without container or neighbor work can
+        // keep the original record directly from the lookup table.
+        let next = if explicit {
+            next
+        } else {
+            compatible.unwrap_or(next)
+        };
+        Some(if source == next {
+            Self::Keep
+        } else if crate::legacy::reserved_facing(next) {
+            Self::CheckProperties
+        } else if compatible.is_some() || (explicit && source >> 4 == next >> 4) {
+            Self::RetainEntity(next)
+        } else {
+            Self::Replace(next)
+        })
+    }
+}
+
+// A context-dependent rule (e.g. a chest swap) only disqualifies
+// sections that actually contain the source ID. Block entities that
+// override numeric names are checked separately before using the table.
+struct DirectLookup {
+    context_ids: Box<[u8]>,
+    table: DirectTable,
+}
+
+impl DirectLookup {
+    fn compile(states: &[Option<NumericRule>], source_ids: &[u8]) -> Option<Self> {
+        let mut edits = vec![DirectEdit::Keep; 4096].into_boxed_slice();
+        let mut context_ids = Vec::new();
+        for &id in source_ids {
+            let start = usize::from(id) * 16;
+            for i in start..start + 16 {
+                if let Some(rule) = &states[i] {
+                    let Some(edit) = DirectEdit::compile(i as u16, rule) else {
+                        // Reject the whole ID, including upper plant halves
+                        // whose species can come from a different section.
+                        context_ids.push(id);
+                        edits[start..start + 16].fill(DirectEdit::Keep);
+                        break;
+                    };
+                    edits[i] = edit;
                 }
-                let explicit = rule.target.state.props.is_some();
-                if rule.same_block && !explicit {
-                    return Some(DirectEdit::Keep);
-                }
-                if matches!(
-                    rule.target.edit,
-                    PropertyEdit::Note(_) | PropertyEdit::Structure(_)
-                ) || (explicit && rule.state.is_none())
-                {
-                    return Some(DirectEdit::CheckProperties);
-                }
-                let next = rule.state?;
-                let compatible = tiles::remap_state(source, next);
-                if rule.variant.is_some()
-                    || crate::legacy::plant_base(source)
-                    || (compatible.is_some() && rule.target.change != BlockChange::Compatible)
-                {
-                    return None;
-                }
-                // Compatible pairs without container or neighbor work can
-                // keep the original record directly from the lookup table.
-                let next = if explicit {
-                    next
-                } else {
-                    compatible.unwrap_or(next)
-                };
-                Some(if source == next {
-                    DirectEdit::Keep
-                } else if crate::legacy::reserved_facing(next) {
-                    DirectEdit::CheckProperties
-                } else if compatible.is_some() || (explicit && source >> 4 == next >> 4) {
-                    DirectEdit::RetainEntity(next)
-                } else {
-                    DirectEdit::Replace(next)
-                })
-            })
-            .collect::<Option<_>>()?;
-        if edits.iter().any(|entry| {
+            }
+        }
+        if context_ids.len() == source_ids.len() {
+            return None;
+        }
+        let table = if edits.iter().any(|entry| {
             matches!(
                 entry,
                 DirectEdit::RetainEntity(_) | DirectEdit::CheckProperties
             )
         }) {
-            return Some(DirectTable::WithProperties(edits));
-        }
-        Some(DirectTable::Plain(Box::new(std::array::from_fn(
-            |i| match edits[i] {
+            DirectTable::WithProperties(edits)
+        } else {
+            DirectTable::Plain(Box::new(std::array::from_fn(|i| match edits[i] {
                 DirectEdit::Replace(next) => next,
                 _ => i as u16,
-            },
-        ))))
+            })))
+        };
+        Some(Self {
+            context_ids: context_ids.into(),
+            table,
+        })
     }
 
-    /// A missing low byte rules out every metadata value, including tall
-    /// plants whose species comes from below. A hit still needs the full
-    /// state check because the Add nibble can change the block ID.
+    fn for_section(&self, blocks: &[i8]) -> Option<&DirectTable> {
+        (!contains_id(blocks, &self.context_ids)).then_some(&self.table)
+    }
+}
+
+// Search up to three low ID bytes per pass. A hit still needs a state
+// check because the Add nibble can change the block ID.
+fn contains_id(blocks: &[i8], ids: &[u8]) -> bool {
+    let bytes = bytemuck::cast_slice(blocks);
+    ids.chunks(3).any(|group| match *group {
+        [a, b, c] => memchr::memchr3(a, b, c, bytes).is_some(),
+        [a, b] => memchr::memchr2(a, b, bytes).is_some(),
+        [a] => memchr::memchr(a, bytes).is_some(),
+        _ => unreachable!("groups of one to three source IDs"),
+    })
+}
+
+impl NumericRules {
     fn may_match(&self, blocks: &[i8], tiles: &Tiles) -> bool {
-        let bytes = bytemuck::cast_slice(blocks);
-        // Search up to three IDs per pass. A fourth source used to force
-        // a full metadata decode even in sections containing only air.
-        let found = self.source_ids.chunks(3).any(|group| match *group {
-            [a, b, c] => memchr::memchr3(a, b, c, bytes).is_some(),
-            [a, b] => memchr::memchr2(a, b, bytes).is_some(),
-            [a] => memchr::memchr(a, bytes).is_some(),
-            _ => unreachable!("groups of one to three source IDs"),
-        });
         // Some names exist only on block entities or implicit red beds.
-        found || (!self.by_name.is_empty() && tiles.in_section(blocks))
+        contains_id(blocks, &self.source_ids)
+            || (!self.by_name.is_empty() && tiles.in_section(blocks))
     }
 }
 
@@ -744,14 +775,14 @@ impl Replacements {
                     }
                 }
                 let (by_id, _) = states.as_chunks::<16>();
-                let source_ids = by_id
+                let source_ids: Box<[u8]> = by_id
                     .iter()
                     .enumerate()
                     .filter(|(_, group)| group.iter().any(Option::is_some))
                     .map(|(id, _)| id as u8)
                     .collect();
                 Ok(NumericRules {
-                    direct: NumericRules::direct_states(&states),
+                    direct: DirectLookup::compile(&states, &source_ids),
                     states,
                     by_name,
                     source_ids,
@@ -787,6 +818,7 @@ impl Replacements {
             .direct
             .as_ref()
             .filter(|_| !work.tiles.in_section(section.blocks))
+            .and_then(|lookup| lookup.for_section(section.blocks))
         {
             Some(DirectTable::Plain(states)) => {
                 let mask = rewrite_pairs(t, states);
@@ -1729,7 +1761,7 @@ mod tests {
         };
         for (rules, simple) in [(plain, true), (mixed.as_str(), false)] {
             let edit = Replacements::parse(rules)?;
-            let table = edit.numeric_rules()?.direct.as_ref().unwrap();
+            let table = &edit.numeric_rules()?.direct.as_ref().unwrap().table;
             assert_eq!(matches!(table, DirectTable::Plain(_)), simple);
             let mut general = Replacements::parse(rules)?;
             general.numeric_rules()?;
@@ -1767,7 +1799,9 @@ mod tests {
     #[test]
     fn numeric_shortcuts_keep_context_dependent_edits() -> Result<()> {
         let commands = Replacements::parse("command_block=chain_command_block")?;
-        let Some(DirectTable::WithProperties(table)) = &commands.numeric_rules()?.direct else {
+        let DirectTable::WithProperties(table) =
+            &commands.numeric_rules()?.direct.as_ref().unwrap().table
+        else {
             panic!("command swaps should compile to direct edits");
         };
         assert_eq!(
@@ -1776,7 +1810,8 @@ mod tests {
         );
         assert_eq!(table[137 * 16 + 14], DirectEdit::CheckProperties);
         let stairs = Replacements::parse("oak_stairs={Name:oak_stairs,Properties:{half:top}}")?;
-        let DirectTable::WithProperties(table) = stairs.numeric_rules()?.direct.as_ref().unwrap()
+        let DirectTable::WithProperties(table) =
+            &stairs.numeric_rules()?.direct.as_ref().unwrap().table
         else {
             panic!("reserved metadata needs a checked lookup");
         };
@@ -1803,6 +1838,32 @@ mod tests {
             assert!(!rules.may_match(&ids, &old));
             ids[4095] = 26;
             assert!(rules.may_match(&ids, &old));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_numeric_rules_use_the_table_only_outside_context_sections() -> Result<()> {
+        let changes = "oak_stairs=brick_stairs,oak_door=birch_door,chest=trapped_chest,\
+                       lilac=peony,stone=potted_poppy,dirt=mod:unknown";
+        let parsed = Replacements::parse(changes)?;
+        let rules = parsed.numeric_rules()?;
+        let lookup = rules.direct.as_ref().unwrap();
+        let mut ids = [53_i8; 4096];
+        ids[0] = 64;
+        let Some(DirectTable::Plain(states)) = lookup.for_section(&ids) else {
+            panic!("stairs and doors need no block entity lookups");
+        };
+        for meta in 0..16 {
+            assert_eq!(states[53 * 16 + meta], 108 * 16 + (meta as u16 % 8));
+            let upper = if meta >= 12 { meta - 4 } else { meta };
+            assert_eq!(states[64 * 16 + meta], 194 * 16 + upper as u16);
+        }
+        // Every position matters, including the final byte and the last
+        // source after the first group of three IDs.
+        for id in [54, 175_u8 as i8, 1, 3] {
+            ids[4095] = id;
+            assert!(lookup.for_section(&ids).is_none());
         }
         Ok(())
     }

@@ -428,13 +428,13 @@ mod tests {
     #[test]
     fn numeric_chests_keep_metadata_without_touching_extended_ids() -> anyhow::Result<()> {
         let mut blocks = vec![0i8; 4096];
-        blocks[..4].copy_from_slice(&[54, 146_u8 as i8, 54, 146_u8 as i8]);
+        blocks[..6].copy_from_slice(&[54, 146_u8 as i8, 54, 146_u8 as i8, 54, 146_u8 as i8]);
         let mut metadata = vec![0_i8; 2048];
-        metadata[..2].copy_from_slice(&[0x45, 0x23]);
+        metadata[..3].copy_from_slice(&[0x45, 0x23, 0x10]);
         let mut add = vec![0_i8; 2048];
         add[1] = 0x11;
         let array = |raw| Value::ByteArray(fastnbt::ByteArray::new(raw));
-        let tiles = Value::List((0..4).map(|x| nbt!({
+        let tiles = Value::List((0..6).map(|x| nbt!({
             "id":"Chest","x":x,"y":0,"z":0,"Items":[{"Slot":1i8,"Count":9i8,"id":"minecraft:iron_ingot"}]
         })).collect());
         let Value::Compound(mut body) = nbt!({
@@ -443,9 +443,12 @@ mod tests {
         }) else {
             unreachable!()
         };
-        let rule = Replacements::parse("chest=trapped_chest,trapped_chest=chest")?;
+        let rule =
+            Replacements::parse("chest=trapped_chest,trapped_chest=chest,oak_stairs=brick_stairs")?;
         assert!(rule.replace(&mut body, 0, (0, 0), true, &mut Records::default(), None)?);
         blocks.swap(0, 1);
+        blocks.swap(4, 5);
+        metadata[2] = 0x22; // 1.12 reads chest facings 0 and 1 as north.
         assert_eq!(body["TileEntities"], tiles);
         assert_eq!(
             body["Sections"],

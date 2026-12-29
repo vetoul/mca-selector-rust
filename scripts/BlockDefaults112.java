@@ -8,6 +8,15 @@ import java.util.Set;
 public final class BlockDefaults112 {
     private record StoredState(int metadata, Map<?, ?> properties) {}
 
+    // Read every raw nibble, including values that cannot be produced by
+    // the state registry. A material swap must write the decoded placement.
+    @SuppressWarnings("deprecation")
+    private static void placements(java.io.PrintStream output, aow block, int id) {
+        for (int meta = 0; meta < 16; meta++) {
+            output.println("PLACEMENT " + id + " " + meta + " " + block.e(block.a(meta)));
+        }
+    }
+
     public static void main(String[] args) {
         // The game installs its own log streams during registry initialization.
         java.io.PrintStream output = System.out;
@@ -18,6 +27,10 @@ public final class BlockDefaults112 {
         Map<Integer, Set<StoredState>> devices = new HashMap<>();
         for (aow block : aow.h) {
             int id = aow.h.a(block);
+            String name = aow.h.b(block).toString();
+            if (name.endsWith("_stairs") || name.endsWith("_door") || id == 54 || id == 146) {
+                placements(output, block, id);
+            }
             int metadata = block.e(block.t());
             // Chunk's height scan stops at the first state with nonzero
             // light opacity. Check that an ID-only lookup works for every state.

@@ -12,6 +12,12 @@ fn numeric(top: i8, meta: u8, high: u8) -> Value {
         if y == 4 {
             // A known opaque block makes the modded column height unambiguous.
             ids[256] = 1;
+        } else {
+            // The sunflower rule needs placement context in this section.
+            // The other door half can still use the direct table.
+            ids[4] = 175_u8 as i8;
+            ids[260] = 175_u8 as i8;
+            bits[130] = 10;
         }
         bits[slot / 2] = ((data << 4) | 6) as i8;
         add[slot / 2] = ((high << 4) | 1) as i8;
@@ -48,6 +54,9 @@ fn numeric_door_overrides_use_the_correct_half_in_reversed_sections() -> Result<
             assert_eq!(&ids[slot - 1..=slot], &[64, 71]);
             assert_eq!(bits[slot / 2] as u8, expected);
             assert_eq!(add[slot / 2], 1);
+            if s == 1 {
+                assert_eq!((bits[2], bits[130]), (i as i8, 10));
+            }
         }
     }
     assert_eq!(read(&src, "region")?, original);

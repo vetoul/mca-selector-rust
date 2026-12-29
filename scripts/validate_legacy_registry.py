@@ -17,6 +17,7 @@ import nbtlib as nbt
 
 from validate_anvil import REGION, parse, records
 from validate_legacy_states import LEGACY_NAMES, checked, make_region, registry_name
+from validate_materials import DOORS, STAIRS
 from validate_scripts import canonical, rows, run
 from validate_versions import fixture
 
@@ -101,10 +102,15 @@ def client_registry(jar, classpath):
              "-cp", cp, helper], cwd=tmp, timeout=60, encoding="utf8")
     names, defaults, opacity, stored = {}, {}, {}, set()
     banners, comparators, skulls = {}, {}, set()
+    placements = {}
     beds = set()
     states = 0
     for line in text.splitlines():
-        if line.startswith("BED "):
+        if line.startswith("PLACEMENT "):
+            block, meta, decoded = map(int, line.split()[1:])
+            assert (block, meta) not in placements
+            placements[block, meta] = decoded
+        elif line.startswith("BED "):
             _, code, state = line.split()
             name, raw = state.removesuffix("]").split("[")
             props = dict(pair.split("=") for pair in raw.split(","))
@@ -159,7 +165,50 @@ def client_registry(jar, classpath):
     print("Matched all 12 skull directions and no-drop flags to the client registry")
     assert len(comparators) == 32
     print("Matched all 32 comparator metadata values to the client registry")
-    return names, defaults, opacity, stored, banners
+    assert len(placements) == 23 * 16
+    assert all(16 * block + meta in stored for (block, _), meta in placements.items())
+    return names, defaults, opacity, stored, banners, placements
+
+
+def check_material_swaps(exe, placements):
+    """Compare every pair of materials, including noncanonical source metadata."""
+    total = normalized = 0
+    for group in (STAIRS, DOORS, {"chest": 54, "trapped_chest": 146}):
+        names = list(group)
+        # The old chest filters cover two vertical and four horizontal
+        # codes. All sixteen codes match the stair and door names.
+        count = 6 if "chest" in group else 16
+        entries = [(name, meta) for name in names for meta in range(count)]
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            world = root / "source"
+            source = world / REGION
+            source.parent.mkdir(parents=True)
+            original = make_region([16 * group[name] + meta for name, meta in entries])
+            source.write_bytes(original)
+            for shift in range(len(names)):
+                targets = dict(zip(names, names[shift:] + names[:shift], strict=True))
+                rules = ",".join(f"{a}={b}" for a, b in targets.items())
+                dest = root / f"change-{shift}"
+                run(exe, "-m", "change", "-w", world, "--fields", f'ReplaceBlocks="{rules}"', "-o", dest)
+                for old, new in zip(records(source), records(dest / REGION), strict=True):
+                    slot = old[0]
+                    if not shift or slot >= len(entries):
+                        assert old == new, (shift, slot)
+                        continue
+                    name, meta = entries[slot]
+                    block = group[targets[name]]
+                    expected = placements[group[name], meta]
+                    assert placements[block, expected] == expected
+                    assert old[:2] == new[:2]
+                    section, = parse(new[2])["Level"]["Sections"]
+                    assert bytes(section["Blocks"]) == bytes([block]) * 4096, (name, meta, block)
+                    assert bytes(section["Data"]) == bytes([17 * expected]) * 2048, (name, meta, block)
+                    normalized += meta != expected
+                    total += 1
+                assert source.read_bytes() == original
+    assert (total, normalized) == (3596, 1628)
+    print(f"Matched {total} material swaps to the client, including {normalized} reserved values")
 
 
 def check_light_heights(exe, defaults, opacity):
@@ -597,7 +646,8 @@ def check_original(exe, mapping, blocks, client, classpath, explicit):
     names = {b["id"]: b["name"] for b in original}
     names.update({227: "silver_shulker_box", 243: "silver_glazed_terracotta"})
     if client:
-        game, defaults, opacity, stored, banners = client_registry(client, classpath)
+        game, defaults, opacity, stored, banners, placements = client_registry(client, classpath)
+        check_material_swaps(exe, placements)
         assert banners == {code: rule for rule, code in explicit if code >> 4 in (176, 177)}
         print("Matched 16 standing rotations and four wall directions to the client registry")
         assert game == names, game.items() ^ names.items()

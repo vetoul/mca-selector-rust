@@ -137,6 +137,18 @@ pub(crate) fn reserved_facing(state: u16) -> bool {
     matches!(state >> 4, 29 | 33 | 34 | 137 | 210 | 211) && state & 7 >= 6
 }
 
+// Java's filters also match reserved metadata. On a material swap, use
+// the placement Minecraft 1.12.2 reads from the old block. Keep the raw
+// bits available for identity rules and explicit property validation.
+pub(crate) fn stored_placement(state: u16) -> u16 {
+    match state >> 4 {
+        // On a door, bit 2 means open on the lower half only.
+        64 | 71 | 193..=197 if state & 8 != 0 => state & !4,
+        id if STAIR_IDS.contains(&id) => state & !8,
+        _ => state,
+    }
+}
+
 // Compute the placement bits to retain once per rule and source state.
 fn material_state(source: u16, target: u16) -> u16 {
     if let Some(axis) = pillar_axis(source) {
