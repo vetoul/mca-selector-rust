@@ -504,7 +504,7 @@ final class McaSelectorBridge {
 
 // Groovy inspects every constructor on the first dynamic call to Color,
 // even for toInt(). One overload references JavaFX. Resolve just the
-// public numeric signatures, leaving all color math in the original JAR.
+// public numeric signatures and constants, leaving color math in the JAR.
 // The metaclass is local to one headless worker. With JavaFX present,
 // scripts use Groovy's ordinary dispatch.
 @CompileStatic
@@ -520,6 +520,13 @@ final class McaSelectorColors extends DelegatingMetaClass {
         Color, 'shade', MethodType.methodType(int.class, int.class, int.class))
     private static final MethodHandle BLEND = API.findStatic(
         Color, 'blend', MethodType.methodType(int.class, int.class, int.class, float.class))
+
+    // Accessing Color.BLACK directly would make the Groovy compiler
+    // resolve the JavaFX overload, even in the headless adapter.
+    private static final Map<String, Object> CONSTANTS = Map.of(
+        'BLACK', API.findStaticGetter(Color, 'BLACK', Color).invokeWithArguments(),
+        'DARK_GRAY', API.findStaticGetter(Color, 'DARK_GRAY', Color).invokeWithArguments(),
+        'TRANSPARENT', API.findStaticGetter(Color, 'TRANSPARENT', Color).invokeWithArguments())
 
     McaSelectorColors() {
         super(Object)
@@ -538,6 +545,43 @@ final class McaSelectorColors extends DelegatingMetaClass {
     static Object fromRgba(int rgba) {
         return RGBA.invokeWithArguments((rgba >>> 24) / 255.0d, ((rgba >>> 16) & 255) / 255.0d,
             ((rgba >>> 8) & 255) / 255.0d, (rgba & 255) / 255.0d)
+    }
+
+    // Delegating a static property to Object asks Color's metaclass to
+    // resolve it again. Handle constants and Class properties here so a
+    // typo or an attempted write cannot recurse through the registry.
+    @Override
+    Object getProperty(Object receiver, String name) {
+        Object color = CONSTANTS.get(name)
+        if (color != null) return color
+        if (receiver.is(Color)) {
+            MetaProperty property = GroovySystem.metaClassRegistry.getMetaClass(Class).getMetaProperty(name)
+            if (property != null) return property.getProperty(receiver)
+            throw new MissingPropertyException(name, Color)
+        }
+        return super.getProperty(receiver, name)
+    }
+
+    @Override
+    Object getAttribute(Object receiver, String name) {
+        Object color = CONSTANTS.get(name)
+        if (color != null) return color
+        if (receiver.is(Color)) throw new MissingFieldException(name, Color)
+        return super.getAttribute(receiver, name)
+    }
+
+    @Override
+    void setProperty(Object receiver, String name, Object value) {
+        if (CONSTANTS.containsKey(name)) throw new ReadOnlyPropertyException(name, Color)
+        if (receiver.is(Color)) throw new MissingPropertyException(name, Color)
+        super.setProperty(receiver, name, value)
+    }
+
+    @Override
+    void setAttribute(Object receiver, String name, Object value) {
+        if (CONSTANTS.containsKey(name)) throw new ReadOnlyPropertyException(name, Color)
+        if (receiver.is(Color)) throw new MissingFieldException(name, Color)
+        super.setAttribute(receiver, name, value)
     }
 
     @Override

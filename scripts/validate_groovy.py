@@ -885,8 +885,27 @@ def config = net.querz.mcaselector.config.ConfigProvider
 assert config.WORLD.worldDirs.region.isDirectory()
 assert !config.GLOBAL.getDebug()
 assert config.GLOBAL.chunkSelectionColor.toInt() == (int)0xccff7300L
+assert Color.name == 'net.querz.mcaselector.ui.Color'
+assert Color.BLACK.toInt() == (int)0xff000000L
+assert Color.DARK_GRAY.toInt() == (int)0xffa9a9a9L
+assert Color.TRANSPARENT.toInt() == 0
+assert Color.BLACK.is(Color.@BLACK)
+try {
+    Color.NO_SUCH_COLOR
+    assert false
+} catch (MissingPropertyException error) {
+    assert error.property == 'NO_SUCH_COLOR'
+}
+try {
+    Color.BLACK = Color.TRANSPARENT
+    assert false
+} catch (ReadOnlyPropertyException error) {
+    assert error.property == 'BLACK'
+}
 get = { ChunkData data ->
     assert Thread.currentThread().is(owner)
+    assert Color.BLACK.toString() == '0x000000ff'
+    assert Color.@TRANSPARENT.toString() == '0x00000000'
     assert context.getAttribute('limit') == null
     assert !System.getProperty('sun.java.command', '').contains('final class McaSelectorBridge')
     assert config.GLOBAL.pasteChunksColor.toString() == '0x00ff00cc'
@@ -916,6 +935,7 @@ get = { ChunkData data ->
         assert result.returncode == 0 and result.stdout.strip() == (b"21" if staged else b"9"), result
         assert not list(directory.glob("mca-bridge-*")), directory
     print("Verified adapter loading, script thread, startup settings, class path fallback and cleanup", flush=True)
+    print("Verified all three Color constants, missing names and read-only properties", flush=True)
 
 
 def desktop_history(root):

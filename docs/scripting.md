@@ -202,9 +202,9 @@ The saves folder is the starting directory for the file picker. Use `WORLD.getWo
 
 The grid methods report the two switches in **View → Map** even when zoomed out too far to draw the lines. Coordinate styles are `DYNAMIC`, `EDGE` and `GRID`. Hiding labels with the Java shortcut Ctrl+Z sets `showCoordinates()` to false and preserves the style. Choosing Off with K resets the reported style to Java’s default of `DYNAMIC`.
 
-Dynamic Groovy scripts can read the desktop colors without JavaFX. For example, `ConfigProvider.GLOBAL.getChunkSelectionColor().toInt()` returns a signed Java integer with bytes in ARGB order. The same color’s `toString()` returns `0xRRGGBBAA`. The adapter uses the JAR’s four-number `Color` constructor, `setAlphaPercent`, `shade` and `blend`. The CLI keeps the JAR’s default colors.
+Dynamic Groovy scripts can read the desktop colors without JavaFX. For example, `ConfigProvider.GLOBAL.getChunkSelectionColor().toInt()` returns a signed Java integer with bytes in ARGB order. The same color’s `toString()` returns `0xRRGGBBAA`. The adapter uses the JAR’s four-number `Color` constructor, `setAlphaPercent`, `shade` and `blend`. It also exposes the JAR’s read-only `Color.BLACK`, `Color.DARK_GRAY` and `Color.TRANSPARENT` constants. The CLI keeps the JAR’s default colors.
 
-For JavaFX objects, web color strings, Java translations and scripts that inspect the full `Color` class, [enable JavaFX graphics](testing.md#images-and-scripts). This includes statically compiled color calls and references to constants such as `Color.BLACK` on some Java versions. The editor does not install extra modules.
+For JavaFX objects, web color strings, Java translations, statically compiled color calls and scripts that inspect the full `Color` class, [enable JavaFX graphics](testing.md#images-and-scripts). The editor does not install extra modules.
 
 The native Slate background maps to Java’s `BLACK`. Turning off low-detail terrain sets the Java threshold to 64, beyond Java 2.9’s largest tile zoom of 32.
 
