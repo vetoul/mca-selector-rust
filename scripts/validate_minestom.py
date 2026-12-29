@@ -249,7 +249,9 @@ def check_maps(root, src, cli, jar, javafx):
         "layer": ["--render-layer-only", "--render-height", "61"],
         "below": ["--render-height", "62"],
         "caves": ["--render-caves", "--render-height", "96"],
+        "average": ["--overlay-type", "AverageHeight", "--overlay-min-value", "0", "--overlay-max-value", "128"],
     }
+    surface = None
     for mode, flags in modes.items():
         images = []
         for app in ("rust", "java"):
@@ -260,6 +262,13 @@ def check_maps(root, src, cli, jar, javafx):
             tool = [cli] if app == "rust" else [
                 "java", f"-Duser.home={home}", f"-DlogDir={home}", "--module-path", javafx,
                 "--add-modules", "javafx.controls,javafx.swing", "-jar", jar]
+            if mode == "average" and app == "java":
+                # Java 2.9 tints the whole sample at zero on a cold export.
+                # Preload terrain so its overlay reads the typed block arrays.
+                subprocess.run([*tool, "-m", "cache", "-w", src, "-o", home / "cache-out",
+                                "--zoom-level", "1", "--process-threads", "3"],
+                               env=env, check=True, capture_output=True, timeout=180)
+                assert len(list(home.rglob("1/r.*.png"))) == len(BLOBS)
             result = subprocess.run([*tool, "-m", "image", "-w", src, "-s", scope, "-o", output,
                                      "--process-threads", "3", *flags], env=env, capture_output=True, timeout=180)
             if result.returncode:
@@ -268,6 +277,15 @@ def check_maps(root, src, cli, jar, javafx):
                 assert image.size == (2048, 1536)
                 images.append(np.asarray(image.convert("RGBA")))
         rust, java = images
+        if mode == "surface":
+            surface = rust
+        elif mode == "average":
+            # A constant blue overlay can agree pixel for pixel while both
+            # readers miss the terrain. Check the nonzero area independently.
+            assert surface is not None
+            zero = (surface.astype(np.uint16) * 127 + 127) // 255
+            zero[:, :, 2:] += 128
+            assert np.count_nonzero(np.any(rust != zero, axis=2)) == 929381
         y, x = np.nonzero(np.any(rust != java, axis=2))
         if mode == "caves":
             # Occupied=false sends Java 2.9 to red_bed's default color. The
@@ -308,7 +326,7 @@ if __name__ == "__main__":
     parser.add_argument("region", type=Path, help="Pinned Minestom sample region directory")
     parser.add_argument("jar", type=Path, help="MCA Selector 2.9 reference JAR")
     parser.add_argument("--heights", action="store_true", help="Damage and restore all live heightmaps on a copy")
-    parser.add_argument("--javafx", help="Supply the JavaFX module path to compare six map modes")
+    parser.add_argument("--javafx", help="Supply the JavaFX module path to compare seven map modes")
     args = parser.parse_args()
     main(args.cli.resolve(strict=True), args.region.resolve(strict=True), args.jar.resolve(strict=True),
          heights=args.heights, javafx=args.javafx)
