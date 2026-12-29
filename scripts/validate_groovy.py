@@ -141,6 +141,70 @@ def check_region_results(root, trusted):
     print("Verified strict Boolean matchesRegion for both filters and changes", flush=True)
 
 
+def check_vacant_changes(root, trusted):
+    """Exercise noncontiguous edits around terrain, lone sidecars and batch boundaries."""
+    world, out = root / "vacancies", root / "vacancy edits"
+    sparse_world(world, [(-1, -1)])
+    positions = {"region": 39, "entities": 169, "poi": 301}
+    for layer in ("entities", "poi"):
+        x, z = divmod(positions[layer], 32)
+        tag = nbt.File(dict(DataVersion=nbt.Int(3465)))
+        if layer == "entities":
+            tag.update(Position=nbt.IntArray([x - 32, z - 32]), Entities=nbt.List[nbt.Compound]())
+        encoded = io.BytesIO()
+        tag.write(encoded)
+        (world / layer).mkdir()
+        (world / layer / "r.-1.-1.mca").write_bytes(fixture(encoded.getvalue(), x, z))
+    original = {p: p.read_bytes() for p in world.rglob("*.mca")}
+    csv = root / "odd.csv"
+    csv.write_text("".join(f"-1;-1;{i // 32 - 32};{i % 32 - 32}\n" for i in range(1, 1024, 2)),
+                   encoding="ascii")
+    script = root / "ordered edits.groovy"
+    script.write_text("""import groovy.transform.Field
+@Field int calls = 0
+void apply(data) {
+    int i = (data.location().getX() + 32) * 32 + data.location().getZ() + 32
+    assert data.selected() && i == calls * 2 + 1
+    calls++
+    assert (data.region() != null) == (i == 39)
+    assert (data.entities() != null) == (i == 169)
+    assert (data.poi() != null) == (i == 301)
+    for (layer in [data.region(), data.entities(), data.poi()]) {
+        layer?.getData()?.putInt('sequence', calls)
+    }
+}
+void after() { assert calls == 512 }
+""", encoding="utf-8")
+    edit = [*trusted, "-m", "change", "-w", world, "--change-script", script]
+    run(*edit, "-s", csv, "-o", out)
+    for path in original:
+        [source], [result] = records(path), records(out / path.relative_to(world))
+        assert source[:2] == result[:2]
+        expected = parse(source[2])
+        expected["sequence"] = nbt.Int(positions[path.parent.name] // 2 + 1)
+        assert canonical(parse(result[2])) == canonical(expected)
+
+    # Fail in the middle of a vacant batch after a real edit was staged.
+    failed = root / "interrupted edits"
+    script.write_text("""import net.querz.mcaselector.config.ConfigProvider
+import groovy.transform.Field
+@Field int calls = 0
+void apply(data) {
+    assert !data.selected()
+    data.region()?.getData()?.putLong('InhabitedTime', 1234L)
+    if (calls++ == 131) throw new IOException('ordered edit failure')
+    if (calls > 132) after()
+}
+void after() {
+    new File(ConfigProvider.WORLD.worldDirs.region.parentFile.parentFile, 'continued').text = 'unexpected'
+}
+""", encoding="utf-8")
+    expect_failure([*edit, "-o", failed], failed, b"Groovy apply at chunk -28,-29")
+    assert not (root / "continued").exists()
+    assert {p: p.read_bytes() for p in world.rglob("*.mca")} == original
+    print("Verified sparse edit order, lone sidecars, failure location and rollback", flush=True)
+
+
 def check_scan_text(root, trusted):
     """Read the same strings in standard UTF-8 and Java modified UTF-8 across a batch boundary."""
     src = root / "scan text"
@@ -869,6 +933,7 @@ def get(ChunkData c) { return c.location().getX() == 0 ? null : '0' }
 
         # 2.9 predates matchesRegion. Validate this newer hook separately.
         check_region_results(root, trusted)
+        check_vacant_changes(root, trusted)
         gated = write("reject this region", IMPORTS + """
 boolean matchesRegion(int x, int z) { return x != 0 || z != 0 }
 boolean filter(ChunkData data) { throw new IllegalStateException('gate failed') }

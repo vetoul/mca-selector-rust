@@ -425,8 +425,31 @@ final class McaSelectorBridge {
         for (int i = 0; i < count; i++) output.writeInt(results[i])
     }
 
+    // No layer exists at these positions, so there is nothing to serialize
+    // back. Each callback still gets a distinct location and ChunkData.
+    private void applyVacant() {
+        int count = input.readUnsignedByte()
+        boolean selected = input.readBoolean()
+        if (count < 1 || count > results.length) throw new IOException('Invalid edit batch')
+        Throwable failure = null
+        for (int i = 0; i < count; i++) {
+            int x = input.readInt()
+            int z = input.readInt()
+            if (failure != null) continue // drain without invoking more callbacks
+            try {
+                ChunkData data = new ChunkData(new Point2i(x, z), null, null, null, selected)
+                engine.invokeFunction('apply', data)
+            } catch (Throwable error) {
+                failure = new IOException("Groovy apply at chunk ${x},${z}: ${error}", error)
+            }
+        }
+        if (failure != null) throw failure
+        output.writeInt(ACK)
+    }
+
     private void serve() {
         output.writeInt(ACK)
+        output.writeInt(gate ? 1 : 0)
         output.flush()
         while (true) {
             int op = input.readUnsignedByte()
@@ -436,11 +459,11 @@ final class McaSelectorBridge {
                 output.flush()
                 break
             }
-            if (op == 1) {
+            if (op == 1 && gate) {
                 int x = input.readInt()
                 int z = input.readInt()
                 // Region predicates follow the same Boolean contract as filter().
-                output.writeInt(!gate || Boolean.TRUE.equals(engine.invokeFunction('matchesRegion', x, z)) ? 1 : 0)
+                output.writeInt(Boolean.TRUE.equals(engine.invokeFunction('matchesRegion', x, z)) ? 1 : 0)
             } else if (op == 2 && mode == 'apply') {
                 def pos = new Point2i(input.readInt(), input.readInt())
                 ChunkData data = read(pos, input.readBoolean())
@@ -450,6 +473,8 @@ final class McaSelectorBridge {
                 save(data.poi())
             } else if (op == 4 && mode != 'apply') {
                 scan()
+            } else if (op == 5 && mode == 'apply') {
+                applyVacant()
             } else {
                 throw new IOException('Invalid operation')
             }

@@ -6,7 +6,7 @@
 use super::{WriteProgress, copy_auxiliary, maybe_open, store_external, write_regions};
 use crate::{
     changes::{Changes, Standalone},
-    groovy::{Groovy, Header, Hook},
+    groovy::{CALLBACK_BATCH, Groovy, Header, Hook},
     region::{Reader, Timestamps, Writer},
     script::LAYERS,
     selection::{Mask, Region, Selection},
@@ -202,29 +202,48 @@ fn rewrite(
             original: Vec::new(),
         });
     }
+    let occupied = layers
+        .iter()
+        .flatten()
+        .fold(Mask::default(), |all, layer| all.union(layer.reader.mask));
     let order = if trusted && enabled == Some(true) {
         // Java calls apply even for selected vacant coordinates, x first.
-        (0..1024).map(|i| (i % 32) * 32 + i / 32).collect()
+        // Unselected records still have to be copied into the new files.
+        let needed = occupied.union(selected);
+        (0..1024)
+            .map(|i| (i % 32) * 32 + i / 32)
+            .filter(|&i| needed.contains(usize::from(i)))
+            .collect()
     } else {
         // Stay sequential on the most populated layer. The others may have
         // additional slots, including entities with no matching terrain.
         let Some(primary) = layers.iter().flatten().max_by_key(|l| l.reader.mask.len()) else {
             return Ok(outputs);
         };
-        let mut additional = Mask::default();
-        for layer in layers.iter().flatten() {
-            for (word, bits) in additional.0.iter_mut().zip(layer.reader.mask.0) {
-                *word |= bits;
-            }
-        }
-        additional = additional.intersect(primary.reader.mask.inverted());
+        let additional = occupied.intersect(primary.reader.mask.inverted());
         primary.reader.layer_order(additional)
     };
     for layer in layers.iter_mut().flatten() {
         layer.reader.plan_layer_reads(&order);
     }
-    for i in order.into_iter().map(usize::from) {
+    let mut remaining = order.as_slice();
+    while let Some((&slot, tail)) = remaining.split_first() {
         progress.check()?;
+        let i = usize::from(slot);
+        // Never batch across a real record, including a lone POI or entity.
+        // A stateful callback can use every preceding call to decide its edit.
+        if let Some(Runner::Trusted { program, selected }) = program
+            && !occupied.contains(i)
+        {
+            let count = remaining
+                .iter()
+                .take(CALLBACK_BATCH)
+                .take_while(|&&s| !occupied.contains(usize::from(s)))
+                .count();
+            program.change_vacant(r, &remaining[..count], *selected)?;
+            remaining = &remaining[count..];
+            continue;
+        }
         edit_slot(
             &mut layers,
             i,
@@ -234,6 +253,7 @@ fn rewrite(
             progress,
             r,
         )?;
+        remaining = tail;
     }
     for layer in layers.into_iter().flatten() {
         outputs.push(layer.finish()?);

@@ -24,7 +24,8 @@ const GATE: u8 = 1;
 const CHUNK: u8 = 2;
 const END: u8 = 3;
 const SCAN: u8 = 4;
-const SCAN_BATCH: usize = 64;
+const APPLY_VACANT: u8 = 5;
+pub(crate) const CALLBACK_BATCH: usize = 64;
 
 /// Configuration visible to a trusted script at startup. Render cache keys
 /// use Display alone, independently of these desktop-only preferences.
@@ -405,6 +406,7 @@ fn adapter(cmd: &mut Command, jar: &Path, compiled: Option<Classes>) -> Option<t
 struct Worker {
     _adapter: Option<tempfile::TempDir>,
     process: Arc<Runtime>,
+    has_gate: bool,
     tx: BufWriter<ChildStdin>,
     rx: BufReader<ChildStdout>,
 }
@@ -673,6 +675,7 @@ impl Worker {
         }
         let mut worker = Self {
             _adapter: classes,
+            has_gate: false,
             tx: BufWriter::new(process.stdin.take().expect("piped stdin")),
             rx: BufReader::new(process.stdout.take().expect("piped stdout")),
             process: Arc::new(Runtime {
@@ -714,6 +717,9 @@ impl Worker {
         }
         worker.text(source)?;
         worker.ack().context("Groovy startup or before() failed")?;
+        // before() may install matchesRegion dynamically. If it is absent
+        // we can skip a synchronous exchange on every region.
+        worker.has_gate = worker.region_flag()?;
         Ok(worker)
     }
 
@@ -872,14 +878,21 @@ impl Worker {
         Ok(())
     }
 
-    fn gate(&mut self, Region(x, z): Region) -> Result<bool> {
-        self.begin(GATE, (x, z))?;
-        self.tx.flush()?;
+    fn region_flag(&mut self) -> Result<bool> {
         match self.header()? {
             0 => Ok(false),
             1 => Ok(true),
             _ => anyhow::bail!("Invalid Groovy region response"),
         }
+    }
+
+    fn gate(&mut self, Region(x, z): Region) -> Result<bool> {
+        if !self.has_gate {
+            return Ok(true);
+        }
+        self.begin(GATE, (x, z))?;
+        self.tx.flush()?;
+        self.region_flag()
     }
 
     fn send(&mut self, header: Header, bytes: &[u8]) -> Result<()> {
@@ -1013,6 +1026,27 @@ impl Groovy {
         self.use_worker(|w| w.gate(region))
     }
 
+    pub(crate) fn change_vacant(
+        &self,
+        region: Region,
+        slots: &[u16],
+        selected: bool,
+    ) -> Result<()> {
+        debug_assert!((1..=CALLBACK_BATCH).contains(&slots.len()));
+        self.use_worker(|worker| {
+            worker
+                .tx
+                .write_all(&[APPLY_VACANT, slots.len() as u8, selected as u8])?;
+            for &slot in slots {
+                let (x, z) = region.chunk(usize::from(slot));
+                worker.tx.write_all(&x.to_be_bytes())?;
+                worker.tx.write_all(&z.to_be_bytes())?;
+            }
+            worker.ack()
+        })
+        .with_context(|| format!("Groovy apply in {}", region.name()))
+    }
+
     pub(crate) fn change(
         &self,
         inputs: [Option<&[u8]>; 3],
@@ -1047,11 +1081,11 @@ impl Groovy {
             // Keep callbacks in slot order, even across sparse selections.
             // Only indices are batched. Each layer goes directly to the
             // buffered pipe and reuses the same decompression scratch space.
-            let mut slots = [0usize; SCAN_BATCH];
+            let mut slots = [0usize; CALLBACK_BATCH];
             let mut indices = mask.indices();
             let mut remaining = mask.len() as usize;
             while remaining > 0 {
-                let count = remaining.min(SCAN_BATCH);
+                let count = remaining.min(CALLBACK_BATCH);
                 remaining -= count;
                 let batch = &mut slots[..count];
                 worker
