@@ -42,7 +42,7 @@ impl Expansion {
         // This also handles the cross at radius one and Java's rounded discs.
         let mut origin = Selection::default();
         origin.set_mask(Region(0, 0), Mask::FULL);
-        let offsets = origin.expand_into_while(radius, None, &active)?;
+        let offsets = origin.expand_while(radius, &active)?;
         let visible = std::mem::replace(queue, Vec::with_capacity(regions.len()));
         let mut sources = HashSet::new();
         let mut batches = Vec::new();

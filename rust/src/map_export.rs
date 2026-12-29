@@ -104,9 +104,9 @@ impl PngBounds {
             // Positive selections define the canvas before looking at the
             // terrain. Missing files contribute transparent margins without
             // scheduling a read. Vacant slots still take an overlay tint.
-            for (&r, &mask) in &chosen.regions {
+            for (&r, mask) in &chosen.regions {
                 Region::new(r.0, r.1)?;
-                add(r, mask, world.regions.contains_key(&r));
+                add(r, **mask, world.regions.contains_key(&r));
             }
         }
         ensure!(hi.0 >= lo.0, "no chunks selected");
@@ -518,7 +518,7 @@ mod tests {
             let mut writer = Writer::create(&regions.join(r.name()))?;
             writer.push(0, 1, &fixture::chunk(r.0 * 32, r.1 * 32, true)?)?;
             writer.finish()?;
-            selection.regions.insert(r, Mask::FULL);
+            selection.regions.insert(r, Mask::FULL.into());
         }
         let world = World::open(dir.path())?;
         let layout = Layout::new(&world, &selection, PngScale::FULL)?;

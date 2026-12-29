@@ -42,7 +42,7 @@ fn reference(
         while masks.peek().is_some_and(|(key, _)| **key < r) {
             masks.next();
         }
-        let explicit = masks.next_if(|(key, _)| **key == r).map(|(_, mask)| *mask);
+        let explicit = masks.next_if(|(key, _)| **key == r).map(|(_, mask)| **mask);
         let density = if *present == Mask::FULL {
             1024
         } else {

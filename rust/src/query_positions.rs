@@ -63,9 +63,9 @@ impl CoordinateQuery {
             .regions
             .par_iter()
             .filter(|(pos, _)| revision.has_region("region", **pos))
-            .map(|(&pos, &mask)| {
+            .map(|(&pos, mask)| {
                 let terrain = Reader::occupancy(&files.layers.region, pos)?;
-                Ok(u64::from(terrain.intersect(mask).len()))
+                Ok(u64::from(terrain.intersect(**mask).len()))
             })
             .sum::<anyhow::Result<u64>>()?;
         Ok((selected, present))

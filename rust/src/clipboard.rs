@@ -87,7 +87,7 @@ fn save(db: &Connection, clip: &Clipboard) -> Result<(String, String)> {
         for word in &mask.0 {
             masks.extend_from_slice(&word.to_le_bytes())
         }
-        bound += if *mask == Mask::FULL {
+        bound += if **mask == Mask::FULL {
             24
         } else {
             48 * u64::from(mask.len())
@@ -196,7 +196,7 @@ fn load(db: &Connection, token: &str, progress: &Progress) -> Result<Clipboard> 
             *word = u64::from_le_bytes(*bytes);
         }
         ensure!(
-            !mask.is_empty() && chunks.regions.insert(r, mask).is_none(),
+            !mask.is_empty() && chunks.regions.insert(r, mask.into()).is_none(),
             "invalid clipboard mask"
         );
     }

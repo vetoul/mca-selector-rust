@@ -586,7 +586,7 @@ async fn filter_searches(
                 selected.set(i, include);
             }
             if !selected.is_empty() {
-                expected_mask.regions.insert(region, selected);
+                expected_mask.set_mask(region, selected);
             }
         }
         world.count_selected(&expected_mask)

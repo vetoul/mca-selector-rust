@@ -839,6 +839,7 @@ impl FilterIndex {
                 regions: hits
                     .into_iter()
                     .filter(|(_, mask)| !mask.is_empty())
+                    .map(|(r, m)| (r, m.into()))
                     .collect(),
             });
         }

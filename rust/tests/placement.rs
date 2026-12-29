@@ -182,7 +182,7 @@ fn zero_offset_keeps_stored_chunks_beyond_the_placement_limits() {
     let dst = square(0, Mask::FULL);
     let mut selected = Selection::default();
     selected.set(1_875_000, -1_875_001, true);
-    src.regions = selected.regions.clone();
+    src.regions = selected.regions.iter().map(|(&r, m)| (r, **m)).collect();
     src.count = 1;
     let plan = Transfer::import(&dst, &src, &selected, (0, 0), false).unwrap();
     assert_eq!(plan.targets, selected);

@@ -125,8 +125,7 @@ impl Stroke {
                 }
             }
             if !paint.is_empty() {
-                let entry = self.touched.regions.entry(region).or_default();
-                *entry = entry.union(paint);
+                self.touched.union_raw(region, paint);
             }
         }
     }
@@ -154,7 +153,11 @@ impl Stroke {
         }
     }
     pub fn finish(self, base: &Selection) -> Option<SelectionEdit> {
-        SelectionEdit::paint(base, self.add, self.touched.regions.into_iter())
+        SelectionEdit::paint(
+            base,
+            self.add,
+            self.touched.regions.into_iter().map(|(r, m)| (r, *m)),
+        )
     }
 }
 

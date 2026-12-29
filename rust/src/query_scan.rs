@@ -117,7 +117,11 @@ impl<'a> ScanInput<'a> {
         }
         check()?;
         Ok(Selection {
-            regions: hits.into_iter().filter(|(_, m)| !m.is_empty()).collect(),
+            regions: hits
+                .into_iter()
+                .filter(|(_, m)| !m.is_empty())
+                .map(|(r, m)| (r, m.into()))
+                .collect(),
             inverted: false,
         })
     }

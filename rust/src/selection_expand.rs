@@ -1,6 +1,6 @@
 use super::{Mask, Region, Selection};
 use anyhow::{Result, ensure};
-use std::collections::BTreeMap;
+use std::{borrow::Borrow, collections::BTreeMap};
 
 // Inclusive X coordinates, sorted and disjoint within each row.
 type Span = (i32, i32);
@@ -13,9 +13,8 @@ struct Row {
 
 // Buffer one horizontal strip of regions. Most masks are updated on
 // 32 consecutive lines, but need just one insertion into the sorted result.
-#[derive(Default)]
-struct Output<'a> {
-    available: Option<&'a BTreeMap<Region, Mask>>,
+struct Output<'a, M> {
+    available: Option<&'a BTreeMap<Region, M>>,
     // A small, finite destination can be much sparser than the grown discs.
     // Columns are already sorted because Region orders by X first.
     targets: Option<BTreeMap<i32, Vec<i32>>>,
@@ -26,23 +25,22 @@ struct Output<'a> {
 
 fn merge(
     result: &mut Selection,
-    available: Option<&BTreeMap<Region, Mask>>,
+    available: Option<&BTreeMap<Region, impl Borrow<Mask>>>,
     region: Region,
     mut mask: Mask,
 ) {
     if let Some(available) = available {
-        let Some(&allowed) = available.get(&region) else {
+        let Some(allowed) = available.get(&region) else {
             return;
         };
-        mask = mask.intersect(allowed);
+        mask = mask.intersect(*allowed.borrow());
     }
     if !mask.is_empty() {
-        let dest = result.regions.entry(region).or_default();
-        *dest = dest.union(mask);
+        result.union_raw(region, mask);
     }
 }
 
-impl Output<'_> {
+impl<M: Borrow<Mask>> Output<'_, M> {
     fn flush(&mut self) {
         // A gap in the input can retire rows in a different order. Merge
         // with any earlier strip at the same Z.
@@ -53,7 +51,7 @@ impl Output<'_> {
 }
 
 impl Row {
-    fn flush(&mut self, out: &mut Output<'_>) {
+    fn flush(&mut self, out: &mut Output<'_, impl Borrow<Mask>>) {
         if self.spans.is_empty() {
             return;
         }
@@ -144,7 +142,7 @@ fn append(spans: &mut Vec<Span>, left: i32, right: i32) {
 // when every other chunk is selected.
 fn grow_one(
     input: &Selection,
-    available: Option<&BTreeMap<Region, Mask>>,
+    available: Option<&BTreeMap<Region, impl Borrow<Mask>>>,
     active: impl Fn() -> bool,
 ) -> Result<Selection> {
     let mut out = Selection::default();
@@ -157,7 +155,8 @@ fn grow_one(
     // Each word holds two 32-bit rows. Exclude the first column before a
     // westward shift and after an eastward shift so rows never wrap.
     const FIRST: u64 = 0x0000_0001_0000_0001;
-    for (&region, &Mask(words)) in &input.regions {
+    for (&region, bits) in &input.regions {
+        let Mask(words) = **bits;
         ensure!(active(), "Expansion cancelled");
         let Region(x, z) = region;
         let mut inside =
@@ -200,7 +199,7 @@ fn source_line(regions: &[(i32, &Mask)], line: usize, min_width: i32, spans: &mu
 pub(super) fn grow(
     input: &Selection,
     radius: i32,
-    available: Option<&BTreeMap<Region, Mask>>,
+    available: Option<&BTreeMap<Region, impl Borrow<Mask>>>,
     active: impl Fn() -> bool,
 ) -> Result<Selection> {
     // The farthest two slots in one region are 31 * sqrt(2) chunks
@@ -215,14 +214,17 @@ pub(super) fn grow(
             if i % 256 == 0 {
                 ensure!(active(), "Expansion cancelled");
             }
-            if mask.is_empty() || input.regions.get(r).is_none_or(Mask::is_empty) {
+            if mask.borrow().is_empty() || input.regions.get(r).is_none_or(|m| m.is_empty()) {
                 covered = false;
                 break;
             }
         }
         if covered {
             return Ok(Selection {
-                regions: allowed.clone(),
+                regions: allowed
+                    .iter()
+                    .map(|(&r, m)| (r, (*m.borrow()).into()))
+                    .collect(),
                 inverted: false,
             });
         }
@@ -253,7 +255,10 @@ pub(super) fn grow(
     // than a region can only touch the immediately adjacent regions.
     let mut out = Output {
         available,
-        ..Output::default()
+        targets: None,
+        result: Selection::default(),
+        z: 0,
+        columns: Default::default(),
     };
     if let Some(allowed) = available
         && radius >= 32

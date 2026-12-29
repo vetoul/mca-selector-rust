@@ -7,14 +7,14 @@ use crate::{
     selection::{Mask, Region, Selection},
 };
 use anyhow::Result;
-use std::collections::BTreeMap;
+use std::{borrow::Borrow, collections::BTreeMap};
 
 pub(super) const RADIUS: i32 = 8;
 
 impl LinkScope {
     pub(super) fn affected(
         self,
-        regions: &BTreeMap<Region, Mask>,
+        regions: &BTreeMap<Region, impl Borrow<Mask>>,
         selection: &Selection,
         region: Region,
         kept: Mask,
@@ -30,7 +30,7 @@ impl LinkScope {
 /// A region's 32 rows need only the eight adjacent region headers. No world-size
 /// list of links or decoded start records is retained.
 fn boundary(
-    regions: &BTreeMap<Region, Mask>,
+    regions: &BTreeMap<Region, impl Borrow<Mask>>,
     selection: &Selection,
     region: Region,
     kept: Mask,
@@ -45,7 +45,7 @@ fn boundary(
             let Some(terrain) = regions.get(&near) else {
                 continue;
             };
-            for slot in terrain.intersect(selection.mask(near)).indices() {
+            for slot in terrain.borrow().intersect(selection.mask(near)).indices() {
                 let x = dx * 32 + (slot % 32) as i32;
                 let z = dz * 32 + (slot / 32) as i32;
                 if !(-RADIUS..32 + RADIUS).contains(&x) || !(-RADIUS..32 + RADIUS).contains(&z) {

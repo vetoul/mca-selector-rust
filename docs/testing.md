@@ -34,6 +34,16 @@ Run `cargo test --release --locked --bin mca-selector viewport::selection_edit::
 
 Use `--only time_selection_history --only time_occupied_selection_history` with the optional runner for [pointer timings](benchmarks.md#large-rectangle-selections). Both tests start with all 65,536 regions selected. Each applies 20 wide drags, undoes all 20 and redoes them. The first changes whole regions. The second paints only occupied chunks, leaving empty CSV positions intact in four out of five regions. Both verify every mask and the live count after each step outside the timed sections.
 
+To compare whole regions with Java 2.9, set `$jar` to the verified original JAR and use JDK 24. Run the following from the repository root in PowerShell.
+
+```powershell
+javac -proc:none -cp "$jar" -d target/selection-bench scripts/SelectionBenchmark.java
+java -Xmx512m -XX:ActiveProcessorCount=4 -cp "target/selection-bench;$jar" SelectionBenchmark
+cargo test --release --locked --bin mca-selector -- --ignored --exact viewport::selection_edit::history_tests::time_selection_history --nocapture
+```
+
+Use the same processor affinity, warm up both programs once, then alternate launch order across 12 pairs. Compare `apply_ms` only. This includes Rust's undo recording. Neither timer includes loading, drawing or playback. Both check every region and the count after each edit.
+
 To compare command names and translation exports with Java, set `$checkout` to the [2.9 source tree](https://github.com/Querz/mcaselector/tree/88884a9b41dc834189eb90a872388fb226d77985). Run the following on Windows with the generated NTFS fixture above.
 
 ```powershell

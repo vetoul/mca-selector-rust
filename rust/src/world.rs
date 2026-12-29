@@ -1,7 +1,7 @@
 use crate::{
     query::Progress,
     region::Reader,
-    selection::{Mask, Region, Selection},
+    selection::{Mask, Region, Selection, StoredMask},
 };
 use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
@@ -599,27 +599,25 @@ impl World {
         &'a self,
         selection: &'a Selection,
     ) -> impl Iterator<Item = (Region, Mask)> + 'a {
-        let (scan, lookup) = if !selection.inverted && selection.regions.len() < self.regions.len()
-        {
-            (&selection.regions, &self.regions)
+        if !selection.inverted && selection.regions.len() < self.regions.len() {
+            rayon::iter::Either::Left(selection.regions.iter().map(|(&r, mask)| {
+                let present = self.regions.get(&r).copied().unwrap_or_default();
+                (r, present.intersect(**mask))
+            }))
         } else {
-            (&self.regions, &selection.regions)
-        };
-        let inverted = selection.inverted;
-        scan.iter().map(move |(&r, &mask)| {
-            let other = lookup.get(&r).copied().unwrap_or_default();
-            (
-                r,
-                mask.intersect(if inverted { other.inverted() } else { other }),
+            rayon::iter::Either::Right(
+                self.regions
+                    .iter()
+                    .map(|(&r, present)| (r, present.intersect(selection.mask(r)))),
             )
-        })
+        }
     }
 
     pub fn selected(&self, selection: &Selection) -> Selection {
         let mut out = Selection::default();
         for (r, mask) in self.selection_masks(selection) {
             if !mask.is_empty() {
-                out.regions.insert(r, mask);
+                out.regions.insert(r, mask.into());
             }
         }
         out
@@ -641,23 +639,29 @@ impl World {
         // CSVs can be much larger or smaller than the loaded dimension.
         // Use lookups for sparse intersections and merge comparable maps
         // in key order to avoid one tree search per region on a broad edit.
-        let (small, large) = if self.regions.len() < selection.regions.len() {
-            (&self.regions, &selection.regions)
-        } else {
-            (&selection.regions, &self.regions)
-        };
-        let n: u64 = if small.len() <= large.len() / 8 {
-            small
+        let masks = &selection.regions;
+        let live = &self.regions;
+        // No region holds more than 1,024 chunks. Equality proves that
+        // every indexed slot exists, but off-world CSV keys still don't.
+        let all_generated = self.count == live.len() as u64 * 1024;
+        let overlap =
+            |m: &StoredMask, present: &Mask| u64::from(m.count_in(present, all_generated));
+        let n: u64 = if masks.len() <= live.len() / 8 {
+            masks
                 .iter()
-                .filter_map(|(r, m)| large.get(r).map(|a| u64::from(a.intersect(*m).len())))
+                .filter_map(|(r, m)| live.get(r).map(|p| overlap(m, p)))
+                .sum()
+        } else if live.len() <= masks.len() / 8 {
+            live.iter()
+                .filter_map(|(r, p)| masks.get(r).map(|m| overlap(m, p)))
                 .sum()
         } else {
-            let mut rest = large.iter().peekable();
+            let mut rest = live.iter().peekable();
             let mut count = 0;
-            for (r, m) in small {
+            for (r, m) in masks {
                 while rest.next_if(|(key, _)| *key < r).is_some() {}
-                if let Some((_, a)) = rest.next_if(|(key, _)| *key == r) {
-                    count += u64::from(a.intersect(*m).len());
+                if let Some((_, p)) = rest.next_if(|(key, _)| *key == r) {
+                    count += overlap(m, p);
                 }
             }
             count
@@ -699,6 +703,57 @@ impl World {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn selection_counts_check_terrain_and_csv_keys_at_both_lookup_thresholds() {
+        for dense in [false, true] {
+            let mut world = World {
+                base: Default::default(),
+                root: Default::default(),
+                layers: Default::default(),
+                revision: Default::default(),
+                dimensions: vec![],
+                dimension: 0,
+                regions: (0..32).map(|x| (Region(x * 2, -1), Mask::FULL)).collect(),
+                count: 32 * 1024,
+            };
+            if !dense {
+                world.regions.insert(Region(0, -1), Mask([1; 16]));
+                world.count -= 1008;
+            }
+            for n in [0, 1, 4, 5, 32, 255, 256, 257] {
+                let mut selection = Selection::default();
+                for x in 0..n {
+                    let bits = if x % 4 == 0 {
+                        Mask([3; 16])
+                    } else {
+                        Mask::FULL
+                    };
+                    selection.set_mask(Region(x, -1), bits);
+                }
+                for inverted in [false, true] {
+                    selection.inverted = inverted;
+                    let expected = world
+                        .regions
+                        .iter()
+                        .map(|(&r, m)| {
+                            m.indices()
+                                .filter(|&i| {
+                                    let (x, z) = r.chunk(i);
+                                    selection.contains(x, z)
+                                })
+                                .count() as u64
+                        })
+                        .sum::<u64>();
+                    assert_eq!(
+                        world.count_selected(&selection),
+                        expected,
+                        "{dense} {n} {inverted}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn world_inventory_and_index_stop_without_returning_partial_data() -> Result<()> {

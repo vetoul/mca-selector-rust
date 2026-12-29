@@ -1270,7 +1270,7 @@ pub fn filter_script(
             matched.set(i, value == 1);
         }
         if !matched.is_empty() {
-            result.regions.insert(pos, matched);
+            result.regions.insert(pos, matched.into());
         }
         progress.finish_region();
     }

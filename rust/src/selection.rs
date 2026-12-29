@@ -1,5 +1,8 @@
 #[path = "selection_expand.rs"]
 mod expand;
+#[path = "selection_mask.rs"]
+mod stored;
+pub use stored::StoredMask;
 
 use crate::write_progress::WriteProgress;
 use anyhow::{Context, Result, ensure};
@@ -209,7 +212,7 @@ pub enum Combine {
 #[derive(Default, Debug, Clone, Eq, PartialEq)]
 pub struct Selection {
     pub inverted: bool,
-    pub regions: BTreeMap<Region, Mask>,
+    pub regions: BTreeMap<Region, StoredMask>,
 }
 
 impl Selection {
@@ -227,21 +230,21 @@ impl Selection {
             Combine::Add if self.inverted => {
                 let mut result = self.clone();
                 result.regions.retain(|&r, excluded| {
-                    *excluded = excluded.intersect(incoming.mask(r).inverted());
+                    excluded.replace(excluded.intersect(incoming.mask(r).inverted()));
                     !excluded.is_empty()
                 });
                 result
             }
             Combine::Add => {
                 for (&r, selected) in &self.regions {
-                    incoming.set_mask(r, incoming.mask(r).union(*selected));
+                    incoming.set_mask(r, incoming.mask(r).union(**selected));
                 }
                 incoming
             }
         }
     }
     pub fn mask(&self, r: Region) -> Mask {
-        let mask = self.regions.get(&r).copied().unwrap_or_default();
+        let mask = self.regions.get(&r).map(|m| **m).unwrap_or_default();
         if self.inverted { mask.inverted() } else { mask }
     }
     pub fn set_mask(&mut self, r: Region, mask: Mask) {
@@ -249,7 +252,17 @@ impl Selection {
         if value.is_empty() {
             self.regions.remove(&r);
         } else {
-            self.regions.insert(r, value);
+            self.regions.insert(r, value.into());
+        }
+    }
+    /// Add raw CSV bits, which are exclusions when inverted. Avoid allocating
+    /// a temporary empty mask when a whole region enters the selection.
+    pub fn union_raw(&mut self, r: Region, bits: Mask) {
+        if !bits.is_empty() {
+            self.regions
+                .entry(r)
+                .and_modify(|m| m.replace(m.union(bits)))
+                .or_insert_with(|| bits.into());
         }
     }
     pub fn set(&mut self, x: i32, z: i32, on: bool) {
@@ -280,7 +293,7 @@ impl Selection {
         self.expand_while(radius, || true)
     }
     pub fn expand_while(&self, radius: i32, active: impl Fn() -> bool) -> Result<Self> {
-        self.expand_into_while(radius, None, active)
+        self.expand_into_while(radius, None::<&BTreeMap<Region, Mask>>, active)
     }
 
     /// Compute the same disc as expand_while, intersecting each outgoing
@@ -289,7 +302,7 @@ impl Selection {
     pub fn expand_into_while(
         &self,
         radius: i32,
-        available: Option<&BTreeMap<Region, Mask>>,
+        available: Option<&BTreeMap<Region, impl std::borrow::Borrow<Mask>>>,
         active: impl Fn() -> bool,
     ) -> Result<Self> {
         ensure!(active(), "Expansion cancelled");
@@ -298,9 +311,9 @@ impl Selection {
                 return Ok(self.clone());
             };
             let mut out = Self::default();
-            for (&r, &mask) in available {
+            for (&r, mask) in available {
                 ensure!(active(), "Expansion cancelled");
-                out.set_mask(r, mask.intersect(self.mask(r)));
+                out.set_mask(r, mask.borrow().intersect(self.mask(r)));
             }
             return Ok(out);
         }
@@ -314,8 +327,7 @@ impl Selection {
         if self.inverted && limit.inverted {
             // Keep the existing map and extend its exclusions in place.
             for (&r, m) in &limit.regions {
-                let target = self.regions.entry(r).or_default();
-                *target = target.union(*m);
+                self.union_raw(r, **m);
             }
         } else if self.inverted {
             let mut common = limit.clone();
@@ -323,7 +335,7 @@ impl Selection {
             *self = common;
         } else {
             self.regions.retain(|&r, m| {
-                *m = m.intersect(limit.mask(r));
+                m.replace(m.intersect(limit.mask(r)));
                 !m.is_empty()
             });
         }
@@ -349,7 +361,8 @@ impl Selection {
         let mut line = String::new();
         let mut line_no = 0;
         let mut previous = None;
-        let mut mask = &mut Mask::default();
+        let mut first = StoredMask::FULL;
+        let mut mask = &mut first;
         loop {
             let bytes = match reader.fill_buf() {
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -378,13 +391,19 @@ impl Selection {
             // Most CSVs group a region's chunks together. Enter the tree once
             // per run. Unsorted input can revisit any mask, including FULL.
             if previous != Some(region) {
-                mask = selection.regions.entry(region).or_default();
+                mask = selection.regions.entry(region).or_insert_with(|| {
+                    if index.is_some() {
+                        StoredMask::default()
+                    } else {
+                        StoredMask::FULL
+                    }
+                });
                 previous = Some(region);
             }
             if let Some(i) = index {
                 mask.set(i, true);
             } else {
-                *mask = Mask::FULL;
+                *mask = StoredMask::FULL;
             }
         }
         Ok(selection)
@@ -413,7 +432,7 @@ impl Selection {
                 .with_context(|| format!("cannot save CSV region {},{}", r.0, r.1))?;
             row.clear();
             append_pair(&mut row, r.0, r.1);
-            if *mask == Mask::FULL {
+            if **mask == Mask::FULL {
                 row.push(b'\n');
                 out.write_all(&row)?;
             } else {
@@ -546,6 +565,28 @@ mod tests {
     use super::*;
     use crate::query::Progress;
     use std::io::BufReader;
+
+    #[test]
+    fn whole_and_partial_rows_round_trip_across_mask_storage_changes() -> Result<()> {
+        for prefix in ["", "inverted\n"] {
+            for rows in ["-1;0\n0;0;1;0\n-1;0;-32;2\n", "-1;0;-32;2\n0;0;1;0\n-1;0\n"] {
+                let raw = format!("{prefix}{rows}");
+                let mut selection = Selection::read(raw.as_bytes())?;
+                let snapshot = selection.clone();
+                let mut canonical = Vec::new();
+                selection.write(&mut canonical)?;
+                assert_eq!(canonical, format!("{prefix}-1;0\n0;0;1;0\n").as_bytes());
+                assert_eq!(Selection::read(&canonical[..])?, snapshot);
+                let included = !selection.inverted;
+                selection.set(-1, 31, !included);
+                assert_ne!(selection, snapshot);
+                assert_eq!(snapshot.contains(-1, 31), included);
+                selection.set(-1, 31, included);
+                assert_eq!(selection, snapshot);
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn csv_buffer_boundaries_preserve_coordinates_and_diagnostics() {

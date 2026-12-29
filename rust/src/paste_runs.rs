@@ -130,7 +130,7 @@ mod tests {
     }
     fn source(keys: impl Iterator<Item = Region>) -> Arc<Selection> {
         Arc::new(Selection {
-            regions: keys.map(|r| (r, Mask::FULL)).collect(),
+            regions: keys.map(|r| (r, Mask::FULL.into())).collect(),
             ..Default::default()
         })
     }

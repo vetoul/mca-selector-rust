@@ -545,7 +545,7 @@ impl Scene {
                     .filter(|(r, _)| (top..=bottom).contains(&r.1));
                 for (&r, mask) in visible {
                     let (x, y) = pos(r.0 * 32 + dx, r.1 * 32 + dz);
-                    if *mask == Mask::FULL {
+                    if **mask == Mask::FULL {
                         quad(win, x, y, edge, edge, colors.paste);
                         outline(win, x, y, edge, edge, border_color(colors.paste));
                     } else if s < 4. {
@@ -557,7 +557,7 @@ impl Scene {
                                 (x + edge).round() - x.round(),
                                 (y + edge).round() - y.round(),
                             ),
-                            *mask,
+                            **mask,
                             Layer::Highlight(colors.paste),
                             s,
                         );

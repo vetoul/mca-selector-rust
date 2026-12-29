@@ -60,8 +60,7 @@ impl Mapping {
 fn merge(selection: &mut Selection, r: Region, mask: Mask) {
     debug_assert!(!selection.inverted);
     if !mask.is_empty() {
-        let entry = selection.regions.entry(r).or_default();
-        *entry = entry.union(mask);
+        selection.union_raw(r, mask);
     }
 }
 

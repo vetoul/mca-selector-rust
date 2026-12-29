@@ -92,7 +92,7 @@ impl Transfer<'_> {
                 let mut standalone = Mask::default();
                 for layer in ["region", "entities"] {
                     let retained = src.layers.dir(layer) != dst.layers.dir(layer);
-                    let mut eligible = *mask;
+                    let mut eligible = **mask;
                     if !retained && sections.is_none_or(Sections::all) {
                         eligible = eligible.intersect(overwritten.inverted());
                     }

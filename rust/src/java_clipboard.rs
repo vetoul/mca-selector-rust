@@ -98,7 +98,7 @@ fn decode(mut data: &[u8]) -> Result<Selection> {
             mask
         };
         ensure!(
-            selection.regions.insert(region, mask).is_none(),
+            selection.regions.insert(region, mask.into()).is_none(),
             "Duplicate clipboard region"
         );
     }
@@ -131,7 +131,7 @@ fn encode(selection: &Selection, layers: &Layers) -> Result<Vec<u8>> {
         out.extend_from_slice(b"w\x08");
         out.extend_from_slice(&region.0.to_be_bytes());
         out.extend_from_slice(&region.1.to_be_bytes());
-        if *mask == Mask::FULL {
+        if **mask == Mask::FULL {
             out.push(b'p');
         } else {
             ensure!(!mask.is_empty(), "Empty clipboard mask");

@@ -16,9 +16,9 @@ fn whole_runs_leave_untouched_csv_slots_inside_and_between_columns() {
             for z in -16..16 {
                 let r = Region(x, z);
                 if !world.regions.contains_key(&r) {
-                    base.regions.insert(r, Mask([0x8800; 16]));
+                    base.regions.insert(r, Mask([0x8800; 16]).into());
                 } else if x == 0 {
-                    base.regions.insert(r, Mask::FULL);
+                    base.regions.insert(r, Mask::FULL.into());
                 }
             }
         }
@@ -70,7 +70,7 @@ fn broad_edits_restore_csv_exceptions_and_recount_after_reload() {
                     1 => Mask::FULL,
                     _ => Mask([0xaaaa_aaaa; 16]),
                 };
-                original.regions.insert(Region(x, z), m);
+                original.regions.insert(Region(x, z), m.into());
             }
         }
         for (add, whole) in [(false, true), (true, true), (true, false), (false, false)] {
@@ -123,7 +123,7 @@ fn time_history(whole: bool) {
     // strokes must retain the empty slots in four out of five regions.
     let mut selected = Arc::new(Selection {
         inverted: false,
-        regions: world.regions.clone(),
+        regions: world.regions.iter().map(|(&r, &m)| (r, m.into())).collect(),
     });
     if !whole {
         for (&Region(x, z), present) in &mut world.regions {
@@ -144,7 +144,7 @@ fn time_history(whole: bool) {
         };
         assert!(!selected.inverted);
         let mut live = 0;
-        let mut actual = selected.regions.iter();
+        let mut actual = selected.regions.iter().map(|(r, m)| (r, &**m));
         for (r, present) in &world.regions {
             let expected = if r.0 < cutoff {
                 present.inverted()

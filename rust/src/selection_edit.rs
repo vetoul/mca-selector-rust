@@ -20,7 +20,7 @@ impl SelectionEdit {
         add: bool,
         regions: impl Iterator<Item = (Region, Mask)>,
     ) -> Option<Self> {
-        Self::collect(base, add, regions, |r| base.regions.get(&r))
+        Self::collect(base, add, regions, |r| base.regions.get(&r).map(|m| &**m))
     }
 
     /// Both the drag and the raw CSV exceptions are ordered, so a
@@ -37,7 +37,7 @@ impl SelectionEdit {
         let mut old = base.regions.iter().peekable();
         Self::collect(base, add, regions, |r| {
             while old.next_if(|(key, _)| **key < r).is_some() {}
-            old.next_if(|(key, _)| **key == r).map(|(_, m)| m)
+            old.next_if(|(key, _)| **key == r).map(|(_, m)| &**m)
         })
     }
 
@@ -83,16 +83,17 @@ impl SelectionEdit {
                 let selected = Arc::make_mut(selection);
                 let missing = std::mem::take(restore);
                 selected.regions.retain(|&r, mask| {
-                    *mask = mask.inverted();
-                    if mask.is_empty() {
+                    let inverted = mask.inverted();
+                    if inverted.is_empty() {
                         restore.push(r);
                         return false;
                     }
+                    mask.replace(inverted);
                     true
                 });
                 selected
                     .regions
-                    .extend(missing.into_iter().map(|r| (r, Mask::FULL)));
+                    .extend(missing.into_iter().map(|r| (r, Mask::FULL.into())));
                 *count = world.map_or(0, |w| w.count_selected(selected));
             }
             Self::Toggle(changes)
@@ -191,8 +192,8 @@ mod tests {
             let mut selected = Arc::new(Selection {
                 inverted,
                 regions: [
-                    (Region(0, 0), Mask([0xaaaa_5555; 16])),
-                    (Region(-2, 1), Mask::FULL),
+                    (Region(0, 0), Mask([0xaaaa_5555; 16]).into()),
+                    (Region(-2, 1), Mask::FULL.into()),
                 ]
                 .into(),
             });
@@ -252,7 +253,7 @@ mod tests {
                 for z in -5..6 {
                     original
                         .regions
-                        .insert(Region(x, z), Mask([0x8181_8181_8181_8181; 16]));
+                        .insert(Region(x, z), Mask([0x8181_8181_8181_8181; 16]).into());
                 }
             }
             let drag = Rect {
@@ -291,7 +292,11 @@ mod tests {
         for inverted in [false, true] {
             let full = Selection {
                 inverted,
-                regions: reloaded.regions.clone(),
+                regions: reloaded
+                    .regions
+                    .iter()
+                    .map(|(&r, &m)| (r, m.into()))
+                    .collect(),
             };
             let drag = Rect {
                 start: (374, 368),
@@ -380,7 +385,7 @@ mod tests {
                 regions: if add {
                     Default::default()
                 } else {
-                    w.regions.clone()
+                    w.regions.iter().map(|(&r, &m)| (r, m.into())).collect()
                 },
                 inverted: false,
             };
@@ -415,7 +420,7 @@ mod tests {
                         .map(|(r, m)| {
                             w.regions
                                 .get(r)
-                                .map_or(0, |a| u64::from(a.intersect(*m).len()))
+                                .map_or(0, |a| u64::from(a.intersect(**m).len()))
                         })
                         .sum();
                     scalar.push(t.elapsed());

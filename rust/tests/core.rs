@@ -59,7 +59,7 @@ fn csv_unordered_rows_revisit_regions_and_preserve_full_masks() -> Result<()> {
     for capacity in [1, 7, 8192] {
         let input = BufReader::with_capacity(capacity, input.as_bytes());
         let selection = Selection::read(input)?;
-        assert_eq!(selection.regions[&Region(1, 2)], Mask::FULL);
+        assert_eq!(*selection.regions[&Region(1, 2)], Mask::FULL);
         let mut out = Vec::new();
         selection.write(&mut out)?;
         assert_eq!(out, expected.as_bytes());

@@ -1,6 +1,7 @@
 //! Sparse XOR masks shared by drag and brush history. Inverting both sides
 //! leaves their XOR unchanged, so these also apply to raw CSV exceptions.
 use super::{Mask, Region, Selection};
+use mca_selector::selection::StoredMask;
 use std::collections::BTreeMap;
 
 struct Run {
@@ -77,10 +78,10 @@ impl Changes {
         for (r, bits) in self.iter() {
             while old.next_if(|(key, _)| **key < r).is_some() {}
             if let Some((_, mask)) = old.next_if(|(key, _)| **key == r) {
-                if mask == bits {
+                if **mask == *bits {
                     pending.push((r, None));
                 } else {
-                    *mask = xor(mask, bits);
+                    mask.replace(xor(mask, bits));
                 }
             } else {
                 pending.push((r, Some(bits)));
@@ -89,7 +90,7 @@ impl Changes {
         debug_assert_eq!(pending.len(), self.changed_keys());
         for (r, value) in pending {
             if let Some(mask) = value {
-                base.regions.insert(r, *mask);
+                base.regions.insert(r, (*mask).into());
             } else {
                 base.regions.remove(&r);
             }
@@ -115,7 +116,7 @@ impl Changes {
 
     /// A single stroke only adds or only removes bits. For a full XOR, all
     /// the affected keys are absent on one side and full on the other.
-    fn merge_full(&self, base: &Selection) -> BTreeMap<Region, Mask> {
+    fn merge_full(&self, base: &Selection) -> BTreeMap<Region, StoredMask> {
         let first = &self.runs[0];
         let remove = base.regions.contains_key(&Region(first.x, first.first));
         let size = if remove {
@@ -130,8 +131,8 @@ impl Changes {
         let mut old = base.regions.iter().peekable();
         for run in &self.runs {
             let start = Region(run.x, run.first);
-            while let Some((&r, &m)) = old.next_if(|(key, _)| **key < start) {
-                next.push((r, m));
+            while let Some((&r, m)) = old.next_if(|(key, _)| **key < start) {
+                next.push((r, m.clone()));
             }
             if remove {
                 // Every key in this inclusive run exists. Runs split at
@@ -140,11 +141,11 @@ impl Changes {
                 debug_assert_eq!(end.map(|(&r, _)| r), Some(Region(run.x, run.last)));
             } else {
                 for z in run.first..=run.last {
-                    next.push((Region(run.x, z), Mask::FULL));
+                    next.push((Region(run.x, z), StoredMask::FULL));
                 }
             }
         }
-        next.extend(old.map(|(&r, &m)| (r, m)));
+        next.extend(old.map(|(&r, m)| (r, m.clone())));
         debug_assert_eq!(next.len(), size);
         next.into_iter().collect()
     }
@@ -161,18 +162,18 @@ impl Changes {
         let mut old = base.regions.iter().peekable();
         let mut next = Vec::with_capacity(base.regions.len().abs_diff(self.len));
         for (r, bits) in self.iter() {
-            while let Some((&key, &mask)) = old.next_if(|(key, _)| **key < r) {
-                next.push((key, mask));
+            while let Some((&key, mask)) = old.next_if(|(key, _)| **key < r) {
+                next.push((key, mask.clone()));
             }
             if let Some((_, before)) = old.next_if(|(key, _)| **key == r) {
-                if before != bits {
-                    next.push((r, xor(before, bits)));
+                if **before != *bits {
+                    next.push((r, xor(before, bits).into()));
                 }
             } else {
-                next.push((r, *bits));
+                next.push((r, (*bits).into()));
             }
         }
-        next.extend(old.map(|(&r, &m)| (r, m)));
+        next.extend(old.map(|(&r, m)| (r, m.clone())));
         Selection {
             inverted: base.inverted,
             regions: next.into_iter().collect(),

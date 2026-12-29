@@ -80,7 +80,7 @@ fn index(
             let Some(mask) = world.regions.get(&region) else {
                 return Ok(out);
             };
-            let included = mask.intersect(*selected);
+            let included = mask.intersect(**selected);
             if included.is_empty() {
                 return Ok(out);
             }
