@@ -199,8 +199,9 @@ impl<'a> Body<'a> {
                     return None;
                 }
                 let mut names = Sections::default();
+                let mut skipped = SkippedPalette::default();
                 for _ in 0..len {
-                    section::<BLOCKS, BIOMES>(input, &mut names)?;
+                    section::<BLOCKS, BIOMES>(input, &mut names, &mut skipped)?;
                 }
                 self.sections = Some(names);
                 Some(())
@@ -234,9 +235,70 @@ fn count(input: &mut Walk<'_>, tag: Tag, out: &mut Option<i64>) -> Option<()> {
     Some(())
 }
 
+// A biome-only search still has to validate the intervening block data.
+// Reuse a checked list only at the same nesting depth. Packed indices and
+// every other field, including those after the list, are read independently.
+#[derive(Default)]
+struct SkippedPalette<'a> {
+    last: Option<(&'a [u8], usize)>,
+}
+
+impl<'a> SkippedPalette<'a> {
+    fn list(&mut self, input: &mut Walk<'a>, depth: usize) -> Option<()> {
+        let start = input.bytes;
+        if let Some((encoded, prev_depth)) = self.last
+            && depth == prev_depth
+            && let Some(rest) = start.strip_prefix(encoded)
+        {
+            input.bytes = rest;
+            return Some(());
+        }
+        let item = input.tag().ok()?;
+        let mut remaining = input.len().ok()?;
+        // For lists that change every section, most entries still consist
+        // of a single Name. Stop at the first other field. The ordinary
+        // walker then finishes that compound and all following entries.
+        if item == Tag::Compound {
+            while remaining != 0 {
+                let Some(rest) = input.bytes.strip_prefix(b"\x08\0\x04Name") else {
+                    break;
+                };
+                input.bytes = rest;
+                input.string().ok()?;
+                let Some(rest) = input.bytes.strip_prefix(&[0]) else {
+                    break;
+                };
+                input.bytes = rest;
+                remaining -= 1;
+            }
+        }
+        if remaining != 0 {
+            input.skip_values_at(item, remaining, depth + 1).ok()?;
+        }
+        self.last = Some((&start[..start.len() - input.bytes.len()], depth));
+        Some(())
+    }
+
+    fn states(&mut self, input: &mut Walk<'a>) -> Option<()> {
+        loop {
+            let tag = input.tag().ok()?;
+            if tag == Tag::End {
+                return Some(());
+            }
+            let key = input.string().ok()?;
+            if tag == Tag::List && key == b"palette" {
+                self.list(input, 1)?;
+            } else {
+                input.skip_values_at(tag, 1, 1).ok()?;
+            }
+        }
+    }
+}
+
 fn section<'a, const BLOCKS: bool, const BIOMES: bool>(
     input: &mut Walk<'a>,
     names: &mut Sections<'a>,
+    skipped: &mut SkippedPalette<'a>,
 ) -> Option<()> {
     let mut blocks = false;
     let mut full = None;
@@ -270,6 +332,8 @@ fn section<'a, const BLOCKS: bool, const BIOMES: bool>(
                     _ => return None,
                 }
             }
+            b"Palette" if !BLOCKS && tag == Tag::List => skipped.list(input, 0)?,
+            b"block_states" if !BLOCKS && tag == Tag::Compound => skipped.states(input)?,
             key @ (b"biomes" | b"noise_biomes") if BIOMES => {
                 let range = if key == b"biomes" {
                     &mut full
@@ -528,6 +592,116 @@ mod tests {
                 );
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn biome_only_scans_check_data_around_repeated_block_lists() -> anyhow::Result<()> {
+        // Fix the order to put differently sized arrays before and after a repeated palette.
+        #[derive(serde::Serialize)]
+        struct Storage {
+            before: LongArray,
+            palette: [fastnbt::Value; 2],
+            after: LongArray,
+        }
+        #[derive(serde::Serialize)]
+        struct Section {
+            block_states: Storage,
+            biomes: fastnbt::Value,
+        }
+        #[derive(serde::Serialize)]
+        struct Chunk {
+            sections: [Section; 3],
+        }
+        let bytes = fastnbt::to_bytes(&Chunk {
+            sections: std::array::from_fn(|i| Section {
+                block_states: Storage {
+                    before: LongArray::new(vec![i as i64; i]),
+                    palette: [
+                        nbt!({"Name":"minecraft:air"}),
+                        nbt!({"Name":(if i < 2 { "minecraft:stone" } else { "minecraft:dirt" })}),
+                    ],
+                    after: LongArray::new(vec![-1; 3 - i]),
+                },
+                biomes: nbt!({"palette":[format!("pack:biome_{i}")]}),
+            }),
+        })?;
+        let scan = SectionNames::biomes(&bytes).unwrap();
+        assert!(scan.blocks.is_empty());
+        assert!(scan.biomes.iter().map(Name::as_str).eq([
+            "pack:biome_0",
+            "pack:biome_1",
+            "pack:biome_2"
+        ]));
+        for end in 0..bytes.len() {
+            assert!(SectionNames::biomes(&bytes[..end]).is_none(), "{end}");
+        }
+        for key in [b"before".as_slice(), b"after", b"palette"] {
+            let second = bytes
+                .windows(key.len())
+                .enumerate()
+                .filter(|(_, b)| *b == key)
+                .nth(if key == b"palette" { 2 } else { 1 })
+                .unwrap()
+                .0;
+            let len = second + key.len() + usize::from(key == b"palette");
+            for size in [-1i32, i32::MAX] {
+                let mut invalid = bytes.clone();
+                invalid[len..len + 4].copy_from_slice(&size.to_be_bytes());
+                assert!(SectionNames::biomes(&invalid).is_none());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn skipped_lists_finish_partial_states_and_stop_at_the_following_tag() -> anyhow::Result<()> {
+        // First entry has only a name. The next has extra properties, so
+        // the regular NBT walker resumes inside the second compound.
+        let mut list = vec![10, 0, 0, 0, 3];
+        let name = b"\x08\0\x04Name\0\x03air";
+        list.extend(name);
+        list.push(0);
+        list.extend(name);
+        list.extend(b"\x0a\0\x0aProperties\x08\0\x03key\0\x03val\0\0");
+        list.extend(b"\x03\0\x02id\0\0\0\x01\0");
+        let mut data = vec![10, 0, 0];
+        data.extend(&list);
+        data.extend(&list);
+        data.push(42);
+        for end in 3..data.len() {
+            let (mut input, _) = Walk::new(&data[..end])?;
+            let mut prev = SkippedPalette::default();
+            assert_eq!(prev.list(&mut input, 1).is_some(), end >= 3 + list.len());
+            if end >= 3 + list.len() {
+                assert_eq!(prev.list(&mut input, 1).is_some(), end == data.len() - 1);
+            }
+        }
+        let (mut input, _) = Walk::new(&data)?;
+        let mut prev = SkippedPalette::default();
+        assert!(prev.list(&mut input, 1).is_some());
+        assert!(prev.list(&mut input, 1).is_some());
+        assert_eq!(input.bytes, &[42]);
+        Ok(())
+    }
+
+    #[test]
+    fn skipped_palette_cannot_bypass_the_nesting_limit() -> anyhow::Result<()> {
+        // A direct Palette starts at depth zero. The identical list under
+        // block_states starts one level deeper and exceeds the limit.
+        let mut encoded = vec![];
+        for _ in 1..super::super::MAX_DEPTH {
+            encoded.extend_from_slice(&[9, 0, 0, 0, 1]);
+        }
+        encoded.extend_from_slice(&[1, 0, 0, 0, 1, 42]);
+        let mut data = vec![10, 0, 0];
+        data.extend_from_slice(&encoded);
+        data.extend_from_slice(&encoded);
+        let (mut input, _) = Walk::new(&data)?;
+        let mut prev = SkippedPalette::default();
+        assert!(prev.list(&mut input, 0).is_some());
+        assert_eq!(input.bytes, encoded);
+        assert!(prev.list(&mut input, 1).is_none());
         Ok(())
     }
 
