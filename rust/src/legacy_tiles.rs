@@ -4,7 +4,7 @@ use super::{Section, Tags};
 use anyhow::{Context, Result, ensure};
 use fastnbt::Value;
 use serde::Deserialize;
-use std::{collections::HashMap, num::NonZeroU32};
+use std::{borrow::Cow, collections::HashMap, num::NonZeroU32};
 
 #[path = "legacy_banners.rs"]
 mod banners;
@@ -290,7 +290,7 @@ impl<'a> Locations<'a> {
         }
         // Skip light, entities, inventories and tick lists. This second
         // read is only needed for numeric chunks that contain a bed, pot, skull or banner.
-        let mut root: Chunk = fastnbt::from_bytes(bytes)?;
+        let mut root: Chunk<'_> = fastnbt::from_bytes(bytes)?;
         let version = root.version;
         let body = root.level.take().map_or(root, |level| *level);
         self.resolve(
@@ -305,19 +305,16 @@ impl<'a> Locations<'a> {
         &self,
         cx: Option<i32>,
         cz: Option<i32>,
-        tiles: Vec<Tile>,
+        tiles: Vec<Tile<'_>>,
         version: i64,
     ) -> Result<Tiles> {
         let mut tiles_by_position = Tiles::new(version);
         for (slot, tile) in tiles.into_iter().enumerate() {
-            let kind = tile.id.as_deref();
-            let pot = matches!(
-                kind,
-                Some("FlowerPot" | "minecraft:flower_pot" | "flower_pot")
-            );
-            let head = matches!(kind, Some("Skull" | "minecraft:skull" | "skull"));
-            let banner = matches!(kind, Some("Banner" | "minecraft:banner" | "banner"));
-            let bed = matches!(kind, Some("minecraft:bed" | "bed"));
+            let kind = tile.id.as_ref();
+            let pot = matches!(kind, "FlowerPot" | "minecraft:flower_pot" | "flower_pot");
+            let head = matches!(kind, "Skull" | "minecraft:skull" | "skull");
+            let banner = matches!(kind, "Banner" | "minecraft:banner" | "banner");
+            let bed = matches!(kind, "minecraft:bed" | "bed");
             let known = pot || head || banner || bed;
             let (Some(x), Some(y), Some(z)) = (tile.x, tile.y, tile.z) else {
                 ensure!(!known, "missing block entity coordinate");
@@ -379,7 +376,7 @@ impl<'a> Locations<'a> {
 }
 
 #[derive(Deserialize)]
-struct Chunk {
+struct Chunk<'a> {
     #[serde(rename = "DataVersion")]
     version: Option<i32>,
     #[serde(rename = "Level")]
@@ -388,13 +385,16 @@ struct Chunk {
     x: Option<i32>,
     #[serde(rename = "zPos")]
     z: Option<i32>,
-    #[serde(rename = "TileEntities")]
-    tiles: Option<Vec<Tile>>,
+    #[serde(rename = "TileEntities", borrow)]
+    tiles: Option<Vec<Tile<'a>>>,
 }
 
 #[derive(Deserialize)]
-struct Tile {
-    id: Option<String>,
+struct Tile<'a> {
+    // Most names are ASCII slices of the input. Modified UTF-8 can
+    // require an owned string. Missing and empty IDs are both unknown.
+    #[serde(default, borrow)]
+    id: Cow<'a, str>,
     x: Option<i32>,
     y: Option<i32>,
     z: Option<i32>,
@@ -472,5 +472,25 @@ impl Tiles {
         } else {
             self.implicit_red && memchr::memchr(beds::ID, bytemuck::cast_slice(blocks)).is_some()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fastnbt::nbt;
+
+    #[test]
+    fn tile_projection_borrows_plain_ids_and_decodes_modified_utf8() -> Result<()> {
+        let root = nbt!({"Level":{"TileEntities":[
+            {"id":"minecraft:bed"}, {"id":"mod:\u{1F333}"}, {"x":1}
+        ]}});
+        let bytes = fastnbt::to_bytes(&root)?;
+        let chunk: Chunk<'_> = fastnbt::from_bytes(&bytes)?;
+        let tiles = chunk.level.unwrap().tiles.unwrap();
+        assert!(matches!(tiles[0].id, Cow::Borrowed("minecraft:bed")));
+        assert_eq!(tiles[1].id, "mod:\u{1F333}");
+        assert!(tiles[2].id.is_empty());
+        Ok(())
     }
 }

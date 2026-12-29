@@ -143,15 +143,16 @@ mod tests {
                 tags.remove("Data");
                 plant.replant(&mut tags, version);
                 assert_eq!(tags.contains_key("Data"), plant.data != 0);
-                let tile = fastnbt::from_value::<Tile>(&Value::Compound(tags))?;
+                let value = Value::Compound(tags);
+                let tile = fastnbt::from_value::<Tile>(&value)?;
                 assert_eq!(Plant::read(&tile).unwrap().name, plant.name);
                 assert_eq!(
-                    tile.id.as_deref(),
-                    Some(if version >= 704 {
+                    tile.id.as_ref(),
+                    if version >= 704 {
                         "minecraft:flower_pot"
                     } else {
                         "FlowerPot"
-                    })
+                    }
                 );
                 assert_eq!(tile.item.as_ref().and_then(integer).is_some(), version == 0);
             }
