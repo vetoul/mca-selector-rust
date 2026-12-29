@@ -156,7 +156,7 @@ Choose a mode before running a filter or loading a CSV. **Replace** starts over 
 
 During a long filter search, a lighter **Selection preview** shows the expected result near the center of the map first. Other regions keep their previous highlights. The selection count and undo history update together when the full search succeeds. Press **Esc** to discard the preview.
 
-The preview covers the terrain or occupied chunks visible when you start the search. Preview 25 shows early results for native filters with a radius of 0 to 128 chunks. Each group of regions waits for all nearby matches that could reach it, including those off screen. If widely separated areas reach the preview memory limit, the remaining highlights appear when the search finishes. Scripts, the region coverage overview and direct exports or edits wait for the complete result.
+The preview covers the terrain or occupied chunks visible when you start the search. The map shows early results for native filters with a radius of 0 to 128 chunks. Each group of regions waits for all nearby matches that could reach it, including those off screen. If widely separated areas reach the preview memory limit, the remaining highlights appear when the search finishes. Scripts, the region coverage overview and direct exports or edits wait for the complete result.
 
 To compare maps, save a selection from the same dimension in a second world. Open a copy of your first world, select an area, choose **Intersect** and load the second world’s CSV. The editor compares chunk coordinates. It does not check the seed or dimension. Review the overlap and use **Save CSV** or **Export chunks**. The separate **Export matches** and **Save copy without matches** actions use the filter results directly.
 
@@ -252,7 +252,7 @@ For a trusted Groovy map, choose **View → Overlay → Script → Map with Groo
 
 For **Sum selection**, select chunks, enable **Activity**, then open **View → Overlay**. Choose an overlay and apply any changes. The sum uses raw values before the gradient is applied and shows the minimum, maximum and number of generated chunks. **Copy total** copies the decimal integer. Press **Esc** to cancel a scan. Changing the selection discards the result. The CLI prints only the total. Omit both the query and CSV to cover the whole dimension. Negative values and totals beyond 64 bits are supported. Errors decoding selected data stop the scan.
 
-Preview 25 can calculate **InhabitedTime** and **LastUpdate** totals using values checked by a previous map render, filter or total. On NTFS this works across launches. You can narrow a selection and sum it again. The editor rereads changed regions and checks external chunks separately.
+The editor can calculate **InhabitedTime** and **LastUpdate** totals using values checked by a previous map render, filter or total. On NTFS this works across launches. You can narrow a selection and sum it again. The editor rereads changed regions and checks external chunks separately.
 
 ## Copy and import chunks
 
@@ -297,13 +297,13 @@ Use `Status=noise_biomes` to find chunks waiting for a Minecraft 26.4 biome upgr
 
 **Tools → Edit fields** opens the current command as a list. Choose **Add field**, select a field and enter a value. New fields start blank. Choosing a field again reopens its row. **Remove field** drops that row. Use the text editor for standalone scripts or more than 128 fields.
 
-In development builds after Preview 25, enter `minecraft:(red|blue)_wool=white_wool` in the **ReplaceBlocks** value to change both colors in named palettes. Check the [pattern rules](cli.md#block-name-patterns) before matching a whole family of blocks.
+Enter `minecraft:(red|blue)_wool=white_wool` in the **ReplaceBlocks** value to change both colors in named palettes. Check the [pattern rules](cli.md#block-name-patterns) before matching a whole family of blocks.
 
-In Preview 25, choose **Edit command** or press **Ctrl+N** while viewing the rows to edit them together. For example, enter `LastUpdate=200,InhabitedTime=600`. **Shift+Enter** adds a line. **Enter** or **Update fields** checks the command and returns to the rows. If a value is rejected, correct it in place or press **Esc** to restore the previous rows. Choose **Use fields** to copy the draft to the main command box. Neither step starts a world edit.
+Choose **Edit command** or press **Ctrl+N** while viewing the rows to edit them together. For example, enter `LastUpdate=200,InhabitedTime=600`. **Shift+Enter** adds a line. **Enter** or **Update fields** checks the command and returns to the rows. If a value is rejected, correct it in place or press **Esc** to restore the previous rows. Choose **Use fields** to copy the draft to the main command box. Neither step starts a world edit.
 
 If a field name is unknown, **Edit fields** selects it in the text box. For example, if you enter `LastUdpate=7`, the status bar suggests `LastUpdate`. Type the corrected name to keep the value and surrounding fields. If a command repeats a field that can only appear once, **Use fields** opens the duplicate row for review.
 
-In development builds after Preview 25, the editor also points to unmatched quotes and brackets. For example, in `ReplaceBlocks="stone={Name:'dirt']"` it selects the stray `]`. Type `}` and press **Enter** to check the command again. For a missing closing mark, check the caret position before typing, especially when several values share a line.
+The editor also points to unmatched quotes and brackets. For example, in `ReplaceBlocks="stone={Name:'dirt']"` it selects the stray `]`. Type `}` and press **Enter** to check the command again. For a missing closing mark, check the caret position before typing, especially when several values share a line.
 
 Select one existing terrain chunk to see its coordinates and stored values for timestamps, compression, status, version, time counters and population or lighting flags. **Missing** means the tag is absent. **Use current** copies the value to your draft. For **Status**, this also enables **Exact name** to preserve the spelling on disk. Choose another stage with **Choose status**. Turn off **Exact name** to use each chunk’s usual spelling in a mixed-version selection. The editor checks that each affected chunk supports the chosen stage. **Exact name** bypasses that check for literal names such as `mod:phase`. An unsupported name may load as `empty` in Minecraft.
 
