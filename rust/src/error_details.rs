@@ -297,6 +297,16 @@ pub(super) fn job_error(error: &anyhow::Error) -> String {
             tr("Edit stopped. Check pending generation in this chunk.")
         );
     }
+    if let Some(problem) = error.downcast_ref::<mca_selector::changes::BiomeGridError>() {
+        use mca_selector::changes::BiomeGridError::*;
+        let hint = match problem {
+            LastSurface => "Keep at least one non-air block in this chunk.",
+            MissingSurface | ConflictingSurface | TerrainOutsideGrid | RowCount => {
+                "Could not verify the chunk’s height range."
+            }
+        };
+        return format!("{}\n{error:#}", tr(hint));
+    }
     if error.is::<mca_selector::changes::UnknownHeightBlock>() {
         return format!(
             "{}\n{error:#}",
@@ -988,6 +998,95 @@ mod tests {
             assert_eq!(job_error(&anyhow::anyhow!(details.to_owned())), details);
         }
         ui_language::set(0);
+    }
+
+    #[test]
+    fn grid_errors_explain_when_to_keep_a_block_and_preserve_the_cause() -> anyhow::Result<()> {
+        use fastnbt::{IntArray, LongArray, nbt};
+        use mca_selector::{
+            changes::{BiomeGridError, BiomeGridError::*},
+            operations::{Changes, Edit, apply},
+            region::{Writer, encode},
+        };
+
+        for problem in [
+            MissingSurface,
+            ConflictingSurface,
+            TerrainOutsideGrid,
+            RowCount,
+            LastSurface,
+        ] {
+            let dir = tempfile::tempdir()?;
+            let input = dir.path().join("世界");
+            let output = dir.path().join("edited");
+            let region = input.join("region/r.-1.0.mca");
+            std::fs::create_dir_all(input.join("region"))?;
+            // Y=111 above a base of 64 gives 48 in a nine-bit heightmap.
+            let mut words = vec![0i64; 37];
+            for i in 0..256 {
+                words[i / 7] |= 48 << (9 * (i % 7));
+            }
+            if problem == ConflictingSurface {
+                words[36] ^= 1 << 27;
+            }
+            let maps = if problem == MissingSurface {
+                nbt!({"OCEAN_FLOOR":LongArray::new(words)})
+            } else {
+                nbt!({"WORLD_SURFACE":LongArray::new(words)})
+            };
+            let stone = |y: i8| nbt!({"Y":y,"Palette":[{"Name":"minecraft:stone"}]});
+            let mut sections = vec![stone(6)];
+            if problem == TerrainOutsideGrid {
+                sections.push(stone(3));
+            }
+            let rows = if problem == RowCount { 15 } else { 16 };
+            let chunk = nbt!({"DataVersion":2730,"Level":{
+                "xPos":-1,"zPos":0,"Biomes":IntArray::new(vec![1;1024]),
+                "Sections":sections,"Heightmaps":maps,
+                "PostProcessing":vec![nbt!([]);rows]
+            }});
+            let mut writer = Writer::create(&region)?;
+            writer.push(31, 42, &encode(&fastnbt::to_bytes(&chunk)?)?)?;
+            writer.finish()?;
+            let original = std::fs::read(&region)?;
+            let world = World::open(&input)?;
+            let mut selected = Selection::default();
+            selected.set(-1, 0, true);
+            let action = if problem == LastSurface {
+                "DeleteSections=6"
+            } else {
+                "FixHeightmaps=true"
+            };
+            let change = Changes::parse(action, false)?;
+            let error = apply(&world, &selected, Edit::Change(&change), &output).unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<BiomeGridError>(),
+                Some(&problem),
+                "{error:#}"
+            );
+            assert!(!output.exists());
+            assert_eq!(std::fs::read(&region)?, original);
+            let error = error.context(input.display().to_string());
+            let bounds = "Could not verify the chunk’s height range.";
+            let keep = "Keep at least one non-air block in this chunk.";
+            let label = if problem == LastSurface { keep } else { bounds };
+            for (index, lang) in crate::language::LANGUAGES.iter().enumerate() {
+                ui_language::set(index);
+                assert_ne!(tr(bounds), tr(keep), "{}", lang.code);
+                let display = job_error(&error);
+                let (hint, details) = display.split_once('\n').unwrap();
+                assert_eq!(hint, tr(label));
+                assert_eq!(hint == label, index == 0, "{}", lang.code);
+                assert_eq!(details, format!("{error:#}"));
+                assert!(
+                    details.contains("r.-1.0.mca") && details.contains("世界"),
+                    "{details}"
+                );
+                assert_eq!(job_error(&anyhow::Error::msg(details.to_owned())), details);
+            }
+            ui_language::set(0);
+        }
+        Ok(())
     }
 
     #[test]

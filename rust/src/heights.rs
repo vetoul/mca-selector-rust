@@ -95,6 +95,32 @@ impl std::fmt::Display for UnknownHeightBlock {
 
 impl std::error::Error for UnknownHeightBlock {}
 
+/// The numeric biome grid cannot be located reliably before or after an edit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BiomeGridError {
+    MissingSurface,
+    ConflictingSurface,
+    TerrainOutsideGrid,
+    RowCount,
+    LastSurface,
+}
+
+impl std::fmt::Display for BiomeGridError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::MissingSurface => "cannot verify custom biome grid origin without WORLD_SURFACE",
+            Self::ConflictingSurface => "cannot verify custom biome grid origin from WORLD_SURFACE",
+            Self::TerrainOutsideGrid => "terrain outside inferred biome grid",
+            Self::RowCount => "biome and post-processing grids disagree",
+            Self::LastSurface => {
+                "edit would remove the last surface used to locate this custom biome grid"
+            }
+        })
+    }
+}
+
+impl std::error::Error for BiomeGridError {}
+
 // Each bit represents one unresolved heightmap at that column. Once a column
 // finds its highest qualifying block for a map, lower layers cannot change it.
 fn scan<const N: usize>(
@@ -269,13 +295,10 @@ fn grid_origin(tags: &Tags, layers: usize, version: i64) -> Result<(i32, bool)> 
     let maps = tags.get("Heightmaps");
     let stored = |key| maps.and_then(|maps| get(maps, key));
     let Some(Value::LongArray(words)) = stored("WORLD_SURFACE") else {
-        ensure!(
-            NAMES.iter().all(|key| stored(key).is_none()),
-            "cannot verify custom biome grid origin without WORLD_SURFACE"
-        );
         return fallback
+            .filter(|_| NAMES.iter().all(|key| stored(key).is_none()))
             .map(|y| (y, false))
-            .context("missing WORLD_SURFACE for custom biome grid");
+            .context(BiomeGridError::MissingSurface);
     };
     let [tops] = scan(&terrain, 1, |state| {
         let id = name(state).context("missing block ID")?;
@@ -294,7 +317,7 @@ fn grid_origin(tags: &Tags, layers: usize, version: i64) -> Result<(i32, bool)> 
         return Ok((min, false));
     }
     let min = conic_worldmap::infer_grid_base(layers, words, &tops)
-        .context("cannot verify custom biome grid origin from WORLD_SURFACE")?;
+        .context(BiomeGridError::ConflictingSurface)?;
     if Some(min) == fallback {
         return Ok((min, false));
     }
@@ -302,13 +325,10 @@ fn grid_origin(tags: &Tags, layers: usize, version: i64) -> Result<(i32, bool)> 
         terrain
             .iter()
             .all(|(y, _)| (min..min + layers as i32).contains(y)),
-        "terrain outside inferred biome grid"
+        BiomeGridError::TerrainOutsideGrid
     );
     if let Some(Value::List(rows)) = tags.get("PostProcessing") {
-        ensure!(
-            rows.len() == layers,
-            "biome and post-processing grids disagree"
-        );
+        ensure!(rows.len() == layers, BiomeGridError::RowCount);
     }
     Ok((min, true))
 }
@@ -590,7 +610,7 @@ fn rebuild(tags: &mut Tags, span: Span, explicit: bool) -> Result<bool> {
     let maps = scan::<5>(&sections, enabled, |state| classify(state, column))?;
     ensure!(
         !span.inferred || maps[0].iter().any(Option::is_some),
-        "edit would remove the last surface used to locate this custom biome grid"
+        BiomeGridError::LastSurface
     );
     let mut changed = false;
     let Value::Compound(saved) = tags
@@ -632,7 +652,12 @@ mod tests {
         }});
         // All blocks fit inside 0..256, but 255 columns imply a bottom
         // of Y=64. Falling back to zero would overwrite every stored map.
-        assert!(Span::read(&chunk).is_err());
+        assert_eq!(
+            Span::read(&chunk)
+                .unwrap_err()
+                .downcast::<BiomeGridError>()?,
+            BiomeGridError::ConflictingSurface
+        );
         let Value::Compound(root) = &mut chunk else {
             unreachable!()
         };
@@ -643,7 +668,12 @@ mod tests {
             unreachable!()
         };
         maps.remove("WORLD_SURFACE");
-        assert!(grid_origin(level, 16, 2730).is_err());
+        assert_eq!(
+            grid_origin(level, 16, 2730)
+                .unwrap_err()
+                .downcast::<BiomeGridError>()?,
+            BiomeGridError::MissingSurface
+        );
         level.insert("yPos".into(), Value::Byte(4));
         let span = Span::read(&chunk)?;
         assert_eq!(span.min, 4);

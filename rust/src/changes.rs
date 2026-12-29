@@ -2,7 +2,7 @@ use crate::blocks::{Affected, Outcome, Replacements, split};
 pub use crate::blocks::{BlockPropertyError, NumericBlockError, PropertyProblem};
 use crate::chunk_status;
 pub use crate::chunk_status::PendingGeneration;
-pub use crate::heights::UnknownHeightBlock;
+pub use crate::heights::{BiomeGridError, UnknownHeightBlock};
 use crate::lighting::LightFlag;
 use crate::nbt_wire::{NumberEdit, edit_numbers};
 use crate::query::{compression, duration, timestamp};
