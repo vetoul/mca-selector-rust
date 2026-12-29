@@ -396,9 +396,9 @@ impl Studio {
             return;
         }
         let needs_selection = match run {
-            Run::Sum => !self.selected.inverted && self.selected.regions.is_empty(),
+            Run::Sum => self.selected.is_empty(),
             Run::Change(ChangeScope::Selected) => self.count == 0,
-            Run::Filter => self.filter.within && self.count == 0,
+            Run::Filter => self.filter.within && self.selected.is_empty(),
             _ => false,
         };
         if needs_selection {

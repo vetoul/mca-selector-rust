@@ -39,19 +39,11 @@ impl CoordinateQuery {
     ) -> anyhow::Result<(crate::selection::Selection, u64)> {
         use crate::{region::Reader, selection::Selection, world::WorldFiles};
         use rayon::prelude::*;
-        use std::collections::BTreeSet;
         let files = WorldFiles::resolve(path, dimension, paths, &|| Ok(()))?;
         let revision = &files.revision;
-        let candidates = revision
-            .regions("region")
-            .chain(revision.sidecar_regions())
-            .collect::<BTreeSet<_>>();
         let mut selected = Selection::default();
-        for pos in candidates {
+        for pos in revision.selected_regions(limit) {
             let within = limit.map_or(Mask::FULL, |l| l.mask(pos));
-            if within.is_empty() {
-                continue;
-            }
             let (mask, pending) = self.0.positions(pos, Mask::default(), within);
             debug_assert!(pending.is_empty());
             if !mask.is_empty() {

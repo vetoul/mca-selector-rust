@@ -710,7 +710,10 @@ boolean filter(data) { return data.location().getX() == 2 }
 void after() { trace << 'filter ' }
 """)
     result = subprocess.run([*total, "--filter-script", pick], check=True, capture_output=True, timeout=60)
-    assert result.stdout.strip() == b"1" and marker.read_bytes() == b"filter overlay"
+    # Java selects all 32 slots along x = 2, including 31 without terrain.
+    # The overlay must initialize after the filter finishes and run for each.
+    assert result.stdout.strip() == b"32", result.stdout
+    assert marker.read_bytes() == b"filter overlay"
     print("Verified overlay startup after selection, filter completion and PNG preflight", flush=True)
 
 

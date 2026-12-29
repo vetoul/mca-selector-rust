@@ -71,10 +71,14 @@ impl Filter {
             .ok_or_else(|| anyhow::anyhow!("Enter a radius between 0 and 128 chunks"))?;
         let limit = (self.within && !expand_only).then_some(selection);
         if limit.is_some() || expand_only {
-            anyhow::ensure!(
-                world.count_selected(selection) > 0,
-                "Select chunks on the map first"
-            );
+            // Groovy filters can inspect sidecars or vacant coordinates by
+            // themselves. Terrain operations still need generated chunks.
+            let has_input = if groovy.is_some() {
+                !selection.is_empty()
+            } else {
+                world.count_selected(selection) > 0
+            };
+            anyhow::ensure!(has_input, "Select chunks on the map first");
         }
         let mut matches = if expand_only {
             anyhow::ensure!(
@@ -432,6 +436,63 @@ mod tests {
             }
             s.tx = live_tx;
         });
+    }
+
+    #[test]
+    #[ignore = "requires a trusted local MCA Selector 2.9 jar and Java"]
+    fn filter_within_a_sidecar_selection_preserves_terrain_guards() -> Result<()> {
+        use mca_selector::{
+            groovy::{Script, ScriptConfig},
+            region::{Writer, encode},
+        };
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("sparse");
+        fixture::generate(&root, 1, false)?;
+        for layer in ["poi", "entities"] {
+            let dir = root.join(layer);
+            std::fs::create_dir_all(&dir)?;
+            let mut file = Writer::create(&dir.join("r.-1.0.mca"))?;
+            let tag = fastnbt::nbt!({"DataVersion":3465, "score":3});
+            file.push(1, 0, &encode(&fastnbt::to_bytes(&tag)?)?)?;
+            file.push(2, 0, &encode(b"unselected invalid record")?)?;
+            file.finish()?;
+        }
+        let world = Arc::new(World::open(&root)?);
+        let mut selected = Selection::default();
+        selected.set(-31, 0, true);
+        assert_eq!(world.count_selected(&selected), 0);
+        let filter = Filter {
+            within: true,
+            ..Default::default()
+        };
+        let jar = std::path::PathBuf::from(std::env::var_os("MCA_SELECTOR_REFERENCE_JAR").unwrap());
+        let script = Script {
+            jar: &jar,
+            config: ScriptConfig::Defaults,
+            source: r#"
+boolean matchesRegion(int x, int z) {
+    assert x == -1 && z == 0
+    return true
+}
+boolean filter(data) {
+    assert data.selected() && data.region() == null
+    return data.entities() != null && data.poi() != null
+}
+"#,
+        };
+        let progress = Progress::default();
+        assert_eq!(
+            filter.trusted_select(&world, &selected, &progress, script)?,
+            selected
+        );
+        assert_eq!((progress.completed(), progress.total_regions()), (1, 1));
+        for purpose in [Purpose::Grow, Purpose::Export, Purpose::Trim] {
+            let err = filter
+                .execute(&world, &selected, &Progress::default(), purpose)
+                .unwrap_err();
+            assert!(err.to_string().contains("Select chunks on the map first"));
+        }
+        Ok(())
     }
 
     #[test]

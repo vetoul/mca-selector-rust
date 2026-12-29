@@ -254,6 +254,44 @@ impl Revision {
         digest.finalize().into()
     }
 
+    /// Unique saved region positions, including those without terrain.
+    /// Iterate small CSVs directly. Otherwise merge the three sorted file
+    /// lists so shared coordinates receive a single filter callback.
+    pub(crate) fn selected_regions(
+        &self,
+        limit: Option<&crate::selection::Selection>,
+    ) -> Vec<Region> {
+        if let Some(selection) = limit
+            && !selection.inverted
+            && selection.regions.len() <= self.layers[0].regions.len() / 4
+        {
+            return selection
+                .regions
+                .keys()
+                .copied()
+                .filter(|&r| LAYERS.iter().any(|layer| self.has_region(layer, r)))
+                .collect();
+        }
+        let mut layers = self
+            .layers
+            .each_ref()
+            .map(|files| files.regions.iter().map(|&(r, _)| r).peekable());
+        let mut regions = Vec::with_capacity(self.layers[0].regions.len());
+        while let Some(r) = layers
+            .iter_mut()
+            .filter_map(|files| files.peek().copied())
+            .min()
+        {
+            for files in &mut layers {
+                files.next_if_eq(&r);
+            }
+            if limit.is_none_or(|s| !s.mask(r).is_empty()) {
+                regions.push(r);
+            }
+        }
+        regions
+    }
+
     pub(crate) fn sidecar_regions(&self) -> impl Iterator<Item = Region> + '_ {
         self.layers[1..]
             .iter()
@@ -305,6 +343,50 @@ impl World {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn selected_regions_merge_layers_and_obey_limits() -> Result<()> {
+    use crate::{
+        region::Writer,
+        selection::{Mask, Selection},
+    };
+    let tmp = tempfile::tempdir()?;
+    for (layer, positions) in [
+        ("region", &[-5, -4, -3, -2, 0, 1, 2, 3][..]),
+        ("entities", &[-7, -1, 0, 4][..]),
+        ("poi", &[-6, -1, 0, 5][..]),
+    ] {
+        let dir = tmp.path().join(layer);
+        fs::create_dir(&dir)?;
+        for &x in positions {
+            Writer::create(&dir.join(Region(x, 0).name()))?.finish()?;
+        }
+    }
+    let world = World::open(tmp.path())?;
+    let positions = |limit: Option<&Selection>| world.revision.selected_regions(limit);
+    assert_eq!(
+        positions(None),
+        (-7..=5).map(|x| Region(x, 0)).collect::<Vec<_>>()
+    );
+    let mut within = Selection::default();
+    assert!(positions(Some(&within)).is_empty());
+    within.set(-32, 0, true);
+    within.set(320, 0, true);
+    assert_eq!(positions(Some(&within)), [Region(-1, 0)]);
+    within.set(160, 0, true);
+    assert_eq!(positions(Some(&within)), [Region(-1, 0), Region(5, 0)]);
+    within.inverted = true;
+    within.set_mask(Region(-1, 0), Mask::default());
+    assert_eq!(
+        positions(Some(&within)),
+        (-7..=5)
+            .filter(|&x| x != -1)
+            .map(|x| Region(x, 0))
+            .collect::<Vec<_>>()
+    );
+    Ok(())
 }
 
 #[cfg(test)]

@@ -1241,20 +1241,22 @@ pub fn filter_script(
     };
     check()?;
     world.check_revision_while(check)?;
+    let positions = world.revision.selected_regions(limit);
+    check()?;
     let program = Groovy::start(
         jar,
         source,
-        Hook::filter(world.regions.len(), limit, config),
+        Hook::filter(positions.len(), limit, config),
         &world.layers,
         &world.dimensions,
         Some(&progress.groovy),
     )?;
     let mut result = Selection::default();
-    progress.begin_regions(world.regions.len());
-    for &pos in world.regions.keys() {
+    progress.begin_regions(positions.len());
+    for pos in positions {
         check()?;
         let mask = limit.map(|s| s.mask(pos));
-        if mask.is_some_and(|m| m.is_empty()) || !program.matches_region(pos)? {
+        if !program.matches_region(pos)? {
             progress.finish_region();
             continue;
         }

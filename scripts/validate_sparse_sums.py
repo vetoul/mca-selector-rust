@@ -39,6 +39,35 @@ def snapshot(world):
     return {p.relative_to(world): p.read_bytes() for p in world.rglob("*") if p.is_file()}
 
 
+def compare_filters(root, world, exe, jar):
+    script = root / "sidecars.groovy"
+    script.write_text("""boolean filter(data) {
+    return data.region() == null && (data.entities() != null || data.poi() != null)
+}
+""", encoding="ascii")
+    selected = root / "limit.csv"
+    standalone = {"-1;-1;-2;-1", "1;0;34;0"}
+    for case, limit, expected in [
+        ("all", None, standalone | {"0;0;1;0", "0;0;2;0"}),
+        ("subset", "-1;-1;-2;-1\n1;0;34;0\n", standalone),
+        ("inverted", "inverted\n0;0\n", standalone),
+    ]:
+        flags = ["-m", "select", "-w", world, "--script", script, "--process-threads", "1", "--write-threads", "1"]
+        if limit:
+            selected.write_text(limit, encoding="ascii")
+            flags.extend(["-s", selected])
+        for name, app in [
+            ("java", ["java", "-Xmx512m", "-Djava.awt.headless=true", f"-Duser.home={root}",
+                      f"-DlogDir={root}", "-jar", jar]),
+            ("rust", [exe, "--trusted-groovy-jar", jar]),
+        ]:
+            csv = root / f"{case}-{name}.csv"
+            subprocess.run([*app, *flags, "-o", csv], check=True, timeout=90, cwd=root)
+            rows = csv.read_text(encoding="utf-8").splitlines()
+            assert sorted(rows) == sorted(expected), (case, name, rows)
+        print(f"Verified {case} Groovy filter across {len(expected)} selected coordinates")
+
+
 def compare(root, exe, jar):
     world = root / "world"
     sparse_world(world)
@@ -93,9 +122,13 @@ int get(data) {
     result = total([exe, "-m", "sum", "-w", world, "--overlay-type", "Script",
                     "--overlay-script", script, "--trusted-groovy-jar", jar])
     assert result == 20, result
+    compare_filters(root, world, exe, jar)
+    assert snapshot(world) == original
     print("Verified generated-only default, explicit selections and unchanged input files")
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Run with assertions enabled")
     with tempfile.TemporaryDirectory() as directory:
         compare(Path(directory), *(Path(p).resolve(strict=True) for p in sys.argv[1:]))

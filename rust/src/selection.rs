@@ -216,6 +216,11 @@ pub struct Selection {
 }
 
 impl Selection {
+    /// Test the coordinate selection itself, independent of generated terrain.
+    pub fn is_empty(&self) -> bool {
+        !self.inverted && self.regions.is_empty()
+    }
+
     pub fn combine(&self, mut incoming: Self, mode: Combine) -> Self {
         match mode {
             Combine::Replace => incoming,
