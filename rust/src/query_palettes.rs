@@ -86,6 +86,7 @@ impl<'a> Projection<'a> {
         }
         if let Expr::Test(_, Test::Blocks(Op::All | Op::Any | Op::None, filter)) = &query.expr
             && let [name] = filter.names.as_slice()
+            && name.starts_with("minecraft:")
             && !legacy::tiles::needs_record(name)
             && let [first, rest @ ..] = legacy::variants(name)
             && rest.iter().all(|state| state >> 4 == first >> 4)

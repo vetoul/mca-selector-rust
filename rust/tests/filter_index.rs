@@ -591,13 +591,18 @@ fn entity_thresholds_use_the_correct_layer_and_invalidate_on_file_changes() -> R
     // Only top-level entities match. A passenger never adds a second
     // match and an explicit empty sidecar suppresses the embedded cow.
     for (filter, total) in [
-        ("Entities contains cow", 1),
+        ("Entities contains cow", 0),
+        (r#"Entities contains "'cow'""#, 1),
         ("Entities contains llama", 0),
-        ("Entities = \"pig,cow\"", 1),
+        (r#"Entities = "pig,cow""#, 0),
+        (r#"Entities = "'pig','cow'""#, 1),
+        (r#"Entities = "'cow','cow'""#, 0),
+        (r#"Entities intersects "pig,'cow',cow,cat,chicken""#, 2),
+        (r#"Entities contains "'cat'""#, 0),
         ("Entities contains cat AND #Entities = 1", 1),
         ("#TileEntities = 3 AND #Entities = 0", 1),
-        ("#ProtoEntities > 0 OR Entities contains cow", 2),
-        ("Entities contains cow OR #ProtoEntities > 0", 3),
+        (r#"#ProtoEntities > 0 OR Entities contains "'cow'""#, 2),
+        (r#"Entities contains "'cow'" OR #ProtoEntities > 0"#, 3),
     ] {
         let narrow = q(filter)?;
         let full = q(&format!("({filter}) AND Palette !contains bedrock"))?;
@@ -1015,6 +1020,10 @@ fn mixed_entity_and_palette_queries_match_the_full_decoder() -> Result<()> {
         ("Biome contains plains AND Entities contains llama", &[]),
         (
             "Palette contains dirt AND #Entities = 2 AND Entities contains cat",
+            &[],
+        ),
+        (
+            r#"Palette contains dirt AND #Entities = 2 AND Entities contains "'cat'""#,
             &[3],
         ),
         (

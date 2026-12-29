@@ -148,6 +148,7 @@ impl Op {
 enum Test {
     Number(String, Op, i64),
     Names(String, Op, Vec<String>),
+    Entities(Op, Box<palette_filter::PaletteSet>),
     Blocks(Op, Box<palette_filter::Blocks>),
     Biomes(Op, Box<biomes::Filter>),
     Stages(index::Stages),
@@ -364,7 +365,24 @@ impl Test {
                     .collect::<Result<_>>()?;
                 Ok(Test::Names(field, op, names))
             }
-            "palette" | "biome" | "status" | "entities" => {
+            "palette" | "entities" => {
+                let names = value
+                    .split(',')
+                    .map(|item| names::saved_id(&field, item))
+                    .collect::<Result<Vec<_>>>()?;
+                if field == "palette" {
+                    Ok(Test::Blocks(
+                        op,
+                        Box::new(palette_filter::Blocks::new(op, names)),
+                    ))
+                } else {
+                    Ok(Test::Entities(
+                        op,
+                        Box::new(palette_filter::PaletteSet::identifiers(op, &names)),
+                    ))
+                }
+            }
+            "biome" | "status" => {
                 let names = value
                     .split(',')
                     .map(|n| {
@@ -380,12 +398,6 @@ impl Test {
                     && let Some(stages) = index::Stages::aliases(op, &names)
                 {
                     return Ok(Test::Stages(stages));
-                }
-                if field == "palette" {
-                    return Ok(Test::Blocks(
-                        op,
-                        Box::new(palette_filter::Blocks::new(names)),
-                    ));
                 }
                 if field == "biome" {
                     return Ok(Test::Biomes(op, Box::new(biomes::Filter::new(names))));
@@ -686,15 +698,15 @@ impl<'a> Record<'a> {
         })
     }
 
-    fn entity_names(&self) -> HashSet<&str> {
+    fn matches_entities(&self, op: Op, wanted: &palette_filter::PaletteSet) -> bool {
         if let Some(lists) = &self.lists {
-            return lists.names.iter().map(|s| short(s)).collect();
+            return wanted.matches(op, lists.names.iter().map(String::as_str));
         }
-        self.entries()
+        let found = self
+            .entries()
             .iter()
-            .filter_map(|item| get(item, "id").and_then(Value::as_str))
-            .map(short)
-            .collect()
+            .filter_map(|item| get(item, "id").and_then(Value::as_str));
+        wanted.matches(op, found)
     }
 }
 impl Test {
@@ -705,12 +717,13 @@ impl Test {
             }
             Self::Number(s, ..) if s == "timestamp" => Phase::Header,
             Self::Number(s, ..) if s == "compression" => Phase::Compression,
-            Self::Custom { .. } | Self::Blocks(..) | Self::Biomes(..) => Phase::Full,
+            Self::Custom { .. } | Self::Blocks(..) | Self::Biomes(..) | Self::Entities(..) => {
+                Phase::Full
+            }
             Self::Number(s, ..) if s.starts_with('#') => Phase::Counts,
             Self::Names(s, ..) if matches!(s.as_str(), "structures" | "structurestarts") => {
                 Phase::Structures
             }
-            Self::Names(s, ..) if s != "status" => Phase::Full,
             _ => Phase::Metadata,
         }
     }
@@ -729,8 +742,9 @@ impl Test {
         }
     }
     fn requires_entity_list(&self) -> bool {
-        matches!(self, Test::Number(name, ..) | Test::Names(name, ..)
-            if matches!(name.as_str(), "#protoentities" | "#entities" | "entities"))
+        matches!(self, Test::Entities(..))
+            || matches!(self, Test::Number(name, ..)
+            if matches!(name.as_str(), "#protoentities" | "#entities"))
     }
 
     fn matches(&self, r: &Record) -> bool {
@@ -750,6 +764,7 @@ impl Test {
                 *equal == (r.fields.status() == Some(value.as_str()))
             }
             Test::Blocks(op, filter) => filter.matches(*op, r),
+            Test::Entities(op, filter) => r.matches_entities(*op, filter),
             Test::Biomes(op, filter) => filter.matches(*op, r),
             Test::Names(field, op, wanted) => {
                 if field == "status" {
@@ -767,19 +782,11 @@ impl Test {
                         || r.references.iter().all(|n| wanted.contains(n)),
                     );
                 }
-                if field == "structurestarts" {
-                    return op.names(
-                        wanted,
-                        |s| r.starts.contains(s),
-                        || r.starts.iter().all(|n| wanted.contains(n)),
-                    );
-                }
-                debug_assert_eq!(field, "entities");
-                let found = r.entity_names();
+                debug_assert_eq!(field, "structurestarts");
                 op.names(
                     wanted,
-                    |s| found.contains(s.as_str()),
-                    || found.len() == wanted.len(),
+                    |s| r.starts.contains(s),
+                    || r.starts.iter().all(|n| wanted.contains(n)),
                 )
             }
         }
@@ -801,10 +808,7 @@ impl Expr {
                 Test::Number(name, op, v) if name == "#protoentities" => {
                     op.compare(r.number(name).ok_or(Failure::Unavailable)?, *v)
                 }
-                Test::Number(name, ..) | Test::Names(name, ..)
-                    if matches!(name.as_str(), "#entities" | "entities")
-                        && r.entity_placeholder() =>
-                {
+                _ if test.requires_entity_list() && r.entity_placeholder() => {
                     return Err(Failure::Unavailable);
                 }
                 Test::Custom { equal, program, .. } => {
@@ -913,7 +917,7 @@ impl Expr {
                 }
                 n.palette |= matches!(t, Test::Blocks(..));
                 n.biomes |= matches!(t, Test::Biomes(..));
-                if matches!(t,Test::Names(k,..) if k=="entities") {
+                if matches!(t, Test::Entities(..)) {
                     n.entity_names = true;
                     n.entities = true;
                 }

@@ -1,6 +1,6 @@
-//! A compiled name table per block filter or biome naming era. Each slot
+//! A compiled name table per block or entity filter or biome naming era. Each slot
 //! represents one distinct name. Only exact matches reject extra entries.
-use super::{Op, Record, get, list, short};
+use super::{Op, Record, get, list};
 use crate::legacy;
 use std::collections::{HashMap, HashSet};
 
@@ -11,9 +11,9 @@ pub(super) struct Blocks {
 }
 
 impl Blocks {
-    pub(super) fn new(names: Vec<String>) -> Self {
+    pub(super) fn new(op: Op, names: Vec<String>) -> Self {
         Self {
-            named: PaletteSet::compile(&names, Some),
+            named: PaletteSet::identifiers(op, &names),
             names,
         }
     }
@@ -22,20 +22,16 @@ impl Blocks {
         if let Some(found) = &r.legacy_blocks {
             return op.names(
                 &self.names,
-                |s| found.contains_name(s),
+                // Numeric IDs represent registered blocks. A literal such as
+                // 'stone' can only occur in a palette with stored names.
+                |s| s.starts_with("minecraft:") && found.contains_name(s),
                 || found.only_names(&self.names),
             );
-        }
-        // Java compares the distinct saved names to the size of the original
-        // request as well as checking membership in both directions. A repeated
-        // input can never stand in for a different block in the saved palette.
-        if matches!(op, Op::Eq | Op::Ne) && self.named.len() != self.names.len() {
-            return op == Op::Ne;
         }
         if let Some(p) = r.palettes {
             return self
                 .named
-                .matches(op, p.blocks.iter().map(|name| short(name.as_str())));
+                .matches(op, p.blocks.iter().map(|name| name.as_str()));
         }
         let sections = r
             .body()
@@ -44,10 +40,7 @@ impl Blocks {
             let entries = get(section, "block_states")
                 .and_then(|b| get(b, "palette"))
                 .or_else(|| get(section, "Palette"));
-            list(entries)
-                .iter()
-                .filter_map(crate::blocks::name)
-                .map(short)
+            list(entries).iter().filter_map(crate::blocks::name)
         });
         self.named.matches(op, found)
     }
@@ -64,6 +57,15 @@ enum Slots {
 }
 
 impl PaletteSet {
+    pub(super) fn identifiers(op: Op, names: &[String]) -> Self {
+        let mut table = Self::compile(names, Some);
+        // Exact identifiers require both membership and the original count.
+        // A duplicate cannot stand in for a missing name. Numeric biomes
+        // have separate rules because multiple IDs may map to one name.
+        table.unresolved = matches!(op, Op::Eq | Op::Ne) && table.len() != names.len();
+        table
+    }
+
     pub(super) fn biomes(names: &[String], version: i64) -> Self {
         Self::compile(names, |s| legacy::palette_biome(s, version))
     }
@@ -99,8 +101,8 @@ impl PaletteSet {
     }
 
     pub(super) fn matches<'a>(&self, op: Op, found: impl Iterator<Item = &'a str>) -> bool {
-        // An unregistered numeric ID cannot satisfy contains or exact
-        // equality, but the other names can still satisfy intersects.
+        // Missing numeric biome IDs cannot satisfy contains or equality,
+        // but the other names can still satisfy intersects.
         if self.unresolved && op != Op::Any {
             return matches!(op, Op::Ne | Op::None);
         }

@@ -764,6 +764,10 @@ fn selective_palette_queries_match_full_nbt_across_formats() -> Result<()> {
     let world = write(tmp.path(), &[old, classic, modern, strings])?;
     for (filter, expected) in [
         ("Palette contains stone", 4),
+        (r#"Palette contains "'stone'""#, 0),
+        (r#"Palette contains "'minecraft:stone'""#, 4),
+        (r#"Palette !contains "'stone'""#, 4),
+        (r#"Palette intersects "'stone',custom:rock""#, 3),
         (r#"Palette contains "stone,custom:rock""#, 3),
         (r#"Palette !contains "stone,custom:rock""#, 1),
         (r#"Palette intersects "'ore',dirt,custom:rock,air""#, 3),
@@ -848,6 +852,49 @@ fn exact_block_palettes_require_all_distinct_names_across_sections() -> Result<(
                 let text = format!(r#"Palette {op} "{items}"{suffix}"#);
                 assert_eq!(Query::parse(&text)?.run(&world, None)?, selection, "{text}");
             }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn quoted_block_ids_remain_distinct_in_combined_filters() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let chunks = [
+        nbt!({"DataVersion":2730,"Level":{"Sections":[{"Palette":[{"Name":"stone"}]}]}}),
+        nbt!({"DataVersion":3465,"sections":[{"block_states":{"palette":[{"Name":"minecraft:stone"}]}}]}),
+        nbt!({"DataVersion":5023,"sections":[{"block_states":{"palette":["stone","minecraft:stone"]}}]}),
+        nbt!({"DataVersion":5023,"sections":[{"block_states":{"palette":["other:stone"]}}]}),
+    ];
+    let world = write(tmp.path(), &chunks)?;
+    for (query, slots) in [
+        ("Palette contains stone", &[1, 2][..]),
+        (r#"Palette contains "'stone'""#, &[0, 2]),
+        (r#"Palette contains "'minecraft:stone'""#, &[1, 2]),
+        (r#"Palette !contains "'stone'""#, &[1, 3]),
+        (r#"Palette = "'stone'""#, &[0]),
+        (r#"Palette = "stone,'stone'""#, &[2]),
+        (r#"Palette != "'minecraft:stone',stone""#, &[0, 1, 2, 3]),
+        (
+            r#"Palette intersects "'stone',other:stone,dirt,sand,clay""#,
+            &[0, 2, 3],
+        ),
+        (
+            r#"Palette contains "'stone'" AND Palette !contains stone"#,
+            &[0],
+        ),
+    ] {
+        let mut expected = Selection::default();
+        for &x in slots {
+            expected.set(x, 0, true);
+        }
+        for suffix in [
+            "",
+            " AND #TileEntities = 0",
+            r#" AND Custom = "return true""#,
+        ] {
+            let text = format!("({query}){suffix}");
+            assert_eq!(Query::parse(&text)?.run(&world, None)?, expected, "{text}");
         }
     }
     Ok(())

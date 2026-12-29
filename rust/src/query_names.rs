@@ -90,6 +90,19 @@ pub(super) fn parse<'a>(field: &str, item: &'a str) -> Result<&'a str> {
     Ok(name)
 }
 
+/// Block and entity names are stored as written. Only an unquoted
+/// registry name in the query gets the implicit Minecraft namespace.
+pub(super) fn saved_id(field: &str, item: &str) -> Result<String> {
+    let item = item.trim();
+    let name = parse(field, item)?;
+    ensure!(!short(name).is_empty(), "empty name");
+    if item.starts_with('\'') || name.contains(':') {
+        Ok(name.to_owned())
+    } else {
+        Ok(format!("minecraft:{name}"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

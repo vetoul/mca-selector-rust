@@ -155,7 +155,7 @@ impl super::Expr {
     ) -> Result<Option<bool>> {
         self.resolve(&|_, test| {
             Ok(match test {
-                Test::Names(field, op, _) if field == "entities" => (available == Phase::Full)
+                Test::Entities(op, _) => (available == Phase::Full)
                     .then(|| extra.map_or(matches!(op, Op::Ne | Op::None), |r| test.matches(r))),
                 Test::Number(field, op, value) if field == "#entities" => (available
                     == Phase::Full)

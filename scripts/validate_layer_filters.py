@@ -22,7 +22,7 @@ SLOTS = (
 )
 
 
-def create(world, *, mixed_statuses=False):
+def create(world, *, mixed_names=False):
     originals = {}
     for region in range(2):
         for ix, layer in enumerate(("region", "entities", "poi")):
@@ -38,11 +38,16 @@ def create(world, *, mixed_statuses=False):
                     value = nbt.File({"DataVersion": nbt.Int(3465), "Sections": nbt.Compound()})
                 else:
                     value = chunk(i, 0, ix == 1)
-                    if mixed_statuses and ix == 0:
-                        if i == 4:
+                    if mixed_names and ix == 0:
+                        # One bare name at 3, both spellings at 5.
+                        if i == 3:
+                            value["sections"][0]["block_states"]["palette"][0]["Name"] = nbt.String("stone")
+                        elif i == 4:
                             value["Status"] = nbt.String("minecraft:full")
                         elif i == 5:
                             value["Status"] = nbt.String("mod:phase")
+                            value["sections"][0]["block_states"]["palette"].append(
+                                nbt.Compound(Name=nbt.String("stone")))
                         elif i == 11:
                             del value["Status"]
                             # Two distinct block names expose false positives for
@@ -52,6 +57,9 @@ def create(world, *, mixed_statuses=False):
                                 Y=nbt.Byte(4), block_states=nbt.Compound(palette=nbt.List([clay]))))
                     if ix == 1:
                         value["Position"] = nbt.IntArray([region * 32 + i, 0])
+                        if mixed_names and i in (5, 10):
+                            # Two IDs at 5, only the bare one at 10.
+                            value["Entities"][-1]["id"] = nbt.String("pig")
                 value.write(stream)
                 raw = stream.getvalue()
                 packed = gzip.compress(raw, mtime=0) if codec == 1 else zlib.compress(raw)
@@ -109,12 +117,20 @@ def cases(player):
     zlib_slots = row(1, 4, 34, 36)
     # At x = 36, the entity chunk has one pig, ZLIB and no terrain.
     center = row(36)
-    pigs = row(*(offset + i for offset in (0, 32) for i in (2, 4, 5, 8, 10, 11)))
+    live = row(*(offset + i for offset in (0, 32) for i in (2, 4, 5, 8, 10, 11)))
+    pigs = live - row(10, 42)
+    bare_pigs = row(5, 10, 37, 42)
+    stone = terrain - row(0, 3, 4)
     return {
         'Palette = "stone,stone"': set(),
         'Palette != "stone,minecraft:stone"': all_slots,
         'Palette = "stone,clay"': row(11),
-        'Palette contains "stone,stone"': terrain - row(0, 4),
+        'Palette contains "stone,stone"': stone,
+        'Palette contains "\'minecraft:stone\'"': stone,
+        'Palette contains "\'stone\'"': row(3, 5),
+        'Palette !contains "\'stone\'"': all_slots - row(3, 5),
+        'Palette = "\'stone\'"': row(3),
+        'Palette = "stone,\'stone\'"': row(5),
         'Palette !contains "stone,clay"': all_slots - row(11),
         'Biome contains desert AND Palette intersects "sand,clay"': row(0, 4, 11),
         'Custom = "return region == null"': all_slots - terrain,
@@ -140,15 +156,20 @@ def cases(player):
         "Compression = ZLIB OR InhabitedTime >= 1000": zlib_slots | row(10, 11),
         "InhabitedTime < 1200 AND Compression = GZIP": gzip_slots,
         "InhabitedTime < 1200": all_slots,
-        "#Entities > 0": pigs,
+        "#Entities > 0": live,
         "Entities contains pig": pigs,
+        'Entities contains "\'minecraft:pig\'"': pigs,
+        'Entities contains "\'pig\'"': bare_pigs,
+        'Entities !contains "\'pig\'"': all_slots - bare_pigs,
+        'Entities contains "pig,\'pig\'"': row(5, 37),
+        'Entities intersects "cat,\'pig\'" AND Palette contains stone': row(5, 10),
         "Compression = GZIP AND Entities contains pig": gzip_slots & pigs,
         "Entities contains pig AND Compression = ZLIB": pigs & zlib_slots,
-        "#Entities > 0 OR Compression = GZIP": pigs | gzip_slots,
-        "!(Compression = GZIP OR #Entities = 0)": pigs - gzip_slots,
-        "#Entities > 0 AND Circle contains \"36;0;0\"": pigs & center,
+        "#Entities > 0 OR Compression = GZIP": live | gzip_slots,
+        "!(Compression = GZIP OR #Entities = 0)": live - gzip_slots,
+        "#Entities > 0 AND Circle contains \"36;0;0\"": live & center,
         "Circle contains \"36;0;0\" OR Compression = GZIP": center | gzip_slots,
-        "InhabitedTime > 0 AND Entities contains pig": row(2, 4, 5, 10, 11),
+        "InhabitedTime > 0 AND Entities contains pig": row(2, 4, 5, 11),
     }
 
 
@@ -169,6 +190,10 @@ def searches(player, scope):
     for query in (
         'Palette != "stone,minecraft:stone"',
         'Palette = "stone,clay"',
+        'Palette = "stone,\'stone\'"',
+        'Palette !contains "\'stone\'"',
+        'Entities contains "\'pig\'"',
+        'Entities contains "pig,\'pig\'"',
         'Custom = "return region == null"',
         'Entities contains pig AND Custom = "return region == null && poi != null"',
         "Compression = GZIP",
@@ -201,7 +226,7 @@ def main():
     with TemporaryDirectory() as directory:
         root = Path(directory)
         world = root / "sparse"
-        originals = create(world, mixed_statuses=True)
+        originals = create(world, mixed_names=True)
         player = player_cases(world, originals)
         for i, (query, expected, limit) in enumerate(searches(player, root / "scope.csv")):
             for name, cmd in tools.items():

@@ -88,6 +88,9 @@ def main():
         print("Verified 65,536 block states, 16,384 replacements and 8 unmodified records")
         for i, (world, expr, xs) in enumerate([
             (src, "Palette contains granite", range(1, 16, 2)),
+            (src, 'Palette contains "\'granite\'"', ()),
+            (src, 'Palette contains "\'minecraft:granite\'"', range(1, 16, 2)),
+            (src, 'Palette intersects "\'stone\',granite"', range(1, 16, 2)),
             (src, "Biome contains forest", range(8, 16)),
             (dst, 'Palette contains "red_wool"', range(1, 16, 2)),
             (dst, "Biome contains desert", range(1, 16, 2)),
