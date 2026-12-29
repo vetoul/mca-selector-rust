@@ -114,8 +114,11 @@ pub(super) fn compact_async<'a>(
                         break;
                     }
                     matched = actual == target;
+                    // A busy event loop can deliver the first correct size
+                    // after the deadline. Allow its one confirmation turn.
+                    // A mismatch on that turn still times out immediately.
                     ensure!(
-                        elapsed < Duration::from_secs(5),
+                        matched || elapsed < Duration::from_secs(5),
                         "Expected a stable {target:?} viewport, got {actual:?} at scale {scale}"
                     );
                 }
