@@ -898,3 +898,206 @@ fn typed_mutations_snapshot_values_and_abort_on_invalid_tags() -> Result<()> {
     assert_eq!(original, fs::read(w.root.join("region/r.0.0.mca"))?);
     Ok(())
 }
+
+fn array_world(path: &Path) -> Result<World> {
+    let mut terrain = nbt!({
+        "DataVersion":3465,"xPos":0,"zPos":0,
+        "bytes":[B; -128i8,0i8,127i8],
+        "ints":[I; 12,-53,2147483647],
+        "names":["oak","birch"], "box":{"counter":20},
+        "rows":[{"id":4}],"lists":[["tree"]],
+        "masks":[[L; -3i64,45i64]],
+    });
+    let Value::Compound(tags) = &mut terrain else {
+        unreachable!()
+    };
+    let mut longs = vec![0; 32768];
+    longs[0] = i64::MIN;
+    longs[32767] = i64::MAX;
+    tags.insert(
+        "longs".into(),
+        Value::LongArray(fastnbt::LongArray::new(longs)),
+    );
+    for (layer, tag) in [
+        ("region", terrain),
+        (
+            "entities",
+            nbt!({"DataVersion":3465,"Position":[I;0,0],"Entities":[]}),
+        ),
+        ("poi", nbt!({"DataVersion":3465,"Sections":{}})),
+    ] {
+        let dir = path.join(layer);
+        fs::create_dir_all(&dir)?;
+        let mut writer = Writer::create(&dir.join("r.0.0.mca"))?;
+        writer.push(0, 812, &encode(&fastnbt::to_bytes(&tag)?)?)?;
+        writer.finish()?;
+    }
+    World::open(path)
+}
+
+#[test]
+fn container_accessors_distinguish_nullable_required_and_defaulted_reads() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let world = array_world(&tmp.path().join("src"))?;
+    for text in [
+        r#"region.getCompoundTag("absent") == null && region.getListTag("box") == null && region.getLongArrayTag("ints") == null"#,
+        r#"region.getCompoundOrDefault("names", region.getCompound("box")).getInt("counter") == 20"#,
+        r#"region.getListOrDefault("rows", null).getCompoundOrDefault(0, null).getInt("id") == 4"#,
+        r#"region.getList("names").getListOrDefault(-1,null) == null && region.getList("lists").getList(0).getString(0) == "tree""#,
+        r#"region.getByteArrayOrDefault("longs",region.getByteArray("bytes"))[0] == -128 && region.getByteArray("bytes")[2] == 127"#,
+        r#"region.getIntArrayTag("ints").getValue()[1] == -53 && region.getIntArrayOrDefault("ints",null).length == 3"#,
+        r#"region.getList("masks").getLongArray(0)[1] == 45 && region.getList("masks").getLongArrayOrDefault(1,null) == null"#,
+        r#"let a = region.getLongArray("longs"); a.length == 32768 && a[0] < 0 && a[32767] == 9223372036854775807"#,
+    ] {
+        assert!(filter(&world, text)?, "{text}");
+    }
+    for text in [
+        r#"region.getList("missing") == null"#,
+        r#"region.getCompound("rows") != null"#,
+        r#"region.getIntArray("longs") != null"#,
+        r#"region.getLongArray("bytes") != null"#,
+        r#"region.getByteArray("ints") != null"#,
+        r#"region.getList("names").getCompound(0) == null"#,
+        r#"region.getList("masks").getLongArray(-1) != null"#,
+        r#"region.getLongArray("longs")[32768] == 0"#,
+        r#"region.getByteArray("bytes")[-1] == 0"#,
+        r#"let a = region.getIntArray("ints"); a[0] = 99; true"#,
+    ] {
+        assert!(filter(&world, text).is_err(), "{text}");
+    }
+    let overlay = Overlay::preset(Metric::Script)
+        .with_data(r#"region.getByteArray("bytes")[2] + region.getIntArray("ints")[1]"#)?;
+    assert_eq!(overlay.read(&world.root, Region(0, 0))?[0], 74);
+    let write = Overlay::preset(Metric::Script)
+        .with_data(r#"let a = region.getByteArray("bytes"); a[2] = 1; 1"#)?;
+    assert!(write.read(&world.root, Region(0, 0)).is_err());
+    Ok(())
+}
+
+#[test]
+fn array_edits_preserve_width_live_handles_and_noop_bytes() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let world = array_world(&tmp.path().join("src"))?;
+    let out = tmp.path().join("out");
+    let all = Selection {
+        inverted: true,
+        ..Default::default()
+    };
+    let cmd = Changes::parse(
+        r#"Script:
+        let b = region.getByteArray("bytes");
+        let n = region.getIntArrayTag("ints").getValue();
+        let l = region.getLongArray("longs");
+        region.putByteArray("before",b);
+        b[1] = -43;
+        n[0] = 2147483647;
+        l[32760] = 9223372036854775807;
+        poi.putByteArray("cross",b);
+        entities.putIntArray("copy",n);
+        poi.putLongArray("large",l);
+        region.putByteArray("empty",[]);
+        region.putIntArray("new",[-2147483648,0,2147483647]);
+        region.putLongArray("more",[-11,2147483648]);
+        region.putInt("after",region.getByteArray("bytes")[1]);
+    "#,
+        false,
+    )?;
+    apply(&world, &all, Edit::Change(&cmd), &out)?;
+    let data = load(&out, "region")?;
+    let before = load(&world.root, "region")?;
+    let poi = load(&out, "poi")?;
+    let entities = load(&out, "entities")?;
+    assert_eq!(get(&data, "before"), get(&before, "bytes"));
+    assert_eq!(get(&data, "bytes"), Some(&nbt!([B; -128i8,-43i8,127i8])));
+    assert_eq!(get(&data, "after"), Some(&Value::Int(-43)));
+    assert_eq!(
+        get(&data, "ints"),
+        Some(&nbt!([I; 2147483647,-53,2147483647]))
+    );
+    assert_eq!(
+        get(&data, "empty"),
+        Some(&Value::ByteArray(fastnbt::ByteArray::new(vec![])))
+    );
+    assert_eq!(
+        get(&data, "new"),
+        Some(&nbt!([I; -2147483648,0,2147483647]))
+    );
+    assert_eq!(get(&data, "more"), Some(&nbt!([L; -11i64,2147483648i64])));
+    assert_eq!(get(&poi, "cross"), get(&data, "bytes"));
+    assert_eq!(get(&entities, "copy"), get(&data, "ints"));
+    assert_eq!(get(&entities, "Position"), Some(&nbt!([I;0,0])));
+    let Some(Value::LongArray(a)) = get(&data, "longs") else {
+        panic!()
+    };
+    assert_eq!(
+        (a.len(), a[0], a[32760], a[32767]),
+        (32768, i64::MIN, i64::MAX, i64::MAX)
+    );
+    assert_eq!(get(&poi, "large"), Some(&Value::LongArray(a.clone())));
+    let unchanged = tmp.path().join("noop");
+    let cmd = Changes::parse(
+        r#"Script: let n=region.getIntArray("ints"); n[0]=12; region.putIntArray("ints",n);"#,
+        false,
+    )?;
+    apply(&world, &all, Edit::Change(&cmd), &unchanged)?;
+    assert_eq!(
+        fs::read(world.root.join("region/r.0.0.mca"))?,
+        fs::read(unchanged.join("region/r.0.0.mca"))?
+    );
+    Ok(())
+}
+
+#[test]
+fn invalid_array_writes_roll_back_across_layers() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let world = array_world(&tmp.path().join("src"))?;
+    let all = Selection {
+        inverted: true,
+        ..Default::default()
+    };
+    let out = tmp.path().join("rejected");
+    let files = ["region", "entities", "poi"].map(|p| world.root.join(p).join("r.0.0.mca"));
+    let before = files.each_ref().map(|p| fs::read(p).unwrap());
+    for (bad, reason) in [
+        (
+            r#"let a=entities.getIntArray("Position"); a[0]=19;"#,
+            "relocate",
+        ),
+        (r#"entities.putIntArray("Position",[2,3]);"#, "relocate"),
+        (
+            r#"let a=region.getByteArray("bytes"); a[2]=-129;"#,
+            "element out of range",
+        ),
+        (
+            r#"let a=region.getLongArray("longs"); a[32768]=42;"#,
+            "index out of range",
+        ),
+        (
+            r#"region.putByteArray("bad",[0,128]);"#,
+            "element out of range",
+        ),
+        (
+            r#"region.putIntArray("bad",[2147483648]);"#,
+            "element out of range",
+        ),
+        (r#"region.putLongArray("bad",[false]);"#, "integer"),
+        (
+            r#"poi.putIntArray("bad",region.getLongArray("longs"));"#,
+            "Expected IntArray",
+        ),
+        (
+            r#"let a=region.getLongArray("longs"); for i in 0..2 { region.putLongArray("a",a); poi.putLongArray("b",a); }"#,
+            "1 MiB",
+        ),
+    ] {
+        let cmd = Changes::parse(
+            &format!(r#"Script: region.putInt("step",1); poi.putInt("test",5); {bad}"#),
+            false,
+        )?;
+        let err = apply(&world, &all, Edit::Change(&cmd), &out).unwrap_err();
+        assert!(format!("{err:#}").contains(reason), "{bad}: {err:#}");
+        assert!(!out.exists());
+    }
+    assert_eq!(files.each_ref().map(|p| fs::read(p).unwrap()), before);
+    Ok(())
+}

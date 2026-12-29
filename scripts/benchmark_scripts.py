@@ -24,6 +24,36 @@ boolean filter(ChunkData data) {
 """
 
 
+PACKED_FILTER = """import net.querz.mcaselector.io.mca.ChunkData
+boolean filter(ChunkData data) {
+    var section = data.region().getData().getList("sections").getCompound(0);
+    var words = section.getCompound("block_states").getLongArray("data");
+    return words.length == 256 && words[112] != 0;
+}
+"""
+
+
+def packed_fixture(terrain, side):
+    # Read the actual stored row with an independent parser. One 64-bit word
+    # holds sixteen four-bit block indices, and palette index zero is air.
+    from validate_anvil import parse, records
+
+    expected = set()
+    count = 0
+    for path in (terrain / "region").glob("*.mca"):
+        rx, rz = map(int, path.name.split(".")[1:3])
+        for slot, _, raw in records(path):
+            section = parse(raw)["sections"][0]["block_states"]
+            if len(section["data"]) != 256 or section["palette"][0]["Name"] != "minecraft:air":
+                raise ValueError("Unexpected terrain fixture")
+            if section["data"][7 * 16] != 0:
+                expected.add((32 * rx + slot % 32, 32 * rz + slot // 32))
+            count += 1
+    if count != side * side * 1024 or not 0 < len(expected) < count:
+        raise ValueError("Expected both occupied and empty rows")
+    return count, expected, PACKED_FILTER
+
+
 # The two pinned regions straddle the move of chunk fields out of Level.
 ANVIL_FILTER = """import net.querz.mcaselector.io.mca.ChunkData
 boolean filter(ChunkData data) {
@@ -83,6 +113,8 @@ def fixture(args, root, terrain):
         return anvil_fixture(args.rust_anvil, terrain)
     subprocess.run([args.cli, "-m", "fixture", "--side", str(args.side), "--terrain", "-o", terrain],
                    cwd=root, check=True, timeout=180, capture_output=True)
+    if args.packed:
+        return packed_fixture(terrain, args.side)
     # InhabitedTime is generated from absolute coordinates in fixture.rs.
     low = -(args.side // 2) * 32
     axis = range(low, low + args.side * 32)
@@ -143,8 +175,11 @@ def main():
     inputs = parser.add_mutually_exclusive_group()
     inputs.add_argument("--side", type=int, default=4)
     inputs.add_argument("--rust-anvil", type=Path, help="pinned rust-anvil assets directory")
+    parser.add_argument("--packed", action="store_true", help="read a packed block row in generated terrain")
     parser.add_argument("--cycles", type=int, default=1)
     args = parser.parse_args()
+    if args.packed and args.rust_anvil:
+        parser.error("--packed requires generated terrain")
     if not 1 <= args.side <= 16 or args.cycles < 1:
         parser.error("Use 1–16 regions per side and at least one cycle")
     args.cli = args.cli.resolve(strict=True)

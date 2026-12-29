@@ -21,6 +21,8 @@ mod replace;
 pub use replace::{replace_file, script_path};
 #[path = "script_tags.rs"]
 mod access;
+#[path = "script_arrays.rs"]
+mod arrays;
 #[path = "script_template.rs"]
 mod template;
 pub(crate) use template::Purpose;
@@ -103,39 +105,29 @@ impl Node {
             Root::Edit(doc) => visit(&doc.lock().ok()?.root, &self.path, f),
         }
     }
-    fn child(&self, key: &str) -> Outcome<Dynamic> {
-        if self.path.len() >= 64 || key.len() > 1024 {
-            return Err("NBT path too long".into());
-        }
-        if !self.read(|v| tags::child(v, key).is_ok()).unwrap_or(false) {
-            return Ok(Dynamic::UNIT);
-        }
-        let mut new = self.clone();
-        new.path.push(key.to_owned());
-        Ok(Dynamic::from(new))
-    }
-    fn write(&self, key: &str, value: Option<Value>) -> Outcome<()> {
+    /// Resolve editable paths afresh under the document lock. Array writes and
+    /// compound writes share the per-chunk budget and coordinate guards.
+    fn update(
+        &self,
+        key: Option<&str>,
+        bytes: usize,
+        mutate: impl FnOnce(&mut Value) -> Outcome<bool>,
+    ) -> Outcome<()> {
         let Root::Edit(doc) = &self.root else {
             return Err("NBT is read-only during a query or overlay".into());
         };
-        if key.len() > 1024 {
-            return Err("Tag name too long".into());
-        }
         let mut data = doc.lock().map_err(|_| "NBT editing failed")?;
         let top = self.path.is_empty();
         let level = self.path.len() == 1 && self.path[0] == "Level";
+        let position = self.path.first().map(String::as_str).or(key);
         if (data.terrain
-            && ((top || level) && matches!(key, "xPos" | "zPos") || top && key == "Level"))
-            || (data.entities && top && key == "Position")
+            && ((top || level) && matches!(key, Some("xPos" | "zPos"))
+                || top && key == Some("Level")))
+            || (data.entities && position == Some("Position"))
         {
             return Err("Use import or swap to relocate chunks".into());
         }
-        data.written += key.len()
-            + 16
-            + match &value {
-                Some(Value::String(s)) => s.len(),
-                _ => 0,
-            };
+        data.written += bytes;
         if data.written > CHANGE_LIMIT {
             return Err("Script exceeds 1 MiB of changes per chunk".into());
         }
@@ -148,24 +140,38 @@ impl Node {
             }
             .ok_or("Parent no longer exists")?;
         }
-        let Value::Compound(tags) = node else {
-            return Err("Changes require a compound".into());
+        let changed = mutate(node)?;
+        data.dirty |= changed;
+        Ok(())
+    }
+
+    fn write(&self, key: &str, value: Option<Value>) -> Outcome<()> {
+        if key.len() > 1024 {
+            return Err("Tag name too long".into());
+        }
+        let size = match &value {
+            Some(Value::String(s)) => s.len(),
+            Some(Value::ByteArray(a)) => a.len(),
+            Some(Value::IntArray(a)) => a.len() * 4,
+            Some(Value::LongArray(a)) => a.len() * 8,
+            _ => 0,
         };
-        let changed = if let Some(value) = value {
+        self.update(Some(key), key.len() + 16 + size, |node| {
+            let Value::Compound(tags) = node else {
+                return Err("Changes require a compound".into());
+            };
+            let Some(value) = value else {
+                return Ok(tags.remove(key).is_some());
+            };
             if tags
                 .get(key)
                 .is_some_and(|old| crate::nbt_wire::same_tags(old, &value))
             {
-                false
-            } else {
-                tags.insert(key.into(), value);
-                true
+                return Ok(false);
             }
-        } else {
-            tags.remove(key).is_some()
-        };
-        data.dirty |= changed;
-        Ok(())
+            tags.insert(key.into(), value);
+            Ok(true)
+        })
     }
 }
 
@@ -195,7 +201,13 @@ static ENGINE: LazyLock<Engine> = LazyLock::new(|| {
         })
         .register_fn("getData", |n: &mut Node| n.clone())
         .register_fn("getValue", |n: &mut Node| {
-            n.read(scalar).unwrap_or(Dynamic::UNIT)
+            n.read(|v| match v {
+                Value::ByteArray(_) | Value::IntArray(_) | Value::LongArray(_) => {
+                    Dynamic::from(n.clone())
+                }
+                _ => scalar(v),
+            })
+            .unwrap_or(Dynamic::UNIT)
         })
         .register_fn("remove", |n: &mut Node, key: &str| n.write(key, None))
         .register_fn("putBoolean", |n: &mut Node, key: &str, v: bool| {
@@ -224,18 +236,8 @@ static ENGINE: LazyLock<Engine> = LazyLock::new(|| {
     put!("putByte", Byte);
     put!("putShort", Short);
     put!("putInt", Int);
-    for name in [
-        "get",
-        "getCompound",
-        "getList",
-        "getByteArray",
-        "getLongArray",
-        "getIntArray",
-    ] {
-        e.register_fn(name, |n: &mut Node, key: &str| n.child(key))
-            .register_fn(name, |n: &mut Node, i: i64| n.child(&i.to_string()));
-    }
     access::register(&mut e);
+    arrays::register(&mut e);
     Location::register(&mut e);
     e.register_fn("selected", |data: &mut Chunk| data.selected);
     for (i, layer) in LAYERS.iter().enumerate() {

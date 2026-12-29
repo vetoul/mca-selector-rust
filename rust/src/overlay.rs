@@ -222,7 +222,7 @@ impl Metric {
         match self {
             Self::Blocks => Some("stone"),
             Self::Path => Some("region/sections.size"),
-            Self::Script => Some(r#"region.getList("sections")?.size() ?? 0"#),
+            Self::Script => Some(r#"region.getListTag("sections")?.size() ?? 0"#),
             _ => None,
         }
     }

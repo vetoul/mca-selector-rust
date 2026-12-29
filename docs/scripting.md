@@ -28,9 +28,9 @@ Closing the app checks all three editors for unsaved scripts. Switching to anoth
 | --- | --- |
 | visits.rhai | `region.getLong("InhabitedTime") < 1200` |
 | update.rhai | `region.putLong("InhabitedTime", 12345);` |
-| count.rhai | `region.getList("sections")?.size() ?? 0` |
+| count.rhai | `region.getListTag("sections")?.size() ?? 0` |
 
-Filters return booleans and overlays return integers. Both have read-only access to `region`, `entities` and `poi`. Missing layers and missing child nodes evaluate to `()`. Use `x` and `z` for chunk coordinates. Inline filters support `Custom = "return region.getInt(\"DataVersion\") == 3465"` and `!=`.
+Filters return booleans and overlays return integers. Both have read-only access to `region`, `entities` and `poi`. Missing layers and missing keys read with `get` evaluate to `()`. Direct typed getters require the field to exist. Use `x` and `z` for chunk coordinates. Inline filters support `Custom = "return region.getInt(\"DataVersion\") == 3465"` and `!=`.
 
 In `-m select`, standalone scripts and inline `Custom` clauses can match empty slots in a saved region, including regions with only entity or POI files. The desktop filter script follows the same rule. Try `Custom = "return region == null && poi != null"` to find POI records without terrain. Use `region != null` to require terrain. On slots without terrain, an exception or a non-boolean result fails the script test, so `Custom !=` succeeds. Errors reading required files or decoding NBT still stop the search. Queries used to choose chunks for edits and rendering stay limited to generated terrain.
 
@@ -69,6 +69,22 @@ var sections = region.getListTag("sections");
 var palette = sections?.get(0)?.getCompoundTag("biomes")?.getListTag("palette");
 return palette != null && palette.contains(StringTag.valueOf("minecraft:plains"));
 ```
+
+### Containers and numeric arrays
+
+**Updating scripts from Preview 26 or earlier.** A direct `getList`, `getCompound`, `getByteArray`, `getIntArray` or `getLongArray` now fails on a missing key or the wrong tag type. If the field is optional, replace `getList("sections")?.size()` with `getListTag("sections")?.size()`. All five getters have a nullable `Tag` form for compound keys. Use `getListOrDefault("sections", null)` or `getCompoundOrDefault(0, null)` to provide a fallback for a key or list index.
+
+Array indices start at zero. A native change script can edit a single signed element without replacing the entire array. This example updates a custom counter and copies the result to another tag.
+
+```groovy
+var counts = region.getIntArrayOrDefault("visit_counts", null);
+if (counts != null && counts.length > 1) {
+    counts[1] = counts[1] + 1;
+    region.putIntArray("saved_counts", counts);
+}
+```
+
+Native array handles refer to the current tag at that path. Read the handle again after replacing a tag or its parent. The native `putByteArray`, `putIntArray` and `putLongArray` methods copy an array of the same type or build one from a list of integers such as `[1, 2, 3]`. Byte values range from −128 to 127. Invalid indices, out-of-range writes and edits to the entity layer’s `Position` abort the copy. The 1 MiB edit budget counts eight bytes per element assignment and the full payload plus tag overhead for a whole-array write.
 
 Use native `putFloat` or `putDouble` to change the sign of a zero explicitly. The Java 2.9 API gives Groovy the same value for both signs. When a Groovy edit leaves a zero at the same compound key or list index, the editor keeps the original sign. Moving a value to a different path can lose that sign.
 

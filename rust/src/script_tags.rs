@@ -95,6 +95,30 @@ impl Node {
         self.read(|v| Some(Kind::of(tags::child(v, key).ok()?.as_ref())))
             .flatten()
     }
+    // A typed tag lookup is nullable. The corresponding container getter
+    // requires the exact type, unless its caller supplied a fallback.
+    fn child(
+        &self,
+        key: &str,
+        expected: Option<Kind>,
+        fallback: Option<Dynamic>,
+    ) -> Outcome<Dynamic> {
+        if self.path.len() >= 64 || key.len() > 1024 {
+            return Err("NBT path too long".into());
+        }
+        let found = self.kind(key).is_some_and(|kind| match expected {
+            None => true,
+            Some(Kind(0)) => kind.numeric(),
+            Some(ty) => kind == ty,
+        });
+        if !found {
+            return fallback
+                .ok_or_else(|| format!("Missing or incompatible container tag {key}").into());
+        }
+        let mut child = self.clone();
+        child.path.push(key.to_owned());
+        Ok(Dynamic::from(child))
+    }
     fn scalar_child(&self, name: &str, ty: Scalar) -> Option<Dynamic> {
         self.read(|v| ty.convert(tags::child(v, name).ok()?.as_ref()))
             .flatten()
@@ -220,13 +244,15 @@ pub(super) fn register(engine: &mut Engine) {
         .register_fn("contains", |n: &mut Node, k: &str, id: i64| {
             n.kind(k).is_some_and(|ty| i64::from(ty.0) == id)
         })
-        .register_fn(
-            "getOrDefault",
-            |n: &mut Node, k: &str, d: Dynamic| -> Outcome<Dynamic> {
-                let child = n.child(k)?;
-                Ok(if child.is_unit() { d } else { child })
-            },
-        );
+        .register_fn("get", |n: &mut Node, k: &str| {
+            n.child(k, None, Some(Dynamic::UNIT))
+        })
+        .register_fn("get", |n: &mut Node, i: i64| {
+            n.child(&i.to_string(), None, Some(Dynamic::UNIT))
+        })
+        .register_fn("getOrDefault", |n: &mut Node, k: &str, d: Dynamic| {
+            n.child(k, None, Some(d))
+        });
     for (index, name) in TYPES.into_iter().enumerate() {
         engine.register_get(name, move |_: &mut Types| Kind(index as u8));
     }
@@ -248,21 +274,29 @@ pub(super) fn register(engine: &mut Engine) {
     .into_iter()
     .enumerate()
     {
-        engine.register_fn(
-            format!("get{ty}Tag"),
-            move |n: &mut Node, k: &str| -> Outcome<Dynamic> {
-                if n.kind(k).is_some_and(|kind| {
-                    if index == 0 {
-                        kind.numeric()
-                    } else {
-                        kind.0 as usize == index
-                    }
-                }) {
-                    n.child(k)
-                } else {
-                    Ok(Dynamic::UNIT)
-                }
-            },
-        );
+        let kind = Some(Kind(index as u8));
+        engine.register_fn(format!("get{ty}Tag"), move |n: &mut Node, k: &str| {
+            n.child(k, kind, Some(Dynamic::UNIT))
+        });
+        if matches!(
+            ty,
+            "List" | "Compound" | "ByteArray" | "IntArray" | "LongArray"
+        ) {
+            let name = format!("get{ty}");
+            let default = format!("{name}OrDefault");
+            engine
+                .register_fn(name.clone(), move |n: &mut Node, k: &str| {
+                    n.child(k, kind, None)
+                })
+                .register_fn(name, move |n: &mut Node, i: i64| {
+                    n.child(&i.to_string(), kind, None)
+                })
+                .register_fn(default.clone(), move |n: &mut Node, k: &str, d: Dynamic| {
+                    n.child(k, kind, Some(d))
+                })
+                .register_fn(default, move |n: &mut Node, i: i64, d: Dynamic| {
+                    n.child(&i.to_string(), kind, Some(d))
+                });
+        }
     }
 }

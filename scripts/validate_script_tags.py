@@ -53,6 +53,95 @@ CASES = {
 }
 
 
+def check_arrays(root, source, rust, java, jar):
+    from palette_fixture import write_region
+
+    def chunks():
+        for slot, stamp, raw in records(source / REGION):
+            tag = parse(raw)
+            tag["bytes"] = nbtlib.ByteArray([-128, slot % 127, 127])
+            tag["ids"] = nbtlib.IntArray([-2147483648, slot, 2147483647])
+            tag["words"] = nbtlib.LongArray([-(1 << 63), slot, (1 << 63) - 1])
+            tag["nested"] = nbtlib.List([nbtlib.LongArray([slot, -1])])
+            yield slot, stamp, tag
+
+    world = root / "arrays"
+    (world / REGION).parent.mkdir(parents=True)
+    write_region(world / REGION, 0, 0, chunks())
+    initial = (world / REGION).read_bytes()
+    selected = set(range(0, 1024, 2))
+    query = root / "arrays-filter.groovy"
+    change = root / "arrays-change.groovy"
+    header = """import net.querz.mcaselector.io.mca.ChunkData
+void before() {}
+void after() {}
+"""
+    query.write_text(header + """boolean filter(ChunkData data) {
+    var root = data.region().getData();
+    var ids = root.getIntArray("ids");
+    var words = root.getLongArrayTag("words").getValue();
+    var sections = root.getListOrDefault("sections", null);
+    var section = sections.getCompoundOrDefault(0, null);
+    return ids.length == 3 && ids[0] < 0 && ids[1] % 2 == 0 && ids[2] == 2147483647
+        && root.getByteArrayOrDefault("ids",root.getByteArray("bytes"))[0] == -128
+        && root.getIntArrayOrDefault("missing",ids)[1] == ids[1]
+        && root.getLongArrayOrDefault("words",null)[1] == ids[1]
+        && words[0] < 0 && words[2] > 2147483647
+        && section.getCompoundTag("biomes") != null
+        && root.getCompoundOrDefault("bytes",section).getByte("Y") == 3
+        && sections.getListOrDefault(0,null) == null
+        && sections.getCompoundOrDefault(-1,null) == null
+        && root.getList("nested").getLongArray(0)[0] == ids[1]
+        && root.getList("nested").getLongArrayOrDefault(1,null) == null;
+}
+""", encoding="utf8")
+    change.write_text(header + """void apply(ChunkData data) {
+    var root = data.region().getData();
+    var bytes = root.getByteArray("bytes");
+    var ids = root.getIntArrayTag("ids").getValue();
+    var words = root.getLongArray("words");
+    var nested = root.getList("nested").getLongArray(0);
+    bytes[1] = -127;
+    ids[0] = ids[1] + 100;
+    words[1] = words[2];
+    nested[1] = -45;
+    root.putByteArray("savedBytes", bytes);
+    root.putIntArray("savedIds", ids);
+    root.putLongArray("savedWords", words);
+}
+""", encoding="utf8")
+    for label, tool in [("Java", java), ("Rust", rust), ("Trusted", [*rust, "--trusted-groovy-jar", jar])]:
+        out = root / f"arrays-{label}.csv"
+        run(*tool, "-m", "select", "-w", world, "--script", query, "--process-threads", "1", "-o", out)
+        assert rows(out) == selected, (label, len(rows(out)))
+        dst = root / f"array-edits-{label}"
+        if label == "Java":
+            shutil.copytree(world, dst)
+            options = ["-w", dst]
+        else:
+            options = ["-w", world, "-o", dst]
+        run(*tool, "-m", "change", *options, "--script", change, "-s", out, "--process-threads", "1")
+        seen = set()
+        for old, new in zip(records(world / REGION), records(dst / REGION), strict=True):
+            slot, stamp, raw = old
+            assert slot == new[0] and slot not in seen
+            seen.add(slot)
+            expected = parse(raw)
+            if slot in selected:
+                expected["bytes"] = expected["savedBytes"] = nbtlib.ByteArray([-128, -127, 127])
+                expected["ids"] = expected["savedIds"] = nbtlib.IntArray([slot + 100, slot, 2147483647])
+                expected["words"] = expected["savedWords"] = nbtlib.LongArray([-(1 << 63), (1 << 63) - 1, (1 << 63) - 1])
+                expected["nested"] = nbtlib.List([nbtlib.LongArray([slot, -45])])
+            elif label != "Java":
+                assert raw == new[2]
+            if label != "Java":
+                assert stamp == new[1]
+            assert canonical(expected) == canonical(parse(new[2])), (label, slot)
+        assert seen == set(range(1024))
+        assert (world / REGION).read_bytes() == initial
+        print(f"{label} verified 512 array edits, 512 controls and unchanged source bytes")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=Path)
@@ -67,6 +156,7 @@ def main():
         src = root / "source"
         run(*rust, "-m", "fixture", "--side", "1", "-o", src)
         original = (src / REGION).read_bytes()
+        check_arrays(root, src, rust, java, args.jar.resolve())
         expected = set(range(0, 1024, 2))
         for name, body in CASES.items():
             path = root / f"{name}.groovy"
