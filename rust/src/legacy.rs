@@ -296,17 +296,20 @@ pub(crate) fn named_biome(path: &str) -> Option<(&'static str, i32)> {
         .map(|(&name, &id)| (name, id))
 }
 
+// Filter inputs have already been qualified. A bare nonnumeric value
+// is a literal palette name and has no numeric counterpart.
 pub fn biome_id(name: &str) -> Option<i32> {
     name.parse().ok().or_else(|| {
-        let path = name.strip_prefix("minecraft:").unwrap_or(name);
+        let path = name.strip_prefix("minecraft:")?;
         named_biome(path).map(|(_, id)| id)
     })
 }
 
-pub fn palette_biome(name: &str, version: i64) -> Option<&str> {
+// Allocate once per filter and naming era, outside the chunk loop.
+pub fn palette_biome(name: &str, version: i64) -> Option<Box<str>> {
     match name.parse() {
-        Ok(id) => biome_name(id, version),
-        Err(_) => Some(name.strip_prefix("minecraft:").unwrap_or(name)),
+        Ok(id) => biome_name(id, version).map(|path| format!("minecraft:{path}").into_boxed_str()),
+        Err(_) => Some(name.into()),
     }
 }
 
@@ -1009,12 +1012,12 @@ mod tests {
         let mut distinct = HashSet::new();
         for &(name, id) in NUMERIC_BIOME_ALIASES {
             assert!(distinct.insert(id));
-            assert_eq!(biome_id(name), Some(id));
+            assert_eq!(biome_id(name), None);
             assert_eq!(biome_id(&format!("minecraft:{name}")), Some(id));
             assert_eq!(biome_id(&format!("mod:{name}")), None);
             for version in [2837, 2838, 4189] {
                 assert_ne!(biome_name(id, version).unwrap(), name);
-                assert_eq!(palette_biome(name, version), Some(name));
+                assert_eq!(palette_biome(name, version).as_deref(), Some(name));
             }
         }
     }

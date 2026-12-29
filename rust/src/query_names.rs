@@ -90,13 +90,17 @@ pub(super) fn parse<'a>(field: &str, item: &'a str) -> Result<&'a str> {
     Ok(name)
 }
 
-/// Block and entity names are stored as written. Only an unquoted
-/// registry name in the query gets the implicit Minecraft namespace.
+/// Only unquoted registry names get the default Minecraft namespace.
+/// Numeric biomes are IDs even when quoted. A name like minecraft:3
+/// is a literal path, distinct from numeric ID 3.
 pub(super) fn saved_id(field: &str, item: &str) -> Result<String> {
     let item = item.trim();
     let name = parse(field, item)?;
     ensure!(!short(name).is_empty(), "empty name");
-    if item.starts_with('\'') || name.contains(':') {
+    if item.starts_with('\'')
+        || name.contains(':')
+        || (field == "biome" && name.parse::<i32>().is_ok())
+    {
         Ok(name.to_owned())
     } else {
         Ok(format!("minecraft:{name}"))

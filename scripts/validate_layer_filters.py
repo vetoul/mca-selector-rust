@@ -39,6 +39,11 @@ def create(world, *, mixed_names=False):
                 else:
                     value = chunk(i, 0, ix == 1)
                     if mixed_names and ix == 0:
+                        biomes = value["sections"][0]["biomes"]["palette"]
+                        if i == 2:
+                            biomes[0] = nbt.String("desert")
+                        elif i == 5:
+                            biomes.append(nbt.String("desert"))
                         # One bare name at 3, both spellings at 5.
                         if i == 3:
                             value["sections"][0]["block_states"]["palette"][0]["Name"] = nbt.String("stone")
@@ -121,6 +126,7 @@ def cases(player):
     pigs = live - row(10, 42)
     bare_pigs = row(5, 10, 37, 42)
     stone = terrain - row(0, 3, 4)
+    desert = terrain - row(2)
     return {
         'Palette = "stone,stone"': set(),
         'Palette != "stone,minecraft:stone"': all_slots,
@@ -133,9 +139,16 @@ def cases(player):
         'Palette = "stone,\'stone\'"': row(5),
         'Palette !contains "stone,clay"': all_slots - row(11),
         'Biome contains desert AND Palette intersects "sand,clay"': row(0, 4, 11),
+        'Biome contains desert': desert,
+        'Biome contains 2': desert,
+        'Biome contains "\'minecraft:desert\'"': desert,
+        'Biome contains "\'desert\'"': row(2, 5),
+        'Biome !contains "\'desert\'"': all_slots - row(2, 5),
+        'Biome contains "desert,\'desert\'"': row(5),
+        'Biome intersects "\'desert\',plains" AND Entities contains pig': row(2, 5),
         'Custom = "return region == null"': all_slots - terrain,
         'Custom != "return region != null"': all_slots - terrain,
-        'Biome !contains desert AND Custom = "return true"': all_slots - terrain,
+        'Biome !contains desert AND Custom = "return true"': all_slots - desert,
         'Custom = "return region == null && entities != null && poi == null"': entities - terrain - poi,
         'Custom = "return region == null && entities == null && poi != null"': poi - terrain - entities,
         'Entities contains pig AND Custom = "return region == null && poi != null"': (pigs & poi) - terrain,
@@ -194,6 +207,10 @@ def searches(player, scope):
         'Palette !contains "\'stone\'"',
         'Entities contains "\'pig\'"',
         'Entities contains "pig,\'pig\'"',
+        'Biome contains 2',
+        'Biome contains "\'desert\'"',
+        'Biome !contains "\'desert\'"',
+        'Biome contains "desert,\'desert\'"',
         'Custom = "return region == null"',
         'Entities contains pig AND Custom = "return region == null && poi != null"',
         "Compression = GZIP",

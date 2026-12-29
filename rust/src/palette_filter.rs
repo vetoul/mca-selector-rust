@@ -58,7 +58,7 @@ enum Slots {
 
 impl PaletteSet {
     pub(super) fn identifiers(op: Op, names: &[String]) -> Self {
-        let mut table = Self::compile(names, Some);
+        let mut table = Self::compile(names, |name| Some(name.into()));
         // Exact identifiers require both membership and the original count.
         // A duplicate cannot stand in for a missing name. Numeric biomes
         // have separate rules because multiple IDs may map to one name.
@@ -77,7 +77,7 @@ impl PaletteSet {
         }
     }
 
-    fn compile<'a>(names: &'a [String], resolve: impl Fn(&'a str) -> Option<&'a str>) -> Self {
+    fn compile(names: &[String], resolve: impl Fn(&str) -> Option<Box<str>>) -> Self {
         let mut unresolved = false;
         let resolved = names.iter().filter_map(|name| {
             let value = resolve(name);
@@ -85,7 +85,7 @@ impl PaletteSet {
             value
         });
         let slots = if names.len() <= 4 {
-            let mut few = resolved.map(Box::from).collect::<Vec<Box<str>>>();
+            let mut few = resolved.collect::<Vec<_>>();
             few.sort_unstable();
             few.dedup();
             Slots::Few(few)
@@ -93,7 +93,7 @@ impl PaletteSet {
             let mut many = HashMap::new();
             for name in resolved {
                 let next = many.len();
-                many.entry(Box::from(name)).or_insert(next);
+                many.entry(name).or_insert(next);
             }
             Slots::Many(many)
         };

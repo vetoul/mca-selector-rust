@@ -365,12 +365,14 @@ impl Test {
                     .collect::<Result<_>>()?;
                 Ok(Test::Names(field, op, names))
             }
-            "palette" | "entities" => {
+            "palette" | "entities" | "biome" => {
                 let names = value
                     .split(',')
                     .map(|item| names::saved_id(&field, item))
                     .collect::<Result<Vec<_>>>()?;
-                if field == "palette" {
+                if field == "biome" {
+                    Ok(Test::Biomes(op, Box::new(biomes::Filter::new(names))))
+                } else if field == "palette" {
                     Ok(Test::Blocks(
                         op,
                         Box::new(palette_filter::Blocks::new(op, names)),
@@ -382,25 +384,17 @@ impl Test {
                     ))
                 }
             }
-            "biome" | "status" => {
+            "status" => {
                 let names = value
                     .split(',')
                     .map(|n| {
-                        let name = names::parse(&field, n)?;
-                        let path = short(name);
+                        let path = short(names::parse(&field, n)?);
                         ensure!(!path.is_empty(), "empty name");
-                        // Keep the namespace until biome ID parsing can
-                        // distinguish a name like minecraft:3 from ID 3.
-                        Ok(if field == "biome" { name } else { path }.to_owned())
+                        Ok(path.to_owned())
                     })
                     .collect::<Result<Vec<_>>>()?;
-                if field == "status"
-                    && let Some(stages) = index::Stages::aliases(op, &names)
-                {
+                if let Some(stages) = index::Stages::aliases(op, &names) {
                     return Ok(Test::Stages(stages));
-                }
-                if field == "biome" {
-                    return Ok(Test::Biomes(op, Box::new(biomes::Filter::new(names))));
                 }
                 Ok(Test::Names(field, op, names))
             }
@@ -694,7 +688,6 @@ impl<'a> Record<'a> {
                     )
                 })
                 .filter_map(crate::blocks::name)
-                .map(short)
         })
     }
 

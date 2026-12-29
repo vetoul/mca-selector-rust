@@ -1,6 +1,6 @@
 //! Numeric biome grids are read once per chunk. Resolve aliases once per filter.
 //! Byte columns use 255 for invalid, while integer grids keep -1 and 255 distinct.
-use super::{Op, Record, get, short};
+use super::{Op, Record, get};
 use crate::legacy::{self, BiomeGrid};
 use fastnbt::Value;
 use std::{collections::HashSet, sync::OnceLock};
@@ -132,7 +132,7 @@ impl Filter {
         if let Some(p) = r.palettes {
             return self
                 .palette(p.version)
-                .matches(op, p.biomes.iter().map(|name| short(name.as_str())));
+                .matches(op, p.biomes.iter().map(|name| name.as_str()));
         }
         let version = r
             .root
@@ -184,13 +184,13 @@ fn compare_named(filter: &Filter, version: i64, actual: &[&str]) {
     for op in [Op::Eq, Op::Ne, Op::All, Op::None, Op::Any] {
         let expected = op.names(
             &filter.names,
-            |s| legacy::palette_biome(s, version).is_some_and(|n| found.contains(n)),
+            |s| legacy::palette_biome(s, version).is_some_and(|n| found.contains(n.as_ref())),
             || {
                 found.iter().all(|&name| {
                     filter
                         .names
                         .iter()
-                        .any(|s| legacy::palette_biome(s, version) == Some(name))
+                        .any(|s| legacy::palette_biome(s, version).as_deref() == Some(name))
                 })
             },
         );
@@ -206,18 +206,20 @@ fn compare_named(filter: &Filter, version: i64, actual: &[&str]) {
 #[test]
 fn named_biomes_resolve_aliases_per_version_and_keep_literal_paths() {
     let available = [
-        "3",
-        "mountains",
-        "mountain_edge",
+        "minecraft:3",
+        "minecraft:mountains",
+        "minecraft:mountain_edge",
+        "minecraft:windswept_hills",
+        "minecraft:deep_warm_ocean",
+        "minecraft:warm_ocean",
         "windswept_hills",
-        "deep_warm_ocean",
-        "warm_ocean",
         "pack:森林",
     ];
     for names in [
         "3",
         "3,20",
         "3,20,3,minecraft:windswept_hills",
+        "3,windswept_hills",
         "minecraft:3",
         "-1",
         "47,44",
@@ -284,11 +286,12 @@ fn numeric_sets_preserve_signed_ids_aliases_and_incomplete_matches() {
         )));
     }
     for input in [
-        "invalid",
-        "invalid,255",
+        "minecraft:invalid",
+        "minecraft:invalid,255",
         "255",
-        "plains,3,extreme_hills",
-        "plains,invalid,3",
+        "minecraft:plains,3,minecraft:extreme_hills",
+        "minecraft:plains,minecraft:invalid,3",
+        "plains,minecraft:plains",
         "minecraft:plains,mod:snow",
         "unknown,mod:snow",
         "-2,3,256",
@@ -323,7 +326,12 @@ pub(super) fn measure_multiple(grids: &[Value]) {
         (Op::Eq, "lukewarm_ocean,deep_lukewarm_ocean"),
         (Op::None, "plains,3,forest,river"),
     ] {
-        let filter = Filter::new(names.split(',').map(str::to_owned).collect());
+        let filter = Filter::new(
+            names
+                .split(',')
+                .map(|s| super::names::saved_id("biome", s).unwrap())
+                .collect(),
+        );
         let mut times = [vec![], vec![]];
         let mut count = 0;
         for round in 0..=30 {

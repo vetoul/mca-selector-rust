@@ -945,6 +945,53 @@ fn mixed_named_biome_sets_use_each_chunks_version_and_pending_status() -> Result
 }
 
 #[test]
+fn literal_biomes_keep_the_saved_namespace_in_every_projection() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut input = numeric(1).to_vec();
+    input.extend([
+        palette(2837, "plains"),
+        palette(3465, "minecraft:plains"),
+        palette(3465, "other:plains"),
+        nbt!({"DataVersion":3465,"sections":[
+            {"Y":0i8,"biomes":{"palette":["minecraft:plains","plains"]}}
+        ]}),
+        nbt!({"DataVersion":5141,"sections":[
+            {"Y":0i8,"biomes":{"palette":["minecraft:plains"]},
+             "noise_biomes":{"palette":["plains"]}}
+        ],"status":"minecraft:noise_biomes"}),
+    ]);
+    let world = write(tmp.path(), &input)?;
+    for (filter, slots) in [
+        ("Biome contains plains", &[0, 1, 3, 5][..]),
+        ("Biome contains 1", &[0, 1, 3, 5]),
+        (r#"Biome contains "'1'""#, &[0, 1, 3, 5]),
+        (r#"Biome contains "'minecraft:plains'""#, &[0, 1, 3, 5]),
+        (r#"Biome contains "'plains'""#, &[2, 5, 6]),
+        (r#"Biome !contains "'plains'""#, &[0, 1, 3, 4]),
+        (r#"Biome = "'plains'""#, &[2, 6]),
+        (r#"Biome = "plains,'plains'""#, &[5]),
+        (r#"Biome contains "1,'plains'""#, &[5]),
+        (r#"Biome intersects "'plains',other:plains""#, &[2, 4, 5, 6]),
+        (r#"Biome intersects "'plains',1""#, &[0, 1, 2, 3, 5, 6]),
+    ] {
+        let mut wanted = Selection::default();
+        for &slot in slots {
+            wanted.set(slot, 0, true);
+        }
+        for suffix in [
+            "",
+            " AND #TileEntities = 0",
+            " AND Palette !contains dirt",
+            r#" AND Custom = "return true""#,
+        ] {
+            let text = format!("({filter}){suffix}");
+            assert_eq!(Query::parse(&text)?.run(&world, None)?, wanted, "{text}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn qualified_numeric_biome_paths_do_not_select_unrelated_terrain() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let mut input = numeric(3).to_vec();
