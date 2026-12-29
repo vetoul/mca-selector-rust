@@ -1890,6 +1890,47 @@ fn legacy_pots_resolve_tile_contents_before_stale_metadata_at_negative_coordinat
 }
 
 #[test]
+fn numeric_colors_and_floor_rotation_only_change_their_saved_tags() -> Result<()> {
+    use fastnbt::{ByteArray, IntArray};
+
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("source");
+    let dst = tmp.path().join("edited");
+    let chunk = |base: i16, color: i32, rotation: i64| {
+        let mut blocks = vec![1; 4096];
+        blocks[..4].copy_from_slice(&[-80, 26, 26, -112]);
+        let mut bits = vec![0; 2048];
+        bits[..2].copy_from_slice(&[0x33, 0x1b]);
+        nbt!({"DataVersion":1343,"Level":{"xPos":-1,"zPos":0,"LightPopulated":1i8,
+            "Sections":[{"Y":3i8,"Blocks":ByteArray::new(blocks),"Data":ByteArray::new(bits),
+                "BlockLight":ByteArray::new(vec![0x33;2048])}],
+            "HeightMap":IntArray::new(vec![64;256]),
+            "TileEntities":[
+                {"id":"minecraft:banner","x":-16,"y":48,"z":0,"Base":base},
+                {"id":"minecraft:bed","x":-15,"y":48,"z":0,"color":color},
+                {"id":"minecraft:bed","x":-14,"y":48,"z":0,"color":color},
+                {"id":"minecraft:skull","x":-13,"y":48,"z":0,"SkullType":3i8,"Rot":rotation}
+            ],
+            "TileTicks":[
+                {"i":"minecraft:standing_banner","x":-16,"y":48,"z":0,"p":1,"t":8},
+                {"i":"minecraft:bed","x":-14,"y":48,"z":0,"p":1,"t":8},
+                {"i":"minecraft:skull","x":-13,"y":48,"z":0,"p":1,"t":8}
+            ]
+        }})
+    };
+    let original = chunk(1, 14, 3);
+    store(&src, "region", original.clone())?;
+    let fields = concat!(
+        r#"ReplaceBlocks="red_banner=blue_banner,red_bed=white_bed,"#,
+        r#"player_head={Name:player_head,Properties:{rotation:'7'}}""#
+    );
+    edit(&src, &dst, fields)?;
+    assert_eq!(read(&dst, "region")?, chunk(4, 0, 7));
+    assert_eq!(read(&src, "region")?, original);
+    Ok(())
+}
+
+#[test]
 fn legacy_skulls_filter_by_type_and_keep_owner_on_remount() -> Result<()> {
     use fastnbt::ByteArray;
     use mca_selector::{

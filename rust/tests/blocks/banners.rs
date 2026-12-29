@@ -22,7 +22,7 @@ fn numeric_banners_keep_custom_fields_and_create_new_records() -> Result<()> {
         let original = nbt!({"DataVersion":version,"Level":{"xPos":-1,"zPos":0,
             "Sections":[{"Y":1i8,"Blocks":ByteArray::new(ids),"Data":ByteArray::new(data)}],
             "TileEntities":[banner(-16,1i16),banner(-15,4i16)],
-            "TileTicks":[{"x":-16,"y":16,"z":0},{"x":-13,"y":16,"z":0}]
+            "TileTicks":[{"x":-16,"y":16,"z":0},{"x":-15,"y":16,"z":0},{"x":-13,"y":16,"z":0}]
         }});
         store(&src, "region", original.clone())?;
         let world = World::open(&src)?;
@@ -70,7 +70,11 @@ fn numeric_banners_keep_custom_fields_and_create_new_records() -> Result<()> {
                 nbt!({"id":id,"x":-14,"y":16,"z":0,"Base":1})
             ]
         );
-        assert_eq!(list(level, "TileTicks"), [nbt!({"x":-13,"y":16,"z":0})]);
+        // Recoloring keeps the tick. Changing mounts replaces the numeric block.
+        assert_eq!(
+            list(level, "TileTicks"),
+            [nbt!({"x":-16,"y":16,"z":0}), nbt!({"x":-13,"y":16,"z":0})]
+        );
         assert_eq!(read(&src, "region")?, original);
     }
     Ok(())

@@ -47,6 +47,10 @@ def generate():
             del record["color"]
         level = nbt.Compound(xPos=nbt.Int(x), zPos=nbt.Int(z), Sections=nbt.List([section]),
                              TileEntities=nbt.List([record]), HeightMap=nbt.IntArray([64] * 256))
+        level["LightPopulated"] = nbt.Byte(1)
+        level["TileTicks"] = nbt.List([nbt.Compound(
+            x=record["x"], y=record["y"], z=record["z"], i=nbt.String("minecraft:bed"),
+            t=nbt.Int(8), p=nbt.Int(1))])
         buf = io.BytesIO()
         nbt.File({"DataVersion": nbt.Int(version), "Level": level}).write(buf)
         packed = fixture(buf.getvalue(), x, z)
@@ -91,10 +95,9 @@ def verify(args, root):
                 continue
             before = parse(old[2])["Level"]
             after = parse(new[2])["Level"]
-            assert canonical(before["Sections"]) == canonical(after["Sections"]), slot
             tile, = before["TileEntities"]
             tile["color"] = type(tile["color"])(15 - int(tile["color"]))
-            assert canonical(before["TileEntities"]) == canonical(after["TileEntities"]), slot
+            assert canonical(before) == canonical(after), slot
         assert seen == set(range(580))
     assert original == (src / REGION).read_bytes()
     print("Verified 512 bed halves, 68 controls and a one-sided selection at a chunk border")

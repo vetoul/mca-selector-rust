@@ -939,9 +939,10 @@ impl Replacements {
             } else if let Some(kind) = variant {
                 if let Some(index) = kind.kept_index(stored) {
                     work.update_tiles.push((index, kind));
-                    if matches!(kind, Variant::Pot(_)) {
-                        // Replanting does not replace the block. Clear stale
-                        // metadata without removing ticks or invalidating light.
+                    if next == state || matches!(kind, Variant::Pot(_)) {
+                        // A color or floor rotation only changes the record.
+                        // Replanting can also clear stale pot metadata. Neither
+                        // needs section cleanup, relighting or tick removal.
                         if next != state {
                             write(i, next, Outcome::Settings);
                         }

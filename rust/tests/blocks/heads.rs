@@ -61,7 +61,7 @@ fn explicit_orientations_preserve_skins_drop_flags_and_unchanged_ticks() -> Resu
     );
     assert_eq!(
         list(level, "TileTicks"),
-        [nbt!({"x":-13,"y":16,"z":0}), nbt!({"x":-10,"y":16,"z":0})]
+        list(get(&original, "Level").unwrap(), "TileTicks")
     );
     assert_eq!(read(&src, "region")?, original);
     let repeat = temp.path().join("repeat");

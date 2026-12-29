@@ -155,7 +155,13 @@ impl Variant {
         match self {
             Self::Head(head) => {
                 if let Some(rotation) = head.rotation() {
-                    tags.insert("Rot".into(), Value::Byte(rotation));
+                    if let Some(tag) = tags.get_mut("Rot")
+                        && integer(tag).is_some()
+                    {
+                        set_number(tag, rotation as u8);
+                    } else {
+                        tags.insert("Rot".into(), Value::Byte(rotation));
+                    }
                 }
             }
             Self::Banner(b) => b.recolor(tags),
@@ -165,7 +171,7 @@ impl Variant {
     }
 }
 
-// Colors, pot items and their damage values all fit a signed byte.
+// Colors, rotations, pot items and their damage values all fit a signed byte.
 fn set_number(tag: &mut Value, number: u8) {
     match tag {
         Value::Byte(v) => *v = number as i8,

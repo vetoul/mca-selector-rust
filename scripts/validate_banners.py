@@ -60,6 +60,11 @@ def generate(cases):
         tiles = nbt.List[nbt.Compound]([] if i == len(rows) - 1 else [record])
         level = nbt.Compound(xPos=nbt.Int(x), zPos=nbt.Int(z), Sections=nbt.List([section]),
                              TileEntities=tiles, HeightMap=nbt.IntArray([64] * 256))
+        tick_id = "minecraft:standing_banner" if block == 176 else "minecraft:wall_banner"
+        level["LightPopulated"] = nbt.Byte(1)
+        level["TileTicks"] = nbt.List([nbt.Compound(
+            x=record["x"], y=record["y"], z=record["z"], i=nbt.String(tick_id),
+            t=nbt.Int(8), p=nbt.Int(1))])
         buf = io.BytesIO()
         nbt.File({"Level": level, "DataVersion": nbt.Int(version)}).write(buf)
         chunk = fixture(buf.getvalue(), x, z)
@@ -113,11 +118,11 @@ def verify(args, root):
             continue
         _, base, block, meta, name = valid[i]
         before, after, changed = (parse(item[2])["Level"] for item in (old, new, turned))
-        assert canonical(before["Sections"]) == canonical(after["Sections"]), i
+        assert not changed.get("TileTicks"), i
         assert canonical(before["TileEntities"]) == canonical(changed["TileEntities"]), i
         tile, = before["TileEntities"]
         tile["Base"] = type(tile["Base"])((base + 1) % 16)
-        assert canonical(before["TileEntities"]) == canonical(after["TileEntities"]), i
+        assert canonical(before) == canonical(after), i
         section, = before["Sections"]
         section["Blocks"] = section["Blocks"].copy()
         section["Data"] = section["Data"].copy()

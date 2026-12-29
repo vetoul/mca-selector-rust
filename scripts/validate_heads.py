@@ -61,6 +61,12 @@ def source_world(test):
         tiles = nbt.List[nbt.Compound]([] if name == "missing" else [entity])
         level = nbt.Compound(xPos=nbt.Int(x), zPos=nbt.Int(z), Sections=nbt.List([section]),
                              TileEntities=tiles, HeightMap=nbt.IntArray([64] * 256))
+        if "_wall_" not in name:
+            entity["Rot"] = (nbt.Byte, nbt.Short, nbt.Int, nbt.Long)[(i // 2) % 4](i % 16)
+            level["LightPopulated"] = nbt.Byte(1)
+            level["TileTicks"] = nbt.List([nbt.Compound(
+                x=entity["x"], y=entity["y"], z=entity["z"], i=nbt.String("minecraft:skull"),
+                t=nbt.Int(8), p=nbt.Int(1))])
         buf = io.BytesIO()
         nbt.File({"Level": level, "DataVersion": nbt.Int(version)}).write(buf)
         record = fixture(buf.getvalue(), x, z)
@@ -105,7 +111,7 @@ def orientations(exe, root, test, original):
             else:
                 entity, = level["TileEntities"]
                 unchanged = entity["Rot"] == turn
-                entity["Rot"] = nbt.Byte(turn)
+                entity["Rot"] = type(entity["Rot"])(turn)
             if unchanged:
                 assert old == new, (i, turn)
             else:
@@ -169,6 +175,7 @@ def verify(args, root):
             assert old == turned, i
         entity.pop("Owner", None)
         entity["SkullType"] = nbt.Byte((kind + 1) % 6)
+        entity["Rot"] = nbt.Byte(entity["Rot"])  # a different type creates a new record
         assert canonical(before["TileEntities"]) == canonical(after["TileEntities"]), i
     print("Verified 144 type changes, 24 owner-preserving turns, extended IDs and unknown records")
     bad = subprocess.run(edit("skull=air,player_head=stone", "bad"), timeout=60, capture_output=True)
