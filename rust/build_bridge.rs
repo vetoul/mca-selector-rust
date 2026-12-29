@@ -4,17 +4,15 @@ use sha2::{Digest, Sha256};
 use std::{env, fmt::Write, fs, path::PathBuf, process::Command};
 
 const REFERENCE: &str = "8e35eaa6a5119ce711b53530c22aaac531332e8fdffda2357d16eb6f52327267";
-const CLASSES: [&str; 4] = [
-    "McaSelectorBridge.class",
-    "McaSelectorColors.class",
-    "McaSelectorPath.class",
-    "McaSelectorScriptLoader.class",
-];
+#[path = "src/bridge_files.rs"]
+mod files;
 
 pub fn prepare() {
     println!("cargo:rustc-check-cfg=cfg(precompiled_groovy)");
     println!("cargo:rerun-if-changed=build_bridge.rs");
     println!("cargo:rerun-if-changed=src/bridge.groovy");
+    println!("cargo:rerun-if-changed=src/bridge_files.rs");
+    println!("cargo:rerun-if-changed=src/web_color.groovy");
     println!("cargo:rerun-if-changed=src/bridge_loader.groovy");
     println!("cargo:rerun-if-env-changed=MCA_SELECTOR_BRIDGE_JAR");
     let Some(path) = env::var_os("MCA_SELECTOR_BRIDGE_JAR").map(PathBuf::from) else {
@@ -38,11 +36,7 @@ pub fn prepare() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let work = tempfile::tempdir_in(&out).expect("create Groovy compilation directory");
     fs::write(work.path().join("reference.jar"), reference).unwrap();
-    fs::write(
-        work.path().join("bridge.groovy"),
-        include_bytes!("src/bridge.groovy"),
-    )
-    .unwrap();
+    fs::write(work.path().join("bridge.groovy"), files::SOURCE).unwrap();
     let classes = work.path().join("classes");
     fs::create_dir(&classes).unwrap();
     let java = env::var_os("JAVA_HOME")
@@ -63,8 +57,11 @@ pub fn prepare() {
     assert!(status.success(), "Groovy adapter compilation failed");
     // Catch accidental closure classes and incompatible bytecode before
     // embedding the worker and its helpers.
-    assert_eq!(fs::read_dir(&classes).unwrap().count(), CLASSES.len());
-    for class in CLASSES {
+    assert_eq!(
+        fs::read_dir(&classes).unwrap().count(),
+        files::CLASS_FILES.len()
+    );
+    for class in files::CLASS_FILES {
         let bytes = fs::read(classes.join(class)).unwrap();
         assert!(bytes.starts_with(&[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 65]));
         fs::write(out.join(class), bytes).unwrap();

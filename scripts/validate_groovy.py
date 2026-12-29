@@ -891,6 +891,21 @@ assert Color.BLACK.toInt() == (int)0xff000000L
 assert Color.DARK_GRAY.toInt() == (int)0xffa9a9a9L
 assert Color.TRANSPARENT.toInt() == 0
 assert Color.BLACK.is(Color.@BLACK)
+def hex = "369c"
+assert new Color("#${hex}").toInt() == (int)0xcc336699L
+assert new Color('0X336699CC').toString() == '0x336699cc'
+assert new Color('DarkGrey') == Color.DARK_GRAY
+assert new Color('transparent') == Color.TRANSPARENT
+assert new Color('rgb(-1,110%,0)').toString() == '0x00ff00ff'
+assert new Color('rgba(21,11,7,0.55)').toString() == '0x150b078c'
+assert new Color('hsl(120,50%,50%)').toString() == '0x408040ff'
+assert new Color('hsla(360,100%,50%,.5)').toString() == '0x80000080'
+for (invalid in ['#ffeez0', 'unknown', 'rgb(1,2,3,4)', 'rgba(1,2,3)', 'hsl(0,1,1)']) {
+    try {
+        new Color(invalid)
+        assert false : invalid
+    } catch (IllegalArgumentException expected) {}
+}
 try {
     Color.NO_SUCH_COLOR
     assert false
@@ -922,7 +937,8 @@ get = { ChunkData data ->
     File bridge = new File(resource.toURI())
     assert bridge.parentFile.name.startsWith("mca-bridge-")
     assert bridge.parentFile.list().toList().sort() == [
-        bridge.name, 'McaSelectorColors.class', 'McaSelectorPath.class', 'McaSelectorScriptLoader.class']
+        bridge.name, 'McaSelectorColors.class', 'McaSelectorPath.class', 'McaSelectorScriptLoader.class',
+        'McaSelectorWebColor.class']
     return 7
 }
 """, encoding="utf-8")
@@ -937,6 +953,7 @@ get = { ChunkData data ->
         assert not list(directory.glob("mca-bridge-*")), directory
     print("Verified adapter loading, script thread, startup settings, class path fallback and cleanup", flush=True)
     print("Verified all three Color constants, missing names and read-only properties", flush=True)
+    print("Verified web color literals, interpolation, named colors and invalid arguments", flush=True)
 
 
 def desktop_history(root):

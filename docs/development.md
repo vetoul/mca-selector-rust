@@ -34,7 +34,7 @@ try {
 }
 ```
 
-The build checks the JAR's SHA-256 against `8e35eaa6a5119ce711b53530c22aaac531332e8fdffda2357d16eb6f52327267` before invoking the included Groovy compiler on a private copy. It embeds three Java 21 classes in each executable for the worker, numeric colors and saved Path overlays. The JDK and JAR stay out of the package. The setting only affects compilation. Users still choose and authorize their own local JAR for each operation.
+The build checks the JAR's SHA-256 against `8e35eaa6a5119ce711b53530c22aaac531332e8fdffda2357d16eb6f52327267` before invoking the included Groovy compiler on a private copy. It embeds five Java 21 classes in each executable for the worker, script loader, color dispatch, web color parser and saved Path overlays. The JDK and JAR stay out of the package. The setting only affects compilation. Users still choose and authorize their own local JAR for each operation.
 
 Packaging and ordinary builds use `rust/src/bridge_loader.groovy` to compile the built-in adapter. Only the small loader goes on the command line. Precompilation reads the adapter from the private build directory. At runtime, a source build sends the built-in adapter through a pipe, keeping Windows command lines short. The Rust worker sends the approved script only after the startup handshake.
 

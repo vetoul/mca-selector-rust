@@ -49,6 +49,10 @@ The desktop uses [GPUI 0.3.0](https://github.com/zed-industries/gpui/tree/531fd5
 
 GPUI uses the published [AccessKit](https://github.com/AccessKit/accesskit/tree/c88605b96d04431f9c3c792464a0f2f253480e94) crates for Windows accessibility. The package includes AccessKit’s MIT and Apache 2.0 licenses and Chromium notice in `THIRD-PARTY.txt`.
 
+## Web colors
+
+The headless Groovy adapter uses the named color values from [svgtypes 0.16.2](https://docs.rs/crate/svgtypes/0.16.2/source/src/colors.rs), copyright 2021 the SVG Types Authors. The table was reformatted for Groovy with the alpha channel last. The project offers Apache 2.0 or MIT terms. The Windows package includes both license texts in `THIRD-PARTY.txt`.
+
 ## Clipboard and licenses
 
 Windows clipboard access uses [clipboard-win](https://github.com/DoumanAsh/clipboard-win/tree/a71229f8eab05000491982a0e6b4b3e66b3e0c6c) under the [Boost Software License](../licenses/BSL-1.0.txt). See the [Querz](../licenses/mca-selector.txt) and [Conic](../licenses/conic-worldmap.txt) MIT notices. The package includes third-party dependency notices.

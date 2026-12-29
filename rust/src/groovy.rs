@@ -409,12 +409,9 @@ impl Interrupt {
 
 // Both launch modes run the same adapter. A normal build lets Groovy
 // compile it in the JVM. Release builders can embed the Java 21 classes.
-const CLASS_FILES: [&str; 4] = [
-    "McaSelectorBridge.class",
-    "McaSelectorColors.class",
-    "McaSelectorPath.class",
-    "McaSelectorScriptLoader.class",
-];
+#[path = "bridge_files.rs"]
+mod files;
+use files::CLASS_FILES;
 type Classes = [&'static [u8]; CLASS_FILES.len()];
 #[cfg(precompiled_groovy)]
 const BRIDGE: Option<Classes> = Some([
@@ -422,6 +419,7 @@ const BRIDGE: Option<Classes> = Some([
     include_bytes!(concat!(env!("OUT_DIR"), "/McaSelectorColors.class")),
     include_bytes!(concat!(env!("OUT_DIR"), "/McaSelectorPath.class")),
     include_bytes!(concat!(env!("OUT_DIR"), "/McaSelectorScriptLoader.class")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/McaSelectorWebColor.class")),
 ]);
 #[cfg(not(precompiled_groovy))]
 const BRIDGE: Option<Classes> = None;
@@ -740,7 +738,7 @@ impl Worker {
         // A source launch only needs the small loader there. Send the fixed
         // adapter now, keeping all user data behind the process handshake.
         if worker.adapter.is_none() {
-            worker.text(include_str!("bridge.groovy"))?;
+            worker.text(files::SOURCE)?;
             worker.tx.flush()?;
         }
         let pid = worker.word().context("Start Groovy bridge")?;
@@ -1442,7 +1440,7 @@ mod tests {
                 include_str!("bridge_loader.groovy"),
             ]
         );
-        let classes = BRIDGE.unwrap_or([b"worker", b"colors", b"path", b"loader"]);
+        let classes = BRIDGE.unwrap_or([b"worker", b"colors", b"path", b"loader", b"web"]);
         let mut one = Command::new("java");
         let mut two = Command::new("java");
         let first = adapter(&mut one, jar, Some(classes)).unwrap();

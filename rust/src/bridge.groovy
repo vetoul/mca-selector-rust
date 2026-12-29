@@ -529,6 +529,7 @@ final class McaSelectorScriptLoader extends GroovyClassLoader {
 // Groovy inspects every constructor on the first dynamic call to Color,
 // even for toInt(). One overload references JavaFX. Resolve just the
 // public numeric signatures and constants, leaving color math in the JAR.
+// Web literals use the same numeric constructor after parsing.
 // The metaclass is local to one headless worker. With JavaFX present,
 // scripts use Groovy's ordinary dispatch.
 @CompileStatic
@@ -611,7 +612,11 @@ final class McaSelectorColors extends DelegatingMetaClass {
     @Override
     Object invokeConstructor(Object[] args) {
         MetaClassHelper.unwrap(args)
-        if (args.length != 4) throw new IllegalArgumentException('Use four RGBA components or enable JavaFX')
+        if (args.length == 1 && (args[0] instanceof String || args[0] instanceof GString)) {
+            double[] channels = McaSelectorWebColor.parse(args[0].toString())
+            return RGBA.invokeWithArguments(channels[0], channels[1], channels[2], channels[3])
+        }
+        if (args.length != 4) throw new IllegalArgumentException('Expected a web color or four RGBA components')
         for (int n = 0; n < 4; n++) {
             if (!(args[n] instanceof Number)) throw new IllegalArgumentException('Expected RGBA components')
             args[n] = ((Number) args[n]).doubleValue()

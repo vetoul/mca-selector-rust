@@ -206,7 +206,9 @@ The grid methods report the two switches in **View → Map** even when zoomed ou
 
 Dynamic Groovy scripts can read the desktop colors without JavaFX. For example, `ConfigProvider.GLOBAL.getChunkSelectionColor().toInt()` returns a signed Java integer with bytes in ARGB order. The same color’s `toString()` returns `0xRRGGBBAA`. The adapter uses the JAR’s four-number `Color` constructor, `setAlphaPercent`, `shade` and `blend`. It also exposes the JAR’s read-only `Color.BLACK`, `Color.DARK_GRAY` and `Color.TRANSPARENT` constants. The CLI keeps the JAR’s default colors.
 
-For JavaFX objects, web color strings, Java translations, statically compiled color calls and scripts that inspect the full `Color` class, [enable JavaFX graphics](testing.md#images-and-scripts). The editor does not install extra modules.
+Dynamic scripts also accept web colors such as `new Color("#369c")`, `new Color("DarkGrey")` and `new Color("rgba(51,102,153,0.8)")`. The headless worker supports the JavaFX 21 names, three-, four-, six- and eight-digit hexadecimal colors, and the `rgb`, `rgba`, `hsl` and `hsla` forms. Alpha comes last in hexadecimal strings. As in JavaFX, `hsl` uses brightness for its third channel.
+
+For JavaFX objects, Java translations, statically compiled color calls and scripts that inspect the full `Color` class, [enable JavaFX graphics](testing.md#images-and-scripts). When JavaFX is available, the worker uses the original constructor. The editor does not install extra modules.
 
 The native Slate background maps to Java’s `BLACK`. Turning off low-detail terrain sets the Java threshold to 64, beyond Java 2.9’s largest tile zoom of 32.
 
