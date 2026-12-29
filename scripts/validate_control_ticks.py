@@ -19,12 +19,14 @@ from validate_vanilla import classpath, run_client
 WORLD = Path("simulations/run")
 DIMENSION = WORLD / "dimensions/minecraft/overworld"
 SITE_CHUNKS = (-1, 0, 32)
-BUTTONS = ("stone_button={Name:oak_button,Properties:{face:wall,facing:east,powered:'true'}},"
-           "oak_button={Name:stone_button,Properties:{face:wall,facing:west,powered:'true'}}")
-FENCES = {
-    "explicit": "oak_fence={Name:spruce_fence,Properties:{waterlogged:'true',"
-                "north:'false',south:'false',east:'false',west:'false'}}",
-    "partial": "oak_fence={Name:spruce_fence,Properties:{north:'false'}}",
+EDITS = {
+    "explicit": ("stone_button={Name:oak_button,Properties:{face:wall,facing:east,powered:'true'}},"
+                 "oak_button={Name:stone_button,Properties:{face:wall,facing:west,powered:'true'}},"
+                 "oak_fence={Name:spruce_fence,Properties:{waterlogged:'true',"
+                 "north:'false',south:'false',east:'false',west:'false'}}"),
+    "partial": ("stone_button={Name:oak_button,Properties:{facing:east}},"
+                "oak_button={Name:stone_button,Properties:{facing:west}},"
+                "oak_fence={Name:spruce_fence,Properties:{north:'false'}}"),
 }
 
 
@@ -76,7 +78,7 @@ def pending_updates(path):
     chunk = parse(raw)
     ticks = chunk["block_ticks"]
     result = {(int(t["x"]), int(t["y"]), int(t["z"])): t for t in ticks}
-    assert len(result) == len(ticks) == 3
+    assert len(result) == len(ticks) == 3, (path, list(result))
     return [result[x, 80, 3] for x in (3, 8, 13)], chunk["fluid_ticks"]
 
 
@@ -97,9 +99,9 @@ def check(exe, command, root):
     shutil.copyfile(capture, src / REGION)
     # Only the two swapped block IDs should change in the saved queue.
     ticks[0]["i"], ticks[1]["i"] = ticks[1]["i"], ticks[0]["i"]
-    for label, fence in FENCES.items():
+    for label, edits in EDITS.items():
         dst = root / label
-        run(exe, "-m", "change", "-w", src, "-o", dst, "--fields", f'ReplaceBlocks="{BUTTONS},{fence}"')
+        run(exe, "-m", "change", "-w", src, "-o", dst, "--fields", f'ReplaceBlocks="{edits}"')
         assert (src / REGION).read_bytes() == capture.read_bytes() == original
         updated, fluids = pending_updates(dst / REGION)
         assert canonical(updated) == canonical(ticks)
@@ -108,7 +110,7 @@ def check(exe, command, root):
         simulate(command, root / f"replay-{label}", "edited", dst / REGION, delays)
     print(f"Minecraft 26.4.1 released all three buttons at {delays} ticks before and after editing, "
           "with lamps switching off four ticks later. Water flowed on tick 5 in the original, "
-          "explicit and partial fence cases.")
+          "explicit and partial button and fence edits.")
 
 
 def world_records(world):

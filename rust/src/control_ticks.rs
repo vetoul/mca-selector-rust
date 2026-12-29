@@ -124,9 +124,11 @@ fn stays_active(from: &str, props: Option<&Value>, rule: &Target) -> bool {
         return false;
     }
     let edits = rule.state.props.as_ref();
-    // A detector still has to recheck the cart after a track or fluid edit.
-    if matches!(rule.edit, super::PropertyEdit::Rail { .. })
-        && edits.and_then(|p| get(p, "powered")).is_none()
+    // A partial mount, connection or rail edit inherits the old signal.
+    // A complete replacement must supply its own signal. In particular,
+    // a weighted plate uses "power" and an explicit zero cancels its tick.
+    if rule.merges_properties()
+        && edits.is_some_and(|p| get(p, "powered").is_none() && get(p, "power").is_none())
     {
         return true;
     }

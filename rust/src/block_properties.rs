@@ -21,7 +21,7 @@ pub(super) const TRACKS: [&str; 10] = [
 ];
 pub(super) const STRAIGHT_TRACKS: &[&str] = TRACKS.split_at(6).0;
 const HORIZONTAL: &[&str] = &["north", "south", "east", "west"];
-const ROTATIONS: &[&str] = &[
+const ZERO_TO_FIFTEEN: &[&str] = &[
     "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
 ];
 
@@ -88,10 +88,13 @@ impl PropertyEdit {
                 });
             }
         }
-        if matches!(change, BlockChange::Same | BlockChange::Material)
-            && let Some(edit) = Self::building(to, edits)?
-        {
-            return Ok(edit);
+        if matches!(change, BlockChange::Same | BlockChange::Material) {
+            if let Some(edit) = Self::controls(to, edits)? {
+                return Ok(edit);
+            }
+            if let Some(edit) = Self::building(to, edits)? {
+                return Ok(edit);
+            }
         }
         // Only compatible vanilla pairs share placement. A changed sign
         // mount converts its direction before applying the requested edits.
@@ -169,12 +172,12 @@ impl PropertyEdit {
                 ),
                 Some((Family::Sign, false)) => (
                     Self::Waterloggable,
-                    &[("rotation", ROTATIONS), ("waterlogged", FLAG)],
+                    &[("rotation", ZERO_TO_FIFTEEN), ("waterlogged", FLAG)],
                 ),
                 Some((Family::HangingSign, false)) => (
                     Self::Waterloggable,
                     &[
-                        ("rotation", ROTATIONS),
+                        ("rotation", ZERO_TO_FIFTEEN),
                         ("attached", FLAG),
                         ("waterlogged", FLAG),
                     ],
@@ -236,9 +239,45 @@ impl PropertyEdit {
         Ok(())
     }
 
-    // A Material transition already requires matching vanilla suffixes.
-    // Same-name rules can also name mods, so verify registry membership
-    // before assigning a layout even when no material changes.
+    // A material change already requires compatible vanilla blocks. A
+    // same-name rule may refer to a mod with unrelated properties.
+    fn controls(to: &str, edits: &Tags) -> Result<Option<Self>> {
+        let schema: &[(&str, &[&str])] = if to.ends_with("_button") || to == "minecraft:lever" {
+            &[
+                ("face", &["wall", "floor", "ceiling"]),
+                ("facing", HORIZONTAL),
+                ("powered", FLAG),
+            ]
+        } else if to == "minecraft:tripwire_hook" {
+            &[
+                ("facing", HORIZONTAL),
+                ("attached", FLAG),
+                ("powered", FLAG),
+            ]
+        } else if to == "minecraft:tripwire" {
+            &[
+                ("attached", FLAG),
+                ("disarmed", FLAG),
+                ("powered", FLAG),
+                ("north", FLAG),
+                ("south", FLAG),
+                ("east", FLAG),
+                ("west", FLAG),
+            ]
+        } else if to.ends_with("_weighted_pressure_plate") {
+            &[("power", ZERO_TO_FIFTEEN)]
+        } else if to.ends_with("_pressure_plate") {
+            &[("powered", FLAG)]
+        } else {
+            return Ok(None);
+        };
+        if !crate::heights::known_block(to) {
+            return Ok(None);
+        }
+        Self::validate(to, edits, schema)?;
+        Ok(Some(Self::Simple))
+    }
+
     fn building(to: &str, edits: &Tags) -> Result<Option<Self>> {
         let mut kind = Self::Waterloggable;
         const HALF: &[&str] = &["bottom", "top"];
@@ -407,6 +446,10 @@ impl PropertyEdit {
 #[cfg(test)]
 #[path = "sign_properties_tests.rs"]
 mod sign_tests;
+
+#[cfg(test)]
+#[path = "control_properties_tests.rs"]
+mod control_tests;
 
 #[cfg(test)]
 #[path = "rail_properties_tests.rs"]
