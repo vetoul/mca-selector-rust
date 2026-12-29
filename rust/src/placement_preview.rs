@@ -50,6 +50,20 @@ pub(super) struct Preview {
 }
 
 impl Studio {
+    pub(super) fn nudge_placement(&mut self, dx: i32, dz: i32) {
+        let Some((x, z)) = self.tools.offset else {
+            return;
+        };
+        let next = (x.saturating_add(dx), z.saturating_add(dz));
+        // A held drag measures from its grab point. Move that point by the
+        // applied delta so the next mouse move keeps the keyboard adjustment.
+        if let Some((a, b)) = &mut self.grab {
+            *a += i64::from(x) - i64::from(next.0);
+            *b += i64::from(z) - i64::from(next.1);
+        }
+        self.tools.offset = Some(next);
+    }
+
     pub(super) fn refresh_placement(&mut self) {
         if self.placement.as_ref().is_some_and(|p| p.result.is_none()) {
             return;
@@ -89,6 +103,71 @@ impl Studio {
     pub(super) fn can_import(&self) -> bool {
         matches!(self.placement_counts(), Some(Ok(n)) if n.affected(self.tools.overwrite) > 0)
     }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn placement_takes_over_unfinished_map_gestures(cx: &mut gpui::TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = tmp.path().join("world");
+    mca_selector::fixture::generate(&folder, 1, false).unwrap();
+    let world = Arc::new(World::open(&folder).unwrap());
+    let mut source = Selection::default();
+    source.set(16, 16, true);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut s = Studio::empty(None, window, cx);
+        s.tools.clipboard = Some(jobs::Clipboard::copy(world.clone(), &source).unwrap());
+        s.world = Some(world);
+        s.pending.insert((s.epoch, Region(0, 0)));
+        s.camera.x = 16.5;
+        s.camera.z = 16.5;
+        s.camera.scale = 12.;
+        s
+    });
+    let a = view.read_with(cx, |s, _| s.bounds.get().center());
+    let b = a + point(px(36.), px(-12.));
+    let left = MouseButton::Left;
+    for brush in [false, true] {
+        let modifiers = Modifiers {
+            shift: brush,
+            ..Default::default()
+        };
+        cx.simulate_mouse_down(a, left, modifiers);
+        cx.simulate_mouse_move(b, left, modifiers);
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.stroke.is_some(), brush);
+            assert_eq!(s.drag.is_some(), !brush);
+        });
+        cx.simulate_keystrokes("ctrl-v");
+        cx.simulate_mouse_up(b, left, Default::default());
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.tools.offset, Some((0, 0)));
+            assert_eq!(s.count, 0);
+            assert!(s.undo.is_empty());
+        });
+        cx.simulate_keystrokes("b");
+        cx.simulate_mouse_down(a, left, modifiers);
+        cx.simulate_mouse_move(b, left, modifiers);
+        view.update(cx, |s, _| {
+            assert_eq!(s.tools.offset, Some((3, -1)));
+            assert!(s.grab.is_some());
+            assert!(!s.extend_pointer(s.hover.unwrap()));
+        });
+        cx.simulate_keystrokes("right down");
+        cx.simulate_mouse_move(a, left, modifiers);
+        cx.simulate_mouse_up(a, left, modifiers);
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.tools.offset, Some((1, 1)));
+            assert!(s.pointer == PointerMode::Select);
+            assert!(s.undo.is_empty());
+        });
+        cx.simulate_keystrokes("escape");
+    }
+    cx.simulate_click(a, Default::default());
+    view.read_with(cx, |s, _| {
+        assert_eq!(s.count, 1);
+        assert_eq!(s.undo.len(), 1);
+    });
 }
 
 #[cfg(all(windows, test))]

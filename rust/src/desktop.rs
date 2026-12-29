@@ -602,7 +602,17 @@ impl Studio {
             self.undo.pop_front();
         }
     }
+    fn cancel_map_gesture(&mut self) {
+        self.drag = None;
+        self.stroke = None;
+        self.grab = None;
+        self.last = None;
+    }
     fn place_at(&mut self, offset: (i32, i32)) {
+        // A folder or clipboard scan can finish between mouse-down and
+        // mouse-up. Never commit an unfinished selection into the import mask.
+        self.cancel_map_gesture();
+        self.navigation = Default::default();
         self.tools.structure_links = None;
         self.pointer = PointerMode::Select;
         self.map.open = false;
@@ -619,7 +629,7 @@ impl Studio {
                 (self.camera.x.floor() as i32).saturating_sub(clip.center.0),
                 (self.camera.z.floor() as i32).saturating_sub(clip.center.1),
             ));
-            self.status = "Drag to position   ·   Ctrl+V to save   ·   Esc to cancel".into();
+            self.status = "Ctrl+V to save   ·   Esc to cancel".into();
         } else {
             self.status = "Copy chunks first with Ctrl+C".into();
             self.error = true;
@@ -720,16 +730,13 @@ impl Studio {
                             self.apply(Arc::default());
                             self.undo.clear();
                             self.redo.clear();
-                            self.stroke = None;
+                            self.cancel_map_gesture();
                             self.tools.offset = None;
                             self.tools.reset_import();
                             self.tools.copy_links = LinkScope::Nearby;
                             self.tools_open = false;
                             self.editing = None;
-                            self.grab = None;
                             self.hover = None;
-                            self.drag = None;
-                            self.last = None;
                             if let Some(path) = csv {
                                 self.load_csv(path, Combine::Replace);
                             }
@@ -739,6 +746,7 @@ impl Studio {
                             self.tools.clipboard = Some(publication.clip);
                             self.tools.reset_import();
                             self.tools.offset = None;
+                            self.grab = None;
                             match publication.item {
                                 Ok((text, metadata)) => {
                                     cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(
@@ -1257,8 +1265,11 @@ impl Studio {
                 }
             }
             Action::Original => {
-                self.tools.offset = Some((0, 0));
-                self.tools.vertical = 0;
+                if let Some(offset) = &mut self.tools.offset {
+                    *offset = (0, 0);
+                    self.tools.vertical = 0;
+                    self.grab = None;
+                }
             }
             Action::CancelPaste => {
                 self.tools.offset = None;
@@ -1285,12 +1296,7 @@ impl Studio {
             Action::LimitPaste => self.tools.limit = !self.tools.limit,
             Action::Overwrite => self.tools.overwrite = !self.tools.overwrite,
             Action::Force => self.tools.force = !self.tools.force,
-            Action::Move(dx, dz) => {
-                if let Some((x, z)) = &mut self.tools.offset {
-                    *x = x.saturating_add(dx);
-                    *z = z.saturating_add(dz);
-                }
-            }
+            Action::Move(dx, dz) => self.nudge_placement(dx, dz),
             Action::Edit(field) => self.edit(field),
             Action::Tag(tool) => self.tag_action(tool),
             Action::Vertical(step) => {
@@ -1358,7 +1364,11 @@ impl Studio {
             Action::View(view) => self.set_view(view),
             Action::Height(step) => self.set_height(step),
             Action::Box => self.pointer = PointerMode::Select,
-            Action::Brush => self.pointer = PointerMode::Brush,
+            Action::Brush => {
+                if self.tools.offset.is_none() {
+                    self.pointer = PointerMode::Brush;
+                }
+            }
             Action::Pan => self.pointer = PointerMode::Pan,
         }
         self.check_groovy_map();
@@ -1434,10 +1444,7 @@ impl Studio {
         let p = viewport::local(e.position, self.bounds.get());
         let cell = self.hit(p);
         if e.pressed_button.is_none() {
-            self.stroke = None;
-            self.grab = None;
-            self.last = None;
-            self.drag = None;
+            self.cancel_map_gesture();
         }
         if let Some((a, b)) = self.last {
             self.camera.x -= (p.0 - a) / self.camera.scale;
@@ -1460,7 +1467,11 @@ impl Studio {
             let delta = |cell: i32, anchor: i64| {
                 (i64::from(cell) - anchor).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
             };
-            self.tools.offset = Some((delta(cell.0, x), delta(cell.1, z)));
+            let next = (delta(cell.0, x), delta(cell.1, z));
+            if self.tools.offset == Some(next) {
+                return false;
+            }
+            self.tools.offset = Some(next);
         } else if let (Some(stroke), Some(world)) = (&mut self.stroke, &self.world) {
             stroke.extend(cell, world);
         } else if let Some(d) = &mut self.drag {
@@ -1542,9 +1553,7 @@ impl Studio {
                     self.builder.as_ref().map(|b| Action::Rules(b.escape()))
                 }
                 "escape" => {
-                    self.stroke = None;
-                    self.drag = None;
-                    self.last = None;
+                    self.cancel_map_gesture();
                     self.tools.offset.map(|_| Action::CancelPaste)
                 }
                 "," | "comma"
@@ -1589,7 +1598,7 @@ impl Studio {
                 "o" if self.world.is_some() && self.map.active => Some(Action::Map(Control::Range)),
                 "pageup" => Some(Action::Height(1)),
                 "pagedown" => Some(Action::Height(-1)),
-                "b" => Some(if self.pointer == PointerMode::Brush {
+                "b" if self.tools.offset.is_none() => Some(if self.pointer == PointerMode::Brush {
                     Action::Box
                 } else {
                     Action::Brush
@@ -1781,7 +1790,13 @@ impl Render for Studio {
                     r.1
                 )
             })
-            .unwrap_or_else(|| tr("Scroll to zoom   ·   Shift-drag to paint").into());
+            .unwrap_or_else(|| {
+                if self.tools.offset.is_some() || self.pointer == PointerMode::Pan {
+                    tr("Scroll to zoom").into()
+                } else {
+                    tr("Scroll to zoom   ·   Shift-drag to paint").into()
+                }
+            });
         let status = if let Some(status) = self.save_status() {
             status
         } else if let Some(scan) = &self.scan {
@@ -1923,16 +1938,22 @@ impl Render for Studio {
             .when(loaded, |top| {
                 top.child(button(
                     cx,
-                    "Select",
+                    if self.tools.offset.is_some() {
+                        "Move preview"
+                    } else {
+                        "Select"
+                    },
                     Action::Box,
                     self.pointer == PointerMode::Select,
                 ))
-                .child(button(
-                    cx,
-                    "Brush",
-                    Action::Brush,
-                    self.pointer == PointerMode::Brush,
-                ))
+                .when(self.tools.offset.is_none(), |top| {
+                    top.child(button(
+                        cx,
+                        "Brush",
+                        Action::Brush,
+                        self.pointer == PointerMode::Brush,
+                    ))
+                })
                 .child(button(
                     cx,
                     "Pan",
@@ -2015,18 +2036,21 @@ impl Render for Studio {
                 |bar| bar.child(button(cx, "Cancel  ·  Esc", Action::CancelJob, false)),
             )
             .when(loaded && !self.error, |d| {
-                d.child(div().child(info)).child(
-                    div().ml_4().text_color(rgb(ACCENT)).child(tr(
-                        if self
-                            .camera
-                            .selection_region_mode(self.drag, self.stroke.as_ref())
-                        {
-                            "Region mode"
-                        } else {
-                            "Chunk mode"
-                        },
-                    )),
-                )
+                let mode = div().ml_4().flex_none().whitespace_nowrap();
+                let mode = if let Some((x, z)) = self.tools.offset {
+                    mode.text_color(rgb(0xffce77))
+                        .child(format!("{}   X {x:+}   Z {z:+}", tr("Offset")))
+                } else {
+                    let regions = self
+                        .camera
+                        .selection_region_mode(self.drag, self.stroke.as_ref());
+                    mode.text_color(rgb(ACCENT)).child(tr(if regions {
+                        "Region mode"
+                    } else {
+                        "Chunk mode"
+                    }))
+                };
+                d.child(div().min_w_0().truncate().child(info)).child(mode)
             })
             .child(self.help_button(cx));
         div()

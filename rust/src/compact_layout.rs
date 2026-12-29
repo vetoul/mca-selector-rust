@@ -501,7 +501,15 @@ fn import_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathB
             let map = studio.read(cx).bounds.get();
             let warning = tools_panel::COMMAND_WARNING;
             ensure!(
-                !tr(warning).is_empty() && (tr(warning) == warning) == (index == 0),
+                tr("Move preview") != tr("Pan")
+                    && [
+                        warning,
+                        "Move preview",
+                        "Scroll to zoom",
+                        "Ctrl+V to save   ·   Esc to cancel"
+                    ]
+                    .iter()
+                    .all(|&key| !tr(key).is_empty() && (tr(key) == key) == (index == 0)),
                 "{}",
                 lang.code
             );
@@ -515,12 +523,22 @@ fn import_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathB
                 (Action::DistantImportLinks, Some((1, 1, 2)), Some("distant")),
                 (Action::LimitPaste, Some((0, 0, 0)), Some("clipped")),
                 (Action::LimitPaste, Some((1, 1, 2)), None),
+                (Action::Pan, Some((1, 1, 2)), Some("pan")),
+                (Action::Box, Some((1, 1, 2)), None),
                 (Action::Move(32, 0), Some((2, 0, 2)), Some("empty")),
                 (Action::CancelPaste, None, None),
                 (Action::DistantCopyLinks, None, Some("copies")),
                 (Action::DistantCopyLinks, None, None),
             ] {
-                studio.update(cx, |s, cx| s.act(action, window, cx));
+                studio.update(cx, |s, cx| {
+                    s.act(action, window, cx);
+                    if matches!(action, Action::Pan) {
+                        s.key(&key("b"), window, cx);
+                        s.key(&key("right"), window, cx);
+                        assert_eq!(s.tools.offset, Some((2, 0)));
+                        s.key(&key("left"), window, cx);
+                    }
+                });
                 window.draw(cx).clear(cx);
                 scroll.set_offset(point(px(0.), -scroll.max_offset().y));
                 window.draw(cx).clear(cx);
@@ -532,6 +550,7 @@ fn import_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathB
                 );
                 let edge = scroll.bounds().bottom();
                 if let Some((empty, occupied, eligible)) = expected {
+                    ensure!((s.pointer == PointerMode::Pan) == (capture == Some("pan")));
                     let counts = s.placement_counts().unwrap().as_ref().unwrap();
                     ensure!(
                         (counts.empty, counts.occupied) == (empty, occupied),

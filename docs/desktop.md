@@ -253,7 +253,7 @@ Use **Tools → Import folder** to load chunks at their original coordinates. To
 
 In the placement panel, a switch with its knob on the right is on. Click either the label or the switch to change it. Only **Save import** or **Ctrl+V** starts the save.
 
-1. Drag the gold preview or use the arrow keys. X and Z offsets are in chunks. Each Y step moves 16 blocks.
+1. With **Move preview** active, drag the gold outline. To look around without moving it, drag with the middle button or switch to **Pan**. The arrow keys move the preview one chunk at a time in either mode. The status bar shows the X and Z offsets in chunks. Each Y step moves 16 blocks.
 2. Leave **Source sections** at `:` for all sections or enter an inclusive range. **Limit to selection** clips the destination. Turn on **Overwrite** only to replace existing chunks.
 3. Review the notice above **Save import**. Moving a command block leaves the command text unchanged. Check absolute coordinates before running the copied world. **Reset offset** restores the original position on all three axes.
 4. Once the count is above zero, choose **Save import** or press **Ctrl+V** again to save a new world. If the count is zero, try moving the preview to empty terrain or check **Limit to selection**. **Cancel** or **Esc** returns to the other tools.
