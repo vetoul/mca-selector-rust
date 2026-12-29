@@ -4,7 +4,7 @@
 
 ## Native scripts
 
-The native [Rhai](https://github.com/rhaiscript/rhai) engine runs a fresh scope for each generated chunk. Use reviewed local scripts only. Choose **Options → Load filter script**, **Tools → Load change script** or **View → Overlay → Script → Load overlay script**. Review the file in your text editor before choosing the run, save or apply button. Script overlays last for the session.
+The native [Rhai](https://github.com/rhaiscript/rhai) engine runs each script in a fresh scope. Use reviewed local scripts only. Choose **Options → Load filter script**, **Tools → Load change script** or **View → Overlay → Script → Load overlay script**. Review the file in your text editor before choosing the run, save or apply button. Script overlays last for the session.
 
 Choose **New** to start a script, or click a loaded script to edit it. While the script has focus, **Ctrl+N** starts a draft and **Ctrl+O** opens a script for the same operation. You can cancel either action if there are unsaved edits.
 
@@ -32,7 +32,9 @@ Closing the app checks all three editors for unsaved scripts. Switching to anoth
 
 Filters return booleans and overlays return integers. Both have read-only access to `region`, `entities` and `poi`. Native sums also include coordinates with records in the entity or POI layers the script reads. Missing layers and missing child nodes evaluate to `()`. Use `x` and `z` for chunk coordinates. Inline filters support `Custom = "return region.getInt(\"DataVersion\") == 3465"` and `!=`.
 
-In `-m select`, an inline `Custom` condition also runs at coordinates without terrain. Use `Custom = "return region == null && poi != null"` to find point-of-interest records there. The CSV can include empty slots, including coordinates from regions that have only entity or POI files. Guard lookups with `region != null` when you require terrain. At an empty slot, a script exception or a non-boolean result makes `Custom =` false and `Custom !=` true, as in Java. A damaged layer that the filter reads still stops the search. Native standalone filters and queries used for edits or rendering keep their terrain-only scope.
+In `-m select`, standalone scripts and inline `Custom` clauses can match empty slots in a saved region, including regions with only entity or POI files. The desktop filter script follows the same rule. Try `Custom = "return region == null && poi != null"` to find POI records without terrain. Use `region != null` to require terrain. On slots without terrain, an exception or a non-boolean result fails the script test, so `Custom !=` succeeds. Errors reading required files or decoding NBT still stop the search. Queries used to choose chunks for edits and rendering stay limited to generated terrain.
+
+`data.location()` gives the absolute chunk position from the file and slot. For example, `data.location().chunkToRegion().getX() == -1 && data.location().asChunkIndex() == 1022` selects chunk X = −2 at local Z = 31 in each matching region. Use `getX()`, `getZ()`, `asLong()` or `asRelativeChunk()` to read coordinates. Conversions between blocks, chunks and regions use Java’s signed shifts. Within a filter, `data.selected()` reports whether a selection limits the search. Within a change script, it distinguishes editing selected chunks from editing the whole dimension.
 
 For a top-level field, use a direct getter such as `region.getLong("InhabitedTime")`. Native filters and overlays that only read scalar values can skip building nested lists, compounds and arrays. Use `region.getCompound("Level").getLong("InhabitedTime")` for older chunks that store the field under `Level`. Nested reads and edits still use the full tree.
 

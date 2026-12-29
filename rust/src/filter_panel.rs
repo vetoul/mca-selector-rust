@@ -71,9 +71,11 @@ impl Filter {
             .ok_or_else(|| anyhow::anyhow!("Enter a radius between 0 and 128 chunks"))?;
         let limit = (self.within && !expand_only).then_some(selection);
         if limit.is_some() || expand_only {
-            // Groovy filters can inspect sidecars or vacant coordinates by
-            // themselves. Terrain operations still need generated chunks.
-            let has_input = if groovy.is_some() {
+            // Standalone filters can inspect sidecars or vacant coordinates.
+            // Output operations still require generated terrain.
+            let script_selection = purpose == Purpose::Select
+                && (groovy.is_some() || ScriptTarget::Filter.body(&self.query).is_some());
+            let has_input = if script_selection {
                 !selection.is_empty()
             } else {
                 world.count_selected(selection) > 0
@@ -438,13 +440,8 @@ mod tests {
         });
     }
 
-    #[test]
-    #[ignore = "requires a trusted local MCA Selector 2.9 jar and Java"]
-    fn filter_within_a_sidecar_selection_preserves_terrain_guards() -> Result<()> {
-        use mca_selector::{
-            groovy::{Script, ScriptConfig},
-            region::{Writer, encode},
-        };
+    fn sparse_selection() -> Result<(tempfile::TempDir, Arc<World>, Selection)> {
+        use mca_selector::region::{Writer, encode};
         let tmp = tempfile::tempdir()?;
         let root = tmp.path().join("sparse");
         fixture::generate(&root, 1, false)?;
@@ -461,6 +458,36 @@ mod tests {
         let mut selected = Selection::default();
         selected.set(-31, 0, true);
         assert_eq!(world.count_selected(&selected), 0);
+        Ok((tmp, world, selected))
+    }
+
+    #[test]
+    fn native_filter_checks_only_the_requested_sidecar_slots() -> Result<()> {
+        let (_tmp, world, selected) = sparse_selection()?;
+        let mut filter = Filter {
+            within: true,
+            query: "Script: data.region() == null && data.entities() != null && data.poi() != null"
+                .into(),
+            ..Default::default()
+        };
+        let run = |filter: &Filter, purpose| {
+            filter.execute(&world, &selected, &Progress::default(), purpose)
+        };
+        assert_eq!(run(&filter, Purpose::Select)?, selected);
+        for purpose in [Purpose::Grow, Purpose::Export, Purpose::Trim] {
+            let error = run(&filter, purpose).unwrap_err();
+            assert!(error.to_string().contains("Select chunks on the map first"));
+        }
+        filter.within = false;
+        assert!(run(&filter, Purpose::Select).is_err());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires a trusted local MCA Selector 2.9 jar and Java"]
+    fn filter_within_a_sidecar_selection_preserves_terrain_guards() -> Result<()> {
+        use mca_selector::groovy::{Script, ScriptConfig};
+        let (_tmp, world, selected) = sparse_selection()?;
         let filter = Filter {
             within: true,
             ..Default::default()

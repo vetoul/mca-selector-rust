@@ -236,8 +236,10 @@ static ENGINE: LazyLock<Engine> = LazyLock::new(|| {
             .register_fn(name, |n: &mut Node, i: i64| n.child(&i.to_string()));
     }
     access::register(&mut e);
+    Location::register(&mut e);
+    e.register_fn("selected", |data: &mut Chunk| data.selected);
     for (i, layer) in LAYERS.iter().enumerate() {
-        e.register_fn(*layer, move |input: &mut Chunk| input.0[i].clone());
+        e.register_fn(*layer, move |input: &mut Chunk| input.layers[i].clone());
     }
     e
 });
@@ -266,7 +268,47 @@ pub(crate) fn read_root(bytes: &[u8], scalars: bool) -> Result<Arc<Value>> {
 }
 
 #[derive(Clone)]
-struct Chunk([Dynamic; 3]);
+struct Chunk {
+    layers: [Dynamic; 3],
+    location: Location,
+    selected: bool,
+}
+
+/// Java Point2i coordinates are signed 32-bit values. Division by a
+/// power of two rounds toward negative infinity, including west of zero.
+#[derive(Clone, Copy)]
+struct Location(i32, i32);
+
+impl Location {
+    fn relative(self) -> Self {
+        Self(self.0 & 31, self.1 & 31)
+    }
+    fn register(engine: &mut Engine) {
+        engine
+            .register_type_with_name::<Self>("Point2i")
+            .register_fn("location", |data: &mut Chunk| data.location)
+            .register_fn("getX", |p: &mut Self| i64::from(p.0))
+            .register_fn("getZ", |p: &mut Self| i64::from(p.1))
+            .register_fn("asLong", |p: &mut Self| {
+                (i64::from(p.0) << 32) | i64::from(p.1 as u32)
+            })
+            .register_fn("asRelativeChunk", |p: &mut Self| p.relative())
+            .register_fn("asChunkIndex", |p: &mut Self| {
+                let Self(x, z) = p.relative();
+                i64::from(z * 32 + x)
+            });
+        for (smaller, larger, shift) in [
+            ("chunkToBlock", "blockToChunk", 4),
+            ("regionToChunk", "chunkToRegion", 5),
+            ("regionToBlock", "blockToRegion", 9),
+        ] {
+            engine.register_fn(smaller, move |p: &mut Self| {
+                Self(p.0 << shift, p.1 << shift)
+            });
+            engine.register_fn(larger, move |p: &mut Self| Self(p.0 >> shift, p.1 >> shift));
+        }
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct Program {
@@ -276,10 +318,12 @@ pub(crate) struct Program {
     region: Option<AST>,
     layers: [bool; 3],
     scalar_reads: bool,
+    uniform_vacant: bool,
+    pub(crate) edit_selected: bool,
 }
 impl PartialEq for Program {
     fn eq(&self, other: &Self) -> bool {
-        self.source == other.source
+        self.source == other.source && self.edit_selected == other.edit_selected
     }
 }
 
@@ -303,18 +347,20 @@ impl Program {
             let ast = ENGINE
                 .compile(&native.text)
                 .map_err(|err| anyhow::anyhow!("Invalid script: {err}"))?;
-            Ok::<_, anyhow::Error>((ast, native.layers, native.scalar_reads))
+            Ok::<_, anyhow::Error>((ast, native))
         };
-        let (ast, layers, scalar_reads) = compile(template.body)?;
+        let (ast, native) = compile(template.body)?;
         Ok(Self {
             source: text.to_owned(),
             ast,
-            layers,
-            scalar_reads,
+            layers: native.layers,
+            scalar_reads: native.scalar_reads,
+            edit_selected: false,
+            uniform_vacant: native.scalar_reads && !native.reads_position,
             tag_types: template.body.contains("Tag"),
             region: template
                 .region
-                .map(|text| compile(text).map(|(ast, _, _)| ast))
+                .map(|text| compile(text).map(|(ast, _)| ast))
                 .transpose()
                 .context("matchesRegion")?,
         })
@@ -322,6 +368,12 @@ impl Program {
 
     pub(crate) fn scalar_reads(&self) -> bool {
         self.scalar_reads
+    }
+
+    /// Direct reads with no position inputs have the same outcome wherever
+    /// all referenced layers are missing. Other scripts run at every slot.
+    pub(crate) fn uniform_vacant(&self) -> bool {
+        self.uniform_vacant
     }
 
     pub fn matches_region(&self, Region(x, z): Region) -> Result<bool> {
@@ -350,20 +402,30 @@ impl Program {
         }
     }
 
-    fn evaluate(&self, roots: [Option<Root>; 3], pos: (i32, i32)) -> Result<Dynamic> {
+    fn evaluate(
+        &self,
+        roots: [Option<Root>; 3],
+        pos: (i32, i32),
+        selected: bool,
+    ) -> Result<Dynamic> {
         let mut scope = Scope::new();
         if self.tag_types {
             scope.push_constant("Tag", access::Tag);
         }
-        let data = Chunk(roots.map(|root| {
+        let layers = roots.map(|root| {
             root.map_or(Dynamic::UNIT, |root| {
                 Dynamic::from(Node {
                     root,
                     path: Vec::new(),
                 })
             })
-        }));
-        for (name, value) in LAYERS.iter().zip(&data.0) {
+        });
+        let data = Chunk {
+            layers,
+            location: Location(pos.0, pos.1),
+            selected,
+        };
+        for (name, value) in LAYERS.iter().zip(&data.layers) {
             scope.push_dynamic(*name, value.clone());
         }
         scope
@@ -380,16 +442,18 @@ impl Program {
         entities: Option<&Arc<Value>>,
         poi: Option<&Arc<Value>>,
         pos: (i32, i32),
+        selected: bool,
     ) -> Result<bool> {
         self.evaluate(
             [Some(region), entities, poi].map(|opt| opt.map(|v| Root::Read(v.clone()))),
             pos,
+            selected,
         )?
         .try_cast::<bool>()
         .context("Filter script must return a boolean")
     }
 
-    /// Java evaluates inline Custom clauses even without a terrain record.
+    /// Java evaluates filter callbacks even without a terrain record.
     /// Dereferencing a missing layer or returning a non-boolean is a failed
     /// equality test there. File and NBT errors are handled before this call.
     pub(crate) fn test_vacant(
@@ -397,10 +461,12 @@ impl Program {
         entities: Option<&Arc<Value>>,
         poi: Option<&Arc<Value>>,
         pos: (i32, i32),
+        selected: bool,
     ) -> bool {
         self.evaluate(
             [None, entities, poi].map(|opt| opt.cloned().map(Root::Read)),
             pos,
+            selected,
         )
         .is_ok_and(|value| value.try_cast::<bool>() == Some(true))
     }
@@ -437,7 +503,7 @@ impl Program {
             });
         }
         let roots = docs.each_ref().map(|doc| doc.clone().map(Root::Edit));
-        let _ = self.evaluate(roots, pos)?;
+        let _ = self.evaluate(roots, pos, self.edit_selected)?;
         let mut output = [None, None, None];
         let mut written = 0;
         for (dest, doc) in output.iter_mut().zip(docs) {
@@ -501,6 +567,7 @@ impl Program {
                         load(poi.as_mut())?,
                     ],
                     r.chunk(i),
+                    scope.chunks.is_some(),
                 )?
                 .try_cast::<i64>()
                 .context("Overlay script must return an integer")?;

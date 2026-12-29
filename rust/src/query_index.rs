@@ -826,7 +826,7 @@ impl FilterIndex {
             return query.run_inner(
                 world,
                 limit,
-                false,
+                query.standalone_filter(),
                 Some(progress),
                 None,
                 self.cache_root.as_deref(),

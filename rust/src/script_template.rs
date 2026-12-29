@@ -154,6 +154,7 @@ pub(super) struct NativeBody {
     pub text: String,
     pub layers: [bool; 3],
     pub scalar_reads: bool,
+    pub reads_position: bool,
 }
 
 // Conservative allowlist for direct reads. Unknown names, calls returning
@@ -173,6 +174,19 @@ fn scalar_word(name: &str) -> bool {
             | "entities"
             | "poi"
             | "getData"
+            | "selected"
+            | "location"
+            | "getX"
+            | "getZ"
+            | "asLong"
+            | "asRelativeChunk"
+            | "asChunkIndex"
+            | "chunkToBlock"
+            | "blockToChunk"
+            | "chunkToRegion"
+            | "regionToChunk"
+            | "blockToRegion"
+            | "regionToBlock"
     ) || super::access::scalar_getter(name)
         || name.bytes().all(|b| b.is_ascii_digit() || b == b'_')
 }
@@ -181,6 +195,7 @@ fn scalar_word(name: &str) -> bool {
 /// "block_entities" or a commented-out expression is not a sidecar read.
 pub(super) fn native_body(body: &str) -> Result<NativeBody> {
     let mut layers = [false; 3];
+    let mut reads_position = false;
     // Leave nested block comments, escapes and interpolated strings to Rhai.
     let mut scalar_reads = !body.contains("/*") && !body.contains(['#', '\\', '`', '\'']);
     fn word(input: &str) -> &str {
@@ -222,6 +237,7 @@ pub(super) fn native_body(body: &str) -> Result<NativeBody> {
             continue;
         }
         scalar_reads &= scalar_word(name);
+        reads_position |= matches!(name, "x" | "z" | "location");
         if let Some(i) = super::LAYERS.iter().position(|&layer| layer == name) {
             layers[i] = true;
         } else if matches!(name, "Fn" | "call" | "curry") {
@@ -266,6 +282,7 @@ pub(super) fn native_body(body: &str) -> Result<NativeBody> {
         text: output,
         layers,
         scalar_reads,
+        reads_position,
     })
 }
 

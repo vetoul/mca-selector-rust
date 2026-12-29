@@ -889,7 +889,7 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
                     },
                     restricted,
                 )?,
-                _ => Changes::parse(fields, args.force)?,
+                _ => Changes::parse(fields, args.force)?.with_script_selection(restricted),
             };
             if changes.forces_blending() {
                 eprintln!("Warning: {}", mca_selector::changes::fields::BLEND_NOTICE);

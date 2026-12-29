@@ -590,11 +590,11 @@ pub fn run(
     ) {
         anyhow::ensure!(count > 0, "Select chunks on the map first");
     }
-    let changes = if matches!(action, Command::Change(_)) {
-        Some(mca_selector::changes::fields::parse_for_editor(
-            &tools.fields,
-            tools.force,
-        )?)
+    let changes = if let Command::Change(scope) = action {
+        Some(
+            mca_selector::changes::fields::parse_for_editor(&tools.fields, tools.force)?
+                .with_script_selection(matches!(scope, ChangeScope::Selected)),
+        )
     } else {
         None
     };

@@ -547,6 +547,7 @@ fn list(v: Option<&Value>) -> &[Value] {
 }
 
 struct Record<'a> {
+    selected: bool,
     x: i32,
     z: i32,
     stamp: i32,
@@ -569,6 +570,7 @@ impl<'a> Record<'a> {
         Self {
             x,
             z,
+            selected: false,
             stamp: 0,
             method: 0,
             mixed: false,
@@ -834,6 +836,7 @@ impl Expr {
                                 r.entities.as_ref(),
                                 r.poi.as_ref(),
                                 (r.x, r.z),
+                                r.selected,
                             )
                             .map_err(Failure::Script)?
                 }
@@ -981,6 +984,10 @@ impl Query {
         Self::from_expr(Rule::parse(s)?.compile(&mut players)?)
     }
 
+    fn standalone_filter(&self) -> bool {
+        matches!(self.expr, Expr::Test(_, Test::Custom { inline: false, .. }))
+    }
+
     fn from_expr(expr: Expr) -> Result<Self> {
         let mut needs = Needs::default();
         expr.needs(&mut needs);
@@ -1099,7 +1106,10 @@ impl Query {
         let projection = palettes::Projection::for_query(self);
         let extra = if all_slots
             && (self.needs.positions
-                || self.expr.vacant(0, 0, Phase::Position, None)? != Some(false))
+                || self
+                    .expr
+                    .vacant(0, 0, Phase::Position, None, limit.is_some())?
+                    != Some(false))
         {
             layers::extra_regions(world)
         } else {
@@ -1154,7 +1164,6 @@ impl Query {
                 // Only standalone scripts can declare this callback. An inline
                 // Custom clause is never allowed to suppress other OR branches.
                 if let Expr::Test(_, Test::Custom { inline: false, program, .. }) = &self.expr
-                    && !mask.intersect(within).is_empty()
                     && !program.matches_region(pos)?
                 {
                     return Ok(selected);
@@ -1166,6 +1175,7 @@ impl Query {
                         undecided.intersect(mask.inverted()),
                         &mut sidecar,
                         &mut poi_file,
+                        limit.is_some(),
                         check,
                     )?);
                 }
@@ -1327,6 +1337,7 @@ impl Query {
                     check()?;
                     let (x, z) = pos.chunk(i);
                     let mut rec = Record::empty(world, x, z);
+                    rec.selected = limit.is_some();
                     rec.stamp = file.slots[i].epoch_seconds();
                     if n.timestamps
                         && capture.is_none()

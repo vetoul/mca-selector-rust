@@ -46,7 +46,7 @@ fn filter(w: &World, script: &str) -> Result<bool> {
     Ok(Query::parse(&q)?.run(w, None)?.contains(0, 0))
 }
 #[test]
-fn inline_csv_filters_visit_empty_slots_without_expanding_edits() -> Result<()> {
+fn script_filters_visit_empty_slots_without_expanding_edits() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let world = create(tmp.path())?;
     let mut limit = Selection::default();
@@ -63,6 +63,9 @@ fn inline_csv_filters_visit_empty_slots_without_expanding_edits() -> Result<()> 
         r#"Custom != "return region != null""#,
         r#"Custom = "return x == 27 && z == 19""#,
         r#"Custom != "return region.getInt(\"old\") == 42""#,
+        "Script: data.region() == null",
+        "Script: data.location().getX() == 27 && data.location().getZ() == 19",
+        "Script: x == 27 && z == 19",
     ] {
         let q = Query::parse(filter)?;
         assert_eq!(q.select(&world, Some(&limit))?, hole, "{filter}");
@@ -74,25 +77,27 @@ fn inline_csv_filters_visit_empty_slots_without_expanding_edits() -> Result<()> 
     }
     for filter in [
         r#"Custom = "return region.getInt(\"old\") == 42""#,
-        "Script: true",
+        r#"Script: region.getInt("old") == 42"#,
     ] {
         let q = Query::parse(filter)?;
         assert_eq!(q.select(&world, Some(&limit))?, occupied, "{filter}");
     }
-    let all = Query::parse(r#"Custom = "return true""#)?;
-    assert_eq!(all.select(&world, Some(&limit))?, limit);
-    assert_eq!(all.run(&world, None)?, occupied);
-    let stopped = mca_selector::query::Progress::default();
-    stopped.cancel();
-    assert!(
-        all.select_with_cache(&world, Some(&hole), &stopped)
-            .is_err()
-    );
+    for filter in [r#"Custom = "return true""#, "Script: true"] {
+        let all = Query::parse(filter)?;
+        assert_eq!(all.select(&world, Some(&limit))?, limit);
+        assert_eq!(all.run(&world, None)?, occupied);
+        let stopped = mca_selector::query::Progress::default();
+        stopped.cancel();
+        assert!(
+            all.select_with_cache(&world, Some(&hole), &stopped)
+                .is_err()
+        );
+    }
     Ok(())
 }
 
 #[test]
-fn inline_csv_filters_can_read_sidecars_without_terrain() -> Result<()> {
+fn script_filters_can_read_sidecars_without_terrain() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     create(tmp.path())?;
     for (layer, tag, positions) in [
@@ -126,6 +131,16 @@ fn inline_csv_filters_can_read_sidecars_without_terrain() -> Result<()> {
             (-31, -32),
         ),
         (r#"Custom = "return x == -32 && z == -31""#, (-32, -31)),
+        ("Script: entities != null && poi == null", (-32, -32)),
+        (
+            r#"Script: entities == null && poi.getInt("marker") == 34"#,
+            (-31, -32),
+        ),
+        ("Script: data.location().asChunkIndex() == 32", (-32, -31)),
+        (
+            "Script: region == null && entities != null && poi != null",
+            (-31, -31),
+        ),
         (
             r#"#Entities = 1 AND Custom = "return poi != null && entities.getList(\"Entities\").size() == 1""#,
             (-31, -31),
@@ -141,6 +156,29 @@ fn inline_csv_filters_can_read_sidecars_without_terrain() -> Result<()> {
         assert_eq!(q.select(&world, Some(&within))?, expected, "{filter}");
         assert_eq!(q.run(&world, Some(&within))?, Selection::default());
     }
+    let positions = Query::parse(
+        r#"Script:
+        boolean matchesRegion(int x, int z) { return x == -1 && z == -1; }
+        boolean filter(ChunkData data) {
+            return data.location().asLong() == -4294967297 &&
+                data.location().asChunkIndex() == 1022 &&
+                data.location().asRelativeChunk().getX() == 30 &&
+                data.location().asRelativeChunk().getZ() == 31 &&
+                data.location().chunkToRegion().getX() == -1 &&
+                data.location().chunkToRegion().regionToChunk().getZ() == -32 &&
+                data.location().chunkToBlock().getX() == -32 &&
+                data.location().chunkToBlock().blockToChunk().getZ() == -1 &&
+                data.location().chunkToBlock().blockToRegion().regionToBlock().getX() == -512;
+        }"#,
+    )?;
+    let mut expected = Selection::default();
+    expected.set(-2, -1, true);
+    assert_eq!(positions.select(&world, None)?, expected);
+    expected.inverted = true;
+    assert_eq!(
+        positions.select(&world, Some(&expected))?,
+        Selection::default()
+    );
     Ok(())
 }
 
@@ -158,6 +196,13 @@ fn failed_sidecar_reads_cannot_turn_into_negative_script_matches() -> Result<()>
     assert_eq!(guard.select(&world, Some(&scope))?, Selection::default());
     let q = Query::parse(r#"Custom != "return poi == null""#)?;
     let error = q.select(&world, Some(&scope)).unwrap_err();
+    assert!(format!("{error:#}").contains("chunk -1,0"), "{error:#}");
+    let guarded = "Script: boolean matchesRegion(int x, int z) { return x == 0; }
+        boolean filter(ChunkData data) { return data.poi() == null; }";
+    let skipped = Query::parse(guarded)?.select(&world, Some(&scope))?;
+    assert_eq!(skipped, Selection::default());
+    let allowed = Query::parse(&guarded.replace("x == 0", "x == -1"))?;
+    let error = allowed.select(&world, Some(&scope)).unwrap_err();
     assert!(format!("{error:#}").contains("chunk -1,0"), "{error:#}");
     Ok(())
 }
@@ -247,6 +292,43 @@ fn direct_scalar_scripts_agree_with_full_tree_reads() -> Result<()> {
         r#"Custom = "region.getInt(\"old\") == 42" AND Custom = "region.getList(\"sections\").size() == 1""#,
     )?;
     assert!(query.run(&w, None)?.contains(0, 0));
+    Ok(())
+}
+
+#[test]
+fn script_selection_is_explicit_even_when_it_covers_every_chunk() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let source = create(&tmp.path().join("source"))?;
+    let all = Selection {
+        inverted: true,
+        ..Default::default()
+    };
+    for text in ["Script: data.selected()", r#"Custom = "data.selected()""#] {
+        let query = Query::parse(text)?;
+        assert_eq!(query.select(&source, None)?, Selection::default());
+        let selected = query.select(&source, Some(&all))?;
+        assert!(selected.contains(0, 0) && selected.contains(8, 7));
+        assert!(!selected.contains(32, 0));
+    }
+    for (i, fields) in [
+        r#"Script: region.putBoolean("restricted", data.selected())"#,
+        r#"Custom="region.putBoolean(\"restricted\", data.selected())""#,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for selected in [false, true] {
+            let out = tmp.path().join(format!("output-{i}-{selected}"));
+            let changes = Changes::parse(fields, false)?.with_script_selection(selected);
+            apply(&source, &all, Edit::Change(&changes), &out)?;
+            let tag = load(&out, "region")?;
+            assert_eq!(
+                get(&tag, "restricted"),
+                Some(&Value::Byte(i8::from(selected)))
+            );
+        }
+    }
+    assert_eq!(get(&load(&source.root, "region")?, "restricted"), None);
     Ok(())
 }
 

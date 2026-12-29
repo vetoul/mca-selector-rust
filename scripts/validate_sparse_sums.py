@@ -41,17 +41,23 @@ def snapshot(world):
 
 def compare_filters(root, world, exe, jar):
     script = root / "sidecars.groovy"
-    script.write_text("""boolean filter(data) {
-    return data.region() == null && (data.entities() != null || data.poi() != null)
-}
-""", encoding="ascii")
     selected = root / "limit.csv"
     standalone = {"-1;-1;-2;-1", "1;0;34;0"}
-    for case, limit, expected in [
-        ("all", None, standalone | {"0;0;1;0", "0;0;2;0"}),
-        ("subset", "-1;-1;-2;-1\n1;0;34;0\n", standalone),
-        ("inverted", "inverted\n0;0\n", standalone),
+    sidecars = "data.region() == null && (data.entities() != null || data.poi() != null)"
+    location = "data.location()"
+    for case, predicate, limit, expected in [
+        ("all", "!data.selected() && " + sidecars, None, standalone | {"0;0;1;0", "0;0;2;0"}),
+        ("subset", sidecars, "-1;-1;-2;-1\n1;0;34;0\n", standalone),
+        ("inverted", "data.selected() && " + sidecars, "inverted\n0;0\n", standalone),
+        ("vacant", f"{location}.getX() == -3 && {location}.getZ() == -4", None, {"-1;-1;-3;-4"}),
+        ("relative", f"{location}.chunkToRegion().getX() == -1 && {location}.asChunkIndex() == 1022",
+         None, {"-1;-1;-2;-1"}),
+        ("mixed", "data.selected()", "0;0;0;0\n0;0;1;0\n0;0;3;0\n", {"0;0;0;0", "0;0;1;0", "0;0;3;0"}),
     ]:
+        script.write_text(
+            "import net.querz.mcaselector.io.mca.ChunkData\n"
+            f"boolean filter(ChunkData data) {{ return {predicate}; }}\n", encoding="ascii"
+        )
         flags = ["-m", "select", "-w", world, "--script", script, "--process-threads", "1", "--write-threads", "1"]
         if limit:
             selected.write_text(limit, encoding="ascii")
@@ -59,13 +65,14 @@ def compare_filters(root, world, exe, jar):
         for name, app in [
             ("java", ["java", "-Xmx512m", "-Djava.awt.headless=true", f"-Duser.home={root}",
                       f"-DlogDir={root}", "-jar", jar]),
-            ("rust", [exe, "--trusted-groovy-jar", jar]),
+            ("native", [exe]),
+            ("bridge", [exe, "--trusted-groovy-jar", jar]),
         ]:
             csv = root / f"{case}-{name}.csv"
             subprocess.run([*app, *flags, "-o", csv], check=True, timeout=90, cwd=root)
             rows = csv.read_text(encoding="utf-8").splitlines()
             assert sorted(rows) == sorted(expected), (case, name, rows)
-        print(f"Verified {case} Groovy filter across {len(expected)} selected coordinates")
+        print(f"Verified {case} Java, native and trusted filters across {len(expected)} selected coordinates")
 
 
 def compare(root, exe, jar):

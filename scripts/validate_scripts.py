@@ -127,14 +127,16 @@ def main():
         script = root / "short visits.groovy"
         script.write_text(imports + """void before() {}
 boolean filter(ChunkData data) {
-    return data.region().getData().getLong("InhabitedTime") < 1200;
+    return !data.selected() && data.location().getX() == data.region().getData().getInt("xPos") && data.region().getData().getLong("InhabitedTime") < 1200;
 }
 void after() {}
 """, encoding="utf-8")
         change = root / "update.groovy"
         change.write_text(imports + """void before() {}
 void apply(ChunkData data) {
-    data.region().getData().putLong("InhabitedTime", 12345);
+    if (data.selected() && data.location().getZ() == data.region().getData().getInt("zPos")) {
+        data.region().getData().putLong("InhabitedTime", 12345);
+    }
 }
 void after() {}
 """, encoding="utf-8")

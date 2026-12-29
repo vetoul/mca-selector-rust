@@ -1,7 +1,7 @@
 //! Coordinate cross-layer edits and native Custom fields within one slot.
 //! Keep NBT in memory between batches. Empty-list metadata follows each
 //! document from its original bytes through both batches to the final encode.
-use super::{Batch, Changes};
+use super::{Batch, Changes, Standalone};
 use crate::{
     blocks::Affected,
     entity_lists::LiveSource,
@@ -140,6 +140,26 @@ impl Slot {
 }
 
 impl Changes {
+    /// A full selection and an unrestricted edit can cover the same chunks.
+    /// Preserve the distinction for ChunkData.selected() before running workers.
+    pub fn with_script_selection(mut self, selected: bool) -> Self {
+        match &mut self.standalone {
+            Some(Standalone::Native(program)) => program.edit_selected = selected,
+            Some(Standalone::Trusted(program)) => program.selected = selected,
+            None => {}
+        }
+        if let Some(inline) = self.inline.as_mut() {
+            inline.program.edit_selected = selected;
+            for program in inline.before.scripts.values_mut() {
+                program.edit_selected = selected;
+            }
+        }
+        for program in self.batch.scripts.values_mut() {
+            program.edit_selected = selected;
+        }
+        self
+    }
+
     pub(crate) fn apply_slot(
         &self,
         inputs: [Option<&[u8]>; 3],

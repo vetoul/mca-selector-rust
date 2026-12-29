@@ -152,6 +152,7 @@ impl super::Expr {
         z: i32,
         available: Phase,
         extra: Option<&Record>,
+        limited: bool,
     ) -> Result<Option<bool>> {
         self.resolve(&|_, test| {
             Ok(match test {
@@ -164,13 +165,13 @@ impl super::Expr {
                     (available >= Phase::Compression)
                         .then(|| extra.map_or(*op == Op::Ne, |r| test.matches(r)))
                 }
-                Test::Custom { inline: false, .. } => Some(false),
                 Test::Custom { equal, program, .. } => (available == Phase::Full).then(|| {
                     *equal
                         == program.test_vacant(
                             extra.and_then(|r| r.entities.as_ref()),
                             extra.and_then(|r| r.poi.as_ref()),
                             (x, z),
+                            limited,
                         )
                 }),
                 // Java tests player membership only for a present terrain record.
@@ -203,12 +204,13 @@ impl super::Query {
         mask: Mask,
         result: &mut Mask,
         phase: Phase,
+        limited: bool,
     ) -> Result<Mask> {
         if mask.is_empty() {
             return Ok(mask);
         }
         if !self.needs.positions {
-            return match self.expr.vacant(0, 0, phase, None)? {
+            return match self.expr.vacant(0, 0, phase, None, limited)? {
                 None => Ok(mask),
                 Some(hit) => {
                     if hit {
@@ -221,7 +223,7 @@ impl super::Query {
         let mut pending = mask;
         for i in mask.indices() {
             let (x, z) = pos.chunk(i);
-            if let Some(hit) = self.expr.vacant(x, z, phase, None)? {
+            if let Some(hit) = self.expr.vacant(x, z, phase, None, limited)? {
                 result.set(i, hit);
                 pending.set(i, false);
             }
@@ -234,31 +236,36 @@ impl super::Query {
         mask: Mask,
         entities: &mut Sidecar<'_>,
         poi: &mut Sidecar<'_>,
+        limited: bool,
         check: impl Fn() -> Result<()>,
     ) -> Result<Mask> {
         let pos = entities.region;
         let mut result = Mask::default();
-        let pending = self.classify_vacant(pos, mask, &mut result, Phase::Position)?;
+        let pending = self.classify_vacant(pos, mask, &mut result, Phase::Position, limited)?;
         if pending.is_empty() {
             return Ok(result);
         }
         let methods = self.needs.layer_methods;
         let counts = self.needs.entities && (self.needs.counts || self.needs.entity_names);
-        // Inline scripts can read x and z even when every layer is absent.
-        // Run those slots individually, with the usual cancellation checks.
-        let mut individual = if self.needs.script {
-            pending
-        } else {
-            Mask::default()
+        let lone_script = match &self.expr {
+            super::Expr::Test(_, Test::Custom { program, .. }) => Some(program),
+            _ => None,
         };
-        if !self.needs.script
-            && (counts || methods)
+        // Most sparse slots have no records in any layer. A simple filter
+        // without coordinate reads only needs to evaluate those once. Each
+        // referenced sidecar record still needs a separate checked read.
+        let per_slot = self.needs.script && !lone_script.is_some_and(|p| p.uniform_vacant());
+        let scalar_reads = lone_script.is_some_and(|p| p.scalar_reads());
+        let script_entities = self.needs.script && self.needs.entities;
+        let mut individual = if per_slot { pending } else { Mask::default() };
+        if !per_slot
+            && (counts || methods || script_entities)
             && let Some(file) = entities.open()?
         {
             individual = file.mask;
         }
-        if !self.needs.script
-            && methods
+        if !per_slot
+            && (methods || self.needs.poi)
             && let Some(file) = poi.open()?
         {
             individual = individual.union(file.mask);
@@ -268,6 +275,7 @@ impl super::Query {
             pending.intersect(individual.inverted()),
             &mut result,
             Phase::Full,
+            limited,
         )?;
         let (mut buf, mut data) = (Vec::new(), Vec::new());
         for i in pending.intersect(individual).indices() {
@@ -278,13 +286,14 @@ impl super::Query {
                 entities.add_method(i, &mut rec)?;
                 poi.add_method(i, &mut rec)?;
                 if (counts || self.needs.script)
-                    && let Some(hit) = self.expr.vacant(x, z, Phase::Compression, Some(&rec))?
+                    && let Some(hit) =
+                        self.expr
+                            .vacant(x, z, Phase::Compression, Some(&rec), limited)?
                 {
                     result.set(i, hit);
                     continue;
                 }
             }
-            let script_entities = self.needs.script && self.needs.entities;
             if (counts || script_entities)
                 && let Some(reader) = entities.get(i)?
             {
@@ -298,7 +307,7 @@ impl super::Query {
                 }
                 if script_entities {
                     rec.entities =
-                        Some(crate::script::read_root(bytes, false).with_context(location)?);
+                        Some(crate::script::read_root(bytes, scalar_reads).with_context(location)?);
                 }
             }
             if self.needs.poi
@@ -306,14 +315,14 @@ impl super::Query {
             {
                 let (method, bytes) = reader.filter_data(i, &mut buf, &mut data)?;
                 rec.poi = Some(
-                    crate::script::read_root(bytes, false)
+                    crate::script::read_root(bytes, scalar_reads)
                         .with_context(|| reader.chunk_error(i, method))?,
                 );
             }
             result.set(
                 i,
                 self.expr
-                    .vacant(x, z, Phase::Full, Some(&rec))?
+                    .vacant(x, z, Phase::Full, Some(&rec), limited)?
                     .context("missing sidecar filter data")?,
             );
         }
