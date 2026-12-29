@@ -13,7 +13,11 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, hash_map::Entry},
     fs::{self, File},
     path::Path,
-    sync::{Arc, Mutex, mpsc::sync_channel},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc::sync_channel,
+    },
     thread,
 };
 
@@ -514,6 +518,12 @@ fn rewrite(input: &Inputs, r: Region, layer: &str, dst: &Path) -> Result<Option<
     Ok(Some(file))
 }
 
+#[derive(Clone, Copy)]
+enum RegionOrder {
+    Parallel,
+    Sequential,
+}
+
 /// Keep a bounded number of finished files in flight. A slow disk applies
 /// backpressure to the Rayon pool without blocking every decoder at each I/O.
 /// All handles close and all sync errors propagate before the stage is published.
@@ -521,6 +531,7 @@ fn write_regions<Files: IntoIterator<Item = File>>(
     regions: &BTreeSet<Region>,
     workers: usize,
     progress: &WriteProgress,
+    order: RegionOrder,
     prepare: impl Fn(Region) -> Result<Files> + Sync,
 ) -> Result<()> {
     let prepare = |r| -> Result<Files> {
@@ -538,12 +549,14 @@ fn write_regions<Files: IntoIterator<Item = File>>(
         return Ok(());
     }
     let workers = workers.min(regions.len());
+    let flush_failed = AtomicBool::new(false);
     thread::scope(|scope| {
         let (send, receive) = sync_channel::<(Region, File)>(2 * workers);
         let receive = Arc::new(Mutex::new(receive));
         let mut threads = Vec::new();
         for _ in 0..workers {
             let queue = receive.clone();
+            let failed = &flush_failed;
             threads.push(
                 thread::Builder::new().spawn_scoped(scope, move || -> Result<()> {
                     loop {
@@ -555,19 +568,28 @@ fn write_regions<Files: IntoIterator<Item = File>>(
                         if progress.cancelled() {
                             continue;
                         }
-                        file.sync_all()
-                            .with_context(|| format!("Flushing {}", r.name()))?;
+                        if let Err(error) = file.sync_all() {
+                            failed.store(true, Ordering::Release);
+                            return Err(error).with_context(|| format!("Flushing {}", r.name()));
+                        }
                     }
                 })?,
             );
         }
         drop(receive);
-        let prepared = regions.par_iter().try_for_each(|&r| -> Result<()> {
+        let enqueue = |&r: &Region| -> Result<()> {
+            // The worker join below returns the original I/O error. Avoid
+            // starting more callbacks once a failed flush is known.
+            ensure!(!flush_failed.load(Ordering::Acquire), "File sync failed");
             for file in prepare(r)? {
                 send.send((r, file)).context("File sync workers stopped")?;
             }
             Ok(())
-        });
+        };
+        let prepared = match order {
+            RegionOrder::Sequential => regions.iter().try_for_each(enqueue),
+            RegionOrder::Parallel => regions.par_iter().try_for_each(enqueue),
+        };
         drop(send);
         for handle in threads {
             handle
@@ -576,6 +598,38 @@ fn write_regions<Files: IntoIterator<Item = File>>(
         }
         prepared
     })
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn ordered_writes_stop_on_a_failed_flush_and_report_its_region() -> Result<()> {
+    use std::sync::atomic::AtomicUsize;
+
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("read-only-handle");
+    fs::write(&path, b"unchanged")?;
+    let regions = (0..32).map(|x| Region(x, -1)).collect();
+    let calls = AtomicUsize::new(0);
+    let error = write_regions(
+        &regions,
+        1,
+        &WriteProgress::default(),
+        RegionOrder::Sequential,
+        |r| {
+            assert_eq!(r.0 as usize, calls.fetch_add(1, Ordering::Relaxed));
+            // Windows requires write access for FlushFileBuffers.
+            Ok([File::open(&path)?])
+        },
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("Flushing r.0.-1.mca"),
+        "{error:#}"
+    );
+    // One failed file, two queued handles and at most one blocked sender.
+    assert!((1..=4).contains(&calls.into_inner()));
+    assert_eq!(fs::read(path)?, b"unchanged");
+    Ok(())
 }
 
 pub fn apply(world: &World, selection: &Selection, edit: Edit, output: &Path) -> Result<()> {
@@ -797,7 +851,7 @@ fn apply_inner(
         }
         fs::create_dir(&dst)?;
         progress.layer(layer, regions.len())?;
-        write_regions(&regions, writers, progress, |r| {
+        write_regions(&regions, writers, progress, RegionOrder::Parallel, |r| {
             rewrite(&input, r, layer, &dst).with_context(|| format!("{layer}/{}", r.name()))
         })?;
         if preserve {

@@ -25,7 +25,7 @@ const CHUNK: u8 = 2;
 const END: u8 = 3;
 const SCAN: u8 = 4;
 const APPLY_VACANT: u8 = 5;
-pub(crate) const CALLBACK_BATCH: usize = 64;
+const SCAN_BATCH: usize = 64;
 
 /// Configuration visible to a trusted script at startup. Render cache keys
 /// use Display alone, independently of these desktop-only preferences.
@@ -1032,11 +1032,13 @@ impl Groovy {
         slots: &[u16],
         selected: bool,
     ) -> Result<()> {
-        debug_assert!((1..=CALLBACK_BATCH).contains(&slots.len()));
+        // No results array or NBT is buffered for vacancies. A complete
+        // region is at most 8 KiB of coordinates plus the request header.
+        debug_assert!((1..=1024).contains(&slots.len()));
         self.use_worker(|worker| {
-            worker
-                .tx
-                .write_all(&[APPLY_VACANT, slots.len() as u8, selected as u8])?;
+            worker.tx.write_all(&[APPLY_VACANT])?;
+            worker.tx.write_all(&(slots.len() as u16).to_be_bytes())?;
+            worker.tx.write_all(&[selected as u8])?;
             for &slot in slots {
                 let (x, z) = region.chunk(usize::from(slot));
                 worker.tx.write_all(&x.to_be_bytes())?;
@@ -1081,11 +1083,11 @@ impl Groovy {
             // Keep callbacks in slot order, even across sparse selections.
             // Only indices are batched. Each layer goes directly to the
             // buffered pipe and reuses the same decompression scratch space.
-            let mut slots = [0usize; CALLBACK_BATCH];
+            let mut slots = [0usize; SCAN_BATCH];
             let mut indices = mask.indices();
             let mut remaining = mask.len() as usize;
             while remaining > 0 {
-                let count = remaining.min(CALLBACK_BATCH);
+                let count = remaining.min(SCAN_BATCH);
                 remaining -= count;
                 let batch = &mut slots[..count];
                 worker

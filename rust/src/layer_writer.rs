@@ -3,10 +3,12 @@
 //! positions from terrain to POI, avoiding a second decode of the terrain.
 //! Process regions in parallel, keeping only the current chunk's decoded
 //! documents per worker. All output stays in the existing world staging area.
-use super::{WriteProgress, copy_auxiliary, maybe_open, store_external, write_regions};
+use super::{
+    RegionOrder, WriteProgress, copy_auxiliary, maybe_open, store_external, write_regions,
+};
 use crate::{
     changes::{Changes, Standalone},
-    groovy::{CALLBACK_BATCH, Groovy, Header, Hook},
+    groovy::{Groovy, Header, Hook},
     region::{Reader, Timestamps, Writer},
     script::LAYERS,
     selection::{Mask, Region, Selection},
@@ -78,18 +80,17 @@ pub(super) fn apply(
         )
         .with_context(|| format!("Changes in {}", r.name()))
     };
-    if let Some(Runner::Trusted { program, .. }) = &program {
-        // A stateful script observes a deterministic region and slot order.
-        for &r in &regions {
-            progress.check()?;
-            for file in prepare(r)? {
-                file.sync_all()?;
-            }
-            progress.prepared();
-        }
-        program.finish()?;
+    // Script callbacks stay on one thread in region order. Only the final
+    // flush of completed files may overlap the next region's processing.
+    let order = if matches!(program, Some(Runner::Trusted { .. })) {
+        RegionOrder::Sequential
     } else {
-        write_regions(&regions, workers, progress, prepare)?;
+        RegionOrder::Parallel
+    };
+    write_regions(&regions, workers, progress, order, prepare)?;
+    if let Some(Runner::Trusted { program, .. }) = &program {
+        progress.check()?;
+        program.finish()?;
     }
     for name in LAYERS {
         let src = world.layers.dir(name);
@@ -237,7 +238,6 @@ fn rewrite(
         {
             let count = remaining
                 .iter()
-                .take(CALLBACK_BATCH)
                 .take_while(|&&s| !occupied.contains(usize::from(s)))
                 .count();
             program.change_vacant(r, &remaining[..count], *selected)?;

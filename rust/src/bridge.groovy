@@ -428,9 +428,9 @@ final class McaSelectorBridge {
     // No layer exists at these positions, so there is nothing to serialize
     // back. Each callback still gets a distinct location and ChunkData.
     private void applyVacant() {
-        int count = input.readUnsignedByte()
+        int count = input.readUnsignedShort()
         boolean selected = input.readBoolean()
-        if (count < 1 || count > results.length) throw new IOException('Invalid edit batch')
+        if (count < 1 || count > 1024) throw new IOException('Invalid edit batch')
         Throwable failure = null
         for (int i = 0; i < count; i++) {
             int x = input.readInt()

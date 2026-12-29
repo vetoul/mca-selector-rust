@@ -205,6 +205,58 @@ void after() {
     print("Verified sparse edit order, lone sidecars, failure location and rollback", flush=True)
 
 
+def check_region_order(root, trusted):
+    """Multiple file writers must never reorder a stateful script."""
+    regions = [(x, z) for x in range(-2, 2) for z in range(-3, 1)]
+    world, out = root / "ordered world", root / "ordered world edits"
+    sparse_world(world, reversed(regions))
+    empty = Path("region/r.-3.-4.mca")
+    (world / empty).write_bytes(bytes(8192))
+    original = {p: p.read_bytes() for p in world.rglob("*.mca")}
+    csv = root / "reverse.csv"
+    rows = [f"{x};{z};{x * 32 + 1};{z * 32 + 7}\n" for x, z in reversed(regions)]
+    csv.write_text("".join(rows) + "-3;-4\n", encoding="ascii")
+    script = root / "region sequence.groovy"
+    source = """import groovy.transform.Field
+@Field int calls = 0
+@Field int vacant = 0
+void apply(data) {
+    assert data.selected()
+    if (data.region() == null) {
+        assert calls == 0
+        assert data.location().getX() == -96 + (vacant >> 5)
+        assert data.location().getZ() == -128 + (vacant & 31)
+        vacant++
+        return
+    }
+    assert vacant == 1024
+    data.region().getData().putInt('sequence', ++calls)
+}
+void after() { assert calls == 16 && vacant == 1024 }
+"""
+    script.write_text(source, encoding="utf-8")
+    cmd = [*trusted, "-m", "change", "-w", world, "-s", csv, "--change-script", script,
+           "--process-threads", "3", "--write-threads", "4"]
+    run(*cmd, "-o", out)
+    assert (out / empty).read_bytes() == original[world / empty]
+    for i, (x, z) in enumerate(regions, 1):
+        path = Path("region") / f"r.{x}.{z}.mca"
+        [old], [new] = records(world / path), records(out / path)
+        assert old[:2] == new[:2]
+        expected = parse(old[2])
+        expected["sequence"] = nbt.Int(i)
+        assert canonical(parse(new[2])) == canonical(expected)
+
+    # Fail after several regions have already been handed to the disk workers.
+    failed = root / "failed sequence"
+    script.write_text(source.replace("assert data.selected()",
+                                     "if (calls == 15) throw new IOException('late region error')"),
+                      encoding="utf-8")
+    expect_failure([*cmd, "-o", failed], failed, b"Groovy apply at chunk 33,7")
+    assert {p: p.read_bytes() for p in world.rglob("*.mca")} == original
+    print("Verified stateful region order and late rollback with four file writers", flush=True)
+
+
 def check_scan_text(root, trusted):
     """Read the same strings in standard UTF-8 and Java modified UTF-8 across a batch boundary."""
     src = root / "scan text"
@@ -934,6 +986,7 @@ def get(ChunkData c) { return c.location().getX() == 0 ? null : '0' }
         # 2.9 predates matchesRegion. Validate this newer hook separately.
         check_region_results(root, trusted)
         check_vacant_changes(root, trusted)
+        check_region_order(root, trusted)
         gated = write("reject this region", IMPORTS + """
 boolean matchesRegion(int x, int z) { return x != 0 || z != 0 }
 boolean filter(ChunkData data) { throw new IllegalStateException('gate failed') }
