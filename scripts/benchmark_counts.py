@@ -1,4 +1,4 @@
-"""Time checked #Blocks and Path totals on MCWorldLib or generated terrain."""
+"""Time checked #Blocks, Path and AverageHeight totals on disposable terrain."""
 import argparse
 from collections import Counter
 from hashlib import file_digest
@@ -67,14 +67,55 @@ def terrain_counts(world, side):
     return {"stone": stone, "region/InhabitedTime": ticks}
 
 
+def average_height(chunk):
+    """Compute 256 independent surface heights on the padded Minestom chunks."""
+    empty = {"minecraft:air", "minecraft:void_air", "minecraft:cave_air",
+             "minecraft:structure_void", "minecraft:barrier"}
+    heights = np.full(256, -4096)
+    for section in chunk["sections"]:
+        storage = section.get("block_states")
+        if not storage:
+            continue
+        palette = storage["palette"]
+        names = [str(value["id"] if "id" in value else value[""]) if isinstance(value, dict)
+                 else str(value) for value in palette]
+        solid = np.array([name not in empty for name in names])
+        if not solid.any():
+            continue
+        base = 16 * int(section["Y"])
+        if "data" not in storage:
+            assert len(palette) == 1
+            heights = np.maximum(heights, base + 15)
+            continue
+        bits = max(4, (len(palette) - 1).bit_length())
+        per = 64 // bits
+        words = np.asarray(storage["data"], dtype=np.uint64)
+        shifts = np.arange(per, dtype=np.uint64) * bits
+        indices = ((words[:, None] >> shifts) & (2**bits - 1)).flatten()[:4096]
+        mask = solid[indices].reshape(16, 256)
+        tops = np.where(mask, (base + np.arange(16))[:, None], -4096).max(axis=0)
+        heights = np.maximum(heights, tops)
+    heights[heights == -4096] = 0
+    return int(heights.sum() / 256)
+
+
+def height_total(world):
+    values = [average_height(parse(raw)) for path in (world / "region").glob("*.mca")
+              for _, _, raw in records(path)]
+    assert len(values) == 6275 and sum(values) == 230383
+    return sum(values)
+
+
 def compare(args, world, terrain=None):
     root = world.parent
     selection = root / "all.csv"
     regions = sorted(p.stem.split(".")[1:] for p in (world / "region").glob("r.*.mca"))
     selection.write_text("".join(f"{x};{z}\n" for x, z in regions), encoding="ascii")
-    metric = "Path" if args.paths else "#Blocks"
+    metric = "AverageHeight" if args.average_height else "Path" if args.paths else "#Blocks"
     flags = ["-w", world, "--process-threads", "1", "--write-threads", "1",
-             "-m", "sum", "-s", selection, "--overlay-type", metric, "--overlay-data"]
+             "-m", "sum", "-s", selection, "--overlay-type", metric]
+    if not args.average_height:
+        flags.append("--overlay-data")
     apps = {"baseline": [args.baseline.resolve(), *flags], "candidate": [args.candidate.resolve(), *flags]}
     if args.jar:
         jar = args.jar.resolve(strict=True)
@@ -86,7 +127,10 @@ def compare(args, world, terrain=None):
         with path.open("rb") as source:
             print(path, file_digest(source, "sha256").hexdigest())
 
-    if terrain is not None:
+    if args.average_height:
+        counts = {metric: height_total(world)}
+        names = [metric]
+    elif terrain is not None:
         counts = terrain
         names = ["region/InhabitedTime"] if args.paths else ["stone"]
     elif args.paths:
@@ -106,7 +150,9 @@ def compare(args, world, terrain=None):
                 profile = root / f"{case}-{app}-{turn}"
                 profile.mkdir()
                 env = dict(os.environ, LOCALAPPDATA=str(profile), APPDATA=str(profile))
-                cmd = [*apps[app], name]
+                cmd = apps[app].copy()
+                if not args.average_height:
+                    cmd.append(name)
                 if app == "java":
                     cmd[1:1] = [f"-Duser.home={profile}", f"-DlogDir={profile}"]
                 result, ms, peak = measure(cmd, profile, env)
@@ -129,7 +175,9 @@ def main():
     parser.add_argument("candidate", type=Path)
     parser.add_argument("sample", type=Path)
     parser.add_argument("--terrain-side", type=int, help="Use a generated --terrain fixture of this even side length")
-    parser.add_argument("--paths", action="store_true", help="Measure numeric, list length and nested paths")
+    metrics = parser.add_mutually_exclusive_group()
+    metrics.add_argument("--paths", action="store_true", help="Measure numeric, list length and nested paths")
+    metrics.add_argument("--average-height", action="store_true", help="Use Minestom's vanilla sample region folder")
     parser.add_argument("--jar", type=Path, help="Also run MCA Selector 2.9 via its desktop sum API (requires a JDK)")
     parser.add_argument("--runs", type=int, default=12, help="Use multiples of 6 with --jar for balanced order")
     args = parser.parse_args()
@@ -137,7 +185,19 @@ def main():
         parser.error("--runs must be positive")
     with TemporaryDirectory() as tmp:
         world = Path(tmp) / "sample"
-        if args.terrain_side is None:
+        if args.average_height:
+            from validate_minestom import BLOBS, read_pinned
+
+            if args.terrain_side is not None:
+                parser.error("--average-height requires Minestom's vanilla sample")
+            folder = world / "region"
+            folder.mkdir(parents=True)
+            for name in BLOBS:
+                (folder / name).write_bytes(read_pinned(args.sample / name))
+            compare(args, world)
+            for name in BLOBS:
+                assert read_pinned(folder / name) == read_pinned(args.sample / name)
+        elif args.terrain_side is None:
             sample(args.sample, world)
             compare(args, world)
             sample(world)

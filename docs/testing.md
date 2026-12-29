@@ -667,3 +667,16 @@ The custom-height 1.17.1 fixture contains 2,560 numeric biome cells. All of them
 A second copy keeps the bottom 256 blocks, from Y=−128 through 127. The script repacks all four heightmaps from ten to nine bits and changes only the underground biome cells. All 256 pixels must still match the full-height Rust image. The test also checks pristine record bytes, restores a cleared ocean floor and verifies that a contradictory final surface column prevents output. The section transfer tests cover both positive and negative origins, including sparse terrain that fits entirely inside the usual Overworld range.
 
 For sparse terrain without an explicit origin, the editor refuses to guess when stored heights contradict the blocks or a live heightmap lacks its companion `WORLD_SURFACE`. When both boundary sections establish the normal limits, height repair can proceed even if that map is damaged. Chunks with no live maps retain the conventional origin when all terrain fits.
+
+### Minestom vanilla Overworld
+
+Use the 12 files from [Minestom’s vanilla sample](https://github.com/Minestom/Minestom/tree/f3059ab8d8e52835b39e0dbc39aa0882a6aee9a0/src/test/resources/net/minestom/server/instance/anvil_vanilla_sample/dimensions/minecraft/overworld/region) ([Apache 2.0](https://github.com/Minestom/Minestom/blob/f3059ab8d8e52835b39e0dbc39aa0882a6aee9a0/LICENSE)). The scripts verify the input hashes before staging temporary copies. With Python 3.11+, nbtlib, NumPy, Pillow, JDK 21+ and JavaFX, run the following from the repository root.
+
+```powershell
+python scripts/validate_minestom.py $cli $region $jar --heights --javafx $mods
+python scripts/benchmark_counts.py $previous $cli $region --average-height --jar $jar --runs 6
+```
+
+Use extracted Windows CLIs for `$previous` and `$cli`, the sample region folder for `$region`, the original 2.9 JAR for `$jar` and the JavaFX module path for `$mods`. The benchmark checks the sum against all 6,275 chunks using an independent NumPy decoder. Java uses its desktop sum operation. The three programs each run once to warm up and then in all six possible orders.
+
+The edit checks cover searches, field changes, compaction and a delete/import round trip. Four copied minecarts must get new UUIDs. The height test changes all four live maps on 3,392 chunks and verifies the repaired NBT, untouched generation data and a byte-identical second repair. The six image comparisons allow just two specified cave pixels to differ. Java 2.9 falls back to the default red bed color when `occupied=false` accompanies the facing and part. Rust uses the mapped head color.

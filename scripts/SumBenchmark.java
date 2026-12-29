@@ -30,6 +30,7 @@ public final class SumBenchmark {
             progress.onDone(done::countDown);
             var type = args.length == 2 ? OverlayType.INHABITED_TIME : switch (args[2]) {
                 case "#Blocks" -> OverlayType.BLOCK_AMOUNT;
+                case "AverageHeight" -> OverlayType.AVERAGE_HEIGHT;
                 case "Path" -> OverlayType.PATH;
                 case "Script" -> OverlayType.SCRIPT;
                 case "#Entities" -> OverlayType.ENTITY_AMOUNT;

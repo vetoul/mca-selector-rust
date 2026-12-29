@@ -8,11 +8,17 @@ anvil_vanilla_sample/dimensions/minecraft/overworld/region. No game data is incl
 import argparse
 from collections import Counter
 from hashlib import sha1, sha256
+import io
+import os
 from pathlib import Path
+import struct
+import subprocess
 from tempfile import TemporaryDirectory
 from uuid import UUID
+import zlib
 
 import nbtlib
+import numpy as np
 
 from validate_anvil import parse, records
 from validate_scripts import canonical, run
@@ -170,7 +176,111 @@ def check_roundtrip(root, src, cli, recent):
     print("All 6275 timestamps and all other NBT fields preserved")
 
 
-def main(cli, assets, jar):
+LIVE_MAPS = ("WORLD_SURFACE", "OCEAN_FLOOR", "MOTION_BLOCKING", "MOTION_BLOCKING_NO_LEAVES")
+# Seven nine-bit entries per word, four in the final word. Keep padding.
+HEIGHT_BITS = np.array([sum(1 << (9 * i) for i in range(n)) for n in [7] * 36 + [4]], dtype=np.int64)
+
+
+def corrupt_heights(path, target):
+    """Flip one bit in each stored nine-bit height, leaving generation maps alone."""
+    data = bytearray(8192)
+    changed = set()
+    for slot, stamp, raw in records(path):
+        chunk = parse(raw)
+        maps = chunk.get("Heightmaps", {})
+        if "WORLD_SURFACE" in maps:
+            assert set(maps) == set(LIVE_MAPS)
+            for key in LIVE_MAPS:
+                values = maps[key]
+                assert isinstance(values, nbtlib.LongArray) and len(values) == 37
+                maps[key] = nbtlib.LongArray(np.asarray(values) ^ HEIGHT_BITS)
+            buffer = io.BytesIO()
+            chunk.write(buffer)
+            payload = b"\x02" + zlib.compress(buffer.getvalue(), level=1)
+            raw = struct.pack(">I", len(payload)) + payload
+            changed.add(slot)
+        sectors = (len(raw) + 4095) // 4096
+        assert 0 < sectors <= 255
+        struct.pack_into(">I", data, slot * 4, ((len(data) // 4096) << 8) | sectors)
+        data[4096 + 4 * slot:4100 + 4 * slot] = stamp
+        data.extend(raw.ljust(4096 * sectors, b"\0"))
+    target.write_bytes(data)
+    return changed
+
+
+def check_heights(root, src, cli):
+    damaged, fixed, repeat = root / "damaged", root / "fixed", root / "repeat"
+    (damaged / "region").mkdir(parents=True)
+    changed = {name: corrupt_heights(src / "region" / name, damaged / "region" / name) for name in BLOBS}
+    assert sum(map(len, changed.values())) == 3392
+    digests = {name: sha256((damaged / "region" / name).read_bytes()).digest() for name in BLOBS}
+    for source, target in [(damaged, fixed), (fixed, repeat)]:
+        run(cli, "-m", "change", "-w", source, "--fields", "FixHeightmaps=1", "-o", target)
+    controls = 0
+    for name in BLOBS:
+        assert sha256((damaged / "region" / name).read_bytes()).digest() == digests[name]
+        streams = [records(folder / "region" / name) for folder in (src, damaged, fixed, repeat)]
+        for original, broken, repaired, again in zip(*streams, strict=True):
+            slot = original[0]
+            assert original[:2] == broken[:2] == repaired[:2] and repaired == again, (name, slot)
+            if slot not in changed[name]:
+                assert original == broken == repaired, (name, slot)
+                controls += 1
+                continue
+            expected = parse(original[2])
+            before = parse(broken[2])
+            for key in LIVE_MAPS:
+                delta = np.asarray(before["Heightmaps"][key]) ^ np.asarray(expected["Heightmaps"][key])
+                assert np.array_equal(delta, HEIGHT_BITS)
+            assert canonical(parse(repaired[2])) == canonical(expected), (name, slot)
+    assert controls == 2883
+    print("Restored four heightmaps on 3,392 chunks, 2,883 unchanged controls, byte-identical repeat repair")
+
+
+def check_maps(root, src, cli, jar, javafx):
+    from PIL import Image
+
+    scope = root / "all.csv"
+    scope.write_text("".join(f"{x};{z}\n" for x in range(-1, 3) for z in range(-1, 2)), encoding="ascii")
+    modes = {
+        "surface": [],
+        "unshaded": ["--render-shade", "false"],
+        "opaque": ["--render-water-shade", "false"],
+        "layer": ["--render-layer-only", "--render-height", "61"],
+        "below": ["--render-height", "62"],
+        "caves": ["--render-caves", "--render-height", "96"],
+    }
+    for mode, flags in modes.items():
+        images = []
+        for app in ("rust", "java"):
+            home = root / f"{app}-{mode}"
+            home.mkdir()
+            output = home / "map.png"
+            env = dict(os.environ, APPDATA=str(home), LOCALAPPDATA=str(home), XDG_CACHE_HOME=str(home))
+            tool = [cli] if app == "rust" else [
+                "java", f"-Duser.home={home}", f"-DlogDir={home}", "--module-path", javafx,
+                "--add-modules", "javafx.controls,javafx.swing", "-jar", jar]
+            result = subprocess.run([*tool, "-m", "image", "-w", src, "-s", scope, "-o", output,
+                                     "--process-threads", "3", *flags], env=env, capture_output=True, timeout=180)
+            if result.returncode:
+                raise RuntimeError((mode, app, result.returncode, result.stderr[-1000:]))
+            with Image.open(output) as image:
+                assert image.size == (2048, 1536)
+                images.append(np.asarray(image.convert("RGBA")))
+        rust, java = images
+        y, x = np.nonzero(np.any(rust != java, axis=2))
+        if mode == "caves":
+            # Occupied=false sends Java 2.9 to red_bed's default color. The
+            # renderer resolves the head using just the mapped facing and part.
+            assert list(zip(x - 512, y - 512)) == [(659, 119), (707, 515)]
+            assert (rust[y, x] == [248, 192, 190, 255]).all()
+            assert (java[y, x] == [242, 111, 104, 255]).all()
+        else:
+            assert len(x) == 0, (mode, len(x))
+        print(mode, f"{rust.shape[0] * rust.shape[1] - len(x):,} matching pixels")
+
+
+def main(cli, assets, jar, *, heights=False, javafx=None):
     if not __debug__ or sha256(jar.read_bytes()).hexdigest() != JAVA_SHA256:
         raise ValueError("Enable Python assertions and provide the MCA Selector 2.9 JAR")
     with TemporaryDirectory() as tmp:
@@ -183,6 +293,10 @@ def main(cli, assets, jar):
         active, recent = check_queries(root, src, cli, jar, chunks)
         check_changes(root, src, cli, active)
         check_roundtrip(root, src, cli, recent)
+        if heights:
+            check_heights(root, src, cli)
+        if javafx:
+            check_maps(root, src, cli, jar, javafx)
         for name in BLOBS:
             assert read_pinned(assets / name) == read_pinned(src / "region" / name)
         print("All 12 original and staged region digests verified")
@@ -193,5 +307,8 @@ if __name__ == "__main__":
     parser.add_argument("cli", type=Path)
     parser.add_argument("region", type=Path, help="Pinned Minestom sample region directory")
     parser.add_argument("jar", type=Path, help="MCA Selector 2.9 reference JAR")
+    parser.add_argument("--heights", action="store_true", help="Damage and restore all live heightmaps on a copy")
+    parser.add_argument("--javafx", help="Supply the JavaFX module path to compare six map modes")
     args = parser.parse_args()
-    main(args.cli.resolve(strict=True), args.region.resolve(strict=True), args.jar.resolve(strict=True))
+    main(args.cli.resolve(strict=True), args.region.resolve(strict=True), args.jar.resolve(strict=True),
+         heights=args.heights, javafx=args.javafx)
