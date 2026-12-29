@@ -735,7 +735,6 @@ fn heights(body: &Tags, average: bool) -> Result<Option<[i32; 256]>> {
         !body.contains_key("sections"),
         "multiple terrain section lists"
     );
-    let mut out = [0; 256];
     let mut present = false;
     let mut has_palette = false;
     let mut levels: [Option<Section<'_>>; 16] = std::array::from_fn(|_| None);
@@ -770,6 +769,11 @@ fn heights(body: &Tags, average: bool) -> Result<Option<[i32; 256]>> {
         return Ok(None);
     }
     ensure!(!has_palette, "mixed section layouts");
+    scan_heights(levels, average).map(Some)
+}
+
+fn scan_heights(levels: [Option<Section<'_>>; 16], average: bool) -> Result<[i32; 256]> {
+    let mut out = [0; 256];
     let transparent = (!average).then(|| &REGISTRY.transparent);
     let mut remaining = out.len();
     for (y, section) in levels.into_iter().enumerate().rev() {
@@ -795,15 +799,42 @@ fn heights(body: &Tags, average: bool) -> Result<Option<[i32; 256]>> {
                     *top = (y * 16 + row) as i32 + i32::from(!average);
                     remaining -= 1;
                     if remaining == 0 {
-                        return Ok(Some(out));
+                        return Ok(out);
                     }
                     break;
                 }
             }
         }
     }
-    Ok(Some(out))
+    Ok(out)
 }
+
+// The caller has seen at least one numeric section under Level.Sections.
+// Decline mixed or incomplete data so the normal reader reports its error.
+pub(crate) fn projected_average(sections: &[crate::block_sections::Section<'_>]) -> Option<i64> {
+    let mut levels = [None; 16];
+    for section in sections {
+        if section.has_palette() {
+            return None;
+        }
+        let Some(blocks) = &section.blocks else {
+            if section.data.is_some() || section.add.is_some() {
+                return None;
+            }
+            continue;
+        };
+        let slot = levels.get_mut(usize::try_from(section.y?).ok()?)?;
+        if slot.is_some() {
+            return None;
+        }
+        *slot = Some(
+            Section::from_arrays(blocks, section.data.as_deref(), section.add.as_deref()).ok()?,
+        );
+    }
+    let tops = scan_heights(levels, true).ok()?;
+    Some(i64::from(tops.iter().sum::<i32>()) / 256)
+}
+
 pub fn average(body: &Tags) -> Result<Option<i64>> {
     Ok(heights(body, true)?.map(|v| i64::from(v.iter().sum::<i32>()) / 256))
 }

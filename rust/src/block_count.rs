@@ -1,49 +1,7 @@
-//! Count blocks without constructing the unrelated entity, lighting,
-//! biome, tick and structure trees in every chunk.
-use crate::nbt_wire::ByteArrayRef;
-use crate::{blocks, legacy, palette_name::Name};
+//! Count blocks using just the IDs, packed states and relevant block entities.
+use crate::{block_sections, legacy};
 use anyhow::{Result, ensure};
-use fastnbt::LongArray;
-use serde::Deserialize;
 use std::collections::HashSet;
-
-#[derive(Deserialize)]
-struct Chunk<'a> {
-    #[serde(borrow, rename = "Level")]
-    level: Option<Level<'a>>,
-    #[serde(borrow, alias = "Sections")]
-    sections: Option<Vec<Section<'a>>>,
-}
-#[derive(Deserialize)]
-struct Level<'a> {
-    #[serde(borrow, alias = "Sections")]
-    sections: Option<Vec<Section<'a>>>,
-}
-
-#[derive(Deserialize)]
-struct Section<'a> {
-    #[serde(rename = "Y")]
-    y: Option<i32>,
-    #[serde(borrow)]
-    block_states: Option<Storage<'a>>,
-    #[serde(borrow, rename = "Palette")]
-    palette: Option<Vec<Name<'a>>>,
-    #[serde(rename = "BlockStates")]
-    words: Option<LongArray>,
-    #[serde(borrow, rename = "Blocks")]
-    blocks: Option<ByteArrayRef<'a>>,
-    #[serde(borrow, rename = "Data")]
-    data: Option<ByteArrayRef<'a>>,
-    #[serde(borrow, rename = "Add")]
-    add: Option<ByteArrayRef<'a>>,
-}
-
-#[derive(Deserialize)]
-struct Storage<'a> {
-    #[serde(borrow)]
-    palette: Vec<Name<'a>>,
-    data: Option<LongArray>,
-}
 
 struct Numeric {
     selected: [u16; 256],
@@ -84,9 +42,7 @@ impl<'a> Counter<'a> {
     }
 
     pub(super) fn count(&mut self, bytes: &[u8]) -> Result<i64> {
-        let root: Chunk = fastnbt::from_bytes(bytes)?;
-        let sections = root.level.map_or(root.sections, |level| level.sections);
-        let sections = sections.unwrap_or_default();
+        let sections = block_sections::read(bytes)?.sections;
         // A normal block count never needs a neighbor lookup. Even when
         // the chunk contains a tall plant or block entity, its own ID cannot
         // match an unrelated filter.
@@ -116,21 +72,16 @@ impl<'a> Counter<'a> {
         let tiles = locations.project(bytes)?;
         let mut count = 0;
         for section in sections {
-            if let Some(ids) = section.blocks {
-                ensure!(
-                    section.block_states.is_none()
-                        && section.palette.is_none()
-                        && section.words.is_none(),
-                    "mixed numeric and palette section"
-                );
+            if let Some(ids) = &section.blocks {
+                ensure!(!section.has_palette(), "mixed numeric and palette section");
                 let data = legacy::Section::from_arrays(
-                    &ids,
+                    ids,
                     section.data.as_deref(),
                     section.add.as_deref(),
                 )?;
                 let rules = self.numeric.as_ref().expect("compiled numeric section");
                 let selected = &rules.selected;
-                if !tiles.in_section(&ids)
+                if !tiles.in_section(ids)
                     && let Some(pairs) = data.local_pairs(rules.tall_plants)
                 {
                     for ([lo, hi], meta) in pairs {
@@ -155,13 +106,9 @@ impl<'a> Counter<'a> {
                     .count() as i64;
                 continue;
             }
-            let storage = match (section.block_states, section.palette, section.words) {
-                (Some(s), ..) => s,
-                (None, Some(palette), data) => Storage { palette, data },
-                (None, None, None) => continue,
-                _ => anyhow::bail!("missing block palette"),
+            let Some(states) = section.states()? else {
+                continue;
             };
-            let states = blocks::States::from_arrays(&storage.palette, storage.data.as_deref())?;
             self.hits.clear();
             self.hits.extend(
                 states
@@ -178,7 +125,7 @@ impl<'a> Counter<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fastnbt::{ByteArray, nbt};
+    use fastnbt::{ByteArray, LongArray, nbt};
 
     #[test]
     fn counts_both_nibbles_and_rejects_invalid_last_index() -> Result<()> {

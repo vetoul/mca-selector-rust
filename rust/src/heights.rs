@@ -1,7 +1,9 @@
 //! Build all requested maps in one top-down scan. Versioned classification
 //! data comes from Querz/MCA Selector and tests against vanilla Minecraft.
 use crate::{
+    block_sections,
     blocks::{States, name, pack, properties},
+    palette_name::Name,
     query::get,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -64,12 +66,17 @@ fn sections(tags: &Tags) -> Result<Vec<(i32, States<'_>)>> {
             }
         }
     }
+    order_sections(&mut out)?;
+    Ok(out)
+}
+
+fn order_sections<T>(out: &mut [(i32, States<'_, T>)]) -> Result<()> {
     out.sort_unstable_by_key(|(y, _)| -y);
     ensure!(
         out.windows(2).all(|pair| pair[0].0 != pair[1].0),
         "duplicate section height"
     );
-    Ok(out)
+    Ok(())
 }
 
 // A modded block has no trusted classification. Only a block actually
@@ -121,12 +128,28 @@ impl std::fmt::Display for BiomeGridError {
 
 impl std::error::Error for BiomeGridError {}
 
+trait BlockId {
+    fn block_id(&self) -> Option<&str>;
+}
+
+impl BlockId for Value {
+    fn block_id(&self) -> Option<&str> {
+        name(self)
+    }
+}
+
+impl BlockId for Name<'_> {
+    fn block_id(&self) -> Option<&str> {
+        Some(self.as_str())
+    }
+}
+
 // Each bit represents one unresolved heightmap at that column. Once a column
 // finds its highest qualifying block for a map, lower layers cannot change it.
-fn scan<const N: usize>(
-    sections: &[(i32, States<'_>)],
+fn scan<const N: usize, T: BlockId>(
+    sections: &[(i32, States<'_, T>)],
     enabled: u8,
-    classify: impl Fn(&Value) -> Result<u8>,
+    classify: impl Fn(&T) -> Result<u8>,
 ) -> Result<[[Option<i32>; 256]; N]> {
     let mut out = [[None; 256]; N];
     debug_assert!(N < 8 && enabled < 1 << N);
@@ -151,7 +174,9 @@ fn scan<const N: usize>(
             for row in (0..16).rev() {
                 let index = states.index(row * 256 + col)?;
                 if flags[index] == UNKNOWN {
-                    let id = name(&states.palette[index]).context("missing block ID")?;
+                    let id = states.palette[index]
+                        .block_id()
+                        .context("missing block ID")?;
                     return Err(UnknownHeightBlock::Named(id.to_owned()).into());
                 }
                 let mut hits = flags[index] & *pending;
@@ -171,6 +196,34 @@ fn scan<const N: usize>(
 }
 
 pub(crate) fn average(data: &[u8]) -> Result<i64> {
+    if let Some(value) = projected_average(data) {
+        return Ok(value);
+    }
+    decoded_average(data)
+}
+
+// The overlay needs only block IDs and indices. Retain the full reader
+// for unusual layouts and the original error diagnostics.
+fn projected_average(data: &[u8]) -> Option<i64> {
+    let decoded = block_sections::read(data).ok()?;
+    if decoded.classic_level && decoded.sections.iter().any(|s| s.blocks.is_some()) {
+        return crate::legacy::projected_average(&decoded.sections);
+    }
+    let mut terrain = Vec::with_capacity(decoded.sections.len());
+    for section in &decoded.sections {
+        if section.blocks.is_some() || section.data.is_some() || section.add.is_some() {
+            return None;
+        }
+        if let Some(states) = section.states().ok()? {
+            let y = i8::try_from(section.y?).ok()?;
+            terrain.push((i32::from(y), states));
+        }
+    }
+    order_sections(&mut terrain).ok()?;
+    palette_average(&terrain).ok()
+}
+
+fn decoded_average(data: &[u8]) -> Result<i64> {
     let root: Value = fastnbt::from_bytes(data)?;
     let Value::Compound(body) = get(&root, "Level").unwrap_or(&root) else {
         bail!("invalid chunk root")
@@ -178,8 +231,12 @@ pub(crate) fn average(data: &[u8]) -> Result<i64> {
     if let Some(value) = crate::legacy::average(body)? {
         return Ok(value);
     }
-    let [heights] = scan(&sections(body)?, 1, |state| {
-        let id = name(state).context("missing block ID")?;
+    palette_average(&sections(body)?)
+}
+
+fn palette_average<T: BlockId>(terrain: &[(i32, States<'_, T>)]) -> Result<i64> {
+    let [heights] = scan(terrain, 1, |state| {
+        let id = state.block_id().context("missing block ID")?;
         Ok(u8::from(!matches!(
             id,
             "minecraft:air"
@@ -533,7 +590,7 @@ fn rebuild(tags: &mut Tags, span: Span, explicit: bool) -> Result<bool> {
             sections.iter().all(|(y, _)| (0..16).contains(y)),
             "invalid legacy section height"
         );
-        let [tops] = scan::<1>(&sections, 1, |state| {
+        let [tops] = scan::<1, _>(&sections, 1, |state| {
             let id = name(state).context("missing block ID")?;
             if matches!(
                 id,
@@ -607,7 +664,7 @@ fn rebuild(tags: &mut Tags, span: Span, explicit: bool) -> Result<bool> {
             return Ok(false);
         }
     }
-    let maps = scan::<5>(&sections, enabled, |state| classify(state, column))?;
+    let maps = scan::<5, _>(&sections, enabled, |state| classify(state, column))?;
     ensure!(
         !span.inferred || maps[0].iter().any(Option::is_some),
         BiomeGridError::LastSurface
@@ -637,6 +694,95 @@ fn rebuild(tags: &mut Tags, span: Span, explicit: bool) -> Result<bool> {
 mod tests {
     use super::*;
     use fastnbt::nbt;
+
+    #[test]
+    fn projected_surface_matches_full_reader_across_palettes_and_heights() -> Result<()> {
+        for bits in 4..=10 {
+            let last = 1u16 << (bits - 1);
+            let mut ids = [0u16; 4096];
+            // Half the columns have a block at Y=43, the rest end at Y=-17.
+            // Interleave all five kinds of empty space above the surface.
+            for (i, id) in ids.iter_mut().enumerate() {
+                *id = if i / 256 == 11 && i % 2 == 0 {
+                    last
+                } else {
+                    (i % 5) as u16
+                };
+            }
+            let mut names = vec!["minecraft:air"; usize::from(last) + 1];
+            names[1..5].copy_from_slice(&[
+                "minecraft:cave_air",
+                "minecraft:void_air",
+                "minecraft:barrier",
+                "minecraft:structure_void",
+            ]);
+            names[usize::from(last)] = "custom:🧱";
+            let classic: Vec<Value> = names.iter().map(|id| nbt!({"Name": *id})).collect();
+            let modern: Vec<Value> = names
+                .iter()
+                .map(|id| nbt!({"id": *id,"properties":{"facing":"east"}}))
+                .collect();
+            for chunk in [
+                nbt!({"Level":{"Sections":[
+                    {"Y":-2i8,"Palette":[{"Name":"minecraft:stone"}]},
+                    {"Y":2i8,"Palette":classic,"BlockStates":pack(&ids,bits,false)}
+                ]}}),
+                nbt!({"sections":[
+                    {"Y":-2i8,"block_states":{"palette":["minecraft:stone"]}},
+                    {"Y":2i8,"block_states":{"palette":modern,"data":pack(&ids,bits,true)}},
+                    {"Y":3i8,"SkyLight":fastnbt::ByteArray::new(vec![0;2048])}
+                ]}),
+                nbt!({"sections":[
+                    {"Y":2i8,"block_states":{"palette":names,"data":pack(&ids,bits,true)}},
+                    {"Y":-2i8,"block_states":{"palette":[{"":"minecraft:stone"}]}}
+                ]}),
+            ] {
+                let bytes = fastnbt::to_bytes(&chunk)?;
+                assert_eq!(decoded_average(&bytes)?, 13);
+                assert_eq!(projected_average(&bytes), Some(13));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn projected_surface_preserves_numeric_ids_and_bad_section_errors() -> Result<()> {
+        let numeric = fastnbt::to_bytes(&nbt!({"Level":{"Sections":[{"Y":1i8,
+            "Blocks":fastnbt::ByteArray::new(vec![1;4096]),
+            "Data":fastnbt::ByteArray::new(vec![0;2048])
+        }]}}))?;
+        assert_eq!(projected_average(&numeric), Some(31));
+        assert_eq!(decoded_average(&numeric)?, 31);
+        // High bits turn transparent barriers into modded solid blocks.
+        let extended = fastnbt::to_bytes(&nbt!({"Level":{"Sections":[{"Y":2i8,
+            "Blocks":fastnbt::ByteArray::new(vec![166u8 as i8;4096]),
+            "Data":fastnbt::ByteArray::new(vec![0;2048]),
+            "Add":fastnbt::ByteArray::new(vec![1;2048])
+        }]}}))?;
+        assert_eq!(projected_average(&extended), Some(23));
+        assert_eq!(decoded_average(&extended)?, 23);
+        for chunk in [
+            nbt!({"Level":{"Sections":[{"Y":0i8,"Blocks":fastnbt::ByteArray::new(vec![1;4096])}]}}),
+            nbt!({"Level":{"Sections":[{"Y":0i8,"Blocks":fastnbt::ByteArray::new(vec![1;4096]),"Data":fastnbt::ByteArray::new(vec![0;2048])},
+                                      {"Y":1i8,"Palette":[{"Name":"minecraft:stone"}]}]}}),
+            nbt!({"sections":[{"Y":0i8,"Blocks":fastnbt::ByteArray::new(vec![1;4096]),"Data":fastnbt::ByteArray::new(vec![0;2048])}]}),
+            nbt!({"sections":[{"Y":128,"block_states":{"palette":["minecraft:stone"]}}]}),
+            nbt!({"sections":[{"block_states":{"palette":["minecraft:stone"]}}]}),
+            nbt!({"sections":[{"Y":1,"block_states":{"palette":["minecraft:air"]}},
+                              {"Y":1,"block_states":{"palette":["minecraft:stone"]}}]}),
+            nbt!({"sections":[{"Y":1,"block_states":{"palette":["minecraft:air","minecraft:stone"],
+                 "data":fastnbt::LongArray::new(vec![-1;256])}}]}),
+            nbt!({"Level":{"Sections":[{"Y":0i8,"Palette":[{}]}]}}),
+        ] {
+            let bytes = fastnbt::to_bytes(&chunk)?;
+            assert_eq!(projected_average(&bytes), None);
+            assert_eq!(
+                average(&bytes).unwrap_err().to_string(),
+                decoded_average(&bytes).unwrap_err().to_string()
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn sparse_terrain_must_not_override_conflicting_origin_evidence() -> Result<()> {

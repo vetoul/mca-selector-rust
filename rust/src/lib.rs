@@ -1,3 +1,4 @@
+mod block_sections;
 mod blocks;
 pub mod cache_export;
 pub mod changes;
