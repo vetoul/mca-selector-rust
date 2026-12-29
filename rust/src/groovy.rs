@@ -183,14 +183,24 @@ enum Callback {
     Overlay,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Compilation {
+    Default,
+    Quick,
+    SparseEdit,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Hook {
     callback: Callback,
     config: ScriptConfig,
-    fast_start: bool,
+    compilation: Compilation,
 }
 
 impl Hook {
+    const QUICK_REGIONS: usize = 16;
+    const QUICK_SLOTS: u32 = Self::QUICK_REGIONS as u32 * 1024;
+
     fn job(
         callback: Callback,
         regions: usize,
@@ -200,22 +210,24 @@ impl Hook {
         // Up to 16,384 chunk callbacks, even if they span many regions.
         // Inverted selections can visit regions absent from the exception map.
         // Stop counting as soon as the budget is exceeded on a large world.
-        const QUICK_REGIONS: usize = 16;
-        const BUDGET: u32 = QUICK_REGIONS as u32 * 1024;
-        let fast_start = regions <= QUICK_REGIONS
+        let fast_start = regions <= Self::QUICK_REGIONS
             || limit.is_some_and(|selection| {
                 !selection.inverted
-                    && selection.regions.len() <= BUDGET as usize
+                    && selection.regions.len() <= Self::QUICK_SLOTS as usize
                     && selection
                         .regions
                         .values()
-                        .try_fold(BUDGET, |left, mask| left.checked_sub(mask.len()))
+                        .try_fold(Self::QUICK_SLOTS, |left, mask| left.checked_sub(mask.len()))
                         .is_some()
             });
         Self {
             callback,
             config,
-            fast_start,
+            compilation: if fast_start {
+                Compilation::Quick
+            } else {
+                Compilation::Default
+            },
         }
     }
 
@@ -223,8 +235,23 @@ impl Hook {
         Self::job(Callback::Filter, regions, limit, config)
     }
 
-    pub(crate) fn change(regions: usize, selection: &Selection, config: ScriptConfig) -> Self {
-        Self::job(Callback::Change, regions, Some(selection), config)
+    pub(crate) fn change(
+        regions: usize,
+        record_limit: u64,
+        selection: &Selection,
+        config: ScriptConfig,
+    ) -> Self {
+        let mut hook = Self::job(Callback::Change, regions, Some(selection), config);
+        // Even a mostly empty map calls apply at vacant positions. Keep
+        // tiered optimization for that hot loop, but limit compiler work
+        // when at most 1,048,576 callbacks handle very few real records.
+        if hook.compilation == Compilation::Default
+            && regions <= 1024
+            && record_limit <= u64::from(Self::QUICK_SLOTS)
+        {
+            hook.compilation = Compilation::SparseEdit;
+        }
+        hook
     }
 
     pub(crate) fn overlay_job(regions: usize, selection: &Selection, config: ScriptConfig) -> Self {
@@ -235,7 +262,7 @@ impl Hook {
         Self {
             callback: Callback::Overlay,
             config,
-            fast_start: false,
+            compilation: Compilation::Default,
         }
     }
 
@@ -254,14 +281,12 @@ impl Hook {
         // HotSpot can otherwise commit the full 512 MiB heap at launch on
         // large machines. Leave room to grow for retained state and large NBT.
         cmd.arg("-Xms64m");
-        // On short jobs HotSpot can spend more time compiling than it saves.
-        // Keep normal compilation for large jobs and repeat visits on a live map.
-        if self.fast_start {
-            cmd.args([
-                "-XX:+IgnoreUnrecognizedVMOptions",
-                "-XX:TieredStopAtLevel=1",
-            ]);
-        }
+        let option = match self.compilation {
+            Compilation::Default => return,
+            Compilation::Quick => "-XX:TieredStopAtLevel=1",
+            Compilation::SparseEdit => "-XX:CICompilerCount=2",
+        };
+        cmd.args(["-XX:+IgnoreUnrecognizedVMOptions", option]);
     }
 }
 
@@ -1455,10 +1480,10 @@ mod tests {
         let mut one_region = Selection::default();
         one_region.set(0, 0, true);
         let limited = Hook::filter(1000, Some(&one_region), Display::default().into());
-        let small_change = Hook::change(1000, &one_region, ScriptConfig::Defaults);
+        let small_change = Hook::change(1000, 1000, &one_region, ScriptConfig::Defaults);
         let small_sum = Hook::overlay_job(1000, &one_region, ScriptConfig::Defaults);
         one_region.inverted = true;
-        let change = |n| Hook::change(n, &one_region, ScriptConfig::Defaults);
+        let change = |n| Hook::change(n, n as u64 * 1024, &one_region, ScriptConfig::Defaults);
         let overlay = |n| Hook::overlay_job(n, &one_region, ScriptConfig::Defaults);
         for (hook, custom, expected) in [
             (limited.clone(), false, true),
@@ -1497,6 +1522,42 @@ mod tests {
     }
 
     #[test]
+    fn sparse_edits_limit_compiler_threads_without_disabling_tiered_compilation() {
+        let mut selection = Selection {
+            inverted: true,
+            ..Default::default()
+        };
+        for (regions, records, expected) in [
+            (16, 16_384, Compilation::Quick),
+            (17, 0, Compilation::SparseEdit),
+            (1024, 16_384, Compilation::SparseEdit),
+            (1025, 1, Compilation::Default),
+            (17, 16_385, Compilation::Default),
+            (1024, u64::MAX, Compilation::Default),
+        ] {
+            let hook = Hook::change(regions, records, &selection, ScriptConfig::Defaults);
+            assert_eq!(hook.compilation, expected);
+            let mut cmd = Command::new("java");
+            hook.configure(&mut cmd, false);
+            assert_eq!(
+                cmd.get_args().any(|arg| arg == "-XX:CICompilerCount=2"),
+                expected == Compilation::SparseEdit
+            );
+            assert_eq!(
+                cmd.get_args().any(|arg| arg == "-XX:TieredStopAtLevel=1"),
+                expected == Compilation::Quick
+            );
+            let mut custom = Command::new("java");
+            hook.configure(&mut custom, true);
+            assert_eq!(custom.get_args().count(), 0);
+        }
+        selection.inverted = false;
+        selection.set(0, 0, true);
+        let small = Hook::change(1024, 1024, &selection, ScriptConfig::Defaults);
+        assert_eq!(small.compilation, Compilation::Quick);
+    }
+
+    #[test]
     fn scattered_jobs_use_the_same_startup_budget_as_contiguous_ones() {
         let mut scattered = Selection::default();
         for x in -16..16 {
@@ -1505,7 +1566,7 @@ mod tests {
         let check = |selection: &Selection, expected| {
             for hook in [
                 Hook::filter(1000, Some(selection), ScriptConfig::Defaults),
-                Hook::change(1000, selection, ScriptConfig::Defaults),
+                Hook::change(1000, 1000, selection, ScriptConfig::Defaults),
                 Hook::overlay_job(1000, selection, ScriptConfig::Defaults),
             ] {
                 let mut cmd = Command::new("java");

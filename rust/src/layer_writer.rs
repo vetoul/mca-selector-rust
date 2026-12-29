@@ -47,12 +47,21 @@ pub(super) fn apply(
         Some(Standalone::Native(p)) => Some(Runner::Native(p)),
         Some(Standalone::Trusted(script)) => {
             progress.check()?;
+            // Only terrain occupancy is indexed. Budget every POI and
+            // entity file as full without reopening either layer.
+            let sidecars =
+                world.revision.regions("poi").len() + world.revision.regions("entities").len();
+            let record_limit = world.count + sidecars as u64 * 1024;
             Some(Runner::Trusted {
                 program: Groovy::start(
                     &script.jar,
                     &script.source,
-                    // Include coordinates with only entities or POI.
-                    Hook::change(regions.len(), selection, script.config.clone()),
+                    Hook::change(
+                        regions.len(),
+                        record_limit,
+                        selection,
+                        script.config.clone(),
+                    ),
                     &world.layers,
                     &world.dimensions,
                     Some(&progress.groovy),

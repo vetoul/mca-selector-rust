@@ -690,6 +690,64 @@ get = { ChunkData data -> level }
                                  "--overlay-script", script, *args], env=env, capture_output=True, timeout=90)
         assert result.returncode == 0 and result.stdout.strip() == expected, (args, result)
     print("Verified startup options, sparse selections, quoted paths and all three JVM overrides", flush=True)
+    check_sparse_compilation(root, trusted, scattered, selection, env)
+
+
+def check_sparse_compilation(root, trusted, world, selection, env):
+    """Check the VM actually launched for edits of the 17 scattered chunks."""
+    script = root / "compiler.groovy"
+    body = """import java.lang.management.ManagementFactory
+import groovy.transform.Field
+@Field int visits = 0
+void before() {
+    def flags = ManagementFactory.runtimeMXBean.inputArguments.findAll {
+        it.startsWith('-XX:CICompilerCount=') || it.startsWith('-XX:TieredStopAtLevel=')
+    }
+    assert flags == EXPECTED
+}
+void apply(data) {
+    ++visits
+    if (data.region() != null) data.region().getData().putLong('InhabitedTime', 42L)
+}
+void after() { assert visits == VISITS }
+"""
+
+    def check(label, flags, selected=False, override=""):
+        out = root / label
+        script.write_text(body.replace("EXPECTED", json.dumps(flags))
+                          .replace("VISITS", str(17 if selected else 17 * 1024)), encoding="utf8")
+        before = {p.relative_to(world): p.read_bytes() for p in world.rglob("*.mca")}
+        args = ["-s", selection] if selected else []
+        settings = dict(env, JDK_JAVA_OPTIONS=env["JDK_JAVA_OPTIONS"] + override)
+        result = subprocess.run([*trusted, "-m", "change", "-w", world, "--script", script,
+                                 *args, "-o", out], env=settings, capture_output=True, timeout=90)
+        assert result.returncode == 0, (label, result.stderr[-1500:])
+        assert {p.relative_to(world): p.read_bytes() for p in world.rglob("*.mca")} == before
+        assert {p.relative_to(out) for p in out.rglob("*.mca")} == before.keys()
+        for name, data in before.items():
+            if name.parent.name != "region":
+                assert (out / name).read_bytes() == data
+                continue
+            [old], [new] = records(world / name), records(out / name)
+            assert old[:2] == new[:2]
+            expected = parse(old[2])
+            expected["InhabitedTime"] = nbt.Long(42)
+            assert canonical(parse(new[2])) == canonical(expected)
+
+    limited = ["-XX:CICompilerCount=2"]
+    check("sparse changes", limited)
+    check("selected changes", ["-XX:TieredStopAtLevel=1"], selected=True)
+    check("custom changes", ["-XX:CICompilerCount=3"], override=" -XX:CICompilerCount=3")
+    # Each sidecar reserves 1,024 positions, even with an empty location table.
+    for layer in ("poi", "entities"):
+        (world / layer).mkdir()
+    for x in range(-8, 7):
+        layer = "poi" if x < 0 else "entities"
+        (world / layer / f"r.{x}.-1.mca").write_bytes(bytes(8192))
+    check("fifteen sidecars", limited)
+    (world / "entities" / "r.7.-1.mca").write_bytes(bytes(8192))
+    check("sixteen sidecars", [])
+    print("Verified sparse compiler settings, callbacks, custom override and both sidecar layers", flush=True)
 
 
 def check_heap_growth(root, trusted):
