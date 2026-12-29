@@ -158,7 +158,7 @@ fn clicking_a_filtered_row_opens_the_matching_assignment(cx: &mut TestAppContext
     cx.simulate_input("update");
     let bounds = view.read_with(cx, |s, _| {
         let search = &s.field_search[Target::Change as usize];
-        assert_eq!(search.hits[0].id, "LastUpdate");
+        assert_eq!(search.focused_id(), Some("LastUpdate"));
         search.scroll.0.borrow().base_handle.bounds()
     });
     assert!(bounds.size.height > px(50.));
@@ -253,7 +253,7 @@ fn compact_field_search_in_every_language() -> anyhow::Result<()> {
                     win.draw(cx).clear(cx);
                     let search = &studio.read(cx).field_search[slot];
                     ensure!(
-                        scroll.offset().y == px(0.) && search.hits[search.focus].id == "LastUpdate"
+                        scroll.offset().y == px(0.) && search.focused_id() == Some("LastUpdate")
                     );
                     let frame = win.render_to_image()?;
                     if let Some(dir) = &output {

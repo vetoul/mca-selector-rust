@@ -194,7 +194,9 @@ If a filter fails, check the status bar. A misspelled field can show a suggested
 
 In **Edit rules** and **Edit fields**, type a translated name or a filter or command identifier in **Find field**. For example, `last up` finds `LastUpdate`, and `#Entities` finds the entity count. Click a result or use **↑** and **↓**, then **Enter**. When replacing a condition, the current field starts highlighted. **Esc** clears the search. With an empty search, **Esc** goes back. Choosing a field only changes the draft.
 
-For **Biome**, open **Choose biome** in either editor. Try `cherry grove`, `minecraft:plains` or an ID like `3`. Current names appear before older ones. An arrow points from an older name to its modern equivalent. Selecting a row inserts the name on that row. Type a numeric ID directly in **Value** to use [version-specific names](cli.md#filters-and-selection-files), or type a custom identifier such as `mod:valley`.
+For **Biome**, open **Choose biome** in either editor. Try `cherry grove`, `minecraft:plains` or an ID like `3`. Current names appear before older ones. An arrow points from an older name to its modern equivalent. Selecting a different name inserts it into the draft. Type a numeric ID directly in **Value** to use [version-specific names](cli.md#filters-and-selection-files), or type a custom identifier such as `mod:valley`.
+
+When replacing an existing biome, the check mark shows what you have now. If the list has no matching name, the picker highlights **Current value**. Press **Enter** to keep the exact text, including any quotes or namespace. Press **Esc** once to clear a search and return to the current value.
 
 In a filter, **Add biome** appends a name to the list. **Replace last** changes only the final entry. For example, starting with `plains,forest` and replacing the last biome with `cherry_grove` leaves `plains,cherry_grove`. Use **Ctrl+Z** to undo the change.
 

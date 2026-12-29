@@ -35,12 +35,21 @@ impl Target {
         }
     }
 
-    fn action(self, hit: Hit) -> Action {
-        match self {
-            Self::Filter => Action::Rules(rule_builder::Edit::Field(hit.index)),
-            Self::Change => Action::Fields(field_editor::Edit::Add(hit.index)),
-            Self::FilterBiome => Action::Rules(rule_builder::Edit::Biome(hit.id)),
-            Self::ChangeBiome => Action::Fields(field_editor::Edit::Biome(hit.id)),
+    fn action(self, entry: &Entry) -> Action {
+        match (self, entry) {
+            (Self::Filter, Entry::Match(hit)) => {
+                Action::Rules(rule_builder::Edit::Field(hit.index))
+            }
+            (Self::Change, Entry::Match(hit)) => Action::Fields(field_editor::Edit::Add(hit.index)),
+            (Self::FilterBiome, Entry::Match(hit)) if !hit.active => {
+                Action::Rules(rule_builder::Edit::Biome(hit.id))
+            }
+            (Self::ChangeBiome, Entry::Match(hit)) if !hit.active => {
+                Action::Fields(field_editor::Edit::Biome(hit.id))
+            }
+            // Keep the exact draft, including its namespace, quotes and whitespace.
+            (Self::FilterBiome | Self::Filter, _) => Action::Rules(rule_builder::Edit::Back),
+            (Self::ChangeBiome | Self::Change, _) => Action::Fields(field_editor::Edit::Back),
         }
     }
 }
@@ -159,9 +168,25 @@ fn matching(names: impl Iterator<Item = &'static str>, text: &str) -> Vec<Hit> {
     hits
 }
 
+// Some valid biome values have no row in the name catalog. Keep their
+// display text separate so it can never be submitted as a registry name.
+enum Entry {
+    Match(Hit),
+    Current(SharedString),
+}
+
+impl Entry {
+    fn active(&self) -> bool {
+        match self {
+            Self::Match(hit) => hit.active,
+            Self::Current(_) => true,
+        }
+    }
+}
+
 pub(super) struct Search {
     pub(super) text: String,
-    hits: Rc<[Hit]>,
+    entries: Rc<[Entry]>,
     focus: usize,
     scroll: UniformListScrollHandle,
 }
@@ -170,7 +195,7 @@ impl Default for Search {
     fn default() -> Self {
         Self {
             text: String::new(),
-            hits: Rc::default(),
+            entries: Rc::default(),
             focus: 0,
             scroll: UniformListScrollHandle::new(),
         }
@@ -179,7 +204,7 @@ impl Default for Search {
 
 impl Search {
     fn step(&mut self, down: bool) {
-        let n = self.hits.len();
+        let n = self.entries.len();
         if n == 0 {
             return;
         }
@@ -193,7 +218,17 @@ impl Search {
     }
 
     pub(super) fn selected(&self, target: Target) -> Option<Action> {
-        self.hits.get(self.focus).map(|&hit| target.action(hit))
+        self.entries
+            .get(self.focus)
+            .map(|entry| target.action(entry))
+    }
+
+    #[cfg(test)]
+    fn focused_id(&self) -> Option<&'static str> {
+        match self.entries.get(self.focus)? {
+            Entry::Match(hit) => Some(hit.id),
+            Entry::Current(_) => None,
+        }
     }
 }
 
@@ -216,23 +251,38 @@ impl Studio {
                 .as_ref()
                 .and_then(field_editor::Draft::picked_biome),
             _ => None,
-        }
-        .map(biomes::short);
+        };
+        let name = biome.map(biomes::short);
         for hit in &mut hits {
             hit.active = match target {
                 Target::Filter => current == Some(hit.id),
-                Target::FilterBiome | Target::ChangeBiome => biome == Some(hit.id),
+                Target::FilterBiome | Target::ChangeBiome => name == Some(hit.id),
                 Target::Change => self
                     .changes
                     .as_ref()
                     .is_some_and(|draft| draft.contains(hit.id)),
             };
         }
-        search.hits = hits.into();
+        let empty = search.text.trim().is_empty();
+        let current = biome
+            .map(str::trim)
+            .filter(|value| empty && !value.is_empty() && !hits.iter().any(|hit| hit.active))
+            .map(|value| {
+                let text = value
+                    .chars()
+                    .take(64)
+                    .collect::<String>()
+                    .replace(['\n', '\r', '\t'], " ");
+                Entry::Current(text.into())
+            });
+        search.entries = current
+            .into_iter()
+            .chain(hits.into_iter().map(Entry::Match))
+            .collect();
         // Opening a replacement and immediately pressing Enter must leave
         // both the comparison and its value intact.
-        search.focus = if target != Target::Change && search.text.is_empty() {
-            search.hits.iter().position(|hit| hit.active).unwrap_or(0)
+        search.focus = if target != Target::Change && empty {
+            search.entries.iter().position(Entry::active).unwrap_or(0)
         } else {
             0
         };
@@ -274,8 +324,8 @@ impl Studio {
 
     pub(super) fn field_picker(&self, target: Target, back: Action, cx: &mut Context<Self>) -> Div {
         let search = &self.field_search[target as usize];
-        let hits = search.hits.clone();
-        let count = hits.len();
+        let entries = search.entries.clone();
+        let count = entries.len();
         let focus = search.focus;
         let id = match target {
             Target::Filter => "rule-picker",
@@ -325,7 +375,7 @@ impl Studio {
                     .child(div().flex_1())
                     .child("↑  ↓    ·    Enter"),
             );
-        if hits.is_empty() {
+        if entries.is_empty() {
             return panel.child(
                 div()
                     .pt_4()
@@ -338,19 +388,44 @@ impl Studio {
                     })),
             );
         }
-        let choose =
-            Rc::new(cx.listener(move |studio, &hit: &Hit, win, cx| {
-                studio.act(target.action(hit), win, cx)
-            }));
+        let choose = Rc::new(
+            cx.listener(move |studio, &action: &Action, win, cx| studio.act(action, win, cx)),
+        );
         let list = uniform_list(id, count, move |range, _, _| {
             range
                 .map(|i| {
-                    let hit = hits[i];
+                    let entry = &entries[i];
+                    let (key, label, size, detail, detail_size) = match entry {
+                        Entry::Current(value) => (
+                            0,
+                            tr("Current value"),
+                            px(13.),
+                            Some(value.clone()),
+                            px(12.),
+                        ),
+                        Entry::Match(hit) => {
+                            let detail = if target.biome() {
+                                Some(SharedString::from(biomes::detail(*hit)))
+                            } else if hit.id != hit.label {
+                                Some(SharedString::from(hit.id))
+                            } else {
+                                None
+                            };
+                            (
+                                hit.index + 1,
+                                hit.label,
+                                hit.label_size(),
+                                detail,
+                                hit.detail_size(target),
+                            )
+                        }
+                    };
+                    let action = target.action(entry);
                     let choose = choose.clone();
                     let selected = focus == i;
                     div().h(px(59.)).pb_1().child(
                         row()
-                            .id((id, hit.index))
+                            .id((id, key))
                             .size_full()
                             .px_2()
                             .rounded_md()
@@ -368,32 +443,28 @@ impl Studio {
                                     .child(
                                         div()
                                             .truncate()
-                                            .text_size(hit.label_size())
+                                            .text_size(size)
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(rgb(if selected { ACCENT } else { FG }))
-                                            .child(hit.label),
+                                            .child(label),
                                     )
-                                    .when(target.biome() || hit.label != hit.id, |d| {
+                                    .when_some(detail, |d, detail| {
                                         d.child(
                                             div()
                                                 .truncate()
                                                 .font_family("Consolas")
-                                                .text_size(hit.detail_size(target))
+                                                .text_size(detail_size)
                                                 .text_color(rgb(MUTED))
-                                                .child(if target.biome() {
-                                                    biomes::detail(hit)
-                                                } else {
-                                                    hit.id
-                                                }),
+                                                .child(detail),
                                         )
                                     }),
                             )
                             .child(
                                 div()
-                                    .text_color(rgb(if hit.active { ACCENT } else { MUTED }))
-                                    .child(if hit.active { "✓" } else { "›" }),
+                                    .text_color(rgb(if entry.active() { ACCENT } else { MUTED }))
+                                    .child(if entry.active() { "✓" } else { "›" }),
                             )
-                            .on_click(move |_, win, cx| choose(&hit, win, cx)),
+                            .on_click(move |_, win, cx| choose(&action, win, cx)),
                     )
                 })
                 .collect()
