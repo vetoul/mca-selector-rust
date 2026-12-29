@@ -1,5 +1,10 @@
 //! Compile a custom overlay once, then reuse it across background tile jobs.
-use crate::{blocks, overlay::Metric, region::LAYERS, selection::Region};
+use crate::{
+    blocks,
+    overlay::Metric,
+    region::LAYERS,
+    selection::{Mask, Region},
+};
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::HashSet;
 
@@ -155,17 +160,36 @@ impl Data {
             _ => bail!("{} takes no overlay data", metric.name()),
         }
     }
+    pub(crate) fn sum_layer(&self, layer: &str, explicit: bool) -> bool {
+        match self {
+            Self::Blocks(_) => false,
+            Self::Path(path) => path.layer == layer,
+            Self::Script(program) => program.mentions(layer),
+            Self::Trusted(_) | Self::Map(_) => explicit,
+        }
+    }
+
     pub fn read(
         &self,
         root: &crate::world::Layers,
         r: Region,
         scope: crate::overlay::Scope<'_>,
+        sampled: Option<&mut Mask>,
     ) -> Result<Box<[i64; 1024]>> {
+        // A Java selection sum counts callback results, including vacant
+        // positions. Native overlays count the coordinates with records.
+        let include_vacant = |sampled: Option<&mut Mask>| match sampled {
+            Some(bits) => {
+                *bits = scope.mask(Mask::FULL);
+                true
+            }
+            None => false,
+        };
         let layer = match self {
             Self::Blocks(_) => "region",
-            Self::Trusted(program) => return program.scan(root, r, scope, false),
-            Self::Map(reader) => return reader.read(root, r, scope),
-            Self::Script(program) => return program.overlay_layers(root, r, scope),
+            Self::Trusted(program) => return program.scan(root, r, scope, include_vacant(sampled)),
+            Self::Map(reader) => return reader.read(root, r, scope, include_vacant(sampled)),
+            Self::Script(program) => return program.overlay_layers(root, r, scope, sampled),
             Self::Path(path) => &path.layer,
         };
         let mut sampler = self.sampler().expect("block count or NBT path");
@@ -176,7 +200,11 @@ impl Data {
         }
         let mut reader = scope.reader(dir, r)?;
         let (mut buf, mut bytes) = (Vec::new(), Vec::new());
-        for i in reader.scan_order(scope.mask(reader.mask)) {
+        let records = scope.mask(reader.mask);
+        if let Some(sampled) = sampled {
+            *sampled = sampled.union(records);
+        }
+        for i in reader.scan_order(records) {
             scope.check()?;
             let (_, bytes) = reader.decode_view(i, &mut buf, &mut bytes)?;
             values[i] = sampler.value(bytes, r, i)?;

@@ -395,10 +395,13 @@ impl Studio {
         if self.busy || self.scripts.picking_jar || self.inspector.is_some() {
             return;
         }
-        if self.count == 0
-            && (matches!(run, Run::Change(ChangeScope::Selected) | Run::Sum)
-                || matches!(run, Run::Filter) && self.filter.within)
-        {
+        let needs_selection = match run {
+            Run::Sum => !self.selected.inverted && self.selected.regions.is_empty(),
+            Run::Change(ChangeScope::Selected) => self.count == 0,
+            Run::Filter => self.filter.within && self.count == 0,
+            _ => false,
+        };
+        if needs_selection {
             self.status = "Select chunks on the map first".into();
             self.error = true;
             return;

@@ -30,7 +30,7 @@ Closing the app checks all three editors for unsaved scripts. Switching to anoth
 | update.rhai | `region.putLong("InhabitedTime", 12345);` |
 | count.rhai | `region.getList("sections")?.size() ?? 0` |
 
-Filters return booleans and overlays return integers. Both have read-only access to `region`, `entities` and `poi`. Missing layers and missing child nodes evaluate to `()`. Use `x` and `z` for chunk coordinates. Inline filters support `Custom = "return region.getInt(\"DataVersion\") == 3465"` and `!=`.
+Filters return booleans and overlays return integers. Both have read-only access to `region`, `entities` and `poi`. Native sums also include coordinates with records in the entity or POI layers the script reads. Missing layers and missing child nodes evaluate to `()`. Use `x` and `z` for chunk coordinates. Inline filters support `Custom = "return region.getInt(\"DataVersion\") == 3465"` and `!=`.
 
 In `-m select`, an inline `Custom` condition also runs at coordinates without terrain. Use `Custom = "return region == null && poi != null"` to find point-of-interest records there. The CSV can include empty slots, including coordinates from regions that have only entity or POI files. Guard lookups with `region != null` when you require terrain. At an empty slot, a script exception or a non-boolean result makes `Custom =` false and `Custom !=` true, as in Java. A damaged layer that the filter reads still stops the search. Native standalone filters and queries used for edits or rendering keep their terrain-only scope.
 
@@ -108,7 +108,7 @@ Choose **Recent paths…** to share **Script files**, **World folders** or **Bot
 | --- | --- | --- |
 | Filter options | **Filter with Groovy…** | Runs `filter` with the current search scope, radius and selection mode. |
 | Tools | **Save copy with Groovy** | Choose **Groovy · Selection only…** or **Groovy · Whole dimension…**. Choose a new output folder to run `apply`. |
-| View → Overlay → Script | **Sum with Groovy…** | Runs once on selected terrain chunks and reports the count, total and range. |
+| View → Overlay → Script | **Sum with Groovy…** | Runs once per selected coordinate in saved regions and reports the count, total and range. |
 | View → Overlay → Script | **Map with Groovy…** | Keeps one `get` script active for this dimension. Zoom in to see values on the terrain. |
 
 You can cancel during processing. On Windows this stops the Java worker and discards any unfinished copy. A script can still make changes outside the copy. No trust decision or JAR path is saved.
@@ -190,11 +190,12 @@ CLI scripts see `--debug`, `--process-threads` and `--write-threads` through `GL
 
 ### Live map sessions
 
-While **Stop Groovy** appears in the status bar, panning, zooming, adjusting the gradient and refreshing the map can run `get` again. The same session serves **Sum selection** and **Save PNG**. These two actions send only selected terrain chunks. To avoid inconsistent results when a tile is revisited, compute each value from its input chunk. An example for worlds with a root-level activity counter follows.
+While **Stop Groovy** appears in the status bar, panning, zooming, adjusting the gradient and refreshing the map can run `get` again. The same session serves **Sum selection** and **Save PNG**. PNG export reads selected terrain. A selection sum also calls `get` at vacant coordinates and where only entities or points of interest exist. To avoid inconsistent results when a tile is revisited, compute each value from its input chunk. An example for worlds with a root-level activity counter follows.
 
 ```groovy
 import net.querz.mcaselector.io.mca.ChunkData
 int get(ChunkData chunk) {
+    if (chunk.region() == null) return 0
     return (int) Math.min(2147483647L, chunk.region().getData().getLong('InhabitedTime'))
 }
 ```
@@ -223,6 +224,6 @@ For edits that can visit more positions on sparsely populated maps, the editor r
 The startup options apply when `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` and `_JAVA_OPTIONS` are unset or only configure profile paths, locale, file encoding or JavaFX modules. Use `--module-path="..."` and `--add-modules=javafx.graphics` for JavaFX. Custom VM flags, argument files or unrecognized settings leave initial heap sizing and compilation to your JVM settings. The editor passes your environment through unchanged.
 
 * Filters and changes call optional `before()` once, `matchesRegion(int x, int z)` per included region, and `after()` once following successful processing. Check for missing layers, including empty coordinates within the selected regions. Use `boolean filter(ChunkData data)` or `void apply(ChunkData data)`. Only Boolean `true` selects a chunk. A missing return value, a string such as `"true"` or a nonzero number leaves it unselected. Output records must remain compounds. The adapter supports updating existing records, timestamps and compression. Removing a record requires a separate delete operation.
-* Overlays call `int get(ChunkData data)` on generated terrain. With `Integer get(ChunkData data)`, a `null` result counts as zero in the map, exported image and sum. Use a function independent of region order. Overlay scans may request regions in any order.
+* Maps, PNGs and CLI sums without a query or CSV call `int get(ChunkData data)` on generated terrain. In an explicit sum a whole selected region produces 1,024 calls if any of its three files exist. Check each layer for `null` before reading it. With `Integer get(ChunkData data)`, a `null` result counts as zero in the map, exported image and sum. Use a function independent of region order. Overlay scans may request regions in any order.
 * Before script initialization, `ConfigProvider.WORLD.getWorldDirs()` points to the input dimension’s resolved terrain, POI and entity folders. This includes custom paths and the source dimension for import filters. Missing sidecar directories return `null`. On Windows, scripts receive ordinary drive paths where possible so Java 21 can compare them with files chosen in the editor. Paths that require the `\\?\` prefix keep it. The jar derives `getWorldUUID()` from the absolute terrain path. These are live input directories. Any direct file writes by the script bypass the editor’s copy and rollback protections.
 * Standard script output goes to stderr. The adapter transfers chunks in memory and keeps the output path out of the script binding. The runtime is headless. Scripts that require a running Java desktop, its saved preferences, JavaFX or additional libraries may need changes.

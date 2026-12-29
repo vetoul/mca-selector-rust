@@ -1119,18 +1119,25 @@ impl Groovy {
         root: &Layers,
         pos: Region,
         scope: Scope<'_>,
-        filter: bool,
+        include_vacant: bool,
     ) -> Result<Box<[i64; 1024]>> {
-        let terrain = scope.reader(&root.region, pos)?;
-        let generated = terrain.mask;
+        // SelectionSummer and standalone filters visit vacant slots. Map,
+        // PNG and unrestricted numeric scans still sample generated terrain.
+        let (terrain, mask) = if include_vacant {
+            (
+                scope.sidecar(&root.region, pos, true)?,
+                scope.mask(Mask::FULL),
+            )
+        } else {
+            let terrain = scope.reader(&root.region, pos)?;
+            let mask = scope.mask(terrain.mask);
+            (Some(terrain), mask)
+        };
         let mut files = [
-            Some(terrain),
+            terrain,
             scope.sidecar(&root.entities, pos, true)?,
             scope.sidecar(&root.poi, pos, true)?,
         ];
-        // Original standalone filters can deliberately select vacant slots.
-        // Numeric overlays only sample existing terrain.
-        let mask = scope.mask(if filter { Mask::FULL } else { generated });
         let mut results = Box::new([0; 1024]);
         let (mut raw, mut nbt) = (Vec::new(), Vec::new());
         self.use_worker(|worker| {

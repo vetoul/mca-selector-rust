@@ -21,6 +21,7 @@ use crate::{
     selection::{Mask, Region, Selection},
 };
 use anyhow::{Context, Result, ensure};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::{path::Path, sync::Arc};
 
@@ -58,6 +59,55 @@ impl Statistics {
             max: self.max.max(other.max),
         }
     }
+}
+
+// For narrow selections, look up the selected region names directly. For
+// large or inverted selections keep the terrain index borrowed and only
+// materialize the additional names, deduplicated across both sidecars.
+fn sum_regions<'a>(
+    world: &'a crate::world::World,
+    selection: &Selection,
+    layers: [(&str, bool); 2],
+    progress: Option<&crate::query::Progress>,
+) -> impl ParallelIterator<Item = (Region, Mask)> + use<'a> {
+    use rayon::iter::Either;
+    let sidecars = || {
+        layers
+            .iter()
+            .filter_map(|&(name, needed)| needed.then_some(name))
+    };
+    if !selection.inverted && selection.regions.len() <= world.regions.len() / 4 {
+        let selected: Vec<_> = selection
+            .regions
+            .keys()
+            .filter_map(|&r| {
+                let mask = world.regions.get(&r).copied().or_else(|| {
+                    sidecars()
+                        .any(|name| world.revision.has_region(name, r))
+                        .then(Mask::default)
+                })?;
+                Some((r, mask))
+            })
+            .collect();
+        if let Some(progress) = progress {
+            progress.begin_regions(selected.len());
+        }
+        return Either::Left(selected.into_par_iter());
+    }
+    let extra: std::collections::BTreeSet<_> = sidecars()
+        .flat_map(|name| world.revision.regions(name))
+        .filter(|r| !world.regions.contains_key(r) && !selection.mask(*r).is_empty())
+        .collect();
+    if let Some(progress) = progress {
+        progress.begin_regions(world.regions.len() + extra.len());
+    }
+    Either::Right(
+        world
+            .regions
+            .par_iter()
+            .map(|(&r, &generated)| (r, generated))
+            .chain(extra.into_par_iter().map(|r| (r, Mask::default()))),
+    )
 }
 
 /// A viewport reads all generated chunks. A selection scan must never
@@ -184,21 +234,47 @@ impl Metric {
         }
     }
     pub fn read(self, root: &Path, r: Region) -> Result<Box<[i64; 1024]>> {
-        self.read_scoped(&crate::world::Layers::standard(root), r, Scope::default())
+        self.read_scoped(
+            &crate::world::Layers::standard(root),
+            r,
+            Scope::default(),
+            None,
+        )
     }
     fn read_scoped(
         self,
         root: &crate::world::Layers,
         r: Region,
         scope: Scope<'_>,
+        sampled: Option<&mut Mask>,
     ) -> Result<Box<[i64; 1024]>> {
         if let Some(text) = self.default_data() {
-            return Data::parse(self, text)?.read(root, r, scope);
+            return Data::parse(self, text)?.read(root, r, scope, sampled);
         }
-        let mut region = scope.reader(&root.region, r)?;
         let mut entities = scope.sidecar(&root.entities, r, self == Self::Entities)?;
         let mut values = Box::new([0; 1024]);
         let (mut buf, mut data) = (Vec::new(), Vec::new());
+        if let Some(sampled) = sampled {
+            // The terrain mask already includes every selected generated slot.
+            // Read standalone entity lists only where there is no terrain to
+            // decide between embedded and separate entities.
+            let terrain = *sampled;
+            if let Some(reader) = &mut entities {
+                let extra = scope.mask(reader.mask).intersect(terrain.inverted());
+                for i in reader.scan_order(extra) {
+                    scope.check()?;
+                    let (_, side) = reader.decode_view(i, &mut buf, &mut data)?;
+                    values[i] = EntityLists::sidecar(side, false)?
+                        .entities
+                        .unwrap_or_default();
+                }
+                *sampled = terrain.union(extra);
+            }
+            if terrain.is_empty() {
+                return Ok(values);
+            }
+        }
+        let mut region = scope.reader(&root.region, r)?;
         for i in region.scan_order(scope.mask(region.mask)) {
             scope.check()?;
             if self == Self::Timestamp {
@@ -491,9 +567,21 @@ impl Overlay {
         r: Region,
         scope: Scope<'_>,
     ) -> Result<Box<[i64; 1024]>> {
+        self.sample(root, r, scope, None)
+    }
+
+    // Sums may extend the selected terrain mask with records found in an
+    // already-open sidecar. Map and PNG reads never extend their coverage.
+    fn sample(
+        &self,
+        root: &crate::world::Layers,
+        r: Region,
+        scope: Scope<'_>,
+        sampled: Option<&mut Mask>,
+    ) -> Result<Box<[i64; 1024]>> {
         match &self.data {
-            Some(data) => data.read(root, r, scope),
-            None => self.metric.read_scoped(root, r, scope),
+            Some(data) => data.read(root, r, scope, sampled),
+            None => self.metric.read_scoped(root, r, scope, sampled),
         }
     }
     /// Run a single trusted sum. No live script or program is returned to
@@ -513,16 +601,17 @@ impl Overlay {
                 config: ScriptConfig::View(display.into()),
             },
             world,
-            selection,
+            Some(selection),
             progress,
         )
     }
 
-    /// Run one approved overlay script against a completed selection.
+    /// A Java selection can include vacant slots. Without a selection the
+    /// CLI runs a whole-world scan over generated terrain only.
     pub fn script_statistics(
         script: Script<'_>,
         world: &crate::world::World,
-        selection: &Selection,
+        selection: Option<&Selection>,
         progress: &crate::query::Progress,
     ) -> Result<Statistics> {
         let check = || {
@@ -531,13 +620,22 @@ impl Overlay {
         };
         check()?;
         world.check_revision_while(check)?;
+        let all = Selection {
+            inverted: true,
+            ..Default::default()
+        };
         let overlay = Self::preset(Metric::Script).with_job_script(
             script,
             world,
-            selection,
+            selection.unwrap_or(&all),
             &progress.groovy,
         )?;
-        let result = overlay.statistics(world, selection, Some(progress))?;
+        let result = overlay.statistics_for(
+            world,
+            selection.unwrap_or(&all),
+            Some(progress),
+            selection.is_some(),
+        )?;
         drop(overlay);
         world.check_revision_while(check)?;
         Ok(result)
@@ -549,8 +647,16 @@ impl Overlay {
         selection: &Selection,
         progress: Option<&crate::query::Progress>,
     ) -> Result<Statistics> {
-        use anyhow::Context;
-        use rayon::prelude::*;
+        self.statistics_for(world, selection, progress, true)
+    }
+
+    fn statistics_for(
+        &self,
+        world: &crate::world::World,
+        selection: &Selection,
+        progress: Option<&crate::query::Progress>,
+        explicit: bool,
+    ) -> Result<Statistics> {
         Scope {
             progress,
             ..Default::default()
@@ -564,27 +670,38 @@ impl Overlay {
             }
             _ => None,
         };
-        let stats = world
-            .regions
-            .par_iter()
-            .map(|(&r, &generated)| -> Result<Statistics> {
-                let mask = selection.mask(r).intersect(generated);
+        let needs = |layer| {
+            self.metric == Metric::Entities && layer == "entities"
+                || self
+                    .data
+                    .as_deref()
+                    .is_some_and(|data| data.sum_layer(layer, explicit))
+        };
+        let layers = ["entities", "poi"].map(|name| (name, needs(name)));
+        let extend = layers.iter().any(|(_, needed)| *needed);
+        let stats = sum_regions(world, selection, layers, progress)
+            .map(|(r, generated)| -> Result<Statistics> {
+                let selected = selection.mask(r);
+                let mut sampled = selected.intersect(generated);
+                let chunks = if extend { selected } else { sampled };
                 let scope = Scope {
-                    chunks: Some(&mask),
+                    chunks: Some(&chunks),
                     progress,
                     ..Default::default()
                 };
                 scope.check()?;
                 let mut stats = Statistics::default();
-                if !mask.is_empty() {
+                if !chunks.is_empty() {
                     let data = match &totals {
                         Some(cache) => {
-                            cache.read(r, mask, |bytes, fields| self.metric.time(bytes, fields))
+                            cache.read(r, chunks, |bytes, fields| self.metric.time(bytes, fields))
                         }
-                        None => self.read_scoped(&world.layers, r, scope),
+                        None => {
+                            self.sample(&world.layers, r, scope, extend.then_some(&mut sampled))
+                        }
                     }
                     .with_context(|| r.name())?;
-                    for i in mask.indices() {
+                    for i in sampled.indices() {
                         stats.add(data[i]);
                     }
                 }

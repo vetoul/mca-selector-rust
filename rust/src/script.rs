@@ -1,6 +1,10 @@
 //! Native NBT expression host. Compile once, then use fresh variables per
 //! chunk and share the immutable syntax tree across Rayon workers.
-use crate::{region::Reader, selection::Region, tags};
+use crate::{
+    region::Reader,
+    selection::{Mask, Region},
+    tags,
+};
 use anyhow::{Context, Result, ensure};
 use fastnbt::Value;
 use rhai::{AST, Dynamic, Engine, EvalAltResult, Scope};
@@ -457,13 +461,30 @@ impl Program {
         path: &crate::world::Layers,
         r: Region,
         scope: crate::overlay::Scope<'_>,
+        sampled: Option<&mut Mask>,
     ) -> Result<Box<[i64; 1024]>> {
         let mut values = Box::new([0; 1024]);
-        let mut regions = scope.reader(&path.region, r)?;
+        let mut regions = if sampled.as_deref().is_some_and(Mask::is_empty) {
+            None
+        } else {
+            Some(scope.reader(&path.region, r)?)
+        };
         let mut entities = scope.sidecar(&path.entities, r, self.mentions("entities"))?;
         let mut poi = scope.sidecar(&path.poi, r, self.mentions("poi"))?;
         let (mut buf, mut bytes) = (Vec::new(), Vec::new());
-        for i in regions.scan_order(scope.mask(regions.mask)) {
+        let terrain = regions
+            .as_ref()
+            .map_or_else(Mask::default, |file| scope.mask(file.mask));
+        let mut extra = Mask::default();
+        if let Some(sampled) = sampled {
+            for file in [&entities, &poi].into_iter().flatten() {
+                extra = extra.union(scope.mask(file.mask));
+            }
+            extra = extra.intersect(terrain.inverted());
+            *sampled = terrain.union(extra);
+        }
+        let order = regions.as_ref().map(|file| file.scan_order(terrain));
+        for i in order.into_iter().flatten().chain(extra.indices()) {
             scope.check()?;
             let mut load = |reader: Option<&mut Reader>| -> Result<_> {
                 let Some(file) = reader.filter(|f| f.mask.contains(i)) else {
@@ -475,7 +496,7 @@ impl Program {
             values[i] = self
                 .evaluate(
                     [
-                        load(Some(&mut regions))?,
+                        load(regions.as_mut())?,
                         load(entities.as_mut())?,
                         load(poi.as_mut())?,
                     ],

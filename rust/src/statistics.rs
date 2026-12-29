@@ -11,7 +11,9 @@ impl Studio {
         let Some(world) = self.world.clone() else {
             return;
         };
-        if self.count == 0 {
+        // The status count tracks terrain. A selected coordinate can also
+        // hold an entity or POI record without a corresponding terrain chunk.
+        if !self.selected.inverted && self.selected.regions.is_empty() {
             self.error = true;
             self.status = "Select chunks on the map first".into();
             return;

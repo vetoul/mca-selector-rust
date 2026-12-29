@@ -41,6 +41,7 @@ struct Client {
 struct Request {
     region: Region,
     chunks: Option<Mask>,
+    include_vacant: bool,
     wanted: Weak<()>,
     reply: Sender<Result<Values>>,
 }
@@ -109,7 +110,7 @@ impl MapSession {
                             progress: Some(&stop),
                             ..Default::default()
                         },
-                        false,
+                        request.include_vacant,
                     );
                     if let Err(error) = &result {
                         if !stop.cancelled() {
@@ -201,7 +202,13 @@ impl Overlay {
 }
 
 impl Reader {
-    pub(crate) fn read(&self, layers: &Layers, region: Region, scope: Scope<'_>) -> Result<Values> {
+    pub(crate) fn read(
+        &self,
+        layers: &Layers,
+        region: Region,
+        scope: Scope<'_>,
+        include_vacant: bool,
+    ) -> Result<Values> {
         scope.check()?;
         let client = self.0.upgrade().context("Groovy map session ended")?;
         ensure!(
@@ -214,6 +221,7 @@ impl Reader {
         let mut request = Request {
             region,
             chunks: scope.chunks.copied(),
+            include_vacant,
             wanted: Arc::downgrade(&wanted),
             reply,
         };

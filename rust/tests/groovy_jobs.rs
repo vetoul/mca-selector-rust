@@ -45,6 +45,62 @@ fn changed(
 }
 
 #[test]
+#[ignore = "requires a trusted local MCA Selector 2.9 jar and Java"]
+fn live_sums_visit_vacant_slots_but_map_reads_only_visit_terrain() -> Result<()> {
+    use mca_selector::{
+        overlay::{MapSession, Metric},
+        region::{Writer, encode},
+        selection::Region,
+    };
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    for (layer, rx) in [("region", 0), ("entities", -1), ("poi", -1)] {
+        let dir = root.join(layer);
+        fs::create_dir(&dir)?;
+        let mut writer = Writer::create(&dir.join(format!("r.{rx}.0.mca")))?;
+        let tag = fastnbt::nbt!({"DataVersion":3465, "score":7});
+        writer.push(0, 42, &encode(&fastnbt::to_bytes(&tag)?)?)?;
+        writer.finish()?;
+    }
+    let world = World::open(root)?;
+    let source = r#"
+int get(data) {
+    if (!data.selected()) {
+        assert data.region() != null
+        return 91
+    }
+    if (data.region() != null) return 2
+    if (data.poi() != null && data.entities() != null) return 5
+    return 1
+}
+"#;
+    let session = MapSession::open(
+        &jar()?,
+        source.into(),
+        &world,
+        Display::default(),
+        Default::default(),
+    )?;
+    let map = session.style(Overlay::preset(Metric::Script))?;
+    let mut selection = Selection::default();
+    for x in [-32, 1, 64] {
+        selection.set(x, 0, true);
+    }
+    let stats = map.statistics(&world, &selection, None)?;
+    assert_eq!((stats.count, stats.sum), (2, 6));
+    let mut inverted = Selection {
+        inverted: true,
+        ..Default::default()
+    };
+    inverted.set(1, 0, false);
+    let stats = map.statistics(&world, &inverted, None)?;
+    assert_eq!((stats.count, stats.sum), (2047, 2052));
+    let values = map.read(root, Region(0, 0))?;
+    assert_eq!(&values[..2], &[91, 0]);
+    Ok(())
+}
+
+#[test]
 fn trusted_changes_validate_the_destination_before_loading_any_code() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("src");

@@ -742,7 +742,9 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
     };
     selected = selected.expand_within(args.radius, limit.as_ref())?;
     drop(limit);
-    if args.include_structures || args.include_structure_pieces || args.exclude_partial_structures {
+    let refine_structures =
+        args.include_structures || args.include_structure_pieces || args.exclude_partial_structures;
+    if refine_structures {
         use mca_selector::structures::{Coverage, StructureRule};
         let rule = if args.exclude_partial_structures {
             StructureRule::ExcludePartial
@@ -803,7 +805,7 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
                 Some(script) => mca_selector::overlay::Overlay::script_statistics(
                     script,
                     &world,
-                    &selected,
+                    (restricted || refine_structures).then_some(&selected),
                     &Default::default(),
                 )?,
                 None => {

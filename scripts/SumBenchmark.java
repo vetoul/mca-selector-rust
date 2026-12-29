@@ -12,12 +12,18 @@ import net.querz.mcaselector.selection.Selection;
 import net.querz.mcaselector.version.VersionHandler;
 
 public final class SumBenchmark {
+    private static File layer(String root, String name) {
+        var dir = new File(root, name);
+        return dir.isDirectory() ? dir : null;
+    }
+
     public static void main(String[] args) {
         try {
             VersionHandler.init();
             ConfigProvider.GLOBAL.setProcessThreads(1);
             ConfigProvider.GLOBAL.setWriteThreads(1);
-            ConfigProvider.WORLD.setWorldDirs(new WorldDirectories(new File(args[0], "region"), null, null));
+            ConfigProvider.WORLD.setWorldDirs(new WorldDirectories(
+                new File(args[0], "region"), layer(args[0], "poi"), layer(args[0], "entities")));
             var selection = Selection.readFromFile(new File(args[1]));
             var done = new CountDownLatch(1);
             var progress = new CLIProgress("sum");
@@ -25,10 +31,12 @@ public final class SumBenchmark {
             var type = args.length == 2 ? OverlayType.INHABITED_TIME : switch (args[2]) {
                 case "#Blocks" -> OverlayType.BLOCK_AMOUNT;
                 case "Path" -> OverlayType.PATH;
+                case "Script" -> OverlayType.SCRIPT;
+                case "#Entities" -> OverlayType.ENTITY_AMOUNT;
                 default -> throw new IllegalArgumentException("Invalid overlay " + args[2]);
             };
             var overlay = type.instance();
-            if (args.length != 2 && !overlay.setMultiValuesString(args[3])) {
+            if (args.length == 4 && !overlay.setMultiValuesString(args[3])) {
                 throw new IllegalArgumentException("Invalid overlay data " + args[3]);
             }
             var sum = SelectionSummer.sumSelection(selection, overlay, progress);

@@ -4,7 +4,7 @@ use mca_selector::{
     overlay::{Metric, Overlay, Statistics},
     query::Progress,
     region::{Writer, encode},
-    selection::Selection,
+    selection::{Region, Selection},
     world::World,
 };
 use std::{fs, process::Command};
@@ -95,6 +95,102 @@ fn sums_are_exact_signed_and_skip_invalid_unselected_records() -> Result<()> {
         );
         assert_eq!(String::from_utf8(result.stdout)?.trim(), want.to_string());
     }
+    Ok(())
+}
+
+#[test]
+fn sums_cover_selected_records_once_even_when_terrain_is_absent() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    for layer in ["region", "entities", "poi"] {
+        fs::create_dir(root.join(layer))?;
+    }
+    for (layer, rx, slot, score) in [
+        ("region", 0, 0, 19),
+        ("entities", 0, 1, 5),
+        ("poi", 0, 2, 7),
+        ("entities", -1, 31, 11),
+        ("poi", -1, 31, 13),
+        ("poi", 1, 2, 17),
+    ] {
+        let path = root.join(layer).join(format!("r.{rx}.0.mca"));
+        let mut out = Writer::create(&path)?;
+        let tag = nbt!({"DataVersion":3465, "score":score, "Entities":[{"id":"minecraft:pig"}]});
+        out.push(slot, 0, &encode(&fastnbt::to_bytes(&tag)?)?)?;
+        if layer == "poi" && rx == 1 {
+            out.push(3, 0, &encode(b"invalid POI")?)?;
+        }
+        out.finish()?;
+    }
+    let world = World::open(root)?;
+    let mut selected = Selection::default();
+    for x in [-1, 0, 1, 2, 3, 34, 99] {
+        selected.set(x, 0, true);
+    }
+    let mut inverted = Selection {
+        inverted: true,
+        ..Default::default()
+    };
+    inverted.set(35, 0, false);
+    let script = Overlay::preset(Metric::Script).with_data(
+        r#"(region?.getInt("score") ?? 0) + (entities?.getInt("score") ?? 0) + (poi?.getInt("score") ?? 0)"#,
+    )?;
+    let poi = Overlay::preset(Metric::Path).with_data("poi/score")?;
+    let entities = Overlay::preset(Metric::Entities);
+    for selection in [&selected, &inverted] {
+        for (overlay, count, sum, min, max) in [
+            (&script, 5, 72, 5, 24),
+            (&poi, 4, 37, 0, 17),
+            (&entities, 3, 2, 0, 1),
+            (
+                &Overlay::preset(Metric::Path).with_data("region/score")?,
+                1,
+                19,
+                19,
+                19,
+            ),
+            (
+                &Overlay::preset(Metric::Path).with_data("entities/score")?,
+                3,
+                16,
+                0,
+                11,
+            ),
+        ] {
+            let progress = Progress::default();
+            let stats = overlay.statistics(&world, selection, Some(&progress))?;
+            assert_eq!(
+                stats,
+                Statistics {
+                    count,
+                    sum,
+                    min,
+                    max
+                }
+            );
+            assert_eq!(progress.completed(), progress.total_regions());
+        }
+    }
+    // Map sampling still runs native scripts on generated terrain only.
+    assert_eq!(script.read(root, Region(0, 0))?[1], 0);
+    let mut only_extra = Selection::default();
+    only_extra.set(-1, 0, true);
+    assert_eq!(script.statistics(&world, &only_extra, None)?.sum, 24);
+    // Force the small-selection lookup path. Look up both sidecars at
+    // the same coordinate without scheduling a task per terrain region.
+    for x in 2..10 {
+        Writer::create(&root.join("region").join(format!("r.{x}.0.mca")))?.finish()?;
+    }
+    let world = World::open(root)?;
+    let progress = Progress::default();
+    assert_eq!(
+        script.statistics(&world, &only_extra, Some(&progress))?.sum,
+        24
+    );
+    assert_eq!((progress.completed(), progress.total_regions()), (1, 1));
+    only_extra.set(35, 0, true);
+    assert!(poi.statistics(&world, &only_extra, None).is_err());
+    assert_eq!(entities.statistics(&world, &only_extra, None)?.sum, 1);
     Ok(())
 }
 
