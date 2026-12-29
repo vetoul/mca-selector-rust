@@ -439,7 +439,8 @@ final class McaSelectorBridge {
             if (op == 1) {
                 int x = input.readInt()
                 int z = input.readInt()
-                output.writeInt(!gate || engine.invokeFunction('matchesRegion', x, z) ? 1 : 0)
+                // Region predicates follow the same Boolean contract as filter().
+                output.writeInt(!gate || Boolean.TRUE.equals(engine.invokeFunction('matchesRegion', x, z)) ? 1 : 0)
             } else if (op == 2 && mode == 'apply') {
                 def pos = new Point2i(input.readInt(), input.readInt())
                 ChunkData data = read(pos, input.readBoolean())

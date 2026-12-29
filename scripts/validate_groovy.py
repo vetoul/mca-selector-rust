@@ -101,6 +101,46 @@ def generate(world):
         (world / layer / REGION.name).write_bytes(body)
 
 
+def sparse_world(world, regions):
+    """One terrain record per region at local chunk 1,7."""
+    terrain = world / "region"
+    terrain.mkdir(parents=True)
+    for rx, rz in regions:
+        encoded = io.BytesIO()
+        nbt.File(dict(DataVersion=nbt.Int(3465), xPos=nbt.Int(rx * 32 + 1), zPos=nbt.Int(rz * 32 + 7),
+                      InhabitedTime=nbt.Long(100), Status=nbt.String("minecraft:full"))).write(encoded)
+        (terrain / f"r.{rx}.{rz}.mca").write_bytes(fixture(encoded.getvalue(), 1, 7))
+
+
+def check_region_results(root, trusted):
+    """Only Boolean true admits a region, including when before() installs a closure."""
+    world, out, csv = root / "gates", root / "gated edits", root / "gated.csv"
+    sparse_world(world, [(x, -1) for x in range(-3, 3)])
+    before = {p: p.read_bytes() for p in (world / "region").glob("*.mca")}
+    script = root / "region results.groovy"
+    predicate = 'assert z == -1; return ["false", 1, true, false, null, "true"][x + 3]'
+    script.write_text("def matchesRegion(int x, int z) { " + predicate + " }\n"
+                      "boolean filter(data) { return data.region() != null }", encoding="utf-8")
+    run(*trusted, "-m", "select", "-w", world, "-o", csv, "--filter-script", script)
+    assert csv.read_text().splitlines() == ["-1;-1;-31;-25"]
+    script.write_text("before = { -> matchesRegion = { int x, int z -> " + predicate + " } }\n"
+                      "void apply(data) { data.region()?.getData()?.putLong('InhabitedTime', 999L) }",
+                      encoding="utf-8")
+    run(*trusted, "-m", "change", "-w", world, "-o", out, "--change-script", script)
+    for path, raw in before.items():
+        assert path.read_bytes() == raw
+        edited = out / "region" / path.name
+        if path.name == "r.-1.-1.mca":
+            [original], [changed] = records(path), records(edited)
+            assert original[:2] == changed[:2]
+            expected = parse(original[2])
+            expected["InhabitedTime"] = nbt.Long(999)
+            assert canonical(parse(changed[2])) == canonical(expected)
+        else:
+            assert edited.read_bytes() == raw
+    print("Verified strict Boolean matchesRegion for both filters and changes", flush=True)
+
+
 def check_scan_text(root, trusted):
     """Read the same strings in standard UTF-8 and Java modified UTF-8 across a batch boundary."""
     src = root / "scan text"
@@ -828,6 +868,7 @@ def get(ChunkData c) { return c.location().getX() == 0 ? null : '0' }
         assert (terrain / REGION).read_bytes() == original
 
         # 2.9 predates matchesRegion. Validate this newer hook separately.
+        check_region_results(root, trusted)
         gated = write("reject this region", IMPORTS + """
 boolean matchesRegion(int x, int z) { return x != 0 || z != 0 }
 boolean filter(ChunkData data) { throw new IllegalStateException('gate failed') }
