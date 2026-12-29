@@ -60,7 +60,9 @@ CAPS = dict(brown_mushroom_block=99, red_mushroom_block=100)
 PISTONS = dict(piston=33, sticky_piston=29)
 TORCHES = dict(wall_torch=50, redstone_wall_torch=76)
 RAILS = dict(rail=66, powered_rail=27, detector_rail=28, activator_rail=157)
-IDS = (CAPS | PISTONS | PUMPKINS | TORCHES | RAILS | CONTROLS | FLUIDS | DOORS | STAIRS | GATES | HATCHES
+MECHANISMS = dict(piston_head=34, redstone_wire=55, unlit_redstone_torch=75, end_portal_frame=120,
+                  cocoa=127, daylight_detector=151, daylight_detector_inverted=178)
+IDS = (CAPS | MECHANISMS | PISTONS | PUMPKINS | TORCHES | RAILS | CONTROLS | FLUIDS | DOORS | STAIRS | GATES | HATCHES
        | LOGS | PILLARS | LEAVES | GLAZED | ANVILS | SAPLINGS | CROPS)
 MATERIAL_BITS = {name: i % 4 for group in (LOGS, LEAVES) for i, name in enumerate(group)}
 MATERIAL_BITS.update({name: i for i, name in enumerate(SAPLINGS)})
@@ -254,12 +256,14 @@ def control_states(version):
         yield name, dict(power=str(power)), power
 
 
-def scheduled_controls(version, entries, mapping):
+def scheduled_controls(version, entries, mapping, pending=()):
     # The tick names in a 1.12.2 world predate the oak prefix.
     ticks = n.List[n.Compound]()
     for (x, y, z), name, props, meta in entries:
         # Even persistent leaves can be waiting for a distance update.
         if version != 1343 and name.endswith("_leaves"):
+            on = True
+        elif name in pending:
             on = True
         elif not name.endswith(("_button", "_pressure_plate", "lightning_rod", "detector_rail")):
             continue
@@ -271,6 +275,8 @@ def scheduled_controls(version, entries, mapping):
             target = mapping.get(name, name)
             if version == 1343:
                 target = target.replace("oak_", "wooden_")
+                if target == "redstone_wall_torch":
+                    target = "redstone_torch"
             ticks.append(n.Compound(i=n.String("minecraft:" + target), x=n.Int(x), y=n.Int(y), z=n.Int(z),
                                     t=n.Int(len(ticks) + 1), p=n.Int(len(ticks) % 7 - 3)))
     return ticks
@@ -414,7 +420,7 @@ def make_section(version, y, mapping, entries):
                     bits = {"y": 2, "x": 3, "z": 4}[props["axis"]]
             metadata[i // 2] |= (bits | meta) << (4 * (i % 2))
         else:
-            if source in wall_torches(version):
+            if name != source and source in wall_torches(version):
                 props = torch_props(name, props["facing"])
             block = n.String("minecraft:" + name)
             attrs = n.Compound({k: n.String(v) for k, v in props.items()})
@@ -451,12 +457,12 @@ def replacements(version):
     return rules
 
 
-def material_region(version, entries):
+def material_region(version, entries, *, pending=()):
     ys = sorted({pos[1] // 16 for pos, *_ in entries})
     sections = n.List([make_section(version, y, {}, entries) for y in ys])
     body = n.Compound(xPos=n.Int(0), zPos=n.Int(0))
     body["status" if version >= 5116 else "Status"] = n.String("minecraft:full" if version >= 2800 else "full")
-    body["TileTicks" if version < 2800 else "block_ticks"] = scheduled_controls(version, entries, {})
+    body["TileTicks" if version < 2800 else "block_ticks"] = scheduled_controls(version, entries, {}, pending)
     if version != 1343:
         body["LiquidTicks" if version < 2800 else "fluid_ticks"] = scheduled_water(entries)
     if version < 2800:
@@ -623,6 +629,63 @@ def verify(exe, root, version):
         verify_water_edits(exe, root, version, entries, original)
     assert (root / "source" / REGION).read_bytes() == source
     print(f"DataVersion {version} changed and restored {len(before)} blocks across {len(sections)} sections")
+
+
+def numeric_mechanism(name, props):
+    # 1.12.2 stores the torch and detector switches in the block ID.
+    six = ("down", "up", "north", "south", "west", "east")
+    side = ("south", "west", "north", "east")
+    if name in PISTONS:
+        return name, six.index(props["facing"]) | (8 if props["extended"] == "true" else 0)
+    if name == "piston_head":
+        return name, six.index(props["facing"])
+    if name == "cocoa":
+        return name, side.index(props["facing"]) | (int(props["age"]) << 2)
+    if name == "end_portal_frame":
+        return name, side.index(props["facing"]) | (4 if props["eye"] == "true" else 0)
+    if name in TORCHES:
+        block = "unlit_redstone_torch" if props.get("lit") == "false" else name
+        return block, 1 + ("east", "west", "south", "north").index(props["facing"])
+    if name == "daylight_detector":
+        return ("daylight_detector_inverted" if props["inverted"] == "true" else name), int(props["power"])
+    assert name == "redstone_wire"
+    return name, int(props["power"])
+
+
+def mechanisms(version):
+    """Patch one property at a time across numeric and named palettes."""
+    rules = {}
+    before, after, entries = {}, {}, []
+
+    def place(x, y, name, props, field, value, target=None):
+        target = target or name
+        pos = (x, 16 * y, 0)
+        stored, bits = numeric_mechanism(name, props) if version == 1343 else (name, 0)
+        entries.append((pos, stored, props, bits))
+        before[pos] = "minecraft:" + name, props
+        after[pos] = "minecraft:" + target, props | {field: value}
+        rule = f"{{Name:{target},Properties:{{{field}:'{value}'}}}}"
+        assert rules.setdefault(name, rule) == rule
+
+    for y in range(16):
+        side = FACING[y % 4]
+        face = ("up", "down", *FACING)[y % 6]
+        state = flag(y & 1)
+        place(0, y, "piston", dict(facing=face, extended=flag(y & 2)), "facing", "east", "sticky_piston")
+        place(1, y, "sticky_piston", dict(facing=face, extended=flag(y & 2)), "extended", "false", "piston")
+        place(2, y, "piston_head", dict(facing=face, type="normal", short=flag(version != 1343 and y & 2)), "type", "sticky")
+        place(3, y, "end_portal_frame", dict(facing=side, eye=flag(y & 4)), "eye", "true")
+        place(4, y, "cocoa", dict(facing=side, age=str(y % 3)), "age", "1")
+        place(5, y, "redstone_wall_torch", dict(facing=side, lit=flag(y & 4)), "facing", "east")
+        place(6, y, "wall_torch", dict(facing=side), "lit", "false", "redstone_wall_torch")
+        place(7, y, "daylight_detector", dict(power=str(y), inverted=state), "power", "7")
+        wire = dict(north="up" if y & 1 else "side", south="side", east="none", west="none", power=str(y))
+        if version == 1343:
+            wire = dict(power=str(y))  # Connections follow neighboring blocks.
+        place(8, y, "redstone_wire", wire, "power", "5")
+    pending = ("redstone_wall_torch", "unlit_redstone_torch", "redstone_wire",
+               "daylight_detector", "daylight_detector_inverted")
+    return material_region(version, entries, pending=pending), rules, before, after
 
 
 def buildings(version):

@@ -22,7 +22,8 @@ import validate_colors
 import validate_biome_grids as grids
 from validate_anvil import REGION, parse, records
 from validate_inventories import DEVICE_VERSIONS, chests, devices
-from validate_materials import RAIL_VERSIONS, VERSIONS as MATERIAL_VERSIONS, buildings, doors, materials, rails
+from validate_materials import (RAIL_VERSIONS, VERSIONS as MATERIAL_VERSIONS,
+                                buildings, doors, materials, mechanisms, rails)
 from validate_storage import VERSIONS as STORAGE_VERSIONS, storage
 from validate_machines import (check_bee_sites, check_campfire_conflicts, check_machines, check_rejected_edit,
                                check_sign_conflicts, chestturn, chestwater, furnishings,
@@ -202,6 +203,17 @@ def generate(root, exe, factory, version):
     fields = ",".join(f"{old}={new}" for old, new in rules.items())
     run(exe, "-m", "change", "-w", folder, "-o", case / "edited", "--fields", f'ReplaceBlocks="{fields}"')
     assert (folder / REGION).read_bytes() == source
+    if factory is mechanisms:
+        # The game can normalize legacy tick IDs or reorder updates while upgrading.
+        # Check exactly what the editor wrote before passing it to the game.
+        def pending(chunk):
+            record, = records(chunk / REGION)
+            tag = parse(record[2])
+            return tag.get("Level", tag)["TileTicks" if version < 2800 else "block_ticks"]
+
+        original = pending(folder)
+        edited = pending(case / "edited")
+        assert len(original) == 48 and canonical(original) == canonical(edited), sample
     if factory in (machines, chestwater, chestturn, furnishings, signs, hanging):
         check_machines(case, version, after)
     if factory is signs and version == 1631:
@@ -236,7 +248,7 @@ def generate(root, exe, factory, version):
 
 def generate_materials(root, exe, release):
     versions = [v for v in MATERIAL_VERSIONS if v <= DATA_VERSIONS[release]]
-    samples = [generate(root, exe, factory, v) for factory in (materials, doors, buildings) for v in versions]
+    samples = [generate(root, exe, factory, v) for factory in (materials, doors, buildings, mechanisms) for v in versions]
     samples.extend(generate(root, exe, rails, v) for v in RAIL_VERSIONS if v <= DATA_VERSIONS[release])
     for version in (512, 703, 704, 922, *versions):
         sample = generate(root, exe, notes, version)
