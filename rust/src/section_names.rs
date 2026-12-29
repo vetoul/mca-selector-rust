@@ -320,6 +320,31 @@ fn storage<'a>(
     }
 }
 
+fn compound_name<'a>(input: &mut Walk<'a>) -> Option<&'a [u8]> {
+    // Most states start with TAG_String "Name". Match the entire tag header
+    // in one comparison, but still read through the compound terminator.
+    let mut id = None;
+    if let Some(rest) = input.bytes.strip_prefix(b"\x08\0\x04Name") {
+        input.bytes = rest;
+        id = Some(input.string().ok()?);
+    }
+    loop {
+        let tag = input.tag().ok()?;
+        if tag == Tag::End {
+            return id;
+        }
+        match input.string().ok()? {
+            b"Name" | b"id" | b"" => {
+                if id.is_some() || tag != Tag::String {
+                    return None;
+                }
+                id = Some(input.string().ok()?);
+            }
+            key => skip_field(input, key, tag)?,
+        }
+    }
+}
+
 fn palette<'a>(input: &mut Walk<'a>, names: &mut Vec<Name<'a>>) -> Option<()> {
     let element = input.tag().ok()?;
     let len = input.len().ok()?;
@@ -327,25 +352,7 @@ fn palette<'a>(input: &mut Walk<'a>, names: &mut Vec<Name<'a>>) -> Option<()> {
     for _ in 0..len {
         let bytes = match element {
             Tag::String => input.string().ok()?,
-            Tag::Compound => {
-                let mut id = None;
-                loop {
-                    let tag = input.tag().ok()?;
-                    if tag == Tag::End {
-                        break;
-                    }
-                    match input.string().ok()? {
-                        b"Name" | b"id" | b"" => {
-                            if id.is_some() || tag != Tag::String {
-                                return None;
-                            }
-                            id = Some(input.string().ok()?);
-                        }
-                        key => skip_field(input, key, tag)?,
-                    }
-                }
-                id?
-            }
+            Tag::Compound => compound_name(input)?,
             _ => return None,
         };
         names.push(Name::from_nbt(bytes)?);
@@ -357,6 +364,52 @@ fn palette<'a>(input: &mut Walk<'a>, names: &mut Vec<Name<'a>>) -> Option<()> {
 mod tests {
     use super::*;
     use fastnbt::{ByteArray, IntArray, LongArray, nbt};
+
+    #[test]
+    fn leading_name_still_checks_the_rest_of_each_state() -> anyhow::Result<()> {
+        // Set the wire order explicitly. Every state must leave the cursor
+        // at the next compound, even when a property has its own Name.
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct State {
+            name: &'static str,
+            properties: fastnbt::Value,
+            note: &'static str,
+        }
+        #[derive(serde::Serialize)]
+        struct Section {
+            #[serde(rename = "Palette")]
+            palette: [State; 2],
+        }
+        #[derive(serde::Serialize)]
+        struct Chunk {
+            sections: [Section; 1],
+        }
+        let mut bytes = fastnbt::to_bytes(&Chunk {
+            sections: [Section {
+                palette: ["minecraft:stone", "pack:🧱"].map(|name| State {
+                    name,
+                    properties: nbt!({"Name":"ignored","values":[1,2,3]}),
+                    note: "custom",
+                }),
+            }],
+        })?;
+        let names = SectionNames::both(&bytes).unwrap();
+        assert!(
+            names
+                .blocks
+                .iter()
+                .map(Name::as_str)
+                .eq(["minecraft:stone", "pack:🧱"])
+        );
+        for end in 0..bytes.len() {
+            assert!(SectionNames::both(&bytes[..end]).is_none(), "{end}");
+        }
+        let key = bytes.windows(4).rposition(|b| b == b"Note").unwrap();
+        bytes[key..key + 4].copy_from_slice(b"Name");
+        assert!(SectionNames::both(&bytes).is_none());
+        Ok(())
+    }
 
     #[test]
     fn adjacent_block_lists_preserve_every_name_and_other_section_fields() -> anyhow::Result<()> {
