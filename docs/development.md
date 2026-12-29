@@ -34,7 +34,7 @@ try {
 }
 ```
 
-The build checks the JAR's SHA-256 against `8e35eaa6a5119ce711b53530c22aaac531332e8fdffda2357d16eb6f52327267` before invoking the included Groovy compiler on a private copy. It embeds two Java 21 classes in each executable, one for the worker and one for saved Path overlays. The JDK and JAR stay out of the package. The setting only affects compilation. Users still choose and authorize their own local JAR for each operation.
+The build checks the JAR's SHA-256 against `8e35eaa6a5119ce711b53530c22aaac531332e8fdffda2357d16eb6f52327267` before invoking the included Groovy compiler on a private copy. It embeds three Java 21 classes in each executable for the worker, numeric colors and saved Path overlays. The JDK and JAR stay out of the package. The setting only affects compilation. Users still choose and authorize their own local JAR for each operation.
 
 Packaging and ordinary builds use `rust/src/bridge_loader.groovy` to compile the built-in adapter. Only the small loader goes on the command line. Precompilation reads the adapter from the private build directory. At runtime, a source build sends the built-in adapter through a pipe, keeping Windows command lines short. The Rust worker sends the approved script only after the startup handshake. For the user script, the adapter keeps Groovy’s normal resolver when the JDK appears in its [bytecode version table](https://github.com/apache/groovy/blob/GROOVY_4_0_26/src/main/java/org/codehaus/groovy/control/CompilerConfiguration.java). On a newer JDK it asks the [JVM class loader](https://github.com/apache/groovy/blob/GROOVY_4_0_26/src/main/java/org/codehaus/groovy/control/ClassNodeResolver.java) to resolve types during compilation. This avoids retrying a script after a failure.
 

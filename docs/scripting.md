@@ -156,9 +156,9 @@ Desktop filters, edits, sums and live maps can read the current settings from `n
 | `GLOBAL` | `showChunkGrid()`, `showRegionGrid()`, `showCoordinates()` and `getCoordinateStyle()` |
 | `GLOBAL` | `getStructureIcons()` returns the 26 **Select structures** switches, keyed by names such as `minecraft:shipwreck`. The master switch and individual variant filters are separate. |
 | `OVERLAY` | `getOverlays()` returns saved presets in list order, including disabled entries. It returns `null` with no presets and on the command line. |
-| With JavaFX graphics loaded | `WORLD.zoomLevelLODColor` and the `GLOBAL` properties `chunkSelectionColor`, `regionSelectionColor` and `pasteChunksColor` |
+| `WORLD` and `GLOBAL` | `WORLD.zoomLevelLODColor` and the `GLOBAL` properties `chunkSelectionColor`, `regionSelectionColor` and `pasteChunksColor` |
 
-`DEFAULT_WORLD` holds the most recent **Save view defaults** settings loaded or saved successfully in this window. It is `null` before the first save and in the CLI. It has the same terrain and rendering fields as `WORLD`, including the low-detail color when JavaFX is available. It has no dimension list, world paths, UUID or cache directories. Changing the active map or saving a dimension’s own view leaves these defaults alone. Modifying them in a script affects only that worker.
+`DEFAULT_WORLD` holds the most recent **Save view defaults** settings loaded or saved successfully in this window. It is `null` before the first save and in the CLI. It has the same terrain and rendering fields as `WORLD`, including the low-detail color. It has no dimension list, world paths, UUID or cache directories. Changing the active map or saving a dimension’s own view leaves these defaults alone. Modifying them in a script affects only that worker.
 
 The active editor is available through `GLOBAL.getFilterScript()`, `getChangeScript()` or `getOverlayScript()`. The returned `TempScript` contains the approved editor text in `text()` and the associated Java `File` in `file()`, or `null` for a new draft. The editor sends the text in memory. It never reopens the file to run it. `saved()` means that text matches the last snapshot opened or saved in the editor. It cannot detect an external edit on disk.
 
@@ -180,7 +180,11 @@ The saves folder is the starting directory for the file picker. Use `WORLD.getWo
 
 The grid methods report the two switches in **View → Map** even when zoomed out too far to draw the lines. Coordinate styles are `DYNAMIC`, `EDGE` and `GRID`. Hiding labels with the Java shortcut Ctrl+Z sets `showCoordinates()` to false and preserves the style. Choosing Off with K resets the reported style to Java’s default of `DYNAMIC`.
 
-The JAR uses JavaFX for its color and translation classes. The editor does not install or load extra modules automatically. [Testing and setup](testing.md#images-and-scripts) covers both configurations. The native Slate background maps to Java’s `BLACK`. Turning off low-detail terrain sets the Java threshold to 64, beyond Java 2.9’s largest tile zoom of 32.
+Dynamic Groovy scripts can read the desktop colors without JavaFX. For example, `ConfigProvider.GLOBAL.getChunkSelectionColor().toInt()` returns a signed Java integer with bytes in ARGB order. The same color’s `toString()` returns `0xRRGGBBAA`. The adapter uses the JAR’s four-number `Color` constructor, `setAlphaPercent`, `shade` and `blend`. The CLI keeps the JAR’s default colors.
+
+For JavaFX objects, web color strings, Java translations and scripts that inspect the full `Color` class, [enable JavaFX graphics](testing.md#images-and-scripts). This includes statically compiled color calls and references to constants such as `Color.BLACK` on some Java versions. The editor does not install extra modules.
+
+The native Slate background maps to Java’s `BLACK`. Turning off low-detail terrain sets the Java threshold to 64, beyond Java 2.9’s largest tile zoom of 32.
 
 CLI scripts see `--debug`, `--process-threads` and `--write-threads` through `GLOBAL` before the script initializes. Omitted thread counts keep the JAR’s defaults. The debug flag reports whether native timing is enabled and leaves Java’s logger unchanged. CLI filters and edits keep the JAR’s render defaults. For image exports, cave and layer views disable slope and water shading in the script configuration, matching Java 2.9.
 

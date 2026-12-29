@@ -409,10 +409,16 @@ impl Interrupt {
 
 // Both launch modes run the same adapter. A normal build lets Groovy
 // compile it in the JVM. Release builders can embed the Java 21 classes.
-type Classes = [&'static [u8]; 2];
+const CLASS_FILES: [&str; 3] = [
+    "McaSelectorBridge.class",
+    "McaSelectorColors.class",
+    "McaSelectorPath.class",
+];
+type Classes = [&'static [u8]; CLASS_FILES.len()];
 #[cfg(precompiled_groovy)]
 const BRIDGE: Option<Classes> = Some([
     include_bytes!(concat!(env!("OUT_DIR"), "/McaSelectorBridge.class")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/McaSelectorColors.class")),
     include_bytes!(concat!(env!("OUT_DIR"), "/McaSelectorPath.class")),
 ]);
 #[cfg(not(precompiled_groovy))]
@@ -422,13 +428,15 @@ fn adapter(cmd: &mut Command, jar: &Path, compiled: Option<Classes>) -> Option<t
     // The JVM loads classes by name. Use a fresh directory per operation
     // and keep it alive until the worker exits. Never stage user code or
     // world data here. A full or unsuitable temp volume can use source mode.
-    if let Some([bridge, path]) = compiled
+    if let Some(classes) = compiled
         && let Ok(dir) = tempfile::Builder::new().prefix("mca-bridge-").tempdir()
         && dir.path().is_absolute()
         && env::split_paths(dir.path()).eq([dir.path()])
         && let Ok(paths) = env::join_paths([dir.path(), jar])
-        && std::fs::write(dir.path().join("McaSelectorBridge.class"), bridge).is_ok()
-        && std::fs::write(dir.path().join("McaSelectorPath.class"), path).is_ok()
+        && CLASS_FILES
+            .into_iter()
+            .zip(classes)
+            .all(|(name, bytes)| std::fs::write(dir.path().join(name), bytes).is_ok())
     {
         cmd.arg(paths).arg("McaSelectorBridge");
         return Some(dir);
@@ -1423,7 +1431,7 @@ mod tests {
                 include_str!("bridge_loader.groovy"),
             ]
         );
-        let classes = BRIDGE.unwrap_or([b"worker", b"path"]);
+        let classes = BRIDGE.unwrap_or([b"worker", b"colors", b"path"]);
         let mut one = Command::new("java");
         let mut two = Command::new("java");
         let first = adapter(&mut one, jar, Some(classes)).unwrap();
@@ -1433,10 +1441,7 @@ mod tests {
         assert!(env::split_paths(one.get_args().next().unwrap()).eq([path.as_path(), jar]));
         assert_eq!(one.get_args().nth(1).unwrap(), "McaSelectorBridge");
         assert_eq!(std::fs::read_dir(&path).unwrap().count(), classes.len());
-        for (name, bytes) in ["McaSelectorBridge.class", "McaSelectorPath.class"]
-            .into_iter()
-            .zip(classes)
-        {
+        for (name, bytes) in CLASS_FILES.into_iter().zip(classes) {
             assert_eq!(std::fs::read(path.join(name)).unwrap(), bytes);
         }
         drop(first);

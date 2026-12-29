@@ -538,12 +538,15 @@ fn trusted_desktop_operations_match_the_requested_scope() -> Result<()> {
         assert !icons.containsKey('minecraft:shipwreck_beached')
         assert !global.showChunkGrid() && global.showRegionGrid()
         assert global.showCoordinates() && global.getCoordinateStyle() == 'EDGE'
+        assert saved.zoomLevelLODColor.toInt() == (int)0xff123456L
+        assert view.zoomLevelLODColor.toInt() == (int)0xff010203L
+        assert global.chunkSelectionColor.toInt() == 0x04112233
+        assert global.regionSelectionColor.toInt() == 0x55010203
+        assert global.pasteChunksColor.toInt() == (int)0x88112233L
+        assert global.chunkSelectionColor.toString() == '0x11223304'
+        assert global.chunkSelectionColor.setAlphaPercent(0.5d).toInt() == (int)0x80112233L
         if (ModuleLayer.boot().findModule('javafx.graphics').isPresent()) {
-            assert saved.zoomLevelLODColor.toInt() == (int)0xff123456L
-            assert view.zoomLevelLODColor.toInt() == (int)0xff010203L
-            assert global.chunkSelectionColor.toInt() == 0x04112233
-            assert global.regionSelectionColor.toInt() == 0x55010203
-            assert global.pasteChunksColor.toInt() == (int)0x88112233L
+            assert global.pasteChunksColor.makeJavaFXColor().toString() == '0x11223388'
         }
         assert global.locale.toString() == 'fr_FR'
         def presets = net.querz.mcaselector.config.ConfigProvider.OVERLAY.getOverlays()

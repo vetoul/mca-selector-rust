@@ -515,7 +515,7 @@ cargo test --release --locked --bin mca-selector compact_trusted_scripts -- --ig
 * **Live map** opens the Nether in the newer folder layout in a hidden Windows GPU window. It checks the active folder, hover values, restyling and recovery after a script exception. Smoothing and paging through presets keep the worker running. Toggling a preset or changing missing-region visibility, the region grid, coordinate labels, the saves folder or the script path stops it and invalidates readers. The approval tests cover a path change with unchanged text and a saved-state change with an unchanged path. The desktop worker tests check all three script editors, including a Unicode filename whose contents differ from the approved text.
 * **Compact layout** checks all 19 desktop languages without a JAR.
 
-To include the Java 2.9 color and translation APIs, repeat the desktop test with a trusted JavaFX module path. In a fresh PowerShell session with `$mods` and `MCA_SELECTOR_REFERENCE_JAR` set, run
+The desktop test checks five packed colors across saved defaults and the active view, including three different alpha values, with or without JavaFX. To include JavaFX color conversion and translation loading, repeat the test with a trusted JavaFX module path. In a fresh PowerShell session with `$mods` and `MCA_SELECTOR_REFERENCE_JAR` set, run
 
 ```powershell
 $previous = $env:JDK_JAVA_OPTIONS
@@ -528,7 +528,7 @@ try {
 }
 ```
 
-This repeats the locale check with JavaFX loaded and checks five packed colors across saved defaults and the active view, including three different alpha values. The same Java options work when starting the desktop executable. They affect every JVM launched from the current shell while set.
+The same Java options work when starting the desktop executable. They affect every JVM launched from the current shell while set.
 
 Use `python scripts/benchmark_scripts.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar trials.csv` for a single-threaded comparison of the native filter, Java 2.9 and the trusted Groovy adapter. Add `--previous OLD_CLI` to include an earlier adapter. The benchmark creates 16,384 chunks and checks all 1,634 expected matches and the source files after every run. It rotates execution order and excludes the first round from medians. Timings include process startup. Peak working sets cover only the two single-process paths.
 
@@ -569,7 +569,7 @@ For the JDK 25 compatibility check, set `JAVA_HOME` and `PATH` to JDK 25 and add
 
 The verifier edits 18 generated terrain, entity and POI records with nested floats and doubles. It compares the bits of signed zeros and NaNs before and after an unrelated edit, checks deliberate replacements and requires unchanged records to retain their original compressed bytes. The native `scripts` test suite also saves and reopens a world after each sign change from positive to negative zero and back.
 
-Add `--adapter precompiled` for a [precompiled build](development.md#optional-groovy-precompilation) or `--adapter source` for an ordinary build. This verifies which adapter the JVM loaded, checks that the temporary folder contains exactly the two expected adapter classes, and checks cleanup on exit. A second run uses a temporary path containing the Java class path separator to exercise the source fallback. The verifier also reads the JVM’s launch arguments from a script. It checks that a private home directory and module path with spaces keep the fast-start setting, then tests compiler overrides in each of the three Java environment variables.
+Add `--adapter precompiled` for a [precompiled build](development.md#optional-groovy-precompilation) or `--adapter source` for an ordinary build. This verifies which adapter the JVM loaded, checks that the temporary folder contains exactly the three expected adapter classes, and checks cleanup on exit. A second run uses a temporary path containing the Java class path separator to exercise the source fallback. Both runs verify the default selection and terrain colors, alpha, shading and blending. The complete adapter source must be absent from the Java command line. The verifier also reads the JVM’s launch arguments from a script. It checks that a private home directory and module path with spaces keep the fast-start setting, then tests compiler overrides in each of the three Java environment variables.
 
 Run `python scripts/benchmark_layer_edits.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar timings.csv` for two timed changes on 4,096 generated chunks. The inline field updates terrain, entities and POI together. The standalone script only needs terrain. Add `--previous PATH_TO_PREVIOUS_CLI` to compare the terrain edit with an older Rust build. Each process uses one worker and one writer. The benchmark rotates launch order after a warmup, excludes fixture setup and output checks from the timings and compares every result with independently calculated NBT. Java edits a disposable target in place. Rust writes a new copy. The script also checks the original hashes, timestamps in Rust outputs and exact bytes of untouched Rust sidecars.
 

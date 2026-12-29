@@ -6,7 +6,12 @@ import com.google.gson.JsonParser
 import com.google.gson.JsonPrimitive
 import groovy.transform.CompileDynamic
 import groovy.transform.CompileStatic
+import java.lang.invoke.MethodHandle
+import java.lang.invoke.MethodHandles
+import java.lang.invoke.MethodType
 import javax.script.ScriptContext
+import net.querz.mcaselector.ui.Color
+import org.codehaus.groovy.runtime.MetaClassHelper
 import javax.script.SimpleBindings
 import org.codehaus.groovy.control.CompilerConfiguration
 import org.codehaus.groovy.jsr223.GroovyCompiledScript
@@ -80,15 +85,6 @@ final class McaSelectorBridge {
         world.setShadeAltitude(input.readBoolean())
     }
 
-    // Groovy resolves all overloads of Color, including the JavaFX ones.
-    // Keep them off the headless path even when compiling the bridge itself.
-    @CompileDynamic
-    private Object color(int rgba) {
-        return new net.querz.mcaselector.ui.Color(
-                (rgba >>> 24) / 255.0d, ((rgba >>> 16) & 255) / 255.0d,
-                ((rgba >>> 8) & 255) / 255.0d, (rgba & 255) / 255.0d)
-    }
-
     private void readPresets() {
         int count = input.readUnsignedByte()
         if (count == 0) return // Java's unconfigured list is null.
@@ -121,7 +117,7 @@ final class McaSelectorBridge {
     }
 
     @CompileDynamic
-    private void readStyle(WorldConfig world, boolean graphics) {
+    private void readStyle(WorldConfig world) {
         world.setSmoothRendering(input.readBoolean())
         world.setSmoothOverlays(input.readBoolean())
         world.setShowNonexistentRegions(input.readBoolean())
@@ -129,27 +125,20 @@ final class McaSelectorBridge {
         world.setStructureIconBorderSize(input.readUnsignedByte())
         world.setRenderHeaderOnlyZoomLevel(input.readUnsignedByte())
         world.setTileMapBackground(text())
-        int detail = input.readInt()
-        if (graphics) world.setZoomLevelLODColor(color(detail))
+        world.setZoomLevelLODColor(McaSelectorColors.fromRgba(input.readInt()))
     }
 
     @CompileDynamic
-    private void readDesktop() {
+    private void readDesktop(boolean graphics) {
         def world = ConfigProvider.WORLD
         def global = ConfigProvider.GLOBAL
-        boolean graphics = true
-        try {
-            Class.forName('javafx.scene.paint.Color', false, getClass().getClassLoader())
-        } catch (ClassNotFoundException ignored) {
-            graphics = false
-        }
-        readStyle(world, graphics)
+        readStyle(world)
         if (input.readBoolean()) {
             // A saved default is an independent view. Never open preferences
             // from the Java installation or attach the active world's paths.
             def saved = new WorldConfig()
             readView(saved)
-            readStyle(saved, graphics)
+            readStyle(saved)
             ConfigProvider.DEFAULT_WORLD = saved
         }
         global.setShowChunkGrid(input.readBoolean())
@@ -183,15 +172,12 @@ final class McaSelectorBridge {
         world.@dimensionDirectories = directories()
         String saves = text()
         if (!saves.isEmpty()) global.setMcSavesDir(saves)
-        if (!graphics) {
-            // setLocale also loads the JavaFX translation classes.
-            global.@locale = locale
-            return
-        }
-        global.setChunkSelectionColor(color(chunk))
-        global.setRegionSelectionColor(color(region))
-        global.setPasteChunksColor(color(paste))
-        global.setLocale(locale)
+        global.setChunkSelectionColor(McaSelectorColors.fromRgba(chunk))
+        global.setRegionSelectionColor(McaSelectorColors.fromRgba(region))
+        global.setPasteChunksColor(McaSelectorColors.fromRgba(paste))
+        // setLocale also loads the JavaFX translation classes.
+        if (graphics) global.setLocale(locale)
+        else global.@locale = locale
     }
 
     // Like Java 2.9, prefer a declared method over a closure in the
@@ -272,6 +258,7 @@ final class McaSelectorBridge {
     @CompileDynamic
     private void start(String name) {
         mode = name
+        boolean graphics = McaSelectorColors.configure()
         ConfigProvider.WORLD.setWorldDirs(new WorldDirectories(directory(), directory(), directory()))
         int config = input.readUnsignedByte()
         if (config == 3) {
@@ -289,7 +276,7 @@ final class McaSelectorBridge {
         File file = null
         boolean saved = false
         if (config == 2) {
-            readDesktop()
+            readDesktop(graphics)
             file = directory()
             saved = input.readBoolean()
             readDrafts()
@@ -492,6 +479,77 @@ final class McaSelectorBridge {
             }
             output.flush()
         }
+    }
+}
+
+// Groovy inspects every constructor on the first dynamic call to Color,
+// even for toInt(). One overload references JavaFX. Resolve just the
+// public numeric signatures, leaving all color math in the original JAR.
+// The metaclass is local to one headless worker. With JavaFX present,
+// scripts use Groovy's ordinary dispatch.
+@CompileStatic
+final class McaSelectorColors extends DelegatingMetaClass {
+    private static final MethodHandles.Lookup API = MethodHandles.publicLookup()
+    private static final MethodHandle RGBA = API.findConstructor(
+        Color, MethodType.methodType(void.class, double.class, double.class, double.class, double.class))
+    private static final MethodHandle PACKED = API.findVirtual(
+        Color, 'toInt', MethodType.methodType(int.class))
+    private static final MethodHandle ALPHA = API.findVirtual(
+        Color, 'setAlphaPercent', MethodType.methodType(Color, double.class))
+    private static final MethodHandle SHADE = API.findStatic(
+        Color, 'shade', MethodType.methodType(int.class, int.class, int.class))
+    private static final MethodHandle BLEND = API.findStatic(
+        Color, 'blend', MethodType.methodType(int.class, int.class, int.class, float.class))
+
+    McaSelectorColors() {
+        super(Object)
+    }
+
+    static boolean configure() {
+        try {
+            Class.forName('javafx.scene.paint.Color', false, McaSelectorColors.classLoader)
+            return true
+        } catch (ClassNotFoundException ignored) {
+            GroovySystem.metaClassRegistry.setMetaClass(Color, new McaSelectorColors())
+            return false
+        }
+    }
+
+    static Object fromRgba(int rgba) {
+        return RGBA.invokeWithArguments((rgba >>> 24) / 255.0d, ((rgba >>> 16) & 255) / 255.0d,
+            ((rgba >>> 8) & 255) / 255.0d, (rgba & 255) / 255.0d)
+    }
+
+    @Override
+    Object invokeConstructor(Object[] args) {
+        MetaClassHelper.unwrap(args)
+        if (args.length != 4) throw new IllegalArgumentException('Use four RGBA components or enable JavaFX')
+        for (int n = 0; n < 4; n++) {
+            if (!(args[n] instanceof Number)) throw new IllegalArgumentException('Expected RGBA components')
+            args[n] = ((Number) args[n]).doubleValue()
+        }
+        return RGBA.invokeWithArguments(args)
+    }
+
+    @Override
+    Object invokeStaticMethod(Object receiver, String method, Object[] args) {
+        MetaClassHelper.unwrap(args)
+        if (method == 'shade' && args.length == 2) return SHADE.invokeWithArguments(args)
+        if (method == 'blend' && args.length == 3 && args[2] instanceof Number) {
+            return BLEND.invokeWithArguments(args[0], args[1], ((Number) args[2]).floatValue())
+        }
+        throw new MissingMethodException(method, Color, args, true)
+    }
+
+    @Override
+    Object invokeMethod(Object receiver, String method, Object[] args) {
+        if (method == 'toInt' && args.length == 0) return PACKED.invokeWithArguments(receiver)
+        MetaClassHelper.unwrap(args)
+        if (method == 'setAlphaPercent' && args.length == 1 && args[0] instanceof Number) {
+            return ALPHA.invokeWithArguments(receiver, ((Number) args[0]).doubleValue())
+        }
+        if (method == 'makeJavaFXColor') throw new IllegalStateException('Enable JavaFX for JavaFX colors')
+        return super.invokeMethod(receiver, method, args)
     }
 }
 
