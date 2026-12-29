@@ -84,11 +84,7 @@ impl Document {
         build: impl FnOnce() -> Result<Value>,
     ) -> Result<usize> {
         ensure!(parent.len() < 96, TagInputError::TooDeep);
-        ensure!(
-            name.len() <= u16::MAX as usize
-                && cesu8::to_java_cesu8(name).len() <= u16::MAX as usize,
-            ScalarError::StringLength
-        );
+        super::check_string_length(name)?;
         let count = match self.get(layer, parent)?.as_ref() {
             Value::Compound(fields) => {
                 ensure!(

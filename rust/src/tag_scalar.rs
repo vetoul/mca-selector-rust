@@ -29,12 +29,7 @@ pub(super) fn parse_like(current: &Value, text: &str) -> Result<Value> {
     let digits = |suffix: [char; 2]| raw.strip_suffix(suffix).unwrap_or(raw);
     Ok(match current {
         Value::String(_) => {
-            // Java strings count a NUL as two bytes and non-BMP characters as six.
-            let limit = u16::MAX as usize;
-            ensure!(
-                text.len() <= limit && cesu8::to_java_cesu8(text).len() <= limit,
-                ScalarError::StringLength
-            );
+            check_string_length(text)?;
             Value::String(text.to_owned())
         }
         Value::Byte(_) => Value::Byte(

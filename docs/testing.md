@@ -179,6 +179,16 @@ Run `cargo test --release --locked --bin mca-selector dimension_change_reaches_s
 
 Run `cargo test --release --locked --test tags` to exercise the single-chunk editor. The tests read the serialized bytes back from an edited copy and check the original region byte for byte. They cover named roots, Unicode renames, moving tags between compounds, dragging or swapping list entries and deleting the last element of a typed list. Clipboard cases check cross-layer copies, numeric suffixes, inserts after indexed rows, and raw types inside both copied and displaced items. Run `cargo test --release --locked --bin mca-selector tag_editor::` for shortcut and history tests. These cover paging, finding names, jumping by index, returning to a parent, text editing and clipboard actions. Use `cargo test --release --locked --no-default-features --test tags benchmark_key_pages -- --ignored --nocapture` to compare the ten visible names with a full sort of a 65,536-key compound. It checks the results on each of 32 timed pairs after one warmup pair and alternates which algorithm runs first.
 
+For drag-and-drop name conflicts, the Rust tests check the selected row, typed empty lists, undo, redo and the 65,535-byte modified UTF-8 limit. Compare the 40 parent and sibling moves with the original Java tree using a 2.9 JAR, a JDK and the JavaFX module path on Windows. Each program checks the first free suffix and verifies all occupied names. The Java test operates in memory. The Rust test also saves and reopens a generated copy.
+
+```powershell
+$jar = $env:MCA_SELECTOR_REFERENCE_JAR
+$mods = $env:MCA_SELECTOR_JAVAFX_PATH
+javac -encoding UTF-8 --module-path $mods --add-modules javafx.controls -cp $jar -d target scripts/TagMoveOracle.java
+java --module-path $mods --add-modules javafx.controls --enable-native-access=javafx.graphics -cp "target;$jar" net.querz.mcaselector.ui.component.TagMoveOracle
+cargo test --release --locked --test tags numbered_drops_match_java_tree -- --nocapture
+```
+
 On Windows, `cargo test --release --locked --bin mca-selector compact_tags_in_every_language -- --ignored --nocapture` navigates into a list, returns to its parent, pastes twice in each locale, searches for the new tags and undoes both changes. It opens a long array and renders a five-bit field spanning two words, a bulk selection and a 63-bit field with a 19-digit maximum. Set `MCA_SELECTOR_TAG_FRAMES` to a new folder to keep all 171 frames across 19 languages. The `reported_ranges_match_every_bit_changed_by_a_field_write` unit test compares the displayed bit ranges with writes at every supported width in both packing layouts.
 
 Run `cargo test --release --locked --test tag_layers` to verify adding and removing terrain, POI and entity roots. The tests reopen positions with missing terrain, compare neighboring records and external payloads, and check that stale changes and conflicts with auxiliary files cannot publish an output.

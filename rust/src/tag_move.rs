@@ -70,6 +70,29 @@ impl Document {
         from: usize,
         to: Option<usize>,
     ) -> Result<(Vec<String>, usize)> {
+        self.relocate(layer, path, from, to, false)
+    }
+
+    /// Interactive drops use the first available numeric suffix, like paste.
+    /// Programmatic moves still reject a collision unless explicitly requested.
+    pub fn drop_into(
+        &mut self,
+        layer: &str,
+        path: &[String],
+        from: usize,
+        to: Option<usize>,
+    ) -> Result<(Vec<String>, usize)> {
+        self.relocate(layer, path, from, to, true)
+    }
+
+    fn relocate(
+        &mut self,
+        layer: &str,
+        path: &[String],
+        from: usize,
+        to: Option<usize>,
+        number_duplicates: bool,
+    ) -> Result<(Vec<String>, usize)> {
         ensure!(to != Some(from), "Choose a different row");
         let layer = self.layer_mut(layer)?;
         let mut root = layer.value.as_ref().clone();
@@ -104,8 +127,12 @@ impl Document {
 
         let (key, row) = match container_mut(&mut root, &dest)? {
             Value::Compound(map) => {
-                let key = name.unwrap_or_else(|| unique_name(map, "Unknown"));
-                ensure!(!map.contains_key(&key), TagMoveError::Duplicate(key));
+                let key = match name {
+                    None => unique_name(map, "Unknown"),
+                    Some(key) if !map.contains_key(&key) => key,
+                    Some(key) if number_duplicates => unique_name(map, &key),
+                    Some(key) => bail!(TagMoveError::Duplicate(key)),
+                };
                 let row = map.keys().filter(|k| **k < key).count();
                 map.insert(key.clone(), value);
                 (key, row)

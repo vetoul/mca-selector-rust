@@ -280,6 +280,19 @@ pub(crate) fn parse(text: &str) -> Result<Value> {
     validate(&v, 0)?;
     Ok(v)
 }
+// NBT counts bytes in Java modified UTF-8. NUL doubles in size, and
+// supplementary characters take six bytes. Short strings always fit.
+fn check_string_length(text: &str) -> Result<()> {
+    let limit = usize::from(u16::MAX);
+    if text.len() > limit / 2 {
+        ensure!(
+            text.len() <= limit && cesu8::to_java_cesu8(text).len() <= limit,
+            ScalarError::StringLength
+        );
+    }
+    Ok(())
+}
+
 fn validate(v: &Value, depth: usize) -> Result<()> {
     ensure!(depth <= 96, TagInputError::TooDeep);
     match v {
@@ -290,10 +303,12 @@ fn validate(v: &Value, depth: usize) -> Result<()> {
             }
         }
         Value::Compound(map) => {
-            for el in map.values() {
+            for (key, el) in map {
+                check_string_length(key)?;
                 validate(el, depth + 1)?;
             }
         }
+        Value::String(text) => check_string_length(text)?,
         _ => {}
     }
     Ok(())

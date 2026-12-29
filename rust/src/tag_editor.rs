@@ -599,9 +599,9 @@ impl Editor {
                         (self.path.clone(), to)
                     }
                     DropTarget::Inside(to) => {
-                        self.doc.move_into(self.layer, &self.path, from, Some(to))?
+                        self.doc.drop_into(self.layer, &self.path, from, Some(to))?
                     }
-                    DropTarget::Parent => self.doc.move_into(self.layer, &self.path, from, None)?,
+                    DropTarget::Parent => self.doc.drop_into(self.layer, &self.path, from, None)?,
                 };
                 self.history.record(before);
                 self.path = path;
@@ -716,7 +716,22 @@ impl Studio {
             return;
         }
         if !matches!(to, DropTarget::Row(i) | DropTarget::Inside(i) if i == source.index) {
+            let named = state
+                .doc
+                .get(state.layer, &state.path)
+                .is_ok_and(|node| matches!(node.as_ref(), Value::Compound(_)));
             self.act(Action::Tag(Tool::Move(source.index, to)), win, cx);
+            // Give the user the generated name ready for editing. Do not
+            // start a rename on failed drops or when moving into a list.
+            if named
+                && !self.error
+                && self.inspector.as_ref().is_some_and(|editor| {
+                    !Rc::ptr_eq(&source.revision, &editor.history.revision)
+                        && editor.rename_needed(&source.name)
+                })
+            {
+                self.act(Action::Edit(Field::Name), win, cx);
+            }
         }
     }
 
@@ -1994,6 +2009,91 @@ mod tests {
                 assert_eq!(*stored, fastnbt::Value::Long(value));
             });
         }
+    }
+
+    #[gpui::test]
+    fn dropping_a_conflicting_name_selects_the_first_free_suffix(cx: &mut TestAppContext) {
+        let before = "{a:11,b:{a:22,a1:33,a3:44}}";
+        let after = "{b:{a:22,a1:33,a2:11,a3:44}}";
+        let (_temp, view, cx) = editor_fixture(cx, before);
+        drag_row(cx, 0, 70., 214.);
+        view.read_with(cx, |v, _| {
+            let editor = v.inspector.as_ref().unwrap();
+            assert!(!v.error, "{}", v.status);
+            assert_eq!(editor.path, ["sample", "b"]);
+            assert_eq!(editor.selected.as_deref(), Some("a2"));
+            assert_eq!(v.tags.name, "a2");
+            assert!(v.editing.is_some());
+            assert_eq!(editor.history.cursor, 1);
+        });
+        for (keys, expected, cursor) in [
+            ("enter", after, 1),
+            ("ctrl-z", before, 0),
+            ("ctrl-y", after, 1),
+        ] {
+            cx.simulate_keystrokes(keys);
+            view.read_with(cx, |v, _| {
+                let editor = v.inspector.as_ref().unwrap();
+                assert!(!v.error, "{}", v.status);
+                assert_eq!(editor.history.cursor, cursor);
+                assert_eq!(
+                    *editor.doc.get("region", &["sample".into()]).unwrap(),
+                    fastsnbt::from_str::<fastnbt::Value>(expected).unwrap()
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn suggested_drop_name_can_be_replaced_then_undone(cx: &mut TestAppContext) {
+        let (_temp, view, cx) = editor_fixture(cx, "{a:11,b:{a:22}}");
+        drag_row(cx, 0, 70., 214.);
+        cx.simulate_input("custom");
+        for (keys, expected) in [
+            ("enter", "{b:{a:22,custom:11}}"),
+            ("ctrl-z", "{b:{a:22,a1:11}}"),
+            ("ctrl-z", "{a:11,b:{a:22}}"),
+        ] {
+            cx.simulate_keystrokes(keys);
+            view.read_with(cx, |v, _| {
+                assert!(!v.error, "{}", v.status);
+                let editor = v.inspector.as_ref().unwrap();
+                assert_eq!(
+                    *editor.doc.get("region", &["sample".into()]).unwrap(),
+                    fastsnbt::from_str::<fastnbt::Value>(expected).unwrap()
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn oversized_drop_name_preserves_tree_and_history(cx: &mut TestAppContext) {
+        use mca_selector::tags::Mutation;
+        let (_temp, view, cx) = editor_fixture(cx, "{a:{}}");
+        view.update(cx, |s, _| {
+            // Exactly 65,535 bytes in modified UTF-8, with no room for "1".
+            let name = format!("{}abc", "🌍".repeat(10922));
+            let editor = s.inspector.as_mut().unwrap();
+            for (path, value) in [
+                (vec!["sample".into()], "11"),
+                (vec!["sample".into(), "a".into()], "22"),
+            ] {
+                editor
+                    .doc
+                    .change("region", &path, Mutation::Insert(&name, value))
+                    .unwrap();
+            }
+            let before = editor.doc.clone();
+            s.tag_action(Tool::Move(1, super::DropTarget::Inside(0)));
+            let editor = s.inspector.as_ref().unwrap();
+            assert!(s.error, "{}", s.status);
+            assert_eq!(editor.path, ["sample"]);
+            assert_eq!(editor.history.cursor, 0);
+            assert_eq!(
+                editor.doc.get("region", &[]).unwrap(),
+                before.get("region", &[]).unwrap()
+            );
+        });
     }
 
     #[gpui::test]

@@ -535,6 +535,111 @@ fn nested_drops_shift_the_target_and_keep_each_lists_wire_type() -> Result<()> {
 }
 
 #[test]
+fn numbered_drops_match_java_tree_and_survive_reopening() -> Result<()> {
+    use fastnbt::Value;
+    use std::collections::HashMap;
+
+    // Each destination has a gap followed by an occupied name. Appending a
+    // count or incrementing a trailing digit would choose the wrong key.
+    let mut cases = Vec::new();
+    let mut input = HashMap::new();
+    let mut expected = HashMap::new();
+    for name in ["opaque", "Key9", "世界", ""] {
+        for occupied in [0, 1, 2, 9, 100] {
+            let key = |i| {
+                if i == 0 {
+                    name.to_owned()
+                } else {
+                    format!("{name}{i}")
+                }
+            };
+            for lift in [true, false] {
+                let id = format!("case{}", cases.len());
+                let moving = nbt!({"marker":2026,"bytes":[B;1,-5],"list":[1i64,2i64]});
+                let mut existing = HashMap::from([(key(occupied + 1), Value::Int(700))]);
+                for i in 0..occupied {
+                    existing.insert(key(i), Value::Int(10 + i));
+                }
+                let pair = |src: HashMap<String, Value>, dst: HashMap<String, Value>| {
+                    let (mut root, nested) = if lift { (dst, src) } else { (src, dst) };
+                    root.insert("box".into(), Value::Compound(nested));
+                    Value::Compound(root)
+                };
+                let source = HashMap::from([(name.to_owned(), moving.clone())]);
+                input.insert(id.clone(), pair(source, existing.clone()));
+                existing.insert(key(occupied), moving);
+                expected.insert(id.clone(), pair(HashMap::new(), existing));
+                cases.push((id, name, occupied, lift, key(occupied)));
+            }
+        }
+    }
+    let temp = tempfile::tempdir()?;
+    let src = temp.path().join("source");
+    let out = temp.path().join("copy");
+    fs::create_dir_all(src.join("region"))?;
+    let file = src.join("region/r.0.0.mca");
+    let mut writer = Writer::create(&file)?;
+    let bytes = fastnbt::to_bytes(&Value::Compound(input))?;
+    writer.push(0, 900, &encode_as(&bytes, 4)?)?;
+    writer.finish()?;
+    let original = fs::read(&file)?;
+    let world = World::open(&src)?;
+    let sel = selection();
+    let mut doc = Document::open(&world, &sel)?;
+    for (id, name, occupied, lift, target) in cases {
+        let root = vec![id.clone()];
+        let nested = vec![id, "box".into()];
+        let (src, dst) = if lift {
+            (&nested, &root)
+        } else {
+            (&root, &nested)
+        };
+        let rows = keys(doc.get("region", src)?.as_ref(), 0, 2);
+        let index = |key: &str| rows.iter().position(|k| k == key).unwrap();
+        let to = (!lift).then(|| index("box"));
+        let (actual, row) = doc.drop_into("region", src, index(name), to)?;
+        assert_eq!(&actual, dst);
+        let selected = keys(doc.get("region", dst)?.as_ref(), row, 1);
+        assert_eq!(selected, [target]);
+        let mode = if lift { "parent" } else { "sibling" };
+        println!(
+            "{mode} name={name} occupied={occupied} moved={}",
+            selected[0]
+        );
+    }
+    let expected = Value::Compound(expected);
+    assert_eq!(*doc.get("region", &[])?, expected);
+    apply(&world, &sel, Edit::Tags(&doc), &out)?;
+    let saved = Document::open(&World::open(&out)?, &sel)?;
+    assert_eq!(*saved.get("region", &[])?, expected);
+    assert_eq!(fs::read(file)?, original);
+    Ok(())
+}
+
+#[test]
+fn numbered_drop_preserves_both_typed_empty_lists() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let src = create(&temp.path().join("src"), 1)?;
+    let out = temp.path().join("out");
+    let sel = selection();
+    let mut doc = Document::open(&src, &sel)?;
+    doc.change("region", &[], Mutation::Insert("box", "{a:[1],b:{a:[2L]}}"))?;
+    for p in ["box/a/0", "box/b/a/0"] {
+        doc.change("region", &path(p), Mutation::Remove)?;
+    }
+    assert_eq!(
+        doc.drop_into("region", &path("box"), 0, Some(1))?,
+        (path("box/b"), 1)
+    );
+    apply(&src, &sel, Edit::Tags(&doc), &out)?;
+    let saved = Document::open(&World::open(&out)?, &sel)?;
+    for (p, kind) in [("box/b/a", Tag::Long), ("box/b/a1", Tag::Int)] {
+        assert_eq!(saved.tag_target("region", &path(p))?.required, Some(kind));
+    }
+    Ok(())
+}
+
+#[test]
 fn empty_list_type_follows_compound_drop_and_lift() -> Result<()> {
     let start = b"\x0a\0\x01R\x09\0\x01a\x03\0\0\0\0\x0a\0\x01b\0\0";
     let nested = b"\x0a\0\x01R\x0a\0\x01b\x09\0\x01a\x03\0\0\0\0\0\0";
