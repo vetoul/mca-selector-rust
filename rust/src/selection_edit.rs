@@ -20,33 +20,46 @@ impl SelectionEdit {
         add: bool,
         regions: impl Iterator<Item = (Region, Mask)>,
     ) -> Option<Self> {
-        let mut changes = Changes::default();
-        for (r, paint) in regions {
-            let current = base.mask(r);
-            let changed = paint.intersect(if add { current.inverted() } else { current });
-            changes.push(r, changed);
-        }
-        (changes.len() != 0).then_some(Self::Toggle(changes))
+        Self::collect(base, add, regions, |r| base.regions.get(&r))
     }
 
-    /// Region drags set all slots, including empty ones. Both the drag and
-    /// the raw CSV exceptions are ordered, so a sweep needs no tree lookups.
-    pub(super) fn sweep(
+    /// Both the drag and the raw CSV exceptions are ordered, so a
+    /// sweep needs no tree lookups even on partly generated terrain.
+    pub(super) fn drag(
         base: &Selection,
         add: bool,
         regions: impl Iterator<Item = (Region, Mask)>,
+        sweep: bool,
     ) -> Option<Self> {
+        if !sweep {
+            return Self::paint(base, add, regions);
+        }
         let mut old = base.regions.iter().peekable();
+        Self::collect(base, add, regions, |r| {
+            while old.next_if(|(key, _)| **key < r).is_some() {}
+            old.next_if(|(key, _)| **key == r).map(|(_, m)| m)
+        })
+    }
+
+    #[inline]
+    fn collect<'a>(
+        base: &'a Selection,
+        add: bool,
+        regions: impl Iterator<Item = (Region, Mask)>,
+        mut lookup: impl FnMut(Region) -> Option<&'a Mask>,
+    ) -> Option<Self> {
+        // Adding chunks to an inverted selection clears raw exceptions.
         let fill = add != base.inverted;
         let mut changes = Changes::default();
-        for (r, _) in regions {
-            while old.next_if(|(key, _)| **key < r).is_some() {}
-            if let Some((_, &mask)) = old.next_if(|(key, _)| **key == r) {
-                changes.push(r, if fill { mask.inverted() } else { mask });
+        for (r, paint) in regions {
+            if let Some(mask) = lookup(r) {
+                let changed = paint.intersect(if fill { mask.inverted() } else { *mask });
+                changes.push(r, Some(mask), changed);
             } else if fill {
-                changes.push_full(r);
+                changes.push(r, None, paint);
             }
         }
+        changes.trim();
         (changes.len() != 0).then_some(Self::Toggle(changes))
     }
 
@@ -83,10 +96,14 @@ impl SelectionEdit {
                 *count = world.map_or(0, |w| w.count_selected(selected));
             }
             Self::Toggle(changes)
-                // Preserve cheap in-place edits for small strokes and sparse drags.
+                // A single ordered pass pays off only for broad strokes.
                 if changes.len() >= 256 && changes.len() >= selection.regions.len().div_ceil(3) =>
             {
-                *selection = Arc::new(changes.merged(selection));
+                if changes.prefer_patch() {
+                    changes.patch_masks(Arc::make_mut(selection));
+                } else {
+                    *selection = Arc::new(changes.merged(selection));
+                }
                 *count = world.map_or(0, |w| w.count_selected(selection));
             }
             Self::Toggle(changes) => {
@@ -257,6 +274,62 @@ mod tests {
             edit.swap(&mut selected, &mut count, Some(&w));
             assert_eq!(*selected, original);
             assert_eq!(count, w.count_selected(&original));
+        }
+    }
+
+    #[test]
+    fn mixed_chunk_sweeps_keep_empty_slots_and_recount_after_reload() {
+        let mut world = self::world(12);
+        world.regions.retain(|&Region(x, z), mask| {
+            if (x + z) % 5 != 0 {
+                *mask = Mask([0x8888_5555_3333_ffffu64.rotate_left((x * 13 + z) as u32); 16]);
+            }
+            (x - z) % 17 != 0
+        });
+        world.count = world.regions.values().map(|m| u64::from(m.len())).sum();
+        let reloaded = self::world(13);
+        for inverted in [false, true] {
+            let full = Selection {
+                inverted,
+                regions: reloaded.regions.clone(),
+            };
+            let drag = Rect {
+                start: (374, 368),
+                end: (-370, -379),
+                whole: false,
+                add: inverted,
+            };
+            let mut cleared = full.clone();
+            drag.scalar(&mut cleared, &world);
+            assert!(cleared.regions.len() < full.regions.len());
+            // Apply in either direction. Keep a strong background job snapshot
+            // on the first pass and only a weak preview cache on the second.
+            for (original, expected, add) in
+                [(&full, &cleared, inverted), (&cleared, &full, !inverted)]
+            {
+                let rect = Rect { add, ..drag };
+                let mut edit = rect.finish(original, &world).unwrap();
+                assert!(matches!(&edit, SelectionEdit::Toggle(changes)
+                if changes.len() > 256 && changes.prefer_patch()));
+                let mut selected = Arc::new(original.clone());
+                let job = selected.clone();
+                let mut count = world.count_selected(original);
+                edit.swap(&mut selected, &mut count, Some(&world));
+                assert_eq!(selected.as_ref(), expected);
+                assert_eq!(job.as_ref(), original);
+                assert_eq!(count, world.count_selected(expected));
+                assert!(rect.finish(&selected, &world).is_none());
+
+                let preview = Arc::downgrade(&selected);
+                count = reloaded.count_selected(&selected);
+                edit.swap(&mut selected, &mut count, Some(&reloaded));
+                assert!(preview.upgrade().is_none());
+                assert_eq!(selected.as_ref(), original);
+                assert_eq!(count, reloaded.count_selected(original));
+                edit.swap(&mut selected, &mut count, None);
+                assert_eq!(selected.as_ref(), expected);
+                assert_eq!(count, 0);
+            }
         }
     }
 

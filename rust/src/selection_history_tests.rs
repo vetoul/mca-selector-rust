@@ -108,11 +108,32 @@ fn broad_edits_restore_csv_exceptions_and_recount_after_reload() {
 #[test]
 #[ignore = "manual timing of a full pointer undo stack on a large region index"]
 fn time_selection_history() {
-    let world = tests::world(128);
+    time_history(true);
+}
+
+#[test]
+#[ignore = "manual timing of chunk drags on partially generated regions"]
+fn time_occupied_selection_history() {
+    time_history(false);
+}
+
+fn time_history(whole: bool) {
+    let mut world = tests::world(128);
+    // Start with all CSV positions selected, including empty slots. Chunk
+    // strokes must retain the empty slots in four out of five regions.
     let mut selected = Arc::new(Selection {
         inverted: false,
         regions: world.regions.clone(),
     });
+    if !whole {
+        for (&Region(x, z), present) in &mut world.regions {
+            if (x + z) % 5 != 0 {
+                let word = 0x8888_5555_3333_ffffu64.rotate_left((x * 13 + z) as u32);
+                *present = Mask([word; 16]);
+            }
+        }
+        world.count = world.regions.values().map(|m| u64::from(m.len())).sum();
+    }
     let mut count = world.count;
     let edge = |pair: usize| 32 + 4 * pair as i32;
     let verify = |step: usize, selected: &Selection, count: u64| {
@@ -121,16 +142,22 @@ fn time_selection_history() {
         } else {
             edge(step / 2)
         };
-        let size = (128 - cutoff) as usize * 256;
-        assert_eq!(count, size as u64 * 1024);
         assert!(!selected.inverted);
-        assert_eq!(selected.regions.len(), size);
-        assert!(
-            selected
-                .regions
-                .iter()
-                .eq(world.regions.range(Region(cutoff, -128)..))
-        );
+        let mut live = 0;
+        let mut actual = selected.regions.iter();
+        for (r, present) in &world.regions {
+            let expected = if r.0 < cutoff {
+                present.inverted()
+            } else {
+                live += u64::from(present.len());
+                Mask::FULL
+            };
+            if !expected.is_empty() {
+                assert_eq!(actual.next(), Some((r, &expected)));
+            }
+        }
+        assert!(actual.next().is_none());
+        assert_eq!(count, live);
     };
 
     let mut edits = Vec::with_capacity(20);
@@ -139,7 +166,7 @@ fn time_selection_history() {
         let rect = Rect {
             start: (-4096, -4096),
             end: (edge(step / 2) * 32 - 1, 4095),
-            whole: true,
+            whole,
             add: step % 2 == 1,
         };
         let started = Instant::now();

@@ -32,6 +32,21 @@ python scripts/verify_scale_benchmark.py OUTPUT_DIRECTORY
 
 The [import test](https://github.com/vetoul/mca-selector-rust/blob/c130ff15acc4ace7f9af5c282560d625e16c12e1/scripts/benchmark_positions.py) moved 1,024 generated chunks containing 8,192 entities and 1,024 gateways one region east and one north. It checked timestamps and typed NBT outside the timed interval. Six timed runs per program used all launch orders with a previous Rust build. Java used a 1 GiB heap limit. Each run used a fresh destination.
 
+## Large rectangle selections
+
+The [desktop history tests](testing.md#run-the-optional-windows-tests) start with a 256 × 256 region grid. Each run removes and restores ten progressively wider strips, then undoes and redoes all 20 edits. Each cell below is the median across ten measured processes, with one warmup and alternating launch order. The [previous build](https://github.com/vetoul/mca-selector-rust/commit/9dc9b18594288e3489b954ff77c6f4b09fd4c9f3) ran the same test source. The four logical processors, release profile and input masks were the same throughout. Times include selection history and live counts. They exclude drawing, startup and result verification.
+
+| Workload | Build | 20 drags | 20 undos | 20 redos | Peak working set |
+|---|---|---:|---:|---:|---:|
+| Partly generated, chunk mode | Previous | 208.6 ms | 125.7 ms | 122.5 ms | 161.8 MiB |
+| Partly generated, chunk mode | Updated | 100.1 ms | 48.2 ms | 49.2 ms | 137.9 MiB |
+| Dense, whole regions | Previous | 79.8 ms | 64.7 ms | 65.3 ms | 43.6 MiB |
+| Dense, whole regions | Updated | 75.4 ms | 62.6 ms | 64.3 ms | 43.6 MiB |
+
+The partial case keeps selected CSV positions where no terrain exists. Across all 60 actions it took 190–233 ms after the change and 449–468 ms before. Whole-region timings overlapped. One updated run took 365 ms across the 60 actions. The other nine took less than 225 ms.
+
+In a separate 12-pair comparison, the same 20 dense whole-region drags took **31.0 ms in Java 2.9 and 78.1 ms in Rust**. A harness used the original JAR’s [selection API](https://github.com/Querz/mcaselector/blob/88884a9b41dc834189eb90a872388fb226d77985/src/main/java/net/querz/mcaselector/selection/Selection.java) in the desktop's coordinate order on JDK 24. Both runs checked every region and count after every edit. Rust also recorded an undo step per drag. This comparison excludes undo and redo playback. Chunk mode has different behavior on empty positions, so the partial case above compares only Rust builds.
+
 ## Block counts and custom overlays
 
 Each cell reports median time including startup and median peak working set on Windows. All three builds used the same selection, one worker, one writer and a fresh profile. One warmup preceded six measured runs per build and query in all six launch orders. Java 2.9 used its unmodified desktop sum API on JDK 24 with a 512 MiB heap limit. Runs used below-normal priority on a shared PC.

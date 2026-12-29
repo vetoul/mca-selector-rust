@@ -14,23 +14,23 @@ pub struct Changes {
     runs: Vec<Run>,
     partial: Vec<(Region, Mask)>,
     len: usize,
+    partial_key_changes: usize,
 }
 
 impl Changes {
-    /// Call once per region in increasing (x, z) order.
-    pub(super) fn push(&mut self, region: Region, bits: Mask) {
-        if bits.is_empty() {
-            return;
-        }
+    /// Record raw CSV exceptions in increasing (x, z) order. A delta
+    /// equal to the old mask removes its key, and undo recreates it.
+    pub(super) fn push(&mut self, region: Region, before: Option<&Mask>, bits: Mask) {
         if bits == Mask::FULL {
             self.push_full(region);
-        } else {
+        } else if !bits.is_empty() {
+            self.partial_key_changes += usize::from(before.is_none_or(|mask| *mask == bits));
             self.len += 1;
             self.partial.push((region, bits));
         }
     }
 
-    pub(super) fn push_full(&mut self, Region(x, z): Region) {
+    fn push_full(&mut self, Region(x, z): Region) {
         self.len += 1;
         if let Some(run) = self.runs.last_mut()
             && run.x == x
@@ -48,6 +48,52 @@ impl Changes {
 
     pub(super) fn len(&self) -> usize {
         self.len
+    }
+
+    pub(super) fn trim(&mut self) {
+        // A long drag can leave megabytes of spare capacity in each
+        // of the 20 undo steps. Leave short strokes alone.
+        if self.partial.len() >= 256 {
+            self.partial.shrink_to_fit();
+        }
+    }
+
+    pub(super) fn prefer_patch(&self) -> bool {
+        // Inserting or removing many individual keys costs more than
+        // rebuilding, especially when a job holds the previous snapshot.
+        self.changed_keys() <= self.len / 3
+    }
+
+    fn changed_keys(&self) -> usize {
+        // All full-region XORs either add a key or remove one.
+        self.len - self.partial.len() + self.partial_key_changes
+    }
+
+    /// Stream through masks that exist on both sides. Defer the few tree
+    /// insertions and removals until there are no outstanding borrows.
+    pub(super) fn patch_masks(&self, base: &mut Selection) {
+        let mut pending = Vec::with_capacity(self.changed_keys());
+        let mut old = base.regions.iter_mut().peekable();
+        for (r, bits) in self.iter() {
+            while old.next_if(|(key, _)| **key < r).is_some() {}
+            if let Some((_, mask)) = old.next_if(|(key, _)| **key == r) {
+                if mask == bits {
+                    pending.push((r, None));
+                } else {
+                    *mask = xor(mask, bits);
+                }
+            } else {
+                pending.push((r, Some(bits)));
+            }
+        }
+        debug_assert_eq!(pending.len(), self.changed_keys());
+        for (r, value) in pending {
+            if let Some(mask) = value {
+                base.regions.insert(r, *mask);
+            } else {
+                base.regions.remove(&r);
+            }
+        }
     }
 
     pub(super) fn iter(&self) -> impl Iterator<Item = (Region, &Mask)> {
@@ -71,33 +117,36 @@ impl Changes {
     /// the affected keys are absent on one side and full on the other.
     fn merge_full(&self, base: &Selection) -> BTreeMap<Region, Mask> {
         let first = &self.runs[0];
-        if base.regions.contains_key(&Region(first.x, first.first)) {
-            if base.regions.len() == self.len {
-                return Default::default();
-            }
-            let mut runs = self.runs.iter().peekable();
-            let mut kept = Vec::with_capacity(base.regions.len() - self.len);
-            for (&r, &m) in &base.regions {
-                while runs.next_if(|run| Region(run.x, run.last) < r).is_some() {}
-                if runs.peek().is_none_or(|run| Region(run.x, run.first) > r) {
-                    kept.push((r, m));
-                }
-            }
-            return kept.into_iter().collect();
+        let remove = base.regions.contains_key(&Region(first.x, first.first));
+        let size = if remove {
+            base.regions.len() - self.len
+        } else {
+            base.regions.len() + self.len
+        };
+        if size == 0 {
+            return Default::default();
         }
-        let mut filled = Vec::with_capacity(base.regions.len() + self.len);
+        let mut next = Vec::with_capacity(size);
         let mut old = base.regions.iter().peekable();
         for run in &self.runs {
             let start = Region(run.x, run.first);
             while let Some((&r, &m)) = old.next_if(|(key, _)| **key < start) {
-                filled.push((r, m));
+                next.push((r, m));
             }
-            for z in run.first..=run.last {
-                filled.push((Region(run.x, z), Mask::FULL));
+            if remove {
+                // Every key in this inclusive run exists. Runs split at
+                // gaps, so a CSV exception between runs is never skipped.
+                let end = old.nth(run.last.abs_diff(run.first) as usize);
+                debug_assert_eq!(end.map(|(&r, _)| r), Some(Region(run.x, run.last)));
+            } else {
+                for z in run.first..=run.last {
+                    next.push((Region(run.x, z), Mask::FULL));
+                }
             }
         }
-        filled.extend(old.map(|(&r, &m)| (r, m)));
-        filled.into_iter().collect()
+        next.extend(old.map(|(&r, &m)| (r, m)));
+        debug_assert_eq!(next.len(), size);
+        next.into_iter().collect()
     }
 
     /// Bulk-load in order. Rebuilding is cheaper than separate tree searches
@@ -153,7 +202,7 @@ mod tests {
                 (Region(0, i32::MAX), Mask::FULL),
             ]);
         for (r, mask) in entries.clone() {
-            changes.push(r, mask);
+            changes.push(r, None, mask);
         }
         assert_eq!(changes.runs.len(), 5);
         assert_eq!(changes.partial.len(), 1);

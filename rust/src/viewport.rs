@@ -280,38 +280,31 @@ impl Rect {
     }
     pub fn finish(self, base: &Selection, world: &World) -> Option<SelectionEdit> {
         let (x0, z0, x1, z1) = self.bounds();
-        let rect = ChunkRect::new(x0, z0, x1, z1);
         let regions = world
             .regions
             .range(Region(x0 >> 5, z0 >> 5)..=Region(x1 >> 5, z1 >> 5))
-            .filter_map(|(&r, &present)| {
-                if r.1 < z0 >> 5 || r.1 > z1 >> 5 {
-                    return None;
-                }
-                // Region selections include empty slots in the CSV. Chunk
-                // selections only change occupied slots, even on the edges.
-                let paint = if self.whole {
-                    Mask::FULL
-                } else {
-                    present.intersect(rect.mask(r))
-                };
-                Some((r, paint))
-            });
-        if self.whole {
-            let n = base.regions.len();
-            if n == 0 && self.add == base.inverted {
-                return None;
-            }
-            let area = (i64::from(x1 >> 5) - i64::from(x0 >> 5) + 1)
-                * (i64::from(z1 >> 5) - i64::from(z0 >> 5) + 1);
-            // Avoid scanning a large selection to paint a small rectangle.
-            if n == 0
-                || (area >= n.div_ceil(2) as i64 && world.regions.len() <= n.saturating_mul(4))
-            {
-                return SelectionEdit::sweep(base, self.add, regions);
-            }
+            .filter(|(r, _)| r.1 >= z0 >> 5 && r.1 <= z1 >> 5);
+        let n = base.regions.len();
+        if n == 0 && self.add == base.inverted {
+            return None;
         }
-        SelectionEdit::paint(base, self.add, regions)
+        let area = (i64::from(x1 >> 5) - i64::from(x0 >> 5) + 1)
+            * (i64::from(z1 >> 5) - i64::from(z0 >> 5) + 1);
+        // Avoid scanning a large selection to paint a small rectangle.
+        let sweep =
+            n == 0 || (area >= n.div_ceil(2) as i64 && world.regions.len() <= n.saturating_mul(4));
+        // Whole regions include empty CSV slots and never need the terrain mask.
+        if self.whole {
+            return SelectionEdit::drag(
+                base,
+                self.add,
+                regions.map(|(&r, _)| (r, Mask::FULL)),
+                sweep,
+            );
+        }
+        let rect = ChunkRect::new(x0, z0, x1, z1);
+        let chunks = regions.map(|(&r, present)| (r, present.intersect(rect.mask(r))));
+        SelectionEdit::drag(base, self.add, chunks, sweep)
     }
 }
 

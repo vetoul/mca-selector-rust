@@ -30,7 +30,9 @@ For the zoomed-out desktop map, run `cargo test --release --locked --bin mca-sel
 
 Run `cargo test --release --locked --bin mca-selector desktop::keyboard_pan::` to check movement at simulated refresh rates from 30 to 240 Hz, key combinations and focus changes. These tests use GPUI’s test window and a generated world.
 
-Run `cargo test --release --locked --bin mca-selector viewport::selection_edit::` for drag, undo and redo checks across region gaps, inverted CSVs and world reloads. Use `--only time_selection_history` with the optional runner to time 20 wide drags followed by 20 undos and 20 redos on 65,536 synthetic regions. It validates every selected mask and the live chunk count after each step, outside the timed sections.
+Run `cargo test --release --locked --bin mca-selector viewport::selection_edit::` for drag, undo and redo checks across region gaps, inverted CSVs and world reloads. The mixed drag test keeps a snapshot for a background job, verifies that undo invalidates the preview cache and checks the new count after the terrain changes.
+
+Use `--only time_selection_history --only time_occupied_selection_history` with the optional runner for [pointer timings](benchmarks.md#large-rectangle-selections). Both tests start with all 65,536 regions selected. Each applies 20 wide drags, undoes all 20 and redoes them. The first changes whole regions. The second paints only occupied chunks, leaving empty CSV positions intact in four out of five regions. Both verify every mask and the live count after each step outside the timed sections.
 
 To compare command names and translation exports with Java, set `$checkout` to the [2.9 source tree](https://github.com/Querz/mcaselector/tree/88884a9b41dc834189eb90a872388fb226d77985). Run the following on Windows with the generated NTFS fixture above.
 
