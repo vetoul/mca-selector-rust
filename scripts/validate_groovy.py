@@ -886,6 +886,7 @@ assert config.WORLD.worldDirs.region.isDirectory()
 assert !config.GLOBAL.getDebug()
 assert config.GLOBAL.chunkSelectionColor.toInt() == (int)0xccff7300L
 assert Color.name == 'net.querz.mcaselector.ui.Color'
+assert this.class.classLoader.getResource('java/lang/System.class') != null
 assert Color.BLACK.toInt() == (int)0xff000000L
 assert Color.DARK_GRAY.toInt() == (int)0xffa9a9a9L
 assert Color.TRANSPARENT.toInt() == 0
@@ -921,7 +922,7 @@ get = { ChunkData data ->
     File bridge = new File(resource.toURI())
     assert bridge.parentFile.name.startsWith("mca-bridge-")
     assert bridge.parentFile.list().toList().sort() == [
-        bridge.name, 'McaSelectorColors.class', 'McaSelectorPath.class']
+        bridge.name, 'McaSelectorColors.class', 'McaSelectorPath.class', 'McaSelectorScriptLoader.class']
     return 7
 }
 """, encoding="utf-8")

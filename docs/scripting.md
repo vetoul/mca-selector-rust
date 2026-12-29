@@ -114,7 +114,9 @@ Use this option only for a jar and scripts you have reviewed and trust. **They r
 
 The desktop and CLI use the native engine by default. To run existing standalone Groovy programs with imports, shared fields and lifecycle hooks, supply a local [MCA Selector 2.9 jar](https://github.com/Querz/mcaselector/releases/tag/2.9) and Java 21 or newer via `JAVA_HOME` or `PATH`. This option uses the jar's [Apache Groovy](https://groovy-lang.org/) runtime and Querz chunk API. The ZIP does not include Java or the jar.
 
-Some builds include a [precompiled adapter](development.md#optional-groovy-precompilation) to reduce startup time. Each worker writes its two adapter classes to a fresh temporary folder and removes the folder on exit. The adapter receives the script and chunk data in memory. If the folder cannot be used, Java compiles the same adapter from source at startup.
+Some builds include a [precompiled adapter](development.md#optional-groovy-precompilation) to reduce startup time. Each worker writes the adapter classes to a fresh temporary folder and removes the folder on exit. The adapter receives the script and chunk data in memory. If the folder cannot be used, Java compiles the same adapter from source at startup.
+
+On JDK 25 the JVM resolves runtime classes while Groovy reads the application classes from the 2.9 JAR. This lets headless scripts use constants such as `Color.BLACK` without installing JavaFX. The script can still look up JDK resources at run time.
 
 ### Desktop commands
 

@@ -4,10 +4,11 @@ use sha2::{Digest, Sha256};
 use std::{env, fmt::Write, fs, path::PathBuf, process::Command};
 
 const REFERENCE: &str = "8e35eaa6a5119ce711b53530c22aaac531332e8fdffda2357d16eb6f52327267";
-const CLASSES: [&str; 3] = [
+const CLASSES: [&str; 4] = [
     "McaSelectorBridge.class",
     "McaSelectorColors.class",
     "McaSelectorPath.class",
+    "McaSelectorScriptLoader.class",
 ];
 
 pub fn prepare() {
@@ -61,7 +62,7 @@ pub fn prepare() {
         .expect("run Java 21+ to compile the Groovy adapter");
     assert!(status.success(), "Groovy adapter compilation failed");
     // Catch accidental closure classes and incompatible bytecode before
-    // embedding the worker and its two helpers.
+    // embedding the worker and its helpers.
     assert_eq!(fs::read_dir(&classes).unwrap().count(), CLASSES.len());
     for class in CLASSES {
         let bytes = fs::read(classes.join(class)).unwrap();

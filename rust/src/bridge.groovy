@@ -199,16 +199,10 @@ final class McaSelectorBridge {
     private void initialize(String source) {
         // Compile once and keep the class for signature checks, even on an
         // empty selection. JSR 223 supplies the real context, out and binding.
-        // Prefer Groovy's normal resolver on supported JDKs. On newer
-        // runtimes it can reject even java.lang.System during analysis.
-        def config = new CompilerConfiguration()
-        String feature = Integer.toString(Runtime.version().feature())
-        if (!CompilerConfiguration.JDK_TO_BYTECODE_VERSION_MAP.containsKey(feature)) {
-            config.optimizationOptions.put('asmResolving', false)
-        }
-        engine = new GroovyScriptEngineImpl(new GroovyClassLoader(getClass().getClassLoader(), config))
+        def loader = new McaSelectorScriptLoader(getClass().getClassLoader(), new CompilerConfiguration())
+        engine = new GroovyScriptEngineImpl(loader)
         engine.setBindings(new SimpleBindings(), ScriptContext.GLOBAL_SCOPE)
-        Class type = engine.getClassLoader().parseClass(source, 'Script1.groovy')
+        Class type = loader.compileScript(source)
         if (!Script.isAssignableFrom(type)) throw new IllegalArgumentException('Expected a Groovy script')
         methods = GroovySystem.getMetaClassRegistry().getMetaClass(type)
         new GroovyCompiledScript(engine, type).eval()
@@ -499,6 +493,36 @@ final class McaSelectorBridge {
             }
             output.flush()
         }
+    }
+}
+
+// The JAR's Groovy reader cannot decode JDK 25 bytecode. During script
+// compilation only, let the JVM resolve classes from a newer runtime.
+// Keep bytecode resolution for the JAR itself. Reflecting on Color's
+// overloaded constructors would require JavaFX even for Color.BLACK.
+@CompileStatic
+final class McaSelectorScriptLoader extends GroovyClassLoader {
+    private boolean resolving
+
+    McaSelectorScriptLoader(ClassLoader parent, CompilerConfiguration config) {
+        super(parent, config)
+    }
+
+    Class compileScript(String text) {
+        resolving = !CompilerConfiguration.JDK_TO_BYTECODE_VERSION_MAP.containsKey(
+            Integer.toString(Runtime.version().feature()))
+        try {
+            return parseClass(text, 'Script1.groovy')
+        } finally {
+            resolving = false
+        }
+    }
+
+    @Override
+    URL getResource(String name) {
+        URL resource = super.getResource(name)
+        if (resolving && name.endsWith('.class') && resource?.protocol == 'jrt') return null
+        return resource
     }
 }
 

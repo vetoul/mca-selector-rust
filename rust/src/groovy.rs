@@ -409,10 +409,11 @@ impl Interrupt {
 
 // Both launch modes run the same adapter. A normal build lets Groovy
 // compile it in the JVM. Release builders can embed the Java 21 classes.
-const CLASS_FILES: [&str; 3] = [
+const CLASS_FILES: [&str; 4] = [
     "McaSelectorBridge.class",
     "McaSelectorColors.class",
     "McaSelectorPath.class",
+    "McaSelectorScriptLoader.class",
 ];
 type Classes = [&'static [u8]; CLASS_FILES.len()];
 #[cfg(precompiled_groovy)]
@@ -420,6 +421,7 @@ const BRIDGE: Option<Classes> = Some([
     include_bytes!(concat!(env!("OUT_DIR"), "/McaSelectorBridge.class")),
     include_bytes!(concat!(env!("OUT_DIR"), "/McaSelectorColors.class")),
     include_bytes!(concat!(env!("OUT_DIR"), "/McaSelectorPath.class")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/McaSelectorScriptLoader.class")),
 ]);
 #[cfg(not(precompiled_groovy))]
 const BRIDGE: Option<Classes> = None;
@@ -1440,7 +1442,7 @@ mod tests {
                 include_str!("bridge_loader.groovy"),
             ]
         );
-        let classes = BRIDGE.unwrap_or([b"worker", b"colors", b"path"]);
+        let classes = BRIDGE.unwrap_or([b"worker", b"colors", b"path", b"loader"]);
         let mut one = Command::new("java");
         let mut two = Command::new("java");
         let first = adapter(&mut one, jar, Some(classes)).unwrap();
