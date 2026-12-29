@@ -6,6 +6,20 @@ use anyhow::{Result, bail, ensure};
 use fastnbt::Value;
 
 const FLAG: &[&str] = &["true", "false"];
+// Metadata order. Only ordinary rails support the last four shapes.
+pub(super) const TRACKS: [&str; 10] = [
+    "north_south",
+    "east_west",
+    "ascending_east",
+    "ascending_west",
+    "ascending_north",
+    "ascending_south",
+    "south_east",
+    "south_west",
+    "north_west",
+    "north_east",
+];
+pub(super) const STRAIGHT_TRACKS: &[&str] = TRACKS.split_at(6).0;
 const HORIZONTAL: &[&str] = &["north", "south", "east", "west"];
 const ROTATIONS: &[&str] = &[
     "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
@@ -17,6 +31,7 @@ pub(super) enum PropertyEdit {
     Door(doors::Patch),
     Note(notes::Patch),
     BedOccupancy,
+    Rail { edits_water: bool },
     Structure(super::structure_blocks::Mode),
     Diode,
     Simple,
@@ -50,6 +65,28 @@ impl PropertyEdit {
         }
         if let Some(patch) = notes::Patch::parse(from, to, props)? {
             return Ok(Self::Note(patch));
+        }
+        if matches!(
+            change,
+            BlockChange::Same | BlockChange::Material | BlockChange::Rail { .. }
+        ) {
+            let schema: &[(&str, &[&str])] = match to {
+                "minecraft:rail" => &[("shape", &TRACKS), ("waterlogged", FLAG)],
+                "minecraft:powered_rail"
+                | "minecraft:activator_rail"
+                | "minecraft:detector_rail" => &[
+                    ("shape", STRAIGHT_TRACKS),
+                    ("powered", FLAG),
+                    ("waterlogged", FLAG),
+                ],
+                _ => &[],
+            };
+            if !schema.is_empty() {
+                Self::validate(to, edits, schema)?;
+                return Ok(Self::Rail {
+                    edits_water: edits.contains_key("waterlogged"),
+                });
+            }
         }
         if matches!(change, BlockChange::Same | BlockChange::Material)
             && let Some(edit) = Self::building(to, edits)?
@@ -284,6 +321,12 @@ impl PropertyEdit {
     }
 
     pub(super) fn check_version(self, version: i64) -> Result<()> {
+        if let Self::Rail { edits_water: true } = self {
+            ensure!(
+                version == 0 || version >= 2681,
+                "rail waterlogging requires DataVersion 2681 or later, got {version}"
+            );
+        }
         if let Self::WallSides { boolean } = self {
             ensure!(
                 version == 0 || boolean == (version < 2503),
@@ -344,7 +387,11 @@ impl PropertyEdit {
     pub(super) fn can_inherit_water(self) -> bool {
         matches!(
             self,
-            Self::Chest | Self::Waterloggable | Self::WallSides { .. } | Self::Campfire
+            Self::Chest
+                | Self::Waterloggable
+                | Self::WallSides { .. }
+                | Self::Campfire
+                | Self::Rail { .. }
         )
     }
 
@@ -360,6 +407,10 @@ impl PropertyEdit {
 #[cfg(test)]
 #[path = "sign_properties_tests.rs"]
 mod sign_tests;
+
+#[cfg(test)]
+#[path = "rail_properties_tests.rs"]
+mod rail_tests;
 
 #[cfg(test)]
 #[path = "building_properties_tests.rs"]

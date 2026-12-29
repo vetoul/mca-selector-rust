@@ -287,6 +287,26 @@ impl BlockChange {
         Self::Replace
     }
 
+    // Convert the placement before applying any explicit overrides.
+    // Detector power measures occupancy, independent of input power.
+    pub(super) fn rail_properties(plain: bool, props: &Tags) -> Tags {
+        let mut state = Tags::new();
+        if let Some(wet) = props.get("waterlogged") {
+            state.insert("waterlogged".into(), wet.clone());
+        }
+        if let Some(shape) = props.get("shape") {
+            let axis = shape
+                .as_str()
+                .filter(|s| super::block_properties::STRAIGHT_TRACKS.contains(s))
+                .unwrap_or("north_south");
+            state.insert("shape".into(), Value::String(axis.into()));
+        }
+        if !plain {
+            state.insert("powered".into(), Value::String("false".into()));
+        }
+        state
+    }
+
     pub(super) fn inherited(self, original: &Value) -> Result<Option<Value>> {
         if let Self::WallTorch { redstone } = self {
             // A changed facing can leave the torch with no supporting block.
@@ -315,27 +335,7 @@ impl BlockChange {
                 None => return Ok(None),
                 _ => anyhow::bail!("invalid rail properties"),
             };
-            let mut state = Tags::new();
-            if let Some(wet) = props.get("waterlogged") {
-                state.insert("waterlogged".into(), wet.clone());
-            }
-            if let Some(shape) = props.get("shape") {
-                let shape = match shape.as_str() {
-                    Some(
-                        "north_south" | "east_west" | "ascending_east" | "ascending_west"
-                        | "ascending_north" | "ascending_south",
-                    ) => shape.clone(),
-                    // Only ordinary rails can turn. Use the target's
-                    // default axis if the old shape cannot be represented.
-                    _ => Value::String("north_south".into()),
-                };
-                state.insert("shape".into(), shape);
-            }
-            // Detector power measures occupancy, independent of input power.
-            if !plain {
-                state.insert("powered".into(), Value::String("false".into()));
-            }
-            return Ok(Some(Value::Compound(state)));
+            return Ok(Some(Value::Compound(Self::rail_properties(plain, props))));
         }
         let Self::Mount { .. } = self else {
             return Ok(match self {

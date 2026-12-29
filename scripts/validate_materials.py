@@ -19,6 +19,7 @@ from validate_scripts import canonical, run
 from validate_versions import fixture
 
 VERSIONS = (1343, 1631, 2230, 2730, 3465, 4189, 5141)
+RAIL_VERSIONS = tuple(sorted((*VERSIONS, 2586, 2681)))
 WOODS = "oak spruce birch jungle acacia dark_oak".split()
 STONE = "cobblestone brick stone_brick nether_brick sandstone quartz red_sandstone purpur".split()
 COLORS = "white orange magenta light_blue yellow lime pink gray light_gray cyan purple blue brown green red black".split()
@@ -58,7 +59,8 @@ PUMPKINS = dict(carved_pumpkin=86, jack_o_lantern=91)
 CAPS = dict(brown_mushroom_block=99, red_mushroom_block=100)
 PISTONS = dict(piston=33, sticky_piston=29)
 TORCHES = dict(wall_torch=50, redstone_wall_torch=76)
-IDS = (CAPS | PISTONS | PUMPKINS | TORCHES | CONTROLS | FLUIDS | DOORS | STAIRS | GATES | HATCHES
+RAILS = dict(rail=66, powered_rail=27, detector_rail=28, activator_rail=157)
+IDS = (CAPS | PISTONS | PUMPKINS | TORCHES | RAILS | CONTROLS | FLUIDS | DOORS | STAIRS | GATES | HATCHES
        | LOGS | PILLARS | LEAVES | GLAZED | ANVILS | SAPLINGS | CROPS)
 MATERIAL_BITS = {name: i % 4 for group in (LOGS, LEAVES) for i, name in enumerate(group)}
 MATERIAL_BITS.update({name: i for i, name in enumerate(SAPLINGS)})
@@ -256,10 +258,10 @@ def scheduled_controls(version, entries, mapping):
     # The tick names in a 1.12.2 world predate the oak prefix.
     ticks = n.List[n.Compound]()
     for (x, y, z), name, props, meta in entries:
-        if not name.endswith(("_button", "_pressure_plate", "lightning_rod")):
+        if not name.endswith(("_button", "_pressure_plate", "lightning_rod", "detector_rail")):
             continue
         if version == 1343:
-            on = meta & 8 if name.endswith("_button") else meta
+            on = meta & 8 if name.endswith(("_button", "detector_rail")) else meta
         else:
             on = props.get("powered") == "true" or int(props.get("power", 0))
         if on:
@@ -419,9 +421,12 @@ def make_section(version, y, mapping, entries):
     if version == 1343:
         section.update(Blocks=n.ByteArray(memoryview(indices).cast("b")), Data=n.ByteArray(memoryview(metadata).cast("b")))
     else:
-        # Eight bits per index works for both the compact and padded encodings.
-        assert 128 < len(palette) <= 256
-        data = n.LongArray([int.from_bytes(indices[i:i+8], "little", signed=True) for i in range(0, 4096, 8)])
+        # Four and eight bits work for both compact and padded encodings.
+        if len(palette) <= 16:
+            indices = bytes(a | b << 4 for a, b in zip(indices[::2], indices[1::2], strict=True))
+        else:
+            assert 128 < len(palette) <= 256
+        data = n.LongArray([int.from_bytes(indices[i:i+8], "little", signed=True) for i in range(0, len(indices), 8)])
         if version < 2800:
             section.update(Palette=palette, BlockStates=data)
         else:
@@ -443,19 +448,7 @@ def replacements(version):
     return rules
 
 
-def materials(version):
-    rules = replacements(version)
-    rules.update(piston="sticky_piston", sticky_piston="piston")
-    for group, _ in surface_families(version):
-        rules.update(zip(group, group[1:] + group[:1], strict=True))
-    rules.update(water="lava", lava="water")
-    if version == 1343:
-        rules.update(flowing_water="flowing_lava", flowing_lava="flowing_water")
-    if version != 1343:
-        rules.update(zip(ATTACHED, reversed(ATTACHED), strict=True))
-    for names in (pillars(version), double_plants(version), saplings(version), list(CROPS)):
-        rules.update(zip(names, names[1:] + names[:1], strict=True))
-    entries = list(layout(version))
+def material_region(version, entries):
     ys = sorted({pos[1] // 16 for pos, *_ in entries})
     sections = n.List([make_section(version, y, {}, entries) for y in ys])
     body = n.Compound(xPos=n.Int(0), zPos=n.Int(0))
@@ -470,6 +463,24 @@ def materials(version):
         body.update(sections=sections, block_entities=n.List[n.Compound](), yPos=n.Int(-4))
     buf = io.BytesIO()
     n.File(dict(body, DataVersion=n.Int(version))).write(buf)
+    return bytes(fixture(buf.getvalue(), 0, 0))
+
+
+def materials(version):
+    rules = replacements(version)
+    rules.update(piston="sticky_piston", sticky_piston="piston")
+    for group, _ in surface_families(version):
+        rules.update(zip(group, group[1:] + group[:1], strict=True))
+    rules.update(water="lava", lava="water")
+    if version == 1343:
+        rules.update(flowing_water="flowing_lava", flowing_lava="flowing_water")
+    if version != 1343:
+        rules.update(zip(ATTACHED, reversed(ATTACHED), strict=True))
+    for names in (pillars(version), double_plants(version), saplings(version), list(CROPS)):
+        rules.update(zip(names, names[1:] + names[:1], strict=True))
+    entries = list(layout(version))
+    source = material_region(version, entries)
+
     def upgraded(name):
         if version == 1343:
             name = name.removesuffix("_top").removeprefix("flowing_")
@@ -492,7 +503,80 @@ def materials(version):
             after[pos] = (upgraded(rules[name]), before[pos][1])
     expected = {1343: 1116, 1631: 2360, 2230: 2360, 2730: 3278, 3465: 3570, 4189: 3686, 5141: 4383}
     assert len(before) == len(entries) == expected[version], (version, len(before), len(entries))
-    return bytes(fixture(buf.getvalue(), 0, 0)), rules, before, after
+    return source, rules, before, after
+
+
+def rails(version):
+    """Cover all legal shapes, both power levels and, from 20w45a, both fluid states."""
+    shapes = ("north_south", "east_west", "ascending_east", "ascending_west", "ascending_north",
+              "ascending_south", "south_east", "south_west", "north_west", "north_east")
+    entries, rules, before, after = [], {}, {}, {}
+    for row, name in enumerate(RAILS):
+        target = "powered_rail" if name == "activator_rail" else name
+        if name == "powered_rail":
+            key, value = "powered", "true"
+        else:
+            key, value = "shape", "north_east" if name == "rail" else "ascending_south"
+        rules[name] = f"{{Name:{target},Properties:{{{key}:'{value}'}}}}"
+        for wet in range(2 if version >= 2681 else 1):
+            for x in range(10 if name == "rail" else 12):
+                pos = (x, 16 * (1 + row + 4 * wet), 1)
+                bits = x if name == "rail" or x < 6 else x + 2
+                props = dict(shape=shapes[x if name == "rail" else x % 6])
+                if name != "rail":
+                    props["powered"] = flag(bits & 8)
+                if version >= 2681:
+                    props["waterlogged"] = flag(wet)
+                entries.append((pos, name, props, bits))
+                before[pos] = "minecraft:" + name, props
+                after[pos] = "minecraft:" + target, props | {key: value}
+    return material_region(version, entries), rules, before, after
+
+
+def verify_rails(exe, root, version):
+    source, rules, before, after = rails(version)
+    folder = root / "input"
+    (folder / REGION).parent.mkdir(parents=True)
+    (folder / REGION).write_bytes(source)
+    fields = ",".join(f"{old}={new}" for old, new in rules.items())
+    run(exe, "-m", "change", "-w", folder, "-o", root / "edited", "--fields", f'ReplaceBlocks="{fields}"')
+    assert (folder / REGION).read_bytes() == source
+
+    def chunk(directory):
+        [(slot, stamp, data)] = records(directory / REGION)
+        assert slot == 0 and int.from_bytes(stamp, "big") == 1700000000
+        tag = parse(data)
+        return tag.get("Level", tag)
+
+    old, new = chunk(folder), chunk(root / "edited")
+    for key in ("TileTicks", "LiquidTicks", "block_ticks", "fluid_ticks"):
+        if key in old:
+            assert canonical(old[key]) == canonical(new[key]), (version, key, len(old[key]), len(new[key]))
+    checked = set()
+    for section in new.get("Sections", new.get("sections")):
+        y = int(section["Y"]) * 16
+        if version != 1343:
+            blocks = section.get("block_states", section)
+            palette = blocks.get("palette", blocks.get("Palette"))
+            slots = indices(blocks.get("data", blocks.get("BlockStates")), len(palette), version >= 2529)
+        for pos, (name, props) in after.items():
+            if pos[1] != y:
+                continue
+            i = pos[2] * 16 + pos[0]
+            if version == 1343:
+                assert int(section["Blocks"][i]) & 255 == RAILS[name.removeprefix("minecraft:")]
+                bits = (int(section["Data"][i // 2]) >> (4 * (i % 2))) & 15
+                expected = 9 if name == "minecraft:rail" else 5 | (8 if props["powered"] == "true" else 0)
+                if before[pos][0] == "minecraft:powered_rail":
+                    expected = pos[0] % 6 | 8
+                assert bits == expected, (pos, bits, expected)
+            else:
+                state = palette[int(slots[i])]
+                got = state.get("id", state.get("Name")), state.get("properties", state.get("Properties"))
+                assert got == (name, props), (version, pos, got, after[pos])
+            checked.add(pos)
+    assert checked == after.keys()
+    print(f"DataVersion {version} verified {len(checked)} rail edits and scheduled updates")
 
 
 def verify(exe, root, version):
@@ -892,6 +976,8 @@ if __name__ == "__main__":
     parser.add_argument("--rust-anvil", type=Path, help="Pinned rust-anvil assets directory")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
+        for version in RAIL_VERSIONS:
+            verify_rails(args.exe.resolve(), Path(tmp) / f"rails-{version}", version)
         for version in VERSIONS:
             verify(args.exe.resolve(), Path(tmp) / str(version), version)
         if args.jar:

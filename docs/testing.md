@@ -228,7 +228,9 @@ The 466 additional placements cover snowy ground, partly filled cauldrons, lante
 
 A separate pass makes 240 explicit stair edits across the six formats with named palettes. It checks that 96 existing water updates survive changes in orientation, material or block type, 24 clear when the result is dry, and no updates appear at the 120 previously dry positions.
 
-The Minecraft `--materials` check also exercises partial building edits across seven save formats. It compares 9,670 edits (4,376 waterlogged), 11,083 controls and 5,309 scheduled water updates against the upgraded originals after a second save. Together the 32 samples cover 62,809 positions.
+The Minecraft `--materials` check also exercises partial building edits across seven save formats. It compares 9,670 edits (4,376 waterlogged), 11,083 controls and 5,309 scheduled water updates against the upgraded originals after a second save.
+
+Both `validate_materials.py` and `--materials` check 644 rail positions across nine generated saves from 1.12.2 through 26.4.1. They cover every straight track, slope and bend, including powered detector rails. The raw NBT check compares the complete scheduled updates. Minecraft must preserve all 84 detector checks and 230 water updates through a second save. Together the 41 material samples cover 63,453 positions.
 
 Run `python scripts/benchmark_materials.py PATH_TO_CLI PATH_TO_MCA_SELECTOR_2.9.jar ASSETS_DIRECTORY partial.csv --previous PREVIOUS_CLI --placement partial` with the pinned rust-anvil samples. This changes slab and fence materials at 13,816 positions, sets slab waterlogging to false and connects fences to the north. The verifier checks every omitted property. Repeat with `complete.csv` and `--placement complete` to specify every property explicitly. Compare timings only for runs with the same verified outcome. Run zero warms up each executable. Use `--cycles 2` for two measured rotations.
 

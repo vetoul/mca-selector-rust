@@ -1291,10 +1291,13 @@ impl Target {
 
     fn value(&self, fmt: Format, original: &Value) -> Result<Value> {
         let mut explicit = if self.merges_properties() {
-            let mut props = match properties(original) {
-                Some(Value::Compound(old)) => old.clone(),
+            let mut props = match (self.change, properties(original)) {
+                (BlockChange::Rail { plain }, Some(Value::Compound(old))) => {
+                    BlockChange::rail_properties(plain, old)
+                }
+                (_, Some(Value::Compound(old))) => old.clone(),
                 _ if self.edit.door().is_some() => bail!("missing door properties"),
-                None => Tags::new(),
+                (_, None) => Tags::new(),
                 _ => bail!("invalid properties for {}", self.state.name),
             };
             if let Some(Value::Compound(edits)) = &self.state.props {

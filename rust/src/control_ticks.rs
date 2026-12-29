@@ -17,6 +17,7 @@ enum Kind {
     Device,
     Repeater,
     Comparator,
+    DetectorRail,
     Brushable,
     LightningRod,
 }
@@ -42,6 +43,7 @@ fn kind(id: &str) -> Option<Kind> {
     match id.strip_prefix("minecraft:").unwrap_or(id) {
         "tripwire" => Some(Kind::Wire),
         "tripwire_hook" => Some(Kind::Hook),
+        "detector_rail" => Some(Kind::DetectorRail),
         "dispenser" | "dropper" => Some(Kind::Device),
         "repeater" | "powered_repeater" | "unpowered_repeater" => Some(Kind::Repeater),
         "comparator" | "powered_comparator" | "unpowered_comparator" => Some(Kind::Comparator),
@@ -83,6 +85,7 @@ pub(super) fn needs_index(from: &str, to: &Target) -> bool {
                         | Kind::Hook
                         | Kind::Repeater
                         | Kind::Comparator
+                        | Kind::DetectorRail
                 )
             ))
 }
@@ -93,7 +96,7 @@ pub(super) fn needs_index(from: &str, to: &Target) -> bool {
 fn active_state(state: u16) -> bool {
     let bits = state & 15;
     match state >> 4 {
-        77 | 131 | 143 => bits & 8 != 0,
+        28 | 77 | 131 | 143 => bits & 8 != 0,
         70 | 72 | 132 => bits & 1 != 0,
         147 | 148 => bits != 0,
         _ => false,
@@ -105,7 +108,7 @@ fn active_properties(id: &str, props: Option<&Value>) -> bool {
         return false;
     };
     match kind(id) {
-        Some(Kind::Button | Kind::Plate | Kind::Wire | Kind::Hook) => {
+        Some(Kind::Button | Kind::Plate | Kind::Wire | Kind::Hook | Kind::DetectorRail) => {
             get(props, "powered").and_then(Value::as_str) == Some("true")
         }
         Some(Kind::Weighted) => get(props, "power")
@@ -114,6 +117,20 @@ fn active_properties(id: &str, props: Option<&Value>) -> bool {
             .is_some_and(|n| (1..=15).contains(&n)),
         _ => false,
     }
+}
+
+fn stays_active(from: &str, props: Option<&Value>, rule: &Target) -> bool {
+    if !active_properties(from, props) {
+        return false;
+    }
+    let edits = rule.state.props.as_ref();
+    // A detector still has to recheck the cart after a track or fluid edit.
+    if matches!(rule.edit, super::PropertyEdit::Rail { .. })
+        && edits.and_then(|p| get(p, "powered")).is_none()
+    {
+        return true;
+    }
+    active_properties(&rule.state.name, edits)
 }
 
 enum Change {
@@ -125,6 +142,7 @@ enum Change {
 fn old_name(id: u16) -> Option<&'static str> {
     Some(match id {
         23 => "dispenser",
+        28 => "detector_rail",
         158 => "dropper",
         70 => "stone_pressure_plate",
         72 => "wooden_pressure_plate",
@@ -146,7 +164,7 @@ fn old_name(id: u16) -> Option<&'static str> {
 
 fn keep_numeric_update(state: u16, next: u16, explicit: bool) -> bool {
     let (from, to) = (state >> 4, next >> 4);
-    // Detectors and diodes can have a pending update even when unpowered.
+    // Daylight detectors and diodes can have a pending update even when unpowered.
     // Keep only the original device's update, including across ID changes.
     if matches!(
         (from, to),
@@ -253,8 +271,7 @@ impl ControlTicks {
                     if compatible(from, &rule.state.name)
                         && (rule.inherits_placement()
                             || matches!(rule.edit, super::PropertyEdit::Diode)
-                            || (active_properties(from, props)
-                                && active_properties(&rule.state.name, rule.state.props.as_ref())))
+                            || stays_active(from, props, rule))
                     {
                         change.block = Some(Change::Named {
                             from: from.into(),

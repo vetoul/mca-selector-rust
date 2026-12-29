@@ -3,6 +3,7 @@
 //! Accept only properties independently stored by a single legacy block.
 //! Neighbor-derived properties such as stair shape cannot be written here.
 use super::Tags;
+use super::block_properties::{STRAIGHT_TRACKS, TRACKS};
 use crate::legacy::tiles;
 
 const HORIZONTAL: [&str; 4] = ["south", "west", "north", "east"];
@@ -10,18 +11,6 @@ const SIDES: [&str; 4] = ["north", "south", "west", "east"];
 const FACES: [&str; 6] = ["down", "up", "north", "south", "west", "east"];
 const WALL_FACES: [&str; 4] = ["east", "west", "south", "north"];
 const AXES: [&str; 3] = ["y", "x", "z"];
-const TRACKS: [&str; 10] = [
-    "north_south",
-    "east_west",
-    "ascending_east",
-    "ascending_west",
-    "ascending_north",
-    "ascending_south",
-    "south_east",
-    "south_west",
-    "north_west",
-    "north_east",
-];
 
 fn index(options: &[&str], value: &str) -> Option<u16> {
     options
@@ -224,7 +213,7 @@ pub(super) fn resolve(
             | (27 | 28 | 107 | 131 | 157 | 183..=187 | 218, "powered")
             | (132, "disarmed") => (8, flag(value)? << 3),
             (131 | 132, "attached") => (4, flag(value)? << 2),
-            (27 | 28 | 157, "shape") => (7, index(&TRACKS[..6], value)?),
+            (27 | 28 | 157, "shape") => (7, index(STRAIGHT_TRACKS, value)?),
             (66, "shape") => (15, index(&TRACKS, value)?),
             (46, "unstable") | (70 | 72 | 132, "powered") | (84, "has_record") => (1, flag(value)?),
             // The presence flags are stored independently of the item NBT.

@@ -2568,6 +2568,7 @@ fn rail_changes_preserve_shared_shapes_without_transferring_detector_power() -> 
         let original = nbt!({"DataVersion":if modern {5141} else {3465},"xPos":-1,"zPos":0,
             "sections":sections,
             "block_entities":[{"x":-16,"y":16,"z":0,"id":"minecraft:chest"}],
+            "fluid_ticks":[{"x":-16,"y":0,"z":0,"i":"minecraft:water","t":4,"p":-1}],
             "block_ticks":[{"x":-16,"y":16,"z":0,"i":"minecraft:detector_rail"}]});
         store(&src, "region", original.clone())?;
         edit(
@@ -2587,18 +2588,31 @@ fn rail_changes_preserve_shared_shapes_without_transferring_detector_power() -> 
         }
         assert!(list(&result, "block_entities").is_empty());
         assert!(list(&result, "block_ticks").is_empty());
-        let explicit = root.join("explicit");
-        edit(
-            &src,
-            &explicit,
-            r#"ReplaceBlocks="powered_rail={Name:rail,Properties:{shape:east_west}}""#,
-        )?;
-        let result = read(&explicit, "region")?;
-        let blocks = get(&list(&result, "sections")[0], "block_states").unwrap();
-        assert_eq!(
-            list(blocks, "palette"),
-            [state("minecraft:rail", nbt!({"shape":"east_west"}))]
-        );
+        assert_eq!(list(&result, "fluid_ticks"), list(&original, "fluid_ticks"));
+        for (label, fields, wet) in [
+            ("reshape", "shape:east_west", "true"),
+            ("drain", "shape:east_west,waterlogged:'false'", "false"),
+        ] {
+            let explicit = root.join(label);
+            let rule =
+                format!(r#"ReplaceBlocks="powered_rail={{Name:rail,Properties:{{{fields}}}}}""#);
+            edit(&src, &explicit, &rule)?;
+            let result = read(&explicit, "region")?;
+            let blocks = get(&list(&result, "sections")[0], "block_states").unwrap();
+            assert_eq!(
+                list(blocks, "palette"),
+                [state(
+                    "minecraft:rail",
+                    nbt!({"shape":"east_west","waterlogged":wet})
+                )]
+            );
+            let ticks = list(&result, "fluid_ticks");
+            if wet == "true" {
+                assert_eq!(ticks, list(&original, "fluid_ticks"));
+            } else {
+                assert!(ticks.is_empty());
+            }
+        }
         assert_eq!(read(&src, "region")?, original);
     }
     Ok(())
