@@ -16,7 +16,8 @@ from statistics import median
 import subprocess
 from tempfile import TemporaryDirectory
 
-from benchmark_import import java_runtime, peak_mib
+from benchmark_import import java_runtime
+from benchmark_process import measure_process
 
 
 def fingerprint(root):
@@ -34,17 +35,7 @@ def measure(label, command, world, frames, budget):
         args = list(command)
         if label == "java":
             args.insert(1, "-Duser.home=" + tmp)
-        with subprocess.Popen(args, cwd=tmp, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              text=True, errors="replace") as process:
-            try:
-                output, _ = process.communicate(timeout=150)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.communicate()
-                raise
-            peak = peak_mib(process)
-            if process.returncode:
-                raise RuntimeError(output)
+        output, _, peak = measure_process(args, cwd=tmp, env=env, timeout=150, combined_text=True)
     signature = re.search(r"^Frames (\[.*\])$", output, re.M)
     passes = re.findall(r"^pass (\d+) .*?ms=([\d.]+)$", output, re.M)
     if not signature or [int(i) for i, _ in passes] != list(range(8)):

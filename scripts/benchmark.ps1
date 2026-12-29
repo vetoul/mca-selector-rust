@@ -210,7 +210,11 @@ function Measure-SelectorRun([string]$program,[string]$output,[string]$renderCac
         $stdout=$p.StandardOutput.ReadToEndAsync()
         $stderr=$p.StandardError.ReadToEndAsync()
         $peak=Wait-SelectorBenchmark -Process $p -Timer $timer -TimeoutSeconds $TimeoutSeconds
-        if ($p.ExitCode -or !(Test-Path -LiteralPath $output)) {throw ($stderr.Result+$stdout.Result)}
+        if ($p.ExitCode -or !(Test-Path -LiteralPath $output)) {
+            $code = '{0} (0x{0:X8})' -f $p.ExitCode
+            $reason = if ($p.ExitCode) { "exited with code $code" } else { "created no output at $output" }
+            throw "$program $reason`n$($stderr.Result)$($stdout.Result)"
+        }
         $row=[ordered]@{
             Program=$program
             Milliseconds=[math]::Round($timer.Elapsed.TotalMilliseconds,2)

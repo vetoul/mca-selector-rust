@@ -12,27 +12,15 @@ from pathlib import Path
 from statistics import median
 import subprocess
 from tempfile import TemporaryDirectory
-from time import perf_counter
 
-from benchmark_import import digest, java_runtime, peak_mib
+from benchmark_import import digest, java_runtime
+from benchmark_process import measure_process
 from validate_layer_filters import coordinates
 from verify_optional import generated
 
 
 def measure(command, profile, env):
-    start = perf_counter()
-    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          cwd=profile, env=env) as proc:
-        try:
-            output, errors = proc.communicate(timeout=210)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.communicate()
-            raise
-        elapsed = (perf_counter() - start) * 1000
-        if proc.returncode:
-            raise RuntimeError((command, output[-500:], errors[-1000:]))
-        return output, elapsed, peak_mib(proc)
+    return measure_process(command, cwd=profile, env=env, timeout=210)
 
 
 def ticks(x, z):

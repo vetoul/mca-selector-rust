@@ -10,14 +10,13 @@ from pathlib import Path
 import shutil
 from statistics import median
 import struct
-import subprocess
 import tempfile
-from time import perf_counter
 import zlib
 
 import nbtlib as nbt
 
-from benchmark_import import java_runtime, peak_mib
+from benchmark_import import java_runtime
+from benchmark_process import measure_process
 from benchmark_scripts import snapshot
 from validate_anvil import parse, records
 from validate_scripts import canonical, run
@@ -88,19 +87,9 @@ def verify(source, dest, regions, inline, native):
 
 
 def timed(command, cwd, *, timeout=180, env=None, creationflags=0):
-    start = perf_counter()
-    with subprocess.Popen(command, cwd=cwd, env=env, creationflags=creationflags,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
-        try:
-            out, err = child.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            child.kill()
-            child.communicate()
-            raise
-        ms = (perf_counter() - start) * 1000
-        if child.returncode:
-            raise RuntimeError((command, out[-500:], err[-1000:]))
-        return ms, peak_mib(child)
+    _, ms, peak = measure_process(command, cwd=cwd, env=env, timeout=timeout,
+                                  creationflags=creationflags)
+    return ms, peak
 
 
 def compare(args, root, writer):

@@ -35,7 +35,10 @@ function Measure-MapExport([string]$build,[string]$mode,[int]$pair) {
     $p=[Diagnostics.Process]::Start($info)
     try {
         $peak=Wait-SelectorBenchmark -Process $p -Timer $timer
-        if($p.ExitCode -or !(Test-Path -LiteralPath $image)){throw "Failed $mode $pair $build"}
+        if ($p.ExitCode) {
+            throw ("$mode $pair $build exited with code {0} (0x{0:X8})" -f $p.ExitCode)
+        }
+        if (!(Test-Path -LiteralPath $image)) { throw "$mode $pair $build created no image at $image" }
     } finally { $p.Dispose() }
     [PSCustomObject]@{Mode=$mode;Pair=$pair;Build=$build;Milliseconds=[Math]::Round($timer.Elapsed.TotalMilliseconds,2);PeakMiB=[Math]::Round($peak/1MB,2);SHA256=(Get-FileHash -LiteralPath $image).Hash}
 }

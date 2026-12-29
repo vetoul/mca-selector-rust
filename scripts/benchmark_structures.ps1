@@ -34,7 +34,8 @@ function Measure-StructureExpansion([bool]$Prior) {
         $peak = Wait-SelectorBenchmark -Process $process
         $result = $output.GetAwaiter().GetResult()
         if ($process.ExitCode -or $result -notmatch 'elapsed=([0-9.]+) ms' -or !$peak) {
-            throw "Invalid graph measurement $result"
+            $code = '{0} (0x{0:X8})' -f $process.ExitCode
+            throw "Invalid graph measurement with exit code $code`n$result"
         }
         [pscustomobject]@{
             Graph = if ($Prior) { 'Sorted' } else { 'Adaptive' }

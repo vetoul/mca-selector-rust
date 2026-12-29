@@ -14,8 +14,9 @@ from random import Random
 from statistics import median
 import subprocess
 import tempfile
-from time import perf_counter
 
+# Keep peak_mib available for existing drivers that import it here.
+from benchmark_process import measure_process, peak_mib as peak_mib
 from validate_anvil import parse, records
 from validate_scripts import canonical
 
@@ -38,24 +39,6 @@ def java_runtime():
             if runtime.is_file():
                 return runtime
     raise RuntimeError("Cannot locate java.home for working set measurement")
-
-
-def peak_mib(process):
-    """Read the final peak working set while CPython still holds the process handle."""
-    if os.name != "nt":
-        return None
-    import ctypes as c
-
-    class Counters(c.Structure):
-        _fields_ = [("size", c.c_uint32), ("faults", c.c_uint32), ("peak", c.c_size_t),
-                    ("remaining", c.c_size_t * 7)]
-
-    usage = Counters()
-    handle = c.c_void_p(int(process._handle))
-    if not c.windll.psapi.GetProcessMemoryInfo(handle, c.byref(usage), c.sizeof(usage)):
-        raise c.WinError()
-    assert usage.peak > 0
-    return usage.peak / 2**20
 
 
 def location(name, slot, dx, dz):
@@ -109,18 +92,7 @@ def run(label, command, source, expected, verified, offset):
             args += ["--x-offset", str(offset[0]), "--z-offset", str(offset[1])]
         if label != "java":
             args += ["-o", output]
-        start = perf_counter()
-        with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
-            try:
-                stdout, stderr = process.communicate(timeout=180)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.communicate()
-                raise
-            elapsed = (perf_counter() - start) * 1000
-            if process.returncode:
-                raise subprocess.CalledProcessError(process.returncode, args, stdout, stderr)
-            peak = peak_mib(process)
+        _, elapsed, peak = measure_process(args)
 
         actual = {p.name: digest(p) for p in (output / "region").glob("r.*.*.mca")
                   if p.name != marker}

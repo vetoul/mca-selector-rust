@@ -12,9 +12,9 @@ from pathlib import Path
 from statistics import median
 import subprocess
 import tempfile
-from time import perf_counter
 
-from benchmark_import import digest, java_runtime, peak_mib
+from benchmark_import import digest, java_runtime
+from benchmark_process import measure_process
 
 
 FILTER = """import net.querz.mcaselector.io.mca.ChunkData
@@ -81,21 +81,9 @@ def snapshot(root):
 
 
 def run(command, output, env, expected, measure_peak):
-    start = perf_counter()
-    with subprocess.Popen([*command, "-o", output], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          cwd=output.parent, env=env) as child:
-        try:
-            stdout, stderr = child.communicate(timeout=180)
-        except subprocess.TimeoutExpired:
-            child.kill()
-            child.communicate()
-            raise
-        elapsed = (perf_counter() - start) * 1000
-        # The Rust compatibility process has a JVM child. A parent-only
-        # working set would underreport its memory, so omit that figure.
-        peak = peak_mib(child) if measure_peak else None
-        if child.returncode or not output.is_file():
-            raise RuntimeError((command, stdout[-500:], stderr[-1000:]))
+    # A parent-only peak would underreport memory when the CLI starts a JVM.
+    _, elapsed, peak = measure_process([*command, "-o", output], cwd=output.parent, env=env,
+                                       measure_peak=measure_peak, expected_file=output)
     rows = output.read_text(encoding="utf-8").splitlines()
     actual = set()
     for row in rows:
