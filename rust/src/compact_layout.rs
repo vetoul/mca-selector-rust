@@ -853,6 +853,31 @@ fn compact_dimension_view_in_every_language() -> Result<()> {
     compact_async("MCA_SELECTOR_VIEW_FRAMES", dimension_views)
 }
 
+// Saving a view and rendering terrain finish independently. Read the
+// one-region fixture only after both the status bar and the map settle.
+async fn wait_for_single_tile(cx: &mut AsyncApp, handle: AnyWindowHandle) -> Result<()> {
+    let start = Instant::now();
+    loop {
+        let (busy, ready, pending, failed) = cx.update_window(handle, |root, win, cx| {
+            win.draw(cx).clear(cx);
+            let studio = root.downcast::<Studio>().unwrap();
+            let s = studio.read(cx);
+            (s.busy, s.ready_tiles, s.pending.len(), s.failed.len())
+        })?;
+        ensure!(failed == 0, "Failed to render test region");
+        if !busy && ready == 1 && pending == 0 {
+            return Ok(());
+        }
+        ensure!(
+            start.elapsed().as_secs() < 10,
+            "Preview timed out (busy {busy}, ready {ready}, pending {pending})"
+        );
+        cx.background_executor()
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+}
+
 async fn dimension_views(
     cx: &mut AsyncApp,
     handle: AnyWindowHandle,
@@ -884,22 +909,7 @@ async fn dimension_views(
                     assert!(s.busy);
                 });
             })?;
-            let timeout = Instant::now();
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(10))
-                    .await;
-                if cx.update_window(handle, |root, window, cx| {
-                    window.draw(cx).clear(cx);
-                    !root.downcast::<Studio>().unwrap().read(cx).busy
-                })? {
-                    break;
-                }
-                ensure!(
-                    timeout.elapsed().as_secs() < 5,
-                    "Dimension view worker timed out"
-                );
-            }
+            wait_for_single_tile(cx, handle).await?;
             cx.update_window(handle, |root, window, cx| -> Result<()> {
                 let studio = root.downcast::<Studio>().unwrap();
                 window.draw(cx).clear(cx);
@@ -1212,22 +1222,7 @@ fn compact_overlay_scale_in_every_language() -> Result<()> {
                 s.act(Action::Heat(true), win, cx);
             });
         })?;
-        let timeout = Instant::now();
-        loop {
-            let ready = cx.update_window(handle, |root, win, cx| {
-                win.draw(cx).clear(cx);
-                let studio = root.downcast::<Studio>().unwrap();
-                let s = studio.read(cx);
-                s.ready_tiles == 1 && s.pending.is_empty()
-            })?;
-            if ready {
-                break;
-            }
-            ensure!(timeout.elapsed().as_secs() < 10, "Preview did not arrive");
-            cx.background_executor()
-                .timer(Duration::from_millis(10))
-                .await;
-        }
+        wait_for_single_tile(cx, handle).await?;
         for (index, lang) in crate::language::LANGUAGES.iter().enumerate() {
             cx.update_window(handle, |root, win, cx| -> Result<()> {
                 let studio = root.downcast::<Studio>().unwrap();
