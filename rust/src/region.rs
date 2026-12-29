@@ -822,11 +822,20 @@ impl Writer {
     }
 
     /// Complete all writes, handing responsibility for the final sync to the caller.
-    pub(crate) fn seal(mut self) -> Result<File> {
-        self.file.rewind()?;
-        self.file.write_all(self.header.as_ref())?;
-        self.file.flush()?;
-        Ok(self.file.into_inner().map_err(|e| e.into_error())?)
+    pub(crate) fn seal(self) -> Result<File> {
+        let (mut file, pending) = self.file.into_parts();
+        let mut pending = pending.context("Region writer panicked")?;
+        // When the whole region is still buffered, patch the placeholder
+        // before the first write. Larger regions already spilled the header.
+        if pending.len() / SECTOR == self.next as usize {
+            pending[..self.header.len()].copy_from_slice(self.header.as_ref());
+            file.write_all(&pending)?;
+        } else {
+            file.write_all(&pending)?;
+            file.rewind()?;
+            file.write_all(self.header.as_ref())?;
+        }
+        Ok(file)
     }
 }
 
@@ -898,6 +907,51 @@ fn encode_into(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sealing_preserves_headers_and_padding_across_buffer_boundaries() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        for (index, sizes) in [
+            &[][..],
+            &[1],
+            &[1, 60],
+            &[1, 61],
+            &[1, 62],
+            &[62, 1],
+            &[64],
+            &[1, 65, 3],
+            &[255, 2],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = tmp.path().join(format!("r.{index}.0.mca"));
+            let mut writer = Writer::create(&path)?;
+            let mut expected = vec![0; 2 * SECTOR];
+            let mut mask = Mask::default();
+            for (n, &sectors) in sizes.iter().enumerate() {
+                let slot = [1023, 0, 307][n];
+                mask.set(slot, true);
+                let start = expected.len();
+                let location = ((start / SECTOR) << 8) | sectors;
+                let stamp = 0xfedc_ba98 - n as u32;
+                let raw = encode_as(&vec![n as u8 + 1; sectors * SECTOR - 23], 3)?;
+                writer.push(slot, stamp, &raw)?;
+                let offset = 4 * slot;
+                expected[offset..offset + 4].copy_from_slice(&(location as u32).to_be_bytes());
+                expected[SECTOR + offset..SECTOR + offset + 4]
+                    .copy_from_slice(&stamp.to_be_bytes());
+                expected.extend_from_slice(&raw);
+                expected.resize(start + sectors * SECTOR, 0);
+            }
+            let mut file = writer.seal()?;
+            assert_eq!(Reader::verify_staged(&mut file)?, mask);
+            file.sync_all()?;
+            drop(file);
+            ensure!(std::fs::read(path)? == expected, "sector counts {sizes:?}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn accept_missing_final_padding_but_never_supply_payload_bytes() -> Result<()> {
