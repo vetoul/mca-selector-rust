@@ -180,7 +180,7 @@ Try `Status = full AND InhabitedTime < 1200` across the whole dimension. The des
 
 To narrow a previous search, add a map area to your filter. After running `InhabitedTime < 1200` across the dimension, try `Rectangle contains -64;-64;63;63 AND InhabitedTime < 1200`. The desktop can reuse the same activity values for different rectangles, circles, selection files and player locations or spawns. It reads the current selection file or player data for each search.
 
-Recent fields share a 32 MiB budget. The desktop drops the least recently used fields first. Regions with missing chunks only store values for generated chunks. When most values are zero, the editor can store just the nonzero values and their chunk positions. Missing coordinates and missing DataVersion tags stay distinct from zero.
+Recent fields share a 32 MiB budget. The desktop drops the least recently used fields first. For example, if a region contains chunks from two Minecraft versions, the editor can store both versions and one bit per chunk to tell them apart. When most values are zero, it can store just the nonzero values and their chunk positions. Missing chunks, missing coordinates and missing DataVersion tags stay distinct from zero.
 
 Eligible fields are Status (standard generation names with `=` or `!=`), InhabitedTime, LastUpdate, Timestamp, DataVersion, LightPopulated, Compression (equality and inequality), Border, xPos, yPos, zPos, #Entities, #TileEntities and #ProtoEntities. A compression equality filter requires the same codec in every present layer at the chunk. [Entity filters](cli.md#entity-filters-after-preview-22) use the version stored in each terrain chunk to choose the live entity list. Recheck selections saved in Preview 22 before editing.
 

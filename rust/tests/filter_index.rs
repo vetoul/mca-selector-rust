@@ -347,6 +347,78 @@ fn sparse_index_keeps_original_slots_when_filtering_inside_a_selection() -> Resu
 }
 
 #[test]
+fn mixed_generation_columns_match_direct_scans_with_missing_fields_and_clipping() -> Result<()> {
+    use fastnbt::nbt;
+    use mca_selector::region::{Writer, encode};
+
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().join("region");
+    fs::create_dir(&dir)?;
+    let mut limit = Selection::default();
+    let mut sources = Vec::new();
+    for region in [Region(-1, -1), Region(0, 0)] {
+        let path = dir.join(region.name());
+        let mut file = Writer::create(&path)?;
+        for slot in 0..1024 {
+            if region.0 == 0 && slot % 2 == 0 {
+                continue;
+            }
+            let (x, z) = region.chunk(slot);
+            let status = if slot & 2 == 0 {
+                "minecraft:full"
+            } else {
+                "full"
+            };
+            let ticks = if slot & 4 == 0 { 0i64 } else { 180_000i64 };
+            let version = if slot & 8 == 0 { 3465 } else { 4189 };
+            let row = if region.0 == 0 && slot & 16 != 0 {
+                nbt!({"xPos":x,"zPos":z,"Status":status,"InhabitedTime":ticks})
+            } else {
+                nbt!({"xPos":x,"zPos":z,"Status":status,"InhabitedTime":ticks,"DataVersion":version})
+            };
+            file.push(slot, 0, &encode(&fastnbt::to_bytes(&row)?)?)?;
+            if slot % 5 == 0 {
+                limit.set(x, z, true);
+            }
+        }
+        file.finish()?;
+        sources.push((path.clone(), fs::read(path)?));
+    }
+    let world = Arc::new(World::open(tmp.path())?);
+    assert_eq!(world.count, 1536);
+    let index = FilterIndex::default();
+    let first = Query::parse("DataVersion > 4000 OR (Status = full AND InhabitedTime > 0)")?;
+    let initial = index.select(&first, &world, None, &Progress::default())?;
+    assert_eq!(initial, first.run(&world, None)?);
+    // Six masks, one presence mask and row overhead fit in one byte per chunk.
+    assert!(index.bytes() > 0 && index.bytes() < world.count as usize);
+    for (text, count) in [
+        ("DataVersion > 4000", 640),
+        ("DataVersion != 4189", 640),
+        ("Status = 'full'", 768),
+        ("Status = 'minecraft:full'", 768),
+        ("InhabitedTime < 1", 768),
+        ("Status = full", 1536),
+        ("!(Status = 'full' OR InhabitedTime = 0)", 384),
+    ] {
+        let query = Query::parse(text)?;
+        let direct = query.run(&world, None)?;
+        assert_eq!(world.count_selected(&direct), count, "{text}");
+        for inverted in [false, true] {
+            limit.inverted = inverted;
+            let progress = Progress::default();
+            let selected = index.select(&query, &world, Some(&limit), &progress)?;
+            assert!(progress.used_index(), "{text}");
+            assert_eq!(selected, query.run(&world, Some(&limit))?, "{text}");
+        }
+    }
+    for (path, original) in sources {
+        assert_eq!(fs::read(path)?, original);
+    }
+    Ok(())
+}
+
+#[test]
 fn mostly_zero_counts_and_ticks_match_direct_scans_inside_inverted_limits() -> Result<()> {
     use fastnbt::nbt;
     use mca_selector::region::{Writer, encode};
