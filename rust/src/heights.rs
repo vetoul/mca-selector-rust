@@ -263,10 +263,16 @@ fn grid_origin(tags: &Tags, layers: usize, version: i64) -> Result<(i32, bool)> 
         GridOrigin::Fixed(y) => return Ok((y, false)),
         GridOrigin::FromSurface { fallback } => fallback,
     };
-    let surface = tags
-        .get("Heightmaps")
-        .and_then(|maps| get(maps, "WORLD_SURFACE"));
-    let Some(Value::LongArray(words)) = surface else {
+    // A sparse grid may fit the conventional range even if its origin
+    // is shifted. Use that range only without any live height evidence.
+    // A damaged map must never turn a relative height into an absolute one.
+    let maps = tags.get("Heightmaps");
+    let stored = |key| maps.and_then(|maps| get(maps, key));
+    let Some(Value::LongArray(words)) = stored("WORLD_SURFACE") else {
+        ensure!(
+            NAMES.iter().all(|key| stored(key).is_none()),
+            "cannot verify custom biome grid origin without WORLD_SURFACE"
+        );
         return fallback
             .map(|y| (y, false))
             .context("missing WORLD_SURFACE for custom biome grid");
@@ -278,8 +284,16 @@ fn grid_origin(tags: &Tags, layers: usize, version: i64) -> Result<(i32, bool)> 
             "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
         )))
     })?;
+    if let Some(min) = fallback
+        && tops.iter().all(Option::is_none)
+        && NAMES
+            .iter()
+            .filter_map(|key| stored(key))
+            .all(|map| matches!(map, Value::LongArray(values) if values.iter().all(|&h| h == 0)))
+    {
+        return Ok((min, false));
+    }
     let min = conic_worldmap::infer_grid_base(layers, words, &tops)
-        .or(fallback)
         .context("cannot verify custom biome grid origin from WORLD_SURFACE")?;
     if Some(min) == fallback {
         return Ok((min, false));
@@ -603,6 +617,63 @@ fn rebuild(tags: &mut Tags, span: Span, explicit: bool) -> Result<bool> {
 mod tests {
     use super::*;
     use fastnbt::nbt;
+
+    #[test]
+    fn sparse_terrain_must_not_override_conflicting_origin_evidence() -> Result<()> {
+        let mut heights = [48u16; 256];
+        heights[255] += 1;
+        let mut chunk = nbt!({"DataVersion":2730,"Level":{
+            "Biomes":fastnbt::IntArray::new(vec![1;1024]),
+            "Sections":[{"Y":6i8,"Palette":[{"Name":"minecraft:stone"}]}],
+            "Heightmaps":{
+                "WORLD_SURFACE":pack(&heights,9,true),
+                "OCEAN_FLOOR":pack(&[48;256],9,true)
+            }
+        }});
+        // All blocks fit inside 0..256, but 255 columns imply a bottom
+        // of Y=64. Falling back to zero would overwrite every stored map.
+        assert!(Span::read(&chunk).is_err());
+        let Value::Compound(root) = &mut chunk else {
+            unreachable!()
+        };
+        let Some(Value::Compound(level)) = root.get_mut("Level") else {
+            unreachable!()
+        };
+        let Some(Value::Compound(maps)) = level.get_mut("Heightmaps") else {
+            unreachable!()
+        };
+        maps.remove("WORLD_SURFACE");
+        assert!(grid_origin(level, 16, 2730).is_err());
+        level.insert("yPos".into(), Value::Byte(4));
+        let span = Span::read(&chunk)?;
+        assert_eq!(span.min, 4);
+        assert!(!span.inferred);
+        Ok(())
+    }
+
+    #[test]
+    fn known_bounds_and_empty_maps_keep_the_standard_origin() -> Result<()> {
+        let mut chunk = nbt!({"DataVersion":2730,"Level":{
+            "Biomes":fastnbt::IntArray::new(vec![1;1024]),
+            "Sections":[{"Y":0i8,"Palette":[{"Name":"minecraft:stone"}]},
+                        {"Y":15i8,"Palette":[{"Name":"minecraft:air"}]}],
+            "Heightmaps":{"WORLD_SURFACE":[L;7]}
+        }});
+        assert_eq!(Span::read(&chunk)?.min, 0);
+        let Value::Compound(root) = &mut chunk else {
+            unreachable!()
+        };
+        let Some(Value::Compound(level)) = root.get_mut("Level") else {
+            unreachable!()
+        };
+        level.insert("Sections".into(), Value::List(vec![]));
+        level.insert(
+            "Heightmaps".into(),
+            nbt!({"WORLD_SURFACE":pack(&[0;256],9,true)}),
+        );
+        assert_eq!(grid_origin(level, 16, 2730)?, (0, false));
+        Ok(())
+    }
 
     #[test]
     fn compact_states_use_the_blocks_default_fluid() -> Result<()> {
