@@ -437,14 +437,13 @@ fn adapter(cmd: &mut Command, jar: &Path, compiled: Option<Classes>) -> Option<t
         "groovy.ui.GroovyMain",
         "-e",
         include_str!("bridge_loader.groovy"),
-        include_str!("bridge.groovy"),
     ]);
     None
 }
 
 #[derive(Debug)]
 struct Worker {
-    _adapter: Option<tempfile::TempDir>,
+    adapter: Option<tempfile::TempDir>,
     process: Arc<Runtime>,
     has_gate: bool,
     tx: BufWriter<ChildStdin>,
@@ -714,7 +713,7 @@ impl Worker {
             return Err(error.context("Assign Java process to script job"));
         }
         let mut worker = Self {
-            _adapter: classes,
+            adapter: classes,
             has_gate: false,
             tx: BufWriter::new(process.stdin.take().expect("piped stdin")),
             rx: BufReader::new(process.stdout.take().expect("piped stdout")),
@@ -726,6 +725,13 @@ impl Worker {
         };
         if let Some(interrupt) = interrupt {
             interrupt.attach(&worker.process)?;
+        }
+        // Windows limits the entire command line to 32,767 UTF-16 units.
+        // A source launch only needs the small loader there. Send the fixed
+        // adapter now, keeping all user data behind the process handshake.
+        if worker.adapter.is_none() {
+            worker.text(include_str!("bridge.groovy"))?;
+            worker.tx.flush()?;
         }
         let pid = worker.word().context("Start Groovy bridge")?;
         #[cfg(windows)]
@@ -1415,7 +1421,6 @@ mod tests {
                 "groovy.ui.GroovyMain",
                 "-e",
                 include_str!("bridge_loader.groovy"),
-                include_str!("bridge.groovy"),
             ]
         );
         let classes = BRIDGE.unwrap_or([b"worker", b"path"]);

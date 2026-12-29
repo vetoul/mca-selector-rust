@@ -33,6 +33,11 @@ pub fn prepare() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let work = tempfile::tempdir_in(&out).expect("create Groovy compilation directory");
     fs::write(work.path().join("reference.jar"), reference).unwrap();
+    fs::write(
+        work.path().join("bridge.groovy"),
+        include_bytes!("src/bridge.groovy"),
+    )
+    .unwrap();
     let classes = work.path().join("classes");
     fs::create_dir(&classes).unwrap();
     let java = env::var_os("JAVA_HOME")
@@ -47,7 +52,6 @@ pub fn prepare() {
             "groovy.ui.GroovyMain",
             "-e",
             include_str!("src/bridge_loader.groovy"),
-            include_str!("src/bridge.groovy"),
         ])
         .status()
         .expect("run Java 21+ to compile the Groovy adapter");

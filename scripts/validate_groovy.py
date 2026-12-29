@@ -877,6 +877,7 @@ def check_adapter(root, world, trusted, script, precompiled):
     script.write_text("""import net.querz.mcaselector.io.mca.ChunkData
 get = { ChunkData data ->
     assert context.getAttribute('limit') == null
+    assert !System.getProperty('sun.java.command', '').contains('final class McaSelectorBridge')
     def resource = ClassLoader.getSystemResource("McaSelectorBridge.class")
     if (resource == null) return 3
     File bridge = new File(resource.toURI())
