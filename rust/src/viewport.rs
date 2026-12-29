@@ -259,6 +259,14 @@ pub struct Tile {
 mod selection_edit;
 pub use selection_edit::SelectionEdit;
 
+#[path = "selection_positions.rs"]
+mod positions;
+pub use positions::TOO_LARGE as POSITIONS_TOO_LARGE;
+
+#[path = "empty_highlights.rs"]
+mod empty_highlights;
+use empty_highlights::EmptyHighlights;
+
 #[derive(Clone, Copy)]
 pub struct Rect {
     pub start: (i32, i32),
@@ -358,6 +366,7 @@ pub struct Scene {
     pub mask_cache: std::rc::Rc<std::cell::RefCell<MaskCache>>,
     pub camera: Camera,
     pub tiles: Vec<Tile>,
+    pub empty: EmptyHighlights,
     pub coverage: Option<Coverage>,
     pub missing: Option<Arc<Vec<[i32; 4]>>>,
     pub points: Vec<(i32, i32, u32)>,
@@ -426,7 +435,30 @@ impl Scene {
                 quad(win, x, y, right.round() - x, bottom.round() - y, 0x333333ff);
             }
         }
-        for tile in self.tiles {
+        for [x0, z0, x1, z1] in self.empty.solid {
+            let (x, y) = pos(x0 * 32, z0 * 32);
+            let (right, bottom) = pos(x1 * 32, z1 * 32);
+            quad(
+                win,
+                x.round(),
+                y.round(),
+                right.round() - x.round(),
+                bottom.round() - y.round(),
+                colors.region,
+            );
+        }
+        let empty = self
+            .empty
+            .partial
+            .into_iter()
+            .map(|(region, selected)| Tile {
+                region,
+                selected,
+                present: Mask::default(),
+                image: None,
+                provisional: false,
+            });
+        for tile in self.tiles.into_iter().chain(empty) {
             let r = tile.region;
             let (x, y) = pos(r.0 * 32, r.1 * 32);
             let bounds = rect(
@@ -467,7 +499,7 @@ impl Scene {
                         grayscale: false,
                     },
                 );
-            } else {
+            } else if !tile.present.is_empty() {
                 let alpha = 54 + tile.present.len() * 160 / 1024;
                 quad(win, x, y, edge, edge, 0x376f_7400 | alpha);
             }

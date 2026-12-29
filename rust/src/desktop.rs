@@ -268,6 +268,7 @@ enum Action {
     Undo,
     Redo,
     InvertRegions,
+    EmptyChunks,
     Clear,
     Invert,
     Fit,
@@ -391,6 +392,7 @@ struct Studio {
     height: i32,
     height_picker: height_control::Picker,
     pointer: PointerMode,
+    include_empty: bool,
     drag: Option<Rect>,
     last: Option<(f64, f64)>,
     hover: Option<(i32, i32)>,
@@ -520,6 +522,7 @@ impl Studio {
             height: map_controls::DEFAULT_HEIGHT,
             height_picker: Default::default(),
             pointer: PointerMode::Select,
+            include_empty: false,
             drag: None,
             last: None,
             hover: None,
@@ -714,6 +717,7 @@ impl Studio {
                                 continue;
                             }
                             self.saved_selection = None;
+                            self.include_empty = false;
                             self.reset_tiles();
                             self.builder = None;
                             self.changes = None;
@@ -992,8 +996,16 @@ impl Studio {
             .map
             .style
             .header_color(self.camera.scale, self.map.active);
+        self.coverage_cache.set_include_empty(self.include_empty);
         let (tiles, coverage) = self.preview_tiles(header_color.is_some());
+        let empty = if self.include_empty && self.world.is_some() && coverage.is_none() {
+            self.visible
+                .empty_highlights(&self.selected, self.stroke.as_ref())
+        } else {
+            Default::default()
+        };
         Scene {
+            empty,
             background: self.map.style.background,
             smooth: self.map.style.smooth,
             missing: (self.map.style.show_missing && self.world.is_some() && coverage.is_none())
@@ -1335,6 +1347,18 @@ impl Studio {
                 }
             }
             Action::Clear => self.change(Selection::default()),
+            Action::EmptyChunks => {
+                self.cancel_map_gesture();
+                self.include_empty = !self.include_empty;
+                if !self.busy && !self.error {
+                    self.status = if self.include_empty {
+                        "Only generated chunks are counted."
+                    } else {
+                        "Ready"
+                    }
+                    .into();
+                }
+            }
             Action::Invert => self.record(SelectionEdit::Invert),
             Action::Grid => self.grid = Grid::both(!self.grid.visible()),
             Action::ChunkGrid => self.grid.chunks = !self.grid.chunks,
@@ -1375,7 +1399,8 @@ impl Studio {
         cx.notify();
     }
     fn hit(&self, p: (f64, f64)) -> (i32, i32) {
-        if self.tools.offset.is_none()
+        if !self.include_empty
+            && self.tools.offset.is_none()
             && let Some(world) = &self.world
         {
             self.camera.pick(p, world)
@@ -1416,7 +1441,12 @@ impl Studio {
             }
             if e.modifiers.shift || self.pointer == PointerMode::Brush {
                 if let Some(world) = &self.world {
-                    self.stroke = Some(Stroke::new(
+                    let begin = if self.include_empty {
+                        Stroke::positions
+                    } else {
+                        Stroke::new
+                    };
+                    self.stroke = Some(begin(
                         cell,
                         self.camera.region_mode(),
                         e.button == MouseButton::Left,
@@ -1490,16 +1520,36 @@ impl Studio {
         self.scroll_drag = None;
         self.last = None;
         self.grab = None;
-        if let Some(stroke) = self.stroke.take()
-            && let Some(edit) = stroke.finish(&self.selected)
-        {
-            self.record(edit);
-        }
-        if let Some(rect) = self.drag.take()
+        let result = if let Some(stroke) = self.stroke.take() {
+            if stroke.rejected() {
+                Err(viewport::POSITIONS_TOO_LARGE)
+            } else {
+                Ok(stroke.finish(&self.selected))
+            }
+        } else if let Some(rect) = self.drag.take()
             && let Some(w) = &self.world
-            && let Some(edit) = rect.finish(&self.selected, w)
         {
-            self.record(edit);
+            if self.include_empty {
+                rect.finish_positions(&self.selected)
+            } else {
+                Ok(rect.finish(&self.selected, w))
+            }
+        } else {
+            Ok(None)
+        };
+        match result {
+            Ok(Some(edit)) => {
+                if self.status == viewport::POSITIONS_TOO_LARGE {
+                    self.error = false;
+                    self.status = "Ready".into();
+                }
+                self.record(edit);
+            }
+            Err(reason) => {
+                self.status = reason.into();
+                self.error = true;
+            }
+            Ok(None) => {}
         }
         cx.notify();
     }
@@ -2169,6 +2219,74 @@ fn pointer_edits_share_undo_with_inversion_and_clear(cx: &mut gpui::TestAppConte
     assert_eq!(state(cx), (0, 0, 4));
     drag(cx, MouseButton::Left);
     assert_eq!(state(cx), (7, 1, 0));
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn empty_positions_pointer_edits_keep_live_count_and_history(cx: &mut gpui::TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("copy");
+    mca_selector::fixture::generate(&path, 1, false).unwrap();
+    let world = Arc::new(World::open(&path).unwrap());
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut app = Studio::empty(None, window, cx);
+        app.world = Some(world.clone());
+        app.pending.insert((app.epoch, Region(0, 0)));
+        app.camera.x = 31.5;
+        app.camera.z = 16.5;
+        app.camera.scale = 12.;
+        app.map.java_keys = false;
+        app
+    });
+    let origin = view.read_with(cx, |app, _| {
+        let p = app.bounds.get().origin;
+        gpui::point(
+            p.x + px(app.camera.width as f32 / 2.),
+            p.y + px(app.camera.height as f32 / 2.),
+        )
+    });
+    let at = |dx: i32| gpui::point(origin.x + px((dx * 12) as f32), origin.y);
+    let drag = |cx: &mut gpui::VisualTestContext, start, button| {
+        cx.simulate_mouse_down(at(start), button, Default::default());
+        cx.simulate_mouse_move(at(3), button, Default::default());
+        cx.simulate_mouse_up(at(3), button, Default::default());
+    };
+    let toggle = |cx: &mut gpui::VisualTestContext| {
+        view.update_in(cx, |s, window, cx| s.act(Action::EmptyChunks, window, cx));
+    };
+    let check = |cx: &mut gpui::VisualTestContext, generated, absent| {
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.count, u64::from(generated));
+            assert_eq!(s.count, world.count_selected(&s.selected));
+            assert_eq!(s.selected.contains(31, 16), generated);
+            for x in 32..=34 {
+                assert_eq!(s.selected.contains(x, 16), absent);
+            }
+            assert_eq!(s.pending.len(), 1);
+            let mut csv = Vec::new();
+            s.selected.write(&mut csv).unwrap();
+            assert_eq!(Selection::read(&csv[..]).unwrap(), *s.selected);
+        });
+    };
+    drag(cx, 0, MouseButton::Left);
+    check(cx, true, false);
+    cx.simulate_keystrokes("ctrl-z");
+    toggle(cx);
+    drag(cx, 0, MouseButton::Left);
+    check(cx, true, true);
+    cx.simulate_keystrokes("ctrl-z");
+    check(cx, false, false);
+    cx.simulate_keystrokes("ctrl-y b");
+    drag(cx, 0, MouseButton::Right);
+    check(cx, false, false);
+    drag(cx, 1, MouseButton::Left);
+    check(cx, false, true);
+    cx.simulate_mouse_down(at(0), MouseButton::Left, Default::default());
+    toggle(cx);
+    cx.simulate_mouse_up(at(0), MouseButton::Left, Default::default());
+    check(cx, false, true);
+    cx.simulate_keystrokes("ctrl-z");
+    check(cx, false, false);
 }
 
 #[cfg(test)]

@@ -1,5 +1,12 @@
 //! Chunk and whole-region brush strokes, including zoom changes mid-drag.
-use super::{Mask, Region, Selection, SelectionEdit, World};
+use super::{Mask, Region, Selection, SelectionEdit, World, positions};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Terrain,
+    Positions,
+    Rejected,
+}
 
 /// Keep only the cells touched by this stroke. Preview masks are combined on
 /// visible tiles. A completed stroke creates one undo step independent of the
@@ -8,20 +15,37 @@ pub struct Stroke {
     last: (i32, i32),
     pub(super) whole: bool,
     add: bool,
+    scope: Scope,
     touched: Selection,
 }
 impl Stroke {
     pub fn new(cell: (i32, i32), whole: bool, add: bool, world: &World) -> Self {
+        Self::begin(cell, whole, add, world, Scope::Terrain)
+    }
+
+    pub fn positions(cell: (i32, i32), whole: bool, add: bool, world: &World) -> Self {
+        Self::begin(cell, whole, add, world, Scope::Positions)
+    }
+
+    fn begin(cell: (i32, i32), whole: bool, add: bool, world: &World, scope: Scope) -> Self {
         let mut stroke = Self {
             last: cell,
             whole,
             add,
+            scope,
             touched: Selection::default(),
         };
         stroke.extend(cell, world);
         stroke
     }
+    pub fn rejected(&self) -> bool {
+        self.scope == Scope::Rejected
+    }
+
     pub fn extend(&mut self, cell: (i32, i32), world: &World) {
+        if self.rejected() {
+            return;
+        }
         let shift = if self.whole { 5 } else { 0 };
         let start = (self.last.0 >> shift, self.last.1 >> shift);
         let target = (cell.0 >> shift, cell.1 >> shift);
@@ -30,7 +54,17 @@ impl Stroke {
         // A user can zoom out or fit the entire world during a chunk stroke.
         // Keep its starting granularity, but skip large gaps between outposts.
         let steps = start.0.abs_diff(target.0).max(start.1.abs_diff(target.1));
-        if steps > 2048 && steps as usize > world.regions.len() {
+        if self.scope == Scope::Positions {
+            if steps as usize <= positions::LIMIT && positions::valid(cell) {
+                self.walk(start, target, world);
+                if self.touched.regions.len() <= positions::LIMIT {
+                    return;
+                }
+            }
+            // Reject the entire stroke, including segments already previewed.
+            self.touched = Selection::default();
+            self.scope = Scope::Rejected;
+        } else if steps > 2048 && steps as usize > world.regions.len() {
             self.extend_sparse(start, target, world);
         } else {
             self.walk(start, target, world);
@@ -46,12 +80,14 @@ impl Stroke {
         loop {
             if self.whole {
                 let r = Region(x, z);
-                if world.regions.contains_key(&r) {
+                if self.scope == Scope::Positions || world.regions.contains_key(&r) {
                     self.touched.set_mask(r, Mask::FULL)
                 }
             } else {
                 let (r, i) = Region::at(x, z);
-                if world.regions.get(&r).is_some_and(|m| m.contains(i)) {
+                if self.scope == Scope::Positions
+                    || world.regions.get(&r).is_some_and(|m| m.contains(i))
+                {
                     self.touched.set(x, z, true)
                 }
             }

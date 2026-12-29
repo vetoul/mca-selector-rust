@@ -22,6 +22,7 @@ struct Entry {
 
 #[derive(Default)]
 pub struct CoverageCache {
+    include_empty: bool,
     world: Weak<World>,
     selected: Weak<Selection>,
     frame: Option<Entry>,
@@ -29,6 +30,13 @@ pub struct CoverageCache {
 }
 
 impl CoverageCache {
+    pub fn set_include_empty(&mut self, include: bool) {
+        if self.include_empty != include {
+            self.include_empty = include;
+            self.frame = None;
+        }
+    }
+
     pub fn get(
         &mut self,
         camera: Camera,
@@ -55,7 +63,11 @@ impl CoverageCache {
         {
             return old.frame.clone();
         }
-        let (pixels, regions) = project(camera, world, selected, stroke, colors, &mut self.runs);
+        let (mut pixels, regions) =
+            project(camera, world, selected, stroke, colors, &mut self.runs);
+        if self.include_empty {
+            super::empty_highlights::overview(&mut pixels, camera, selected, stroke, colors);
+        }
         let frame = Coverage {
             image: Arc::new(RenderImage::new([image::Frame::new(pixels)])),
             regions,

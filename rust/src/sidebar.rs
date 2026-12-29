@@ -159,6 +159,16 @@ impl Studio {
                     .child(button(cx, "Undo", Action::Undo, false))
                     .child(button(cx, "Redo", Action::Redo, false)),
             )
+            .child(
+                button(
+                    cx,
+                    "Select empty chunks",
+                    Action::EmptyChunks,
+                    self.include_empty,
+                )
+                .w_full()
+                .h(px(28.)),
+            )
             .child(label("APPLY FILTER OR CSV"))
             .children(
                 [

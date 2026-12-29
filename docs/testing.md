@@ -32,6 +32,8 @@ Run `cargo test --release --locked --bin mca-selector desktop::keyboard_pan::` t
 
 Run `cargo test --release --locked --bin mca-selector viewport::selection_edit::` for drag, undo and redo checks across region gaps, inverted CSVs and world reloads. The mixed drag test keeps a snapshot for a background job, verifies that undo invalidates the preview cache and checks the new count after the terrain changes.
 
+Run `cargo test --release --locked --bin mca-selector empty_positions` to check **Select empty chunks**. A two-region fixture has just one generated chunk. Drawing the first row selects 64 positions and both whole regions select 2,048. Both should count one live chunk. The tests cover adding, removing, inverted CSVs, oversize gesture cancellation, map and overview highlights, and GPUI input across the edge of generated terrain.
+
 Use `--only time_selection_history --only time_occupied_selection_history` with the optional runner for [pointer timings](benchmarks.md#large-rectangle-selections). Both tests start with all 65,536 regions selected. Each applies 20 wide drags, undoes all 20 and redoes them. The first changes whole regions. The second paints only occupied chunks, leaving empty CSV positions intact in four out of five regions. Both verify every mask and the live count after each step outside the timed sections.
 
 To compare whole regions with Java 2.9, set `$jar` to the verified original JAR and use JDK 24. Run the following from the repository root in PowerShell.

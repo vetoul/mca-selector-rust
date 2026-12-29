@@ -95,6 +95,7 @@ On Windows, **Check for updates** requests the public list of releases from GitH
 | Control | Effect |
 |---|---|
 | Left drag, right drag | Add or subtract chunks. Below four pixels per chunk, a new drag selects whole regions. Changing zoom during a drag or brush stroke keeps its starting mode until you release the button. |
+| Select empty chunks | Include positions without terrain in rectangles and brush strokes. This is off when you open a world. |
 | B or Shift + left or right drag | B toggles the brush. Paint or erase a continuous freehand stroke. Esc cancels the stroke. |
 | Scroll wheel, middle drag | Zoom around the pointer, pan |
 | WASD or arrow keys | Hold to pan, combine directions to move diagonally, hold Shift for double speed |
@@ -144,6 +145,10 @@ While editing a [script](scripting.md), use **Ctrl+N** for a new draft, **Ctrl+O
 ## Select and filter chunks
 
 The world name and selection count stay visible as you scroll the filter controls. Use the mouse wheel, drag the scrollbar or click the track to jump. The selection count includes only generated chunks. In a large world, **<0.1%** means at least one chunk is selected and **>99.9%** means some chunks are still unselected. Only a complete selection shows **100.0%**.
+
+Turn on **Select empty chunks** to draw across unexplored terrain or prepare a CSV for another world. Each drag or brush stroke still takes one undo step. **Save CSV** keeps the selected positions even when the counter reads zero. Turning the option off hides highlights outside existing regions and keeps your selection intact. Selecting empty positions creates no terrain.
+
+At very low zoom, a drag can span millions of missing regions. A rectangle that adds entries to the CSV can cover up to 262,144 regions. Each brush stroke can touch that many regions, with up to 262,144 steps between pointer samples. If a gesture exceeds these limits or goes outside the supported coordinate range, the editor cancels the entire edit. Zoom in or split it into smaller gestures.
 
 **Ctrl+Shift+U** flips all 1,024 positions in each region of a non-inverted selection. This includes empty positions and regions outside the open world. A fully selected region drops out. The status bar counts only generated chunks in this world. Save a CSV to keep the complete set of positions.
 
