@@ -11,7 +11,7 @@ pub(crate) struct Tile<'a> {
     pub layers: &'a Layers,
     pub region: Region,
     pub scope: Scope<'a>,
-    pub preview: bool,
+    pub preview: Option<(&'a crate::tiles::PreviewRows, &'a str)>,
 }
 
 pub(super) struct Grid {
@@ -88,22 +88,30 @@ impl Grid {
             }
             tile.scope.check()?;
             let r = Region(tile.region.0 + dx, tile.region.1 + dz);
-            match tile.layers.region.join(r.name()).try_exists() {
-                Ok(true) => {}
-                Ok(false) => continue,
-                Err(_) if tile.preview => continue,
-                Err(error) => return Err(error.into()),
-            }
-            let scope = Scope {
-                chunks: Some(&chunks),
-                ..tile.scope
-            };
-            let values = match overlay.read_scoped(tile.layers, r, scope) {
-                Ok(values) => values,
-                // A broken adjacent chunk must not hide a readable preview.
-                // Strict map exports still report the error.
-                Err(_) if tile.preview => continue,
-                Err(error) => return Err(error),
+            let path = tile.layers.region.join(r.name());
+            let cached = tile
+                .preview
+                .and_then(|(rows, dimension)| rows.neighbour(r, overlay, dimension, &path));
+            let values = if let Some(values) = cached {
+                values
+            } else {
+                match path.try_exists() {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(_) if tile.preview.is_some() => continue,
+                    Err(error) => return Err(error.into()),
+                }
+                let scope = Scope {
+                    chunks: Some(&chunks),
+                    ..tile.scope
+                };
+                match overlay.read_scoped(tile.layers, r, scope) {
+                    Ok(values) => values,
+                    // A broken adjacent chunk must not hide a readable preview.
+                    // Strict map exports still report the error.
+                    Err(_) if tile.preview.is_some() => continue,
+                    Err(error) => return Err(error),
+                }
             };
             for z in span(dz) {
                 for x in span(dx) {

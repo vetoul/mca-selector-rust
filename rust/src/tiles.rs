@@ -328,11 +328,10 @@ impl Tiles {
             let read = || overlay.read_scoped(&self.layers, r, scope);
             let values = if let Some(p) = preview.as_mut()
                 && let Some(stamp) = p.stamp.take()
-                && !overlay.uses_custom_data()
             {
                 p.session
                     .rows
-                    .read(r, overlay.metric, &self.prefix, stamp, read)?
+                    .read(r, &overlay, &self.prefix, stamp, read)?
             } else {
                 read()?
             };
@@ -340,7 +339,9 @@ impl Tiles {
                 layers: &self.layers,
                 region: r,
                 scope,
-                preview: preview.is_some(),
+                preview: preview
+                    .as_ref()
+                    .map(|p| (p.session.rows.as_ref(), self.prefix.as_str())),
             };
             overlay.paint_at(&mut pixels, &values, stride, Some(tile))?;
             Some(values)
@@ -386,7 +387,7 @@ impl Tiles {
                 layers: &self.layers,
                 region: r,
                 scope,
-                preview: false,
+                preview: None,
             };
             overlay.paint_selection(&mut self.scratch, &values, mask, tile, scale.blocks())?;
         }

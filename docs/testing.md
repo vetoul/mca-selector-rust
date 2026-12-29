@@ -303,6 +303,12 @@ Add `--fastanvil PATH_TO_1.19.4.mca --rust-anvil ASSETS_DIRECTORY` to the invent
 
 ## Terrain and overlays
 
+Run `cargo test --release --locked --test overlay_preview` to check a smoothed border while an adjacent external chunk changes, disappears and returns. Run `cargo test --release --locked --lib tiles::preview_rows` for zoom and color reuse, escaped path components, block lists and separate entity and POI data.
+
+With the [optional Windows runner](#run-the-optional-windows-tests), use `--only time_terrain_overlay_redraws` to compare fresh and reused overlay values on six copied MCWorldLib regions. Both runs use warm SQLite terrain tiles. Each pair alternates order, with two warm-up pairs and six measured pairs per setting. Every pixel and all 1,024 values per region must match an independent strict render outside the timer. The measurement includes reading the terrain tiles and painting the overlay. It excludes window presentation.
+
+Use `--only change_activity_range --only change_path_range --only change_block_range` for the GPUI checks. Each test opens the generated 12 × 12 terrain fixture in a hidden window, changes the range on 24 tiles and compares GPU frames and tile bytes with the first fresh render of each range.
+
 Run `python scripts/validate_shading.py PATH_TO_CLI` with nbtlib, NumPy and Pillow to compare six maps against Java 2.9 pixel hashes. The generated region covers all elevations from −64 to 319, submerged blocks and 24 missing chunks. To render both implementations in the same run, add `--jar PATH_TO_TRUSTED_2.9_JAR --javafx "$mods"`.
 
 Run `python scripts/validate_cache_contention.py PATH_TO_CLI` with nbtlib, NumPy and Pillow. Add `--previous PREVIOUS_CLI` to produce the reference PNGs with an earlier package. The first test runs a filter in a fresh profile, holds the SQLite writer before the map tables exist and checks the first full and reduced PNGs against unlocked exports. It verifies that the search rows survive and later renders refill the cache. The second test holds a write transaction on an initialized cache, compares the exported bytes at all five scales with and without an activity overlay, then lets the editor refill the cache. A second transaction checks that uncommitted changes stay invisible. Explicit cache warming must report the lock and succeed once it clears. Run `cargo test --release --locked --lib tiles::store_tests` for cancellation and rollback checks.

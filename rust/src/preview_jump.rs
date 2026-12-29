@@ -2,6 +2,7 @@
 //! swap chain. See the benchmark guide for fixture and cache setup.
 use super::*;
 use anyhow::{Result, ensure};
+use mca_selector::overlay::{Metric, Overlay};
 use std::time::{Duration, Instant};
 
 #[test]
@@ -27,7 +28,19 @@ fn pan_back_and_forth() -> Result<()> {
 #[test]
 #[ignore = "Requires a generated --side 12 --terrain world and a Windows GPU"]
 fn change_activity_range() -> Result<()> {
-    measure(Exercise::Range)
+    measure(Exercise::Range(Metric::InhabitedTime))
+}
+
+#[test]
+#[ignore = "Requires a generated --side 12 --terrain world and a Windows GPU"]
+fn change_path_range() -> Result<()> {
+    measure(Exercise::Range(Metric::Path))
+}
+
+#[test]
+#[ignore = "Requires a generated --side 12 --terrain world and a Windows GPU"]
+fn change_block_range() -> Result<()> {
+    measure(Exercise::Range(Metric::Blocks))
 }
 
 #[test]
@@ -79,7 +92,7 @@ enum Exercise {
     Search(Search),
     Zoom { check_frames: bool },
     Pan,
-    Range,
+    Range(Metric),
     Height,
 }
 
@@ -151,7 +164,7 @@ fn measure(exercise: Exercise) -> Result<()> {
                         return filter_searches(cx, handle, world, &changes, search).await;
                     }
                     Exercise::Pan => return pan_views(cx, handle, world, &changes).await,
-                    Exercise::Range => return change_ranges(cx, handle, world, &changes).await,
+                    Exercise::Range(metric) => return change_ranges(cx, handle, world, &changes, metric).await,
                     Exercise::Height => return height_views(cx, handle, world, &changes).await,
                     Exercise::Zoom { check_frames } => check_frames,
                 };
@@ -344,17 +357,33 @@ async fn change_ranges(
     handle: AnyWindowHandle,
     world: Arc<World>,
     changes: &async_channel::Receiver<()>,
+    metric: Metric,
 ) -> Result<()> {
     cx.update_window(handle, |root, _, cx| {
         root.downcast::<Studio>().unwrap().update(cx, |s, _| {
             s.accept_index(world);
             s.camera.scale = 6.;
+            s.map.overlay = Overlay::preset(metric);
+            s.map.data = match metric {
+                Metric::Path => "region/InhabitedTime",
+                Metric::Blocks => "stone",
+                _ => "",
+            }
+            .into();
         });
     })?;
     let mut hashes = [(0, 0); 2];
     let mut times = Vec::new();
     for run in 0..10 {
         let range = run % 2;
+        // Establish a fresh reference for each range before testing reuse.
+        if run == 1 {
+            cx.update_window(handle, |root, _, cx| {
+                root.downcast::<Studio>()
+                    .unwrap()
+                    .update(cx, |s, _| s.demand.clear_rows());
+            })?;
+        }
         let start = Instant::now();
         cx.update_window(handle, |root, _, cx| {
             root.downcast::<Studio>().unwrap().update(cx, |s, cx| {
@@ -390,7 +419,7 @@ async fn change_ranges(
         } else {
             ensure!(
                 (hash, tiles) == hashes[range],
-                "Activity colors changed on pass {run}"
+                "{metric:?} colors changed on pass {run}"
             );
             times.push(ms);
         }

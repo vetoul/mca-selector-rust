@@ -96,6 +96,28 @@ pub(crate) enum Data {
 }
 
 impl Data {
+    /// Keep a bounded reference to the exact compiled query. Paths already
+    /// have a 64-step limit. Large lists still work without retaining them.
+    pub(super) fn reusable_terrain(&self) -> bool {
+        const MAX_TEXT: usize = 1024;
+        match self {
+            Self::Blocks(ids) => {
+                ids.capacity() <= 64 && ids.iter().map(String::capacity).sum::<usize>() <= MAX_TEXT
+            }
+            Self::Path(path) if path.layer == "region" => {
+                path.steps
+                    .iter()
+                    .map(|step| match step {
+                        PathStep::Field(key) => key.capacity(),
+                        PathStep::Index(_) => 0,
+                    })
+                    .sum::<usize>()
+                    <= MAX_TEXT
+            }
+            _ => false,
+        }
+    }
+
     pub fn parse(metric: Metric, input: &str) -> Result<Self> {
         ensure!(input.len() <= 65536, "overlay data exceeds 64 KiB");
         match metric {

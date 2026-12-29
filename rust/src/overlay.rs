@@ -280,6 +280,11 @@ impl std::fmt::Display for InvalidBound {
     }
 }
 
+/// Everything that determines the 1,024 raw values from a terrain file.
+/// Compare compiled inputs by value even after the editor reparses a preset.
+#[derive(PartialEq)]
+pub(crate) struct TerrainMetric(Metric, Option<Arc<Data>>);
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Overlay {
     pub metric: Metric,
@@ -325,8 +330,25 @@ impl Overlay {
             data: None,
         })
     }
-    pub(crate) fn uses_custom_data(&self) -> bool {
-        self.data.is_some()
+    pub(crate) fn terrain_metric(&self) -> Option<TerrainMetric> {
+        // Only the terrain file and its external chunks have been checked.
+        // Never retain a script, a live reader or data from another layer.
+        match (self.metric, self.data.as_deref()) {
+            (Metric::Blocks | Metric::Path, Some(data)) if data.reusable_terrain() => {}
+            (
+                Metric::InhabitedTime
+                | Metric::LastUpdate
+                | Metric::Timestamp
+                | Metric::DataVersion
+                | Metric::BlockEntities
+                | Metric::AverageHeight
+                | Metric::Blocks
+                | Metric::Path,
+                None,
+            ) => {}
+            _ => return None,
+        }
+        Some(TerrainMetric(self.metric, self.data.clone()))
     }
     pub fn hues(&self) -> Option<(f32, f32)> {
         self.hues
