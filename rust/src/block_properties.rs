@@ -1,9 +1,13 @@
 //! Patch named properties on the same vanilla block. Validate fields where
 //! the schema is known. Transitions between IDs need a compatible family.
 use super::block_change::{Family, Surface, family, surface};
-use super::{BlockChange, Tags, container_changes, doors, notes};
+use super::{
+    BlockChange, BlockPropertyError, PropertyProblem, Tags, container_changes, doors, notes,
+};
 use anyhow::{Result, bail, ensure};
 use fastnbt::Value;
+
+type Schema<'a> = &'a [(&'static str, &'a [&'static str])];
 
 const FLAG: &[&str] = &["true", "false"];
 // Metadata order. Only ordinary rails support the last four shapes.
@@ -134,7 +138,7 @@ impl PropertyEdit {
             change,
             BlockChange::Same | BlockChange::Material | BlockChange::Rail { .. }
         ) {
-            let schema: &[(&str, &[&str])] = match to {
+            let schema: Schema<'_> = match to {
                 "minecraft:rail" => &[("shape", &TRACKS), ("waterlogged", FLAG)],
                 "minecraft:powered_rail"
                 | "minecraft:activator_rail"
@@ -161,7 +165,7 @@ impl PropertyEdit {
                 // palettes kept the numeric era's decay flags.
                 let decay_flags =
                     edits.contains_key("decayable") || edits.contains_key("check_decay");
-                let schema: &[(&str, &[&str])] = if decay_flags {
+                let schema: Schema<'_> = if decay_flags {
                     &[("decayable", FLAG), ("check_decay", FLAG)]
                 } else {
                     &[
@@ -204,7 +208,7 @@ impl PropertyEdit {
             return Ok(Self::Literal);
         }
         const OUTLETS: &[&str] = &["down", "north", "south", "east", "west"];
-        let (kind, schema): (_, &[(&str, &[&str])]) = match to {
+        let (kind, schema): (_, Schema<'_>) = match to {
             "minecraft:repeater" => (
                 Self::Diode,
                 &[
@@ -336,15 +340,17 @@ impl PropertyEdit {
         Ok(kind)
     }
 
-    fn validate(to: &str, edits: &Tags, schema: &[(&str, &[&str])]) -> Result<()> {
+    fn validate(to: &str, edits: &Tags, schema: Schema<'_>) -> Result<()> {
         for (key, value) in edits {
             let Some((_, choices)) = schema.iter().find(|(name, _)| key == name) else {
-                bail!("unknown {to} property {key}");
+                let names = schema.iter().map(|&(name, _)| name).collect();
+                return Err(
+                    BlockPropertyError::new(to, key, PropertyProblem::Unknown(names)).into(),
+                );
             };
             ensure!(
                 value.as_str().is_some_and(|s| choices.contains(&s)),
-                "invalid {to} {key}, expected {}",
-                choices.join(" or ")
+                BlockPropertyError::new(to, key, PropertyProblem::Value(choices.to_vec()))
             );
         }
         Ok(())
@@ -354,7 +360,7 @@ impl PropertyEdit {
     // it while patching the base. The moving piston has its own NBT.
     fn mechanism(to: &str, edits: &Tags) -> Result<Option<Self>> {
         const CONNECTION: &[&str] = &["none", "side", "up"];
-        let (kind, schema): (_, &[(&str, &[&str])]) = match to {
+        let (kind, schema): (_, Schema<'_>) = match to {
             "minecraft:observer" => (Self::Control, &[("facing", DIRECTIONS), ("powered", FLAG)]),
             "minecraft:piston" | "minecraft:sticky_piston" => {
                 (Self::Simple, &[("facing", DIRECTIONS), ("extended", FLAG)])
@@ -407,7 +413,7 @@ impl PropertyEdit {
     fn attachments(to: &str, edits: &Tags) -> Result<Option<Self>> {
         // Vines have no lower face. Fire stores age in addition to
         // those same five faces. Lichen and sculk can also carry water.
-        const FACES: &[(&str, &[&str])] = &[
+        const FACES: Schema<'_> = &[
             ("north", FLAG),
             ("south", FLAG),
             ("east", FLAG),
@@ -416,7 +422,7 @@ impl PropertyEdit {
             ("down", FLAG),
             ("waterlogged", FLAG),
         ];
-        let (kind, schema): (_, &[(&str, &[&str])]) = match to {
+        let (kind, schema): (_, Schema<'_>) = match to {
             "minecraft:vine" => (Self::Vanilla, &FACES[..5]),
             "minecraft:fire" => (
                 Self::Vanilla,
@@ -476,7 +482,7 @@ impl PropertyEdit {
     // A material change already requires compatible vanilla blocks. A
     // same-name rule may refer to a mod with unrelated properties.
     fn controls(to: &str, edits: &Tags) -> Result<Option<Self>> {
-        let schema: &[(&str, &[&str])] = if to.ends_with("_button") || to == "minecraft:lever" {
+        let schema: Schema<'_> = if to.ends_with("_button") || to == "minecraft:lever" {
             &[
                 ("face", &["wall", "floor", "ceiling"]),
                 ("facing", HORIZONTAL),
@@ -513,7 +519,7 @@ impl PropertyEdit {
     }
 
     fn lighting(to: &str, edits: &Tags) -> Result<Option<Self>> {
-        let (kind, schema): (_, &[(&str, &[&str])]) = match surface(to) {
+        let (kind, schema): (_, Schema<'_>) = match surface(to) {
             Some(Surface::Candle) => (
                 Self::Candle,
                 &[
@@ -554,7 +560,7 @@ impl PropertyEdit {
     fn building(to: &str, edits: &Tags) -> Result<Option<Self>> {
         let mut kind = Self::Waterloggable;
         const HALF: &[&str] = &["bottom", "top"];
-        let schema: &[(&str, &[&str])] = if to.ends_with("_stairs") {
+        let schema: Schema<'_> = if to.ends_with("_stairs") {
             &[
                 ("facing", HORIZONTAL),
                 ("half", HALF),

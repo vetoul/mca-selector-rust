@@ -11,7 +11,9 @@ use std::cmp::Ordering;
 // even when a script or file path was pasted into the field position.
 fn suggested_field(name: &str, names: impl Iterator<Item = &'static str>) -> Option<&'static str> {
     if !(3..=32).contains(&name.len())
-        || !name.bytes().all(|c| c.is_ascii_alphabetic() || c == b'#')
+        || !name
+            .bytes()
+            .all(|c| c.is_ascii_alphabetic() || matches!(c, b'#' | b'_'))
     {
         return None;
     }
@@ -61,6 +63,33 @@ pub(super) fn assignment_hint(issue: &InvalidAssignment) -> String {
             .replace("{expected}", &expected.to_string()),
     };
     format!("{} {}   ·   {hint}", tr("Field"), issue.index + 1)
+}
+
+fn property_hint(problem: &mca_selector::changes::PropertyProblem, key: &str) -> String {
+    use mca_selector::changes::PropertyProblem;
+    match problem {
+        PropertyProblem::Unknown(names) => {
+            if let Some(name) = suggested_field(key, names.iter().copied()) {
+                tr("Did you mean {field}?").replace("{field}", name)
+            } else {
+                format!(
+                    "{}   ·   {}",
+                    tr("Choose a block property."),
+                    names.join(", ")
+                )
+            }
+        }
+        PropertyProblem::Value(values) => {
+            // These are literal SNBT strings in every locale, including
+            // booleans and numbers. Quote them so they can be pasted back.
+            format!(
+                "{}   ·   {key}   ·   '{}'",
+                tr("Choose a property value."),
+                values.join("', '")
+            )
+        }
+        PropertyProblem::NotString => tr("Put block property values in quotes.").to_owned(),
+    }
 }
 
 fn operator_hint(field: &FieldSpec) -> String {
@@ -243,6 +272,10 @@ pub(super) fn job_error(error: &anyhow::Error) -> String {
     }
     if let Some(DuplicateField(name)) = error.downcast_ref::<DuplicateField>() {
         let hint = tr("Use {field} only once.").replace("{field}", name);
+        return format!("{hint}\n{error:#}");
+    }
+    if let Some(issue) = error.downcast_ref::<mca_selector::changes::BlockPropertyError>() {
+        let hint = property_hint(&issue.problem, &issue.key);
         return format!("{hint}\n{error:#}");
     }
     if let Some(issue) = error.downcast_ref::<InvalidAssignment>() {

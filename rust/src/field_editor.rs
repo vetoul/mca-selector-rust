@@ -467,6 +467,15 @@ impl Studio {
                         self.edit(Field::ChangeValue);
                         self.highlight_assignment(issue.span.clone());
                         format!("{}\n{error:#}", error_details::assignment_hint(&issue))
+                    } else if let Some(issue) =
+                        error.downcast_ref::<mca_selector::changes::BlockPropertyError>()
+                    {
+                        let span = issue.span();
+                        self.edit(Field::ChangeValue);
+                        if let Some(span) = span {
+                            self.highlight_assignment(span);
+                        }
+                        error_details::job_error(&error)
                     } else {
                         self.edit(Field::ChangeValue);
                         format!(

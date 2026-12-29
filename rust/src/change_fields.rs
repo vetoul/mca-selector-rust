@@ -232,24 +232,40 @@ impl InvalidAssignment {
         }
     }
 
-    fn locate(input: &str, index: usize, clause: &str) -> Self {
+    fn locate(input: &str, index: usize, clause: &str, error: Option<&anyhow::Error>) -> Self {
         let (token, problem) = match clause.split_once('=') {
             None => (clause, Problem::Assignment),
             Some((key, value)) => {
                 let name = key.trim();
-                if name.eq_ignore_ascii_case("ReplaceBlocks")
+                let field = FIELDS
+                    .iter()
+                    .copied()
+                    .find(|f| f.name.eq_ignore_ascii_case(name));
+                if let Some(field) = field.filter(|f| f.name == "ReplaceBlocks")
                     && let Ok((_, raw)) = assignment(clause)
-                    && let Some(issue) = Self::delimiter(raw, true)
                 {
                     let start = input.substr_range(raw).expect("replacement slice").start;
-                    return Self {
-                        index,
-                        span: start + issue.span.start..start + issue.span.end,
-                        problem: issue.problem,
-                    };
+                    if let Some(issue) = Self::delimiter(raw, true) {
+                        return Self {
+                            index,
+                            span: start + issue.span.start..start + issue.span.end,
+                            problem: issue.problem,
+                        };
+                    }
+                    if let Some(issue) =
+                        error.and_then(|e| e.downcast_ref::<super::BlockPropertyError>())
+                        && let Some(range) = issue.command_span(raw)
+                    {
+                        let span = start + range.start..start + range.end;
+                        return Self {
+                            index,
+                            span,
+                            problem: Problem::Value(field),
+                        };
+                    }
                 }
-                match FIELDS.iter().find(|f| f.name.eq_ignore_ascii_case(name)) {
-                    Some(&field) => (value.trim(), Problem::Value(field)),
+                match field {
+                    Some(field) => (value.trim(), Problem::Value(field)),
                     None => (name, Problem::Name(name.to_owned())),
                 }
             }
@@ -270,7 +286,10 @@ impl InvalidAssignment {
 pub fn parse_for_editor(input: &str, force: bool) -> Result<Changes> {
     let mut location = None;
     Changes::parse_located(input, force, &mut location).map_err(|error| match location {
-        Some((index, clause)) => error.context(InvalidAssignment::locate(input, index, clause)),
+        Some((index, clause)) => {
+            let issue = InvalidAssignment::locate(input, index, clause, Some(&error));
+            error.context(issue)
+        }
         None => InvalidAssignment::split_error(input, error),
     })
 }
@@ -336,7 +355,7 @@ impl Row {
             .into_iter()
             .enumerate()
             .map(|(index, clause)| {
-                let locate = || InvalidAssignment::locate(input, index, clause);
+                let locate = || InvalidAssignment::locate(input, index, clause, None);
                 let (name, value) = assignment(clause).with_context(locate)?;
                 let field = *FIELDS
                     .iter()
@@ -363,7 +382,8 @@ impl Row {
             if let Some(&InvalidRow(i)) = error.downcast_ref::<InvalidRow>()
                 && let Some(clause) = split(input, ',')?.get(i)
             {
-                return Err(error.context(InvalidAssignment::locate(input, i, clause)));
+                let issue = InvalidAssignment::locate(input, i, clause, Some(&error));
+                return Err(error.context(issue));
             }
             return Err(error);
         }
@@ -423,6 +443,63 @@ impl Row {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn property_errors_select_only_the_failed_rule_in_each_editor() -> Result<()> {
+        use super::super::BlockPropertyError;
+        let prefix = r#"LastUpdate=8, rEpLaCeBlOcKs = "stone=chest;{id:\"chest\",Text:\"雪, fcaing, up, 3\",Items:[]}, oak_stairs={Name:\"oak_stairs\", \"Properties\":{half:'top', "#;
+        for (before, bad, after, good, message) in [
+            (
+                "",
+                "fcaing",
+                ":west",
+                "facing",
+                "unknown minecraft:oak_stairs property fcaing",
+            ),
+            (
+                "facing:",
+                r#"\"up\""#,
+                "",
+                "west",
+                "invalid minecraft:oak_stairs facing, expected north or south or east or west",
+            ),
+            (
+                "waterlogged:",
+                "3",
+                "",
+                "'false'",
+                "block properties must be strings",
+            ),
+        ] {
+            let head = format!("{prefix}{before}");
+            let tail = format!("{after}}}}}, sand=dirt\",InhabitedTime=17");
+            let source = format!("{head}{bad}{tail}");
+            let direct = Changes::parse(&source, false).err().expect("bad state");
+            assert_eq!(format!("{direct:#}"), message);
+            for error in [
+                parse_for_editor(&source, false).err().unwrap(),
+                Row::from_command(&source, false).unwrap_err(),
+            ] {
+                let issue = error.downcast_ref::<InvalidAssignment>().unwrap();
+                assert_eq!(issue.index, 1);
+                assert_eq!(issue.span.start, head.len());
+                assert_eq!(&source[issue.span.clone()], bad);
+                assert!(format!("{error:#}").ends_with(message));
+            }
+            let rows = Row::parse(&source)?;
+            let error = Row::command(&rows, false).unwrap_err();
+            let range = error
+                .downcast_ref::<BlockPropertyError>()
+                .unwrap()
+                .span()
+                .unwrap();
+            assert_eq!(&rows[1].value[range], bad.replace("\\\"", "\""));
+            let fixed = format!("{head}{good}{tail}");
+            parse_for_editor(&fixed, false)?;
+            Row::from_command(&fixed, false)?;
+        }
+        Ok(())
+    }
 
     #[test]
     fn combined_drafts_keep_quotes_and_report_the_original_utf8_span() -> Result<()> {

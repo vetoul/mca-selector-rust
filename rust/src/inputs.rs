@@ -751,6 +751,98 @@ mod tests {
     }
 
     #[gpui::test]
+    fn property_corrections_preserve_the_draft_and_other_replacements(cx: &mut TestAppContext) {
+        use super::super::{Action, field_editor::Edit, tr, ui_language};
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(temp.path().join("region")).unwrap();
+        let world = super::World::open(temp.path()).unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut s = Studio::empty(None, window, cx);
+            s.world = Some(Arc::new(world));
+            s.tools_open = true;
+            s
+        });
+        for locale in 0..crate::language::LANGUAGES.len() {
+            ui_language::set(locale);
+            for (before, bad, after, fix, label) in [
+                ("", "facign", ":north", "facing", "Did you mean {field}?"),
+                ("", "xyz", ":north", "facing", "Choose a block property."),
+                (
+                    "facing: ",
+                    r#"\"up\""#,
+                    "",
+                    "'west'",
+                    "Choose a property value.",
+                ),
+                (
+                    "waterlogged: ",
+                    "1",
+                    "",
+                    "'true'",
+                    "Put block property values in quotes.",
+                ),
+            ] {
+                let head = format!(
+                    r#"LastUpdate=1,ReplaceBlocks="stone=chest;{{id:chest,Label:\"雪, facign, up, 1\"}},oak_stairs={{Name:oak_stairs, Properties:{{half:top, {before}"#
+                );
+                let tail = format!("{after}}}}},glass=stone\",FixStatus=0");
+                let saved = format!("{head}{bad}{tail}");
+                let fixed = format!("{head}{fix}{tail}");
+                for command in [false, true] {
+                    view.update_in(cx, |s, win, cx| {
+                        s.tools.fields.clone_from(&saved);
+                        s.act(Action::Fields(Edit::Open), win, cx);
+                        if command {
+                            s.act(Action::Fields(Edit::Command), win, cx);
+                            s.act(Action::Fields(Edit::Update), win, cx);
+                        } else {
+                            s.act(Action::Fields(Edit::Use), win, cx);
+                        }
+                        assert!(s.error && !s.busy, "{}", s.status);
+                        assert_eq!(s.tools.fields, saved);
+                        let draft = s.changes.as_ref().unwrap();
+                        let edit = s.editing.as_ref().unwrap();
+                        let selected = edit.buffer.caret.range();
+                        if command {
+                            assert!(edit.field == Field::DraftCommand);
+                            assert_eq!(selected.start, head.len());
+                            assert_eq!(&draft.command().unwrap()[selected], bad);
+                        } else {
+                            assert!(edit.field == Field::ChangeValue);
+                            assert_eq!(&draft.value()[selected], bad.replace("\\\"", "\""));
+                        }
+                        let (hint, details) = s.status.split_once('\n').unwrap();
+                        assert!(
+                            hint.starts_with(&tr(label).replace("{field}", "facing")),
+                            "{}",
+                            s.status
+                        );
+                        if locale != 0 {
+                            assert_ne!(label, tr(label));
+                        }
+                        if bad.starts_with('\\') {
+                            assert!(hint.contains("'west'"));
+                        }
+                        assert!(details.contains("Field 2"));
+                    });
+                    cx.simulate_input(fix);
+                    view.update_in(cx, |s, win, cx| {
+                        if command {
+                            s.act(Action::Fields(Edit::Update), win, cx);
+                            assert!(!s.error, "{}", s.status);
+                        }
+                        assert_eq!(s.tools.fields, saved);
+                        s.act(Action::Fields(Edit::Use), win, cx);
+                        assert!(!s.error && s.changes.is_none(), "{}", s.status);
+                        assert_eq!(s.tools.fields, fixed);
+                    });
+                }
+            }
+        }
+        ui_language::set(0);
+    }
+
+    #[gpui::test]
     fn invalid_field_returns_to_its_page_and_accepts_a_correction(cx: &mut TestAppContext) {
         use super::super::{Action, field_editor::Edit, ui_language};
         let temp = tempfile::tempdir().unwrap();
@@ -878,6 +970,34 @@ mod tests {
                         }
                         studio.update(cx, |s, cx| s.act(Action::Fields(Edit::Cancel), win, cx));
                         ensure!(studio.read(cx).tools.fields == original);
+
+                        // A property mistake after several valid replacements
+                        // must scroll into view in the original, decoded row.
+                        let text = r#"LastUpdate=17,ReplaceBlocks="stone=dirt,glass=stone,oak_stairs={Name:oak_stairs, Properties:{half:top, facing:'up'}},blue_wool=sand""#;
+                        studio.update(cx, |s, cx| {
+                            s.tools.fields = text.into();
+                            s.act(Action::Fields(Edit::Open), win, cx);
+                            s.act(Action::Fields(Edit::Use), win, cx);
+                        });
+                        win.draw(cx).clear(cx);
+                        win.draw(cx).clear(cx);
+                        let s = studio.read(cx);
+                        let edit = s.editing.as_ref().unwrap();
+                        let draft = s.changes.as_ref().unwrap();
+                        let range = edit.buffer.caret.range();
+                        ensure!(s.tools.fields == text && &draft.value()[range.clone()] == "'up'");
+                        ensure!(s.status.starts_with(ui_language::tr("Choose a property value.")));
+                        let bounds = edit.geometry.bounds(range).unwrap();
+                        let panel = draft.scroll.bounds();
+                        ensure!(
+                            bounds.top() >= panel.top() && bounds.bottom() <= panel.bottom()
+                                && bounds.left() >= panel.left() && bounds.right() <= panel.right(),
+                            "hidden property value in {}: {bounds:?} in {panel:?}", lang.code
+                        );
+                        if let Some(dir) = &output {
+                            win.render_to_image()?.save(dir.join(format!("{}-property.png", lang.code)))?;
+                        }
+                        studio.update(cx, |s, cx| s.act(Action::Fields(Edit::Cancel), win, cx));
 
                         // The text editor lives further down the tools panel.
                         // Reveal a misspelled key on a later line without a click.

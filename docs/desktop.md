@@ -305,6 +305,8 @@ Choose **Edit command** or press **Ctrl+N** while viewing the rows to edit them 
 
 If a field name is unknown, **Edit fields** selects it in the text box. For example, if you enter `LastUdpate=7`, the status bar suggests `LastUpdate`. Type the corrected name to keep the value and surrounding fields. If a command repeats a field that can only appear once, **Use fields** opens the duplicate row for review.
 
+For `ReplaceBlocks` rules with known properties, **Use fields** and **Update fields** can select a misspelled property or an invalid value. In `oak_stairs={Name:oak_stairs, Properties:{facing:'up'}}` the editor selects `'up'`. Type `'west'` and check the draft again. The other rules stay in place. **Details** shows the original parser message.
+
 The editor also points to unmatched quotes and brackets. For example, in `ReplaceBlocks="stone={Name:'dirt']"` it selects the stray `]`. Type `}` and press **Enter** to check the command again. For a missing closing mark, check the caret position before typing, especially when several values share a line.
 
 Select one existing terrain chunk to see its coordinates and stored values for timestamps, compression, status, version, time counters and population or lighting flags. **Missing** means the tag is absent. **Use current** copies the value to your draft. For **Status**, this also enables **Exact name** to preserve the spelling on disk. Choose another stage with **Choose status**. Turn off **Exact name** to use each chunk’s usual spelling in a mixed-version selection. The editor checks that each affected chunk supports the chosen stage. **Exact name** bypasses that check for literal names such as `mod:phase`. An unsupported name may load as `empty` in Minecraft.

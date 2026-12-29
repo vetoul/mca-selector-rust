@@ -224,10 +224,17 @@ pub fn child<'a>(parent: &'a Value, key: &str) -> Result<Cow<'a, Value>> {
 
 pub(crate) fn parse(text: &str) -> Result<Value> {
     ensure!(text.len() <= 1024 * 1024, TagInputError::TooLarge);
+    // fastsnbt expects compact separators. Remove formatting whitespace
+    // during the existing depth check, leaving quotes and escapes intact.
+    // Never join adjacent tokens such as "1 2" or "north east".
+    let text = text.trim();
+    let mut compact = String::new();
+    let mut copied = 0;
+    let mut space = None;
     let mut quote = None;
     let mut escaped = false;
     let mut depth = 0i32;
-    for c in text.chars() {
+    for (i, c) in text.char_indices() {
         if escaped {
             escaped = false;
             continue;
@@ -238,7 +245,22 @@ pub(crate) fn parse(text: &str) -> Result<Value> {
             } else if c == q {
                 quote = None;
             }
-        } else if matches!(c, '"' | '\'') {
+            continue;
+        }
+        if c.is_ascii_whitespace() {
+            space.get_or_insert(i);
+            continue;
+        }
+        if let Some(start) = space.take() {
+            let before = text.as_bytes()[start - 1];
+            if matches!(before, b',' | b':' | b';' | b'[' | b'{')
+                || matches!(c, ',' | ':' | ']' | '}')
+            {
+                compact.push_str(&text[copied..start]);
+                copied = i;
+            }
+        }
+        if matches!(c, '"' | '\'') {
             quote = Some(c);
         } else if matches!(c, '[' | '{') {
             depth += 1;
@@ -248,7 +270,13 @@ pub(crate) fn parse(text: &str) -> Result<Value> {
         ensure!((0..=64).contains(&depth), TagInputError::Unbalanced);
     }
     ensure!(depth == 0 && quote.is_none(), TagInputError::Incomplete);
-    let v: Value = fastsnbt::from_str(text.trim()).context(TagInputError::Syntax)?;
+    let input = if copied == 0 {
+        text
+    } else {
+        compact.push_str(&text[copied..]);
+        &compact
+    };
+    let v: Value = fastsnbt::from_str(input).context(TagInputError::Syntax)?;
     validate(&v, 0)?;
     Ok(v)
 }
@@ -641,5 +669,33 @@ impl Document {
             before: before.map(AsRef::as_ref),
             after: after.map(AsRef::as_ref),
         })
+    }
+}
+
+#[cfg(test)]
+mod snbt_tests {
+    use super::*;
+
+    #[test]
+    fn formatted_snbt_keeps_string_contents_and_numeric_types() -> Result<()> {
+        let formatted = r#" {
+            'a b' : [ { k : "雪 , [ ] \" q", n : 1b }, { k: ' a: b ', n: 2b } ],
+            values : [I; -4, 5, 32 ], longs : [L; 1L, -9L ], bytes : [B; 0b, 1b ],
+            blank : { }, empty : [ ]
+        } "#;
+        let compact = r#"{'a b':[{k:"雪 , [ ] \" q",n:1b},{k:' a: b ',n:2b}],values:[I;-4,5,32],longs:[L;1L,-9L],bytes:[B;0b,1b],blank:{},empty:[]}"#;
+        assert_eq!(parse(formatted)?, parse(compact)?);
+        assert_eq!(parse("\t '  x  ' \r\n")?, Value::String("  x  ".into()));
+        for invalid in [
+            "[1 2]",
+            "{ x : north east }",
+            "{x:1 b}",
+            "1 .2",
+            "{ x : 1 y : 2 }",
+            "[1, 2b]",
+        ] {
+            assert!(parse(invalid).is_err(), "{invalid}");
+        }
+        Ok(())
     }
 }

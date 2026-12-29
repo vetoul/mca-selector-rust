@@ -19,7 +19,7 @@ from benchmark_import import java_runtime
 from benchmark_layer_edits import timed
 from validate_air import sample
 from validate_anvil import REGION, parse, records
-from validate_scripts import run
+from validate_scripts import canonical, run
 from validate_transfers import put
 from validate_versions import fixture, repeat_terrain
 from verify_optional import JAVA_SHA256
@@ -30,6 +30,14 @@ NAMES = ("minecraft:red_wool", "minecraft:blue_wool", "minecraft:white_wool",
 PATTERN = "minecraft:(red|blue)_wool=stone,'mod:lamp_[0-9]{1,2}'=glass"
 EXPECTED = ("minecraft:stone", "minecraft:stone", *NAMES[2:5],
             "minecraft:glass", "minecraft:glass", *NAMES[7:])
+FORMATTED = (
+    "red_wool={ Name : 'minecraft:chest', Properties : { facing : 'west', type : 'single', "
+    "waterlogged : 'false' } };{ id : 'minecraft:chest', Label : ' keep , : [ ] ', "
+    "Items : [ { Slot : 4b, id : 'minecraft:apple', Count : 3b } ], Flags : [I; 1, 2, -3 ] },"
+    "blue_wool={ Name : 'minecraft:oak_stairs', Properties : { facing : 'west', "
+    "half : 'top', shape : 'straight', waterlogged : 'true' } }"
+)
+FURNITURE = ("minecraft:chest", "minecraft:oak_stairs", *NAMES[2:])
 SLOTS = np.arange(4096, dtype=np.int64) % len(NAMES)
 
 
@@ -79,6 +87,34 @@ def verify(path, version, count, names):
             raise AssertionError((version, i, k, actual[k], expected[k], len(bad)))
 
 
+def verify_formatted(path):
+    """DataVersion 3465. Verify the full state and typed block entities independently."""
+    (_, _, raw), = records(path)
+    root = parse(raw)
+    palette = root["sections"][0]["block_states"]["palette"]
+    for name, properties in (
+        ("minecraft:chest", dict(facing="west", type="single", waterlogged="false")),
+        ("minecraft:oak_stairs", dict(facing="west", half="top", shape="straight", waterlogged="true")),
+    ):
+        states = [entry for entry in palette if entry.get("Name") == name]
+        assert len(states) == 1
+        expected = nbt.Compound({k: nbt.String(v) for k, v in properties.items()})
+        assert canonical(states[0]["Properties"]) == canonical(expected)
+    seen = set()
+    for block in root["block_entities"]:
+        x, y, z = map(int, (block["x"], block["y"], block["z"]))
+        assert 0 <= x < 16 and 32 <= y < 48 and 0 <= z < 16
+        index = ((y - 32) * 16 + z) * 16 + x
+        assert index not in seen
+        seen.add(index)
+        item = nbt.Compound(Slot=nbt.Byte(4), id=nbt.String("minecraft:apple"), Count=nbt.Byte(3))
+        expected = nbt.Compound(id=nbt.String("minecraft:chest"), Label=nbt.String(" keep , : [ ] "),
+                                x=nbt.Int(x), y=nbt.Int(y), z=nbt.Int(z),
+                                Flags=nbt.IntArray([1, 2, -3]), Items=nbt.List([item]))
+        assert canonical(block) == canonical(expected), (index, block)
+    assert seen == set(np.flatnonzero(SLOTS == 0))
+
+
 def execute(program, java, original, version, count, rule, expected):
     with TemporaryDirectory(prefix="mca-pattern-") as trial:
         source = Path(trial) / "input"
@@ -94,6 +130,8 @@ def execute(program, java, original, version, count, rule, expected):
         if not java:
             assert region.read_bytes() == original
         verify(destination / REGION, version, count, expected)
+        if rule == FORMATTED:
+            verify_formatted(destination / REGION)
         return elapsed, peak
 
 
@@ -109,6 +147,9 @@ def check_guards(cli):
             ("minecraft:(?!red).*_wool=glass", b"pattern"),
             ("minecraft:.*_wool=stone,minecraft:red_.*=gold_block", b"minecraft:red_wool"),
             ("minecraft:a)|(?:b=stone", b"pattern"),
+            ("red_wool=chest;{id:chest, Flags: [I; 1 2]}", b"SNBT"),
+            ("oak_stairs={Name:oak_stairs, Properties: { half: to p }}", b"SNBT"),
+            ("oak_stairs={Name:oak_stairs, Properties: { half: sideways }}", b"invalid minecraft:oak_stairs half"),
         ]):
             output = Path(trial) / f"rejected-{index}"
             result = subprocess.run([*cli, "-m", "change", "-w", source, "-o", output,
@@ -134,7 +175,7 @@ def check_guards(cli):
         assert [s["Y"] for s in sections] == [2, 4, 5]
         assert "block_states" not in sections[1]
         assert sections[2]["block_states"]["palette"][0]["Name"] == "minecraft:glass"
-        print("Three rejected edits, exact overrides, single-pass replacements and sparse air verified")
+        print("Six rejected edits, exact overrides, single-pass replacements and sparse air verified")
 
 
 def compare(programs, output, chunks):
@@ -182,6 +223,10 @@ def main():
         original = generate(version, 1)
         for name, program in programs.items():
             execute(program, name == "java", original, version, 1, PATTERN, EXPECTED)
+        if version == 3465:
+            for name, program in programs.items():
+                execute(program, name == "java", original, version, 1, FORMATTED, FURNITURE)
+                print(f"{name} verified 4,096 positions and 410 typed inventories with formatted SNBT")
         print(f"{version} matched all 4,096 positions in both outputs")
     if args.csv:
         if args.previous:

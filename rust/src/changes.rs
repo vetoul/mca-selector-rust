@@ -1,5 +1,5 @@
-pub use crate::blocks::NumericBlockError;
 use crate::blocks::{Affected, Outcome, Replacements, split};
+pub use crate::blocks::{BlockPropertyError, NumericBlockError, PropertyProblem};
 use crate::chunk_status;
 pub use crate::chunk_status::PendingGeneration;
 pub use crate::heights::UnknownHeightBlock;

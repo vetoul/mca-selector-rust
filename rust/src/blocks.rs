@@ -127,6 +127,9 @@ use block_change::BlockChange;
 #[path = "block_patterns.rs"]
 mod block_patterns;
 use block_patterns::{ChunkRules, Patterns};
+#[path = "block_property_error.rs"]
+mod property_error;
+pub use property_error::{BlockPropertyError, PropertyProblem};
 #[path = "block_properties.rs"]
 mod block_properties;
 use block_properties::PropertyEdit;
@@ -499,10 +502,15 @@ impl Replacements {
                 let to = id(name(&state).context("block state requires Name")?)?;
                 let props = properties(&state);
                 if let Some(v) = props {
-                    ensure!(
-                        matches!(v, Value::Compound(t) if t.values().all(|p| p.as_str().is_some())),
-                        "block properties must be strings"
-                    );
+                    let Value::Compound(values) = v else {
+                        bail!("block properties must be strings");
+                    };
+                    if let Some((key, _)) = values.iter().find(|(_, p)| p.as_str().is_none()) {
+                        let mut issue =
+                            BlockPropertyError::new(&to, key, PropertyProblem::NotString);
+                        issue.locate(text, parts[0]);
+                        return Err(issue.into());
+                    }
                 }
                 ensure!(
                     matches!(&state,Value::Compound(t) if t.keys().all(|k| matches!(k.as_str(),"Name"|"id"|"Properties"|"properties"))),
@@ -534,7 +542,12 @@ impl Replacements {
             });
             match id(from) {
                 Ok(block) => {
-                    let target = Target::resolve(&block, state)?;
+                    let target = Target::resolve(&block, state).map_err(|mut error| {
+                        if let Some(issue) = error.downcast_mut::<BlockPropertyError>() {
+                            issue.locate(text, parts[0]);
+                        }
+                        error
+                    })?;
                     ensure!(
                         rules.insert(block, target).is_none(),
                         "duplicate replacement rule"
