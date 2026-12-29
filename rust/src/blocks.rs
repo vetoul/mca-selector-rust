@@ -208,6 +208,22 @@ impl Target {
         self.state.tile.is_none() && !self.preserves_entity() && !self.settings_only()
     }
 
+    // These controls still require tick cleanup. Mount and signal edits
+    // within a vanilla family leave opacity, emission and heights alone.
+    fn keeps_terrain(&self) -> bool {
+        if self.state.tile.is_some() {
+            return false;
+        }
+        if matches!(self.edit, PropertyEdit::Control) || self.settings_only() {
+            return true;
+        }
+        // Material changes without explicit properties bypass patch parsing.
+        self.change == BlockChange::Material
+            && self.state.props.is_none()
+            && (self.state.name.ends_with("_button")
+                || self.state.name.ends_with("_pressure_plate"))
+    }
+
     fn settings_only(&self) -> bool {
         matches!(
             self.edit,
@@ -538,6 +554,7 @@ pub(crate) enum Outcome {
 struct Pending {
     settings_changed: bool,
     storage_changed: bool,
+    invalidate_terrain: bool,
     edges: crate::legacy::PlantEdges,
     tiles: Tiles,
     update_tiles: HashMap<(i32, usize), Variant>,
@@ -608,6 +625,7 @@ impl Pending {
         mask: [u64; 64],
         sites: Option<&mut Affected>,
     ) -> Result<()> {
+        self.invalidate_terrain = true;
         ensure!(
             self.affected.0.insert(y, mask).is_none(),
             "duplicate section Y"
@@ -1028,8 +1046,14 @@ impl ChunkRules<'_> {
         if !uniform && structure_mode.is_none() {
             states.unpack(&mut indices)?;
         }
+        let mut invalidate_terrain = work.invalidate_terrain;
         let mut resolve = |old: usize| -> Result<u16> {
             use block_palette::Entry;
+            // Only used entries take part. An unused palette entry must
+            // not force a relight, and a later section cannot undo one.
+            if !invalidate_terrain && let Some((rule, _)) = rules[old] {
+                invalidate_terrain = !rule.keeps_terrain();
+            }
             let entry = match rules[old] {
                 Some((rule, _))
                     if rule.change != BlockChange::Same || rule.state.props.is_some() =>
@@ -1104,6 +1128,7 @@ impl ChunkRules<'_> {
             return Ok(None);
         }
         work.settings_changed |= settings_changed;
+        work.invalidate_terrain = invalidate_terrain;
         ensure!(
             work.affected.0.insert(y, mask).is_none(),
             "duplicate section Y"
@@ -1262,7 +1287,9 @@ impl Replacements {
             };
             tiles.extend(work.new_tiles);
         }
-        sections::invalidate_blocks(t);
+        if work.invalidate_terrain {
+            sections::invalidate_blocks(t);
+        }
         Ok(Outcome::CheckHeights)
     }
 }

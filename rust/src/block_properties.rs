@@ -34,6 +34,7 @@ pub(super) enum PropertyEdit {
     Rail { edits_water: bool },
     Structure(super::structure_blocks::Mode),
     Diode,
+    Control,
     Simple,
     // A patch on the same block leaves light propagation, heightmap
     // membership, block entities and scheduled updates unchanged.
@@ -275,7 +276,7 @@ impl PropertyEdit {
             return Ok(None);
         }
         Self::validate(to, edits, schema)?;
-        Ok(Some(Self::Simple))
+        Ok(Some(Self::Control))
     }
 
     fn building(to: &str, edits: &Tags) -> Result<Option<Self>> {

@@ -154,3 +154,112 @@ fn only_still_active_controls_inherit_their_own_pending_checks() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn controls_keep_terrain_caches_while_releasing_active_signals() -> Result<()> {
+    for (from, to, fields) in [
+        ("oak_button", "stone_button", "powered:'false'"),
+        ("lever", "lever", "powered:'false'"),
+        ("tripwire", "tripwire", "powered:'false'"),
+        ("tripwire_hook", "tripwire_hook", "powered:'false'"),
+        (
+            "oak_pressure_plate",
+            "stone_pressure_plate",
+            "powered:'false'",
+        ),
+        (
+            "light_weighted_pressure_plate",
+            "heavy_weighted_pressure_plate",
+            "power:'0'",
+        ),
+    ] {
+        let id = format!("minecraft:{from}");
+        let props = if from.contains("_weighted_") {
+            nbt!({"power":"15"})
+        } else {
+            nbt!({"powered":"true"})
+        };
+        let Value::Compound(mut body) = nbt!({
+            "sections":[{"Y":0i8,"block_states":{"palette":[{"Name":id.clone(),"Properties":props}]},
+                "BlockLight":light(),"SkyLight":light()}],
+            "Heightmaps":maps(),"isLightOn":1i8,
+            "block_ticks":[{"x":0,"y":0,"z":0,"i":id,"t":12,"p":-1}]
+        }) else {
+            unreachable!()
+        };
+        let rules = Replacements::parse(&format!("{from}={{Name:{to},Properties:{{{fields}}}}}"))?;
+        assert!(rules.replace(
+            &mut body,
+            3465,
+            (0, 0),
+            false,
+            &mut Records::default(),
+            None
+        )?);
+        assert_eq!(body["block_ticks"], nbt!([]), "{from}");
+        assert_eq!(body["Heightmaps"], maps(), "{from}");
+        assert_eq!(body["isLightOn"], Value::Byte(1));
+        let Value::List(sections) = &body["sections"] else {
+            unreachable!()
+        };
+        for key in ["SkyLight", "BlockLight"] {
+            assert_eq!(super::super::get(&sections[0], key), Some(&light()));
+        }
+    }
+    Ok(())
+}
+
+fn light() -> Value {
+    Value::ByteArray(fastnbt::ByteArray::new(vec![7; 2048]))
+}
+
+fn maps() -> Value {
+    nbt!({"WORLD_SURFACE":fastnbt::LongArray::new(vec![0;37])})
+}
+
+#[test]
+fn a_used_terrain_rule_forces_relighting_in_either_section_order() -> Result<()> {
+    let rules = Replacements::parse("oak_button=stone_button,dirt=glowstone")?;
+    for first in [true, false] {
+        for used in [false, true] {
+            let mut indices = vec![0; 256];
+            indices[0] = i64::from(used);
+            let buttons = nbt!({"Y":0i8,"block_states":{"palette":[{"Name":"minecraft:oak_button"}]},
+                "BlockLight":light()});
+            let terrain = nbt!({"Y":1i8,"block_states":{"palette":[{"Name":"minecraft:air"},
+                {"Name":"minecraft:dirt"}],"data":fastnbt::LongArray::new(indices)},"SkyLight":light()});
+            let sections = if first {
+                vec![buttons, terrain]
+            } else {
+                vec![terrain, buttons]
+            };
+            let Value::Compound(mut body) = nbt!({
+                "sections":Value::List(sections),"isLightOn":1i8,"Heightmaps":maps()
+            }) else {
+                unreachable!()
+            };
+            assert!(rules.replace(
+                &mut body,
+                3465,
+                (0, 0),
+                false,
+                &mut Records::default(),
+                None
+            )?);
+            assert_eq!(body.contains_key("isLightOn"), !used);
+            assert_eq!(body.contains_key("Heightmaps"), !used);
+            let Value::List(sections) = &body["sections"] else {
+                unreachable!()
+            };
+            for section in sections {
+                assert_eq!(
+                    ["SkyLight", "BlockLight"]
+                        .iter()
+                        .any(|key| super::super::get(section, key).is_some()),
+                    !used
+                );
+            }
+        }
+    }
+    Ok(())
+}
