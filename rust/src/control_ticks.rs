@@ -1,4 +1,4 @@
-//! Preserve scheduled control updates and water ticks in waterlogged blocks.
+//! Preserve scheduled block updates and water ticks in waterlogged blocks.
 //! Index only positions with relevant saved ticks. Verify the actual
 //! source block before redirecting a tick, even for simultaneous swaps.
 use super::{NumericRules, Point, States, Tags, Target, get, name};
@@ -18,6 +18,7 @@ enum Kind {
     Repeater,
     Comparator,
     DetectorRail,
+    Leaves,
     Brushable,
     LightningRod,
 }
@@ -49,6 +50,7 @@ fn kind(id: &str) -> Option<Kind> {
         "comparator" | "powered_comparator" | "unpowered_comparator" => Some(Kind::Comparator),
         _ if brushable(id) => Some(Kind::Brushable),
         name if lightning_rod(name) => Some(Kind::LightningRod),
+        _ if id.ends_with("_leaves") => Some(Kind::Leaves),
         _ if id.ends_with("_button") => Some(Kind::Button),
         _ if id.ends_with("_weighted_pressure_plate") => Some(Kind::Weighted),
         _ if id.ends_with("_pressure_plate") => Some(Kind::Plate),
@@ -86,6 +88,7 @@ pub(super) fn needs_index(from: &str, to: &Target) -> bool {
                         | Kind::Repeater
                         | Kind::Comparator
                         | Kind::DetectorRail
+                        | Kind::Leaves
                 )
             ))
 }
@@ -272,7 +275,9 @@ impl ControlTicks {
                     change.keep_water = waterlogged(props) && carries_water(rule);
                     if compatible(from, &rule.state.name)
                         && (rule.inherits_placement()
-                            || matches!(rule.edit, super::PropertyEdit::Diode)
+                            // Both persistent and natural leaves can be waiting
+                            // for a distance update, independently of any water.
+                            || matches!(rule.edit, super::PropertyEdit::Diode | super::PropertyEdit::Leaves { .. })
                             || stays_active(from, props, rule))
                     {
                         change.block = Some(Change::Named {

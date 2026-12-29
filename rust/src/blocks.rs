@@ -217,6 +217,19 @@ impl Target {
         if matches!(self.edit, PropertyEdit::Control) || self.settings_only() {
             return true;
         }
+        // Distance and persistence do not affect the same leaf's opacity or
+        // height. Changing its water can change MOTION_BLOCKING_NO_LEAVES.
+        if self.change == BlockChange::Same
+            && matches!(
+                self.edit,
+                PropertyEdit::Leaves {
+                    edits_water: false,
+                    ..
+                }
+            )
+        {
+            return true;
+        }
         // Material changes without explicit properties bypass patch parsing.
         self.change == BlockChange::Material
             && self.state.props.is_none()

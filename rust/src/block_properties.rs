@@ -31,7 +31,13 @@ pub(super) enum PropertyEdit {
     Door(doors::Patch),
     Note(notes::Patch),
     BedOccupancy,
-    Rail { edits_water: bool },
+    Rail {
+        edits_water: bool,
+    },
+    Leaves {
+        decay_flags: bool,
+        edits_water: bool,
+    },
     Structure(super::structure_blocks::Mode),
     Diode,
     Control,
@@ -40,7 +46,9 @@ pub(super) enum PropertyEdit {
     // membership, block entities and scheduled updates unchanged.
     Storage,
     Waterloggable,
-    WallSides { boolean: bool },
+    WallSides {
+        boolean: bool,
+    },
     Campfire,
     Chest,
 }
@@ -90,6 +98,26 @@ impl PropertyEdit {
             }
         }
         if matches!(change, BlockChange::Same | BlockChange::Material) {
+            if to.ends_with("_leaves") && crate::heights::known_block(to) {
+                // The two schemas are mutually exclusive. Early flattened
+                // palettes kept the numeric era's decay flags.
+                let decay_flags =
+                    edits.contains_key("decayable") || edits.contains_key("check_decay");
+                let schema: &[(&str, &[&str])] = if decay_flags {
+                    &[("decayable", FLAG), ("check_decay", FLAG)]
+                } else {
+                    &[
+                        ("distance", &["1", "2", "3", "4", "5", "6", "7"]),
+                        ("persistent", FLAG),
+                        ("waterlogged", FLAG),
+                    ]
+                };
+                Self::validate(to, edits, schema)?;
+                return Ok(Self::Leaves {
+                    decay_flags,
+                    edits_water: edits.contains_key("waterlogged"),
+                });
+            }
             if let Some(edit) = Self::controls(to, edits)? {
                 return Ok(edit);
             }
@@ -367,6 +395,25 @@ impl PropertyEdit {
                 "rail waterlogging requires DataVersion 2681 or later, got {version}"
             );
         }
+        if let Self::Leaves {
+            decay_flags,
+            edits_water,
+        } = self
+        {
+            ensure!(
+                version == 0 || decay_flags == (version < 1497),
+                "leaf properties at DataVersion {version} require {}",
+                if version < 1497 {
+                    "decayable or check_decay"
+                } else {
+                    "persistent or distance"
+                }
+            );
+            ensure!(
+                !edits_water || version == 0 || version >= 3082,
+                "leaf waterlogging requires DataVersion 3082 or later, got {version}"
+            );
+        }
         if let Self::WallSides { boolean } = self {
             ensure!(
                 version == 0 || boolean == (version < 2503),
@@ -432,6 +479,7 @@ impl PropertyEdit {
                 | Self::WallSides { .. }
                 | Self::Campfire
                 | Self::Rail { .. }
+                | Self::Leaves { .. }
         )
     }
 
@@ -455,6 +503,10 @@ mod control_tests;
 #[cfg(test)]
 #[path = "rail_properties_tests.rs"]
 mod rail_tests;
+
+#[cfg(test)]
+#[path = "leaf_properties_tests.rs"]
+mod leaf_tests;
 
 #[cfg(test)]
 #[path = "building_properties_tests.rs"]

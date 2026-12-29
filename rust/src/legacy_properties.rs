@@ -200,7 +200,9 @@ pub(super) fn resolve(
             (170 | 202 | 216, "axis") => (15, index(&AXES, value)? << 2),
             (155, "axis") if matches!(meta, 2 | 3 | 4 | 6 | 10) => (15, 2 + index(&AXES, value)?),
             (90, "axis") => (15, 1 + index(&["x", "z"], value)?),
-            (18 | 161, "persistent") => (4, flag(value)? << 2),
+            (18 | 161, "persistent") if !props.contains_key("decayable") => (4, flag(value)? << 2),
+            (18 | 161, "decayable") => (4, (1 - flag(value)?) << 2),
+            (18 | 161, "check_decay") => (8, flag(value)? << 3),
             (23 | 29 | 33 | 34 | 137 | 158 | 198 | 210 | 211 | 218..=234, "facing") => {
                 (7, index(&FACES, value)?)
             }
@@ -336,6 +338,17 @@ mod tests {
                 0,
             ),
             ("leaves", "leaves", "persistent:'true'", 18, 18, 4, 4),
+            ("leaves", "leaves", "decayable:'true'", 18, 18, 4, 0),
+            ("leaves2", "leaves2", "check_decay:'true'", 161, 161, 8, 8),
+            (
+                "leaves",
+                "leaves",
+                "decayable:'false',check_decay:'false'",
+                18,
+                18,
+                12,
+                4,
+            ),
             ("lever", "lever", "powered:'true'", 69, 69, 8, 8),
             ("jukebox", "jukebox", "has_record:'false'", 84, 84, 1, 0),
             (

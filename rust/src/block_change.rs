@@ -262,7 +262,6 @@ impl BlockChange {
                 "_wall",
                 "_pane",
                 "_bars",
-                "_leaves",
                 "_glazed_terracotta",
             ]
             .iter()

@@ -2407,6 +2407,61 @@ fn door_material_keeps_both_halves_without_inheriting_unrelated_records() -> Res
 }
 
 #[test]
+fn incompatible_leaf_properties_leave_the_source_intact_and_no_output() -> Result<()> {
+    for (version, fields, message) in [
+        (
+            1343,
+            "distance:'3'",
+            "numeric blocks cannot store these properties",
+        ),
+        (
+            1343,
+            "decayable:'false',persistent:'false'",
+            "unknown minecraft:birch_leaves property persistent",
+        ),
+        (
+            1496,
+            "persistent:'true'",
+            "DataVersion 1496 require decayable or check_decay",
+        ),
+        (
+            1497,
+            "check_decay:'true'",
+            "DataVersion 1497 require persistent or distance",
+        ),
+        (
+            3081,
+            "waterlogged:'true'",
+            "waterlogging requires DataVersion 3082 or later, got 3081",
+        ),
+    ] {
+        let tmp = tempfile::tempdir()?;
+        let src = tmp.path().join("source");
+        let dst = tmp.path().join("result");
+        let root = match version {
+            1343 => nbt!({"DataVersion":1343,"Level":{"xPos":-1,"zPos":0,"Sections":[{
+                "Y":0i8,"Blocks":fastnbt::ByteArray::new(vec![18;4096]),
+                "Data":fastnbt::ByteArray::new(vec![0;2048])}]}}),
+            1496 | 1497 => nbt!({"DataVersion":version,"Level":{"xPos":-1,"zPos":0,"Sections":[{
+                "Y":0i8,"Palette":[{"Name":"minecraft:oak_leaves"}],
+                "BlockStates":LongArray::new(vec![0;256])}]}}),
+            _ => nbt!({"DataVersion":version,"xPos":-1,"zPos":0,"yPos":-4,"sections":[{
+                "Y":0i8,"block_states":{"palette":[{"Name":"minecraft:oak_leaves"}]}}]}),
+        };
+        store(&src, "region", root)?;
+        let path = src.join("region/r.-1.0.mca");
+        let before = fs::read(&path)?;
+        let rule =
+            format!(r#"ReplaceBlocks="oak_leaves={{Name:birch_leaves,Properties:{{{fields}}}}}""#);
+        let error = edit(&src, &dst, &rule).unwrap_err();
+        assert!(format!("{error:#}").contains(message), "{error:#}");
+        assert!(!dst.exists());
+        assert_eq!(fs::read(path)?, before);
+    }
+    Ok(())
+}
+
+#[test]
 fn named_materials_keep_distinct_placements_and_respect_explicit_states() -> Result<()> {
     let temp = tempfile::tempdir()?;
     for modern in [false, true] {
@@ -2479,7 +2534,10 @@ fn named_materials_keep_distinct_placements_and_respect_explicit_states() -> Res
                 nbt!({"Name":"minecraft:oak_fence"})
             },
             state("minecraft:acacia_leaves", leaves),
-            state("minecraft:dark_oak_leaves", nbt!({"persistent":"false"})),
+            state(
+                "minecraft:dark_oak_leaves",
+                nbt!({"persistent":"false","distance":"5","waterlogged":"true"}),
+            ),
             state("minecraft:anvil", facing.clone()),
             state("minecraft:black_glazed_terracotta", facing),
         ];

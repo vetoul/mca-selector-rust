@@ -26,13 +26,50 @@ import net.minecraft.world.level.material.Fluids;
 import net.minecraft.world.level.storage.LevelStorageSource;
 
 import static net.minecraft.world.level.block.state.properties.BlockStateProperties.ATTACH_FACE;
+import static net.minecraft.world.level.block.state.properties.BlockStateProperties.DISTANCE;
 import static net.minecraft.world.level.block.state.properties.BlockStateProperties.HORIZONTAL_FACING;
 import static net.minecraft.world.level.block.state.properties.BlockStateProperties.LIT;
+import static net.minecraft.world.level.block.state.properties.BlockStateProperties.PERSISTENT;
 import static net.minecraft.world.level.block.state.properties.BlockStateProperties.POWERED;
 
 /** Run only through validate_control_ticks.py in a fresh temporary directory. */
 public final class ControlTickCheck {
     private static final BlockPos FENCE = new BlockPos(8, 80, 11);
+
+    private static final BlockPos LEAF = new BlockPos(3, 80, 11);
+
+    private static void installLeaf(ServerLevel level) {
+        level.setBlockAndUpdate(LEAF, Blocks.OAK_LEAVES.defaultBlockState()
+                .setValue(DISTANCE, 4).setValue(PERSISTENT, true));
+        var leaves = (SimpleWaterloggedBlock) Blocks.OAK_LEAVES;
+        if (!leaves.placeLiquid(level, LEAF, level.getBlockState(LEAF), Fluids.WATER.getSource())) {
+            throw new AssertionError("Could not fill the leaf");
+        }
+        // Save before the new neighbor can change the distance to one.
+        level.setBlockAndUpdate(LEAF.west(), Blocks.OAK_LOG.defaultBlockState());
+        if (!level.getBlockTicks().hasScheduledTick(LEAF, Blocks.OAK_LEAVES)
+                || !level.getFluidTicks().hasScheduledTick(LEAF, Fluids.WATER)) {
+            throw new AssertionError("Expected independent leaf and water updates");
+        }
+    }
+
+    private static void checkLeaf(ServerLevel level, boolean edited, long elapsed) {
+        var state = level.getBlockState(LEAF);
+        var block = edited ? Blocks.BIRCH_LEAVES : Blocks.OAK_LEAVES;
+        boolean pending = level.getBlockTicks().hasScheduledTick(LEAF, block);
+        boolean water = level.getFluidTicks().hasScheduledTick(LEAF, Fluids.WATER);
+        // A one-tick update can wait for the chunk to become active on load.
+        // It must run before the independent fluid tick. Unlike a fence,
+        // a full leaf block keeps the water contained.
+        if (!state.is(block) || state.getValue(PERSISTENT) == edited
+                || (elapsed == 0 && !pending) || (elapsed >= 5 && pending)
+                || state.getValue(DISTANCE) != (pending ? 4 : 1)
+                || water != (elapsed < 5) || !state.getFluidState().isSourceOfType(Fluids.WATER)
+                || !level.getFluidState(LEAF.below()).isEmpty()) {
+            throw new AssertionError("Leaf at tick " + elapsed + ": " + state
+                    + ", pending=" + pending + ", water=" + water);
+        }
+    }
 
     private static void fillFence(ServerLevel level) {
         level.setBlockAndUpdate(FENCE, Blocks.OAK_FENCE.defaultBlockState());
@@ -198,8 +235,11 @@ public final class ControlTickCheck {
             if (elapsed < 12) return;
             fillFence(level);
             checkWater(level, false, 0);
+            installLeaf(level);
+            checkLeaf(level, false, 0);
         } else {
             checkWater(level, mode.equals("edited"), elapsed);
+            checkLeaf(level, mode.equals("edited"), elapsed);
             for (int i = 0; i < circuits.length; i++) {
                 circuits[i].check(level, mode.equals("edited"), elapsed,
                         elapsed < delays[i], elapsed < delays[i] + 4);

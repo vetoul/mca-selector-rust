@@ -22,10 +22,12 @@ SITE_CHUNKS = (-1, 0, 32)
 EDITS = {
     "explicit": ("stone_button={Name:oak_button,Properties:{face:wall,facing:east,powered:'true'}},"
                  "oak_button={Name:stone_button,Properties:{face:wall,facing:west,powered:'true'}},"
+                 "oak_leaves={Name:birch_leaves,Properties:{persistent:'false',distance:'4',waterlogged:'true'}},"
                  "oak_fence={Name:spruce_fence,Properties:{waterlogged:'true',"
                  "north:'false',south:'false',east:'false',west:'false'}}"),
     "partial": ("stone_button={Name:oak_button,Properties:{facing:east}},"
                 "oak_button={Name:stone_button,Properties:{facing:west}},"
+                "oak_leaves={Name:birch_leaves,Properties:{persistent:'false'}},"
                 "oak_fence={Name:spruce_fence,Properties:{north:'false'}}"),
 }
 
@@ -78,26 +80,29 @@ def pending_updates(path):
     chunk = parse(raw)
     ticks = chunk["block_ticks"]
     result = {(int(t["x"]), int(t["y"]), int(t["z"])): t for t in ticks}
-    assert len(result) == len(ticks) == 3, (path, list(result))
-    return [result[x, 80, 3] for x in (3, 8, 13)], chunk["fluid_ticks"]
+    assert len(result) == len(ticks) == 4, (path, list(result))
+    ordered = [result[x, 80, 3] for x in (3, 8, 13)] + [result[3, 80, 11]]
+    return ordered, chunk["fluid_ticks"]
 
 
 def check(exe, command, root):
     capture = simulate(command, root / "capture", "capture")
     original = capture.read_bytes()
     ticks, water = pending_updates(capture)
-    flow, = water
-    assert (flow["i"], flow["x"], flow["y"], flow["z"], flow["t"]) == ("minecraft:water", 8, 80, 11, 5)
+    assert sorted((t["i"], t["x"], t["y"], t["z"], t["t"]) for t in water) == [
+        ("minecraft:water", x, 80, 11, 5) for x in (3, 8)]
     assert [t["i"] for t in ticks] == ["minecraft:stone_button", "minecraft:oak_button",
-                                      "minecraft:polished_blackstone_button"]
-    delays = [int(t["t"]) for t in ticks]
+                                      "minecraft:polished_blackstone_button", "minecraft:oak_leaves"]
+    assert ticks[3]["t"] == 1
+    delays = [int(t["t"]) for t in ticks[:3]]
     assert delays == [13, 23, 13], delays
     simulate(command, root / "original", "original", capture, delays)
 
     src = root / "source"
     (src / REGION).parent.mkdir(parents=True)
     shutil.copyfile(capture, src / REGION)
-    # Only the two swapped block IDs should change in the saved queue.
+    # Only the swapped button IDs and the new leaf ID should change in the saved queue.
+    ticks[3]["i"] = n.String("minecraft:birch_leaves")
     ticks[0]["i"], ticks[1]["i"] = ticks[1]["i"], ticks[0]["i"]
     for label, edits in EDITS.items():
         dst = root / label
@@ -109,8 +114,8 @@ def check(exe, command, root):
         assert list(records(dst / REGION))[1:] == list(records(capture))[1:]
         simulate(command, root / f"replay-{label}", "edited", dst / REGION, delays)
     print(f"Minecraft 26.4.1 released all three buttons at {delays} ticks before and after editing, "
-          "with lamps switching off four ticks later. Water flowed on tick 5 in the original, "
-          "explicit and partial button and fence edits.")
+          "with lamps switching off four ticks later. Leaf distance changed from 4 to 1 before "
+          "the water updates on tick 5. Only the fence let water through in all three copies.")
 
 
 def world_records(world):

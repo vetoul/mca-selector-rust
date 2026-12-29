@@ -258,9 +258,12 @@ def scheduled_controls(version, entries, mapping):
     # The tick names in a 1.12.2 world predate the oak prefix.
     ticks = n.List[n.Compound]()
     for (x, y, z), name, props, meta in entries:
-        if not name.endswith(("_button", "_pressure_plate", "lightning_rod", "detector_rail")):
+        # Even persistent leaves can be waiting for a distance update.
+        if version != 1343 and name.endswith("_leaves"):
+            on = True
+        elif not name.endswith(("_button", "_pressure_plate", "lightning_rod", "detector_rail")):
             continue
-        if version == 1343:
+        elif version == 1343:
             on = meta & 8 if name.endswith(("_button", "detector_rail")) else meta
         else:
             on = props.get("powered") == "true" or int(props.get("power", 0))
@@ -751,7 +754,7 @@ def verify_doors(exe, root, version, entries, original):
 
 
 def verify_water_edits(exe, root, version, entries, original):
-    """Edit both wet and dry stairs without adding, moving or retiming water updates."""
+    """Check water and leaf updates independently on partial state changes."""
     stairs = dict(half="top", shape="straight", facing="east")
     edits = {
         "oak_stairs": ("spruce_stairs", dict(stairs, waterlogged="true")),
@@ -759,7 +762,11 @@ def verify_water_edits(exe, root, version, entries, original):
         "jungle_stairs": ("oak_slab", dict(type="top", waterlogged="true")),
         "acacia_stairs": ("oak_stairs", dict(stairs, waterlogged="false")),
         "spruce_stairs": ("spruce_stairs", stairs),
+        "oak_leaves": ("birch_leaves", dict(persistent="false")),
+        "spruce_leaves": ("spruce_leaves", dict(distance="2")),
     }
+    if version >= 3465:
+        edits["jungle_leaves"] = ("oak_leaves", dict(waterlogged="false"))
     rules = []
     for source, (name, props) in edits.items():
         attrs = ",".join(f"{k}:'{v}'" for k, v in props.items())
@@ -783,22 +790,24 @@ def verify_water_edits(exe, root, version, entries, original):
         block = "minecraft:" + name
         # The spruce patch changes placement without specifying water.
         # The jungle rule crosses families and supplies a literal slab.
-        if name.endswith("_stairs"):
+        if name.endswith(("_stairs", "_leaves")):
             attrs = props | attrs
         expected = dict(id=block, properties=attrs) if version >= 5141 else dict(Name=block, Properties=attrs)
         assert actual == expected, (version, pos, actual, expected)
         checked += 1
-        if props["waterlogged"] == "true":
+        if props.get("waterlogged") == "true":
             if attrs.get("waterlogged") == "true":
                 kept += 1
             else:
                 removed.add(pos)
-    assert (checked, kept, len(removed)) == (40, 16, 4)
+    expected_counts = (124, 44, 18) if version >= 3465 else (68, 16, 4)
+    assert (checked, kept, len(removed)) == expected_counts
     water = body["LiquidTicks" if version < 2800 else "fluid_ticks"]
     wanted = n.List[n.Compound]([t for t in scheduled_water(entries) if (t["x"], t["y"], t["z"]) not in removed])
     assert canonical(water) == canonical(wanted), (version, "explicit water", len(water), len(wanted))
     ticks = body["TileTicks" if version < 2800 else "block_ticks"]
-    assert canonical(ticks) == canonical(scheduled_controls(version, entries, {}))
+    mapping = {old: new for old, (new, _) in edits.items()}
+    assert canonical(ticks) == canonical(scheduled_controls(version, entries, mapping))
     print(f"DataVersion {version} explicit edits at {checked} positions kept {kept} and cleared {len(removed)} water ticks")
 
 
