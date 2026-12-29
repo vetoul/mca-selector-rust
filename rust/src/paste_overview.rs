@@ -1,8 +1,14 @@
-//! Batch scattered paste markers at overview zoom. Dense rectangular
-//! selections already collapse to a handful of quads in overview_runs.
+//! Batch scattered paste markers at overview zoom. Keep source geometry
+//! independent of pixel snapping, tint and GPU image reuse.
 use super::{RenderImage, Window, quad, rect};
 use image::RgbaImage;
 use std::sync::Arc;
+
+#[derive(Default)]
+pub(super) struct Overview {
+    pub(super) columns: super::paste_runs::Columns,
+    pub(super) markers: Markers,
+}
 
 // Two 2 MiB lists plus a single 16 MiB BGRA frame at most. Flush in
 // batches even if the user selects millions of isolated regions.
@@ -21,13 +27,13 @@ fn snap(x: f32, dpi: f32) -> i32 {
 type Marker = [i32; 4];
 
 #[derive(Default)]
-pub(super) struct Overview {
+pub(super) struct Markers {
     pending: Vec<Marker>,
     previous: Vec<Marker>,
     cached: Option<(u32, Arc<RenderImage>)>,
 }
 
-impl Overview {
+impl Markers {
     pub(super) fn push(&mut self, win: &mut Window, [x, y, w, h]: [f32; 4], color: u32) {
         if self.pending.len() == MAX_MARKERS {
             self.flush(win, color);
@@ -181,7 +187,7 @@ mod tests {
 
     #[test]
     fn reuse_requires_the_same_snapped_shape_and_color() {
-        let mut batch = Overview::default();
+        let mut batch = Markers::default();
         let color = 0xffb537ac;
         for i in 0..MIN_MARKERS as i32 {
             let (x, y) = ((i % 64) * 4, (i / 64) * 4);

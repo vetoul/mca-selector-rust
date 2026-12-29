@@ -696,6 +696,21 @@ With an empty row and column between regions, the same test compares a cached ma
 
 Run `cargo test --release --locked --bin mca-selector drag_large_placement -- --ignored --nocapture` on Windows. Set `MCA_SELECTOR_DRAG_FRAMES` to a new directory to capture each zoom level.
 
+### Repeated placement drags
+
+Reusing vertical runs of copied regions reduced median draw time **53–79% on dense overviews** and **13–30% on scattered overviews** against `e4fb94d`. The cache retains up to 1.5 MiB of spans, clips them to each frame and streams overflow. Returning to detail zoom releases it.
+
+| Layout | Pixels per chunk | Before (ms) | With cache (ms) |
+|---|---:|---:|---:|
+| Dense | 0.0625 | 1.269 | 0.269 |
+| Dense | 0.125 | 0.660 | 0.308 |
+| Scattered | 0.03125 | 2.751 | 1.933 |
+| Scattered | 0.0625 | 3.529 | 3.024 |
+| Scattered | 0.071 | 3.384 | 2.945 |
+| Detail, cache disabled | 0.5 | 0.871 | 0.829 |
+
+These are medians of 12 paired runs of the Windows test above, alternating which build went first on the same four logical processors. Each run timed 13 draws per layout after two warmups. All five overview rows improved in every pair. Detail improved in seven pairs. All six final PNGs matched byte for byte. Compare within this run because absolute timings varied between sessions. Drawing excludes GPU readback and monitor presentation.
+
 ## Zooming and recoloring after preview 18
 
 On the same Windows PC, the first jump to full detail on a 2,166,784-chunk terrain map took a median **52 ms**, down from **89 ms** in preview 18. Changing the activity range over 24 visible regions went from 52 ms to 25 ms. The app can now stop obsolete reads within a region, start the new resolution while old jobs finish and reuse up to 1 MiB of raw overlay values.

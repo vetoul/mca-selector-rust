@@ -321,6 +321,8 @@ pub use brush::Stroke;
 
 #[path = "paste_overview.rs"]
 mod paste_overview;
+#[path = "paste_runs.rs"]
+mod paste_runs;
 
 #[path = "selection_images.rs"]
 mod selection_images;
@@ -391,34 +393,6 @@ fn spans(mask: Mask, mut visit: impl FnMut(u32, u32, u32)) {
         }
     }
 }
-/// Merge touching region markers into rectangular runs at overview zoom.
-/// Region keys are ordered by X then Z. Only extend across a column edge
-/// when its visible vertical extent matches, so holes stay transparent.
-fn overview_runs(regions: impl Iterator<Item = Region>, mut paint: impl FnMut([i32; 4])) {
-    let mut regions = regions.peekable();
-    let mut run: Option<[i32; 4]> = None;
-    while let Some(Region(x, top)) = regions.next() {
-        let mut bottom = top;
-        while regions.next_if_eq(&Region(x, bottom + 1)).is_some() {
-            bottom += 1;
-        }
-        if let Some([_, start, right, end]) = &mut run
-            && *right + 1 == x
-            && *start == top
-            && *end == bottom
-        {
-            *right = x;
-            continue;
-        }
-        if let Some(done) = run.replace([x, top, x, bottom]) {
-            paint(done);
-        }
-    }
-    if let Some(done) = run {
-        paint(done);
-    }
-}
-
 impl Scene {
     pub fn paint(self, b: Bounds<Pixels>, win: &mut Window) {
         let sampling = if self.smooth {
@@ -548,30 +522,34 @@ impl Scene {
             masks.paste = Default::default();
         }
         if let Some((chunks, (dx, dz))) = self.paste {
-            let [lo, top, hi, bottom] = cam.source_bounds((dx, dz));
-            let visible = chunks
-                .regions
-                .range(Region(lo, i32::MIN)..=Region(hi, i32::MAX))
-                .filter(|(r, _)| (top..=bottom).contains(&r.1));
+            let bounds = cam.source_bounds((dx, dz));
             if s < TERRAIN_SCALE as f32 {
                 // The old individual squares overlapped below three pixels
                 // per region. Apply the minimum size to the outside edges.
                 let pad = (3. - edge).max(0.) / 2.;
-                overview_runs(visible.map(|(&r, _)| r), |[a, b, c, d]| {
+                #[cfg(all(windows, test))]
+                let reference = masks.reference_paste;
+                let paste_overview::Overview { columns, markers } = &mut masks.paste;
+                columns.paint(&chunks, bounds, |[a, b, c, d]| {
                     let (x, y) = pos(a * 32 + dx, b * 32 + dz);
                     let w = (c - a + 1) as f32 * edge;
                     let h = (d - b + 1) as f32 * edge;
                     let area = [x - pad, y - pad, w + 2. * pad, h + 2. * pad];
                     #[cfg(all(windows, test))]
-                    if masks.reference_paste {
+                    if reference {
                         let [x, y, w, h] = area;
                         quad(win, x, y, w, h, colors.paste);
                         return;
                     }
-                    masks.paste.push(win, area, colors.paste);
+                    markers.push(win, area, colors.paste);
                 });
-                masks.paste.flush(win, colors.paste);
+                markers.flush(win, colors.paste);
             } else {
+                let [lo, top, hi, bottom] = bounds;
+                let visible = chunks
+                    .regions
+                    .range(Region(lo, top)..=Region(hi, bottom))
+                    .filter(|(r, _)| (top..=bottom).contains(&r.1));
                 for (&r, mask) in visible {
                     let (x, y) = pos(r.0 * 32 + dx, r.1 * 32 + dz);
                     if *mask == Mask::FULL {
@@ -853,27 +831,6 @@ mod tests {
                 camera.region_bounds()
             );
         }
-    }
-
-    #[test]
-    fn overview_coalesces_rectangles_without_filling_holes() {
-        use std::collections::BTreeSet;
-        let square = (-128..128).flat_map(|x| (-128..128).map(move |z| Region(x, z)));
-        let mut rectangles = Vec::new();
-        overview_runs(square.clone(), |rect| rectangles.push(rect));
-        assert_eq!(rectangles, [[-128, -128, 127, 127]]);
-        let sparse: BTreeSet<_> = square
-            .filter(|&Region(x, z)| (x * x + z * z) % 31 > 3 && x != 9 && z != -60)
-            .collect();
-        let mut drawn = BTreeSet::new();
-        overview_runs(sparse.iter().copied(), |[left, top, right, bottom]| {
-            for x in left..=right {
-                for z in top..=bottom {
-                    assert!(drawn.insert(Region(x, z)), "regions drawn twice");
-                }
-            }
-        });
-        assert_eq!(drawn, sparse);
     }
 
     #[test]
