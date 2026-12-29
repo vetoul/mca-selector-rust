@@ -404,6 +404,52 @@ impl Studio {
     }
 }
 
+fn name_comparison_hint(op: Op) -> &'static str {
+    tr(match op {
+        Op::All => "All listed names are present.",
+        Op::None => "At least one listed name is missing.",
+        Op::Any => "At least one listed name is present.",
+        Op::Disjoint => "None of the listed names are present.",
+        Op::Eq => "The names match the list exactly.",
+        Op::Ne => "The names differ from the list.",
+        _ => op.label(),
+    })
+}
+
+fn comparison_buttons(operators: &[Op], selected: Op, cx: &mut Context<Studio>) -> Div {
+    // Keep each name comparison beside its inverse at both panel widths.
+    let name_list = operators.contains(&Op::Disjoint);
+    let buttons = if name_list {
+        div().grid().grid_cols(2)
+    } else {
+        row().flex_wrap()
+    };
+    buttons.gap_1().children(operators.iter().map(|&option| {
+        let active = selected == option;
+        div()
+            .id(("rule-op", option as usize))
+            .when(name_list, |button| {
+                button.aria_label(name_comparison_hint(option))
+            })
+            .flex()
+            .flex_1()
+            .min_w(px(if option.label().len() <= 2 { 32. } else { 82. }))
+            .justify_center()
+            .items_center()
+            .h(px(32.))
+            .rounded_md()
+            .bg(rgb(if active { ACCENT } else { 0x273443 }))
+            .text_color(rgb(if active { BASE } else { FG }))
+            .text_size(px(13.))
+            .hover(move |d| d.bg(rgb(if active { 0x93f2da } else { 0x35475b })))
+            .cursor_pointer()
+            .child(option.label())
+            .on_click(cx.listener(move |studio, _, win, cx| {
+                studio.act(Action::Rules(Edit::Compare(option)), win, cx)
+            }))
+    }))
+}
+
 fn command(
     cx: &mut Context<Studio>,
     name: &'static str,
@@ -456,34 +502,15 @@ impl Builder {
                             .child(div().flex_1())
                             .child(command(cx, field.name, Edit::Pick(Pick::Replace), false)),
                     )
-                    .child(
-                        row()
-                            .flex_wrap()
-                            .gap_1()
-                            .children(field.operators.iter().map(|&option| {
-                                let active = *op == option;
-                                div()
-                                    .id(("rule-op", option as usize))
-                                    .flex()
-                                    .flex_1()
-                                    .min_w(px(if option.label().len() <= 2 { 32. } else { 82. }))
-                                    .justify_center()
-                                    .items_center()
-                                    .h(px(32.))
-                                    .rounded_md()
-                                    .bg(rgb(if active { ACCENT } else { 0x273443 }))
-                                    .text_color(rgb(if active { BASE } else { FG }))
-                                    .text_size(px(13.))
-                                    .hover(move |d| {
-                                        d.bg(rgb(if active { 0x93f2da } else { 0x35475b }))
-                                    })
-                                    .cursor_pointer()
-                                    .child(option.label())
-                                    .on_click(cx.listener(move |studio, _, win, cx| {
-                                        studio.act(Action::Rules(Edit::Compare(option)), win, cx)
-                                    }))
-                            })),
-                    )
+                    .child(comparison_buttons(field.operators, *op, cx))
+                    .when(field.operators.contains(&Op::Disjoint), |controls| {
+                        controls.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(MUTED))
+                                .child(name_comparison_hint(*op)),
+                        )
+                    })
                     .child(
                         row()
                             .flex_wrap()
@@ -711,6 +738,32 @@ mod tests {
         assert!(saved.edit(Edit::Status(Choice::Exact)).is_err());
         assert_eq!(saved.root.source()?, r#"Status contains "full,empty""#);
         Ok(())
+    }
+
+    #[test]
+    fn each_name_comparison_has_distinct_localized_guidance() {
+        let palette = FIELDS.iter().find(|field| field.name == "Palette").unwrap();
+        let original = ui_language::current();
+        ui_language::set(0);
+        let english: Vec<_> = palette
+            .operators
+            .iter()
+            .copied()
+            .map(name_comparison_hint)
+            .collect();
+        for (index, language) in crate::language::LANGUAGES.iter().enumerate() {
+            ui_language::set(index);
+            let mut hints = std::collections::HashSet::new();
+            for (&op, &source) in palette.operators.iter().zip(&english) {
+                let hint = name_comparison_hint(op);
+                assert_ne!(hint, op.label());
+                assert!(hints.insert(hint), "{} {hint}", language.code);
+                if index != 0 {
+                    assert_ne!(hint, source, "{}", language.code);
+                }
+            }
+        }
+        ui_language::set(original);
     }
 
     #[test]
