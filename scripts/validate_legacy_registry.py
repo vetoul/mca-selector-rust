@@ -464,6 +464,49 @@ def property_targets(path):
     return sorted(targets.items())
 
 
+def check_structure_modes(exe, path):
+    """Compare each mode with the registry and preserve neighboring extended IDs."""
+    blocks = json.loads(checked(path, "ec4c09040d3554643962e57b851ba6dc19d9aca2"))["blocks"]
+    prefix = "minecraft:structure_block[mode="
+    modes = {int(key.split(":")[1]): value[len(prefix):-1]
+             for key, value in blocks.items() if key.startswith("255:") and value.startswith(prefix)}
+    assert set(modes) == set(range(4)) and set(modes.values()) == {"save", "load", "corner", "data"}
+
+    def chunk(target=None):
+        # Four vanilla blocks followed by four extended blocks with the same low byte.
+        states = [target if target is not None else i for i in range(4)] + list(range(4))
+        data = [a | b << 4 for a, b in zip(states[::2], states[1::2], strict=True)]
+        section = nbt.Compound(Y=nbt.Byte(3), Blocks=nbt.ByteArray([-1] * 8 + [0] * 4088),
+                               Data=nbt.ByteArray(data + [0] * 2044),
+                               Add=nbt.ByteArray([0, 0, 17, 17] + [0] * 2044))
+        tiles = nbt.List([nbt.Compound(id=nbt.String("minecraft:structure_block"),
+                                       x=nbt.Int(i), y=nbt.Int(48), z=nbt.Int(0),
+                                       mode=nbt.String(modes[states[i]].upper()),
+                                       name=nbt.String(f"example:keep_{i}"), seed=nbt.Long(128 + i))
+                          for i in (2, 1, 3, 0)])
+        level = nbt.Compound(xPos=nbt.Int(0), zPos=nbt.Int(0), LightPopulated=nbt.Byte(1),
+                             Sections=nbt.List([section]), TileEntities=tiles)
+        return nbt.File({"DataVersion": nbt.Int(1343), "Level": level})
+
+    with TemporaryDirectory() as tmp:
+        world = Path(tmp) / "source"
+        source = world / REGION
+        source.parent.mkdir(parents=True)
+        buf = io.BytesIO()
+        chunk().write(buf)
+        original = fixture(buf.getvalue(), 0, 0)
+        source.write_bytes(original)
+        for target, mode in modes.items():
+            dest = Path(tmp) / mode
+            rule = f'ReplaceBlocks="structure_block={{Name:structure_block,Properties:{{mode:{mode}}}}}"'
+            run(exe, "-w", world, "-m", "change", "-o", dest, "--fields", rule)
+            (slot, stamp, raw), = records(dest / REGION)
+            assert (slot, int.from_bytes(stamp, "big")) == (0, 1700000000)
+            assert canonical(parse(raw)) == canonical(chunk(target)), mode
+            assert source.read_bytes() == original
+    print("Verified all 16 structure block mode combinations and their block entities")
+
+
 def check_overrides(exe, mapping):
     """Change a single field, including cases that switch ID but keep the tile."""
     # Each rule sets selected bits in the original nibble. Choose different
@@ -626,6 +669,7 @@ def main():
     check_states(args.exe.resolve(), mapping)
     explicit = property_targets(args.mapping)
     check_placements(args.exe.resolve(), explicit)
+    check_structure_modes(args.exe.resolve(), args.mapping)
     check_overrides(args.exe.resolve(), mapping)
     if args.original:
         check_original(args.exe.resolve(), mapping, args.original, args.client_1122,

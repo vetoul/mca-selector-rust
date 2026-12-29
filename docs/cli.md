@@ -252,6 +252,18 @@ Patterns match the entire original ID in a named palette. Start with `minecraft:
 * Exact sources take priority. If two patterns still match one palette ID, the edit stops. Replacements never trigger another rule.
 * Use exact names for pre-1.13 numeric blocks. A pattern can replace stored air. Only an explicit `air` source can fill missing sections.
 
+### Structure block modes
+
+To switch existing structure blocks in the selected chunks to Load mode, use the following field in **Change fields** or with `--fields`.
+
+```text
+ReplaceBlocks="structure_block={Name:structure_block,Properties:{mode:load}}"
+```
+
+Choose `save`, `load`, `corner` or `data`. The editor updates the block and its block entity together, including numeric blocks in 1.12 worlds. Repeating the edit repairs an older copy where only the palette changed. It keeps the template name, offsets, size, seed and other stored settings. The command does not place a structure or write a template file.
+
+The edit stops if a matching block entity is missing, duplicated, the wrong type or has an unrecognized mode. If you supply an explicit block entity template, it replaces the record and its mode must agree with the requested state.
+
 ### Numeric block properties
 
 **New in Preview 25.** On a copy of a pre-1.13 world, use **Change fields** to turn off furnaces without changing their facing or inventory. The example below also sets rails to run east–west. Try a small selection first.

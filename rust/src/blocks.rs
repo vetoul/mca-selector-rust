@@ -106,6 +106,8 @@ mod doors;
 mod legacy_properties;
 #[path = "note_blocks.rs"]
 mod notes;
+#[path = "structure_blocks.rs"]
+mod structure_blocks;
 use container_changes::ContainerChanges;
 
 // A pattern can cover many different source IDs. Share even large, user-
@@ -125,6 +127,11 @@ impl Target {
     fn resolve(from: &str, state: Arc<Destination>) -> Result<Arc<Self>> {
         let change = BlockChange::between(from, &state.name);
         let edit = PropertyEdit::parse(from, &state.name, change, state.props.as_ref())?;
+        if let PropertyEdit::Structure(mode) = edit
+            && let Some((template, _)) = &state.tile
+        {
+            ensure!(mode.matches(template)?, "conflicting structure block modes");
+        }
         Ok(Arc::new(Self {
             state,
             change,
@@ -168,8 +175,10 @@ impl Target {
     }
 
     fn settings_only(&self) -> bool {
-        matches!(self.edit, PropertyEdit::Note(_) | PropertyEdit::Storage)
-            && self.change == BlockChange::Same
+        matches!(
+            self.edit,
+            PropertyEdit::Note(_) | PropertyEdit::Storage | PropertyEdit::Structure(_)
+        ) && self.change == BlockChange::Same
             && self.state.tile.is_none()
     }
 
@@ -191,6 +200,10 @@ impl NumericRule {
     // are errors only if the world actually contains a matching numeric block.
     fn placed(&self, source: Option<u16>, placement: Option<u16>, targets: &[u16]) -> Self {
         let mut rule = self.clone();
+        if let PropertyEdit::Structure(mode) = self.target.edit {
+            rule.state = Some(mode.numeric());
+            return rule;
+        }
         rule.state = match (&self.target.state.props, self.target.edit.door()) {
             (_, Some(door)) => placement.and_then(|base| door.apply(base)),
             (Some(Value::Compound(props)), None) => match self.variant {
@@ -320,8 +333,10 @@ impl NumericRules {
                 if rule.same_block && !explicit {
                     return Some(DirectEdit::Keep);
                 }
-                if matches!(rule.target.edit, PropertyEdit::Note(_))
-                    || (explicit && rule.state.is_none())
+                if matches!(
+                    rule.target.edit,
+                    PropertyEdit::Note(_) | PropertyEdit::Structure(_)
+                ) || (explicit && rule.state.is_none())
                 {
                     return Some(DirectEdit::CheckProperties);
                 }
@@ -490,6 +505,7 @@ struct Pending {
     tiles: Tiles,
     update_tiles: HashMap<(i32, usize), Variant>,
     notes: Option<(notes::Patch, Affected)>,
+    structures: structure_blocks::Patch,
     control_ticks: control_ticks::ControlTicks,
     // Compatible changes keep the original block entity.
     preserve_entities: Affected,
@@ -688,8 +704,10 @@ impl Replacements {
         let mut changes = None;
         let mut mask = [0u64; 64];
         let mut preserve_entities = [0u64; 64];
-        let mut write = |i: usize, next: u16| {
-            mask[i / 64] |= 1 << (i % 64);
+        let mut write = |i: usize, next: u16, change: Outcome| {
+            if change == Outcome::CheckHeights {
+                mask[i / 64] |= 1 << (i % 64);
+            }
             let (ids, bits) =
                 changes.get_or_insert_with(|| (section.blocks.to_vec(), section.data.to_vec()));
             ids[i] = (next >> 4) as i8;
@@ -702,11 +720,11 @@ impl Replacements {
                 match states.get(state as usize) {
                     None | Some(DirectEdit::Keep) => continue,
                     Some(&DirectEdit::Replace(next)) => {
-                        write(i, next);
+                        write(i, next, Outcome::CheckHeights);
                         continue;
                     }
                     Some(&DirectEdit::RetainEntity(next)) => {
-                        write(i, next);
+                        write(i, next, Outcome::CheckHeights);
                         preserve_entities[i / 64] |= 1 << (i % 64);
                         continue;
                     }
@@ -730,6 +748,16 @@ impl Replacements {
             let Some(rule) = rule else { continue };
             let target = &rule.target;
             if rule.same_block && target.state.tile.is_none() && target.state.props.is_none() {
+                continue;
+            }
+            if let PropertyEdit::Structure(mode) = target.edit
+                && target.state.tile.is_none()
+            {
+                work.structures.mark(mode, y, i)?;
+                if state != mode.numeric() {
+                    write(i, mode.numeric(), Outcome::Settings);
+                    work.settings_changed = true;
+                }
                 continue;
             }
             if let PropertyEdit::Note(patch) = target.edit
@@ -826,7 +854,7 @@ impl Replacements {
                 next == state || !crate::legacy::reserved_facing(next),
                 NumericBlockError::Properties(target.state.name.clone())
             );
-            write(i, next);
+            write(i, next, Outcome::CheckHeights);
             if let Some(tile) = &target.state.tile {
                 work.insert(tile, chunk, y, i)?;
             } else if compatible.is_some()
@@ -854,16 +882,16 @@ impl Replacements {
             if preserve_entities.iter().any(|&word| word != 0) {
                 work.preserve_entities.0.insert(y, preserve_entities);
             }
-            if let Some((ids, bits)) = changes {
-                t.insert(
-                    "Blocks".into(),
-                    Value::ByteArray(fastnbt::ByteArray::new(ids)),
-                );
-                t.insert(
-                    "Data".into(),
-                    Value::ByteArray(fastnbt::ByteArray::new(bits)),
-                );
-            }
+        }
+        if let Some((ids, bits)) = changes {
+            t.insert(
+                "Blocks".into(),
+                Value::ByteArray(fastnbt::ByteArray::new(ids)),
+            );
+            t.insert(
+                "Data".into(),
+                Value::ByteArray(fastnbt::ByteArray::new(bits)),
+            );
         }
         Ok(())
     }
@@ -892,6 +920,7 @@ impl ChunkRules<'_> {
                 .and_then(Value::as_i64)
                 .context("missing section Y")?,
         )?);
+        let mut structure_mode = None;
         let rules = states
             .palette
             .iter()
@@ -899,6 +928,13 @@ impl ChunkRules<'_> {
                 let block = name(entry).context("missing block ID")?;
                 let props = properties(entry);
                 let matched = self.get(block).filter(|rule| {
+                    // The block entity can still hold the old mode after
+                    // an earlier palette-only edit. Check it even on a no-op.
+                    if let PropertyEdit::Structure(mode) = rule.edit
+                        && rule.state.tile.is_none()
+                    {
+                        structure_mode = Some(mode);
+                    }
                     rule.state.tile.is_some()
                         || rule.change != BlockChange::Same
                         || rule.changes_properties(props)
@@ -906,7 +942,25 @@ impl ChunkRules<'_> {
                 Ok(matched.map(|rule| (rule, sites.is_some() && !rule.keeps_poi(block, props))))
             })
             .collect::<Result<Vec<_>>>()?;
-        if rules.iter().all(Option::is_none) {
+        let unchanged = rules.iter().all(Option::is_none);
+        if unchanged && structure_mode.is_none() {
+            return Ok(None);
+        }
+        let mut indices = [0u16; 4096];
+        if let Some(mode) = structure_mode {
+            states.unpack(&mut indices)?;
+            let matching: Vec<_> = states
+                .palette
+                .iter()
+                .map(|entry| name(entry) == Some("minecraft:structure_block"))
+                .collect();
+            for (i, &slot) in indices.iter().enumerate() {
+                if matching[slot as usize] {
+                    work.structures.mark(mode, y, i)?;
+                }
+            }
+        }
+        if unchanged {
             return Ok(None);
         }
         work.control_ticks.named(y, &states, &rules)?;
@@ -925,7 +979,6 @@ impl ChunkRules<'_> {
         let mut mask = [0u64; 64];
         let mut preserve_entities = [0u64; 64];
         let mut remove_sites = [0u64; 64];
-        let mut indices = [0u16; 4096];
         let mut remap = vec![None; states.palette.len()];
         let mut output = block_palette::Palette::new(states.palette.len());
         // A single-state section with no stored indices (or the classic
@@ -935,7 +988,7 @@ impl ChunkRules<'_> {
             && (states.words.is_empty()
                 || (states.words.len() == 256 && states.words.iter().all(|&word| word == 0)));
         let count = if uniform { 1 } else { indices.len() };
-        if !uniform {
+        if !uniform && structure_mode.is_none() {
             states.unpack(&mut indices)?;
         }
         let mut resolve = |old: usize| -> Result<u16> {
@@ -1130,6 +1183,7 @@ impl Replacements {
                 }
             }
         }
+        work.settings_changed |= work.structures.apply(t, chunk, legacy)?;
         let retuned = match &work.notes {
             Some((patch, positions)) => patch.apply(t, chunk, positions)?,
             None => false,
@@ -1314,6 +1368,41 @@ impl<'a, T> States<'a, T> {
 pub(crate) struct Affected(BTreeMap<i32, [u64; 64]>);
 
 impl Affected {
+    // Only touch records at selected positions. Check every position before
+    // updating the first one, even if its requested setting already matches.
+    fn changed_records(
+        &self,
+        records: &[Value],
+        chunk: Point,
+        kind: &str,
+        changed: impl Fn(&Tags) -> Result<bool>,
+    ) -> Result<Vec<usize>> {
+        let mut seen = Self::default();
+        let mut indices = Vec::new();
+        for (index, record) in records.iter().enumerate() {
+            let Value::Compound(tags) = record else {
+                continue;
+            };
+            let coord = |key: &str| i32::try_from(tags.get(key)?.as_i64()?).ok();
+            let (Some(x), Some(y), Some(z)) = (coord("x"), coord("y"), coord("z")) else {
+                continue;
+            };
+            if !self.hit(chunk, x, y, z) {
+                continue;
+            }
+            let i = ((y & 15) * 256 + (z & 15) * 16 + (x & 15)) as usize;
+            ensure!(
+                seen.mark(y >> 4, i),
+                "duplicate {kind} entity at {x}, {y}, {z}"
+            );
+            if changed(tags).with_context(|| format!("invalid {kind} at {x}, {y}, {z}"))? {
+                indices.push(index);
+            }
+        }
+        ensure!(seen.0 == self.0, "missing {kind} entity");
+        Ok(indices)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

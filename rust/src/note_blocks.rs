@@ -63,49 +63,27 @@ impl Patch {
             .filter_map(|(key, value)| value.map(|v| (key, v)))
     }
 
-    // Validate every selected record before changing the first one. A mask
-    // per section detects duplicates regardless of the order of TileEntities.
     pub(super) fn apply(self, body: &mut Tags, chunk: Point, positions: &Affected) -> Result<bool> {
         let Some(Value::List(records)) = body.get_mut("TileEntities") else {
             bail!("missing note block entities")
         };
-        let mut seen = Affected::default();
-        let mut changes = Vec::new();
-        for (index, record) in records.iter().enumerate() {
-            let Value::Compound(tags) = record else {
-                continue;
-            };
-            let coord = |key: &str| i32::try_from(tags.get(key)?.as_i64()?).ok();
-            let (Some(x), Some(y), Some(z)) = (coord("x"), coord("y"), coord("z")) else {
-                continue;
-            };
-            if !positions.hit(chunk, x, y, z) {
-                continue;
-            }
+        let changes = positions.changed_records(records, chunk, "note block", |tags| {
             ensure!(
                 matches!(
                     tags.get("id").and_then(Value::as_str),
                     Some("Music" | "minecraft:noteblock" | "noteblock")
                 ),
-                "unexpected note block entity at {x}, {y}, {z}"
-            );
-            let i = ((y & 15) * 256 + (z & 15) * 16 + (x & 15)) as usize;
-            ensure!(
-                seen.mark(y >> 4, i),
-                "duplicate note block entity at {x}, {y}, {z}"
+                "unexpected note block entity"
             );
             let mut changed = false;
             for (key, next) in self.fields() {
                 let Some(Value::Byte(value)) = tags.get(key) else {
-                    bail!("missing or invalid note block {key} at {x}, {y}, {z}")
+                    bail!("missing or invalid note block {key}")
                 };
                 changed |= *value != next;
             }
-            if changed {
-                changes.push(index);
-            }
-        }
-        ensure!(seen.0 == positions.0, "missing note block entity");
+            Ok(changed)
+        })?;
         for &index in &changes {
             let Value::Compound(tags) = &mut records[index] else {
                 unreachable!()

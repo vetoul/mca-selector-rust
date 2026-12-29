@@ -16,6 +16,7 @@ pub(super) enum PropertyEdit {
     Literal,
     Door(doors::Patch),
     Note(notes::Patch),
+    Structure(super::structure_blocks::Mode),
     Diode,
     Simple,
     // A patch on the same block leaves light propagation, heightmap
@@ -39,6 +40,9 @@ impl PropertyEdit {
         };
         if edits.is_empty() {
             return Ok(Self::Literal);
+        }
+        if change == BlockChange::Same && to == "minecraft:structure_block" {
+            return super::structure_blocks::Mode::parse(edits).map(Self::Structure);
         }
         if let Some(patch) = doors::Patch::parse(from, to, props)? {
             return Ok(Self::Door(patch));
