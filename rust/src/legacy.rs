@@ -288,6 +288,10 @@ pub(crate) fn biome_placeholder(tags: &Tags, version: i64) -> bool {
         && !tags.contains_key("sections")
 }
 
+pub(crate) fn biome_names() -> impl Iterator<Item = (&'static str, i32)> {
+    REGISTRY.biomes.iter().map(|(&name, &id)| (name, id))
+}
+
 /// Look up names only. A qualified path like `minecraft:34` is not a numeric ID.
 pub(crate) fn named_biome(path: &str) -> Option<(&'static str, i32)> {
     REGISTRY

@@ -112,6 +112,8 @@ For rule list performance, run `cargo test --release --locked --bin mca-selector
 
 Run `cargo test --release --locked --bin mca-selector compact_disjoint_filter_in_every_language -- --ignored --nocapture` to check the palette comparison buttons in all 19 languages. Set `MCA_SELECTOR_DISJOINT_FRAMES` to a new folder to keep the frames. The test applies `!intersects` to a generated region and checks that only the 768 chunks without either requested block match.
 
+Run `cargo test --release --locked --bin mca-selector field_search::biome_tests:: -- --include-ignored --test-threads=1` on Windows to check the biome picker. The tests parse every result in both editors, exercise keyboard selection, cancellation and undo, and render the rule and field panels in all 19 languages. Set `MCA_SELECTOR_BIOME_FRAMES` to a new folder to keep the screenshots.
+
 Run `cargo test --release --locked --bin mca-selector compact_status_in_every_language -- --ignored --nocapture` to check the stage picker and exact spelling controls at 880 × 680 in all 19 languages. Set `MCA_SELECTOR_STATUS_FRAMES` to a new folder to keep the 38 frames. The test checks that choosing a stage leaves the original query intact until **Use filter**.
 
 Run `cargo test --release --locked --bin mca-selector compact_change_status_in_every_language -- --ignored --nocapture` for the **Edit fields** version. The test checks the current value, cancellation and a saved copy of a generated chunk with a nonstandard spelling. Set `MCA_SELECTOR_CHANGE_FRAMES` to a new folder to keep its 38 frames.

@@ -194,6 +194,10 @@ If a filter fails, check the status bar. A misspelled field can show a suggested
 
 In **Edit rules** and **Edit fields**, type a translated name or a filter or command identifier in **Find field**. For example, `last up` finds `LastUpdate`, and `#Entities` finds the entity count. Click a result or use **↑** and **↓**, then **Enter**. When replacing a condition, the current field starts highlighted. **Esc** clears the search. With an empty search, **Esc** goes back. Choosing a field only changes the draft.
 
+For **Biome**, open **Choose biome** in either editor. Try `cherry grove`, `minecraft:plains` or an ID like `3`. Current names appear before older ones. An arrow points from an older name to its modern equivalent. Selecting a row inserts the name on that row. Type a numeric ID directly in **Value** to use [version-specific names](cli.md#filters-and-selection-files), or type a custom identifier such as `mod:valley`.
+
+In a filter, **Add biome** appends a name to the list. **Replace last** changes only the final entry. For example, starting with `plains,forest` and replacing the last biome with `cherry_grove` leaves `plains,cherry_grove`. Use **Ctrl+Z** to undo the change.
+
 **Edit rules** opens a visual version of the text filter. Choose a field, comparison and value. Select a condition or group, then use **+ AND**, **+ OR** or **NOT** to build a nested expression. Selecting AND or OR lets you switch the group operator. **Use filter** updates the query text. **Run filter** also starts a scan. **Cancel** leaves the previous text intact. To start over, clear the text before opening the editor. Text-only scripts starting with `Script:` stay in the text editor. Player paths, CSV selections and custom scripts are resolved when you run the filter.
 
 To edit the draft as text, click the preview below the rule list or press **Ctrl+F**. Press **Shift+Enter** for a new line. **Enter** or **Update rules** returns to the list with your changes. If the syntax is incomplete, correct it in place or press **Esc** to go back to the previous rules. In the list, **Ctrl+Z** undoes a query change in one step. The map selection stays the same until you run a filter.
@@ -292,6 +296,8 @@ The wider scan checks the whole dimension. It can take longer and change links f
 See [import behavior](cli.md#import-and-swap) for vertical slices, structures, entity IDs and dimension changes.
 
 ## Edit fields and NBT
+
+In **Edit fields**, choosing a biome keeps the normal version checks. For example, searching for ID `3` shows both `windswept_hills` and `extreme_hills`. Choose the former for modern palettes. Some newer names have a minimum `DataVersion` in place of an ID.
 
 When a biome or generation stage is rejected, the status bar explains whether to check your input or choose a value supported by the chunk’s version. Open **Details** to see the original error. For a mixed-version world, filter by `DataVersion` and edit compatible chunks together. A rejected edit leaves no output copy.
 

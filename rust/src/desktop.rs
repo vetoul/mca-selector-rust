@@ -398,7 +398,7 @@ struct Studio {
     hover: Option<(i32, i32)>,
     filter: filter_panel::Filter,
     builder: Option<rule_builder::Builder>,
-    field_search: [field_search::Search; 2],
+    field_search: [field_search::Search; 4],
     changes: Option<field_editor::Draft>,
     field_preview: field_preview::Preview,
     placement: Option<placement_preview::Preview>,

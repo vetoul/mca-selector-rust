@@ -18,6 +18,8 @@ pub(super) enum Edit {
     Choose,
     ChooseStatus,
     Status(Choice),
+    ChooseBiome,
+    Biome(&'static str),
     Back,
     Add(usize),
     Select(usize),
@@ -32,6 +34,7 @@ enum Page {
     Fields,
     Editor,
     Stages,
+    Biomes,
     Command(String),
 }
 
@@ -113,6 +116,13 @@ impl Draft {
         &mut self.rows[self.selected].value
     }
 
+    pub(super) fn picked_biome(&self) -> Option<&str> {
+        self.rows
+            .get(self.selected)
+            .filter(|row| self.page == Page::Biomes && row.field.name == "Biome")
+            .map(|row| row.value.as_str())
+    }
+
     pub(super) fn escape(&self) -> Edit {
         if self.page != Page::Editor && !self.rows.is_empty() {
             Edit::Back
@@ -124,6 +134,15 @@ impl Draft {
     fn edit(&mut self, edit: Edit) -> anyhow::Result<()> {
         match edit {
             Edit::Choose => self.page = Page::Fields,
+            Edit::ChooseBiome
+                if self.editing_value() && self.rows[self.selected].field.name == "Biome" =>
+            {
+                self.page = Page::Biomes;
+            }
+            Edit::Biome(name) if self.picked_biome().is_some() => {
+                *self.value_mut() = name.to_owned();
+                self.page = Page::Editor;
+            }
             Edit::ChooseStatus | Edit::Status(_) => {
                 ensure!(
                     self.rows
@@ -274,15 +293,15 @@ impl Draft {
             .flex()
             .flex_col()
             .gap_2()
-            .child(row().flex_wrap().child(label("VALUE")).when(
-                selected.field.name == "Status",
-                |d| {
-                    d.child(div().flex_1()).child(command(
-                        cx,
-                        "Choose status",
-                        Edit::ChooseStatus,
-                        false,
-                    ))
+            .child(row().flex_wrap().child(label("VALUE")).when_some(
+                match selected.field.name {
+                    "Status" => Some(("Choose status", Edit::ChooseStatus)),
+                    "Biome" => Some(("Choose biome", Edit::ChooseBiome)),
+                    _ => None,
+                },
+                |d, (label, edit)| {
+                    d.child(div().flex_1())
+                        .child(command(cx, label, edit, false))
                 },
             ))
             .child(studio.entry(cx, Field::ChangeValue))
@@ -364,10 +383,14 @@ impl Draft {
 
     pub(super) fn panel(&self, studio: &Studio, cx: &mut Context<Studio>) -> AnyElement {
         let (id, panel) = match self.page {
-            Page::Fields => {
+            Page::Fields | Page::Biomes => {
                 return studio
                     .field_picker(
-                        field_search::Target::Change,
+                        if self.page == Page::Biomes {
+                            field_search::Target::ChangeBiome
+                        } else {
+                            field_search::Target::Change
+                        },
                         Action::Fields(self.escape()),
                         cx,
                     )
@@ -566,12 +589,10 @@ impl Studio {
                 }
             }
         }
-        if self
-            .changes
-            .as_ref()
-            .is_some_and(|draft| draft.page == Page::Fields)
-        {
-            self.find_field(field_search::Target::Change);
+        match self.changes.as_ref().map(|draft| &draft.page) {
+            Some(Page::Fields) => self.find_field(field_search::Target::Change),
+            Some(Page::Biomes) => self.find_field(field_search::Target::ChangeBiome),
+            _ => {}
         }
         Ok(())
     }

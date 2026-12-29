@@ -20,6 +20,29 @@ pub(crate) fn known_biome(path: &str) -> bool {
     legacy::named_biome(path).is_some() || ADDED_BIOMES.iter().any(|&(name, _)| name == path)
 }
 
+/// A numeric lookup key can represent several historical names. Some
+/// keys are compatibility mappings, never stored in vanilla numeric grids.
+#[derive(Clone, Copy, Debug)]
+pub enum BiomeMapping {
+    Id { id: i32, current: &'static str },
+    Palette { since: i64 },
+}
+
+/// Built-in names accepted by both Biome fields and filters. Omit the
+/// invalid numeric sentinel, which has no usable palette equivalent.
+pub fn biome_choices() -> impl Iterator<Item = (&'static str, BiomeMapping)> {
+    legacy::biome_names()
+        .filter_map(|(name, id)| {
+            let current = legacy::biome_name(id, i64::MAX)?;
+            Some((name, BiomeMapping::Id { id, current }))
+        })
+        .chain(
+            ADDED_BIOMES
+                .iter()
+                .map(|&(name, since)| (name, BiomeMapping::Palette { since })),
+        )
+}
+
 pub(super) enum Name {
     Mapped(&'static str, i32),
     Added(&'static str, i64),

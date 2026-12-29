@@ -1,7 +1,14 @@
-//! One field list for filters and staged changes. Always dispatch the index
-//! in the parser's table, even when the visible results have been reordered.
+//! Shared searchable lists for filters and staged changes. Dispatch the
+//! original field index or biome name even when results are reordered.
 use super::*;
 use mca_selector::{changes::fields::FIELDS as CHANGES, query::syntax::FIELDS as FILTERS};
+
+#[path = "biome_picker.rs"]
+pub(super) mod biomes;
+
+#[cfg(test)]
+#[path = "biome_picker_tests.rs"]
+mod biome_tests;
 
 #[cfg(test)]
 #[path = "field_search_tests.rs"]
@@ -11,20 +18,29 @@ mod tests;
 pub(super) enum Target {
     Filter,
     Change,
+    FilterBiome,
+    ChangeBiome,
 }
 
 impl Target {
+    fn biome(self) -> bool {
+        matches!(self, Self::FilterBiome | Self::ChangeBiome)
+    }
+
     fn hits(self, text: &str) -> Vec<Hit> {
         match self {
             Self::Filter => matching(FILTERS.iter().map(|field| field.name), text),
             Self::Change => matching(CHANGES.iter().map(|field| field.name), text),
+            Self::FilterBiome | Self::ChangeBiome => biomes::hits(text),
         }
     }
 
-    fn action(self, index: usize) -> Action {
+    fn action(self, hit: Hit) -> Action {
         match self {
-            Self::Filter => Action::Rules(rule_builder::Edit::Field(index)),
-            Self::Change => Action::Fields(field_editor::Edit::Add(index)),
+            Self::Filter => Action::Rules(rule_builder::Edit::Field(hit.index)),
+            Self::Change => Action::Fields(field_editor::Edit::Add(hit.index)),
+            Self::FilterBiome => Action::Rules(rule_builder::Edit::Biome(hit.id)),
+            Self::ChangeBiome => Action::Fields(field_editor::Edit::Biome(hit.id)),
         }
     }
 }
@@ -87,6 +103,24 @@ struct Hit {
     id: &'static str,
     label: &'static str,
     active: bool,
+}
+
+impl Hit {
+    fn label_size(self) -> Pixels {
+        px(if self.label.len() >= 28 && self.label.is_ascii() {
+            12.
+        } else {
+            13.
+        })
+    }
+
+    fn detail_size(self, target: Target) -> Pixels {
+        px(if target.biome() && biomes::detail(self).len() >= 30 {
+            11.
+        } else {
+            12.
+        })
+    }
 }
 
 fn matching(names: impl Iterator<Item = &'static str>, text: &str) -> Vec<Hit> {
@@ -159,9 +193,7 @@ impl Search {
     }
 
     pub(super) fn selected(&self, target: Target) -> Option<Action> {
-        self.hits
-            .get(self.focus)
-            .map(|hit| target.action(hit.index))
+        self.hits.get(self.focus).map(|&hit| target.action(hit))
     }
 }
 
@@ -174,9 +206,22 @@ impl Studio {
             .builder
             .as_ref()
             .and_then(rule_builder::Builder::replacing);
+        let biome = match target {
+            Target::FilterBiome => self
+                .builder
+                .as_ref()
+                .and_then(rule_builder::Builder::picked_biome),
+            Target::ChangeBiome => self
+                .changes
+                .as_ref()
+                .and_then(field_editor::Draft::picked_biome),
+            _ => None,
+        }
+        .map(biomes::short);
         for hit in &mut hits {
             hit.active = match target {
                 Target::Filter => current == Some(hit.id),
+                Target::FilterBiome | Target::ChangeBiome => biome == Some(hit.id),
                 Target::Change => self
                     .changes
                     .as_ref()
@@ -186,7 +231,7 @@ impl Studio {
         search.hits = hits.into();
         // Opening a replacement and immediately pressing Enter must leave
         // both the comparison and its value intact.
-        search.focus = if target == Target::Filter && search.text.is_empty() {
+        search.focus = if target != Target::Change && search.text.is_empty() {
             search.hits.iter().position(|hit| hit.active).unwrap_or(0)
         } else {
             0
@@ -216,8 +261,8 @@ impl Studio {
             self.find_field(target);
         } else {
             let back = match target {
-                Target::Filter => Action::Rules(rule_builder::Edit::Back),
-                Target::Change => {
+                Target::Filter | Target::FilterBiome => Action::Rules(rule_builder::Edit::Back),
+                Target::Change | Target::ChangeBiome => {
                     let Some(draft) = &self.changes else { return };
                     Action::Fields(draft.escape())
                 }
@@ -235,6 +280,8 @@ impl Studio {
         let id = match target {
             Target::Filter => "rule-picker",
             Target::Change => "change-picker",
+            Target::FilterBiome => "filter-biome-picker",
+            Target::ChangeBiome => "change-biome-picker",
         };
         let cancel = matches!(back, Action::Fields(field_editor::Edit::Cancel));
         let panel = div()
@@ -251,7 +298,11 @@ impl Studio {
             .child(
                 row()
                     .flex_wrap()
-                    .child(label("Find field"))
+                    .child(label(if target.biome() {
+                        "Choose biome"
+                    } else {
+                        "Find field"
+                    }))
                     .child(div().flex_1())
                     .child(button(
                         cx,
@@ -260,6 +311,7 @@ impl Studio {
                         false,
                     )),
             )
+            .when(target.biome(), |d| d.child(label("Name or numeric ID")))
             .child(self.entry(cx, Field::Find(target)))
             .child(
                 row()
@@ -279,12 +331,17 @@ impl Studio {
                     .pt_4()
                     .text_size(px(13.))
                     .text_color(rgb(MUTED))
-                    .child(tr("No matching fields")),
+                    .child(tr(if target.biome() {
+                        "No matching biomes"
+                    } else {
+                        "No matching fields"
+                    })),
             );
         }
-        let choose = Rc::new(cx.listener(move |studio, &index: &usize, win, cx| {
-            studio.act(target.action(index), win, cx)
-        }));
+        let choose =
+            Rc::new(cx.listener(move |studio, &hit: &Hit, win, cx| {
+                studio.act(target.action(hit), win, cx)
+            }));
         let list = uniform_list(id, count, move |range, _, _| {
             range
                 .map(|i| {
@@ -311,19 +368,23 @@ impl Studio {
                                     .child(
                                         div()
                                             .truncate()
-                                            .text_size(px(13.))
+                                            .text_size(hit.label_size())
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(rgb(if selected { ACCENT } else { FG }))
                                             .child(hit.label),
                                     )
-                                    .when(hit.label != hit.id, |d| {
+                                    .when(target.biome() || hit.label != hit.id, |d| {
                                         d.child(
                                             div()
                                                 .truncate()
                                                 .font_family("Consolas")
-                                                .text_size(px(12.))
+                                                .text_size(hit.detail_size(target))
                                                 .text_color(rgb(MUTED))
-                                                .child(hit.id),
+                                                .child(if target.biome() {
+                                                    biomes::detail(hit)
+                                                } else {
+                                                    hit.id
+                                                }),
                                         )
                                     }),
                             )
@@ -332,7 +393,7 @@ impl Studio {
                                     .text_color(rgb(if hit.active { ACCENT } else { MUTED }))
                                     .child(if hit.active { "✓" } else { "›" }),
                             )
-                            .on_click(move |_, win, cx| choose(&hit.index, win, cx)),
+                            .on_click(move |_, win, cx| choose(&hit, win, cx)),
                     )
                 })
                 .collect()

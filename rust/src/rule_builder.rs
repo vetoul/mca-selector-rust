@@ -18,6 +18,8 @@ mod query;
 pub(super) enum Pick {
     Replace,
     Stage,
+    Biome,
+    AddBiome,
     And,
     Or,
 }
@@ -40,6 +42,7 @@ pub(super) enum Edit {
     Browse,
     CurrentWorld,
     Status(Choice),
+    Biome(&'static str),
     Compare(Op),
     Negate,
     Switch,
@@ -171,6 +174,21 @@ impl Builder {
         }
     }
 
+    fn biome_value(&self) -> Option<&str> {
+        match self.node(&self.path) {
+            Rule::Check(field, _, value) if field.name == "Biome" => Some(value),
+            _ => None,
+        }
+    }
+
+    pub(super) fn picked_biome(&self) -> Option<&str> {
+        if self.picker == Some(Pick::Biome) {
+            self.biome_value()?.rsplit(',').next()
+        } else {
+            None
+        }
+    }
+
     pub(super) fn escape(&self) -> Edit {
         if self.picker.is_some() || self.query.is_some() {
             Edit::Back
@@ -202,6 +220,9 @@ impl Builder {
                 self.path = path;
             }
             Edit::Pick(pick) => {
+                if matches!(pick, Pick::Biome | Pick::AddBiome) && self.biome_value().is_none() {
+                    return Ok(());
+                }
                 ensure!(
                     pick != Pick::Stage || self.status_value().is_some(),
                     "Choose a status comparison"
@@ -217,11 +238,22 @@ impl Builder {
                 *self.value_mut() = choice.apply(current)?;
                 self.picker = None;
             }
+            Edit::Biome(name)
+                if matches!(self.picker, Some(Pick::Biome | Pick::AddBiome))
+                    && self.biome_value().is_some() =>
+            {
+                let append = self.picker == Some(Pick::AddBiome);
+                field_search::biomes::replace(self.value_mut(), name, append);
+                self.picker = None;
+            }
             Edit::Back => self.picker = None,
             Edit::Field(index) => {
                 let field = FIELDS.get(index).context("Unknown field")?;
                 let pick = self.picker.context("Choose an operation first")?;
-                ensure!(pick != Pick::Stage, "Select a field");
+                ensure!(
+                    matches!(pick, Pick::And | Pick::Or | Pick::Replace),
+                    "Select a field"
+                );
                 if pick != Pick::Replace {
                     ensure!(
                         self.path.len() < 125 && self.rows().len() < 254,
@@ -395,8 +427,14 @@ impl Studio {
             }
             _ => {
                 builder.edit(edit)?;
-                if matches!(builder.picker, Some(Pick::And | Pick::Or | Pick::Replace)) {
-                    self.find_field(field_search::Target::Filter);
+                match builder.picker {
+                    Some(Pick::And | Pick::Or | Pick::Replace) => {
+                        self.find_field(field_search::Target::Filter)
+                    }
+                    Some(Pick::Biome | Pick::AddBiome) => {
+                        self.find_field(field_search::Target::FilterBiome)
+                    }
+                    _ => {}
                 }
             }
         }
@@ -531,6 +569,34 @@ impl Builder {
                             .when(field.name == "Rectangle", |d| {
                                 d.child(div().flex_1()).child(label("X1;Z1;X2;Z2"))
                             })
+                            .when(field.name == "Biome", |d| {
+                                let buttons = row()
+                                    .flex_wrap()
+                                    .gap_1()
+                                    .child(command(
+                                        cx,
+                                        if value.contains(',') {
+                                            "Replace last"
+                                        } else {
+                                            "Choose biome"
+                                        },
+                                        Edit::Pick(Pick::Biome),
+                                        false,
+                                    ))
+                                    .when(
+                                        !value.trim().is_empty()
+                                            && !value.trim_end().ends_with(','),
+                                        |d| {
+                                            d.child(command(
+                                                cx,
+                                                "Add biome",
+                                                Edit::Pick(Pick::AddBiome),
+                                                false,
+                                            ))
+                                        },
+                                    );
+                                d.child(div().flex_1()).child(buttons)
+                            })
                             .when(self.status_value().is_some(), |d| {
                                 d.child(div().flex_1()).child(command(
                                     cx,
@@ -595,6 +661,15 @@ impl Builder {
                 "rule-stages",
                 Target::Filter.stages(self.status_value().unwrap_or_default(), cx),
             ),
+            (_, Some(Pick::Biome | Pick::AddBiome)) => {
+                return studio
+                    .field_picker(
+                        field_search::Target::FilterBiome,
+                        Action::Rules(Edit::Back),
+                        cx,
+                    )
+                    .into_any_element();
+            }
             (_, Some(_)) => {
                 return studio
                     .field_picker(field_search::Target::Filter, Action::Rules(Edit::Back), cx)
