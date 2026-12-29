@@ -70,7 +70,6 @@ const LABELS: &[(&str, &str)] = &[
     ("CHANGE CHUNK DATA", "menu.tools.change_fields"),
     ("Cancel", "button.cancel"),
     ("Error", "dialog.error.title"),
-    ("Delete", "dialog.filter_chunks.delete"),
     ("VALUE", "dialog.edit_array.value"),
     ("Array length", "dialog.request_number.title.array_length"),
     ("MAP VIEW", "menu.view"),
@@ -663,6 +662,13 @@ mod tests {
         for (index, language) in LANGUAGES.iter().enumerate().skip(1) {
             let pack = Text::load(index);
             for (a, b) in [
+                ("Use filter", "Run filter"),
+                ("Parent", "Move up"),
+                ("Back", "Undo"),
+                ("Cancel", "Undo"),
+                ("Delete", "Cancel"),
+                ("Delete", "Undo"),
+                ("Delete", "Redo"),
                 ("Reset markers", "Reset"),
                 ("Reset colors", "Reset"),
                 ("Reset markers", "Reset colors"),
@@ -680,7 +686,11 @@ mod tests {
                     language.code
                 );
             }
+            if language.code == "it_IT" {
+                assert_eq!(pack.labels["Delete"], "Elimina");
+            }
             for label in [
+                "Delete",
                 "Open recent",
                 "Copying selected chunks…",
                 "Process threads",

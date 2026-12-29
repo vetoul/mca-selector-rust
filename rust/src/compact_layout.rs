@@ -1120,6 +1120,9 @@ fn compact_errors_in_every_language() -> Result<()> {
                         s.map.style.level = 1;
                         s.accept_index(world.clone());
                         s.camera.fit(&world);
+                        // Start each sample with the same empty inputs as a newly opened chunk.
+                        s.editing = None;
+                        s.tags = Default::default();
                         s.inspector = matches!(screen, "nbt" | "packed" | "removal")
                             .then(|| Editor::new(doc.clone()));
                         if screen == "removal" {
