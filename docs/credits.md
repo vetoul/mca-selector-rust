@@ -43,11 +43,11 @@ We used the following format references for pre-1.13 block entities. The editor 
 
 ## GPUI
 
-The desktop uses [GPUI 0.3.0](https://github.com/zed-industries/gpui/tree/531fd5df2f7fb9c6f8406f885c5254dfa5755ba9) by Zed Industries under the Apache License 2.0. Our [GPUI fork](https://github.com/vetoul/gpui/commit/7593799ef8148040cb7a5371408726e1b74f030b) adds per-image sampling so terrain can show sharp block edges while controls keep their standard filtering. The Windows build uses the Direct3D 11 renderer. The ZIP includes GPUI’s license and copyright notice.
+The desktop uses [GPUI 0.3.0](https://github.com/zed-industries/gpui/tree/531fd5df2f7fb9c6f8406f885c5254dfa5755ba9) by Zed Industries under the Apache License 2.0. Our [GPUI fork](https://github.com/vetoul/gpui/commit/e8184d441357747f006ff76786db94cbf7cac189) adds per-image sampling so terrain can show sharp block edges while controls keep their standard filtering. It also includes two upstream Windows fixes to [release native windows during shutdown](https://github.com/zed-industries/gpui/pull/528) and [keep WinRT available across application restarts](https://github.com/zed-industries/gpui/pull/491). The Windows build uses the Direct3D 11 renderer. The ZIP includes GPUI’s license and copyright notice.
 
 ## AccessKit
 
-GPUI uses [AccessKit](https://github.com/AccessKit/accesskit/tree/c88605b96d04431f9c3c792464a0f2f253480e94) for Windows accessibility. Our [Windows adapter patch](https://github.com/vetoul/accesskit/commit/7ae24cfa6487356b19401bee201e860ee605493d) lets a late focus event use a fresh text buffer during shutdown. The package includes AccessKit’s MIT and Apache 2.0 licenses and the notice for code derived from Chromium in `THIRD-PARTY.txt`.
+GPUI uses the published [AccessKit](https://github.com/AccessKit/accesskit/tree/c88605b96d04431f9c3c792464a0f2f253480e94) crates for Windows accessibility. The package includes AccessKit’s MIT and Apache 2.0 licenses and Chromium notice in `THIRD-PARTY.txt`.
 
 ## Clipboard and licenses
 

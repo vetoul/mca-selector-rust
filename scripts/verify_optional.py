@@ -47,9 +47,10 @@ def generated(path, side, *, terrain=False):
     return metadata
 
 
-def discover():
-    """Use Cargo's current test targets, including binary and library unit tests."""
-    cmd = ["cargo", "test", "--workspace", "--release", "--locked", "--no-run", "--message-format=json"]
+def discover(*, binary=None):
+    """Use Cargo's current test targets, optionally limiting the build to one binary."""
+    targets = ["--bin", binary] if binary else ["--workspace"]
+    cmd = ["cargo", "test", *targets, "--release", "--locked", "--no-run", "--message-format=json"]
     build = subprocess.run(cmd, cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8")
     tests = {}
     for line in build.stdout.splitlines():

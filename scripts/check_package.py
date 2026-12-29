@@ -150,8 +150,10 @@ def check(archive, tested):
         notices = z.read(PREFIX + "THIRD-PARTY.txt").decode("utf8")
         refs = set(re.findall(r"^See (licenses/[\w.-]+\.txt)\.", notices, re.M))
         require(refs and "gpui " in notices and "plotters " in notices, "Incomplete notices")
-        require("accesskit_windows " in notices and "LICENSE.chromium" in notices
-                and "Copyright 2015 The Chromium Authors" in notices,
+        accesskit = (REPO / "licenses/accesskit.txt").read_text(encoding="utf8")
+        require("accesskit_windows " in notices and accesskit in notices.replace("\r\n", "\n")
+                and all(marker in accesskit for marker in ("LICENSE-APACHE", "LICENSE-MIT",
+                                                          "LICENSE.chromium", "Copyright 2015 The Chromium Authors")),
                 "Missing AccessKit or Chromium attribution")
         require("licenses/minecraft-data.txt" in refs and "PrismarineJS minecraft-data " in notices,
                 "Missing minecraft-data attribution")

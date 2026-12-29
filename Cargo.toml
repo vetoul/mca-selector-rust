@@ -7,10 +7,3 @@ debug = 0
 
 [profile.release]
 strip = "debuginfo"
-
-# AccessKit 0.34.0 can panic on a Windows focus callback during thread teardown.
-# The adapter depends on its two sibling crates by path. Keep GPUI on the same types.
-[patch.crates-io]
-accesskit = { git = "https://github.com/vetoul/accesskit", rev = "7ae24cfa6487356b19401bee201e860ee605493d" }
-accesskit_consumer = { git = "https://github.com/vetoul/accesskit", rev = "7ae24cfa6487356b19401bee201e860ee605493d" }
-accesskit_windows = { git = "https://github.com/vetoul/accesskit", rev = "7ae24cfa6487356b19401bee201e860ee605493d" }
