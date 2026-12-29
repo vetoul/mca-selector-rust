@@ -3177,6 +3177,7 @@ dependencies = [
  "memchr",
  "png",
  "pollster 0.4.0",
+ "raw-window-handle",
  "rayon",
  "regex",
  "rfd",

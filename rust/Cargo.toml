@@ -65,5 +65,9 @@ png = "0.18"
 sha2 = "0.11"
 tempfile = "3"
 
+[target.'cfg(windows)'.dev-dependencies]
+raw-window-handle = { version = "0.6", features = ["std"] }
+windows-sys = { version = "0.61.2", features = ["Win32_UI_WindowsAndMessaging"] }
+
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }

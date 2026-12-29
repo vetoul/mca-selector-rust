@@ -2,6 +2,7 @@
 //! desktop or requiring access to any Minecraft saves.
 use super::{help::Updates, *};
 use anyhow::{Result, ensure};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle, Win32WindowHandle};
 use std::time::{Duration, Instant};
 
 fn key(text: &'static str) -> KeyDownEvent {
@@ -68,6 +69,32 @@ fn compact_window(
     })
 }
 
+// Check the creating thread as Windows can reuse an HWND in another process
+// as soon as it is destroyed. This runs on the same thread before and after run().
+fn owns_window(handle: Win32WindowHandle) -> bool {
+    use windows_sys::Win32::{
+        System::Threading::GetCurrentThreadId, UI::WindowsAndMessaging::GetWindowThreadProcessId,
+    };
+
+    // SAFETY: The OS validates the handle. A null process ID pointer requests
+    // only the thread ID, which is zero for a destroyed window.
+    unsafe {
+        GetWindowThreadProcessId(handle.hwnd.get() as _, std::ptr::null_mut())
+            == GetCurrentThreadId()
+    }
+}
+
+fn native_window(window: &Window) -> Result<Win32WindowHandle> {
+    let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window)?.as_raw() else {
+        anyhow::bail!("Expected a Win32 window");
+    };
+    ensure!(
+        owns_window(handle),
+        "Expected a live window on the UI thread"
+    );
+    Ok(handle)
+}
+
 pub(super) fn compact_async<'a>(
     env: impl Into<Option<&'a str>>,
     exercise: impl AsyncFnOnce(&mut AsyncApp, AnyWindowHandle, Option<PathBuf>) -> Result<()> + 'static,
@@ -89,7 +116,7 @@ pub(super) fn compact_async<'a>(
             |window, cx| cx.new(|cx| Studio::empty(None, window, cx)),
         );
         cx.spawn(async move |cx| {
-            let result: Result<()> = async {
+            let result: Result<Win32WindowHandle> = async {
                 let handle = task.await?.into();
                 // Windows delivers the initial placement and GPUI's resize
                 // asynchronously. Recheck the drawable area after a second
@@ -122,7 +149,9 @@ pub(super) fn compact_async<'a>(
                         "Expected a stable {target:?} viewport, got {actual:?} at scale {scale}"
                     );
                 }
-                exercise(cx, handle, output).await
+                let native = cx.update_window(handle, |_, window, _| native_window(window))??;
+                exercise(cx, handle, output).await?;
+                Ok(native)
             }
             .await;
             let _ = tx.send(result);
@@ -130,7 +159,12 @@ pub(super) fn compact_async<'a>(
         })
         .detach();
     });
-    rx.recv()?
+    let native = rx.recv()??;
+    ensure!(
+        !owns_window(native),
+        "GPUI retained the native window after quit"
+    );
+    Ok(())
 }
 
 fn help_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathBuf>) -> Result<()> {
