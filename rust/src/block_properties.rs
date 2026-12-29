@@ -99,7 +99,10 @@ impl PropertyEdit {
                 });
             }
         }
-        if matches!(change, BlockChange::Same | BlockChange::Material) {
+        if matches!(
+            change,
+            BlockChange::Same | BlockChange::Material | BlockChange::WallTorch { redstone: true }
+        ) {
             if to.ends_with("_leaves") && crate::heights::known_block(to) {
                 // The two schemas are mutually exclusive. Early flattened
                 // palettes kept the numeric era's decay flags.
@@ -119,6 +122,9 @@ impl PropertyEdit {
                     decay_flags,
                     edits_water: edits.contains_key("waterlogged"),
                 });
+            }
+            if let Some(edit) = Self::mechanism(to, edits)? {
+                return Ok(edit);
             }
             if let Some(edit) = Self::controls(to, edits)? {
                 return Ok(edit);
@@ -270,6 +276,59 @@ impl PropertyEdit {
             );
         }
         Ok(())
+    }
+
+    // A piston head is a separate block. Never infer its type or move
+    // it while patching the base. The moving piston has its own NBT.
+    fn mechanism(to: &str, edits: &Tags) -> Result<Option<Self>> {
+        const CONNECTION: &[&str] = &["none", "side", "up"];
+        let (kind, schema): (_, &[(&str, &[&str])]) = match to {
+            "minecraft:piston" | "minecraft:sticky_piston" => {
+                (Self::Simple, &[("facing", DIRECTIONS), ("extended", FLAG)])
+            }
+            "minecraft:piston_head" => (
+                Self::Simple,
+                &[
+                    ("facing", DIRECTIONS),
+                    ("type", &["normal", "sticky"]),
+                    ("short", FLAG),
+                ],
+            ),
+            "minecraft:end_portal_frame" => {
+                (Self::Simple, &[("facing", HORIZONTAL), ("eye", FLAG)])
+            }
+            "minecraft:cocoa" => (
+                Self::Simple,
+                &[("facing", HORIZONTAL), ("age", &["0", "1", "2"])],
+            ),
+            // Preserve pending updates when turning a torch without
+            // changing its light, or changing the same detector or wire.
+            "minecraft:redstone_wall_torch" => (
+                if edits.contains_key("lit") {
+                    Self::Simple
+                } else {
+                    Self::Storage
+                },
+                &[("facing", HORIZONTAL), ("lit", FLAG)],
+            ),
+            "minecraft:daylight_detector" => (
+                Self::Storage,
+                &[("inverted", FLAG), ("power", ZERO_TO_FIFTEEN)],
+            ),
+            "minecraft:redstone_wire" => (
+                Self::Storage,
+                &[
+                    ("power", ZERO_TO_FIFTEEN),
+                    ("north", CONNECTION),
+                    ("south", CONNECTION),
+                    ("west", CONNECTION),
+                    ("east", CONNECTION),
+                ],
+            ),
+            _ => return Ok(None),
+        };
+        Self::validate(to, edits, schema)?;
+        Ok(Some(kind))
     }
 
     // A material change already requires compatible vanilla blocks. A
@@ -542,6 +601,10 @@ impl PropertyEdit {
 #[cfg(test)]
 #[path = "sign_properties_tests.rs"]
 mod sign_tests;
+
+#[cfg(test)]
+#[path = "mechanism_properties_tests.rs"]
+mod mechanism_tests;
 
 #[cfg(test)]
 #[path = "control_properties_tests.rs"]

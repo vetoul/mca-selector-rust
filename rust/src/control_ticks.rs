@@ -62,18 +62,29 @@ pub(super) fn compatible(from: &str, to: &str) -> bool {
     kind(from).is_some_and(|group| Some(group) == kind(to))
 }
 
-// These are distinct registry keys only before flattening. Keep the
-// numeric special case out of named palette conversions.
-fn detector(id: &str) -> bool {
-    matches!(
-        id.strip_prefix("minecraft:").unwrap_or(id),
-        "daylight_detector" | "daylight_detector_inverted"
-    )
+// Numeric saves store some devices under different registry keys and
+// metadata aliases. Keep this grouping out of named palette conversions.
+#[derive(PartialEq)]
+enum NumericControl {
+    Detector,
+    Torch,
+    Dust,
+}
+
+fn numeric_control(id: &str) -> Option<NumericControl> {
+    match id.strip_prefix("minecraft:").unwrap_or(id) {
+        "daylight_detector" | "daylight_detector_inverted" => Some(NumericControl::Detector),
+        "redstone_torch" | "redstone_wall_torch" | "unlit_redstone_torch" => {
+            Some(NumericControl::Torch)
+        }
+        "redstone_wire" | "redstone_dust" => Some(NumericControl::Dust),
+        _ => None,
+    }
 }
 
 pub(super) fn needs_index(from: &str, to: &Target) -> bool {
-    if detector(from) && detector(&to.state.name) {
-        return true;
+    if let Some(control) = numeric_control(from) {
+        return numeric_control(&to.state.name) == Some(control);
     }
     compatible(from, &to.state.name)
         && (to.state.props.is_none()
@@ -155,8 +166,11 @@ fn old_name(id: u16) -> Option<&'static str> {
         23 => "dispenser",
         28 => "detector_rail",
         158 => "dropper",
+        55 => "redstone_wire",
         70 => "stone_pressure_plate",
         72 => "wooden_pressure_plate",
+        75 => "unlit_redstone_torch",
+        76 => "redstone_torch",
         77 => "stone_button",
         93 => "unpowered_repeater",
         94 => "powered_repeater",
@@ -175,6 +189,11 @@ fn old_name(id: u16) -> Option<&'static str> {
 
 fn keep_numeric_update(state: u16, next: u16, explicit: bool) -> bool {
     let (from, to) = (state >> 4, next >> 4);
+    // Changing wire strength or turning a torch leaves its pending
+    // recalculation in place. Switching the lit ID is a different block.
+    if from == to && matches!(from, 55 | 75 | 76) {
+        return true;
+    }
     // Daylight detectors and diodes can have a pending update even when unpowered.
     // Keep only the original device's update, including across ID changes.
     if matches!(
@@ -242,7 +261,9 @@ impl ControlTicks {
                     water_tick(record)
                 } else {
                     match get(record, "i") {
-                        Some(Value::String(id)) => kind(id).is_some() || detector(id),
+                        Some(Value::String(id)) => {
+                            kind(id).is_some() || numeric_control(id).is_some()
+                        }
                         Some(Value::Int(id)) => {
                             u16::try_from(*id).ok().and_then(old_name).is_some()
                         }
@@ -569,6 +590,64 @@ mod tests {
             None
         )?);
         assert_eq!(body["block_ticks"], nbt!([neighbor]));
+        Ok(())
+    }
+
+    #[test]
+    fn numeric_torch_and_wire_edits_keep_updates_only_for_the_same_device() -> Result<()> {
+        let mut blocks = vec![0i8; 4096];
+        blocks[..6].copy_from_slice(&[75, 76, 55, 75, 76, 55]);
+        let mut meta = vec![0i8; 2048];
+        meta[..3].copy_from_slice(&[0x22, 0x3f, 0x64]);
+        let tick = |slot: i32, id: Value| nbt!({"x":slot-16,"y":0,"z":0,"i":id,"t":slot+27,"p":-2});
+        let named = |slot, key: &str| tick(slot, Value::String(key.to_owned()));
+        let expected = nbt!([
+            tick(0, Value::Int(75)),
+            tick(1, Value::Int(76)),
+            tick(2, Value::Int(55)),
+            named(3, "unlit_redstone_torch"),
+            named(4, "minecraft:redstone_torch"),
+            named(5, "minecraft:redstone_wire")
+        ]);
+        let Value::List(mut timers) = expected.clone() else {
+            unreachable!()
+        };
+        timers.extend([
+            named(0, "redstone_torch"),
+            tick(1, Value::Int(75)),
+            named(2, "tripwire"),
+            named(3, "mod:unlit_redstone_torch"),
+            named(4, "redstone_wire"),
+            named(5, "minecraft:unlit_redstone_torch"),
+        ]);
+        let Value::Compound(mut body) = nbt!({
+            "Sections":[{"Y":0i8,"Blocks":ByteArray::new(blocks),"Data":ByteArray::new(meta)}],
+            "TileTicks":timers
+        }) else {
+            unreachable!()
+        };
+        let change = Replacements::parse(
+            "redstone_wall_torch={Name:redstone_wall_torch,Properties:{facing:east}},redstone_dust={Name:redstone_wire,Properties:{power:'0'}}",
+        )?;
+        assert!(change.replace(
+            &mut body,
+            1343,
+            (-1, 0),
+            true,
+            &mut Records::default(),
+            None
+        )?);
+        assert_eq!(body["TileTicks"], expected);
+        let remove = Replacements::parse("redstone_wall_torch=wall_torch,redstone_wire=air")?;
+        assert!(remove.replace(
+            &mut body,
+            1343,
+            (-1, 0),
+            true,
+            &mut Records::default(),
+            None
+        )?);
+        assert_eq!(body["TileTicks"], nbt!([]));
         Ok(())
     }
 

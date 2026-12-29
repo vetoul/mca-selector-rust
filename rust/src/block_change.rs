@@ -315,27 +315,6 @@ impl BlockChange {
     }
 
     pub(super) fn inherited(self, original: &Value) -> Result<Option<Value>> {
-        if let Self::WallTorch { redstone } = self {
-            // A changed facing can leave the torch with no supporting block.
-            // Only a redstone target understands the lit property.
-            let props = match properties(original) {
-                Some(Value::Compound(props)) => props,
-                None => return Ok(None),
-                _ => anyhow::bail!("invalid wall torch properties"),
-            };
-            let mut state = Tags::new();
-            if let Some(facing) = props.get("facing") {
-                ensure!(
-                    matches!(facing.as_str(), Some("north" | "east" | "south" | "west")),
-                    "invalid wall torch facing"
-                );
-                state.insert("facing".into(), facing.clone());
-            }
-            if redstone {
-                state.insert("lit".into(), Value::String("true".into()));
-            }
-            return Ok(Some(Value::Compound(state)));
-        }
         if let Self::Rail { plain } = self {
             let props = match properties(original) {
                 Some(Value::Compound(props)) => props,
@@ -344,7 +323,7 @@ impl BlockChange {
             };
             return Ok(Some(Value::Compound(Self::rail_properties(plain, props))));
         }
-        let Self::Mount { .. } = self else {
+        let (Self::Mount { .. } | Self::WallTorch { .. }) = self else {
             return Ok(match self {
                 Self::Compatible | Self::Material | Self::Container(_) => {
                     properties(original).cloned()
@@ -353,6 +332,7 @@ impl BlockChange {
             });
         };
         let mut props = match properties(original) {
+            None if matches!(self, Self::WallTorch { .. }) => return Ok(None),
             None => Tags::new(),
             Some(Value::Compound(t)) => t.clone(),
             _ => anyhow::bail!("invalid properties for a change of mount"),
@@ -362,6 +342,22 @@ impl BlockChange {
     }
 
     pub(super) fn remount(self, props: &mut Tags, edits: Option<&Tags>) -> Result<()> {
+        if let Self::WallTorch { redstone } = self {
+            // A new mounting direction can repair an invalid old one.
+            // Only a redstone target understands the lit property.
+            let keep_face = !edits.is_some_and(|e| e.contains_key("facing"));
+            props.retain(|key, _| keep_face && key == "facing");
+            if let Some(facing) = props.get("facing") {
+                ensure!(
+                    matches!(facing.as_str(), Some("north" | "east" | "south" | "west")),
+                    "invalid wall torch facing"
+                );
+            }
+            if redstone {
+                props.insert("lit".into(), Value::String("true".into()));
+            }
+            return Ok(());
+        }
         let Self::Mount { wall, hanging } = self else {
             return Ok(());
         };
