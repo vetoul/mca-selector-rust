@@ -544,6 +544,13 @@ The four-writer test selects 17 regions in reverse order. The script must see 1,
 
 Use `python scripts/benchmark_sparse_changes.py CLI JAR trials.csv --previous OLD_CLI` to time trusted edits on 256 generated regions with one terrain record each. Every run uses a fresh copy and checks the count of 262,144 callbacks and the 256 resulting NBT documents. Java 2.9 edits its copy in place. Rust writes a separate output and also checks that its input is unchanged. The benchmark includes startup, excludes one warmup for each executable, and runs each ordering once.
 
+For a million callbacks, compare one writer with the Rust default of four. Both commands use one processing worker in each program to preserve script order. Each produces six timed runs per program, with each program starting first three times. Compare medians within each CSV and keep the writer count alongside the result.
+
+```powershell
+python scripts/benchmark_sparse_changes.py $exe $jar one.csv --side 32 --write-threads 1 --cycles 3
+python scripts/benchmark_sparse_changes.py $exe $jar four.csv --side 32 --write-threads 4 --cycles 3
+```
+
 Repeat the desktop checks with Java 21 on Windows. Its `File.equals` distinguishes `\\?\C:\Worlds` from `C:\Worlds`. The scope test compares a Unicode script path and a missing saves folder with paths built from the active dimension. Neither path may be opened during approval.
 
 For the JDK 25 compatibility check, set `JAVA_HOME` and `PATH` to JDK 25 and add `--reference-java "C:\Program Files\Java\jdk-24\bin\java.exe"` to the verifier. This runs the Rust worker on JDK 25 and the original program on JDK 24. The original 2.9 Groovy compiler can reject references to `System` on JDK 25 with `Unsupported class file major version 69`. Use the same JDK for both programs when benchmarking.

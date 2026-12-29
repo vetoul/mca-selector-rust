@@ -1,7 +1,7 @@
 """Time the same trusted edit in Java 2.9 and Rust on disposable sparse regions."""
 import argparse
 import csv
-from itertools import permutations
+from itertools import chain, permutations
 import os
 from pathlib import Path
 import shutil
@@ -65,10 +65,14 @@ def compare(args, root, writer):
                 "rust": [args.cli, "--trusted-groovy-jar", args.jar]}
     if args.previous:
         programs["prior"] = [args.previous, "--trusted-groovy-jar", args.jar]
-    options = ["-m", "change", "--script", script, "--process-threads", "1", "--write-threads", "1"]
+    # Stateful callbacks require a single processing worker in both programs.
+    # File writers can overlap without affecting the callback counter.
+    options = ["-m", "change", "--script", script, "--process-threads", "1",
+               "--write-threads", str(args.write_threads)]
     samples = {name: [] for name in programs}
-    writer.writerow(["round", "order", "program", "ms", "regions", "calls"])
-    for turn, order in enumerate([tuple(programs), *permutations(programs)]):
+    writer.writerow(["round", "order", "program", "ms", "regions", "calls", "writers"])
+    orders = (order for _ in range(args.cycles) for order in permutations(programs))
+    for turn, order in enumerate(chain([tuple(programs)], orders)):
         for slot, name in enumerate(order):
             with tempfile.TemporaryDirectory(dir=root) as folder:
                 work = Path(folder)
@@ -85,7 +89,8 @@ def compare(args, root, writer):
                 if native:
                     assert snapshot(world) == {world / p.relative_to(source): h for p, h in original.items()}
                 assert snapshot(source) == original and script.read_text(encoding="utf-8") == EDIT
-                writer.writerow([turn, slot, name, round(ms, 3), len(original), callbacks])
+                writer.writerow([turn, slot, name, round(ms, 3), len(original), callbacks,
+                                 args.write_threads])
                 if turn:
                     samples[name].append(ms)
                 print(f"{turn} {name} {ms:.1f} ms, {callbacks:,} callbacks verified", flush=True)
@@ -102,7 +107,13 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--previous", type=Path)
     parser.add_argument("--side", type=int, default=16)
+    parser.add_argument("--write-threads", type=int, default=1,
+                        help="file writers for both programs (1–128, default 1)")
+    parser.add_argument("--cycles", type=int, default=1,
+                        help="repetitions of every launch order after one warmup")
     args = parser.parse_args()
+    if not 1 <= args.write_threads <= 128 or args.cycles < 1:
+        parser.error("Expected 1–128 writers and at least one cycle")
     args.cli, args.jar = args.cli.resolve(strict=True), args.jar.resolve(strict=True)
     if args.previous:
         args.previous = args.previous.resolve(strict=True)

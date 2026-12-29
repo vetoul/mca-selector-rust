@@ -373,7 +373,12 @@ def compare_maps(exe, jar, javafx, src, root):
             result = subprocess.run([*command, "-m", "image", "-w", src, "-s", scope, "-o", output,
                                      "--process-threads", "1", *flags], env=env, capture_output=True, timeout=90)
             if result.returncode:
-                raise RuntimeError((name, mode, result.stdout[-600:], result.stderr[-600:]))
+                # Progress bars can fill the tail of stderr after a renderer error.
+                stderr = result.stderr
+                if len(stderr) > 5000:
+                    stderr = stderr[:2500] + b"\n...\n" + stderr[-2500:]
+                raise RuntimeError(f"{name} {mode} render exited with code {result.returncode}, "
+                                   f"stdout={result.stdout[-2500:]!r}, stderr={stderr!r}")
             with Image.open(output) as image:
                 assert image.size == (1536, 1024), (name, mode, image.size)
                 pixels.append(np.array(image.convert("RGBA")))
