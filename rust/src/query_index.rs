@@ -921,6 +921,10 @@ impl FilterIndex {
 }
 
 #[cfg(test)]
+#[path = "query_index_bench.rs"]
+mod bench;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
