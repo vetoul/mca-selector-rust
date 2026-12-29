@@ -33,6 +33,36 @@ fn csv_round_trip_and_negative_boundaries() -> Result<()> {
 }
 
 #[test]
+fn csv_late_revisits_merge_with_the_entire_ordered_prefix() -> Result<()> {
+    use std::io::{BufReader, Write};
+    let mut csv = Vec::new();
+    let mut expected = Selection::default();
+    for x in -2048..2048 {
+        if x % 7 == 0 {
+            writeln!(csv, "{x};-1")?;
+            expected.set_mask(Region(x, -1), Mask::FULL);
+        } else {
+            writeln!(csv, "{x};-1;{};-32", x * 32)?;
+            expected.set(x * 32, -32, true);
+        }
+    }
+    assert_eq!(Selection::read(csv.as_slice())?, expected);
+    for x in (-2048..2048).rev().step_by(3) {
+        writeln!(csv, "{x};-1;{};-1", x * 32 + 31)?;
+        expected.set(x * 32 + 31, -1, true);
+    }
+    // Duplicate rows, a late full mask, and a new key beyond the prefix.
+    csv.extend_from_slice(b"0;-1;0;-1\n1;-1\n2048;-1\n1;-1;32;-32");
+    expected.set_mask(Region(1, -1), Mask::FULL);
+    expected.set_mask(Region(2048, -1), Mask::FULL);
+    for capacity in [1, 31, 8192] {
+        let loaded = Selection::read(BufReader::with_capacity(capacity, csv.as_slice()))?;
+        assert_eq!(loaded, expected);
+    }
+    Ok(())
+}
+
+#[test]
 fn csv_unordered_rows_revisit_regions_and_preserve_full_masks() -> Result<()> {
     use std::io::BufReader;
     let input = concat!(

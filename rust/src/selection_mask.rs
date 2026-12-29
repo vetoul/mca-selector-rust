@@ -9,6 +9,13 @@ pub struct StoredMask(Option<Box<Mask>>);
 impl StoredMask {
     pub const FULL: Self = Self(None);
 
+    /// Repeated chunk rows after a whole-region row have no effect.
+    pub(super) fn include(&mut self, slot: usize) {
+        if let Some(mask) = self.0.as_mut() {
+            mask.set(slot, true);
+        }
+    }
+
     /// A fully populated world needs only the selection count. A whole
     /// region in a sparse world needs only the terrain count.
     pub(crate) fn count_in(&self, terrain: &Mask, all_generated: bool) -> u32 {
@@ -89,6 +96,7 @@ mod tests {
     fn full_masks_share_storage_and_only_materialize_for_writes() {
         assert_eq!(size_of::<StoredMask>(), size_of::<usize>());
         let mut mask = StoredMask::FULL;
+        mask.include(72);
         assert!(mask.contains(0));
         assert!(mask.0.is_none());
         mask.set(1, false);

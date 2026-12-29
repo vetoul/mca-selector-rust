@@ -357,7 +357,8 @@ impl Selection {
         Ok(selection)
     }
     pub fn read(mut reader: impl BufRead) -> Result<Self> {
-        let mut selection = Self::default();
+        let mut inverted = false;
+        let mut regions = CsvRegions::Ordered(Vec::new());
         let mut line = String::new();
         let mut line_no = 0;
         let mut previous = None;
@@ -383,30 +384,25 @@ impl Selection {
                     continue;
                 }
                 if line_no == 1 && s == "inverted" {
-                    selection.inverted = true;
+                    inverted = true;
                     continue;
                 }
                 csv_row(s, line_no)?
             };
-            // Most CSVs group a region's chunks together. Enter the tree once
-            // per run. Unsorted input can revisit any mask, including FULL.
             if previous != Some(region) {
-                mask = selection.regions.entry(region).or_insert_with(|| {
-                    if index.is_some() {
-                        StoredMask::default()
-                    } else {
-                        StoredMask::FULL
-                    }
-                });
+                mask = regions.start(region, index.is_some());
                 previous = Some(region);
             }
             if let Some(i) = index {
-                mask.set(i, true);
+                mask.include(i);
             } else {
                 *mask = StoredMask::FULL;
             }
         }
-        Ok(selection)
+        Ok(Self {
+            inverted,
+            regions: regions.finish(),
+        })
     }
     pub fn write(&self, out: impl Write) -> Result<()> {
         self.write_rows(out, None)
@@ -452,6 +448,45 @@ impl Selection {
         }
         out.flush()?;
         Ok(())
+    }
+}
+
+/// Native exports group rows by region in increasing key order. Load the
+/// tree once at the end. On the first out-of-order key, switch permanently
+/// to lookups so revisiting a region can never discard previously read bits.
+enum CsvRegions {
+    Ordered(Vec<(Region, StoredMask)>),
+    Unordered(BTreeMap<Region, StoredMask>),
+}
+
+impl CsvRegions {
+    fn start(&mut self, region: Region, partial: bool) -> &mut StoredMask {
+        if let Self::Ordered(rows) = self
+            && rows.last().is_some_and(|(last, _)| *last >= region)
+        {
+            *self = Self::Unordered(std::mem::take(rows).into_iter().collect());
+        }
+        let initial = || {
+            if partial {
+                StoredMask::default()
+            } else {
+                StoredMask::FULL
+            }
+        };
+        match self {
+            Self::Ordered(rows) => {
+                rows.push((region, initial()));
+                &mut rows.last_mut().unwrap().1
+            }
+            Self::Unordered(map) => map.entry(region).or_insert_with(initial),
+        }
+    }
+
+    fn finish(self) -> BTreeMap<Region, StoredMask> {
+        match self {
+            Self::Ordered(rows) => rows.into_iter().collect(),
+            Self::Unordered(map) => map,
+        }
     }
 }
 
