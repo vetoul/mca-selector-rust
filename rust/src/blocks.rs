@@ -570,7 +570,7 @@ struct Pending {
     invalidate_terrain: bool,
     edges: crate::legacy::PlantEdges,
     tiles: Tiles,
-    update_tiles: HashMap<(i32, usize), Variant>,
+    update_tiles: Vec<(u32, Variant)>,
     notes: Option<(notes::Patch, Affected)>,
     structures: structure_blocks::Patch,
     control_ticks: control_ticks::ControlTicks,
@@ -922,7 +922,6 @@ impl Replacements {
                 next == state || !crate::legacy::reserved_facing(next),
                 NumericBlockError::Properties(target.state.name.clone())
             );
-            write(i, next, Outcome::CheckHeights);
             if let Some(tile) = &target.state.tile {
                 work.insert(tile, chunk, y, i)?;
             } else if compatible.is_some()
@@ -938,12 +937,23 @@ impl Replacements {
                     work.containers.mark(y, i, kind, false, version);
                 }
             } else if let Some(kind) = variant {
-                if kind.keep_entity(stored) {
-                    work.update_tiles.insert((y, i), kind);
+                if let Some(index) = kind.kept_index(stored) {
+                    work.update_tiles.push((index, kind));
+                    if matches!(kind, Variant::Pot(_)) {
+                        // Replanting does not replace the block. Clear stale
+                        // metadata without removing ticks or invalidating light.
+                        if next != state {
+                            write(i, next, Outcome::Settings);
+                        }
+                        work.settings_changed = true;
+                        continue;
+                    }
+                    preserve_entities[i / 64] |= 1 << (i % 64);
                 } else {
                     work.insert(&kind.tile(version, stored), chunk, y, i)?;
                 }
             }
+            write(i, next, Outcome::CheckHeights);
         }
         if mask.iter().any(|&word| word != 0) {
             work.record_numeric(y, mask, sites)?;
@@ -1253,6 +1263,19 @@ impl Replacements {
                 }
             }
         }
+        // Apply by original index before removals compact the list. The
+        // coordinate and entity type were checked when reading the section.
+        if !work.update_tiles.is_empty() {
+            let Some(Value::List(records)) = t.get_mut("TileEntities") else {
+                bail!("missing numeric block entities")
+            };
+            for &(index, kind) in &work.update_tiles {
+                let Some(Value::Compound(tags)) = records.get_mut(index as usize) else {
+                    bail!("missing numeric block entity at index {index}")
+                };
+                kind.update_kept(tags, version);
+            }
+        }
         work.settings_changed |= work.structures.apply(t, chunk, legacy)?;
         let retuned = match &work.notes {
             Some((patch, positions)) => patch.apply(t, chunk, positions)?,
@@ -1560,13 +1583,6 @@ impl Pending {
                         && self.preserve_entities.hit(chunk, x, y, z)
                     {
                         self.containers.update(chunk, x, y, z, rec);
-                        return true;
-                    }
-                    if key == "TileEntities"
-                        && let Some(kind) = self.update_tiles.get(&(y >> 4, i))
-                        && let Value::Compound(tags) = rec
-                    {
-                        kind.update_kept(tags);
                         return true;
                     }
                     false

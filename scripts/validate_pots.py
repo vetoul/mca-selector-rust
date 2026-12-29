@@ -33,7 +33,7 @@ N = len(PLANTS)
 SLOT = 2 * 256 + 4 * 16 + 3
 
 
-def region(malformed=False):
+def region(malformed=False, *, decorated=False):
     result = bytearray(8192)
     extra = [("unknown", "mod:plant", 0, 0), ("custom", "air", 0, 0),
              ("invalid", "red_flower", 38, 0)]
@@ -60,6 +60,15 @@ def region(malformed=False):
         neighbor = nbt.Compound(id=nbt.String("mod:test"), x=nbt.Int(x*16 + 2),
                                 y=nbt.Int(50), z=nbt.Int(z*16 + 4), value=nbt.Long(17))
         tiles = [neighbor, entity]
+        if decorated and i < 2*N:
+            # Preserve private data, empty list types, and the record's position.
+            entity["CustomName"] = nbt.String("Planter " + str(i))
+            entity["Extra"] = nbt.Compound(seed=nbt.Long(10**15 + i), names=nbt.List[nbt.String]())
+            entity["Data"] = (nbt.Byte, nbt.Short, nbt.Int, nbt.Long)[i % 4](data)
+            if old:
+                entity["Item"] = (nbt.Short, nbt.Int, nbt.Long, nbt.Byte)[i % 4](numeric)
+            if i % 2 == 0:
+                tiles.reverse()
         if malformed and i == N:
             tiles.append(entity)
         level = nbt.Compound(xPos=nbt.Int(x), zPos=nbt.Int(z), Sections=nbt.List([section]),
@@ -121,6 +130,26 @@ def main(exe, root):
         assert before.get("DataVersion") == after.get("DataVersion")
     print(f"Verified {2*N} replacements, {N} extended IDs, custom tiles, invalid data and neighboring metadata")
     assert (world / REGION).read_bytes() == source
+
+    decorated = region(decorated=True)
+    (world / REGION).write_bytes(decorated)
+    run(*edit(1, "decorated"))
+    output = root / "decorated" / REGION
+    for old, new in zip(records(world / REGION), records(output), strict=True):
+        assert old[:2] == new[:2]
+        i = old[0]
+        if i >= 2*N:
+            assert old == new, i
+            continue
+        expected = parse(old[2])["Level"]["TileEntities"]
+        pot = expected[i % 2]
+        _, item, number, damage = PLANTS[(i+1) % N]
+        pot["Item"] = type(pot["Item"])(number if i >= N else "minecraft:" + item)
+        pot["Data"] = type(pot["Data"])(damage)
+        actual = parse(new[2])["Level"]["TileEntities"]
+        assert canonical(actual) == canonical(expected), (i, actual, expected)
+    assert (world / REGION).read_bytes() == decorated
+    print(f"Verified {2*N} decorated pots with intact tag widths, order and custom fields")
 
     bad = region(malformed=True)
     (world / REGION).write_bytes(bad)

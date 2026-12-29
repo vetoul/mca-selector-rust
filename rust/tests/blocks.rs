@@ -24,6 +24,8 @@ mod legacy_heights;
 mod notes;
 #[path = "blocks/pistons.rs"]
 mod pistons;
+#[path = "blocks/pots.rs"]
+mod pots;
 #[path = "blocks/storage_settings.rs"]
 mod storage_settings;
 #[path = "blocks/structure_modes.rs"]

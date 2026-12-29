@@ -4,7 +4,7 @@ use super::{Section, Tags};
 use anyhow::{Context, Result, ensure};
 use fastnbt::Value;
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::{collections::HashMap, num::NonZeroU32};
 
 #[path = "legacy_banners.rs"]
 mod banners;
@@ -124,19 +124,23 @@ impl Variant {
 
     pub fn tile(self, version: i64, old: Option<&Stored>) -> (Tags, usize) {
         match self {
-            Self::Pot(p) => p.tile(version, old),
+            Self::Pot(p) => p.tile(version),
             Self::Head(h) => h.tile(version, old.and_then(|v| v.rotation).unwrap_or(0)),
             Self::Banner(b) => b.tile(version),
             Self::Bed(b) => b.tile(),
         }
     }
 
-    /// Keep the original list position for custom skins, colors and patterns.
-    pub fn keep_entity(self, old: Option<&Stored>) -> bool {
-        match (self, old.and_then(|v| v.variant)) {
-            (Self::Head(a), Some(Self::Head(b))) => a.same_type(b),
-            (Self::Banner(_), Some(Self::Banner(_))) | (Self::Bed(_), Some(Self::Bed(_))) => true,
-            _ => false,
+    /// List indices are stable until Pending::clean filters the old records.
+    pub fn kept_index(self, old: Option<&Stored>) -> Option<u32> {
+        let old = old?;
+        let index = old.ordinal?.get() - 1;
+        match (self, old.variant?) {
+            (Self::Head(a), Self::Head(b)) if a.same_type(b) => Some(index),
+            (Self::Banner(_), Self::Banner(_))
+            | (Self::Bed(_), Self::Bed(_))
+            | (Self::Pot(_), Self::Pot(_)) => Some(index),
+            _ => None,
         }
     }
 
@@ -147,7 +151,7 @@ impl Variant {
         }
     }
 
-    pub fn update_kept(self, tags: &mut Tags) {
+    pub fn update_kept(self, tags: &mut Tags, version: i64) {
         match self {
             Self::Head(head) => {
                 if let Some(rotation) = head.rotation() {
@@ -156,19 +160,24 @@ impl Variant {
             }
             Self::Banner(b) => b.recolor(tags),
             Self::Bed(b) => b.recolor(tags),
-            _ => {}
+            Self::Pot(plant) => plant.replant(tags, version),
         }
     }
 }
 
-fn set_color(tags: &mut Tags, key: &str, color: u8) {
-    match tags.get_mut(key) {
-        Some(Value::Byte(v)) => *v = color as i8,
-        Some(Value::Short(v)) => *v = color.into(),
-        Some(Value::Int(v)) => *v = color.into(),
-        Some(Value::Long(v)) => *v = color.into(),
-        _ => unreachable!("only a known numeric color can be changed in place"),
+// Colors, pot items and their damage values all fit a signed byte.
+fn set_number(tag: &mut Value, number: u8) {
+    match tag {
+        Value::Byte(v) => *v = number as i8,
+        Value::Short(v) => *v = number.into(),
+        Value::Int(v) => *v = number.into(),
+        Value::Long(v) => *v = number.into(),
+        _ => unreachable!("validated integer tag"),
     }
+}
+
+fn set_color(tags: &mut Tags, key: &str, color: u8) {
+    set_number(tags.get_mut(key).expect("validated color"), color);
 }
 
 pub fn is_bed(state: u16) -> bool {
@@ -201,7 +210,9 @@ pub fn matches(name: &str, wanted: &str) -> bool {
 
 pub(crate) struct Stored {
     pub variant: Option<Variant>,
-    numeric: bool,
+    // A one-based position keeps this optional field at four bytes.
+    // Implicit red beds predate bed records.
+    ordinal: Option<NonZeroU32>,
     pub rotation: Option<i8>,
 }
 
@@ -292,7 +303,7 @@ impl<'a> Locations<'a> {
         version: i64,
     ) -> Result<Tiles> {
         let mut tiles_by_position = Tiles::new(version);
-        for tile in tiles {
+        for (slot, tile) in tiles.into_iter().enumerate() {
             let kind = tile.id.as_deref();
             let pot = matches!(
                 kind,
@@ -333,7 +344,7 @@ impl<'a> Locations<'a> {
             };
             let entry = Stored {
                 variant,
-                numeric: pot && tile.item.as_ref().and_then(integer).is_some(),
+                ordinal: NonZeroU32::new(u32::try_from(slot + 1)?),
                 rotation: if head {
                     tile.rotation
                         .as_ref()

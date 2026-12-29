@@ -1,14 +1,14 @@
 //! Numeric block 140 uses metadata in early saves. A later FlowerPot
 //! block entity takes precedence, even if the old nibble is still present.
-use super::{Stored, Tags, Tile, integer};
+use super::{Tags, Tile, integer, set_number};
 use fastnbt::Value;
 pub(crate) const ID: u8 = 140;
 
 pub(crate) struct Plant {
     pub name: &'static str,
     item: &'static str,
-    id: i64,
-    data: i64,
+    id: u8,
+    data: u8,
 }
 
 // Vanilla item names and item damage. Keep the first sixteen in legacy
@@ -69,30 +69,52 @@ impl Plant {
         let data = tile.data.as_ref().map_or(Some(0), integer)?;
         let item = tile.item.as_ref()?;
         PLANTS.iter().find(|plant| {
-            plant.data == data
+            i64::from(plant.data) == data
                 && match item {
                     Value::String(s) if s.is_empty() => plant.id == 0,
                     Value::String(s) => s.strip_prefix("minecraft:").unwrap_or(s) == plant.item,
-                    _ => integer(item) == Some(plant.id),
+                    _ => integer(item) == Some(i64::from(plant.id)),
                 }
         })
     }
 
-    pub fn tile(&self, version: i64, original: Option<&Stored>) -> (Tags, usize) {
+    // An existing pot may carry a custom name and arbitrary mod data.
+    // Only unversioned saves use integer item IDs. Damage defaults to zero.
+    pub(super) fn replant(&self, tags: &mut Tags, version: i64) {
+        let item = tags.get_mut("Item").expect("validated pot item");
+        match item {
+            Value::String(name) if !name.is_empty() => {
+                if name.starts_with("minecraft:") {
+                    name.truncate("minecraft:".len());
+                } else {
+                    name.clear();
+                }
+                name.push_str(self.item);
+            }
+            value if version == 0 && integer(value).is_some() => set_number(value, self.id),
+            value => *value = self.named_item(),
+        }
+        if let Some(damage) = tags.get_mut("Data") {
+            set_number(damage, self.data);
+        } else if self.data != 0 {
+            tags.insert("Data".into(), Value::Int(self.data.into()));
+        }
+    }
+
+    fn named_item(&self) -> Value {
+        Value::String(format!("minecraft:{}", self.item))
+    }
+
+    pub fn tile(&self, version: i64) -> (Tags, usize) {
         let id = if version >= 704 {
             "minecraft:flower_pot"
         } else {
             "FlowerPot"
         };
-        let item = if version == 0 && original.is_some_and(|old| old.numeric) {
-            Value::Int(self.id as i32)
-        } else {
-            Value::String(format!("minecraft:{}", self.item))
-        };
         let tags = Tags::from([
             ("id".into(), Value::String(id.into())),
-            ("Item".into(), item),
-            ("Data".into(), Value::Int(self.data as i32)),
+            ("Item".into(), self.named_item()),
+            ("Data".into(), Value::Int(self.data.into())),
         ]);
         // Conservative upper bound for these fixed tags plus the x/y/z coordinates.
         (tags, 128)
@@ -114,12 +136,13 @@ mod tests {
                 );
             }
             for version in [0, 169, 704, 1343] {
-                let old = Stored {
-                    variant: None,
-                    rotation: None,
-                    numeric: true,
-                };
-                let (tags, _) = plant.tile(version, Some(&old));
+                let (mut tags, _) = plant.tile(version);
+                assert_eq!(tags["Item"], plant.named_item());
+                assert_eq!(tags["Data"], Value::Int(plant.data.into()));
+                tags.insert("Item".into(), Value::Short(0));
+                tags.remove("Data");
+                plant.replant(&mut tags, version);
+                assert_eq!(tags.contains_key("Data"), plant.data != 0);
                 let tile = fastnbt::from_value::<Tile>(&Value::Compound(tags))?;
                 assert_eq!(Plant::read(&tile).unwrap().name, plant.name);
                 assert_eq!(

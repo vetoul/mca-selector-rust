@@ -7,7 +7,7 @@ pub(super) const ID: u8 = 26;
 pub(super) const FIRST_COLORED: i64 = 1125;
 pub(super) const RED: Stored = Stored {
     variant: Some(Variant::Bed(Bed(14))),
-    numeric: false,
+    ordinal: None,
     rotation: None,
 };
 
