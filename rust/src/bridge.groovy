@@ -11,6 +11,7 @@ import java.lang.invoke.MethodHandles
 import java.lang.invoke.MethodType
 import java.util.concurrent.FutureTask
 import javax.script.ScriptContext
+import javax.script.ScriptException
 import net.querz.mcaselector.ui.Color
 import org.codehaus.groovy.runtime.MetaClassHelper
 import javax.script.SimpleBindings
@@ -428,6 +429,13 @@ final class McaSelectorBridge {
             try {
                 results[i] = sample(data, filter)
             } catch (Throwable error) {
+                // Java filters return false and overlays return zero when a
+                // callback assumes a terrain record at a sparse position.
+                // Keep reading the batch, including any sidecar-only slots.
+                if (error instanceof ScriptException && data.region() == null) {
+                    results[i] = 0
+                    continue
+                }
                 failure = new IOException("Groovy ${mode} at chunk ${x},${z}: ${error}", error)
             }
         }

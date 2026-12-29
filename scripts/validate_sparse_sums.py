@@ -45,6 +45,8 @@ def compare_filters(root, world, exe, jar):
     standalone = {"-1;-1;-2;-1", "1;0;34;0"}
     sidecars = "data.region() == null && (data.entities() != null || data.poi() != null)"
     location = "data.location()"
+    # The final missing slot reuses the first result in a 64-position batch.
+    first_65 = "".join(f"0;0;{i % 32};{i // 32}\n" for i in range(65))
     for case, predicate, limit, expected in [
         ("all", "!data.selected() && " + sidecars, None, standalone | {"0;0;1;0", "0;0;2;0"}),
         ("subset", sidecars, "-1;-1;-2;-1\n1;0;34;0\n", standalone),
@@ -53,6 +55,9 @@ def compare_filters(root, world, exe, jar):
         ("relative", f"{location}.chunkToRegion().getX() == -1 && {location}.asChunkIndex() == 1022",
          None, {"-1;-1;-2;-1"}),
         ("mixed", "data.selected()", "0;0;0;0\n0;0;1;0\n0;0;3;0\n", {"0;0;0;0", "0;0;1;0", "0;0;3;0"}),
+        # The two sidecar positions throw. Position three still matches.
+        ("unguarded", f'{location}.getX() == 3 || data.region().getData().getInt("score") == 19',
+         first_65, {"0;0;0;0", "0;0;3;0", "0;0;3;1"}),
     ]:
         script.write_text(
             "import net.querz.mcaselector.io.mca.ChunkData\n"
@@ -145,6 +150,19 @@ int get(ChunkData data) {
         saved = total([*args, "-s", path])
         assert direct == saved == expected, (x, direct, saved, expected)
     print("Direct and saved script sums matched at a sidecar-only and a vacant coordinate")
+    # Java treats script exceptions as zero for missing terrain. Include
+    # callbacks that succeed after the missing layer in the same batch.
+    csv.write_text(selected, encoding="ascii")
+    script.write_text("""import net.querz.mcaselector.io.mca.ChunkData
+int get(ChunkData data) {
+    if (data.location().getX() == 3) { return 12; }
+    return data.region().getData().getInt("score");
+}
+""", encoding="ascii")
+    overlay = [*native, "Script", "--overlay-script", script]
+    for command in ([*reference, "Script", script], overlay, [*overlay, "--trusted-groovy-jar", jar]):
+        assert total(command) == 31
+    print("Verified Java, native and trusted sums after missing terrain in a batch")
     compare_filters(root, world, exe, jar)
     assert snapshot(world) == original
     print("Verified generated-only default, explicit selections and unchanged input files")
