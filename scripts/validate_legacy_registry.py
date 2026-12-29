@@ -101,9 +101,20 @@ def client_registry(jar, classpath):
              "-cp", cp, helper], cwd=tmp, timeout=60, encoding="utf8")
     names, defaults, opacity, stored = {}, {}, {}, set()
     banners, comparators, skulls = {}, {}, set()
+    beds = set()
     states = 0
     for line in text.splitlines():
-        if line.startswith("BANNER "):
+        if line.startswith("BED "):
+            _, code, state = line.split()
+            name, raw = state.removesuffix("]").split("[")
+            props = dict(pair.split("=") for pair in raw.split(","))
+            assert name == "minecraft:bed" and set(props) == {"part", "facing", "occupied"}
+            head = ("foot", "head").index(props["part"])
+            occupied = ("false", "true").index(props["occupied"])
+            direction = ("south", "west", "north", "east").index(props["facing"])
+            assert int(code) == direction + 8 * head + 4 * head * occupied, state
+            beds.add((direction, head, occupied))
+        elif line.startswith("BANNER "):
             _, code, state = line.split()
             name, prop = state.removeprefix("minecraft:").removesuffix("]").split("[")
             key, value = prop.split("=")
@@ -141,6 +152,8 @@ def client_registry(jar, classpath):
     assert len(set(names.values())) == 254
     assert states == 5485
     assert len(stored) == 1674
+    assert len(beds) == 16
+    print("Matched all 16 bed states and head-only occupancy to the client registry")
     assert len(banners) == 20
     assert len(skulls) == 12
     print("Matched all 12 skull directions and no-drop flags to the client registry")

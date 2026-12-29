@@ -30,6 +30,36 @@ const NAMES: [&str; 16] = [
     "black_bed",
 ];
 
+/// The head stores occupancy in bit 2. The foot derives it from the
+/// adjacent head at runtime and must keep its exact metadata.
+#[derive(Clone, Copy)]
+pub(crate) struct Occupancy(bool);
+
+impl Occupancy {
+    pub(crate) fn parse(from: &str, to: &str, props: Option<&Value>) -> Option<Self> {
+        let Value::Compound(props) = props? else {
+            return None;
+        };
+        let is_bed = |name: &str| {
+            let name = super::canonical(name);
+            name == "bed" || Bed::named(name).is_some()
+        };
+        if props.len() != 1 || !is_bed(from) || !is_bed(to) {
+            return None;
+        }
+        props.get("occupied")?.as_str()?.parse().ok().map(Self)
+    }
+
+    pub(crate) fn apply(self, state: u16) -> u16 {
+        debug_assert!(super::is_bed(state));
+        if state & 8 == 0 {
+            state
+        } else {
+            (state & !4) | (u16::from(self.0) << 2)
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Bed(u8);
 

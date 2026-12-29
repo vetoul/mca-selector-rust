@@ -258,6 +258,7 @@ struct NumericRule {
     target: Arc<Target>,
     state: Option<u16>,
     variant: Option<Variant>,
+    bed_occupancy: Option<tiles::BedOccupancy>,
     same_block: bool,
 }
 
@@ -266,6 +267,12 @@ impl NumericRule {
     // are errors only if the world actually contains a matching numeric block.
     fn placed(&self, source: Option<u16>, placement: Option<u16>, targets: &[u16]) -> Self {
         let mut rule = self.clone();
+        if rule.bed_occupancy.is_some() {
+            // A color source covers all 16 metadata values. Read the
+            // actual head/foot and direction at the matching position.
+            rule.state = None;
+            return rule;
+        }
         if let PropertyEdit::Structure(mode) = self.target.edit {
             rule.state = Some(mode.numeric());
             return rule;
@@ -690,6 +697,15 @@ impl Replacements {
                         target: target.clone(),
                         state: targets.first().copied(),
                         variant: Variant::target(&target.state.name),
+                        bed_occupancy: if target.state.tile.is_none() {
+                            tiles::BedOccupancy::parse(
+                                name,
+                                &target.state.name,
+                                target.state.props.as_ref(),
+                            )
+                        } else {
+                            None
+                        },
                         same_block: target.change == BlockChange::Same
                             || numeric_aliases(name, &target.state.name),
                     };
@@ -840,7 +856,20 @@ impl Replacements {
                 ensure!(positions.mark(y, i), "duplicate note block position");
                 continue;
             }
-            let explicit = target.state.props.is_some();
+            // Occupancy and wool color are independent. After updating the
+            // head bit, use the ordinary color path to keep the original
+            // record, including its numeric tag width and extra fields.
+            let state = if let Some(occupancy) = rule.bed_occupancy {
+                let next = occupancy.apply(state);
+                if next != state {
+                    write(i, next, Outcome::Settings);
+                    work.settings_changed = true;
+                }
+                next
+            } else {
+                state
+            };
+            let explicit = rule.bed_occupancy.is_none() && target.state.props.is_some();
             ensure!(
                 !explicit || rule.state.is_some(),
                 NumericBlockError::Properties(target.state.name.clone())
@@ -952,6 +981,12 @@ impl Replacements {
                     preserve_entities[i / 64] |= 1 << (i % 64);
                 } else {
                     work.insert(&kind.tile(version, stored), chunk, y, i)?;
+                    if matches!(kind, Variant::Bed(_)) && next == state {
+                        // Adding a missing color record to an existing bed
+                        // leaves the block, its lighting and ticks intact.
+                        work.settings_changed = true;
+                        continue;
+                    }
                 }
             }
             write(i, next, Outcome::CheckHeights);
@@ -1282,29 +1317,24 @@ impl Replacements {
             Some((patch, positions)) => patch.apply(t, chunk, positions)?,
             None => false,
         };
-        if work.settings_changed
+        let settings_only = work.settings_changed
             && work
                 .affected
                 .0
                 .values()
-                .all(|mask| mask.iter().all(|word| *word == 0))
-        {
-            // Retuning alone never asks for heightmaps. Storage edits
-            // still fill missing maps without discarding the existing light.
-            return Ok(if work.storage_changed {
-                Outcome::CheckHeights
-            } else {
-                Outcome::Settings
-            });
+                .all(|mask| mask.iter().all(|word| *word == 0));
+        if !settings_only {
+            if work.affected.0.is_empty() {
+                return Ok(if retuned {
+                    Outcome::Settings
+                } else {
+                    Outcome::Unchanged
+                });
+            }
+            work.clean(t, chunk, moves)?;
         }
-        if work.affected.0.is_empty() {
-            return Ok(if retuned {
-                Outcome::Settings
-            } else {
-                Outcome::Unchanged
-            });
-        }
-        work.clean(t, chunk, moves)?;
+        // A settings edit can add a missing record. Append after cleanup
+        // so a mixed edit never removes a newly inserted block entity.
         if !work.new_tiles.is_empty() {
             let key = if legacy {
                 "TileEntities"
@@ -1318,6 +1348,14 @@ impl Replacements {
                 bail!("invalid block entities")
             };
             tiles.extend(work.new_tiles);
+        }
+        // Storage edits still fill missing maps without discarding light.
+        if settings_only {
+            return Ok(if work.storage_changed {
+                Outcome::CheckHeights
+            } else {
+                Outcome::Settings
+            });
         }
         if work.invalidate_terrain {
             sections::invalidate_blocks(t);

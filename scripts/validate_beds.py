@@ -101,6 +101,53 @@ def verify(args, root):
         assert seen == set(range(580))
     assert original == (src / REGION).read_bytes()
     print("Verified 512 bed halves, 68 controls and a one-sided selection at a chunk border")
+    verify_numeric_occupancy(cmd, src, root, names)
+    assert original == (src / REGION).read_bytes()
+
+
+def verify_numeric_occupancy(cmd, src, root, names):
+    """Only bit 2 of a bed head changes. Check every other byte and typed tag."""
+    invert = ",".join(f"{name}={{Name:{names[15-i]},Properties:{{occupied:'true'}}}}"
+                      for i, name in enumerate(names))
+    seed = root / "head-only.csv"
+    seed.write_text("0;0;1;0\n", encoding="ascii")
+    for case, rules in [
+        ("head", "bed={Name:bed,Properties:{occupied:'true'}}"),
+        ("free", "bed={Name:bed,Properties:{occupied:'false'}}"),
+        ("colored", invert),
+    ]:
+        dst = root / case
+        run(*cmd, "-m", "change", "--fields", f'ReplaceBlocks="{rules}"', "-o", dst,
+            *(["-s", seed] if case == "head" else []))
+        changed = 0
+        count = 0
+        for old, new in zip(records(src / REGION), records(dst / REGION), strict=True):
+            count += 1
+            slot = old[0]
+            assert old[:2] == new[:2]
+            if slot >= 512 or (case == "head" and slot != 1):
+                assert old == new, (case, slot)
+                continue
+            expected = parse(old[2])
+            level = expected["Level"]
+            section = level["Sections"][0]
+            bits = section["Data"] = section["Data"].copy()
+            index = 15 if slot == 0 else 0
+            pos, high = divmod(index, 2)
+            value = int(bits[pos]) & 255
+            mask = 4 << (4 * high)
+            if value & (mask << 1) and bool(value & mask) != (case != "free"):
+                value ^= mask
+                bits[pos] = value if value < 128 else value - 256
+                changed += 1
+            elif case != "colored":
+                assert old == new, (case, slot, "unexpected rewrite")
+            if case == "colored":
+                tile, = level["TileEntities"]
+                tile["color"] = type(tile["color"])(15 - int(tile["color"]))
+            assert canonical(expected) == canonical(parse(new[2])), (case, slot)
+        assert count == 580 and changed == (1 if case == "head" else 128)
+        print("Verified numeric occupancy", case, changed, "head changes across", count, "slots")
 
 
 def verify_occupancy(exe, root, version):

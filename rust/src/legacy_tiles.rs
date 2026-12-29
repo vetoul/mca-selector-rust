@@ -16,6 +16,7 @@ mod heads;
 mod pots;
 use banners::Banner;
 use beds::Bed;
+pub(crate) use beds::Occupancy as BedOccupancy;
 use heads::Head;
 use pots::Plant;
 pub(crate) use pots::canonical;

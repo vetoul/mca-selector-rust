@@ -144,6 +144,28 @@ def numeric_mounts(version):
             tiles.append(nbt.Compound(id=nbt.String("minecraft:skull"), SkullType=nbt.Byte(3),
                                       x=nbt.Int(x), y=nbt.Int(y * 16), z=nbt.Int(z), Rot=nbt.Byte(x),
                                       Owner=nbt.Compound(Name=nbt.String("Player"))))
+        # Sixteen complete beds per section, with both occupancy values
+        # for every color and direction. A numeric foot has no occupied bit.
+        for dye, color in enumerate(boxes.COLORS):
+            facing = (dye + y) % 4
+            side, dx, dz = (("south", 0, 1), ("west", -1, 0), ("north", 0, -1), ("east", 1, 0))[facing]
+            occupied, requested = bool(y & 4), bool(dye & 1)
+            source = color + "_bed"
+            target = boxes.COLORS[15 - dye] + "_bed"
+            rules[source] = f"{{Name:{target},Properties:{{occupied:'{str(requested).lower()}'}}}}"
+            for head, part in enumerate(("foot", "head")):
+                x, z = 1 + 4 * (dye % 4) + dx * head, 5 + 3 * (dye // 4) + dz * head
+                i = x + 16 * z
+                assert 0 <= x < 16 and 4 <= z < 16 and not blocks[i]
+                blocks[i] = 26
+                meta = facing + 8 * head + 4 * head * occupied
+                data[i // 2] |= meta << (4 * (i % 2))
+                pos = (x, y * 16, z)
+                props = dict(facing=side, part=part, occupied=str(bool(head and occupied)).lower())
+                before[pos] = ("minecraft:" + source, props)
+                after[pos] = ("minecraft:" + target, dict(props, occupied=str(bool(head and requested)).lower()))
+                tiles.append(nbt.Compound(id=nbt.String("minecraft:bed"), color=nbt.Int(dye),
+                                          x=nbt.Int(x), y=nbt.Int(y * 16), z=nbt.Int(z)))
         sections.append(nbt.Compound(Y=nbt.Byte(y), Blocks=array(blocks), Data=array(data)))
 
     rules["player_head"] = "{Name:player_wall_head,Properties:{facing:west}}"
