@@ -702,7 +702,9 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
                 &Default::default(),
             )?
         }
-        (Some(q), _) if args.mode == Some(Mode::Select) => {
+        // A direct sum must see the same selection as saving the query
+        // to CSV first, including sidecar records and vacant positions.
+        (Some(q), _) if matches!(args.mode, Some(Mode::Select | Mode::Sum)) => {
             let progress = mca_selector::query::Progress::default();
             let selection = Query::parse_for_world(q, filter_world, None)?.select_with_cache(
                 filter_world,
@@ -810,9 +812,12 @@ fn run(mut args: Args, log: &trace::Trace) -> Result<()> {
                 )?,
                 None => {
                     let progress = mca_selector::query::Progress::default();
-                    let stats = overlay
-                        .context("--overlay-type required for sum")?
-                        .statistics(&world, &selected, Some(&progress))?;
+                    let overlay = overlay.context("--overlay-type required for sum")?;
+                    let stats = if restricted || refine_structures {
+                        overlay.statistics(&world, &selected, Some(&progress))?
+                    } else {
+                        overlay.whole_dimension_statistics(&world, Some(&progress))?
+                    };
                     log.event(format_args!(
                         "verified_activity_regions={}",
                         progress.verified_regions()

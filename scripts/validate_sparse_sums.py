@@ -82,14 +82,14 @@ def compare(root, exe, jar):
     csv = root / "selection.csv"
     selected = "0;0;0;0\n0;0;1;0\n0;0;2;0\n0;0;3;0\n-1;-1;-2;-1\n1;0;34;0\n"
     script = root / "scores.groovy"
-    script.write_text("""
-int get(data) {
-    assert data.selected()
-    int value = 1
-    for (chunk in [data.region(), data.entities(), data.poi()]) {
-        if (chunk != null && chunk.data != null) value += chunk.data.getInt('score')
-    }
-    return value
+    script.write_text("""import net.querz.mcaselector.io.mca.ChunkData
+int get(ChunkData data) {
+    if (!data.selected()) { return 0; }
+    def value = 1;
+    if (data.region() != null) { value += data.region().getData().getInt("score"); }
+    if (data.entities() != null) { value += data.entities().getData().getInt("score"); }
+    if (data.poi() != null) { value += data.poi().getData().getInt("score"); }
+    return value;
 }
 """, encoding="ascii")
     helper = Path(__file__).resolve().with_name("SumBenchmark.java")
@@ -118,17 +118,33 @@ int get(data) {
         if data:
             java.append(data)
             if metric == "Script":
-                rust.extend(["--overlay-script", script, "--trusted-groovy-jar", jar])
+                rust.extend(["--overlay-script", script])
             else:
                 rust.extend(["--overlay-data", data])
         a, b = total(java), total(rust)
         assert a == b == expected, (metric, data, a, b, expected)
         name = f"Path {data}" if metric == "Path" else metric
+        if metric == "Script":
+            trusted = total([*rust, "--trusted-groovy-jar", jar])
+            assert trusted == expected, (metric, inverted, trusted, expected)
         print(f"{name}{' inverted' if inverted else ''} Java {a} Rust {b}", flush=True)
     # Implicit full scans still run only on the one generated terrain chunk.
-    result = total([exe, "-m", "sum", "-w", world, "--overlay-type", "Script",
-                    "--overlay-script", script, "--trusted-groovy-jar", jar])
-    assert result == 20, result
+    for engine in [[], ["--trusted-groovy-jar", jar]]:
+        result = total([exe, "-m", "sum", "-w", world, "--overlay-type", "Script",
+                        "--overlay-script", script, *engine])
+        assert result == 20, result
+    print("Verified native and trusted sums on six explicit, 3071 inverted and one generated position")
+    # A direct query and its saved CSV must cover exactly the same slots.
+    for x, expected in [(-2, 25), (-3, 1)]:
+        query = ["-q", f"Script: x == {x} && z == -1"]
+        path = root / f"coordinate-{x}.csv"
+        subprocess.run([exe, "-m", "select", "-w", world, *query, "-o", path],
+                       cwd=root, check=True, timeout=90)
+        args = [exe, "-m", "sum", "-w", world, "--overlay-type", "Script", "--overlay-script", script]
+        direct = total([*args, *query])
+        saved = total([*args, "-s", path])
+        assert direct == saved == expected, (x, direct, saved, expected)
+    print("Direct and saved script sums matched at a sidecar-only and a vacant coordinate")
     compare_filters(root, world, exe, jar)
     assert snapshot(world) == original
     print("Verified generated-only default, explicit selections and unchanged input files")

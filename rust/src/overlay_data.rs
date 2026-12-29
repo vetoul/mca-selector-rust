@@ -164,8 +164,9 @@ impl Data {
         match self {
             Self::Blocks(_) => false,
             Self::Path(path) => path.layer == layer,
-            Self::Script(program) => program.mentions(layer),
-            Self::Trusted(_) | Self::Map(_) => explicit,
+            // A location-only script still runs in a sidecar-only region.
+            // The script decides which files it actually needs to read.
+            Self::Script(_) | Self::Trusted(_) | Self::Map(_) => explicit,
         }
     }
 
@@ -176,8 +177,8 @@ impl Data {
         scope: crate::overlay::Scope<'_>,
         sampled: Option<&mut Mask>,
     ) -> Result<Box<[i64; 1024]>> {
-        // A Java selection sum counts callback results, including vacant
-        // positions. Native overlays count the coordinates with records.
+        // A selection sum counts script callbacks, including vacant positions.
+        // Native scripts also need the terrain mask to avoid opening absent files.
         let include_vacant = |sampled: Option<&mut Mask>| match sampled {
             Some(bits) => {
                 *bits = scope.mask(Mask::FULL);

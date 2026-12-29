@@ -522,6 +522,24 @@ impl Program {
         Ok(output)
     }
 
+    fn overlay_value(
+        &self,
+        roots: [Option<Root>; 3],
+        pos: (i32, i32),
+        selected: bool,
+    ) -> Result<i64> {
+        let missing_terrain = roots[0].is_none();
+        let result = self.evaluate(roots, pos, selected);
+        // SelectionSummer counts a failed callback on a vacant slot as
+        // zero. Keep I/O and NBT errors outside this fallback.
+        if missing_terrain && result.is_err() {
+            return Ok(0);
+        }
+        result?
+            .try_cast::<i64>()
+            .context("Overlay script must return an integer")
+    }
+
     pub(crate) fn overlay_layers(
         &self,
         path: &crate::world::Layers,
@@ -543,11 +561,25 @@ impl Program {
             .map_or_else(Mask::default, |file| scope.mask(file.mask));
         let mut extra = Mask::default();
         if let Some(sampled) = sampled {
-            for file in [&entities, &poi].into_iter().flatten() {
-                extra = extra.union(scope.mask(file.mask));
+            *sampled = scope.mask(Mask::FULL);
+            extra = sampled.intersect(terrain.inverted());
+            if self.uniform_vacant() {
+                let mut records = Mask::default();
+                for file in [&entities, &poi].into_iter().flatten() {
+                    records = records.union(file.mask);
+                }
+                let vacant = extra.intersect(records.inverted());
+                if let Some(first) = vacant.indices().next() {
+                    scope.check()?;
+                    let value = self.overlay_value([None, None, None], r.chunk(first), true)?;
+                    if value != 0 {
+                        for i in vacant.indices() {
+                            values[i] = value;
+                        }
+                    }
+                }
+                extra = extra.intersect(records);
             }
-            extra = extra.intersect(terrain.inverted());
-            *sampled = terrain.union(extra);
         }
         let order = regions.as_ref().map(|file| file.scan_order(terrain));
         for i in order.into_iter().flatten().chain(extra.indices()) {
@@ -559,18 +591,15 @@ impl Program {
                 let (_, slice) = file.decode_view(i, &mut buf, &mut bytes)?;
                 Ok(Some(Root::Read(read_root(slice, self.scalar_reads)?)))
             };
-            values[i] = self
-                .evaluate(
-                    [
-                        load(regions.as_mut())?,
-                        load(entities.as_mut())?,
-                        load(poi.as_mut())?,
-                    ],
-                    r.chunk(i),
-                    scope.chunks.is_some(),
-                )?
-                .try_cast::<i64>()
-                .context("Overlay script must return an integer")?;
+            values[i] = self.overlay_value(
+                [
+                    load(regions.as_mut())?,
+                    load(entities.as_mut())?,
+                    load(poi.as_mut())?,
+                ],
+                r.chunk(i),
+                scope.chunks.is_some(),
+            )?;
         }
         Ok(values)
     }

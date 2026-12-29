@@ -30,11 +30,13 @@ Closing the app checks all three editors for unsaved scripts. Switching to anoth
 | update.rhai | `region.putLong("InhabitedTime", 12345);` |
 | count.rhai | `region.getList("sections")?.size() ?? 0` |
 
-Filters return booleans and overlays return integers. Both have read-only access to `region`, `entities` and `poi`. Native sums also include coordinates with records in the entity or POI layers the script reads. Missing layers and missing child nodes evaluate to `()`. Use `x` and `z` for chunk coordinates. Inline filters support `Custom = "return region.getInt(\"DataVersion\") == 3465"` and `!=`.
+Filters return booleans and overlays return integers. Both have read-only access to `region`, `entities` and `poi`. Missing layers and missing child nodes evaluate to `()`. Use `x` and `z` for chunk coordinates. Inline filters support `Custom = "return region.getInt(\"DataVersion\") == 3465"` and `!=`.
 
 In `-m select`, standalone scripts and inline `Custom` clauses can match empty slots in a saved region, including regions with only entity or POI files. The desktop filter script follows the same rule. Try `Custom = "return region == null && poi != null"` to find POI records without terrain. Use `region != null` to require terrain. On slots without terrain, an exception or a non-boolean result fails the script test, so `Custom !=` succeeds. Errors reading required files or decoding NBT still stop the search. Queries used to choose chunks for edits and rendering stay limited to generated terrain.
 
 `data.location()` gives the absolute chunk position from the file and slot. For example, `data.location().chunkToRegion().getX() == -1 && data.location().asChunkIndex() == 1022` selects chunk X = −2 at local Z = 31 in each matching region. Use `getX()`, `getZ()`, `asLong()` or `asRelativeChunk()` to read coordinates. Conversions between blocks, chunks and regions use Java’s signed shifts. Within a filter, `data.selected()` reports whether a selection limits the search. Within a change script, it distinguishes editing selected chunks from editing the whole dimension.
+
+**Sum selection** counts each selected position in a saved region once, including positions with only entities or POI and those with no records. A callback error at a position without terrain contributes zero. Missing or damaged files required for a read can still stop the scan. To count positions without terrain, sum `if region == null { 1 } else { 0 }`. Without a CSV or query, a CLI script sum visits generated terrain only. Map and PNG overlays keep their terrain coverage.
 
 For a top-level field, use a direct getter such as `region.getLong("InhabitedTime")`. Native filters and overlays that only read scalar values can skip building nested lists, compounds and arrays. Use `region.getCompound("Level").getLong("InhabitedTime")` for older chunks that store the field under `Level`. Nested reads and edits still use the full tree.
 

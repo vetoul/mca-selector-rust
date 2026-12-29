@@ -650,6 +650,20 @@ impl Overlay {
         self.statistics_for(world, selection, progress, true)
     }
 
+    /// Without a CSV or query, script sums use the generated terrain as
+    /// their domain. An explicit full selection also includes empty slots.
+    pub fn whole_dimension_statistics(
+        &self,
+        world: &crate::world::World,
+        progress: Option<&crate::query::Progress>,
+    ) -> Result<Statistics> {
+        let all = Selection {
+            inverted: true,
+            ..Default::default()
+        };
+        self.statistics_for(world, &all, progress, false)
+    }
+
     fn statistics_for(
         &self,
         world: &crate::world::World,

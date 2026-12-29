@@ -46,20 +46,29 @@ fn sums_are_exact_signed_and_skip_invalid_unselected_records() -> Result<()> {
     for x in [-31, 1, 33] {
         inverted.set(x, 0, false);
     }
-    for metric in [
-        Overlay::preset(Metric::Script).with_data(r#"region.getLong("score")"#)?,
-        Overlay::preset(Metric::Path).with_data("region/score")?,
-    ] {
-        assert_eq!(
-            metric.statistics(&w, &inverted, None)?,
-            Statistics {
-                sum: -24,
-                min: -8,
-                max: -8,
-                count: 3
-            }
-        );
-    }
+    // The three damaged slots are outside the limit. A script visits
+    // all other selected slots and contributes zero for missing terrain,
+    // whereas an NBT path reports only the three present samples.
+    let script = Overlay::preset(Metric::Script).with_data(r#"region.getLong("score")"#)?;
+    let path = Overlay::preset(Metric::Path).with_data("region/score")?;
+    assert_eq!(
+        script.statistics(&w, &inverted, None)?,
+        Statistics {
+            sum: -24,
+            min: -8,
+            max: 0,
+            count: 3 * 1023
+        }
+    );
+    assert_eq!(
+        path.statistics(&w, &inverted, None)?,
+        Statistics {
+            sum: -24,
+            min: -8,
+            max: -8,
+            count: 3
+        }
+    );
     let empty = Selection::default();
     assert_eq!(overlay.statistics(&w, &empty, None)?, Statistics::default());
     progress.cancel();
@@ -69,6 +78,7 @@ fn sums_are_exact_signed_and_skip_invalid_unselected_records() -> Result<()> {
         ..Default::default()
     };
     assert!(overlay.statistics(&w, &all, None).is_err());
+    assert!(script.statistics(&w, &all, None).is_err());
     assert_eq!(
         Overlay::preset(Metric::Timestamp)
             .statistics(&w, &all, None)?
@@ -137,9 +147,9 @@ fn sums_cover_selected_records_once_even_when_terrain_is_absent() -> Result<()> 
     )?;
     let poi = Overlay::preset(Metric::Path).with_data("poi/score")?;
     let entities = Overlay::preset(Metric::Entities);
-    for selection in [&selected, &inverted] {
+    for (selection, slots) in [(&selected, 6), (&inverted, 3071)] {
         for (overlay, count, sum, min, max) in [
-            (&script, 5, 72, 5, 24),
+            (&script, slots, 72, 0, 24),
             (&poi, 4, 37, 0, 17),
             (&entities, 3, 2, 0, 1),
             (
@@ -173,6 +183,18 @@ fn sums_cover_selected_records_once_even_when_terrain_is_absent() -> Result<()> 
     }
     // Map sampling still runs native scripts on generated terrain only.
     assert_eq!(script.read(root, Region(0, 0))?[1], 0);
+    let count = Overlay::preset(Metric::Script).with_data("if data.selected() { 1 } else { 0 }")?;
+    assert_eq!(count.statistics(&world, &selected, None)?.sum, 6);
+    assert_eq!(count.statistics(&world, &inverted, None)?.sum, 3071);
+    assert_eq!(count.whole_dimension_statistics(&world, None)?.sum, 1);
+    assert_eq!(count.read(root, Region(0, 0))?[0], 0);
+    let position = Overlay::preset(Metric::Script).with_data("data.location().getX()")?;
+    assert_eq!(position.statistics(&world, &selected, None)?.sum, 39);
+    let terrain = Overlay::preset(Metric::Script).with_data(r#"region.getInt("score")"#)?;
+    assert_eq!(terrain.statistics(&world, &selected, None)?.sum, 19);
+    assert_eq!(script.whole_dimension_statistics(&world, None)?.sum, 19);
+    let constant = Overlay::preset(Metric::Script).with_data("7")?;
+    assert_eq!(constant.statistics(&world, &inverted, None)?.sum, 7 * 3071);
     let mut only_extra = Selection::default();
     only_extra.set(-1, 0, true);
     assert_eq!(script.statistics(&world, &only_extra, None)?.sum, 24);
@@ -189,6 +211,8 @@ fn sums_cover_selected_records_once_even_when_terrain_is_absent() -> Result<()> 
     );
     assert_eq!((progress.completed(), progress.total_regions()), (1, 1));
     only_extra.set(35, 0, true);
+    assert!(script.statistics(&world, &only_extra, None).is_err());
+    assert_eq!(constant.statistics(&world, &only_extra, None)?.sum, 14);
     assert!(poi.statistics(&world, &only_extra, None).is_err());
     assert_eq!(entities.statistics(&world, &only_extra, None)?.sum, 1);
     Ok(())
