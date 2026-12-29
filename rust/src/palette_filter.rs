@@ -2,7 +2,8 @@
 //! represents one distinct name. Only exact matches reject extra entries.
 use super::{Op, Record, get, list};
 use crate::legacy;
-use std::collections::{HashMap, HashSet};
+use hashbrown::HashMap;
+use std::collections::HashSet;
 
 pub(super) struct Blocks {
     // Numeric chunks need the original names for metadata and tile lookups.
@@ -53,6 +54,8 @@ pub(super) struct PaletteSet {
 
 enum Slots {
     Few(Vec<Box<str>>),
+    // Only the query supplies keys. Stored names probe this table without
+    // inserting anything, and each hit compares the full identifier.
     Many(HashMap<Box<str>, usize>),
 }
 

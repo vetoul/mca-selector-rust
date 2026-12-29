@@ -19,7 +19,7 @@ clap = { version = "4", features = ["derive"] }
 conic-worldmap = { git = "https://github.com/vetoul/conic-worldmap", rev = "57adf1763e3be713579f112365867ca7717e1341" }
 md-5 = "0.11"
 fastnbt = "2.6"
-hashbrown = { version = "0.17", default-features = false }
+hashbrown = { version = "0.17", default-features = false, features = ["default-hasher"] }
 hashlink = "0.12"
 fastsnbt = "0.3"
 flate2 = "1"
