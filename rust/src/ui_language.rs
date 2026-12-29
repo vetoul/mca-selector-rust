@@ -580,6 +580,7 @@ mod tests {
                 "Region coverage   ·   Ctrl+click to zoom to terrain",
                 &["Ctrl+"][..],
             ),
+            ("Shift+Enter for a new line", &["Shift+Enter"][..]),
             ("Enter a color such as #00A300", &["#00A300"][..]),
             (
                 "Enter a selection color as #RRGGBB or #RRGGBBAA",

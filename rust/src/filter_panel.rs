@@ -204,22 +204,25 @@ impl Studio {
     pub(super) fn filter_controls(&self, cx: &mut Context<Self>) -> Div {
         let options = self.filter.options;
         let changed = self.filter.within || self.filter.radius != "0";
+        let heading = row()
+            .flex_wrap()
+            .child(label("CHUNK FILTER"))
+            .child(div().flex_1());
+        let heading = if self.editing_script(Field::Query).is_some() {
+            heading.child(script_files::newline_hint())
+        } else {
+            heading.child(button(
+                cx,
+                "Edit rules",
+                Action::Rules(rule_builder::Edit::Open),
+                false,
+            ))
+        };
         let mut panel = div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(
-                row()
-                    .flex_wrap()
-                    .child(label("CHUNK FILTER"))
-                    .child(div().flex_1())
-                    .child(button(
-                        cx,
-                        "Edit rules",
-                        Action::Rules(rule_builder::Edit::Open),
-                        false,
-                    )),
-            )
+            .child(heading)
             .child(self.entry(cx, Field::Query))
             .child(
                 row()

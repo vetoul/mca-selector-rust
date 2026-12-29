@@ -136,6 +136,8 @@ With **View → Map → Java shortcuts** enabled, Ctrl+Z hides or restores coord
 
 Click a field to select its contents. Click again to place the caret, double-click a word or drag to select a range. Ctrl+Left and Ctrl+Right move by word. Hold Shift to extend the selection. Ctrl+Z and Ctrl+Y undo or redo typing within the field. Each direction retains up to 64 edits and 1 MiB of replacement text. A completed input method composition counts as one edit. Esc restores the original text.
 
+When a filter or change command begins with `Script:`, the editor shows a newline shortcut in place of **Edit rules** or **Edit fields**. A standalone change script controls which tags it creates. **Create missing fields** returns to its previous setting when you switch back to field assignments.
+
 In a filter, change command, field value or overlay script, press **Shift+Enter** for a new line. Enter keeps its usual action, which can run the filter or apply an overlay. The active field shows up to six lines. Use ↑ and ↓ to move between lines, Home and End for the current line, or Ctrl+Home and Ctrl+End for the entire field. Hold Shift while moving to select across lines.
 
 For standalone Java scripts that require Groovy, see [Groovy commands and live maps](scripting.md#desktop-commands). The JAR and script run with your account’s permissions.

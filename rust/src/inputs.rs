@@ -185,7 +185,7 @@ impl Studio {
 
     // Empty script drafts still support New and Open. An ordinary query
     // or assignment in the same field must never dispatch a script command.
-    fn editing_script(&self, field: Field) -> Option<ScriptTarget> {
+    pub(super) fn editing_script(&self, field: Field) -> Option<ScriptTarget> {
         self.script_target(field).filter(|&target| {
             target == ScriptTarget::Overlay
                 || self
@@ -1038,7 +1038,7 @@ mod tests {
                             if field == Field::Changes && name == "bottom" {
                                 ensure!(
                                     caret.bottom() + px(49.) <= panel.bottom(),
-                                    "Edit fields clipped in {}",
+                                    "Script newline hint clipped in {}",
                                     lang.code
                                 );
                             }
@@ -1079,6 +1079,47 @@ mod tests {
             }
             Ok(())
         })
+    }
+
+    #[gpui::test]
+    fn standalone_controls_follow_the_live_prefix_and_escape(cx: &mut TestAppContext) {
+        use super::ScriptTarget;
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(temp.path().join("region")).unwrap();
+        let world = super::World::open(temp.path()).unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut studio = Studio::empty(None, window, cx);
+            studio.world = Some(Arc::new(world));
+            studio
+        });
+        for (field, target, original) in [
+            (Field::Query, ScriptTarget::Filter, "xPos = 1"),
+            (Field::Changes, ScriptTarget::Change, "InhabitedTime=1200"),
+        ] {
+            view.update(cx, |s, cx| {
+                s.tools_open = field == Field::Changes;
+                *s.text(field) = original.to_owned();
+                s.tools.force = true;
+                assert_eq!(s.editing_script(field), None);
+                s.new_script_field(target);
+                assert_eq!(s.editing_script(field), Some(target));
+                cx.notify();
+            });
+            cx.simulate_keystrokes("ctrl-a");
+            cx.simulate_input("   Script: true");
+            view.read_with(cx, |s, _| assert_eq!(s.editing_script(field), Some(target)));
+            cx.simulate_keystrokes("ctrl-a");
+            cx.simulate_input(original);
+            view.read_with(cx, |s, _| assert_eq!(s.editing_script(field), None));
+            cx.simulate_keystrokes("ctrl-a");
+            cx.simulate_input("Script:");
+            cx.simulate_keystrokes("escape");
+            view.read_with(cx, |s, _| {
+                assert_eq!(s.field_value(field).1, original);
+                assert_eq!(s.editing_script(field), None);
+                assert!(s.tools.force);
+            });
+        }
     }
 
     #[gpui::test]

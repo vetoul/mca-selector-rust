@@ -2,6 +2,15 @@
 use super::*;
 use mca_selector::overlay::Metric;
 
+/// Match the builder button height so switching modes keeps the editor in place.
+pub(super) fn newline_hint() -> Div {
+    row()
+        .min_h(px(32.))
+        .text_size(px(12.))
+        .text_color(rgb(MUTED))
+        .child(tr("Shift+Enter for a new line"))
+}
+
 pub(super) enum Request {
     New,
     Load(Option<PathBuf>),

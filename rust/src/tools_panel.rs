@@ -124,21 +124,30 @@ fn shell() -> Div {
 }
 
 impl Studio {
-    fn change_command(&self, cx: &mut Context<Self>) -> Div {
+    fn change_command(&self, cx: &mut Context<Self>, script: bool) -> Div {
         let group = || div().flex().flex_col().gap(px(9.));
-        let heading = group()
-            .child(label("CHANGE CHUNK DATA"))
-            .child(hint("Enter field=value pairs, separated by commas."));
-        let actions = group()
-            .when(fields::blend_notice(&self.tools.fields), |d| {
-                d.child(hint(fields::BLEND_NOTICE).text_color(rgb(0xf4c766)))
-            })
-            .child(button(
-                cx,
-                "Edit fields",
-                Action::Fields(field_editor::Edit::Open),
-                false,
-            ));
+        let heading = group().child(label("CHANGE CHUNK DATA"));
+        let (heading, actions) = if script {
+            (
+                heading.child(hint("Script").text_color(rgb(ACCENT))),
+                script_files::newline_hint(),
+            )
+        } else {
+            let actions = group()
+                .when(fields::blend_notice(&self.tools.fields), |d| {
+                    d.child(hint(fields::BLEND_NOTICE).text_color(rgb(0xf4c766)))
+                })
+                .child(button(
+                    cx,
+                    "Edit fields",
+                    Action::Fields(field_editor::Edit::Open),
+                    false,
+                ));
+            (
+                heading.child(hint("Enter field=value pairs, separated by commas.")),
+                actions,
+            )
+        };
         self.reveal_input(
             group()
                 .child(heading)
@@ -153,6 +162,7 @@ impl Studio {
         if let Some(offset) = self.tools.offset {
             return self.placement_panel(offset, cx);
         }
+        let script = self.editing_script(Field::Changes).is_some();
         let divider = || div().h(px(1.)).bg(rgb(EDGE)).my_1();
         let transfers = div().flex().flex_col().gap(px(6.));
         #[cfg(windows)]
@@ -210,14 +220,16 @@ impl Studio {
                         .child(button(cx, "Place on map", Action::Paste, true))
                 })
                 .child(divider())
-                .child(self.change_command(cx))
+                .child(self.change_command(cx, script))
                 .child(self.script_controls(cx, ScriptTarget::Change))
-                .child(setting(
-                    cx,
-                    "Create missing fields",
-                    Action::Force,
-                    self.tools.force,
-                ))
+                .when(!script, |d| {
+                    d.child(setting(
+                        cx,
+                        "Create missing fields",
+                        Action::Force,
+                        self.tools.force,
+                    ))
+                })
                 .child(label("Save edited copy"))
                 .children(
                     [ChangeScope::Selected, ChangeScope::Dimension].map(|scope| {
