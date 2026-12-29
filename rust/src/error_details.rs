@@ -39,7 +39,7 @@ fn suggested_filter(name: &str) -> Option<&'static str> {
     suggested_field(name, FIELDS.iter().map(|f| f.name))
 }
 
-fn assignment_hint(issue: &InvalidAssignment) -> String {
+pub(super) fn assignment_hint(issue: &InvalidAssignment) -> String {
     let hint = match &issue.problem {
         Problem::Assignment => tr("Enter field=value pairs, separated by commas.").to_owned(),
         Problem::Name(name) => match suggested_field(name, fields::FIELDS.iter().map(|f| f.name)) {
@@ -52,6 +52,13 @@ fn assignment_hint(issue: &InvalidAssignment) -> String {
             tr("Example"),
             field.example_command()
         ),
+        Problem::Missing(symbol) => tr("Close the value with {symbol}").replace("{symbol}", symbol),
+        Problem::Extra(symbol) => {
+            tr("Remove the extra {symbol}").replace("{symbol}", &symbol.to_string())
+        }
+        Problem::Mismatch { found, expected } => tr("Replace {found} with {expected}")
+            .replace("{found}", &found.to_string())
+            .replace("{expected}", &expected.to_string()),
     };
     format!("{} {}   ·   {hint}", tr("Field"), issue.index + 1)
 }
@@ -149,6 +156,16 @@ pub(super) fn job_error(error: &anyhow::Error) -> String {
             StringLength => tr("Shorten the text to fit the NBT string limit.").to_owned(),
         };
         return format!("{hint}\n{error:#}");
+    }
+    // A matching delimiter gives a more specific correction than a nested
+    // SNBT syntax failure. Keep the detailed parser error in the dialog.
+    if let Some(issue) = error.downcast_ref::<InvalidAssignment>()
+        && matches!(
+            issue.problem,
+            Problem::Missing(_) | Problem::Extra(_) | Problem::Mismatch { .. }
+        )
+    {
+        return format!("{}\n{error:#}", assignment_hint(issue));
     }
     if let Some(input) = error.downcast_ref::<mca_selector::tags::TagInputError>() {
         use mca_selector::tags::TagInputError::*;
@@ -475,6 +492,39 @@ mod tests {
         }
         ui_language::set(0);
         Ok(())
+    }
+
+    #[test]
+    fn field_delimiters_keep_the_literal_symbols_in_all_languages() {
+        for (source, symbols) in [
+            ("Biome=\"plains", "\""),
+            ("LastUpdate=1]", "]"),
+            (r#"ReplaceBlocks="stone={Name:\"dirt\"]""#, "]}"),
+        ] {
+            let command = format!("Timestamp=1,{source}");
+            let error = fields::parse_for_editor(&command, false).err().unwrap();
+            let mut english = String::new();
+            for (locale, lang) in crate::language::LANGUAGES.iter().enumerate() {
+                ui_language::set(locale);
+                let display = job_error(&error);
+                let (hint, details) = display.split_once('\n').unwrap();
+                assert_eq!(details, format!("{error:#}"));
+                assert!(hint.starts_with(&format!("{} 2   ·   ", tr("Field"))));
+                assert!(symbols.chars().all(|s| hint.contains(s)), "{hint}");
+                assert!(
+                    !hint.contains("{symbol}")
+                        && !hint.contains("{found}")
+                        && !hint.contains("{expected}")
+                );
+                let text = hint.split_once("   ·   ").unwrap().1;
+                if locale == 0 {
+                    english = text.to_owned();
+                } else {
+                    assert_ne!(text, english, "{} {source}", lang.code);
+                }
+            }
+        }
+        ui_language::set(0);
     }
 
     #[test]

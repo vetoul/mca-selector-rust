@@ -97,6 +97,99 @@ fn invalid_token_remains_correctable_with_text_history(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn delimiter_fixes_preserve_the_draft_and_its_undo_history(cx: &mut TestAppContext) {
+    let (_tmp, view, cx) = setup(cx);
+    cx.simulate_keystrokes("ctrl-n");
+    for (broken, correction, fixed) in [
+        ("Biome=\"plains", "\"", "Biome=\"plains\""),
+        ("LastUpdate=123]", "", "LastUpdate=123"),
+        (
+            r#"ReplaceBlocks="stone={Name:\"dirt\"]""#,
+            "}",
+            r#"ReplaceBlocks="stone={Name:\"dirt\"}""#,
+        ),
+    ] {
+        let prefix = "Custom=\"region.putString(\\\"名前\\\", \\\"🌍, x=y\\\")\",\n";
+        let invalid = format!("{prefix}{broken}");
+        cx.simulate_keystrokes("ctrl-a");
+        view.update_in(cx, |s, win, cx| {
+            s.replace_text_in_range(None, &invalid, win, cx)
+        });
+        cx.simulate_keystrokes("enter");
+        view.read_with(cx, |s, _| {
+            assert!(s.error && s.status.starts_with("Field 2"), "{}", s.status);
+            assert_eq!(check_draft(s).command().unwrap(), &invalid);
+            assert_eq!(check_draft(s).value(), "300");
+        });
+        view.update_in(cx, |s, win, cx| {
+            s.replace_text_in_range(None, correction, win, cx)
+        });
+        let corrected = format!("{prefix}{fixed}");
+        view.read_with(cx, |s, _| {
+            assert_eq!(check_draft(s).command().unwrap(), &corrected)
+        });
+        cx.simulate_keystrokes("ctrl-z");
+        view.read_with(cx, |s, _| {
+            assert_eq!(check_draft(s).command().unwrap(), &invalid)
+        });
+        cx.simulate_keystrokes("ctrl-y");
+        view.read_with(cx, |s, _| {
+            assert_eq!(check_draft(s).command().unwrap(), &corrected)
+        });
+    }
+    cx.simulate_keystrokes("enter");
+    view.read_with(cx, |s, _| {
+        assert!(
+            !s.error && check_draft(s).command().is_none(),
+            "{}",
+            s.status
+        );
+        assert_eq!(check_draft(s).rows[1].value, r#"stone={Name:"dirt"}"#);
+    });
+}
+
+#[gpui::test]
+fn correct_delimiters_in_the_main_input_and_decoded_row(cx: &mut TestAppContext) {
+    let (_tmp, view, cx) = setup(cx);
+    let raw = r#"Timestamp=42,ReplaceBlocks="stone={Name:\"dirt\"]"#;
+    view.update_in(cx, |s, win, cx| {
+        s.act(Action::Fields(Edit::Cancel), win, cx);
+        s.tools.fields = raw.into();
+        s.act(Action::Fields(Edit::Open), win, cx);
+        assert!(s.error && s.changes.is_none() && !s.busy);
+        assert!(s.editing.as_ref().unwrap().field == Field::Changes);
+        assert_eq!(s.tools.fields, raw);
+    });
+    cx.simulate_input("\"");
+    view.update_in(cx, |s, win, cx| {
+        let closed = format!("{raw}\"");
+        assert_eq!(s.tools.fields, closed);
+        s.act(Action::Fields(Edit::Open), win, cx);
+        s.act(Action::Fields(Edit::Use), win, cx);
+        assert!(s.error && s.editing.as_ref().unwrap().field == Field::ChangeValue);
+        assert_eq!(s.tools.fields, closed);
+        assert_eq!(
+            s.changes.as_ref().unwrap().value(),
+            r#"stone={Name:"dirt"]"#
+        );
+    });
+    cx.simulate_input("}");
+    view.update_in(cx, |s, win, cx| {
+        assert_eq!(
+            s.changes.as_ref().unwrap().value(),
+            r#"stone={Name:"dirt"}"#
+        );
+        s.act(Action::Fields(Edit::Use), win, cx);
+        assert!(!s.error && s.changes.is_none() && !s.busy, "{}", s.status);
+        assert_eq!(
+            s.tools.fields,
+            r#"Timestamp=42,ReplaceBlocks="stone={Name:\"dirt\"}""#
+        );
+        assert!(s.writing.is_none());
+    });
+}
+
+#[gpui::test]
 fn late_clicks_and_escape_never_apply_old_rows(cx: &mut TestAppContext) {
     let (_tmp, view, cx) = setup(cx);
     cx.simulate_input("501");
@@ -220,6 +313,34 @@ fn compact_field_commands_in_every_language() -> anyhow::Result<()> {
                             img.save(dir.join(format!("{label}-{}.png", lang.code)))?;
                         }
                     }
+                    click(&view, 0, win, cx)?;
+                    view.update(cx, |s, cx| {
+                        s.replace_text_in_range(
+                            None,
+                            "LastUpdate=200,\nReplaceBlocks=\"stone={Name:'dirt']\"",
+                            win,
+                            cx,
+                        )
+                    });
+                    click(&view, 1, win, cx)?;
+                    let s = view.read(cx);
+                    ensure!(s.error && check_draft(s).rows[1].value == "600");
+                    let hint = tr("Replace {found} with {expected}")
+                        .replace("{found}", "]")
+                        .replace("{expected}", "}");
+                    ensure!(
+                        s.status.lines().next().unwrap().ends_with(&hint),
+                        "{}",
+                        s.status
+                    );
+                    let delimiter = win.render_to_image()?;
+                    if let Some(dir) = &output {
+                        delimiter.save(dir.join(format!("delimiter-{}.png", lang.code)))?;
+                    }
+                    view.update(cx, |s, cx| s.replace_text_in_range(None, "}", win, cx));
+                    click(&view, 1, win, cx)?;
+                    ensure!(!view.read(cx).error);
+                    ensure!(check_draft(view.read(cx)).rows[1].value == "stone={Name:'dirt'}");
                     click(&view, 0, win, cx)?;
                     view.update(cx, |s, cx| {
                         s.replace_text_in_range(None, "DeleteEntities=1", win, cx)

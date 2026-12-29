@@ -3,7 +3,7 @@
 use super::Changes;
 #[path = "current_fields.rs"]
 mod current;
-use crate::blocks::split;
+use crate::blocks::{Quotes, SplitError, split};
 use anyhow::{Context, Result, ensure};
 pub use current::{CODECS, Current};
 
@@ -153,6 +153,9 @@ pub enum Problem {
     Assignment,
     Name(String),
     Value(Field),
+    Missing(String),
+    Extra(char),
+    Mismatch { found: char, expected: char },
 }
 
 /// Attached to a failure in the free-form editor. The byte range is valid
@@ -171,11 +174,80 @@ impl std::fmt::Display for InvalidAssignment {
 }
 
 impl InvalidAssignment {
+    // Only run on errors. Keep the CLI's single depth counter on the success
+    // path and collect the actual bracket types only for a correction.
+    fn delimiter(text: &str, replacement: bool) -> Option<Self> {
+        let mut index = 0;
+        let mut quotes = Quotes::default();
+        let mut brackets = Vec::new();
+        let mut chars = text.char_indices().peekable();
+        while let Some((i, c)) = chars.next() {
+            // Mirror the unescaping in Changes without losing byte positions
+            // in the original, possibly multiline, field command.
+            if replacement && c == '\\' && chars.peek().is_some_and(|&(_, next)| next == '"') {
+                continue;
+            }
+            if quotes.consumes(c) {
+                continue;
+            }
+            match c {
+                '[' => brackets.push(']'),
+                '{' => brackets.push('}'),
+                ']' | '}' => {
+                    let problem = match brackets.pop() {
+                        Some(expected) if c == expected => continue,
+                        Some(expected) => Problem::Mismatch { found: c, expected },
+                        None => Problem::Extra(c),
+                    };
+                    return Some(Self {
+                        index,
+                        span: i..i + 1,
+                        problem,
+                    });
+                }
+                ',' if brackets.is_empty() => index += 1,
+                _ => {}
+            }
+        }
+        let close = quotes.open.or_else(|| brackets.pop())?;
+        let end = text.trim_end().len();
+        Some(Self {
+            index,
+            span: end..end,
+            problem: Problem::Missing(if replacement && close == '"' {
+                "\\\"".into()
+            } else {
+                close.to_string()
+            }),
+        })
+    }
+
+    fn split_error(input: &str, error: anyhow::Error) -> anyhow::Error {
+        if error.is::<SplitError>()
+            && let Some(issue) = Self::delimiter(input, false)
+        {
+            error.context(issue)
+        } else {
+            error
+        }
+    }
+
     fn locate(input: &str, index: usize, clause: &str) -> Self {
         let (token, problem) = match clause.split_once('=') {
             None => (clause, Problem::Assignment),
             Some((key, value)) => {
                 let name = key.trim();
+                if name.eq_ignore_ascii_case("ReplaceBlocks")
+                    && let Ok((_, raw)) = assignment(clause)
+                    && let Some(issue) = Self::delimiter(raw, true)
+                {
+                    let start = input.substr_range(raw).expect("replacement slice").start;
+                    return Self {
+                        index,
+                        span: start + issue.span.start..start + issue.span.end,
+                        problem: issue.problem,
+                    };
+                }
                 match FIELDS.iter().find(|f| f.name.eq_ignore_ascii_case(name)) {
                     Some(&field) => (value.trim(), Problem::Value(field)),
                     None => (name, Problem::Name(name.to_owned())),
@@ -199,7 +271,7 @@ pub fn parse_for_editor(input: &str, force: bool) -> Result<Changes> {
     let mut location = None;
     Changes::parse_located(input, force, &mut location).map_err(|error| match location {
         Some((index, clause)) => error.context(InvalidAssignment::locate(input, index, clause)),
-        None => error,
+        None => InvalidAssignment::split_error(input, error),
     })
 }
 
@@ -231,6 +303,16 @@ impl std::fmt::Display for InvalidRow {
 }
 
 impl Row {
+    /// A row holds the already decoded value. Use its own offsets for the
+    /// caret, never the ones from the escaped command sent to the parser.
+    pub fn delimiter_error(&self, index: usize) -> Option<InvalidAssignment> {
+        if self.field.input != Input::Text || self.field.name.starts_with("Custom") {
+            return None;
+        }
+        let issue = InvalidAssignment::delimiter(&self.value, false)?;
+        Some(InvalidAssignment { index, ..issue })
+    }
+
     /// Keep the warning visible while another field is selected in the draft.
     pub fn blend_notice(rows: &[Self]) -> bool {
         blends(rows.iter().map(|row| (row.field.name, row.value.as_str())))
@@ -244,7 +326,8 @@ impl Row {
             !input.trim_start().starts_with("Script:"),
             "Use the text editor for a standalone script"
         );
-        let parts = split(input, ',')?;
+        let parts =
+            split(input, ',').map_err(|error| InvalidAssignment::split_error(input, error))?;
         ensure!(
             parts.len() <= 128,
             "Use the text editor for more than 128 fields"
@@ -418,17 +501,57 @@ mod tests {
                 Row::parse(&source)?;
             }
         }
-        for source in [
-            "Status=full,DataVersion=1",
-            "Script: oops(",
-            "Biome=\"incomplete",
-        ] {
+        for source in ["Status=full,DataVersion=1", "Script: oops(", "Script: \""] {
             assert!(
                 !parse_for_editor(source, false)
                     .err()
                     .unwrap()
                     .is::<InvalidAssignment>()
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn delimiter_spans_refer_to_the_original_command_even_inside_a_quoted_rule() -> Result<()> {
+        let prefix = "Custom=\"region.putString(\\\"名前\\\", \\\"🌍, x=y\\\")\",\nTimestamp=2, ";
+        for (left, selected, right, fix) in [
+            ("Biome=\"plains", "", "  ", "\""),
+            ("Status='minecraft:full", "", "", "'"),
+            ("LastUpdate=5", "]", ",DeleteEntities=1", ""),
+            ("ReplaceBlocks=stone={Name:'dirt'", "", "", "}"),
+            (r#" ReplaceBlocks = "stone={Name:\"dirt\""#, "", "\"  ", "}"),
+            (
+                r#" ReplaceBlocks = "stone={Name:\"dirt\""#,
+                "]",
+                "\",FixStatus=1",
+                "}",
+            ),
+            (
+                r#"ReplaceBlocks="stone=chest;{id:\"chest\",Items:["#,
+                "}",
+                "}\"",
+                "]",
+            ),
+        ] {
+            let mut source = format!("{prefix}{left}{selected}{right}");
+            let start = prefix.len() + left.len();
+            let range = start..start + selected.len();
+            let direct = Changes::parse(&source, false).err().unwrap();
+            assert!(!direct.is::<InvalidAssignment>());
+            for error in [
+                parse_for_editor(&source, false).err().unwrap(),
+                Row::from_command(&source, false).unwrap_err(),
+            ] {
+                let issue = error
+                    .downcast_ref::<InvalidAssignment>()
+                    .unwrap_or_else(|| panic!("{source:?} missing location for {error:#}"));
+                assert_eq!(issue.index, 2);
+                assert_eq!(issue.span, range, "{source}");
+            }
+            source.replace_range(range, fix);
+            Changes::parse(&source, false)?;
+            Row::from_command(&source, false)?;
         }
         Ok(())
     }

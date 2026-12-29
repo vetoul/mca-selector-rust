@@ -296,6 +296,8 @@ In Preview 25, choose **Edit command** or press **Ctrl+N** while viewing the row
 
 If a field name is unknown, **Edit fields** selects it in the text box. For example, if you enter `LastUdpate=7`, the status bar suggests `LastUpdate`. Type the corrected name to keep the value and surrounding fields. If a command repeats a field that can only appear once, **Use fields** opens the duplicate row for review.
 
+In development builds after Preview 25, the editor also points to unmatched quotes and brackets. For example, in `ReplaceBlocks="stone={Name:'dirt']"` it selects the stray `]`. Type `}` and press **Enter** to check the command again. For a missing closing mark, check the caret position before typing, especially when several values share a line.
+
 Select one existing terrain chunk to see its coordinates and stored values for timestamps, compression, status, version, time counters and population or lighting flags. **Missing** means the tag is absent. **Use current** copies the value to your draft. For **Status**, this also enables **Exact name** to preserve the spelling on disk. Choose another stage with **Choose status**. Turn off **Exact name** to use each chunk’s usual spelling in a mixed-version selection. The editor checks that each affected chunk supports the chosen stage. **Exact name** bypasses that check for literal names such as `mod:phase`. An unsupported name may load as `empty` in Minecraft.
 
 **Use fields** validates the list. If a value is missing or invalid, the editor opens its page and selects the value for correction. Check the example in the status bar or open **Details** for the parser message. The text command stays unchanged until the list passes validation. **Cancel** discards the draft.

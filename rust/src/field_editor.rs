@@ -463,6 +463,10 @@ impl Studio {
                     draft.page = Page::Editor;
                     self.status = if error.is::<DuplicateField>() {
                         error_details::job_error(&error)
+                    } else if let Some(issue) = row.delimiter_error(index) {
+                        self.edit(Field::ChangeValue);
+                        self.highlight_assignment(issue.span.clone());
+                        format!("{}\n{error:#}", error_details::assignment_hint(&issue))
                     } else {
                         self.edit(Field::ChangeValue);
                         format!(

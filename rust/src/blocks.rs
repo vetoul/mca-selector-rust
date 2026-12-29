@@ -52,34 +52,68 @@ pub(crate) fn resource_id(text: &str, kind: &str) -> Result<String> {
     Ok(format!("{ns}:{path}"))
 }
 
-pub(crate) fn split(input: &str, sep: char) -> Result<Vec<&str>> {
-    let (mut start, mut depth, mut quote, mut escape) = (0, 0usize, None, false);
-    let mut parts = vec![];
-    for (i, c) in input.char_indices() {
-        if escape {
-            escape = false;
-            continue;
-        }
-        if let Some(q) = quote {
+/// Shared by the command parser and the editor's diagnostic pass. A
+/// backslash escapes the next character only inside a quoted string.
+#[derive(Default)]
+pub(crate) struct Quotes {
+    pub(crate) open: Option<char>,
+    escape: bool,
+}
+
+impl Quotes {
+    pub(crate) fn consumes(&mut self, c: char) -> bool {
+        if self.escape {
+            self.escape = false;
+        } else if let Some(q) = self.open {
             if c == '\\' {
-                escape = true
+                self.escape = true;
             } else if c == q {
-                quote = None
+                self.open = None;
             }
         } else if matches!(c, '\'' | '"') {
-            quote = Some(c)
-        } else if matches!(c, '{' | '[') {
+            self.open = Some(c);
+        } else {
+            return false;
+        }
+        true
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum SplitError {
+    Unexpected,
+    Incomplete,
+}
+
+impl std::fmt::Display for SplitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Unexpected => "unexpected closing delimiter",
+            Self::Incomplete => "incomplete field value",
+        })
+    }
+}
+
+impl std::error::Error for SplitError {}
+
+pub(crate) fn split(input: &str, sep: char) -> Result<Vec<&str>> {
+    let (mut start, mut depth) = (0, 0usize);
+    let mut quotes = Quotes::default();
+    let mut parts = vec![];
+    for (i, c) in input.char_indices() {
+        if quotes.consumes(c) {
+            continue;
+        }
+        if matches!(c, '{' | '[') {
             depth += 1
         } else if matches!(c, '}' | ']') {
-            depth = depth
-                .checked_sub(1)
-                .context("unexpected closing delimiter")?
+            depth = depth.checked_sub(1).ok_or(SplitError::Unexpected)?
         } else if c == sep && depth == 0 {
             parts.push(input[start..i].trim());
             start = i + 1;
         }
     }
-    ensure!(quote.is_none() && depth == 0, "incomplete field value");
+    ensure!(quotes.open.is_none() && depth == 0, SplitError::Incomplete);
     parts.push(input[start..].trim());
     Ok(parts)
 }
