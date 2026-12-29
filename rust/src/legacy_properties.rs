@@ -484,12 +484,15 @@ mod tests {
 
     #[test]
     fn partial_properties_cannot_publish_reserved_metadata() -> Result<()> {
+        // Invalid in every format, so reject this before building numeric rules.
+        assert!(
+            Replacements::parse("piston_head={Name:piston_head,Properties:{type:double}}").is_err()
+        );
         for (name, prop, state) in [
             ("oak_stairs", "facing:east", 53 * 16 + 9),
             ("sticky_piston", "extended:'true'", 29 * 16 + 6),
             ("piston", "extended:'false'", 33 * 16 + 7),
             ("piston_head", "type:sticky", 34 * 16 + 6),
-            ("piston_head", "type:double", 34 * 16),
             ("piston_head", "short:'true'", 34 * 16),
             ("moving_piston", "facing:east", 36 * 16),
             ("command_block", "conditional:'true'", 137 * 16 + 6),
