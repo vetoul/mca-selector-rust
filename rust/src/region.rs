@@ -105,10 +105,47 @@ impl Seek for WindowedFile {
     }
 }
 
+// libdeflate 1.27 builds larger compound lookup tables for output spans
+// of at least 8 KiB. They rarely pay off on small NBT documents. This is
+// only an initial span, never a limit on which records we can read.
+const COMPACT_OUTPUT: usize = 8 * 1024 - 1;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum OutputHint {
+    #[default]
+    Sector,
+    Compact,
+    Expanded,
+}
+
+impl OutputHint {
+    fn from_size(size: usize) -> Self {
+        if size <= SECTOR {
+            Self::Sector
+        } else if size <= COMPACT_OUTPUT {
+            Self::Compact
+        } else {
+            Self::Expanded
+        }
+    }
+
+    fn span(self, available: usize, initialized: usize) -> usize {
+        // An initialized tail costs nothing to reuse. After a clear, don't
+        // zero more than a sector for runs of very small records.
+        match self {
+            Self::Sector if initialized < SECTOR => available.min(SECTOR),
+            Self::Sector | Self::Compact => available.min(COMPACT_OUTPUT),
+            Self::Expanded => available,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Inflate {
     codec: Option<Decompressor>,
-    short_expanded: bool,
+    // Keep the expansion history for compressed records up to 512 bytes
+    // separate from the next 512 bytes. Neither predicts a large chunk.
+    hints: [OutputHint; 2],
 }
 
 pub struct Reader {
@@ -681,18 +718,14 @@ impl Reader {
                     .len()
                     .max(out.capacity().min(128 * 1024))
                     .clamp(1024, LIMIT);
-                // A large chunk can leave a long scratch buffer behind. On
-                // short streams a smaller output slice lets libdeflate skip
-                // building compound tables. Keep the initialized tail and
-                // retry with all available space for highly compressed data.
-                // If the previous short stream expanded past a sector, use
-                // the full buffer until a short stream fits again.
-                let short = body.len() <= 512;
-                let mut size = if short && !decoder.short_expanded {
-                    available.min(SECTOR)
-                } else {
-                    available
+                let hint = match body.len() {
+                    ..=512 => Some(&mut decoder.hints[0]),
+                    513..=1024 => Some(&mut decoder.hints[1]),
+                    _ => None,
                 };
+                let mut size = hint
+                    .as_deref()
+                    .map_or(available, |h| h.span(available, out.len()));
                 loop {
                     if out.len() < size {
                         out.resize(size, 0);
@@ -705,13 +738,18 @@ impl Reader {
                     };
                     match result {
                         Ok(n) => {
-                            if short {
-                                decoder.short_expanded = n > SECTOR;
+                            if let Some(hint) = hint {
+                                *hint = OutputHint::from_size(n);
                             }
                             return Ok((method, &out[..n]));
                         }
                         Err(DecompressionError::InsufficientSpace) if size < LIMIT => {
-                            size = (size * 2).max(available).min(LIMIT)
+                            // Retry with the whole reusable span before growing it.
+                            size = if size < available {
+                                available
+                            } else {
+                                (size * 2).min(LIMIT)
+                            };
                         }
                         Err(e) => bail!("decompression failed in slot {i}: {e:?}"),
                     }
@@ -1035,7 +1073,59 @@ mod tests {
                 let (_, bytes) = Reader::decode_body(&mut decoder, 0, method, &raw[5..], &mut out)?;
                 assert_eq!(bytes, expected);
                 assert_eq!(out.len(), 16 * SECTOR);
-                assert_eq!(decoder.short_expanded, expanded);
+                assert_eq!(decoder.hints[0] == OutputHint::Expanded, expanded);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn inflate_hints_follow_each_input_size_and_only_successful_reads() -> Result<()> {
+        for method in [1, 2] {
+            let mut decoder = Inflate::default();
+            let mut out = vec![0; COMPACT_OUTPUT + 1];
+            for (band, n, expected) in [
+                (0, SECTOR, OutputHint::Sector),
+                (1, SECTOR + 1, OutputHint::Compact),
+                (0, COMPACT_OUTPUT + 1, OutputHint::Expanded),
+                (1, COMPACT_OUTPUT, OutputHint::Compact),
+                (0, SECTOR - 1, OutputHint::Sector),
+                (1, COMPACT_OUTPUT + 2, OutputHint::Expanded),
+                (1, SECTOR, OutputHint::Sector),
+            ] {
+                let mut data = vec![42; n];
+                if band == 1 {
+                    let mut state = 17u32;
+                    for byte in &mut data[..640] {
+                        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                        *byte = (state >> 24) as u8;
+                    }
+                }
+                let mut raw = encode_as(&data, method)?;
+                assert_eq!(usize::from(raw.len() - 5 > 512), band);
+                assert!(raw.len() - 5 <= 1024);
+                let checksum = raw.len() - if method == 1 { 8 } else { 4 };
+                let previous = decoder.hints;
+                let previous_capacity = out.capacity();
+                raw[checksum] ^= 1;
+                assert!(Reader::decode_body(&mut decoder, 0, method, &raw[5..], &mut out).is_err());
+                assert_eq!(decoder.hints, previous);
+                raw[checksum] ^= 1;
+                let (_, actual) =
+                    Reader::decode_body(&mut decoder, 0, method, &raw[5..], &mut out)?;
+                assert_eq!(actual, data);
+                assert_eq!(decoder.hints[band], expected);
+                assert_eq!(decoder.hints[1 - band], previous[1 - band]);
+                if n <= previous_capacity {
+                    assert_eq!(out.capacity(), previous_capacity);
+                }
+                out.clear();
+                let (_, second) =
+                    Reader::decode_body(&mut decoder, 1, method, &raw[5..], &mut out)?;
+                assert_eq!(second, data);
+                if expected != OutputHint::Expanded {
+                    assert_eq!(out.len(), if n <= SECTOR { SECTOR } else { COMPACT_OUTPUT });
+                }
             }
         }
         Ok(())
