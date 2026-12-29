@@ -207,25 +207,32 @@ impl Metric {
             }
             let (_, bytes) = region.decode_view(i, &mut buf, &mut data)?;
             values[i] = match self {
-                Self::AverageHeight => crate::heights::average(bytes)?,
-                Self::Entities | Self::BlockEntities => {
+                Self::Entities => {
                     let mut counts = EntityLists::terrain(bytes, false)?;
-                    if self == Self::Entities {
-                        if counts.accepts_sidecar()
-                            && let Some(reader) = entities.as_mut().filter(|r| r.mask.contains(i))
-                        {
-                            let (_, side) = reader.decode_view(i, &mut buf, &mut data)?;
-                            counts.use_sidecar(side, false)?;
-                        }
-                        counts.entities.unwrap_or_default()
-                    } else {
-                        counts.blocks
+                    if counts.accepts_sidecar()
+                        && let Some(reader) = entities.as_mut().filter(|r| r.mask.contains(i))
+                    {
+                        let (_, side) = reader.decode_view(i, &mut buf, &mut data)?;
+                        counts.use_sidecar(side, false)?;
                     }
+                    counts.entities.unwrap_or_default()
                 }
-                _ => self.time(bytes, None)?,
+                _ => self.terrain_value(bytes, None)?,
             }
         }
         Ok(values)
+    }
+
+    fn terrain_value(
+        self,
+        bytes: &[u8],
+        projected: Option<&crate::nbt_wire::Fields>,
+    ) -> Result<i64> {
+        match self {
+            Self::AverageHeight => crate::heights::average(bytes),
+            Self::BlockEntities => Ok(EntityLists::terrain(bytes, false)?.blocks),
+            _ => self.time(bytes, projected),
+        }
     }
 
     fn time(self, bytes: &[u8], projected: Option<&crate::nbt_wire::Fields>) -> Result<i64> {
@@ -284,6 +291,45 @@ impl std::fmt::Display for InvalidBound {
 /// Compare compiled inputs by value even after the editor reparses a preset.
 #[derive(PartialEq)]
 pub(crate) struct TerrainMetric(Metric, Option<Arc<Data>>);
+
+pub(crate) struct TerrainSampler<'a> {
+    region: Region,
+    metric: Metric,
+    custom: Option<crate::overlay_data::Sampler<'a>>,
+}
+
+impl TerrainMetric {
+    /// Only issued for reusable queries against the region layer. A request
+    /// with implicit custom data still goes through the regular preset reader.
+    pub(crate) fn sampler(&self, region: Region) -> Option<TerrainSampler<'_>> {
+        let custom = match self.1.as_deref() {
+            Some(data) => Some(data.sampler()?),
+            None if self.0.default_data().is_some() => return None,
+            None => None,
+        };
+        Some(TerrainSampler {
+            region,
+            metric: self.0,
+            custom,
+        })
+    }
+}
+
+impl TerrainSampler<'_> {
+    pub(crate) fn value(
+        &mut self,
+        i: usize,
+        timestamp: i32,
+        bytes: &[u8],
+        fields: Option<&crate::nbt_wire::Fields>,
+    ) -> Result<i64> {
+        match &mut self.custom {
+            Some(sampler) => sampler.value(bytes, self.region, i),
+            None if self.metric == Metric::Timestamp => Ok(i64::from(timestamp)),
+            None => self.metric.terrain_value(bytes, fields),
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Overlay {

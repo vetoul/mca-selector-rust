@@ -217,7 +217,7 @@ The sidebar shows the active color scale below **Terrain**. Hover over a generat
 
 **View → Style → Map tile memory** limits the raw image pixels retained for navigation. Choose 32, 64, 128 or 256 MiB. The default is 64 MiB. Lower settings keep fewer nearby tiles and may use coarser images when many regions are visible. A higher limit can make it quicker to pan back. It allocates space as the map fills. Use **Save view defaults** to keep your choice. The limit excludes graphics driver memory, worker buffers, overlays and the SQLite file. It has no effect on exported images.
 
-The map keeps up to 1 MiB of recently read overlay values for zooming and changing colors. It can reuse activity, last update, timestamp, data version, block entity count, average height, block counts and paths that start with `region/`. For example, changing the color range for `region/InhabitedTime` can reuse the same values. Switching to `region/LastUpdate` reads the new field.
+When drawing terrain for the first time, the map can calculate overlay values from the chunks it already has open. It keeps up to 1 MiB of recently read values for zooming and changing colors. It can reuse activity, last update, timestamp, data version, block entity count, average height, block counts and paths that start with `region/`. For example, changing the color range for `region/InhabitedTime` can reuse the same values. Switching to `region/LastUpdate` reads the new field.
 
 The map checks the terrain and its external chunks before reusing a region, including across smoothed borders. Reloading a dimension or clearing the terrain cache discards those values. Very long queries, incomplete regions, scripts, entity and POI files, totals and exported maps use fresh reads.
 

@@ -63,6 +63,27 @@ impl PreviewRows {
         self.terrain.usage()
     }
 
+    /// Avoid projecting a second time on a zoom or height change. This is
+    /// only a hint to skip work. The read after rendering still requires an
+    /// exact match including the stamps of all external chunks.
+    pub(super) fn missing(
+        &self,
+        region: Region,
+        overlay: &Overlay,
+        dimension: &str,
+        stamp: &str,
+    ) -> Option<TerrainMetric> {
+        let metric = overlay.terrain_metric()?;
+        if let Some(hit) = self.values.lock().unwrap().peek(&region)
+            && hit.metric == metric
+            && hit.dimension == dimension
+            && hit.stamp.split('|').next() == Some(stamp)
+        {
+            return None;
+        }
+        Some(metric)
+    }
+
     /// A smoothed edge can reuse a complete neighbouring row. Its terrain
     /// tile may never have been requested at this zoom, so verify every file
     /// again outside the lock. Never insert a partial row on a miss.

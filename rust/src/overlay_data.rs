@@ -95,7 +95,31 @@ pub(crate) enum Data {
     Path(NbtPath),
 }
 
+/// A single chunk at a time, with palette scratch space shared across a region.
+pub(crate) enum Sampler<'a> {
+    Blocks(block_count::Counter<'a>),
+    Path(&'a NbtPath),
+}
+
+impl Sampler<'_> {
+    pub(crate) fn value(&mut self, bytes: &[u8], r: Region, i: usize) -> Result<i64> {
+        match self {
+            Self::Blocks(counter) => counter.count(bytes),
+            Self::Path(path) => crate::nbt_wire::overlay_number(bytes, &path.steps, path.size)
+                .with_context(|| format!("invalid NBT in {}/{} slot {i}", path.layer, r.name())),
+        }
+    }
+}
+
 impl Data {
+    pub(crate) fn sampler(&self) -> Option<Sampler<'_>> {
+        match self {
+            Self::Blocks(ids) => Some(Sampler::Blocks(block_count::Counter::new(ids))),
+            Self::Path(path) => Some(Sampler::Path(path)),
+            _ => None,
+        }
+    }
+
     /// Keep a bounded reference to the exact compiled query. Paths already
     /// have a 64-step limit. Large lists still work without retaining them.
     pub(super) fn reusable_terrain(&self) -> bool {
@@ -137,13 +161,14 @@ impl Data {
         r: Region,
         scope: crate::overlay::Scope<'_>,
     ) -> Result<Box<[i64; 1024]>> {
-        let (layer, mut counter) = match self {
-            Self::Blocks(ids) => ("region", Some(block_count::Counter::new(ids))),
+        let layer = match self {
+            Self::Blocks(_) => "region",
             Self::Trusted(program) => return program.scan(root, r, scope, false),
             Self::Map(reader) => return reader.read(root, r, scope),
             Self::Script(program) => return program.overlay_layers(root, r, scope),
-            Self::Path(path) => (path.layer.as_str(), None),
+            Self::Path(path) => &path.layer,
         };
+        let mut sampler = self.sampler().expect("block count or NBT path");
         let dir = root.dir(layer);
         let mut values = Box::new([0; 1024]);
         if !dir.join(r.name()).try_exists()? {
@@ -154,14 +179,7 @@ impl Data {
         for i in reader.scan_order(scope.mask(reader.mask)) {
             scope.check()?;
             let (_, bytes) = reader.decode_view(i, &mut buf, &mut bytes)?;
-            values[i] = match (self, &mut counter) {
-                (_, Some(counter)) => counter.count(bytes)?,
-                (Self::Path(path), None) => {
-                    crate::nbt_wire::overlay_number(bytes, &path.steps, path.size)
-                        .with_context(|| format!("invalid NBT in {layer}/{} slot {i}", r.name()))?
-                }
-                _ => unreachable!(),
-            };
+            values[i] = sampler.value(bytes, r, i)?;
         }
         Ok(values)
     }

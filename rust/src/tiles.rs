@@ -5,6 +5,9 @@ pub use crate::map_export::{
 mod cache_clear;
 #[path = "cache_queue.rs"]
 mod cache_queue;
+#[cfg(test)]
+#[path = "preview_sample_tests.rs"]
+mod sample_tests;
 #[path = "tile_store.rs"]
 mod store;
 #[cfg(test)]
@@ -132,8 +135,25 @@ pub struct Rendered {
 struct Preview<'a> {
     unreadable: Unreadable,
     session: &'a PreviewSession,
+    dimension: &'a str,
+    overlay: Option<&'a Overlay>,
+    samples: Option<Box<[i64; 1024]>>,
     stamp: Option<String>,
     recording: Option<preview_terrain::Recording>,
+}
+
+impl<'a> Preview<'a> {
+    fn new(session: &'a PreviewSession, dimension: &'a str, overlay: Option<&'a Overlay>) -> Self {
+        Self {
+            unreadable: Unreadable::default(),
+            session,
+            dimension,
+            overlay,
+            samples: None,
+            stamp: None,
+            recording: None,
+        }
+    }
 }
 
 impl Tiles {
@@ -259,7 +279,7 @@ impl Tiles {
         overlay: Option<Overlay>,
         stride: usize,
     ) -> Result<Rendered> {
-        self.compose(r, overlay, stride, None)
+        self.compose(r, overlay.as_ref(), stride, None)
     }
     /// Only for the interactive viewer. A partial image never goes to SQLite,
     /// exports or the strict tile APIs. Keep overlay scripts off unreadable slots.
@@ -282,13 +302,8 @@ impl Tiles {
     ) -> Result<(Rendered, Option<Box<Unreadable>>)> {
         let progress = &session.progress;
         ensure!(!progress.cancelled(), "Preview cancelled");
-        let mut preview = Preview {
-            unreadable: Unreadable::default(),
-            session,
-            stamp: None,
-            recording: None,
-        };
-        let mut rendered = self.compose(r, overlay, stride, Some(&mut preview))?;
+        let mut preview = Preview::new(session, &self.prefix, overlay.as_ref());
+        let mut rendered = self.compose(r, overlay.as_ref(), stride, Some(&mut preview))?;
         ensure!(!progress.cancelled(), "Preview cancelled");
         let unreadable = preview.unreadable;
         let damage = (!unreadable.slots.is_empty()).then(|| {
@@ -301,7 +316,7 @@ impl Tiles {
     fn compose(
         &self,
         r: Region,
-        overlay: Option<Overlay>,
+        overlay: Option<&Overlay>,
         stride: usize,
         mut preview: Option<&mut Preview<'_>>,
     ) -> Result<Rendered> {
@@ -331,7 +346,10 @@ impl Tiles {
             {
                 p.session
                     .rows
-                    .read(r, &overlay, &self.prefix, stamp, read)?
+                    .read(r, overlay, &self.prefix, stamp, || match p.samples.take() {
+                        Some(values) => Ok(values),
+                        None => read(),
+                    })?
             } else {
                 read()?
             };
@@ -588,6 +606,13 @@ fn render_levels_inner(
     }
     let mut buf = Vec::new();
     let mut recording = preview.as_mut().and_then(|p| p.recording.take());
+    let metric = preview
+        .as_ref()
+        .and_then(|p| p.session.rows.missing(r, p.overlay?, p.dimension, stamp));
+    let mut samples = metric
+        .as_ref()
+        .and_then(|metric| metric.sampler(r))
+        .map(|sample| (sample, Box::new([0; 1024])));
     // Use the legacy table only when a chunk predates DataVersion.
     // The terrain decoder reads each stored version in the same pass.
     let result = render_streamed_recording(
@@ -605,8 +630,22 @@ fn render_levels_inner(
             let (method, data) = reader
                 .decode_into(i, &mut buf, out)
                 .map_err(|err| WorldError::Region(format!("chunk {x},{z}: {err:#}")))?;
-            if check.as_mut().is_some_and(|c| !c.accept(i, method, data)) {
+            let fields = check
+                .as_ref()
+                .and_then(|_| crate::nbt_wire::Fields::read(data).ok());
+            if let (Some(c), Some(fields)) = (check.as_mut(), fields.as_ref()) {
+                c.accept(i, method, fields);
+            } else {
                 *check = None;
+            }
+            // The decoder lends us these bytes only until the next chunk.
+            // An overlay error must never turn good terrain into a damaged
+            // slot. Retry through the normal reader with the final slot mask.
+            if let Some((sample, values)) = samples.as_mut() {
+                match sample.value(i, reader.slots[i].epoch_seconds(), data, fields.as_ref()) {
+                    Ok(n) => values[i] = n,
+                    Err(_) => samples = None,
+                }
             }
             let len = data.len();
             out.truncate(len);
@@ -635,6 +674,9 @@ fn render_levels_inner(
     ensure!(!cancelled(), "Preview cancelled");
     if let Some(p) = preview {
         p.recording = recording;
+        if p.unreadable.slots.is_empty() {
+            p.samples = samples.map(|(_, values)| values);
+        }
     }
     Ok(result.into_iter().map(|level| level.pixels).collect())
 }
@@ -818,12 +860,8 @@ mod tests {
             session
                 .rows
                 .focus_sources(&[(region, crate::selection::Mask::FULL)]);
-            let mut preview = Preview {
-                session: &session,
-                unreadable: Unreadable::default(),
-                stamp: None,
-                recording: None,
-            };
+            let overlay = Overlay::preset(crate::overlay::Metric::InhabitedTime);
+            let mut preview = Preview::new(&session, &tiles.prefix, Some(&overlay));
             // Stop after the first readable chunk and part of the streaming pass.
             let result = tiles.tile_at(
                 region,
@@ -840,6 +878,7 @@ mod tests {
             assert!(polls.get() < 200);
             assert!(preview.unreadable.slots.is_empty());
             assert!(preview.stamp.is_none());
+            assert!(preview.samples.is_none());
             let stamp = fingerprint(&root.join("region").join(region.name()))?;
             let slot = session.rows.terrain.slot(region).unwrap();
             let (hit, estimate) = slot.lookup(&tiles.prefix, &stamp);

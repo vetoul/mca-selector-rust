@@ -305,7 +305,9 @@ Add `--fastanvil PATH_TO_1.19.4.mca --rust-anvil ASSETS_DIRECTORY` to the invent
 
 Run `cargo test --release --locked --test overlay_preview` to check a smoothed border while an adjacent external chunk changes, disappears and returns. Run `cargo test --release --locked --lib tiles::preview_rows` for zoom and color reuse, escaped path components, block lists and separate entity and POI data.
 
-With the [optional Windows runner](#run-the-optional-windows-tests), use `--only time_terrain_overlay_redraws` to compare fresh and reused overlay values on six copied MCWorldLib regions. Both runs use warm SQLite terrain tiles. Each pair alternates order, with two warm-up pairs and six measured pairs per setting. Every pixel and all 1,024 values per region must match an independent strict render outside the timer. The measurement includes reading the terrain tiles and painting the overlay. It excludes window presentation.
+Use the [optional Windows runner](#run-the-optional-windows-tests) with `--only time_first_terrain_overlays` for a first draw with an empty tile cache. The test renders six copied MCWorldLib regions at full resolution, once for warm-up and six times for measurement. Each pass starts with a new database and preview session. It checks every pixel and value against a separate render for terrain, activity, a custom path and a stone count. File system caches may be warm.
+
+Use `--only time_terrain_overlay_redraws` to compare fresh and reused overlay values on six copied MCWorldLib regions. Both runs use warm SQLite terrain tiles. Each pair alternates order, with two warm-up pairs and six measured pairs per setting. Every pixel and all 1,024 values per region must match an independent strict render outside the timer. The measurement includes reading the terrain tiles and painting the overlay. It excludes window presentation.
 
 Use `--only change_activity_range --only change_path_range --only change_block_range` for the GPUI checks. Each test opens the generated 12 × 12 terrain fixture in a hidden window, changes the range on 24 tiles and compares GPU frames and tile bytes with the first fresh render of each range.
 

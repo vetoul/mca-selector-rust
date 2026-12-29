@@ -75,6 +75,68 @@ fn smooth_edges_recheck_external_chunks_before_reusing_the_neighbour() -> Result
 
 #[test]
 #[ignore = "requires a copy of the MCWorldLib sample at MCA_SELECTOR_ENTITY_FIXTURE"]
+fn time_first_terrain_overlays() -> Result<()> {
+    let root = std::path::PathBuf::from(std::env::var_os("MCA_SELECTOR_ENTITY_FIXTURE").unwrap());
+    let tmp = tempfile::tempdir()?;
+    let reference = Tiles::open(&root, &tmp.path().join("reference"), Display::default())?;
+    let regions: Vec<_> = (-2..=0)
+        .flat_map(|x| [-1, 0].map(|z| Region(x, z)))
+        .collect();
+    for (name, overlay) in [
+        ("Terrain", None),
+        ("Activity", Some(Overlay::preset(Metric::InhabitedTime))),
+        (
+            "Path",
+            Some(Overlay::preset(Metric::Path).with_data("region/Level/InhabitedTime")?),
+        ),
+        (
+            "Blocks",
+            Some(Overlay::preset(Metric::Blocks).with_data("stone")?),
+        ),
+    ] {
+        let strict = regions
+            .iter()
+            .map(|&r| reference.render_at(r, overlay.clone(), 1))
+            .collect::<Result<Vec<_>>>()?;
+        let total: i64 = strict
+            .iter()
+            .filter_map(|tile| tile.values.as_ref())
+            .flat_map(|row| row.iter())
+            .sum();
+        assert_eq!(
+            total,
+            match name {
+                "Terrain" => 0,
+                "Blocks" => 17_622_689,
+                _ => 883_502,
+            }
+        );
+        let mut times = Vec::new();
+        for pass in 0..7 {
+            let cache = tempfile::tempdir_in(tmp.path())?;
+            let tiles = Tiles::open(&root, &cache.path().join("tiles"), Display::default())?;
+            let session = PreviewSession::default();
+            let start = Instant::now();
+            let results = regions
+                .iter()
+                .map(|&r| tiles.preview_tracked(r, overlay.clone(), 1, &session))
+                .collect::<Result<Vec<_>>>()?;
+            let elapsed = start.elapsed();
+            for ((tile, damage), expected) in results.iter().zip(&strict) {
+                assert!(damage.is_none() && tile.pixels == expected.pixels);
+                assert_eq!(tile.values, expected.values);
+            }
+            if pass > 0 {
+                times.push(elapsed.as_secs_f64() * 1000.);
+            }
+        }
+        println!("{name} first draw total={total} ms {times:.3?}");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a copy of the MCWorldLib sample at MCA_SELECTOR_ENTITY_FIXTURE"]
 fn time_terrain_overlay_redraws() -> Result<()> {
     let root = std::path::PathBuf::from(std::env::var_os("MCA_SELECTOR_ENTITY_FIXTURE").unwrap());
     let tmp = tempfile::tempdir()?;

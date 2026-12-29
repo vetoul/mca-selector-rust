@@ -68,7 +68,7 @@ impl Numeric {
     }
 }
 
-pub(super) struct Counter<'a> {
+pub(crate) struct Counter<'a> {
     ids: &'a HashSet<String>,
     numeric: Option<Box<Numeric>>,
     hits: Vec<bool>,

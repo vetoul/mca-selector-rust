@@ -279,18 +279,14 @@ impl TileCheck {
 
     /// Use the filter reader's type and version rules, including legacy
     /// Level tags. A renderable chunk is not necessarily a valid query row.
-    pub(crate) fn accept(&mut self, i: usize, method: u8, bytes: &[u8]) -> bool {
+    pub(crate) fn accept(&mut self, i: usize, method: u8, fields: &Fields) {
         let (x, z) = self.pos.chunk(i);
-        let Ok(fields) = Fields::read(bytes) else {
-            return false;
-        };
-        if !agrees(&fields, method, x, z) {
+        if !agrees(fields, method, x, z) {
             self.exceptions.set(i, true);
         } else {
-            self.columns.record(i, &fields);
+            self.columns.record(i, fields);
         }
         self.remaining.set(i, false);
-        true
     }
 }
 
