@@ -1511,6 +1511,23 @@ The slower result on MCWorldLib did not repeat consistently. In a second compari
 
 Use the [fixture commands](#reproduce-the-cli-benchmarks) with `-BaselineRust PATH_TO_PREVIEW_16_CLI` and `-Rust PATH_TO_DEVELOPMENT_CLI` for the three-program comparison. Supply `-Query 'LastUpdate > 0'` for MCWorldLib.
 
+## Regions with two values
+
+For a field with two distinct values in a region, the desktop can keep both values and a 128-byte mask. A shorter list of nonzero slots still takes priority. A separate mask tracks missing numeric fields. This affects repeat searches on an open world. The SQLite file format stays the same.
+
+The [test before the change](https://github.com/vetoul/mca-selector-rust/commit/bf3be5bb7aded39f8910db8383e7256671be210a) and [the new index](https://github.com/vetoul/mca-selector-rust/commit/9995bb5aa8f5bfb6182912825709a29d766a0355) each packed 4,096 regions. The table shows old → new results, including both controls. Sizes count row storage and allocated payloads. They exclude allocator overhead.
+
+| Values per region | Index KiB | Build ms | Scan µs |
+| --- | ---: | ---: | ---: |
+| Two status codes | 4,256 → 672 | 6.92 → 6.26 | 4,326 → 51 |
+| Data versions 1343 and 4189 | 8,352 → 672 | 6.15 → 6.26 | 4,090 → 51 |
+| Activity of 0 or 180,000 ticks | 16,544 → 672 | 5.63 → 6.15 | 4,290 → 51 |
+| Two values across 576 occupied slots | 2,464 → 672 | 8.27 → 8.39 | 3,077 → 51 |
+| Mostly zero, rare nonzero values | 416 → 416 | 7.37 → 6.40 | 99 → 105 |
+| Varied activity from 0 to 11,999 | 8,352 → 8,352 | 6.34 → 6.25 | 4,288 → 4,268 |
+
+Run `cargo test --release --locked --no-default-features --lib measure_mixed_regions -- --ignored --nocapture` at each revision. On Windows with a Core i9-14900K, we alternated the two test binaries on one logical processor for 24 measured pairs after a warmup pair. Each process checked every result mask and reported the median of 11 scans after two warmups. The table uses medians across launches. This measures index operations in memory. World reads, revision checks, combining regions and drawing the map are separate.
+
 ## Repeated numeric filters
 
 These measurements compare two Rust index layouts. This earlier benchmark used a single field. [Recent fields now share the same memory limit](#combined-filters-after-preview-18). The old layout stored a value for every slot in a nonconstant region. The new layout stores values only for generated chunks, using the world’s existing occupancy mask to recover coordinates.
