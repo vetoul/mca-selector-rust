@@ -62,7 +62,8 @@ TORCHES = dict(wall_torch=50, redstone_wall_torch=76)
 RAILS = dict(rail=66, powered_rail=27, detector_rail=28, activator_rail=157)
 MECHANISMS = dict(piston_head=34, redstone_wire=55, unlit_redstone_torch=75, end_portal_frame=120,
                   cocoa=127, daylight_detector=151, daylight_detector_inverted=178)
-IDS = (CAPS | MECHANISMS | PISTONS | PUMPKINS | TORCHES | RAILS | CONTROLS | FLUIDS | DOORS | STAIRS | GATES | HATCHES
+ATTACHMENTS = dict(fire=51, ladder=65, vine=106, observer=218)
+IDS = (ATTACHMENTS | CAPS | MECHANISMS | PISTONS | PUMPKINS | TORCHES | RAILS | CONTROLS | FLUIDS | DOORS | STAIRS | GATES | HATCHES
        | LOGS | PILLARS | LEAVES | GLAZED | ANVILS | SAPLINGS | CROPS)
 MATERIAL_BITS = {name: i % 4 for group in (LOGS, LEAVES) for i, name in enumerate(group)}
 MATERIAL_BITS.update({name: i for i, name in enumerate(SAPLINGS)})
@@ -685,6 +686,60 @@ def mechanisms(version):
         place(8, y, "redstone_wire", wire, "power", "5")
     pending = ("redstone_wall_torch", "unlit_redstone_torch", "redstone_wire",
                "daylight_detector", "daylight_detector_inverted")
+    return material_region(version, entries, pending=pending), rules, before, after
+
+
+def attachments(version):
+    """Edit one setting while retaining all other faces, pulse states and water."""
+    rules, before, after, entries = {}, {}, {}, []
+
+    def place(x, name, props, field, value, bits=0, target=None):
+        pos = (x, 16 * row, 0)
+        target = target or name
+        entries.append((pos, name, props, bits))
+        before[pos] = "minecraft:" + name, props
+        after[pos] = "minecraft:" + target, props | {field: value}
+        rule = f"{{Name:{target},Properties:{{{field}:'{value}'}}}}"
+        assert rules.setdefault(name, rule) == rule
+
+    directions = ("down", "up", "north", "south", "west", "east")
+    for row in range(16):
+        face = directions[row % 6]
+        side = FACING[row % 4]
+        wet = flag(row & 1)
+        sides = {key: flag(row & 1 << bit) for bit, key in enumerate(("south", "west", "north", "east"))}
+        # The old format derives the top of a vine and every face of a fire.
+        vine = sides if version == 1343 else dict(sides, up=flag(row & 4))
+        fire = dict(age=str(row))
+        ladder = dict(facing=side)
+        if version != 1343:
+            fire.update(vine)
+            ladder["waterlogged"] = wet
+        observer = dict(facing=face, powered=flag(row & 8))
+        place(0, "observer", observer, "facing", "east", directions.index(face) | (row & 8))
+        place(1, "ladder", ladder, "facing", "west", directions.index(side))
+        place(2, "vine", vine, "north", "true", row)
+        place(3, "fire", fire, "age", "5", row)
+        if version == 1343:
+            continue
+        faces = dict(vine, down=flag(row & 8))
+        place(4, "chorus_plant", faces, "north", "true")
+        place(5, "mushroom_stem", faces, "up", "true")
+        place(6, "brown_mushroom_block", faces, "east", "false", target="red_mushroom_block")
+        place(7, "red_mushroom_block", faces, "west", "true", target="brown_mushroom_block")
+        if version >= 2230:
+            place(8, "bamboo", dict(age=str(row & 1), stage=str((row >> 1) & 1),
+                                    leaves=("none", "small", "large")[row % 3]), "leaves", "small")
+            place(9, "scaffolding", dict(bottom=flag(row & 4), distance=str(row % 8), waterlogged=wet),
+                  "distance", "3")
+        if version >= 2730:
+            size = ("tip_merge", "tip", "frustum", "middle", "base")[row % 5]
+            drip = dict(vertical_direction=directions[(row >> 1) & 1], thickness=size, waterlogged=wet)
+            place(10, "pointed_dripstone", drip, "thickness", "tip")
+            place(11, "glow_lichen", dict(faces, waterlogged=wet, south="true"), "north", "true")
+        if version >= 3465:
+            place(12, "sculk_vein", dict(faces, waterlogged=wet, south="true"), "up", "true")
+    pending = ("fire", "observer", "chorus_plant", "bamboo", "scaffolding", "pointed_dripstone")
     return material_region(version, entries, pending=pending), rules, before, after
 
 

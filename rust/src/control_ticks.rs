@@ -82,7 +82,36 @@ fn numeric_control(id: &str) -> Option<NumericControl> {
     }
 }
 
+// An observer schedules both edges of a pulse. The other blocks can
+// also be waiting for an update independently of the edited property.
+// These ticks may survive a patch, never a change to another block.
+fn own_update(id: &str) -> bool {
+    matches!(
+        id.strip_prefix("minecraft:").unwrap_or(id),
+        "observer"
+            | "fire"
+            | "vine"
+            | "chorus_plant"
+            | "bamboo"
+            | "scaffolding"
+            | "pointed_dripstone"
+            | "glow_lichen"
+            | "sculk_vein"
+            | "ladder"
+    )
+}
+
+fn keeps_own_update(rule: &Target) -> bool {
+    rule.change == super::BlockChange::Same
+        && rule.merges_properties()
+        && rule.state.tile.is_none()
+        && own_update(&rule.state.name)
+}
+
 pub(super) fn needs_index(from: &str, to: &Target) -> bool {
+    if keeps_own_update(to) {
+        return true;
+    }
     if let Some(control) = numeric_control(from) {
         return numeric_control(&to.state.name) == Some(control);
     }
@@ -155,6 +184,22 @@ fn stays_active(from: &str, props: Option<&Value>, rule: &Target) -> bool {
     active_properties(&rule.state.name, edits)
 }
 
+fn keep_named_update(from: &str, props: Option<&Value>, rule: &Target) -> bool {
+    if keeps_own_update(rule) {
+        return true;
+    }
+    if !compatible(from, &rule.state.name) {
+        return false;
+    }
+    // Diodes and leaves may have pending updates independent of power or water.
+    rule.inherits_placement()
+        || matches!(
+            rule.edit,
+            super::PropertyEdit::Diode | super::PropertyEdit::Leaves { .. }
+        )
+        || stays_active(from, props, rule)
+}
+
 enum Change {
     Named { from: Box<str>, to: Arc<Target> },
     Numeric { from: u16, to: u16 },
@@ -165,7 +210,7 @@ fn old_name(id: u16) -> Option<&'static str> {
     Some(match id {
         23 => "dispenser",
         28 => "detector_rail",
-        158 => "dropper",
+        51 => "fire",
         55 => "redstone_wire",
         70 => "stone_pressure_plate",
         72 => "wooden_pressure_plate",
@@ -182,16 +227,18 @@ fn old_name(id: u16) -> Option<&'static str> {
         149 => "unpowered_comparator",
         150 => "powered_comparator",
         151 => "daylight_detector",
+        158 => "dropper",
         178 => "daylight_detector_inverted",
+        218 => "observer",
         _ => return None,
     })
 }
 
 fn keep_numeric_update(state: u16, next: u16, explicit: bool) -> bool {
     let (from, to) = (state >> 4, next >> 4);
-    // Changing wire strength or turning a torch leaves its pending
-    // recalculation in place. Switching the lit ID is a different block.
-    if from == to && matches!(from, 55 | 75 | 76) {
+    // Preserve pending fire, wire, torch and observer updates across
+    // metadata edits. Switching a torch's lit ID is a different block.
+    if from == to && matches!(from, 51 | 55 | 75 | 76 | 218) {
         return true;
     }
     // Daylight detectors and diodes can have a pending update even when unpowered.
@@ -262,7 +309,7 @@ impl ControlTicks {
                 } else {
                     match get(record, "i") {
                         Some(Value::String(id)) => {
-                            kind(id).is_some() || numeric_control(id).is_some()
+                            kind(id).is_some() || numeric_control(id).is_some() || own_update(id)
                         }
                         Some(Value::Int(id)) => {
                             u16::try_from(*id).ok().and_then(old_name).is_some()
@@ -300,13 +347,7 @@ impl ControlTicks {
                 {
                     let props = super::properties(&states.palette[old]);
                     change.keep_water = waterlogged(props) && carries_water(rule);
-                    if compatible(from, &rule.state.name)
-                        && (rule.inherits_placement()
-                            // Both persistent and natural leaves can be waiting
-                            // for a distance update, independently of any water.
-                            || matches!(rule.edit, super::PropertyEdit::Diode | super::PropertyEdit::Leaves { .. })
-                            || stays_active(from, props, rule))
-                    {
+                    if keep_named_update(from, props, rule) {
                         change.block = Some(Change::Named {
                             from: from.into(),
                             to: rule.clone(),
@@ -590,6 +631,80 @@ mod tests {
             None
         )?);
         assert_eq!(body["block_ticks"], nbt!([neighbor]));
+        Ok(())
+    }
+
+    #[test]
+    fn draining_scaffolding_only_cancels_the_fluid_update() -> Result<()> {
+        let id = "minecraft:scaffolding";
+        let tick = |name: &str| nbt!({"i":name,"x":-1,"y":-1,"z":-1,"t":9,"p":-2,"extra":7i64});
+        let Value::Compound(mut body) = nbt!({
+            "sections":[{"Y":-1i8,"block_states":{"palette":[{
+                "Name":id,"Properties":{"bottom":"true","distance":"5","waterlogged":"true"}
+            }]}}],
+            "block_ticks":[tick(id),tick("minecraft:observer"),tick("mod:scaffolding")],
+            "fluid_ticks":[tick("minecraft:water"),tick("minecraft:lava")]
+        }) else {
+            unreachable!()
+        };
+        for (replacement, blocks, fluids) in [
+            (
+                "{Name:scaffolding,Properties:{distance:'7'}}",
+                nbt!([tick(id)]),
+                nbt!([tick("minecraft:water")]),
+            ),
+            (
+                "{Name:scaffolding,Properties:{waterlogged:'false'}}",
+                nbt!([tick(id)]),
+                nbt!([]),
+            ),
+            (
+                "{Name:observer,Properties:{facing:east}}",
+                nbt!([]),
+                nbt!([]),
+            ),
+        ] {
+            let rules = Replacements::parse(&format!("scaffolding={replacement}"))?;
+            assert!(rules.replace(
+                &mut body,
+                4189,
+                (-1, -1),
+                false,
+                &mut Records::default(),
+                None
+            )?);
+            assert_eq!(body["block_ticks"], blocks);
+            assert_eq!(body["fluid_ticks"], fluids);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn numeric_observers_keep_both_pulse_edges_and_reject_unrelated_ticks() -> Result<()> {
+        let mut blocks = vec![0i8; 4096];
+        blocks[..2].fill(218u8 as i8);
+        let mut meta = vec![0i8; 2048];
+        meta[0] = 0xa1u8 as i8;
+        let tick = |x: i32, id: Value| nbt!({"x":x,"y":0,"z":0,"i":id,"t":x+1,"p":-1});
+        let rise = tick(0, Value::Int(218));
+        let fall = tick(1, Value::String("minecraft:observer".into()));
+        let Value::Compound(mut body) = nbt!({
+            "Sections":[{"Y":0i8,"Blocks":ByteArray::new(blocks),"Data":ByteArray::new(meta)}],
+            "TileTicks":[rise.clone(),tick(0,Value::Int(51)),fall.clone(),tick(1,Value::String("mod:observer".into()))]
+        }) else {
+            unreachable!()
+        };
+        let rules = Replacements::parse("observer={Name:observer,Properties:{facing:east}}")?;
+        assert!(rules.replace(&mut body, 1343, (0, 0), true, &mut Records::default(), None)?);
+        assert_eq!(body["TileTicks"], nbt!([rise, fall]));
+        let Value::List(sections) = &body["Sections"] else {
+            unreachable!()
+        };
+        let section = &sections[0];
+        let Some(Value::ByteArray(data)) = get(section, "Data") else {
+            unreachable!()
+        };
+        assert_eq!(data[0] as u8, 0xd5);
         Ok(())
     }
 

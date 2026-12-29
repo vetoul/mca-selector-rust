@@ -126,6 +126,9 @@ impl PropertyEdit {
             if let Some(edit) = Self::mechanism(to, edits)? {
                 return Ok(edit);
             }
+            if let Some(edit) = Self::attachments(to, edits)? {
+                return Ok(edit);
+            }
             if let Some(edit) = Self::controls(to, edits)? {
                 return Ok(edit);
             }
@@ -283,6 +286,7 @@ impl PropertyEdit {
     fn mechanism(to: &str, edits: &Tags) -> Result<Option<Self>> {
         const CONNECTION: &[&str] = &["none", "side", "up"];
         let (kind, schema): (_, &[(&str, &[&str])]) = match to {
+            "minecraft:observer" => (Self::Control, &[("facing", DIRECTIONS), ("powered", FLAG)]),
             "minecraft:piston" | "minecraft:sticky_piston" => {
                 (Self::Simple, &[("facing", DIRECTIONS), ("extended", FLAG)])
             }
@@ -323,6 +327,73 @@ impl PropertyEdit {
                     ("south", CONNECTION),
                     ("west", CONNECTION),
                     ("east", CONNECTION),
+                ],
+            ),
+            _ => return Ok(None),
+        };
+        Self::validate(to, edits, schema)?;
+        Ok(Some(kind))
+    }
+
+    fn attachments(to: &str, edits: &Tags) -> Result<Option<Self>> {
+        // Vines have no lower face. Fire stores age in addition to
+        // those same five faces. Lichen and sculk can also carry water.
+        const FACES: &[(&str, &[&str])] = &[
+            ("north", FLAG),
+            ("south", FLAG),
+            ("east", FLAG),
+            ("west", FLAG),
+            ("up", FLAG),
+            ("down", FLAG),
+            ("waterlogged", FLAG),
+        ];
+        let (kind, schema): (_, &[(&str, &[&str])]) = match to {
+            "minecraft:vine" => (Self::Simple, &FACES[..5]),
+            "minecraft:fire" => (
+                Self::Simple,
+                &[
+                    ("north", FLAG),
+                    ("south", FLAG),
+                    ("east", FLAG),
+                    ("west", FLAG),
+                    ("up", FLAG),
+                    ("age", ZERO_TO_FIFTEEN),
+                ],
+            ),
+            "minecraft:chorus_plant"
+            | "minecraft:mushroom_stem"
+            | "minecraft:brown_mushroom_block"
+            | "minecraft:red_mushroom_block" => (Self::Simple, &FACES[..6]),
+            "minecraft:glow_lichen" | "minecraft:sculk_vein" => (Self::Waterloggable, FACES),
+            "minecraft:ladder" => (
+                Self::Waterloggable,
+                &[("facing", HORIZONTAL), ("waterlogged", FLAG)],
+            ),
+            "minecraft:scaffolding" => (
+                Self::Waterloggable,
+                &[
+                    ("bottom", FLAG),
+                    ("distance", &["0", "1", "2", "3", "4", "5", "6", "7"]),
+                    ("waterlogged", FLAG),
+                ],
+            ),
+            "minecraft:pointed_dripstone" => (
+                Self::Waterloggable,
+                &[
+                    ("vertical_direction", &["up", "down"]),
+                    (
+                        "thickness",
+                        &["tip_merge", "tip", "frustum", "middle", "base"],
+                    ),
+                    ("waterlogged", FLAG),
+                ],
+            ),
+            "minecraft:bamboo" => (
+                Self::Simple,
+                &[
+                    ("age", &["0", "1"]),
+                    ("stage", &["0", "1"]),
+                    ("leaves", &["none", "small", "large"]),
                 ],
             ),
             _ => return Ok(None),
@@ -719,6 +790,45 @@ mod tests {
                 let output = target.value(fmt, &state)?;
                 assert_eq!(properties(&output), Some(&retained), "{from}");
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn face_and_growth_patches_validate_their_own_schema() -> Result<()> {
+        for (id, field) in [
+            ("observer", "facing:vertical"),
+            ("ladder", "facing:up"),
+            ("vine", "down:'true'"),
+            ("fire", "age:'16'"),
+            ("fire", "down:'true'"),
+            ("chorus_plant", "waterlogged:'false'"),
+            ("red_mushroom_block", "north:true"),
+            ("mushroom_stem", "east:'1'"),
+            ("sculk_vein", "distance:'1'"),
+            ("glow_lichen", "south:side"),
+            ("scaffolding", "distance:'8'"),
+            ("pointed_dripstone", "vertical_direction:west"),
+            ("pointed_dripstone", "thickness:top"),
+            ("bamboo", "age:'2'"),
+            ("bamboo", "leaves:medium"),
+        ] {
+            let rule = format!("{id}={{Name:{id},Properties:{{{field}}}}}");
+            assert!(Replacements::parse(&rule).is_err(), "{rule}");
+        }
+        // Other namespaces and unrelated replacements still accept literal states.
+        for from in ["mod:vine", "minecraft:stone"] {
+            let to = if from == "mod:vine" {
+                from
+            } else {
+                "minecraft:vine"
+            };
+            let rules = Replacements::parse(&format!(
+                "'{from}'={{Name:'{to}',Properties:{{down:'true'}}}}"
+            ))?;
+            let old = nbt!({"Name":from,"Properties":{"east":"true"}});
+            let output = rules.named[from].value(Format::Classic, &old)?;
+            assert_eq!(properties(&output), Some(&nbt!({"down":"true"})));
         }
         Ok(())
     }
