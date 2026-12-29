@@ -79,6 +79,27 @@ fn named_swaps_keep_properties_and_the_original_records() -> Result<()> {
                 "slot {i}"
             );
         }
+        let patched = dir.join("patched");
+        edit(
+            &src,
+            &patched,
+            concat!(
+                r#"ReplaceBlocks="command_block={Name:command_block,Properties:{facing:down}},"#,
+                r#"repeating_command_block={Name:chain_command_block,Properties:{conditional:'true'}}""#
+            ),
+        )?;
+        let result = read(&patched, "region")?;
+        assert_eq!(list(&result, "block_entities"), records);
+        assert_eq!(list(&result, "block_ticks"), list(&original, "block_ticks"));
+        let pal = get(&list(&result, "sections")[0], "block_states").unwrap();
+        let Some(Value::LongArray(packed)) = get(pal, "data") else {
+            panic!("missing palette indices")
+        };
+        let palette = list(pal, "palette");
+        let first = |shift: u32| &palette[((packed[0] >> shift) & 15) as usize];
+        assert_eq!(first(0), &state("command_block", "down", "true"));
+        assert_eq!(first(4), &state("chain_command_block", "north", "true"));
+        assert_eq!(first(8), &state("chain_command_block", "up", "true"));
         assert_eq!(read(&src, "region")?, original);
     }
     Ok(())
@@ -166,10 +187,14 @@ fn numeric_overrides_retain_unspecified_bits_and_reject_reserved_directions() ->
             }
         } else {
             let error = result.unwrap_err();
-            assert!(
-                format!("{error:#}").contains("numeric blocks cannot store"),
-                "{error:#}"
-            );
+            let reason = if props == "facing:invalid" {
+                // A bad property fails at rule parsing, before reading any
+                // chunks. Reserved source bits require the numeric decoder.
+                "invalid minecraft:chain_command_block facing"
+            } else {
+                "numeric blocks cannot store"
+            };
+            assert!(format!("{error:#}").contains(reason), "{error:#}");
             assert!(!dst.exists());
         }
         assert_eq!(read(&src, "region")?, original);
