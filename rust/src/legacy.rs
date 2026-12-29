@@ -533,6 +533,32 @@ impl Palette {
         })
     }
 
+    /// A standalone membership query needs only one matching state.
+    /// The caller has already excluded IDs resolved by a block entity.
+    pub(crate) fn find_state(
+        &mut self,
+        data: &Section<'_>,
+        y: Option<i32>,
+        edges: &PlantEdges,
+        id: u8,
+        name: &str,
+    ) -> bool {
+        let Some(i) = memchr::memchr(id, bytemuck::cast_slice(data.blocks)) else {
+            return false;
+        };
+        let state = edges.resolve(data, y, i, data.state(i));
+        if variants(name).contains(&state) {
+            self.by_id.resize(usize::from(id) + 1, 0);
+            self.by_id[usize::from(id)] = 1 << (state & 15);
+            return true;
+        }
+        // A modded ID can share the low byte, and several materials can
+        // share an ID. Scan the remaining possibilities in groups, even
+        // if other blocks in this section have associated records.
+        self.extend(data, y, edges, &Tiles::default());
+        self.contains_name(name)
+    }
+
     pub fn extend(
         &mut self,
         data: &Section<'_>,

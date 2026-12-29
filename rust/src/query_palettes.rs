@@ -72,7 +72,7 @@ pub(super) enum Projection<'a> {
     Biomes,
     Blocks,
     Full,
-    Single { id: i8, name: &'a str },
+    Single { id: u8, name: &'a str },
 }
 
 impl<'a> Projection<'a> {
@@ -90,12 +90,11 @@ impl<'a> Projection<'a> {
             && name.starts_with("minecraft:")
             && !legacy::tiles::needs_record(name)
             && let [first, rest @ ..] = legacy::variants(name)
+            && let Ok(id) = u8::try_from(first >> 4)
+            && !legacy::tiles::relevant(first >> 4)
             && rest.iter().all(|state| state >> 4 == first >> 4)
         {
-            Self::Single {
-                id: (first >> 4) as i8,
-                name,
-            }
+            Self::Single { id, name }
         } else {
             Self::Blocks
         }
@@ -200,16 +199,12 @@ impl<'a> Palettes<'a> {
             for (y, data) in numeric {
                 // Validate every section and the tile index above, even
                 // if the requested block occurs in the first section.
-                if let Projection::Single { id, .. } = projection
-                    && memchr::memchr(id as u8, bytemuck::cast_slice(data.blocks)).is_none()
-                {
-                    continue;
-                }
-                palette.extend(&data, y, &edges, &tiles);
-                if let Projection::Single { name, .. } = projection
-                    && palette.contains_name(name)
-                {
-                    break;
+                if let Projection::Single { id, name } = projection {
+                    if palette.find_state(&data, y, &edges, id, name) {
+                        break;
+                    }
+                } else {
+                    palette.extend(&data, y, &edges, &tiles);
                 }
             }
             out.numeric = Some(palette);
@@ -505,6 +500,46 @@ mod tests {
             }
             let [set, direct] = times.map(|t| (t[14] + t[15]) / 2);
             println!("id={id} exact={exact} set={set:?} direct={direct:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn standalone_membership_checks_high_bits_and_late_metadata_matches() -> anyhow::Result<()> {
+        for (name, id, hit, miss) in [("granite", 1, 1, 0), ("gold_block", 41, 0, 3)] {
+            let query = Query::parse(&format!("Palette contains {name}"))?;
+            let projection = Projection::for_query(&query);
+            assert!(matches!(projection, Projection::Single { .. }));
+            for n in [1, 2, 7, 8, 9, 10, 4096] {
+                for wanted in [false, true] {
+                    let mut ids = vec![0; 4096];
+                    ids[..n].fill(id);
+                    let mut metadata = vec![miss * 17; 2048];
+                    let mut high = vec![0; 2048];
+                    if n > 1 {
+                        // A modded low-byte match must not end the search.
+                        high[0] = 1;
+                        metadata[0] = (miss << 4) | hit;
+                    }
+                    if wanted {
+                        let i = n - 1;
+                        let shift = (i & 1) * 4;
+                        metadata[i / 2] = (metadata[i / 2] & !(15 << shift)) | (hit << shift);
+                    }
+                    let bytes = fastnbt::to_bytes(&nbt!({"Level":{"Sections":[{
+                        "Y":0i8,"Blocks":ByteArray::new(ids),"Data":ByteArray::new(metadata),
+                        "Add":ByteArray::new(high)
+                    }]}}))?;
+                    for mode in [projection, Projection::Blocks] {
+                        let p = Palettes::read(&bytes, mode, Lists::Skip).unwrap();
+                        assert_eq!(
+                            p.numeric.unwrap().contains_name(name),
+                            wanted,
+                            "{name} {n} {mode:?}"
+                        );
+                    }
+                }
+            }
         }
         Ok(())
     }

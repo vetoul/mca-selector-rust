@@ -234,7 +234,7 @@ pub fn is_skull(state: u16) -> bool {
     state >> 4 == u16::from(heads::ID)
 }
 
-fn relevant(id: u16) -> bool {
+pub(crate) fn relevant(id: u16) -> bool {
     [
         beds::ID,
         pots::ID,
