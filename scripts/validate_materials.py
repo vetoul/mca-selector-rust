@@ -654,6 +654,20 @@ def buildings(version):
                 group(names, "west", "true" if version < 2503 else "tall")
             else:
                 group(names, "north", "true")
+        for names in candles(version):
+            if names[0] == "candle":
+                group(names, "candles", "3")
+            else:
+                group(names, "lit", "true")
+        for names, _ in surface_families(version):
+            if names[0] == "lantern":
+                group(names, "hanging", "true")
+            elif names[0] == "iron_chain":
+                group(names, "axis", "z")
+            elif names[0] == "copper_bulb":
+                group(names, "lit", "false")
+            elif names[0] == "lightning_rod":
+                group(names, "facing", "west")
 
     for pos, name, props, meta in layout(version):
         if version == 1343:
@@ -754,7 +768,7 @@ def verify_doors(exe, root, version, entries, original):
 
 
 def verify_water_edits(exe, root, version, entries, original):
-    """Check water and leaf updates independently on partial state changes."""
+    """Check water, distance and power updates independently on partial edits."""
     stairs = dict(half="top", shape="straight", facing="east")
     edits = {
         "oak_stairs": ("spruce_stairs", dict(stairs, waterlogged="true")),
@@ -765,8 +779,29 @@ def verify_water_edits(exe, root, version, entries, original):
         "oak_leaves": ("birch_leaves", dict(persistent="false")),
         "spruce_leaves": ("spruce_leaves", dict(distance="2")),
     }
+    if version >= 2730:
+        edits.update(
+            candle=("magenta_candle", dict(candles="2")),
+            red_candle=("red_candle", dict(lit="false")),
+            blue_candle=("lime_candle", dict(waterlogged="false")),
+            lantern=("soul_lantern", dict(hanging="true")),
+            soul_lantern=("soul_lantern", dict(waterlogged="false")),
+        )
     if version >= 3465:
         edits["jungle_leaves"] = ("oak_leaves", dict(waterlogged="false"))
+    if version >= 4189:
+        edits.update(
+            copper_bulb=("exposed_copper_bulb", dict(lit="false")),
+            weathered_copper_bulb=("weathered_copper_bulb", dict(powered="true")),
+        )
+    if version >= 5141:
+        edits.update(
+            iron_chain=("copper_chain", dict(axis="x")),
+            waxed_copper_chain=("waxed_copper_chain", dict(waterlogged="false")),
+            lightning_rod=("oxidized_lightning_rod", dict(facing="down")),
+            exposed_lightning_rod=("exposed_lightning_rod", dict(waterlogged="false")),
+            waxed_lightning_rod=("waxed_lightning_rod", dict(powered="false")),
+        )
     rules = []
     for source, (name, props) in edits.items():
         attrs = ",".join(f"{k}:'{v}'" for k, v in props.items())
@@ -780,6 +815,7 @@ def verify_water_edits(exe, root, version, entries, original):
     body = chunk.get("Level", chunk)
     sections = {int(s["Y"]): palette_values(s) for s in body.get("Sections", body.get("sections"))}
     removed = set()
+    unpowered = set()
     checked = kept = 0
     for pos, source, props, _ in entries:
         if source not in edits:
@@ -788,10 +824,11 @@ def verify_water_edits(exe, root, version, entries, original):
         x, y, z = pos
         actual = json.loads(sections[y // 16][(y % 16) * 256 + z * 16 + x])
         block = "minecraft:" + name
-        # The spruce patch changes placement without specifying water.
-        # The jungle rule crosses families and supplies a literal slab.
-        if name.endswith(("_stairs", "_leaves")):
+        # Only the stair-to-slab rule crosses families and replaces the full state.
+        if source != "jungle_stairs":
             attrs = props | attrs
+        if props.get("powered") == "true" and attrs.get("powered") == "false":
+            unpowered.add(pos)
         expected = dict(id=block, properties=attrs) if version >= 5141 else dict(Name=block, Properties=attrs)
         assert actual == expected, (version, pos, actual, expected)
         checked += 1
@@ -800,14 +837,22 @@ def verify_water_edits(exe, root, version, entries, original):
                 kept += 1
             else:
                 removed.add(pos)
-    expected_counts = (124, 44, 18) if version >= 3465 else (68, 16, 4)
-    assert (checked, kept, len(removed)) == expected_counts
+    expected_counts = {
+        1631: (68, 16, 4, 0), 2230: (68, 16, 4, 0), 2730: (112, 26, 10, 0),
+        3465: (168, 54, 24, 0), 4189: (176, 54, 24, 0), 5141: (260, 81, 39, 12),
+    }
+    actual_counts = (checked, kept, len(removed), len(unpowered))
+    assert actual_counts == expected_counts[version], (version, actual_counts)
     water = body["LiquidTicks" if version < 2800 else "fluid_ticks"]
     wanted = n.List[n.Compound]([t for t in scheduled_water(entries) if (t["x"], t["y"], t["z"]) not in removed])
     assert canonical(water) == canonical(wanted), (version, "explicit water", len(water), len(wanted))
     ticks = body["TileTicks" if version < 2800 else "block_ticks"]
     mapping = {old: new for old, (new, _) in edits.items()}
-    assert canonical(ticks) == canonical(scheduled_controls(version, entries, mapping))
+    wanted = n.List[n.Compound]([t for t in scheduled_controls(version, entries, mapping)
+                                 if (t["x"], t["y"], t["z"]) not in unpowered])
+    assert canonical(ticks) == canonical(wanted), (version, "explicit controls", len(ticks), len(wanted))
+    if unpowered:
+        print(f"Cleared {len(unpowered)} lightning rod updates without dropping their water ticks")
     print(f"DataVersion {version} explicit edits at {checked} positions kept {kept} and cleared {len(removed)} water ticks")
 
 

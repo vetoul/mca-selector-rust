@@ -6,6 +6,56 @@ use fastnbt::{Value, nbt};
 fn partial_edits_keep_placement_across_compatible_materials() -> Result<()> {
     for (from, to, key, value, rest) in [
         (
+            "red_candle",
+            "candle",
+            "lit",
+            "false",
+            nbt!({"candles":"4","waterlogged":"true"}),
+        ),
+        (
+            "candle",
+            "purple_candle",
+            "candles",
+            "3",
+            nbt!({"lit":"true","waterlogged":"false"}),
+        ),
+        (
+            "lantern",
+            "soul_lantern",
+            "hanging",
+            "true",
+            nbt!({"waterlogged":"true"}),
+        ),
+        (
+            "copper_lantern",
+            "waxed_weathered_copper_lantern",
+            "waterlogged",
+            "false",
+            nbt!({"hanging":"true"}),
+        ),
+        ("chain", "chain", "axis", "x", nbt!({"waterlogged":"true"})),
+        (
+            "iron_chain",
+            "waxed_copper_chain",
+            "waterlogged",
+            "false",
+            nbt!({"axis":"z"}),
+        ),
+        (
+            "oxidized_copper_bulb",
+            "copper_bulb",
+            "powered",
+            "false",
+            nbt!({"lit":"true"}),
+        ),
+        (
+            "lightning_rod",
+            "waxed_exposed_lightning_rod",
+            "facing",
+            "down",
+            nbt!({"powered":"true","waterlogged":"true"}),
+        ),
+        (
             "oak_stairs",
             "brick_stairs",
             "half",
@@ -96,6 +146,32 @@ fn partial_edits_keep_placement_across_compatible_materials() -> Result<()> {
 }
 
 #[test]
+fn wet_candle_clusters_must_be_extinguished_before_or_while_filling() -> Result<()> {
+    let id = "minecraft:red_candle";
+    let state = |lit: &str, wet: &str| nbt!({"Name":id,"Properties":{"candles":"3","lit":lit,"waterlogged":wet}});
+    let edit = |before, changes: &str| {
+        Replacements::parse(&format!(
+            "red_candle={{Name:red_candle,Properties:{{{changes}}}}}"
+        ))?
+        .named[id]
+            .value(Format::Classic, &before)
+    };
+    let lit = state("true", "false");
+    let wet = state("false", "true");
+    for (before, changes) in [
+        (lit.clone(), "waterlogged:'true'"),
+        (wet.clone(), "lit:'true'"),
+        (lit.clone(), "waterlogged:'true',lit:'true'"),
+    ] {
+        let err = edit(before, changes).unwrap_err();
+        assert!(err.to_string().contains("waterlogged candle"), "{err}");
+    }
+    assert_eq!(edit(lit.clone(), "waterlogged:'true',lit:'false'")?, wet);
+    assert_eq!(edit(wet, "waterlogged:'false',lit:'true'")?, lit);
+    Ok(())
+}
+
+#[test]
 fn wall_edits_check_the_chunk_version_only_at_occupied_positions() -> Result<()> {
     let edit = |version, side: &str, occupied| -> Result<bool> {
         let rules = Replacements::parse(&format!(
@@ -138,6 +214,16 @@ fn wall_edits_check_the_chunk_version_only_at_occupied_positions() -> Result<()>
 #[test]
 fn disallow_invalid_placements_without_applying_vanilla_rules_to_custom_blocks() -> Result<()> {
     for (name, fields) in [
+        ("blue_candle", "candles:'0'"),
+        ("candle", "candles:'5'"),
+        ("red_candle_cake", "candles:'1'"),
+        ("candle_cake", "waterlogged:'true'"),
+        ("white_candle_cake", "lit:'yes'"),
+        ("copper_lantern", "facing:north"),
+        ("waxed_copper_chain", "axis:north"),
+        ("lightning_rod", "facing:southwest"),
+        ("exposed_lightning_rod", "powered:'yes'"),
+        ("copper_bulb", "waterlogged:'false'"),
         ("oak_slab", "type:upper"),
         ("oak_stairs", "shape:inner"),
         ("oak_stairs", "facing:up"),
@@ -158,6 +244,14 @@ fn disallow_invalid_placements_without_applying_vanilla_rules_to_custom_blocks()
         );
     }
     for (from, to) in [
+        ("candle", "candle_cake"),
+        ("candle_cake", "red_candle"),
+        ("mod:red_candle", "mod:red_candle"),
+        ("fake_candle", "fake_candle"),
+        ("jack_o_lantern", "jack_o_lantern"),
+        ("sea_lantern", "sea_lantern"),
+        ("mod:lightning_rod", "mod:lightning_rod"),
+        ("fake_copper_chain", "fake_copper_chain"),
         ("mod:oak_stairs", "mod:oak_stairs"),
         ("fake_stairs", "fake_stairs"),
         ("mod:oak_stairs", "oak_stairs"),

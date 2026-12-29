@@ -24,7 +24,7 @@ from validate_anvil import REGION, parse, records
 from validate_inventories import DEVICE_VERSIONS, chests, devices
 from validate_materials import RAIL_VERSIONS, VERSIONS as MATERIAL_VERSIONS, buildings, doors, materials, rails
 from validate_storage import VERSIONS as STORAGE_VERSIONS, storage
-from validate_machines import (check_bee_sites, check_campfire_conflicts, check_machines,
+from validate_machines import (check_bee_sites, check_campfire_conflicts, check_machines, check_rejected_edit,
                                check_sign_conflicts, chestturn, chestwater, furnishings,
                                hanging, machines, signs)
 from validate_layer_filters import coordinates, create
@@ -210,6 +210,12 @@ def generate(root, exe, factory, version):
         aliases = {"minecraft:sign": "minecraft:oak_sign", "minecraft:wall_sign": "minecraft:oak_wall_sign"}
         before = {pos: (aliases[name], props) for pos, (name, props) in before.items()}
         after = {pos: (aliases[name], props) for pos, (name, props) in after.items()}
+    if factory is buildings and version >= 2730:
+        # Each dye has both dry lit and submerged unlit clusters.
+        for field in ("lit", "waterlogged"):
+            rule = f"candle={{Name:red_candle,Properties:{{{field}:'true'}}}}"
+            check_rejected_edit(exe, case, source, rule, "waterlogged candle")
+        print(f"Rejected lit submerged candles in {sample} with and without force")
     if factory is hanging:
         check_sign_conflicts(exe, case, source)
     if factory is furnishings:

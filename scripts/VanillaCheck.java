@@ -377,6 +377,11 @@ class VanillaCheck {
                 else if (name.endsWith("_fence_gate")) field = "open";
                 else if (name.endsWith("_wall")) field = "west";
                 else if (name.endsWith("_fence") || name.endsWith("_pane") || name.endsWith("_bars")) field = "north";
+                else if (name.endsWith("candle")) field = "candles";
+                else if (name.endsWith("candle_cake") || name.endsWith("copper_bulb")) field = "lit";
+                else if (name.endsWith("lantern") && originalProps.containsKey("hanging")) field = "hanging";
+                else if (name.endsWith("_chain")) field = "axis";
+                else if (name.endsWith("lightning_rod")) field = "facing";
                 if (field != null) {
                     check(originalProps.remove(field) != null && editedProps.remove(field) != null, pos);
                 }

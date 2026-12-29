@@ -147,7 +147,7 @@ fn plant_state(id: &str) -> Option<PlantState> {
 // In particular a jack o'lantern faces horizontally, and an empty or
 // lava-filled cauldron has no level.
 #[derive(PartialEq)]
-enum Surface {
+pub(super) enum Surface {
     Snowy,
     MushroomCap,
     FilledCauldron,
@@ -155,15 +155,29 @@ enum Surface {
     Chain,
     Grate,
     Bulb,
+    Candle,
+    CandleCake,
 }
 
-fn surface(id: &str) -> Option<Surface> {
+pub(super) fn surface(id: &str) -> Option<Surface> {
     match id.strip_prefix("minecraft:")? {
         "grass_block" | "podzol" | "mycelium" => Some(Surface::Snowy),
         "brown_mushroom_block" | "red_mushroom_block" => Some(Surface::MushroomCap),
         "water_cauldron" | "powder_snow_cauldron" => Some(Surface::FilledCauldron),
         "lantern" | "soul_lantern" => Some(Surface::Lantern),
         "chain" | "iron_chain" => Some(Surface::Chain),
+        // A candle on a cake only carries the flame. Keep it separate from
+        // a cluster of candles even when the colors match.
+        name if (name == "candle" || name.ends_with("_candle"))
+            && crate::heights::known_block(id) =>
+        {
+            Some(Surface::Candle)
+        }
+        name if (name == "candle_cake" || name.ends_with("_candle_cake"))
+            && crate::heights::known_block(id) =>
+        {
+            Some(Surface::CandleCake)
+        }
         name => {
             let name = name.strip_prefix("waxed_").unwrap_or(name);
             let plain = ["exposed_", "weathered_", "oxidized_"]
@@ -244,14 +258,8 @@ impl BlockChange {
         {
             return Self::Material;
         }
-        // A candle on a cake carries only the flame. It cannot inherit
-        // a cluster's count or waterlogging, even for the same dye.
-        let candle = |id: &str| id == "minecraft:candle" || id.ends_with("_candle");
-        let cake = |id: &str| id == "minecraft:candle_cake" || id.ends_with("_candle_cake");
         if ((pillar(from) && pillar(to))
             || super::control_ticks::compatible(from, to)
-            || (candle(from) && candle(to))
-            || (cake(from) && cake(to))
             || [
                 "_door",
                 "_trapdoor",

@@ -1,6 +1,6 @@
 //! Explicit properties normally describe a replacement state. For a partial
 //! edit, validate only the supplied fields and keep the other stored settings.
-use super::block_change::{Family, family};
+use super::block_change::{Family, Surface, family, surface};
 use super::{BlockChange, Tags, container_changes, doors, notes};
 use anyhow::{Result, bail, ensure};
 use fastnbt::Value;
@@ -21,6 +21,7 @@ pub(super) const TRACKS: [&str; 10] = [
 ];
 pub(super) const STRAIGHT_TRACKS: &[&str] = TRACKS.split_at(6).0;
 const HORIZONTAL: &[&str] = &["north", "south", "east", "west"];
+const DIRECTIONS: &[&str] = &["down", "up", "north", "south", "east", "west"];
 const ZERO_TO_FIFTEEN: &[&str] = &[
     "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
 ];
@@ -50,6 +51,7 @@ pub(super) enum PropertyEdit {
         boolean: bool,
     },
     Campfire,
+    Candle,
     Chest,
 }
 
@@ -121,6 +123,9 @@ impl PropertyEdit {
             if let Some(edit) = Self::controls(to, edits)? {
                 return Ok(edit);
             }
+            if let Some(edit) = Self::lighting(to, edits)? {
+                return Ok(edit);
+            }
             if let Some(edit) = Self::building(to, edits)? {
                 return Ok(edit);
             }
@@ -136,7 +141,6 @@ impl PropertyEdit {
         ) {
             return Ok(Self::Literal);
         }
-        const ALL: &[&str] = &["down", "up", "north", "south", "east", "west"];
         const OUTLETS: &[&str] = &["down", "north", "south", "east", "west"];
         let (kind, schema): (_, &[(&str, &[&str])]) = match to {
             "minecraft:repeater" => (
@@ -177,10 +181,10 @@ impl PropertyEdit {
                 (edit, &[("facing", HORIZONTAL), ("lit", FLAG)])
             }
             "minecraft:dispenser" | "minecraft:dropper" => {
-                (Self::Simple, &[("facing", ALL), ("triggered", FLAG)])
+                (Self::Simple, &[("facing", DIRECTIONS), ("triggered", FLAG)])
             }
             "minecraft:hopper" => (Self::Storage, &[("facing", OUTLETS), ("enabled", FLAG)]),
-            "minecraft:barrel" => (Self::Storage, &[("facing", ALL), ("open", FLAG)]),
+            "minecraft:barrel" => (Self::Storage, &[("facing", DIRECTIONS), ("open", FLAG)]),
             "minecraft:brewing_stand" => (
                 Self::Storage,
                 &[
@@ -305,6 +309,45 @@ impl PropertyEdit {
         }
         Self::validate(to, edits, schema)?;
         Ok(Some(Self::Control))
+    }
+
+    fn lighting(to: &str, edits: &Tags) -> Result<Option<Self>> {
+        let (kind, schema): (_, &[(&str, &[&str])]) = match surface(to) {
+            Some(Surface::Candle) => (
+                Self::Candle,
+                &[
+                    ("candles", &["1", "2", "3", "4"]),
+                    ("lit", FLAG),
+                    ("waterlogged", FLAG),
+                ],
+            ),
+            Some(Surface::CandleCake) => (Self::Simple, &[("lit", FLAG)]),
+            Some(Surface::Lantern) => (
+                Self::Waterloggable,
+                &[("hanging", FLAG), ("waterlogged", FLAG)],
+            ),
+            Some(Surface::Chain) => (
+                Self::Waterloggable,
+                &[("axis", &["x", "y", "z"]), ("waterlogged", FLAG)],
+            ),
+            Some(Surface::Bulb) => (Self::Simple, &[("lit", FLAG), ("powered", FLAG)]),
+            _ if to
+                .strip_prefix("minecraft:")
+                .is_some_and(super::control_ticks::lightning_rod) =>
+            {
+                (
+                    Self::Waterloggable,
+                    &[
+                        ("facing", DIRECTIONS),
+                        ("powered", FLAG),
+                        ("waterlogged", FLAG),
+                    ],
+                )
+            }
+            _ => return Ok(None),
+        };
+        Self::validate(to, edits, schema)?;
+        Ok(Some(kind))
     }
 
     fn building(to: &str, edits: &Tags) -> Result<Option<Self>> {
@@ -457,15 +500,18 @@ impl PropertyEdit {
             }
         }
         original.extend(edits.clone());
-        // A campfire defaults to lit when the setting is absent. Never
-        // silently drain water or relight a submerged fire during a patch.
-        if matches!(self, Self::Campfire)
+        // A missing flame defaults to on for campfires and off for candles.
+        // Test the merged state so either property can be inherited.
+        if matches!(self, Self::Campfire | Self::Candle)
             && (edits.contains_key("lit") || edits.contains_key("waterlogged"))
             && original.get("waterlogged").and_then(Value::as_str) == Some("true")
         {
+            let candle = matches!(self, Self::Candle);
+            let block = if candle { "candle" } else { "campfire" };
             ensure!(
-                original.get("lit").and_then(Value::as_str) == Some("false"),
-                "a waterlogged campfire cannot be lit. Set lit:'false' to extinguish it or waterlogged:'false' to drain it"
+                original.get("lit").and_then(Value::as_str) == Some("false")
+                    || (candle && !original.contains_key("lit")),
+                "a waterlogged {block} cannot be lit. Set lit:'false' to extinguish it or waterlogged:'false' to drain it"
             );
         }
         Ok(())
@@ -478,6 +524,7 @@ impl PropertyEdit {
                 | Self::Waterloggable
                 | Self::WallSides { .. }
                 | Self::Campfire
+                | Self::Candle
                 | Self::Rail { .. }
                 | Self::Leaves { .. }
         )

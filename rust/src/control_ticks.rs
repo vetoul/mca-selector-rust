@@ -89,6 +89,7 @@ pub(super) fn needs_index(from: &str, to: &Target) -> bool {
                         | Kind::Comparator
                         | Kind::DetectorRail
                         | Kind::Leaves
+                        | Kind::LightningRod
                 )
             ))
 }
@@ -111,9 +112,14 @@ fn active_properties(id: &str, props: Option<&Value>) -> bool {
         return false;
     };
     match kind(id) {
-        Some(Kind::Button | Kind::Plate | Kind::Wire | Kind::Hook | Kind::DetectorRail) => {
-            get(props, "powered").and_then(Value::as_str) == Some("true")
-        }
+        Some(
+            Kind::Button
+            | Kind::Plate
+            | Kind::Wire
+            | Kind::Hook
+            | Kind::DetectorRail
+            | Kind::LightningRod,
+        ) => get(props, "powered").and_then(Value::as_str) == Some("true"),
         Some(Kind::Weighted) => get(props, "power")
             .and_then(Value::as_str)
             .and_then(|v| v.parse::<u8>().ok())
@@ -127,7 +133,7 @@ fn stays_active(from: &str, props: Option<&Value>, rule: &Target) -> bool {
         return false;
     }
     let edits = rule.state.props.as_ref();
-    // A partial mount, connection or rail edit inherits the old signal.
+    // A partial mount, connection, water or rail edit inherits the old signal.
     // A complete replacement must supply its own signal. In particular,
     // a weighted plate uses "power" and an explicit zero cancels its tick.
     if rule.merges_properties()
@@ -481,6 +487,9 @@ mod tests {
             "lantern={Name:oak_slab,Properties:{type:top,waterlogged:'true'}}",
         )?;
         let omitted = Replacements::parse("lantern={Name:lantern,Properties:{hanging:'false'}}")?;
+        let changed =
+            Replacements::parse("lantern={Name:soul_lantern,Properties:{hanging:'false'}}")?;
+        let slab = Replacements::parse("lantern={Name:oak_slab,Properties:{type:top}}")?;
         for (wet, edit, kept) in [
             ("true", &normal, true),
             ("false", &normal, false),
@@ -491,7 +500,12 @@ mod tests {
             ("false", &same, false),
             ("false", &wet_swap, false),
             ("false", &other, false),
-            ("true", &omitted, false),
+            // Omitting water inherits it only within the lantern family.
+            ("true", &omitted, true),
+            ("false", &omitted, false),
+            ("true", &changed, true),
+            ("false", &changed, false),
+            ("true", &slab, false),
         ] {
             let Value::Compound(mut body) = nbt!({
                 "sections":[{"Y":0i8,"block_states":{"palette":[{
