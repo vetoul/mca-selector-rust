@@ -427,6 +427,83 @@ void apply(ChunkData data) {
         print(f"{label} verified 18 typed-list edits and controls on three layers", flush=True)
 
 
+def check_layer_lengths(root, trusted):
+    """Alternate large, tiny and absent edits with independent markers per layer."""
+    src = root / "varying layers"
+    generate(src)
+    script = root / "resize.groovy"
+    script.write_text("""import net.querz.mcaselector.io.mca.ChunkData
+void apply(ChunkData data) {
+    if (data.region() == null) return
+    int x = data.location().getX()
+    def layers = [data.region(), data.entities(), data.poi()]
+    for (int i = 0; i < layers.size(); ++i) {
+        int size = [[32768, 0, 511], [300000, 1, 131072], [65536, -1, 4096]][x-1][i]
+        if (size < 0) continue
+        byte[] bytes = new byte[size]
+        Arrays.fill(bytes, (byte)(x * 10 + i))
+        layers[i].getData().putByteArray("test", bytes)
+        layers[i].setTimestamp(1700000000 + x + i)
+    }
+}
+""", encoding="utf-8")
+    readback = root / "readback.groovy"
+    readback.write_text("""import net.querz.mcaselector.io.mca.ChunkData
+import groovy.transform.Field
+@Field List<ChunkData> saved = []
+void apply(ChunkData data) {
+    if (data.region() != null) saved.add(data)
+}
+void after() {
+    // Previously returned tags must survive subsequent reads and writes.
+    assert saved.size() == 3
+    for (data in saved) {
+        int x = data.location().getX()
+        def layers = [data.region(), data.entities(), data.poi()]
+        for (int i = 0; i < layers.size(); ++i) {
+            def tag = layers[i].getData()
+            int size = [[32768, 300000, 65536], [0, 1, -1], [511, 131072, 4096]][i][x-1]
+            if (size < 0) {
+                assert !tag.containsKey("test")
+            } else {
+                byte[] bytes = tag.getByteArray("test")
+                byte[] expected = new byte[size]
+                Arrays.fill(expected, (byte)(x * 10 + i))
+                assert Arrays.equals(bytes, expected)
+            }
+        }
+    }
+}
+""", encoding="utf-8")
+    original = {p.relative_to(src): p.read_bytes() for p in src.rglob("*.mca")}
+    for mode, temp in (("default", "normal"), ("fallback", "temp" + os.pathsep + "source")):
+        # The separator forces source loading even with a precompiled adapter.
+        directory = root / ("layers " + temp)
+        directory.mkdir()
+        dest = root / ("saved layers " + mode)
+        env = dict(os.environ, TEMP=str(directory), TMP=str(directory), TMPDIR=str(directory))
+        copy = root / ("untouched " + mode)
+        for world, output, program in ((src, dest, script), (dest, copy, readback)):
+            result = subprocess.run([*trusted, "-m", "change", "-w", world, "-o", output, "--script", program],
+                                    env=env, capture_output=True, timeout=90)
+            assert result.returncode == 0, result.stderr[-1200:]
+        for i, (layer, sizes) in enumerate((("region", (32768, 300000, 65536)),
+                                            ("entities", (0, 1, -1)), ("poi", (511, 131072, 4096)))):
+            path = Path(layer) / REGION.name
+            assert (src / path).read_bytes() == original[path]
+            assert list(records(dest / path)) == list(records(copy / path))
+            rows = zip(sizes, records(src / path), records(dest / path), strict=True)
+            for x, (size, old, new) in enumerate(rows, 1):
+                if size < 0:
+                    assert old == new
+                    continue
+                assert old[0] == new[0] and int.from_bytes(new[1], "big") == 1700000000 + x + i
+                expected = parse(old[2])
+                expected["test"] = nbt.ByteArray(memoryview(bytes([x * 10 + i]) * size).cast("b"))
+                assert canonical(parse(new[2])) == canonical(expected), (mode, layer, x)
+        print(f"Verified {mode} Groovy writes across nine records from 0 to 300000 added bytes", flush=True)
+
+
 def check_float_bits(root, trusted):
     """Compare IEEE bits on each layer, including a list of compounds."""
     negative_zero = bytes.fromhex("80000000 8000000000000000")
@@ -906,6 +983,7 @@ void after() { assert calls.get() == 1024 }
         check_overlay_startup(root, world, trusted, write)
         check_bindings(root, world, trusted, reference)
         check_float_bits(root, trusted)
+        check_layer_lengths(root, trusted)
         check_list_types(root, trusted, reference)
         check_scan_text(root, trusted)
         if args.adapter:

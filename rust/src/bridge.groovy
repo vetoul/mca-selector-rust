@@ -24,7 +24,6 @@ import net.querz.nbt.CollectionTag
 import net.querz.nbt.CompoundTag
 import net.querz.nbt.NumberTag
 import net.querz.nbt.Tag
-import net.querz.nbt.io.NBTReader
 
 @CompileStatic
 final class McaSelectorBridge {
@@ -328,9 +327,13 @@ final class McaSelectorBridge {
         if (length > scratch.length && length <= 262144) scratch = new byte[length]
         byte[] bytes = length <= scratch.length ? scratch : new byte[length]
         input.readFully(bytes, 0, length)
-        def data = new NBTReader().read(new ByteArrayInputStream(bytes, 0, length))
-        if (!(data instanceof CompoundTag)) throw new IOException('Expected a compound root')
-        chunk.setData((CompoundTag) data)
+        // Already uncompressed and length-delimited. Read from this frame
+        // with the JAR's normal tag reader, without another buffered copy.
+        def record = new DataInputStream(new ByteArrayInputStream(bytes, 0, length))
+        if (record.readUnsignedByte() != 10) throw new IOException('Expected a compound root')
+        record.readUTF() // Rust preserves the original root name.
+        chunk.setData(CompoundTag.READER.read(record, false, 0))
+        if (record.available() != 0) throw new IOException('Trailing bytes in NBT record')
         return chunk
     }
 
@@ -345,6 +348,7 @@ final class McaSelectorBridge {
     // framing as NBTWriter, preserving the actual floating-point payload.
     @Delegate
     private DataOutput nbt
+    private ByteArrayOutputStream encoded
 
     void writeFloat(float value) {
         nbt.writeInt(Float.floatToRawIntBits(value))
@@ -360,19 +364,27 @@ final class McaSelectorBridge {
             return
         }
         if (chunk.getData() == null) throw new IOException('Cannot remove a chunk in apply')
-        def bytes = new ByteArrayOutputStream()
-        nbt = new DataOutputStream(bytes)
-        try {
-            nbt.writeByte(chunk.getData().getType().id)
-            nbt.writeUTF('')
-            chunk.getData().write(this)
-        } finally {
-            nbt = null
+        // The worker serializes one layer at a time. writeTo finishes
+        // copying it into the pipe before the next layer reuses the array.
+        if (encoded == null) {
+            encoded = new ByteArrayOutputStream(8192)
+            nbt = new DataOutputStream(encoded)
         }
-        output.writeInt(bytes.size())
+        nbt.writeByte(chunk.getData().getType().id)
+        nbt.writeUTF('')
+        chunk.getData().write(this)
+        output.writeInt(encoded.size())
         output.writeInt(chunk.getTimestamp())
         output.writeByte(chunk.getCompressionType().getByte())
-        bytes.writeTo(output)
+        encoded.writeTo(output)
+        // Doubling can leave up to twice the written size in capacity.
+        // Release both references after an unusually large record.
+        if (encoded.size() > 131072) {
+            nbt = null
+            encoded = null
+        } else {
+            encoded.reset()
+        }
     }
 
     private void discard() {
