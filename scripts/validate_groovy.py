@@ -876,11 +876,16 @@ def check_adapter(root, world, trusted, script, precompiled):
     """Inspect what Java loaded, including the fallback for an unusable class path."""
     script.write_text("""import net.querz.mcaselector.io.mca.ChunkData
 import net.querz.mcaselector.ui.Color
+def owner = Thread.currentThread()
+assert owner.name == 'main'
+def config = net.querz.mcaselector.config.ConfigProvider
+assert config.WORLD.worldDirs.region.isDirectory()
+assert !config.GLOBAL.getDebug()
+assert config.GLOBAL.chunkSelectionColor.toInt() == (int)0xccff7300L
 get = { ChunkData data ->
+    assert Thread.currentThread().is(owner)
     assert context.getAttribute('limit') == null
     assert !System.getProperty('sun.java.command', '').contains('final class McaSelectorBridge')
-    def config = net.querz.mcaselector.config.ConfigProvider
-    assert config.GLOBAL.chunkSelectionColor.toInt() == (int)0xccff7300L
     assert config.GLOBAL.pasteChunksColor.toString() == '0x00ff00cc'
     assert config.WORLD.zoomLevelLODColor.toInt() == (int)0xff00a300L
     def sample = new Color(0.2d, 0.4d, 0.6d, 0.8d)
@@ -907,7 +912,7 @@ get = { ChunkData data ->
         # The generated world contains three chunks.
         assert result.returncode == 0 and result.stdout.strip() == (b"21" if staged else b"9"), result
         assert not list(directory.glob("mca-bridge-*")), directory
-    print("Verified adapter loading, class path fallback and cleanup", flush=True)
+    print("Verified adapter loading, script thread, startup settings, class path fallback and cleanup", flush=True)
 
 
 def desktop_history(root):

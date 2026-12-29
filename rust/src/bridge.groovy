@@ -9,6 +9,7 @@ import groovy.transform.CompileStatic
 import java.lang.invoke.MethodHandle
 import java.lang.invoke.MethodHandles
 import java.lang.invoke.MethodType
+import java.util.concurrent.FutureTask
 import javax.script.ScriptContext
 import net.querz.mcaselector.ui.Color
 import org.codehaus.groovy.runtime.MetaClassHelper
@@ -33,8 +34,8 @@ import net.querz.nbt.Tag
 @CompileStatic
 final class McaSelectorBridge {
     private static final int ACK = 0x4D434131
-    private final DataInputStream input = new DataInputStream(new BufferedInputStream(System.in))
-    private final DataOutputStream output = new DataOutputStream(new BufferedOutputStream(System.out))
+    private static final DataInputStream input = new DataInputStream(new BufferedInputStream(System.in))
+    private static final DataOutputStream output = new DataOutputStream(new BufferedOutputStream(System.out))
     private final int[] results = new int[64]
     private byte[] scratch = new byte[8192]
     private GroovyScriptEngineImpl engine
@@ -43,35 +44,43 @@ final class McaSelectorBridge {
     private boolean gate
 
     static void main(String[] args) {
-        McaSelectorBridge bridge = new McaSelectorBridge()
         // Keep script input and diagnostics separate from the binary protocol.
         System.setOut(System.err)
         System.setIn(InputStream.nullInputStream())
         // The Windows parent verifies the launcher and JVM before sending paths.
-        bridge.output.writeInt((int) ProcessHandle.current().pid())
-        bridge.output.flush()
+        output.writeInt((int) ProcessHandle.current().pid())
+        output.flush()
         try {
+            // Rust always sends the terrain path first. Read it before starting
+            // any helpers, without a dynamic Groovy cast for an optional path.
+            File region = new File(text())
+            // The bridge constructor initializes Groovy's metaclass registry.
+            // Overlap just that work with Java's independent configuration.
+            def startup = new FutureTask<McaSelectorBridge>(McaSelectorBridge::new)
+            new Thread(startup, 'Groovy startup').start()
+            ConfigProvider.WORLD.setWorldDirs(new WorldDirectories(region, directory(), directory()))
+            McaSelectorBridge bridge = startup.get()
             bridge.start(args[0])
             bridge.serve()
         } catch (Throwable error) {
             // The desktop has no terminal. A bounded diagnostic takes the place
             // of a response header. Sample values and timestamps are unrestricted.
             byte[] message = error.toString().take(1024).getBytes('UTF-8')
-            bridge.output.writeInt(-1)
-            bridge.output.writeInt(message.length)
-            bridge.output.write(message)
-            bridge.output.flush()
+            output.writeInt(-1)
+            output.writeInt(message.length)
+            output.write(message)
+            output.flush()
             throw error
         }
     }
 
-    private String text() {
+    private static String text() {
         byte[] bytes = new byte[input.readInt()]
         input.readFully(bytes)
         return new String(bytes, 'UTF-8')
     }
 
-    private File directory() {
+    private static File directory() {
         String path = text()
         return path.isEmpty() ? null : new File(path)
     }
@@ -150,8 +159,7 @@ final class McaSelectorBridge {
         global.setProcessThreads(input.readInt())
         global.setWriteThreads(input.readInt())
         global.setMaxLoadedFiles(input.readInt())
-        // Match the flag without enabling another logger in the JVM.
-        global.@debug = input.readBoolean()
+        setDebugFlag(global, input.readBoolean())
         int chunk = input.readInt()
         int region = input.readInt()
         int paste = input.readInt()
@@ -245,7 +253,6 @@ final class McaSelectorBridge {
         return new GlobalConfig.TempScript(directory(), input.readBoolean(), text())
     }
 
-    @CompileDynamic
     private void readDrafts() {
         int mask = input.readUnsignedByte()
         if (mask > 7) throw new IOException('Unknown editor mask')
@@ -255,11 +262,15 @@ final class McaSelectorBridge {
         if ((mask & 4) != 0) ConfigProvider.GLOBAL.setOverlayScript(draft())
     }
 
+    // The public setter would also change Java's logging level.
     @CompileDynamic
+    private static void setDebugFlag(GlobalConfig global, boolean enabled) {
+        global.@debug = enabled
+    }
+
     private void start(String name) {
         mode = name
         boolean graphics = McaSelectorColors.configure()
-        ConfigProvider.WORLD.setWorldDirs(new WorldDirectories(directory(), directory(), directory()))
         int config = input.readUnsignedByte()
         if (config == 3) {
             def global = ConfigProvider.GLOBAL
@@ -267,7 +278,8 @@ final class McaSelectorBridge {
             int write = input.readUnsignedByte()
             if (process != 0) global.setProcessThreads(process)
             if (write != 0) global.setWriteThreads(write)
-            global.@debug = input.readBoolean()
+            boolean debug = input.readBoolean()
+            if (debug != global.getDebug()) setDebugFlag(global, debug)
             config = input.readUnsignedByte()
             if (config > 1) throw new IOException('Invalid CLI view')
         }
