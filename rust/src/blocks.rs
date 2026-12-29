@@ -1115,7 +1115,13 @@ impl ChunkRules<'_> {
             && (states.words.is_empty()
                 || (states.words.len() == 256 && states.words.iter().all(|&word| word == 0)));
         let count = if uniform { 1 } else { indices.len() };
-        if !uniform && structure_mode.is_none() {
+        let plain = !uniform
+            && rules
+                .iter()
+                .flatten()
+                .all(|(rule, remove)| rule.simple_replacement() && (sites.is_none() || *remove));
+        let four: Option<&[u64; 256]> = states.words.try_into().ok().filter(|_| plain);
+        if !uniform && four.is_none() && structure_mode.is_none() {
             states.unpack(&mut indices)?;
         }
         let mut invalidate_terrain = work.invalidate_terrain;
@@ -1141,17 +1147,16 @@ impl ChunkRules<'_> {
             Ok(output.insert(states.palette, entry))
         };
         let mut settings_changed = false;
-        if !uniform
-            && rules
-                .iter()
-                .flatten()
-                .all(|(rule, remove)| rule.simple_replacement() && (sites.is_none() || *remove))
-        {
+        let mut packed = None;
+        if plain {
             // No per-position block entity or settings work. All of these
             // changes remove obsolete POIs if a companion file is present.
-            block_packing::remap_plain(&mut indices, &mut remap, &mut mask, |old| {
-                Ok((resolve(old)?, rules[old].is_some()))
-            })?;
+            let map = |old: usize| Ok((resolve(old)?, rules[old].is_some()));
+            if let Some(words) = four {
+                packed = block_packing::remap_four(words, &mut remap, &mut mask, map)?;
+            } else {
+                block_packing::remap_plain(&mut indices, &mut remap, &mut mask, map)?;
+            }
             if sites.is_some() {
                 remove_sites = mask;
             }
@@ -1234,6 +1239,7 @@ impl ChunkRules<'_> {
                 .iter()
                 .enumerate()
                 .all(|(i, &new)| new == Some(i as u16));
+        let repack = four.is_none() && !reuse_words;
         let (states, p, d) = if nested {
             let Some(Value::Compound(b)) = t.get_mut("block_states") else {
                 bail!("missing states")
@@ -1249,7 +1255,9 @@ impl ChunkRules<'_> {
         let palette = output.finish(original);
         if palette.len() == 1 && nested {
             states.remove(d);
-        } else if !reuse_words {
+        } else if let Some(data) = packed {
+            states.insert(d.into(), Value::LongArray(data));
+        } else if repack {
             let data = if uniform {
                 LongArray::new(vec![0; 256])
             } else {
