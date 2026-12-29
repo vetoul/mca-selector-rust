@@ -1105,14 +1105,41 @@ fn compact_errors_in_every_language() -> Result<()> {
         for (i, lang) in crate::language::LANGUAGES.iter().enumerate() {
             cx.update_window(handle, |root, window, cx| -> Result<()> {
                 let studio = root.downcast::<Studio>().unwrap();
-                for screen in ["map", "overlay", "nbt", "packed", "replacement", "operator"] {
+                for screen in [
+                    "map",
+                    "overlay",
+                    "nbt",
+                    "packed",
+                    "replacement",
+                    "operator",
+                    "removal",
+                    "condition",
+                ] {
                     studio.update(cx, |s, cx| {
                         ui_language::set(i);
                         s.map.style.level = 1;
                         s.accept_index(world.clone());
                         s.camera.fit(&world);
-                        s.inspector =
-                            matches!(screen, "nbt" | "packed").then(|| Editor::new(doc.clone()));
+                        s.inspector = matches!(screen, "nbt" | "packed" | "removal")
+                            .then(|| Editor::new(doc.clone()));
+                        if screen == "removal" {
+                            s.tag_action(Tool::AskRemoveRoot);
+                            s.tag_action(Tool::Close);
+                            s.tag_action(Tool::RemoveRoot);
+                            assert!(s.error && s.status == "Confirm removal first");
+                            assert_eq!(tr(&s.status) == s.status, i == 0);
+                            assert!(!s.inspector.as_ref().unwrap().dirty());
+                            return;
+                        }
+                        if screen == "condition" {
+                            s.filter.query = "xPos = 0".into();
+                            s.rules(rule_builder::Edit::Open);
+                            s.rules(rule_builder::Edit::Select(1));
+                            assert!(s.error && s.status == "Unknown condition");
+                            assert_eq!(tr(&s.status) == s.status, i == 0);
+                            assert!(s.builder.is_some());
+                            return;
+                        }
                         if screen == "overlay" {
                             s.map.high = "?".into();
                             s.control(Control::Apply);
@@ -1200,6 +1227,7 @@ fn compact_errors_in_every_language() -> Result<()> {
                         frame.save(dir.join(format!("{screen}-{}.png", lang.code)))?;
                     }
                 }
+                studio.update(cx, |s, _| s.rules(rule_builder::Edit::Cancel));
                 Ok(())
             })??;
         }

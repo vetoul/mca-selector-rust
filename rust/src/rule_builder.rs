@@ -221,7 +221,7 @@ impl Builder {
             Edit::Field(index) => {
                 let field = FIELDS.get(index).context("Unknown field")?;
                 let pick = self.picker.context("Choose an operation first")?;
-                ensure!(pick != Pick::Stage, "Choose a field");
+                ensure!(pick != Pick::Stage, "Select a field");
                 if pick != Pick::Replace {
                     ensure!(
                         self.path.len() < 125 && self.rows().len() < 254,
@@ -659,6 +659,46 @@ mod tests {
         Edit::Field(FIELDS.iter().position(|spec| spec.name == name).unwrap())
     }
 
+    #[gpui::test]
+    fn rejected_rule_actions_keep_the_draft_in_every_language(cx: &mut TestAppContext) {
+        use crate::language::LANGUAGES;
+
+        let query = "xPos = 0 AND !(zPos = 1 OR yPos = 2)";
+        let (_temp, view, cx) = setup(query, cx);
+        view.update(cx, |s, _| {
+            s.rules(Edit::Select(1));
+            s.rules(Edit::Compare(Op::Ge));
+            let draft = s.builder.as_ref().unwrap().root.clone();
+            for (i, lang) in LANGUAGES.iter().enumerate() {
+                ui_language::set(i);
+                for (edit, key) in [
+                    (Edit::Select(99), "Unknown condition"),
+                    (Edit::Pick(Pick::Stage), "Choose a status comparison"),
+                    (Edit::Compare(Op::All), "Invalid comparison"),
+                    (Edit::Field(FIELDS.len()), "Unknown field"),
+                    (field("xPos"), "Choose an operation first"),
+                    (Edit::Run, "A job is already running"),
+                ] {
+                    s.busy = matches!(edit, Edit::Run);
+                    s.rules(edit);
+                    assert!(s.error, "{}", lang.code);
+                    assert_eq!(s.status, key);
+                    assert_eq!(tr(&s.status) == key, i == 0, "{} {key}", lang.code);
+                    if matches!(edit, Edit::Pick(Pick::Stage)) && i != 0 {
+                        assert!(tr(&s.status).contains("Status"));
+                    }
+                    assert_eq!(s.builder.as_ref().unwrap().root, draft);
+                    assert_eq!(s.filter.query, query);
+                }
+            }
+            s.busy = false;
+            ui_language::set(0);
+            s.rules(Edit::Use);
+            assert!(!s.error && s.builder.is_none());
+            assert_eq!(s.filter.query, draft.source().unwrap());
+        });
+    }
+
     #[test]
     fn nested_groups_match_text_queries_and_remove_one_branch() -> Result<()> {
         let tmp = tempfile::tempdir()?;
@@ -704,6 +744,12 @@ mod tests {
         assert!(matches!(editor.root, Rule::And(..)));
         assert_eq!(editor.root.source()?, r#"xPos = 2 AND Status = "full""#);
         editor.edit(Edit::Compare(Op::Ne))?;
+        editor.edit(Edit::Pick(Pick::Stage))?;
+        // Ignore a field choice that arrived after switching to the status picker.
+        let old_field = editor.edit(field("xPos")).unwrap_err();
+        assert_eq!(old_field.to_string(), "Select a field");
+        assert!(editor.picker == Some(Pick::Stage));
+        editor.edit(Edit::Back)?;
         editor.edit(Edit::Status(Choice::Exact))?;
         editor.edit(Edit::Status(Choice::Namespace))?;
         assert_eq!(editor.value(), "'minecraft:full'");

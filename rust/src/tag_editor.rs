@@ -1812,6 +1812,43 @@ mod tests {
     }
 
     #[gpui::test]
+    fn stale_tag_actions_are_localized_without_changing_the_document(cx: &mut TestAppContext) {
+        use super::{tr, ui_language};
+        use crate::language::LANGUAGES;
+
+        let (_temp, view, cx) = editor_fixture(cx, "{value:17}");
+        view.update(cx, |s, _| {
+            for (index, language) in LANGUAGES.iter().enumerate() {
+                ui_language::set(index);
+                for (tool, key) in [
+                    (Tool::AskRemoveRoot, "Select the root first"),
+                    (Tool::Create, "No new tag"),
+                ] {
+                    s.tag_action(tool);
+                    assert!(s.error && s.status == key);
+                    assert_eq!(tr(&s.status) == key, index == 0, "{} {key}", language.code);
+                }
+            }
+            s.tag_action(Tool::Layer("region"));
+            s.tag_action(Tool::AskRemoveRoot);
+            s.tag_action(Tool::Close);
+            s.tag_action(Tool::RemoveRoot);
+            assert!(s.error);
+            assert_eq!(s.status, "Confirm removal first");
+            // The same status stays visible when the user changes language.
+            for (index, language) in LANGUAGES.iter().enumerate() {
+                ui_language::set(index);
+                assert_eq!(tr(&s.status) == s.status, index == 0, "{}", language.code);
+            }
+            ui_language::set(0);
+            let editor = s.inspector.as_ref().unwrap();
+            assert!(editor.doc.has_root("region"));
+            assert!(editor.prompt.is_none());
+            assert_eq!(editor.history.cursor, 0);
+        });
+    }
+
+    #[gpui::test]
     fn removing_a_root_requires_confirmation_on_the_same_layer(cx: &mut TestAppContext) {
         let (_tmp, view, cx) = editor_fixture(cx, "{value:17}");
         view.update(cx, |s, _| {

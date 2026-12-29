@@ -68,6 +68,36 @@ fn leaves(draft: &Builder) -> Vec<String> {
 }
 
 #[test]
+fn rejected_moves_keep_the_rule_tree_and_explain_the_target_in_each_language() -> Result<()> {
+    let mut builder = Builder::open("xPos = 0 AND !(zPos = 1 OR yPos = 2)")?;
+    let original = builder.root.clone();
+    for (action, message) in [
+        (move_to(2, 4, Before), "Cannot move a group into itself"),
+        (move_to(3, 1, After), "Move the enclosing NOT rule"),
+        (move_to(1, 4, Inside), "Choose a group"),
+    ] {
+        let reason = builder.edit(action).unwrap_err().to_string();
+        assert_eq!(reason, message);
+        for (index, lang) in crate::language::LANGUAGES.iter().enumerate() {
+            ui_language::set(index);
+            assert_eq!(
+                tr(&reason) == message,
+                index == 0,
+                "{} {message}",
+                lang.code
+            );
+            if message.contains("NOT") {
+                assert!(tr(&reason).contains("NOT"));
+            }
+        }
+        ui_language::set(0);
+        assert_eq!(builder.root, original);
+        assert!(!builder.available(false));
+    }
+    Ok(())
+}
+
+#[test]
 fn every_drop_preserves_all_conditions_or_rejects_the_whole_move() -> Result<()> {
     let query =
         r#"(xPos = 1 OR !(zPos = 2 AND xPos = 1)) AND (Selection = "a;b.csv" OR !(yPos = 4))"#;
