@@ -160,11 +160,18 @@ def mounted(version):
     if version == 1343:
         return numeric_mounts(version)
     source, _, _, rules = mounts.source(version)
+    # Leave 2730 as a plain recolor control. A sleeping flag can change
+    # without releasing the villager's independently stored home claim.
+    clear_occupied = version in (2230, 3465)
+    if clear_occupied:
+        rules["red_bed"] = "{Name:blue_bed,Properties:{occupied:'false'}}"
     before, after = {}, {}
     aliases = {"sign": "oak_sign", "wall_sign": "oak_wall_sign"}
     for y in range(16):
         for x, (old, new, _, (initial, target)) in enumerate(mounts.pairs(version, y)):
             before[x, y * 16, 0] = ("minecraft:" + aliases.get(old, old), initial)
+            if clear_occupied and old == "red_bed":
+                target = dict(target, occupied="false")
             after[x, y * 16, 0] = ("minecraft:" + aliases.get(new, new), target)
     return source, rules, before, after
 

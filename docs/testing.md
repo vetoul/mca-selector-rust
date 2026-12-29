@@ -476,6 +476,8 @@ Run `python scripts/validate_pots.py PATH_TO_CLI` to check 22 flower pot content
 
 Run `python scripts/validate_beds.py PATH_TO_CLI PATH_TO_LEGACY_JSON` to check all 16 colors and metadata values in 17w15a and 1.12.2. It checks 512 recolorings, 68 extended or malformed cases and a bed spanning a selection boundary. The Rust block tests also cover saves without a data version and the snapshot before colored beds.
 
+The same command checks a bed straddling two region files at DataVersions 2230, 3465 and 5141. It clears occupancy on the pair, combines that change with recoloring, then selects only the head on another fresh copy. Each pass checks the direction, part, block entity tags, timestamps, claimed home and source bytes.
+
 Run `python scripts/validate_banners.py PATH_TO_CLI PATH_TO_LEGACY_JSON` to check 32 exact banner names and both generic mounts on 804 slots. The test verifies counts, rotations, facing, pattern order, custom names, nested list types and the original bytes after 640 recolorings and 640 changes of mount.
 
 Run `python scripts/validate_heads.py PATH_TO_CLI PATH_TO_LEGACY_JSON` with the same PrismarineJS registry. It checks all six skull types, 24 changes of mount, 144 type changes and 144 extended IDs. Across 2,304 orientation cases, it compares typed NBT including owner textures and checks that a second pass leaves the chunk records byte-identical. It also checks unknown types, missing records, custom entities and overlapping replacements. The optional 1.12.2 client check verifies all 12 combinations of direction and no-drop flag. The Minecraft upgrade test remounts 512 player heads alongside 512 banners and checks their block states and live block entities again after saving.

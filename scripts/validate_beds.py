@@ -1,4 +1,4 @@
-"""Verify per-half bed colors, including pairs across selected chunk borders."""
+"""Verify bed colors and occupancy, including pairs across region borders."""
 import argparse
 import io
 import json
@@ -100,11 +100,84 @@ def verify(args, root):
     print("Verified 512 bed halves, 68 controls and a one-sided selection at a chunk border")
 
 
+def verify_occupancy(exe, root, version):
+    """Two adjacent regions, one bed across the boundary, one claimed home."""
+    world = root / "input"
+    originals = {}
+
+    def write(layer, chunk, **tags):
+        buf = io.BytesIO()
+        nbt.File(dict(tags, DataVersion=nbt.Int(version))).write(buf)
+        rel = Path(layer) / f"r.{chunk // 32}.0.mca"
+        (world / layer).mkdir(parents=True, exist_ok=True)
+        originals[rel] = fixture(buf.getvalue(), chunk % 32, 0)
+        (world / rel).write_bytes(originals[rel])
+        return rel
+
+    modern = version >= 5141
+    name, props = ("id", "properties") if modern else ("Name", "Properties")
+    halves = {}
+    for chunk, x, part in ((31, 15, "foot"), (32, 0, "head")):
+        bed = nbt.Compound({name: nbt.String("minecraft:red_bed"), props: nbt.Compound(
+            facing=nbt.String("east"), part=nbt.String(part), occupied=nbt.String("true"))})
+        air = nbt.Compound({"" if modern else "Name": nbt.String("minecraft:air")})
+        palette = nbt.List([air, bed])
+        words = nbt.LongArray([1 << (4 * x)] + [0] * 255)
+        section = nbt.Compound(Y=nbt.Byte(2))
+        tile = nbt.Compound(id=nbt.String("minecraft:bed"), x=nbt.Int(16 * chunk + x), y=nbt.Int(32),
+                            z=nbt.Int(0), extra=nbt.List[nbt.Long]())
+        tags = nbt.Compound(xPos=nbt.Int(chunk), zPos=nbt.Int(0), Status=nbt.String("full"))
+        if version < 2800:
+            section.update(Palette=palette, BlockStates=words)
+            tags.update(Sections=nbt.List([section]), TileEntities=nbt.List([tile]))
+            tags = {"Level": tags}
+        else:
+            section["block_states"] = nbt.Compound(palette=palette, data=words)
+            tags.update(sections=nbt.List([section]), block_entities=nbt.List([tile]), yPos=nbt.Int(-4))
+        halves[part] = (write("region", chunk, **tags), x, tile)
+    home = nbt.Compound(type=nbt.String("minecraft:home"), pos=nbt.IntArray([512, 32, 0]),
+                        free_tickets=nbt.Int(0))
+    sites = write("poi", 32, Sections=nbt.Compound({"2": nbt.Compound(
+        Valid=nbt.Byte(1), Records=nbt.List([home]))}))
+    seed = root / "head.csv"
+    seed.write_text("1;0;32;0\n", encoding="ascii")
+    for case, color in (("clear", "red"), ("recolor", "blue"), ("selected", "red")):
+        dst = root / case
+        rule = "red_bed={Name:" + color + "_bed,Properties:{occupied:'false'}}"
+        run(exe, "-m", "change", "-w", world, "-o", dst, "--fields", f'ReplaceBlocks="{rule}"',
+            *(["-s", seed] if case == "selected" else []))
+        for part, (rel, x, tile) in halves.items():
+            old, = records(world / rel)
+            new, = records(dst / rel)
+            assert old[:2] == new[:2]
+            if case == "selected" and part == "foot":
+                assert old == new
+                continue
+            doc = parse(new[2])
+            body = doc.get("Level", doc)
+            saved, = body.get("TileEntities", body.get("block_entities"))
+            assert canonical(saved) == canonical(tile)
+            section, = body.get("Sections", body.get("sections"))
+            states = section.get("block_states", section)
+            palette = states.get("palette", states.get("Palette"))
+            words = states.get("data", states.get("BlockStates"))
+            entry = palette[(int(words[0]) >> (4 * x)) & 15]
+            assert entry[name] == f"minecraft:{color}_bed"
+            assert entry[props].unpack() == dict(facing="east", part=part, occupied="false"), (
+                version, case, part, entry)
+        assert list(records(dst / sites)) == list(records(world / sites))
+        assert all((world / path).read_bytes() == data for path, data in originals.items())
+    print(version, "verified both halves, a color change, head-only selection and the claimed home")
+
+
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Enable assertions for validation")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=Path)
     parser.add_argument("mapping", type=Path)
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp:
-        verify(parser.parse_args(), Path(temp))
+        verify(args, Path(temp))
+        for version in (2230, 3465, 5141):
+            verify_occupancy(args.exe, Path(temp) / str(version), version)

@@ -211,7 +211,10 @@ impl Target {
     fn settings_only(&self) -> bool {
         matches!(
             self.edit,
-            PropertyEdit::Note(_) | PropertyEdit::Storage | PropertyEdit::Structure(_)
+            PropertyEdit::Note(_)
+                | PropertyEdit::BedOccupancy
+                | PropertyEdit::Storage
+                | PropertyEdit::Structure(_)
         ) && self.change == BlockChange::Same
             && self.state.tile.is_none()
     }

@@ -450,7 +450,10 @@ impl Target {
                 .state
                 .props
                 .as_ref()
-                .is_none_or(|new| get(new, "part").and_then(Value::as_str) == Some(part))
+                .is_none_or(|new| match get(new, "part") {
+                    Some(value) => value.as_str() == Some(part),
+                    None => self.merges_properties(),
+                })
     }
 }
 
@@ -795,6 +798,51 @@ mod tests {
                 );
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn bed_occupancy_keeps_placement_and_home_even_when_recoloring() -> Result<()> {
+        let source = "minecraft:red_bed";
+        let target = |name: &str, props| {
+            Target::resolve(
+                source,
+                Destination {
+                    name: name.into(),
+                    props: Some(props),
+                    tile: None,
+                }
+                .into(),
+            )
+        };
+        for name in [source, "minecraft:blue_bed"] {
+            let edit = target(name, nbt!({"occupied":"false"}))?;
+            assert_eq!(edit.settings_only(), name == source);
+            for part in ["head", "foot"] {
+                let old = nbt!({"id":source,"properties":{
+                    "part":part,"occupied":"true","facing":"west","extension":"keep"
+                }});
+                let new = edit.value(super::super::Format::Modern, &old)?;
+                assert_eq!(
+                    new,
+                    nbt!({"id":name,"properties":{
+                        "part":part,"occupied":"false","facing":"west","extension":"keep"
+                    }})
+                );
+                assert!(edit.keeps_poi(source, properties(&old)));
+                assert!(!edit.changes_properties(properties(&new)));
+            }
+            assert!(!edit.keeps_poi(source, None));
+            assert!(target(name, nbt!({"occupied":"yes"})).is_err());
+            assert!(target(name, nbt!({"occupied":1})).is_err());
+        }
+        // Explicit placement and unrelated targets retain literal semantics.
+        for name in [source, "mod:red_bed"] {
+            let edit = target(name, nbt!({"part":"foot","occupied":"false"}))?;
+            assert!(!edit.merges_properties());
+            assert!(!edit.keeps_poi(source, Some(&nbt!({"part":"head"}))));
+        }
+        assert!(!target("mod:red_bed", nbt!({"occupied":"false"}))?.merges_properties());
         Ok(())
     }
 

@@ -16,6 +16,7 @@ pub(super) enum PropertyEdit {
     Literal,
     Door(doors::Patch),
     Note(notes::Patch),
+    BedOccupancy,
     Structure(super::structure_blocks::Mode),
     Diode,
     Simple,
@@ -120,6 +121,11 @@ impl PropertyEdit {
                 ],
             ),
             _ => match family(to) {
+                // Changing occupancy must not turn both halves into the
+                // default part. Explicit placement remains a full state.
+                Some((Family::Bed, _)) if edits.len() == 1 && edits.contains_key("occupied") => {
+                    (Self::BedOccupancy, &[("occupied", FLAG)])
+                }
                 Some((Family::Sign | Family::HangingSign, true)) => (
                     Self::Waterloggable,
                     &[("facing", HORIZONTAL), ("waterlogged", FLAG)],
