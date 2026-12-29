@@ -3,28 +3,22 @@
 use super::Walk;
 use anyhow::{Context, Result, bail, ensure};
 use fastnbt::Tag;
-use std::{ops::Range, sync::Arc};
+use std::ops::Range;
 
 /// Copy unchanged spans directly into the history buffer. The caller validates
 /// the replacement against the decoded tag before publishing this revision.
-pub(crate) fn replace_payload(
-    input: &[u8],
-    span: Range<usize>,
-    payload: &[u8],
-) -> Result<Arc<[u8]>> {
+pub(crate) fn replace_payload(input: &[u8], span: Range<usize>, payload: &[u8]) -> Result<Vec<u8>> {
     if span.len() == payload.len() {
-        let mut bytes = Arc::<[u8]>::from(input);
-        Arc::get_mut(&mut bytes).unwrap()[span].copy_from_slice(payload);
+        let mut bytes = input.to_vec();
+        bytes[span].copy_from_slice(payload);
         return Ok(bytes);
     }
     let len = input.len() - span.len() + payload.len();
     ensure!(len <= crate::region::LIMIT, "edited NBT exceeds 32 MiB");
-    let mut bytes = Arc::<[u8]>::from_iter(std::iter::repeat_n(0, len));
-    let dest = Arc::get_mut(&mut bytes).unwrap();
-    let end = span.start + payload.len();
-    dest[..span.start].copy_from_slice(&input[..span.start]);
-    dest[span.start..end].copy_from_slice(payload);
-    dest[end..].copy_from_slice(&input[span.end..]);
+    let mut bytes = Vec::with_capacity(len);
+    bytes.extend_from_slice(&input[..span.start]);
+    bytes.extend_from_slice(payload);
+    bytes.extend_from_slice(&input[span.end..]);
     Ok(bytes)
 }
 
@@ -35,7 +29,7 @@ pub(crate) fn append_field(
     parent: &[String],
     name: &str,
     value: &fastnbt::Value,
-) -> Result<Arc<[u8]>> {
+) -> Result<Vec<u8>> {
     let span = locate(input, parent, Tag::Compound, None)?;
     let end = span.end - 1;
     // Let fastnbt handle modified UTF-8, scalar widths and nested payloads.

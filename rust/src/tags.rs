@@ -38,7 +38,7 @@ pub struct Document {
 
 struct Source {
     position: (Region, usize),
-    records: Vec<(&'static str, Arc<[u8]>)>,
+    records: Vec<(&'static str, Arc<Vec<u8>>)>,
 }
 
 pub(crate) struct LayerEdit<'a> {
@@ -52,7 +52,14 @@ pub(crate) struct LayerEdit<'a> {
 struct Layer {
     name: &'static str,
     value: Arc<Value>,
-    bytes: Arc<[u8]>,
+    bytes: Arc<Vec<u8>>,
+}
+
+// Share the encoder's allocation between history snapshots. Avoid retaining
+// spare space beyond the size charged to the history budget.
+fn history_bytes(mut bytes: Vec<u8>) -> Arc<Vec<u8>> {
+    bytes.shrink_to_fit();
+    Arc::new(bytes)
 }
 
 impl Layer {
@@ -69,7 +76,7 @@ impl Layer {
         validate(&value, 0)?;
         let encoded = crate::nbt_wire::encode_inputs(&value, self.bytes(), edit, incoming)?;
         self.value = Arc::new(value);
-        self.bytes = encoded.into();
+        self.bytes = history_bytes(encoded);
         Ok(())
     }
 }
@@ -514,7 +521,7 @@ impl Document {
             layers.push(Layer {
                 name,
                 value: Arc::new(value),
-                bytes: data.into(),
+                bytes: history_bytes(data),
             });
         }
         Ok(Self {
@@ -547,7 +554,7 @@ impl Document {
         let value = Value::Compound(Default::default());
         let layer = Layer {
             name: LAYERS[index],
-            bytes: fastnbt::to_bytes(&value)?.into(),
+            bytes: history_bytes(fastnbt::to_bytes(&value)?),
             value: Arc::new(value),
         };
         let at = self
@@ -681,10 +688,40 @@ impl Document {
         Some(LayerEdit {
             region,
             slot,
-            before: before.map(AsRef::as_ref),
-            after: after.map(AsRef::as_ref),
+            before: before.map(|v| v.as_slice()),
+            after: after.map(|v| v.as_slice()),
         })
     }
+}
+
+#[test]
+fn history_reuses_full_buffers_and_detaches_only_on_success() -> Result<()> {
+    let value = fastnbt::nbt!({"a": 1});
+    let data = fastnbt::to_bytes(&value)?.into_boxed_slice().into_vec();
+    let allocation = data.as_ptr();
+    let mut layer = Layer {
+        name: "region",
+        value: Arc::new(value.clone()),
+        bytes: history_bytes(data),
+    };
+    let original = layer.clone();
+    assert_eq!(layer.bytes.as_ptr(), allocation);
+    assert!(Arc::ptr_eq(&original.bytes, &layer.bytes));
+
+    let invalid = Value::List(vec![Value::Int(1), Value::Long(2)]);
+    assert!(layer.commit(invalid, &ListEdit::Unchanged, None).is_err());
+    assert!(Arc::ptr_eq(&original.bytes, &layer.bytes));
+    assert!(Arc::ptr_eq(&original.value, &layer.value));
+
+    let value = fastnbt::nbt!({"a": 2});
+    layer.commit(value.clone(), &ListEdit::Unchanged, None)?;
+    assert!(!Arc::ptr_eq(&original.bytes, &layer.bytes));
+    assert_eq!(
+        fastnbt::from_bytes::<Value>(original.bytes())?,
+        fastnbt::nbt!({"a": 1})
+    );
+    assert_eq!(fastnbt::from_bytes::<Value>(layer.bytes())?, value);
+    Ok(())
 }
 
 #[cfg(test)]

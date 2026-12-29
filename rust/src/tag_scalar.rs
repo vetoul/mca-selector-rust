@@ -116,7 +116,7 @@ impl Document {
             same_tags(container_mut(&mut decoded, path)?, &value),
             "edited scalar did not round-trip"
         );
-        layer.bytes = bytes;
+        layer.bytes = super::history_bytes(bytes);
         layer.value = Arc::new(decoded);
         Ok(())
     }
@@ -124,8 +124,8 @@ impl Document {
 
 /// The path and the tag type stay fixed. Only a string can grow or shrink.
 /// Keep the name, list headers, key order and every sibling byte untouched.
-fn patch_scalar(input: &[u8], path: &[String], value: &Value) -> Result<Arc<[u8]>> {
-    let replace = |tag, payload: &[u8]| -> Result<Arc<[u8]>> {
+fn patch_scalar(input: &[u8], path: &[String], value: &Value) -> Result<Vec<u8>> {
+    let replace = |tag, payload: &[u8]| -> Result<Vec<u8>> {
         let span = scalar_payload(input, path, tag)?;
         ensure!(
             tag == Tag::String || span.len() == payload.len(),

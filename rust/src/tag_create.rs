@@ -112,7 +112,7 @@ impl Document {
             "new field did not round-trip"
         );
         let row = fields.keys().filter(|key| key.as_str() < name).count();
-        layer.bytes = bytes;
+        layer.bytes = super::history_bytes(bytes);
         layer.value = std::sync::Arc::new(decoded);
         Ok(row)
     }

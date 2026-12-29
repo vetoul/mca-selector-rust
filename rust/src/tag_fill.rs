@@ -85,7 +85,7 @@ impl Document {
             container_mut(&mut value, path)? == &edited,
             "edited array did not round-trip"
         );
-        layer.bytes = bytes;
+        layer.bytes = super::history_bytes(bytes);
         layer.value = Arc::new(value);
         Ok(())
     }
@@ -113,14 +113,14 @@ fn patch<T: Copy, const N: usize>(
     tag: Tag,
     values: &[T],
     be: impl Fn(T) -> [u8; N],
-) -> Result<Arc<[u8]>> {
+) -> Result<Vec<u8>> {
     let span = array_payload(input, path, tag, values.len())?;
     ensure!(
         span.len() == std::mem::size_of_val(values) && N == std::mem::size_of::<T>(),
         "array width mismatch"
     );
-    let mut bytes = Arc::<[u8]>::from(input);
-    let payload = &mut Arc::get_mut(&mut bytes).unwrap()[span];
+    let mut bytes = input.to_vec();
+    let payload = &mut bytes[span];
     for (dst, &value) in payload.as_chunks_mut::<N>().0.iter_mut().zip(values) {
         *dst = be(value);
     }
