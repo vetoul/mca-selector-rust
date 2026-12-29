@@ -33,8 +33,13 @@ impl Walk<'_, CheckedStrings> {
                     if tag == Tag::End {
                         return Ok(found);
                     }
-                    let name = self.string()?;
-                    if cesu8::from_java_cesu8(name)? == key.as_str() {
+                    let name = self.raw_string()?;
+                    let matches = if name.is_ascii() {
+                        name == key.as_bytes()
+                    } else {
+                        cesu8::from_java_cesu8(name)? == key.as_str()
+                    };
+                    if matches {
                         // fastnbt keeps the last entry with this name.
                         found = self.path_value(tag, rest, size, depth + 1)?;
                     } else {
@@ -51,7 +56,7 @@ impl Walk<'_, CheckedStrings> {
                     if tag == Tag::End {
                         return Ok(keys.len() as i64);
                     }
-                    keys.insert(cesu8::from_java_cesu8(self.string()?)?);
+                    keys.insert(cesu8::from_java_cesu8(self.raw_string()?)?);
                     self.skip_values_at(tag, 1, depth + 1)?;
                 }
             }

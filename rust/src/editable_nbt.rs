@@ -30,7 +30,10 @@ pub(crate) use overlay_path::overlay_number;
 
 struct CheckedStrings;
 impl super::StringSink for CheckedStrings {
-    const OBSERVE: bool = true;
+    // A high bit in a length or either string takes the normal checked path.
+    fn can_skip_scalar(text: &[u8]) -> bool {
+        text.is_ascii()
+    }
 
     fn observe(&mut self, raw: &[u8], _: usize) -> Result<()> {
         if !raw.is_ascii() {
@@ -44,8 +47,6 @@ impl super::StringSink for CheckedStrings {
 // markers. An NBT path sees ordinary names and strings, as stored on disk.
 struct ScriptStrings;
 impl super::StringSink for ScriptStrings {
-    const OBSERVE: bool = true;
-
     fn observe(&mut self, raw: &[u8], remaining: usize) -> Result<()> {
         ensure!(!raw.starts_with(b"__fastnbt_"), "reserved array marker");
         super::StringSink::observe(&mut CheckedStrings, raw, remaining)
@@ -165,6 +166,41 @@ impl<'a, S: super::StringSink> Walk<'a, S> {
 mod tests {
     use super::*;
     use crate::nbt_wire::{encode, same_tags};
+
+    #[test]
+    fn path_scans_validate_skipped_scalar_runs_like_the_full_walk() -> Result<()> {
+        use crate::overlay_data::PathStep;
+        let key = [PathStep::Field("x".into())];
+        let mut input = b"\x0a\0\0\x01\0\x01x\x05\x0a\0\x01y".to_vec();
+        input.extend(b"\x08\0\x04Name\0\x0dminecraft:air\x04\0\x02id");
+        input.extend(i64::MIN.to_be_bytes());
+        input.extend(b"\x08\0\x02\xc3\xa9\0\x02\xc0\x80\x08\0\0\0\x80");
+        input.extend([b'a'; 128]);
+        input.extend([0, 0]);
+        assert_eq!(overlay_number(&input, &key, false)?, 5);
+        // A tracked walk must always visit both strings. Compare all field
+        // boundaries, including malformed names, values and lengths.
+        let checked = |data: &[u8]| -> Result<()> {
+            let (mut walk, _) = Walk::with_strings(data, CheckedStrings)?;
+            walk.visit(Tag::Compound, 1, &mut |_, _, _, _| Ok(()))?;
+            ensure!(walk.bytes.is_empty(), "trailing data");
+            Ok(())
+        };
+        checked(&input)?;
+        for i in 0..input.len() {
+            assert!(overlay_number(&input[..i], &key, false).is_err());
+            let mut changed = input.clone();
+            for byte in [0, 1, 8, 10, 127, 128, 255] {
+                changed[i] = byte;
+                assert_eq!(
+                    overlay_number(&changed, &key, false).is_ok(),
+                    checked(&changed).is_ok(),
+                    "byte {i} set to {byte}"
+                );
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn scalar_projection_tracks_primitive_roots_and_validates_skipped_payloads() -> Result<()> {

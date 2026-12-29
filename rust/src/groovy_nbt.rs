@@ -62,8 +62,6 @@ impl<'a> JavaStrings<'a> {
 }
 
 impl super::StringSink for JavaStrings<'_> {
-    const OBSERVE: bool = true;
-
     fn observe(&mut self, raw: &[u8], remaining: usize) -> Result<()> {
         self.convert(raw, None, remaining)
     }

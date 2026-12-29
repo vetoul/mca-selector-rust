@@ -86,12 +86,18 @@ const MAX_DEPTH: usize = 256;
 // Read-only clients can observe string boundaries without building a Value
 // tree or tracking list paths. Other walks keep their usual skip behavior.
 trait StringSink {
-    const OBSERVE: bool;
+    // A sink can bypass both string callbacks for a complete scalar field.
+    // String payloads include the value's two length bytes after the key.
+    fn can_skip_scalar(_: &[u8]) -> bool {
+        false
+    }
     fn observe(&mut self, text: &[u8], remaining: usize) -> Result<()>;
 }
 
 impl StringSink for () {
-    const OBSERVE: bool = false;
+    fn can_skip_scalar(_: &[u8]) -> bool {
+        true
+    }
 
     fn observe(&mut self, _: &[u8], _: usize) -> Result<()> {
         Ok(())
@@ -141,9 +147,14 @@ impl<'a, S: StringSink> Walk<'a, S> {
     }
 
     #[inline(always)]
-    fn string(&mut self) -> Result<&'a [u8]> {
+    fn raw_string(&mut self) -> Result<&'a [u8]> {
         let n = usize::from(u16::from_be_bytes(self.take()?));
-        let text = self.bytes.split_off(..n).context("truncated NBT string")?;
+        self.bytes.split_off(..n).context("truncated NBT string")
+    }
+
+    #[inline(always)]
+    fn string(&mut self) -> Result<&'a [u8]> {
+        let text = self.raw_string()?;
         if self.check_strings {
             cesu8::from_java_cesu8(text).context("invalid NBT string")?;
         }
@@ -250,7 +261,13 @@ impl<'a, S: StringSink> Walk<'a, S> {
             }
             _ => return None,
         };
-        rest.get(key + n..)
+        let (field, tail) = rest.split_at_checked(key + n)?;
+        let text = if *id == Tag::String as u8 {
+            field
+        } else {
+            &field[..key]
+        };
+        S::can_skip_scalar(text).then_some(tail)
     }
 
     fn containers<const TRACK: bool>(
@@ -261,7 +278,7 @@ impl<'a, S: StringSink> Walk<'a, S> {
         found: &mut impl FnMut(&[Step<'a>], Tag, usize, usize) -> Result<()>,
     ) -> Result<()> {
         // Each scalar counts as one more nesting level than its compound.
-        let skip_scalars = !TRACK && !S::OBSERVE && !self.check_strings && depth < MAX_DEPTH;
+        let skip_scalars = !TRACK && !self.check_strings && depth < MAX_DEPTH;
         for _ in 0..count {
             match kind {
                 Tag::Compound => loop {
