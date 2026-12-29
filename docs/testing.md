@@ -544,6 +544,8 @@ The four-writer test selects 17 regions in reverse order. The script must see 1,
 
 Use `python scripts/benchmark_sparse_changes.py CLI JAR trials.csv --previous OLD_CLI` to time trusted edits on 256 generated regions with one terrain record each. Every run uses a fresh copy and checks the count of 262,144 callbacks and the 256 resulting NBT documents. Java 2.9 edits its copy in place. Rust writes a separate output and also checks that its input is unchanged. The benchmark includes startup, excludes one warmup for each executable, and runs each ordering once.
 
+To time an edit scattered across the same 256 regions, add `--selected-only`. Each program reads the same CSV with one generated chunk per region. The script must receive exactly 256 callbacks and produce the same NBT as the full run. Use `--write-threads 4` for the default Rust writer count.
+
 For a million callbacks, compare one writer with the Rust default of four. Both commands use one processing worker in each program to preserve script order. Each produces six timed runs per program, with each program starting first three times. Compare medians within each CSV and keep the writer count alongside the result.
 
 ```powershell

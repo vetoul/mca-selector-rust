@@ -658,6 +658,7 @@ assert options.contains('-DlogDir=' + System.getProperty('user.home'))
 assert System.getProperty('user.language') == 'en'
 int level = 0
 if (tiers == ['-XX:TieredStopAtLevel=1'] && heaps == ['-Xms64m']) level = 1
+if (tiers.isEmpty() && heaps == ['-Xms64m']) level = 2
 if (tiers == ['-XX:TieredStopAtLevel=3'] && heaps.isEmpty()) level = 3
 if (tiers.isEmpty() && heaps == ['-Xms96m']) level = 4
 get = { ChunkData data -> level }
@@ -677,7 +678,18 @@ get = { ChunkData data -> level }
                                  "--overlay-script", script], env=env, capture_output=True, timeout=90)
         # Three chunks. Zero also catches duplicate or missing flags.
         assert result.returncode == 0 and result.stdout.strip() == expected, (override, option, result)
-    print("Verified startup heap and compiler options, quoted paths and all three JVM overrides", flush=True)
+    # The same 17 generated chunks contribute to both sums. Without a CSV the
+    # job has to plan for every slot, including the vacant ones.
+    scattered = root / "scattered"
+    selection = root / "scattered.csv"
+    sparse_world(scattered, [(x, -1) for x in range(-8, 9)])
+    selection.write_text("".join(f"{x};-1;{x * 32 + 1};-25\n" for x in range(-8, 9)), encoding="ascii")
+    env = dict(os.environ, **sources, APPDATA=str(home), LOCALAPPDATA=str(home))
+    for args, expected in [(["-s", selection], b"17"), ([], b"34")]:
+        result = subprocess.run([*trusted, "-m", "sum", "-w", scattered, "--overlay-type", "Script",
+                                 "--overlay-script", script, *args], env=env, capture_output=True, timeout=90)
+        assert result.returncode == 0 and result.stdout.strip() == expected, (args, result)
+    print("Verified startup options, sparse selections, quoted paths and all three JVM overrides", flush=True)
 
 
 def check_heap_growth(root, trusted):

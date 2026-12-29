@@ -187,7 +187,7 @@ enum Callback {
 pub(crate) struct Hook {
     callback: Callback,
     config: ScriptConfig,
-    region_bound: Option<usize>,
+    fast_start: bool,
 }
 
 impl Hook {
@@ -197,15 +197,25 @@ impl Hook {
         limit: Option<&Selection>,
         config: ScriptConfig,
     ) -> Self {
-        // An inverted selection can visit regions absent from its exception map.
-        let bound = match limit {
-            Some(mask) if !mask.inverted => regions.min(mask.regions.len()),
-            _ => regions,
-        };
+        // Up to 16,384 chunk callbacks, even if they span many regions.
+        // Inverted selections can visit regions absent from the exception map.
+        // Stop counting as soon as the budget is exceeded on a large world.
+        const QUICK_REGIONS: usize = 16;
+        const BUDGET: u32 = QUICK_REGIONS as u32 * 1024;
+        let fast_start = regions <= QUICK_REGIONS
+            || limit.is_some_and(|selection| {
+                !selection.inverted
+                    && selection.regions.len() <= BUDGET as usize
+                    && selection
+                        .regions
+                        .values()
+                        .try_fold(BUDGET, |left, mask| left.checked_sub(mask.len()))
+                        .is_some()
+            });
         Self {
             callback,
             config,
-            region_bound: Some(bound),
+            fast_start,
         }
     }
 
@@ -225,7 +235,7 @@ impl Hook {
         Self {
             callback: Callback::Overlay,
             config,
-            region_bound: None,
+            fast_start: false,
         }
     }
 
@@ -244,10 +254,9 @@ impl Hook {
         // HotSpot can otherwise commit the full 512 MiB heap at launch on
         // large machines. Leave room to grow for retained state and large NBT.
         cmd.arg("-Xms64m");
-        // For one pass over up to 16 regions (16,384 chunk callbacks),
-        // HotSpot can spend more time compiling than it saves. Keep normal
-        // compilation for large jobs and repeat visits on a live map.
-        if matches!(self.region_bound, Some(0..=16)) {
+        // On short jobs HotSpot can spend more time compiling than it saves.
+        // Keep normal compilation for large jobs and repeat visits on a live map.
+        if self.fast_start {
             cmd.args([
                 "-XX:+IgnoreUnrecognizedVMOptions",
                 "-XX:TieredStopAtLevel=1",
@@ -1485,6 +1494,37 @@ mod tests {
                 assert_eq!(cmd.get_args().count(), if expected { 3 } else { 1 });
             }
         }
+    }
+
+    #[test]
+    fn scattered_jobs_use_the_same_startup_budget_as_contiguous_ones() {
+        let mut scattered = Selection::default();
+        for x in -16..16 {
+            scattered.set_mask(Region(x, -1), Mask([u64::MAX >> 32; 16]));
+        }
+        let check = |selection: &Selection, expected| {
+            for hook in [
+                Hook::filter(1000, Some(selection), ScriptConfig::Defaults),
+                Hook::change(1000, selection, ScriptConfig::Defaults),
+                Hook::overlay_job(1000, selection, ScriptConfig::Defaults),
+            ] {
+                let mut cmd = Command::new("java");
+                hook.configure(&mut cmd, false);
+                assert_eq!(
+                    cmd.get_args().any(|arg| arg == "-XX:TieredStopAtLevel=1"),
+                    expected
+                );
+                let mut custom = Command::new("java");
+                hook.configure(&mut custom, true);
+                assert_eq!(custom.get_args().count(), 0);
+            }
+        };
+        check(&scattered, true); // 32 half regions, exactly 16,384 chunks
+        scattered.set(0, 0, true);
+        check(&scattered, false);
+        scattered.set(0, 0, false);
+        scattered.inverted = true;
+        check(&scattered, false);
     }
 
     #[test]

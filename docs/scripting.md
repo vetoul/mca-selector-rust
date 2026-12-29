@@ -212,7 +212,7 @@ The CLI option applies only to files passed explicitly with `--filter-script`, `
 
 When you combine a filter and an overlay, the filter must finish successfully before the overlay starts. PNG exports also check the destination and image dimensions before running the overlay. An invalid selection or an existing PNG leaves the overlay script untouched.
 
-Trusted script processes start with a 64 MiB Java heap that can grow to 512 MiB. On compatible JVMs, filters, changes, sums and PNG exports also use a fast-start compiler option when the job can visit at most 16 regions. Larger jobs and live map overlays keep normal compilation settings.
+Trusted script processes start with a 64 MiB Java heap that can grow to 512 MiB. On compatible JVMs, filters, changes, sums and PNG exports use a fast-start compiler option when the world or selection limits the job to 16,384 chunk positions. The selected chunks can span many regions. For an inverted selection, the editor uses the size of the world because the CSV lists excluded chunks. Larger jobs and live map overlays keep normal compilation settings.
 
 Both startup options apply when `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` and `_JAVA_OPTIONS` are unset or only configure profile paths, locale, file encoding or JavaFX modules. Use `--module-path="..."` and `--add-modules=javafx.graphics` for JavaFX. Custom VM flags, argument files or unrecognized settings leave initial heap sizing and compilation to your JVM settings. The editor passes your environment through unchanged.
 
