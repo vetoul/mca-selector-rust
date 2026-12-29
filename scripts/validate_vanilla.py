@@ -23,7 +23,7 @@ import validate_biome_grids as grids
 from validate_anvil import REGION, parse, records
 from validate_inventories import DEVICE_VERSIONS, chests, devices
 from validate_materials import (RAIL_VERSIONS, VERSIONS as MATERIAL_VERSIONS,
-                                attachments, buildings, doors, materials, mechanisms, rails)
+                                attachments, buildings, check_partial_states, doors, materials, mechanisms, rails)
 from validate_storage import VERSIONS as STORAGE_VERSIONS, storage
 from validate_machines import (check_bee_sites, check_campfire_conflicts, check_machines, check_rejected_edit,
                                check_sign_conflicts, chestturn, chestwater, furnishings,
@@ -1146,6 +1146,7 @@ def verify(args):
         log = run_client(root, [*command, *samples])
         assert log.count("Verified ") == len(samples)
         check_heights(root / "heights", args.exe.resolve())
+        check_partial_states(root / "heights", args.exe.resolve(), DATA_VERSIONS[args.version])
         validate_colors.check(root / "heights", args.exe.resolve(), client, args.version)
         validate_colors.check_defaults(root / "heights", args.exe.resolve(), DATA_VERSIONS[args.version])
         validate_colors.check_mixed(root / "mixed", args.exe.resolve())

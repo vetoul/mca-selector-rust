@@ -1232,12 +1232,7 @@ impl Replacements {
         };
         let rules = ChunkRules::resolve(self, t.get(section_key))?;
         if rules.changes_controls || rules.check_water_ticks {
-            work.control_ticks = control_ticks::ControlTicks::read(
-                t,
-                chunk,
-                rules.changes_controls,
-                rules.check_water_ticks,
-            );
+            work.control_ticks = control_ticks::ControlTicks::read(t, chunk, &rules);
         }
         if let Some(list) = t.get_mut(section_key) {
             let Value::List(sections) = list else {

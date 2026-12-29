@@ -743,6 +743,68 @@ def attachments(version):
     return material_region(version, entries, pending=pending), rules, before, after
 
 
+def check_partial_states(root, exe, version):
+    """Make one real edit per multi-property block using the game's state registry."""
+    from validate_colors import parse_state
+
+    defaults = dict(parse_state(s) for s in (root / "defaults.txt").read_text(encoding="utf-8").splitlines())
+    blocks = [name for name, props in defaults.items() if len(props) > 1]
+    targets = {}
+    for line in (root / "expected.tsv").read_text(encoding="utf-8").splitlines():
+        name, props = parse_state(line.split("\t")[1])
+        initial = defaults[name]
+        if len(initial) < 2 or name in targets:
+            continue
+        # Preserve the pair layout. Test note pitch independently of instrument.
+        key = next(iter(initial))
+        if name.endswith("_door"):
+            key = "open"
+        elif name.endswith("_bed"):
+            key = "occupied"
+        elif name == "note_block":
+            key = "note"
+        elif name in ("pitcher_crop", "small_dripleaf"):
+            key = "age" if name == "pitcher_crop" else "facing"
+        if initial[key] != props[key] and (initial | {key: props[key]}) == props:
+            targets[name] = key, props[key]
+    assert set(blocks) == set(targets), set(blocks) - targets.keys()
+
+    # Four independent 8-bit sections keep the test below the Windows
+    # command-line limit and include the other half of each paired block.
+    for batch in range(4):
+        entries, expected, rules = [], [], []
+        for i, name in enumerate(blocks[batch::4]):
+            props = defaults[name]
+            key, value = targets[name]
+            rules.append(f"{name}={{Name:{name},Properties:{{{key}:'{value}'}}}}")
+            x, z = i % 16, i // 16 + 1
+            positions = [((x, 2, z), props)]
+            if "half" in props and props["half"] == "lower":
+                positions.append(((x, 3, z), dict(props, half="upper")))
+            elif name.endswith("_bed"):
+                assert props["part"] == "foot" and props["facing"] == "north"
+                positions = [((x, 6, z), props), ((x, 6, z - 1), dict(props, part="head"))]
+            for pos, state in positions:
+                entries.append((pos, name, state, 0))
+                expected.append((pos, name, state | {key: value}, 0))
+        assert len(entries) == len({pos for pos, *_ in entries})
+        data = material_region(version, entries)
+        src = root / f"partial-{batch}"
+        dst = root / f"patched-{batch}"
+        (src / REGION).parent.mkdir(parents=True)
+        (src / REGION).write_bytes(data)
+        run(exe, "-m", "change", "-w", src, "-o", dst, "--fields", 'ReplaceBlocks="' + ",".join(rules) + '"')
+        record, = records(dst / REGION)
+        got = palette_values(parse(record[2])["sections"][0])
+        want = palette_values(make_section(version, 0, {}, expected))
+        different = (got != want).nonzero()[0]
+        if len(different):
+            i = different[0]
+            raise AssertionError((version, i, got[i], want[i]))
+        assert (src / REGION).read_bytes() == data
+    print(f"Verified one-property edits on all {len(blocks)} multi-property blocks at DataVersion {version}")
+
+
 def buildings(version):
     """Patch one field per placement. Keep wet positions and tick delays fixed."""
     source, _, before, _ = materials(version)

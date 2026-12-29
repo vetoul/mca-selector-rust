@@ -1,7 +1,9 @@
 //! Preserve scheduled block updates and water ticks in waterlogged blocks.
 //! Index only positions with relevant saved ticks. Verify the actual
 //! source block before redirecting a tick, even for simultaneous swaps.
-use super::{NumericRules, Point, States, Tags, Target, get, name};
+use super::{
+    BlockChange, ChunkRules, NumericRules, Point, PropertyEdit, States, Tags, Target, get, name,
+};
 use crate::legacy;
 use anyhow::Result;
 use fastnbt::Value;
@@ -82,30 +84,15 @@ fn numeric_control(id: &str) -> Option<NumericControl> {
     }
 }
 
-// An observer schedules both edges of a pulse. The other blocks can
-// also be waiting for an update independently of the edited property.
-// These ticks may survive a patch, never a change to another block.
-fn own_update(id: &str) -> bool {
-    matches!(
-        id.strip_prefix("minecraft:").unwrap_or(id),
-        "observer"
-            | "fire"
-            | "vine"
-            | "chorus_plant"
-            | "bamboo"
-            | "scaffolding"
-            | "pointed_dripstone"
-            | "glow_lichen"
-            | "sculk_vein"
-            | "ladder"
-    )
-}
-
+// An observer schedules both edges of a pulse. An update on another
+// vanilla block may also be independent of the particular field we edit.
+// Do not transfer these ticks between IDs or to a replacement block entity.
 fn keeps_own_update(rule: &Target) -> bool {
-    rule.change == super::BlockChange::Same
-        && rule.merges_properties()
+    rule.change == BlockChange::Same
         && rule.state.tile.is_none()
-        && own_update(&rule.state.name)
+        && (matches!(rule.edit, PropertyEdit::Vanilla)
+            || (matches!(rule.edit, PropertyEdit::Control)
+                && rule.state.name == "minecraft:observer"))
 }
 
 pub(super) fn needs_index(from: &str, to: &Target) -> bool {
@@ -193,10 +180,7 @@ fn keep_named_update(from: &str, props: Option<&Value>, rule: &Target) -> bool {
     }
     // Diodes and leaves may have pending updates independent of power or water.
     rule.inherits_placement()
-        || matches!(
-            rule.edit,
-            super::PropertyEdit::Diode | super::PropertyEdit::Leaves { .. }
-        )
+        || matches!(rule.edit, PropertyEdit::Diode | PropertyEdit::Leaves { .. })
         || stays_active(from, props, rule)
 }
 
@@ -221,6 +205,7 @@ fn old_name(id: u16) -> Option<&'static str> {
         94 => "powered_repeater",
         131 => "tripwire_hook",
         132 => "tripwire",
+        137 => "command_block",
         143 => "wooden_button",
         147 => "light_weighted_pressure_plate",
         148 => "heavy_weighted_pressure_plate",
@@ -229,6 +214,8 @@ fn old_name(id: u16) -> Option<&'static str> {
         151 => "daylight_detector",
         158 => "dropper",
         178 => "daylight_detector_inverted",
+        210 => "repeating_command_block",
+        211 => "chain_command_block",
         218 => "observer",
         _ => return None,
     })
@@ -236,9 +223,9 @@ fn old_name(id: u16) -> Option<&'static str> {
 
 fn keep_numeric_update(state: u16, next: u16, explicit: bool) -> bool {
     let (from, to) = (state >> 4, next >> 4);
-    // Preserve pending fire, wire, torch and observer updates across
-    // metadata edits. Switching a torch's lit ID is a different block.
-    if from == to && matches!(from, 51 | 55 | 75 | 76 | 218) {
+    // Metadata edits can leave a pending update on the same block.
+    // Switching a torch's lit ID or a command block's mode changes its ID.
+    if from == to && matches!(from, 51 | 55 | 75 | 76 | 137 | 210 | 211 | 218) {
         return true;
     }
     // Daylight detectors and diodes can have a pending update even when unpowered.
@@ -293,11 +280,11 @@ pub(super) fn carries_water(rule: &Target) -> bool {
 pub(super) struct ControlTicks(HashMap<i32, HashMap<usize, Updates>>);
 
 impl ControlTicks {
-    pub fn read(t: &Tags, chunk: Point, controls: bool, water: bool) -> Self {
+    pub fn read(t: &Tags, chunk: Point, rules: &ChunkRules<'_>) -> Self {
         let mut ticks = Self::default();
         for key in ["TileTicks", "block_ticks", "LiquidTicks", "fluid_ticks"] {
             let fluid = matches!(key, "LiquidTicks" | "fluid_ticks");
-            if (fluid && !water) || (!fluid && !controls) {
+            if (fluid && !rules.check_water_ticks) || (!fluid && !rules.changes_controls) {
                 continue;
             }
             let Some(Value::List(records)) = t.get(key) else {
@@ -309,7 +296,13 @@ impl ControlTicks {
                 } else {
                     match get(record, "i") {
                         Some(Value::String(id)) => {
-                            kind(id).is_some() || numeric_control(id).is_some() || own_update(id)
+                            // Restrict the index to edited IDs, plus historical
+                            // aliases. Bare IDs get verified against the actual
+                            // block when the tick is applied.
+                            !id.contains(':')
+                                || rules.get(id).is_some()
+                                || kind(id).is_some()
+                                || numeric_control(id).is_some()
                         }
                         Some(Value::Int(id)) => {
                             u16::try_from(*id).ok().and_then(old_name).is_some()
@@ -366,6 +359,7 @@ impl ControlTicks {
                 let from = state >> 4;
                 if let Some(rule) = rules.states.get(state as usize).and_then(Option::as_ref)
                     && let Some(next) = rule.state
+                    && rule.target.state.tile.is_none()
                     && keep_numeric_update(state, next, rule.target.state.props.is_some())
                 {
                     change.block = Some(Change::Numeric {
@@ -631,6 +625,49 @@ mod tests {
             None
         )?);
         assert_eq!(body["block_ticks"], nbt!([neighbor]));
+        Ok(())
+    }
+
+    #[test]
+    fn turning_a_sensor_preserves_its_phase_signal_water_and_pending_updates() -> Result<()> {
+        let id = "minecraft:calibrated_sculk_sensor";
+        let tick = |name: &str| nbt!({"i":name,"x":0,"y":0,"z":0,"t":11,"p":1});
+        let sensor = nbt!({"id":"minecraft:calibrated_sculk_sensor","x":0,"y":0,"z":0,
+            "listener":{"event_delay":7}});
+        let Value::Compound(mut body) = nbt!({
+            "sections":[{"Y":0i8,"block_states":{"palette":[{
+                "id":id,"properties":{"facing":"north","power":"8","sculk_sensor_phase":"active","waterlogged":"true"}
+            }]}}],
+            "block_entities":[sensor.clone()],
+            "block_ticks":[tick(id),tick("minecraft:sculk_sensor")],
+            "fluid_ticks":[tick("minecraft:water")]
+        }) else {
+            unreachable!()
+        };
+        let rules = Replacements::parse(
+            "calibrated_sculk_sensor={Name:calibrated_sculk_sensor,Properties:{facing:east}}",
+        )?;
+        assert!(rules.replace(
+            &mut body,
+            5141,
+            (0, 0),
+            false,
+            &mut Records::default(),
+            None
+        )?);
+        assert_eq!(body["block_ticks"], nbt!([tick(id)]));
+        assert_eq!(body["fluid_ticks"], nbt!([tick("minecraft:water")]));
+        assert_eq!(body["block_entities"], nbt!([sensor]));
+        let Value::List(sections) = &body["sections"] else {
+            unreachable!()
+        };
+        let state = get(&sections[0], "block_states").unwrap();
+        assert_eq!(
+            get(state, "palette"),
+            Some(&nbt!([{
+                "id":id,"properties":{"facing":"east","power":"8","sculk_sensor_phase":"active","waterlogged":"true"}
+            }]))
+        );
         Ok(())
     }
 

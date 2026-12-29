@@ -1,5 +1,5 @@
-//! Explicit properties normally describe a replacement state. For a partial
-//! edit, validate only the supplied fields and keep the other stored settings.
+//! Patch named properties on the same vanilla block. Validate fields where
+//! the schema is known. Transitions between IDs need a compatible family.
 use super::block_change::{Family, Surface, family, surface};
 use super::{BlockChange, Tags, container_changes, doors, notes};
 use anyhow::{Result, bail, ensure};
@@ -26,9 +26,62 @@ const ZERO_TO_FIFTEEN: &[&str] = &[
     "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
 ];
 
+// Remaining multi-property states with no conversion between materials.
+// Restrict inheritance to known IDs. Single-property blocks and custom
+// placements still take a complete literal state. The vanilla registry
+// test exercises every multi-property ID and catches new families.
+fn has_placement_settings(id: &str) -> bool {
+    let Some(name) = id.strip_prefix("minecraft:") else {
+        return false;
+    };
+    matches!(
+        name,
+        "moving_piston"
+            | "chiseled_bookshelf"
+            | "creaking_heart"
+            | "jukebox"
+            | "light"
+            | "turtle_egg"
+            | "dried_ghast"
+            | "sea_pickle"
+            | "grindstone"
+            | "lectern"
+            | "bell"
+            | "sculk_sensor"
+            | "calibrated_sculk_sensor"
+            | "sculk_shrieker"
+            | "decorated_pot"
+            | "crafter"
+            | "trial_spawner"
+            | "vault"
+            | "icicle"
+            | "sulfur_spike"
+            | "ice_crystal"
+            | "amethyst_cluster"
+            | "large_amethyst_bud"
+            | "medium_amethyst_bud"
+            | "small_amethyst_bud"
+            | "mangrove_propagule"
+            | "shelf_mushroom"
+            | "pitcher_crop"
+            | "cave_vines"
+            | "pink_petals"
+            | "wildflowers"
+            | "leaf_litter"
+            | "big_dripleaf"
+            | "big_dripleaf_stem"
+            | "small_dripleaf"
+            | "pale_moss_carpet"
+            | "straw_bed"
+    ) || (name.ends_with("_coral_wall_fan") && crate::heights::known_block(id))
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum PropertyEdit {
     Literal,
+    // A vanilla state without a special transition. Keep stored fields and
+    // matching scheduled updates, but recompute light and heights as needed.
+    Vanilla,
     Door(doors::Patch),
     Note(notes::Patch),
     BedOccupancy,
@@ -203,11 +256,19 @@ impl PropertyEdit {
                 ],
             ),
             _ => match family(to) {
-                // Changing occupancy must not turn both halves into the
-                // default part. Explicit placement remains a full state.
+                // Selecting a specific half still describes literal placement.
+                // An edit without a part must never turn two halves into feet.
                 Some((Family::Bed, _)) if edits.len() == 1 && edits.contains_key("occupied") => {
                     (Self::BedOccupancy, &[("occupied", FLAG)])
                 }
+                Some((Family::Bed, _)) if edits.contains_key("part") => return Ok(Self::Literal),
+                Some((Family::Bed, _)) => {
+                    (Self::Simple, &[("facing", HORIZONTAL), ("occupied", FLAG)])
+                }
+                Some((Family::Command, _)) => (
+                    Self::Vanilla,
+                    &[("facing", DIRECTIONS), ("conditional", FLAG)],
+                ),
                 Some((Family::Sign | Family::HangingSign, true)) => (
                     Self::Waterloggable,
                     &[("facing", HORIZONTAL), ("waterlogged", FLAG)],
@@ -260,6 +321,14 @@ impl PropertyEdit {
                         ("waterlogged", FLAG),
                     ],
                 ),
+                // Property names can change between versions, e.g. the
+                // creaking heart's active flag became a three-way state.
+                Some((Family::Head(_), _)) if change == BlockChange::Same => {
+                    return Ok(Self::Vanilla);
+                }
+                _ if change == BlockChange::Same && has_placement_settings(to) => {
+                    return Ok(Self::Vanilla);
+                }
                 _ => return Ok(Self::Literal),
             },
         };
@@ -348,9 +417,9 @@ impl PropertyEdit {
             ("waterlogged", FLAG),
         ];
         let (kind, schema): (_, &[(&str, &[&str])]) = match to {
-            "minecraft:vine" => (Self::Simple, &FACES[..5]),
+            "minecraft:vine" => (Self::Vanilla, &FACES[..5]),
             "minecraft:fire" => (
-                Self::Simple,
+                Self::Vanilla,
                 &[
                     ("north", FLAG),
                     ("south", FLAG),
@@ -363,14 +432,16 @@ impl PropertyEdit {
             "minecraft:chorus_plant"
             | "minecraft:mushroom_stem"
             | "minecraft:brown_mushroom_block"
-            | "minecraft:red_mushroom_block" => (Self::Simple, &FACES[..6]),
-            "minecraft:glow_lichen" | "minecraft:sculk_vein" => (Self::Waterloggable, FACES),
+            | "minecraft:red_mushroom_block" => (Self::Vanilla, &FACES[..6]),
+            "minecraft:glow_lichen" | "minecraft:sculk_vein" | "minecraft:resin_clump" => {
+                (Self::Vanilla, FACES)
+            }
             "minecraft:ladder" => (
-                Self::Waterloggable,
+                Self::Vanilla,
                 &[("facing", HORIZONTAL), ("waterlogged", FLAG)],
             ),
             "minecraft:scaffolding" => (
-                Self::Waterloggable,
+                Self::Vanilla,
                 &[
                     ("bottom", FLAG),
                     ("distance", &["0", "1", "2", "3", "4", "5", "6", "7"]),
@@ -378,7 +449,7 @@ impl PropertyEdit {
                 ],
             ),
             "minecraft:pointed_dripstone" => (
-                Self::Waterloggable,
+                Self::Vanilla,
                 &[
                     ("vertical_direction", &["up", "down"]),
                     (
@@ -389,7 +460,7 @@ impl PropertyEdit {
                 ],
             ),
             "minecraft:bamboo" => (
-                Self::Simple,
+                Self::Vanilla,
                 &[
                     ("age", &["0", "1"]),
                     ("stage", &["0", "1"]),
@@ -651,6 +722,7 @@ impl PropertyEdit {
         matches!(
             self,
             Self::Chest
+                | Self::Vanilla
                 | Self::Waterloggable
                 | Self::WallSides { .. }
                 | Self::Campfire
@@ -790,6 +862,26 @@ mod tests {
                 let output = target.value(fmt, &state)?;
                 assert_eq!(properties(&output), Some(&retained), "{from}");
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn turning_a_named_bed_preserves_each_half_and_occupancy() -> Result<()> {
+        let rules = Replacements::parse("red_bed={Name:red_bed,Properties:{facing:east}}")?;
+        let rule = &rules.named["minecraft:red_bed"];
+        for part in ["foot", "head"] {
+            let state = nbt!({"Name":"minecraft:red_bed","Properties":{
+                "part":part,"occupied":"true","facing":"west"
+            }});
+            let output = rule.value(Format::Classic, &state)?;
+            assert_eq!(
+                properties(&output),
+                Some(&nbt!({
+                    "part":part,"occupied":"true","facing":"east"
+                }))
+            );
+            assert!(rule.keeps_poi("minecraft:red_bed", properties(&state)));
         }
         Ok(())
     }
