@@ -24,6 +24,16 @@ fn hint(text: &'static str) -> Div {
         .child(tr(text))
 }
 
+// Keep the changing part identical in both places so GPUI can reuse its
+// shaped line. The localized label uses the surrounding UI font separately.
+pub(super) fn offset_readout((x, z): (i32, i32)) -> Div {
+    div()
+        .font_family("Consolas")
+        .text_size(px(14.))
+        .text_color(rgb(0xffce77))
+        .child(format!("X {x:+}    Z {z:+}"))
+}
+
 /// The two destination counts come from the same completed placement. In
 /// particular, never show an old conflict count while dragging a large paste.
 fn placement_rows(
@@ -296,12 +306,7 @@ impl Studio {
                                 .child(label("Offset"))
                                 .child(button(cx, "Reset offset", Action::Original, false)),
                         )
-                        .child(
-                            div()
-                                .font_family("Consolas")
-                                .text_color(rgb(0xffce77))
-                                .child(format!("X {x:+}    Z {z:+}")),
-                        )
+                        .child(offset_readout((x, z)))
                         .child(hint(
                             "Drag the gold preview. Use arrow keys to move one chunk at a time.",
                         )),

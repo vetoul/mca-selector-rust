@@ -2037,9 +2037,12 @@ impl Render for Studio {
             )
             .when(loaded && !self.error, |d| {
                 let mode = div().ml_4().flex_none().whitespace_nowrap();
-                let mode = if let Some((x, z)) = self.tools.offset {
-                    mode.text_color(rgb(0xffce77))
-                        .child(format!("{}   X {x:+}   Z {z:+}", tr("Offset")))
+                let mode = if let Some(offset) = self.tools.offset {
+                    mode.flex()
+                        .items_center()
+                        .gap_2()
+                        .child(tr("Offset"))
+                        .child(tools_panel::offset_readout(offset))
                 } else {
                     let regions = self
                         .camera
@@ -2050,7 +2053,12 @@ impl Render for Studio {
                         "Chunk mode"
                     }))
                 };
-                d.child(div().min_w_0().truncate().child(info)).child(mode)
+                d.child(
+                    div()
+                        .when(self.hover.is_some(), |d| d.min_w_0().truncate())
+                        .child(info),
+                )
+                .child(mode)
             })
             .child(self.help_button(cx));
         div()
