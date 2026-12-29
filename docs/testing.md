@@ -96,6 +96,8 @@ The rule tests also check navigation as the list grows and shrinks, undo and red
 
 For rule list performance, run `cargo test --release --locked --bin mca-selector measure_rule_list_redraw -- --ignored --nocapture` on Windows. The test opens a hidden 880 × 680 window, then measures 96 redraws after eight warmups for both three and 128 conditions. A second series replaces a digit in the deepest condition and redraws the view. The test checks the stored value and visible label after each edit. It reports median and 95th percentile times in nanoseconds. The timings exclude world loading, frame readback and monitor presentation.
 
+Run `cargo test --release --locked --bin mca-selector compact_disjoint_filter_in_every_language -- --ignored --nocapture` to check the palette comparison buttons in all 19 languages. Set `MCA_SELECTOR_DISJOINT_FRAMES` to a new folder to keep the frames. The test applies `!intersects` to a generated region and checks that only the 768 chunks without either requested block match.
+
 Run `cargo test --release --locked --bin mca-selector compact_status_in_every_language -- --ignored --nocapture` to check the stage picker and exact spelling controls at 880 × 680 in all 19 languages. Set `MCA_SELECTOR_STATUS_FRAMES` to a new folder to keep the 38 frames. The test checks that choosing a stage leaves the original query intact until **Use filter**.
 
 Run `cargo test --release --locked --bin mca-selector compact_change_status_in_every_language -- --ignored --nocapture` for the **Edit fields** version. The test checks the current value, cancellation and a saved copy of a generated chunk with a nonstandard spelling. Set `MCA_SELECTOR_CHANGE_FRAMES` to a new folder to keep its 38 frames.

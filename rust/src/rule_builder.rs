@@ -714,6 +714,19 @@ mod tests {
     }
 
     #[test]
+    fn disjoint_rule_keeps_its_operator_and_values_when_reopened() -> Result<()> {
+        let mut builder = Builder::open(r#"Palette intersects "stone,dirt""#)?;
+        builder.edit(Edit::Compare(Op::Disjoint))?;
+        let text = builder.root.source()?;
+        assert_eq!(text, r#"Palette !intersects "stone,dirt""#);
+        let mut reopened = Builder::open(&text)?;
+        assert_eq!(reopened.root, builder.root);
+        reopened.edit(Edit::Compare(Op::None))?;
+        assert_eq!(reopened.root.source()?, r#"Palette !contains "stone,dirt""#);
+        Ok(())
+    }
+
+    #[test]
     fn rectangle_rule_keeps_multiple_areas_when_reopened() -> Result<()> {
         let mut builder = Builder::open("")?;
         builder.edit(Edit::Pick(Pick::Replace))?;

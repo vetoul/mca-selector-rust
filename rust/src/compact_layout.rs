@@ -1323,6 +1323,48 @@ fn compact_rectangle_filter_in_every_language() -> Result<()> {
 
 #[test]
 #[ignore = "requires Windows and a GPU for native GPUI frame readback"]
+fn compact_disjoint_filter_in_every_language() -> Result<()> {
+    use mca_selector::query::{Query, syntax::Op};
+    use rule_builder::Edit;
+    compact_window("MCA_SELECTOR_DISJOINT_FRAMES", |cx, handle, output| {
+        let temp = tempfile::tempdir()?;
+        let folder = temp.path().join("Isles");
+        mca_selector::fixture::generate(&folder, 1, false)?;
+        let world = Arc::new(World::open(&folder)?);
+        let source = r#"Palette intersects "sand,stone""#;
+        for (locale, lang) in crate::language::LANGUAGES.iter().enumerate() {
+            cx.update_window(handle, |root, window, cx| -> Result<()> {
+                let studio = root.downcast::<Studio>().unwrap();
+                studio.update(cx, |s, cx| {
+                    ui_language::set(locale);
+                    s.accept_index(world.clone());
+                    s.filter.query = source.into();
+                    s.act(Action::Rules(Edit::Open), window, cx);
+                    s.act(Action::Rules(Edit::Compare(Op::Disjoint)), window, cx);
+                });
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+                let frame = window.render_to_image()?;
+                ensure!(frame.width() >= 880 && frame.height() >= 680);
+                if let Some(dir) = &output {
+                    frame.save(dir.join(format!("disjoint-{}.png", lang.code)))?;
+                }
+                ensure!(studio.read(cx).filter.query == source);
+                studio.update(cx, |s, cx| s.act(Action::Rules(Edit::Use), window, cx));
+                let s = studio.read(cx);
+                ensure!(!s.error && s.builder.is_none(), "{}", s.status);
+                ensure!(s.filter.query == r#"Palette !intersects "sand,stone""#);
+                let selected = Query::parse(&s.filter.query)?.run(&world, None)?;
+                ensure!(world.count_selected(&selected) == 768);
+                Ok(())
+            })??;
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires Windows and a GPU for native GPUI frame readback"]
 fn compact_status_in_every_language() -> Result<()> {
     use mca_selector::query::syntax::STATUS_NAMES;
     use rule_builder::{Edit, Pick};

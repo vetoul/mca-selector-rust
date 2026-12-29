@@ -768,6 +768,11 @@ fn selective_palette_queries_match_full_nbt_across_formats() -> Result<()> {
         (r#"Palette contains "'minecraft:stone'""#, 4),
         (r#"Palette !contains "'stone'""#, 4),
         (r#"Palette intersects "'stone',custom:rock""#, 3),
+        (r#"Palette !intersects "'stone',custom:rock""#, 1),
+        (r#"Palette !intersects "stone,custom:rock""#, 0),
+        (r#"Palette !intersects "sand,gravel""#, 4),
+        ("Palette !intersects stone", 0),
+        ("!(Palette !intersects stone)", 4),
         (r#"Palette contains "stone,custom:rock""#, 3),
         (r#"Palette !contains "stone,custom:rock""#, 1),
         (r#"Palette intersects "'ore',dirt,custom:rock,air""#, 3),
@@ -926,6 +931,7 @@ fn mixed_named_biome_sets_use_each_chunks_version_and_pending_status() -> Result
         (r#"Biome = "3,20,44,47,warm_ocean""#, &[6]),
         (r#"Biome !contains "47,44,20""#, &[0, 1, 2, 3, 4, 5, 7]),
         (r#"Biome intersects "3,47""#, &[0, 1, 2, 3, 6, 7]),
+        (r#"Biome !intersects "3,47""#, &[4, 5]),
         (r#"Biome != "mountains,warm_ocean""#, &[0, 1, 2, 3, 4, 5, 6]),
     ] {
         let mut wanted = Selection::default();
@@ -1362,7 +1368,14 @@ fn direct_biome_search_agrees_with_set_evaluation_and_rejects_malformed_arrays()
         "2147483647",
         "other:plains",
     ] {
-        for op in ["contains", "!contains", "intersects", "=", "!="] {
+        for op in [
+            "contains",
+            "!contains",
+            "intersects",
+            "!intersects",
+            "=",
+            "!=",
+        ] {
             let expr = format!("Biome {op} {name}");
             let single = Query::parse(&expr)?.run(&world, None)?;
             // A second biome predicate forces construction of the distinct set.
@@ -1383,7 +1396,11 @@ fn direct_biome_search_agrees_with_set_evaluation_and_rejects_malformed_arrays()
     {
         let source = nbt!({"Level":{"Biomes":value}});
         let bad = write(&tmp.path().join(format!("bad-{i}")), &[source])?;
-        for expr in ["Biome contains plains", "Biome != other:missing"] {
+        for expr in [
+            "Biome contains plains",
+            "Biome != other:missing",
+            "Biome !intersects plains",
+        ] {
             let err = Query::parse(expr)?.run(&bad, None).unwrap_err();
             assert!(
                 format!("{err:#}").contains("invalid numeric biome array"),

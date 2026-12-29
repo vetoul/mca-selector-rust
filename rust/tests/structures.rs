@@ -40,6 +40,14 @@ fn reference_footprints_and_start_points_are_distinct_across_versions() -> Resul
         ("StructureStarts contains village_desert", vec![-1]),
         ("Structures contains mineshaft", vec![-3]),
         (
+            r#"Structures !intersects "Mineshaft,example:rose""#,
+            vec![-4, -1],
+        ),
+        (
+            r#"StructureStarts !intersects "Mineshaft,example:rose""#,
+            vec![-4, -2],
+        ),
+        (
             "Structures intersects \"Mineshaft,example:rose\"",
             vec![-3, -2],
         ),
@@ -62,6 +70,14 @@ fn reference_footprints_and_start_points_are_distinct_across_versions() -> Resul
         assert_eq!(actual, expected, "{expr}");
     }
     let negative = Query::parse("Structures !contains mineshaft")?;
+    let disjoint = Query::parse(r#"Structures !intersects "mineshaft,example:rose""#)?;
+    assert_eq!(disjoint.select(&world, None)?.mask(region).len(), 1022);
+    let restricted = negative.select(&world, None)?;
+    assert_eq!(
+        disjoint.select(&world, Some(&restricted))?,
+        Query::parse(r#"!(Structures intersects "mineshaft,example:rose")"#)?
+            .select(&world, Some(&restricted))?
+    );
     assert_eq!(negative.run(&world, None)?.mask(region).len(), 3);
     assert_eq!(negative.select(&world, None)?.mask(region).len(), 1023);
     let positive = Query::parse("Structures contains mineshaft")?.select(&world, None)?;

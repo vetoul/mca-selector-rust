@@ -13,6 +13,7 @@ pub enum Op {
     All,
     None,
     Any,
+    Disjoint,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,7 +27,7 @@ pub struct FieldSpec {
 const NUMBER: &[Op] = &[Op::Eq, Op::Ne, Op::Lt, Op::Le, Op::Gt, Op::Ge];
 // Keep set comparisons for filters saved by earlier Rust builds.
 const STATUS: &[Op] = &[Op::Eq, Op::Ne, Op::Any, Op::All, Op::None];
-const NAMES: &[Op] = &[Op::All, Op::None, Op::Any, Op::Eq, Op::Ne];
+const NAMES: &[Op] = &[Op::All, Op::None, Op::Any, Op::Disjoint, Op::Eq, Op::Ne];
 const SET: &[Op] = &[Op::All, Op::None];
 const EQUALITY: &[Op] = &[Op::Eq, Op::Ne];
 const fn field(name: &'static str, operators: &'static [Op], initial: &'static str) -> FieldSpec {
@@ -147,6 +148,9 @@ impl Op {
             _ if word == "⊃" || word.eq_ignore_ascii_case("contains") => Self::All,
             _ if word == "⊅" || word.eq_ignore_ascii_case("!contains") => Self::None,
             _ if word == "∩" || word.eq_ignore_ascii_case("intersects") => Self::Any,
+            _ if word == "∩\u{0338}" || word.eq_ignore_ascii_case("!intersects") => {
+                Self::Disjoint
+            }
             _ => return None,
         })
     }
@@ -162,6 +166,7 @@ impl Op {
             Self::All => "contains",
             Self::None => "!contains",
             Self::Any => "intersects",
+            Self::Disjoint => "!intersects",
         }
     }
 }
@@ -505,6 +510,34 @@ mod tests {
     }
 
     #[test]
+    fn disjoint_comparisons_only_apply_to_name_lists() -> Result<()> {
+        for field in FIELDS {
+            let name = field.name;
+            let allowed = matches!(
+                name,
+                "Palette" | "Biome" | "Entities" | "Structures" | "StructureStarts"
+            );
+            for op in ["!INTERSECTS", "∩\u{0338}"] {
+                let parsed = Rule::parse(&format!("{name} {op} example:item"));
+                if allowed {
+                    let rule = parsed?;
+                    assert_eq!(
+                        rule.source()?,
+                        format!(r#"{name} !intersects "example:item""#)
+                    );
+                    assert_eq!(Rule::parse(&rule.editor_source()?)?, rule);
+                } else {
+                    assert!(matches!(
+                        parsed.unwrap_err().downcast_ref::<FilterInput>(),
+                        Some(FilterInput::Unsupported(_, Op::Disjoint))
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn missing_values_cannot_consume_operators_or_parens() -> Result<()> {
         for token in [
             "(",
@@ -525,6 +558,8 @@ mod tests {
             "contains",
             "!CONTAINS",
             "intersects",
+            "!intersects",
+            "∩\u{0338}",
             "⊃",
             "⊅",
             "∩",

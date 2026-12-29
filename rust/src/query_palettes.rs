@@ -77,14 +77,15 @@ pub(super) enum Projection<'a> {
 
 impl<'a> Projection<'a> {
     pub fn for_query(query: &'a super::Query) -> Self {
-        use super::{Expr, Op, Test};
+        use super::{Op, Test};
         if !query.needs.palette {
             return Self::Biomes;
         }
         if query.needs.biomes {
             return Self::Full;
         }
-        if let Expr::Test(_, Test::Blocks(Op::All | Op::Any | Op::None, filter)) = &query.expr
+        if let Some((Test::Blocks(Op::All | Op::Any | Op::None, filter), _)) =
+            query.expr.single_test()
             && let [name] = filter.names.as_slice()
             && name.starts_with("minecraft:")
             && !legacy::tiles::needs_record(name)
@@ -347,6 +348,9 @@ mod tests {
             "Palette contains stone",
             "Palette !contains granite",
             "Palette intersects stone",
+            "Palette !intersects stone",
+            "!(Palette intersects granite)",
+            "!(Palette !intersects stone)",
         ] {
             let query = Query::parse(text)?;
             assert!(matches!(
@@ -363,6 +367,7 @@ mod tests {
             "Palette contains skull",
             "Palette contains stone AND #TileEntities > 0",
             "Palette contains granite OR Palette contains stone",
+            "!(Palette !intersects granite AND Palette contains stone)",
         ] {
             assert_eq!(
                 Projection::for_query(&Query::parse(text)?),

@@ -274,6 +274,11 @@ impl Rule {
                 Expr::Or(Box::new(a.compile(players)?), Box::new(b.compile(players)?))
             }
             Rule::Not(inner) => Expr::Not(Box::new(inner.compile(players)?)),
+            // Keep the operator editable, but use the same evaluation as
+            // !(field intersects ...), including vacant slots and failed reads.
+            Rule::Check(field, Op::Disjoint, value) => Expr::Not(Box::new(
+                Rule::Check(field, Op::Any, value).compile(players)?,
+            )),
             Rule::Check(field, op, value) => {
                 let test = Test::compile(field.name.to_ascii_lowercase(), op, value, players)
                     .map_err(|err| match field.name {
@@ -786,6 +791,20 @@ impl Test {
     }
 }
 impl Expr {
+    /// Negation alone never needs a larger palette or a full biome set.
+    fn single_test(&self) -> Option<(&Test, bool)> {
+        let mut expr = self;
+        let mut negated = false;
+        while let Self::Not(inner) = expr {
+            negated = !negated;
+            expr = inner;
+        }
+        match expr {
+            Self::Test(_, test) => Some((test, negated)),
+            _ => None,
+        }
+    }
+
     fn evaluate(&self, r: &Record, available: Phase) -> Result<Option<bool>> {
         // An unavailable list aborts this chunk only when evaluation reaches
         // that predicate. Negation must not turn a failed read into a hit.
@@ -925,10 +944,10 @@ impl Query {
             && let Some(grid) = rec.grid()
         {
             let grid = grid.with_context(|| format!("Biomes in chunk {},{}", rec.x, rec.z))?;
-            if let Expr::Test(_, Test::Biomes(op, filter)) = &self.expr
+            if let Some((Test::Biomes(op, filter), negated)) = self.expr.single_test()
                 && let Some(hit) = filter.direct(*op, &grid)
             {
-                return Ok(hit);
+                return Ok(hit != negated);
             }
             let columns = matches!(grid, crate::legacy::BiomeGrid::Columns(_));
             rec.legacy_biomes = Some((biomes::Ids::read(grid), columns));
