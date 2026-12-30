@@ -207,8 +207,8 @@ impl Tiles {
         mode: OpenMode,
     ) -> Result<Self> {
         let prefix = cache_prefix(root, &layers.region)?;
-        // Rebuild tiles that skipped bounded 1.17 terrain without heightmaps.
-        let key = format!("{prefix}grid12:{display:?}");
+        // Rebuild old colors at every zoom without discarding coordinate checks.
+        let key = format!("{prefix}grid13:{display:?}");
         Ok(Self {
             store: Store::open(db, &layers.region, &prefix, mode)?,
             layers,
