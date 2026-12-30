@@ -194,6 +194,61 @@ fn indexed_eviction_matches_masks_across_gaps_variants_and_extreme_keys() -> Res
 }
 
 #[test]
+fn late_index_error_rolls_back_inverted_clear_and_images() -> Result<()> {
+    use mca_selector::selection::Mask;
+    let temp = tempfile::tempdir()?;
+    let db = temp.path().join("test.sqlite");
+    let (mut cache, key) = opened(&temp.path().join("map"), &db)?;
+    let mut sql = Connection::open(&db)?;
+    let mut inverse = all();
+    let tx = sql.transaction()?;
+    // Fully excluded regions separate pairs of distant targets. Fail on
+    // the last row, after the earlier coordinate deletes have run.
+    for x in -64..=64 {
+        inverse.set_mask(Region(x, 0), Mask::default());
+        for z in [-8000, 0, 8000] {
+            insert(&tx, &key, Region(x, z))?;
+            tx.execute(
+                "INSERT INTO coordinate_checks(world,x,z,token) VALUES(?1,?2,?3,x'01')",
+                params![key, x, z],
+            )?;
+        }
+    }
+    tx.commit()?;
+    sql.execute_batch(
+        "CREATE TRIGGER fail BEFORE DELETE ON coordinate_checks
+        WHEN OLD.x=64 AND OLD.z=8000
+        BEGIN SELECT RAISE(ABORT, 'late failure'); END;",
+    )?;
+    assert!(
+        cache
+            .clear(&inverse)
+            .unwrap_err()
+            .to_string()
+            .contains("late failure")
+    );
+    sql.execute_batch("DROP TRIGGER fail;")?;
+    let check = |removed: bool| -> Result<()> {
+        for table in ["tiles", "previews", "coordinate_checks"] {
+            let mut query = sql.prepare(&format!("SELECT x,z FROM {table} ORDER BY x,z"))?;
+            let rows = query
+                .query_map([], |row| Ok(Region(row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let expected: Vec<_> = (-64..=64)
+                .flat_map(|x| [-8000, 0, 8000].map(|z| Region(x, z)))
+                .filter(|r| !removed || r.1 == 0)
+                .collect();
+            assert_eq!(rows, expected, "{table}");
+        }
+        Ok(())
+    };
+    check(false)?;
+    assert_eq!(cache.clear(&inverse)?, 129 * 4);
+    assert_eq!(cache.clear(&inverse)?, 0);
+    check(true)
+}
+
+#[test]
 fn failed_preview_delete_rolls_back_both_tables() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let db = temp.path().join("test.sqlite");
@@ -279,7 +334,10 @@ fn time_indexed_clear() -> Result<()> {
     use mca_selector::selection::Mask;
     let temp = tempfile::tempdir()?;
     let db = temp.path().join("indexed.sqlite");
-    let (mut cache, key) = opened(&temp.path().join("map"), &db)?;
+    let root = temp.path().join("map");
+    let (mut cache, key) = opened(&root, &db)?;
+    // Unlike tile keys, the coordinate key is independent of display settings.
+    let checks = format!("v4:{}:coordinates1", root.canonicalize()?.display());
     let mut sql = Connection::open(&db)?;
     let tx = sql.transaction()?;
     {
@@ -288,7 +346,7 @@ fn time_indexed_clear() -> Result<()> {
         )?;
         for x in -128..128 {
             for z in -128..128 {
-                add.execute(params![key, x, z])?;
+                add.execute(params![checks, x, z])?;
                 if (-4..4).contains(&x) {
                     insert(&tx, &key, Region(x, z))?;
                 }

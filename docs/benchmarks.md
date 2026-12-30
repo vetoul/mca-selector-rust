@@ -1590,9 +1590,18 @@ Eight pairs of Rust release builds alternated launch order. For a sparse overvie
 
 In a separate temporary SQLite cache with 2,048 detail images and 8,192 previews, clearing a single region with two images fell from 1.109 to 0.127 ms. Each launch used the median of 19 clears after three warmups. Clearing the remaining 2,516 images in that dimension fell from 61.56 to 58.17 ms. Each run verified the other world still had 7,680 entries. These timings use synthetic 8 KiB and 1 KiB payloads.
 
-With a full 65,536-row coordinate index, clearing a one-region view fell from 22.82 to 0.26 ms. Clearing 33 selected regions fell from 30.44 to 1.70 ms. The earlier implementation scanned every stored coordinate above 32 regions. The 32-region case took 1.60 ms before and 1.65 ms after. The median for an inverted selection went from 699 to 633 ms, with more variation between launches. The editor now collects at most 256 keys at once for inverted clears.
+The editor now looks up each display variant before clearing the view. Earlier versions scanned the entire coordinate index above 32 selected regions. Inverted clears still walk the stored keys and keep at most 256 targets in memory at a time.
 
-These are medians from eight alternating launch pairs on Windows against `bc8442b` with the same timing test. Each launch used a fresh SQLite database with 2,048 detail entries, 2,048 previews and small payloads to isolate index traversal. Each view or positive selection used two warmups and nine timed clears. The inverted case ran once per database. The test checks remaining row counts and excludes redrawing.
+| Scope | Before (ms) | Indexed (ms) |
+| --- | ---: | ---: |
+| One visible region | 18.733 | 0.262 |
+| 1 selected region | 0.231 | 0.238 |
+| 32 selected regions | 1.635 | 1.671 |
+| 33 selected regions | 24.869 | 1.640 |
+| 256 selected regions | 65.428 | 43.349 |
+| Inverted selection | 464.789 | 480.651 |
+
+These are medians from eight alternating launch pairs on Windows. Both `bc8442b` and the indexed version at `e10846c` used the same updated timing test. Each process created a fresh SQLite database with 65,536 coordinate rows, 2,048 detail entries and 2,048 previews. The coordinate rows use the same display-independent key as the app. An earlier test used longer display keys for every table. Small payloads isolate index traversal. Each view or positive selection used two warmups and nine timed clears. The inverted case ran once per database and varied between launches. The test checks remaining row counts and excludes redrawing.
 
 ```powershell
 cargo test --release --locked --bin mca-selector time_visible_clear -- --ignored --nocapture
