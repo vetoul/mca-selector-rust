@@ -241,7 +241,7 @@ For height repair, the game places every registered block state at Y=15 in its o
 
 With shading off, the verifier compares each test column with the average visible RGB values from the local client textures. It checks all 32 concrete stair and slab variants and calcite in 26.3 (1,377 pixels), plus 25 new blocks in 26.4 and 26.4.1 (3,492 pixels per version).
 
-A separate comparison renders compact palettes and explicit defaults from Minecraft’s block registry. It covers all 1,286 registered blocks in 26.3 and 1,311 in each newer release. A mixed region puts 1.12 wool, a 26.3 concrete slab and two 26.4.1 chunks side by side. Each color must match the standalone control across four rotations and two physical storage orders.
+A separate comparison renders compact palettes and explicit defaults from Minecraft’s block registry. It covers all 1,286 registered blocks in 26.3 and 1,311 in each newer release. A mixed region puts 1.12.2 light blue and blue wool, a 26.3 concrete slab and two 26.4.1 chunks side by side. Wool metadata 3 and 11 must keep their distinct colors from the game textures. Each color must match its standalone control across five rotations and two physical storage orders.
 
 The test also moves 18 entities two chunks east and three north. It compares importing before and after Minecraft upgrades the entities from DataVersion 3465. Both routes must produce identical typed NBT. Checks cover attachment points, patrol targets, a phantom’s anchor, a vex’s bound position, a turtle’s home, a bee’s hive and flower, an end crystal’s beam and a wandering trader’s destination. A pig carries custom tags with the same names. Its body and sleeping position must move while those tags stay unchanged.
 

@@ -132,8 +132,12 @@ def check_mixed(root, exe):
 
     def chunk(x, version, name):
         if version == 1343:
+            # Java 2.9 assigns both wool dyes the blue texture. Minecraft
+            # 1.12.2 distinguishes light blue (3) from blue (11).
+            dye = {"light_blue_wool": 3, "blue_wool": 11}[name]
+            packed = np.full(2048, dye | (dye << 4), dtype=np.uint8)
             section = n.Compound(Y=n.Byte(0), Blocks=n.ByteArray([35] * 4096),
-                                 Data=n.ByteArray([0x33] * 2048))
+                                 Data=n.ByteArray(packed.view(np.int8)))
             level = n.Compound(xPos=n.Int(x), zPos=n.Int(0), Sections=n.List([section]))
             return n.File(dict(DataVersion=n.Int(version), Level=level))
         states = n.Compound(palette=n.List([n.String("minecraft:" + name)]))
@@ -152,14 +156,20 @@ def check_mixed(root, exe):
         image = render_region(root, exe, label, data)
         return [image.getpixel((x * 16 + 7, 7)) for x, _ in slots]
 
-    cases = [(1343, "wool"), (5023, "blue_concrete_slab"),
-             (5141, "chiseled_soulshale"), (5141, "grass_block")]
-    expected = [render(f"control-{i}", [case])[0] for i, case in enumerate(cases)]
-    assert expected == [(53, 57, 157, 255), (44, 46, 143, 255),
-                        (33, 78, 78, 255), (73, 103, 86, 255)], expected
+    controls = [
+        ((1343, "light_blue_wool"), (58, 175, 217, 255)),
+        ((1343, "blue_wool"), (53, 57, 157, 255)),
+        ((5023, "blue_concrete_slab"), (44, 46, 143, 255)),
+        ((5141, "chiseled_soulshale"), (33, 78, 78, 255)),
+        ((5141, "grass_block"), (73, 103, 86, 255)),
+    ]
+    cases, expected = zip(*controls, strict=True)
+    for i, (case, color) in enumerate(controls):
+        actual = render(f"control-{i}", [case])[0]
+        assert actual == color, (case, actual, color)
     for i in range(len(cases)):
         rotated = cases[i:] + cases[:i]
         for reverse in (False, True):
             pixels = render(f"mixed-{i}-{reverse}", rotated, reverse)
-            assert pixels == expected[i:] + expected[:i], (i, reverse, pixels, expected)
-    print("Matched four standalone map colors in all eight mixed region layouts")
+            assert tuple(pixels) == expected[i:] + expected[:i], (i, reverse, pixels, expected)
+    print(f"Matched {len(cases)} standalone map colors in all {2 * len(cases)} mixed region layouts")
