@@ -510,7 +510,9 @@ pub fn read_selection(
             path.file_name().unwrap_or_default().to_string_lossy()
         )
     })?;
-    if mode == Combine::Replace {
+    // A mode left over from a filter only applies to an existing selection.
+    // Check coordinates, since selected positions can all be outside the world.
+    if selection.is_empty() || mode == Combine::Replace {
         return Ok(Update::LoadedSelection(selection, loaded));
     }
     let merged = selection.combine(loaded, mode);

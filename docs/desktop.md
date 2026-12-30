@@ -16,7 +16,7 @@ The desktop remembers the monitor, normal window size, position and maximized st
 
 If a saved setting fails to load, open **Details** in the status bar to see which setting was affected. Other valid settings still apply. For example, an unreadable timing log won’t reset the map view or saves folder.
 
-You can drag a save folder, `level.dat`, a dimension folder or its `region` directory from Explorer onto the map. Dropping one or more `r.x.z.mca` files from the same `region` directory opens the containing map. With a world open, drop a single CSV onto the map to apply the current [selection mode](#select-and-filter-chunks). Dropping it onto a **Selection** rule in **Edit rules** sets the draft path instead.
+You can drag a save folder, `level.dat`, a dimension folder or its `region` directory from Explorer onto the map. Dropping one or more `r.x.z.mca` files from the same `region` directory opens the containing map. With a world open, drop a single CSV onto the map to load it or [combine it with your selection](#select-and-filter-chunks). Dropping it onto a **Selection** rule in **Edit rules** sets the draft path instead.
 
 To open a world with a saved selection, run this in PowerShell from the extracted folder.
 
@@ -86,7 +86,7 @@ When copying large files such as other dimensions or mod data, the status bar sh
 
 Use **Save CSV** (Ctrl+S) to keep a selection. To update an existing selection on Windows, choose its `.csv` file and confirm **Replace selection CSV?** after checking the path. **Cancel** keeps the previous file and leaves your selection on the map. The editor refuses to replace linked files, read-only files or CSVs it cannot read as selections. The command line still requires a new output path.
 
-The app warns before closing, switching worlds or dimensions, or changing the terrain folder if the selection is unsaved. Choose **Keep open** or **Cancel** to go back and save it. Loading a CSV in **Replace** mode or undoing back to the saved selection clears the warning. Combining selections can change the result. Save again to keep those changes. **F5** keeps your selection and undo history.
+The app warns before closing, switching worlds or dimensions, or changing the terrain folder if the selection is unsaved. Choose **Keep open** or **Cancel** to go back and save it. The warning clears when you open a CSV directly or undo back to the saved selection. Combining selections can change the result. Save again to keep those changes. **F5** keeps your selection and undo history.
 
 ## Keyboard and mouse shortcuts
 
@@ -169,7 +169,9 @@ At very low zoom, a drag can span millions of missing regions. A rectangle that 
 
 **Ctrl+Shift+U** flips all 1,024 positions in each region of a non-inverted selection. This includes empty positions and regions outside the open world. A fully selected region drops out. The status bar counts only generated chunks in this world. Save a CSV to keep the complete set of positions.
 
-Choose a mode before running a filter or loading a CSV. **Replace** starts over with the new results. **Add** includes them in your selection. **Subtract** removes them. **Intersect** keeps only positions in both sets. All four modes preserve inverted selections. Undo reverses a change in one step.
+Choose a mode before running a filter or combining a CSV with an existing selection. **Replace** starts over with the new results. **Add** includes them in your selection. **Subtract** removes them. **Intersect** keeps only positions in both sets. All four modes preserve inverted selections. Undo reverses a change in one step.
+
+If nothing is selected, opening a CSV loads it exactly as saved. This applies to **Load CSV**, Ctrl+I and files dropped on the map. The editor remembers your mode for the next filter or combined import. Inverted selections and selections of empty chunks still count as existing selections when the counter reads zero.
 
 During a long filter search, a lighter **Selection preview** shows the expected result near the center of the map first. Other regions keep their previous highlights. The selection count and undo history update together when the full search succeeds. Press **Esc** to discard the preview.
 

@@ -371,6 +371,36 @@ mod tests {
         });
     }
 
+    #[test]
+    fn csv_modes_require_an_existing_coordinate_selection() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("selection.csv");
+        let progress = Default::default();
+        for text in ["0;0;4;7\n", "inverted\n0;0;4;7\n"] {
+            fs::write(&path, text)?;
+            let expected = Selection::read(text.as_bytes())?;
+            for mode in [Combine::Subtract, Combine::Intersect, Combine::Add] {
+                let empty = Arc::new(Selection::default());
+                let result = jobs::read_selection(&path, mode, empty.clone(), &progress)?;
+                let Update::LoadedSelection(before, loaded) = result else {
+                    panic!("{mode:?} failed to open the first CSV as a saved selection");
+                };
+                assert!(Arc::ptr_eq(&before, &empty));
+                assert_eq!(loaded, expected);
+            }
+        }
+
+        // An inverted selection with no region entries covers every coordinate.
+        fs::write(&path, "0;0;4;7\n")?;
+        let all = Selection::read("inverted\n".as_bytes())?;
+        let result = jobs::read_selection(&path, Combine::Subtract, Arc::new(all), &progress)?;
+        let Update::Selection(_, remaining) = result else {
+            panic!("expected to subtract from the inverted selection");
+        };
+        assert!(remaining.inverted && !remaining.contains(4, 7) && remaining.contains(4, 8));
+        Ok(())
+    }
+
     #[gpui::test]
     fn csv_modes_and_errors_preserve_the_last_saved_snapshot(cx: &mut TestAppContext) {
         let tmp = tempfile::tempdir().unwrap();
@@ -386,6 +416,7 @@ mod tests {
             };
             read(s, Combine::Replace, "0;0;1;2\n");
             assert!(s.selected.contains(1, 2) && !s.unsaved_selection());
+            assert_eq!(s.count, 0); // No terrain, but the CSV still has a selection.
             read(s, Combine::Add, "-1;0;-1;1\n");
             assert!(
                 s.selected.contains(1, 2) && s.selected.contains(-1, 1) && s.unsaved_selection()

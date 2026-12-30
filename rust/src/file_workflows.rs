@@ -64,7 +64,8 @@ fn save_and_reopen_selection_then_export_trim_and_swap() -> Result<()> {
                 }
                 if key == "ctrl-i" {
                     window.dispatch_keystroke(Keystroke::parse("ctrl-l")?, cx);
-                    ensure!(studio.read(cx).count == 0);
+                    ensure!(studio.read(cx).selected.is_empty());
+                    studio.update(cx, |s, _| s.filter.mode = Combine::Subtract);
                 }
                 window.dispatch_keystroke(Keystroke::parse(key)?, cx);
                 let state = studio.read(cx);
@@ -87,6 +88,9 @@ fn save_and_reopen_selection_then_export_trim_and_swap() -> Result<()> {
                 let count = if key == "ctrl-e" { 1 } else { 2 };
                 ensure!(*state.selected == selected && state.count == count, "{key}");
                 ensure!(state.unsaved_selection() == cancel, "{key}");
+                if key == "ctrl-i" {
+                    ensure!(state.filter.mode == Combine::Subtract);
+                }
                 Ok(())
             })??;
             eprintln!("Completed {key} with the expected selection");
