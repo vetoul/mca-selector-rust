@@ -116,6 +116,10 @@ pub(super) enum Tool {
     CreateRoot,
     AskRemoveRoot,
     RemoveRoot,
+    CopyRoot,
+    AskCutRoot,
+    CutRoot,
+    PasteRoot,
     Parent,
     Child,
     Row(usize),
@@ -261,6 +265,7 @@ impl History {
 enum Prompt {
     Discard,
     RemoveRoot,
+    CutRoot,
 }
 
 pub(super) struct Editor {
@@ -328,6 +333,14 @@ impl Editor {
                 .doc
                 .get(self.layer, &self.path)
                 .is_ok_and(|v| matches!(v.as_ref(), Value::Compound(_)))
+    }
+
+    fn removing_root(&self) -> bool {
+        matches!(self.prompt, Some(Prompt::RemoveRoot | Prompt::CutRoot))
+    }
+
+    fn root_selected(&self) -> bool {
+        self.path.is_empty() && self.selected.is_none() && self.doc.has_root(self.layer)
     }
 
     fn require_raw(&self) -> Result<()> {
@@ -411,7 +424,7 @@ impl Editor {
         }
         if !matches!(
             tool,
-            Tool::Copy | Tool::Row(_) | Tool::Mark(..) | Tool::Page(_)
+            Tool::Copy | Tool::CopyRoot | Tool::Row(_) | Tool::Mark(..) | Tool::Page(_)
         ) {
             self.view.invalidate();
         }
@@ -425,22 +438,44 @@ impl Editor {
                 self.path.clear();
                 self.reset();
             }
-            Tool::AskRemoveRoot => {
+            Tool::CopyRoot => {
+                ensure!(self.root_selected(), "Select the root first");
+                self.clipboard = Some(self.doc.copy_root(self.layer)?);
+                return Ok(());
+            }
+            Tool::AskRemoveRoot | Tool::AskCutRoot => {
                 ensure!(
                     self.path.is_empty() && self.doc.has_root(self.layer),
                     "Select the root first"
                 );
-                self.prompt = Some(Prompt::RemoveRoot);
+                self.prompt = Some(if matches!(tool, Tool::AskCutRoot) {
+                    ensure!(self.root_selected(), "Select the root first");
+                    Prompt::CutRoot
+                } else {
+                    Prompt::RemoveRoot
+                });
                 return Ok(());
             }
-            Tool::CreateRoot | Tool::RemoveRoot => {
+            Tool::CreateRoot | Tool::PasteRoot | Tool::RemoveRoot | Tool::CutRoot => {
                 ensure!(self.path.is_empty(), "Select the root first");
                 let before = self.snapshot();
-                if matches!(tool, Tool::CreateRoot) {
-                    self.doc.create_root(self.layer)?;
-                } else {
-                    ensure!(prompt == Some(Prompt::RemoveRoot), "Confirm removal first");
-                    self.doc.remove_root(self.layer)?;
+                match tool {
+                    Tool::CreateRoot => self.doc.create_root(self.layer)?,
+                    Tool::PasteRoot => {
+                        let tag = self.clipboard.as_ref().context("Copy a tag first")?;
+                        self.doc.paste_root(self.layer, tag)?;
+                    }
+                    Tool::CutRoot => {
+                        ensure!(prompt == Some(Prompt::CutRoot), "Confirm removal first");
+                        let tag = self.doc.copy_root(self.layer)?;
+                        self.doc.remove_root(self.layer)?;
+                        self.clipboard = Some(tag);
+                    }
+                    Tool::RemoveRoot => {
+                        ensure!(prompt == Some(Prompt::RemoveRoot), "Confirm removal first");
+                        self.doc.remove_root(self.layer)?;
+                    }
+                    _ => unreachable!(),
                 }
                 self.history.record(before);
                 self.reset();
@@ -758,7 +793,7 @@ impl Studio {
         };
         match tool {
             Tool::Close if state.draft.is_some() => state.cancel_creation(&mut self.tags),
-            Tool::Close if state.prompt == Some(Prompt::RemoveRoot) => {
+            Tool::Close if state.removing_root() => {
                 state.prompt = None;
             }
             Tool::Close => {
@@ -785,7 +820,7 @@ impl Studio {
                     self.status = error_details::job_error(&e);
                 }
                 Ok(()) => {
-                    self.status = if matches!(tool, Tool::Copy) {
+                    self.status = if matches!(tool, Tool::Copy | Tool::CopyRoot) {
                         "Tag copied"
                     } else if state.doc.dirty() {
                         "Changes staged   ·   Save a copy to keep them"
@@ -798,7 +833,7 @@ impl Studio {
         }
     }
     pub(super) fn tag_panel(&self, state: &Editor, cx: &mut Context<Self>) -> AnyElement {
-        let removing = state.prompt == Some(Prompt::RemoveRoot);
+        let removing = state.removing_root();
         let mut tabs = row().child(
             div()
                 .font_weight(FontWeight::SEMIBOLD)
@@ -900,12 +935,14 @@ impl Studio {
             ("No record in this layer", EMPTY_ROOT_HINT)
         };
         let buttons = if removing {
+            let (label, confirm) = if state.prompt == Some(Prompt::CutRoot) {
+                ("Cut root", Tool::CutRoot)
+            } else {
+                ("Remove root", Tool::RemoveRoot)
+            };
             row()
                 .child(button(cx, "Cancel", Action::Tag(Tool::Close), false))
-                .child(
-                    button(cx, "Remove root", Action::Tag(Tool::RemoveRoot), false)
-                        .bg(rgb(0x84353e)),
-                )
+                .child(button(cx, label, Action::Tag(confirm), false).bg(rgb(0x84353e)))
         } else {
             row()
                 .child(button(
@@ -914,6 +951,20 @@ impl Studio {
                     Action::Tag(Tool::CreateRoot),
                     true,
                 ))
+                .when(
+                    state
+                        .clipboard
+                        .as_ref()
+                        .is_some_and(tags::CopiedTag::is_compound),
+                    |d| {
+                        d.child(button(
+                            cx,
+                            "Paste root",
+                            Action::Tag(Tool::PasteRoot),
+                            false,
+                        ))
+                    },
+                )
                 .child(button(cx, "Undo", Action::Tag(Tool::Undo), false))
                 .child(button(cx, "Redo", Action::Tag(Tool::Redo), false))
         };
@@ -1157,6 +1208,10 @@ impl Studio {
                     .when(state.selected.is_some(), |d| {
                         d.child(button(cx, "Copy", Action::Tag(Tool::Copy), false))
                             .child(button(cx, "Cut", Action::Tag(Tool::Cut), false))
+                    })
+                    .when(state.root_selected(), |d| {
+                        d.child(button(cx, "Copy root", Action::Tag(Tool::CopyRoot), false))
+                            .child(button(cx, "Cut root", Action::Tag(Tool::AskCutRoot), false))
                     })
                     .when(state.clipboard.is_some(), |d| {
                         d.child(button(cx, "Paste", Action::Tag(Tool::Paste), false))
@@ -1823,6 +1878,9 @@ mod tests {
                 ui_language::set(index);
                 for (tool, key) in [
                     (Tool::AskRemoveRoot, "Select the root first"),
+                    (Tool::AskCutRoot, "Select the root first"),
+                    (Tool::CopyRoot, "Select the root first"),
+                    (Tool::PasteRoot, "Select the root first"),
                     (Tool::Create, "No new tag"),
                 ] {
                     s.tag_action(tool);
@@ -1846,6 +1904,92 @@ mod tests {
             assert!(editor.doc.has_root("region"));
             assert!(editor.prompt.is_none());
             assert_eq!(editor.history.cursor, 0);
+        });
+    }
+
+    #[gpui::test]
+    fn canceling_a_root_cut_keeps_the_previous_clipboard(cx: &mut TestAppContext) {
+        use super::{Prompt, tr, ui_language};
+        let (_tmp, view, cx) = editor_fixture(cx, "{value:17}");
+        cx.simulate_keystrokes("home ctrl-c");
+        view.update(cx, |s, _| s.tag_action(Tool::Layer("region")));
+        cx.simulate_keystrokes("ctrl-x ctrl-v delete");
+        view.read_with(cx, |s, _| {
+            let e = s.inspector.as_ref().unwrap();
+            assert!(e.prompt == Some(Prompt::CutRoot) && e.doc.has_root("region"));
+            assert_eq!(e.history.cursor, 0);
+        });
+        cx.simulate_keystrokes("escape");
+        view.update(cx, |s, _| {
+            s.tag_action(Tool::CutRoot);
+            assert!(s.error);
+            s.tag_action(Tool::AskCutRoot);
+            s.tag_action(Tool::Layer("poi"));
+            s.tag_action(Tool::Layer("region"));
+            s.tag_action(Tool::CutRoot);
+            assert!(s.error);
+            s.tag_action(Tool::AskRemoveRoot);
+            s.tag_action(Tool::CutRoot);
+            assert!(s.error);
+            s.tag_action(Tool::Layer("poi"));
+        });
+        cx.simulate_keystrokes("ctrl-v");
+        view.read_with(cx, |s, _| {
+            assert!(s.error);
+            assert_eq!(s.status, "Only a compound can become a root");
+            for (index, lang) in crate::language::LANGUAGES.iter().enumerate() {
+                ui_language::set(index);
+                assert_eq!(tr(&s.status) == s.status, index == 0, "{}", lang.code);
+            }
+            ui_language::set(0);
+            let e = s.inspector.as_ref().unwrap();
+            assert!(e.doc.has_root("region") && !e.doc.has_root("poi"));
+            assert_eq!(e.history.cursor, 0);
+        });
+    }
+
+    #[gpui::test]
+    fn root_clipboard_shortcuts_use_one_undo_step_per_change(cx: &mut TestAppContext) {
+        let (_tmp, view, cx) = editor_fixture(cx, "{value:17}");
+        view.update(cx, |s, _| s.tag_action(Tool::Layer("region")));
+        cx.simulate_keystrokes("ctrl-c");
+        view.update(cx, |s, _| s.tag_action(Tool::Layer("poi")));
+        cx.simulate_keystrokes("ctrl-v");
+        view.update(cx, |s, _| {
+            let e = s.inspector.as_ref().unwrap();
+            assert!(!s.error, "{}", s.status);
+            assert_eq!(e.history.cursor, 1);
+            assert_eq!(
+                e.doc.get("poi", &[]).unwrap(),
+                e.doc.get("region", &[]).unwrap()
+            );
+            s.tag_action(Tool::PasteRoot);
+            assert!(s.error);
+        });
+        cx.simulate_keystrokes("ctrl-z");
+        view.read_with(cx, |s, _| {
+            assert!(!s.inspector.as_ref().unwrap().doc.has_root("poi"))
+        });
+        cx.simulate_keystrokes("ctrl-y ctrl-x");
+        view.update(cx, |s, _| {
+            s.tag_action(Tool::CutRoot);
+            assert!(!s.error, "{}", s.status);
+            let e = s.inspector.as_ref().unwrap();
+            assert!(!e.doc.has_root("poi") && e.doc.has_root("region"));
+            assert_eq!(e.history.cursor, 2);
+        });
+        cx.simulate_keystrokes("insert ctrl-z");
+        view.read_with(cx, |s, _| {
+            assert!(!s.inspector.as_ref().unwrap().doc.has_root("poi"))
+        });
+        cx.simulate_keystrokes("ctrl-y");
+        view.read_with(cx, |s, _| {
+            let e = s.inspector.as_ref().unwrap();
+            assert_eq!(e.history.cursor, 3);
+            assert_eq!(
+                e.doc.get("poi", &[]).unwrap(),
+                e.doc.get("region", &[]).unwrap()
+            );
         });
     }
 

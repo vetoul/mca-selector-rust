@@ -75,7 +75,7 @@ impl Editor {
             && self.packing.is_none()
             && self.marked.count <= 1
             && self.doc.has_root(self.layer)
-            && self.prompt != Some(Prompt::RemoveRoot)
+            && !self.removing_root()
     }
 
     pub(in crate::desktop) fn creation_has_value(&self) -> bool {

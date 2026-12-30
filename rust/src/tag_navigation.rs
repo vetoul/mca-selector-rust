@@ -82,14 +82,15 @@ impl Editor {
                 _ => return None,
             });
         }
-        if self.prompt == Some(Prompt::RemoveRoot) {
+        if self.removing_root() {
             return (k.key == "escape").then_some(Action::Tag(Tool::Close));
         }
         if !self.doc.has_root(self.layer)
             && k.key != "escape"
             && !(ctrl && matches!(k.key.as_str(), "z" | "y" | "s"))
         {
-            return None;
+            return ((ctrl && k.key == "v") || k.key == "insert")
+                .then_some(Action::Tag(Tool::PasteRoot));
         }
         let tool = match k.key.as_str() {
             "escape" => Tool::Close,
@@ -106,6 +107,8 @@ impl Editor {
                     .unwrap_or(self.view.first);
                 Tool::Mark(active, Pick::All)
             }
+            "c" if ctrl && self.root_selected() => Tool::CopyRoot,
+            "x" if ctrl && self.root_selected() => Tool::AskCutRoot,
             "c" if ctrl => Tool::Copy,
             "x" if ctrl => Tool::Cut,
             "v" if ctrl => Tool::Paste,

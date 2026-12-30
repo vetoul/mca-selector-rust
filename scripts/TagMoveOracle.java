@@ -10,6 +10,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import javafx.application.Platform;
 import javafx.scene.control.TreeItem;
+import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyEvent;
 import net.querz.nbt.CompoundTag;
 import net.querz.nbt.ListTag;
 import net.querz.nbt.Tag;
@@ -94,6 +96,39 @@ public class TagMoveOracle {
         output.println("list from=" + from + " gap=" + gap + " destination=" + destination);
     }
 
+    private static void press(NBTTreeView view, KeyCode key, boolean shortcut) {
+        view.getOnKeyPressed().handle(new KeyEvent(KeyEvent.KEY_PRESSED, "", "", key,
+                false, shortcut, false, false));
+    }
+
+    private static void verifyRootClipboard() {
+        var view = new NBTTreeView();
+        var root = new CompoundTag();
+        root.putInt("marker", 7);
+        if (view.addItemAtSelected("marker", root.get("marker"), false) || view.getRoot() != null) {
+            throw new AssertionError("scalar accepted as root");
+        }
+        if (!view.addItemAtSelected("box", root, false) || view.getRoot().getValue().getRef() != root) {
+            throw new AssertionError("compound rejected as root");
+        }
+        view.getSelectionModel().select(view.getRoot());
+        press(view, KeyCode.C, true);
+        root.putInt("marker", 44);
+        press(view, KeyCode.DELETE, false);
+        press(view, KeyCode.INSERT, false);
+        var copied = (CompoundTag) view.getRoot().getValue().getRef();
+        if (copied.getInt("marker") != 7) throw new AssertionError("copied record changed");
+        view.getSelectionModel().select(view.getRoot());
+        press(view, KeyCode.X, true);
+        if (view.getRoot() != null) throw new AssertionError("cut left a record");
+        press(view, KeyCode.V, true);
+        var restored = (CompoundTag) view.getRoot().getValue().getRef();
+        if (restored == copied || restored.getInt("marker") != 7) {
+            throw new AssertionError("cut record was not restored");
+        }
+        output.println("Verified Java NBT root copy, cut, Insert and paste");
+    }
+
     public static void main(String[] args) throws Exception {
         var done = new CompletableFuture<Void>();
         Platform.startup(() -> {
@@ -109,6 +144,7 @@ public class TagMoveOracle {
                         {0, 64, 63}, {63, 0, 0}, {0, 1, 0}, {1, 1, 1}}) {
                     verifyList(move[0], move[1], move[2]);
                 }
+                verifyRootClipboard();
                 Platform.runLater(() -> done.complete(null));
             } catch (Throwable error) {
                 done.completeExceptionally(error);

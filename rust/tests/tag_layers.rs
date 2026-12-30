@@ -39,6 +39,75 @@ fn record(root: &Path, layer: &str, slot: usize) -> Result<(u32, Vec<u8>)> {
 }
 
 #[test]
+fn root_clipboard_preserves_named_records_and_nested_empty_list_types() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let src = temp.path().join("source");
+    let out = temp.path().join("edited");
+    // A named compound R with box.list (an empty list of Int) and k = 7.
+    let list = b"\x09\0\x04list\x03\0\0\0\0\0";
+    let raw = [
+        b"\x0a\0\x01R\x0a\0\x03box".as_slice(),
+        list,
+        b"\x03\0\x01k\0\0\0\x07\0",
+    ]
+    .concat();
+    fs::create_dir_all(src.join("region"))?;
+    let mut writer = Writer::create(&src.join("region/r.0.0.mca"))?;
+    writer.push(0, 707, &encode_as(&raw, 4)?)?;
+    writer.finish()?;
+    for layer in ["poi", "entities"] {
+        seed(&src, layer, &[1], 4000)?;
+    }
+    let snapshot = |layer: &str| fs::read(src.join(layer).join("r.0.0.mca")).unwrap();
+    let layers = ["region", "poi", "entities"];
+    let before = layers.map(snapshot);
+    let world = World::open(&src)?;
+    let selected = select(0, 0);
+    let mut doc = Document::open(&world, &selected)?;
+    let root = doc.copy_root("region")?;
+    let nested = doc.copy_tag("region", &["box".into()])?;
+    let scalar = doc.copy_tag("region", &["k".into()])?;
+    assert!(root.is_compound() && nested.is_compound() && !scalar.is_compound());
+    assert!(doc.copy_root("poi").is_err());
+    assert!(doc.paste_root("poi", &scalar).is_err());
+    assert!(doc.paste_root("region", &nested).is_err());
+    assert!(doc.paste_root("other", &root).is_err());
+    assert!(!doc.has_root("poi") && !doc.dirty());
+    doc.remove_root("region")?;
+    doc.paste_root("region", &root)?;
+    assert!(!doc.dirty());
+    assert_eq!(doc.edit_bytes(), 0);
+    doc.change("region", &["k".into()], Mutation::Set("44"))?;
+    doc.paste_root("entities", &root)?;
+    doc.paste_root("poi", &nested)?;
+    assert_eq!(doc.layers().collect::<Vec<_>>(), layers);
+    apply(&world, &selected, Edit::Tags(&doc), &out)?;
+    assert_eq!(layers.map(snapshot), before);
+    let decode = |layer: &str| -> Result<Vec<u8>> {
+        let mut data = Vec::new();
+        Reader::open(&out.join(layer), Region(0, 0))?.decode(0, &mut Vec::new(), &mut data)?;
+        assert_eq!(record(&src, layer, 1)?, record(&out, layer, 1)?);
+        Ok(data)
+    };
+    assert_eq!(decode("entities")?, raw);
+    assert_eq!(decode("poi")?, [b"\x0a\0\0".as_slice(), list].concat());
+    let mut saved = Document::open(&World::open(&out)?, &selected)?;
+    assert_eq!(*saved.get("region", &["k".into()])?, nbt!(44));
+    for key in ["Unknown", "Unknown1"] {
+        saved.paste_tag("region", &[], None, &root)?;
+        assert_eq!(*saved.get("region", &[key.into(), "k".into()])?, nbt!(7));
+        let path = [key.into(), "box".into(), "list".into()];
+        assert!(
+            saved
+                .change("region", &path, Mutation::Insert("", "1L"))
+                .is_err()
+        );
+        saved.change("region", &path, Mutation::Insert("", "1"))?;
+    }
+    Ok(())
+}
+
+#[test]
 fn edit_three_roots_together_and_preserve_neighbor_records() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let src = temp.path().join("source");

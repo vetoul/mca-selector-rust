@@ -407,6 +407,10 @@ Use **Ctrl+F** in a compound to find a name in that compound. Press **Enter** to
 
 Select a row and use **Ctrl+C** to copy the whole tag or **Ctrl+X** to cut it. **Delete** removes a row. Use **Ctrl+V** or **Insert** to paste into a selected compound or list. With a scalar selected, paste adds a sibling, immediately after the row for lists and arrays. With no selection, paste adds to the open container. Open an array first to paste one matching value. Use **Raw** to work with whole words in packed arrays.
 
+In builds after v0.1.0, click the current layer tab to return to its root with no row selected. Use **Copy root** (**Ctrl+C**) or **Cut root** (**Ctrl+X**) to take the whole record. Confirm the cut or press **Esc** to keep both the record and your previous clipboard.
+
+On a tab with no record, **Paste root** (**Ctrl+V** or **Insert**) creates one from a copied root or compound. A whole record keeps its original root name. A nested compound becomes an unnamed root. Check that the tags make sense for the destination layer. The editor does no terrain, entity or POI conversion. On a tab that already has a record, pasting at the top level adds a child. **Ctrl+Z** undoes each cut or paste in one step.
+
 The tag clipboard stays inside the open editor and works across terrain, POI and entity tabs. It clears when you leave the editor. In a text field, shortcuts use the system clipboard as usual. Duplicate names get the first available number, such as `Items1`. An unnamed list or array item pasted into a compound gets the name `Unknown`. Lists with a declared type reject other types even when empty.
 
 You can change several numeric array entries at once.

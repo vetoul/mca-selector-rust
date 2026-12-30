@@ -63,6 +63,15 @@ fn history_bytes(mut bytes: Vec<u8>) -> Arc<Vec<u8>> {
 }
 
 impl Layer {
+    fn empty(name: &'static str) -> Result<Self> {
+        let value = Value::Compound(Default::default());
+        Ok(Self {
+            name,
+            bytes: history_bytes(fastnbt::to_bytes(&value)?),
+            value: Arc::new(value),
+        })
+    }
+
     fn bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -582,17 +591,20 @@ impl Document {
     /// Add an empty compound in this slot only. Do not infer a Minecraft
     /// version or populate schema-dependent fields on the user's behalf.
     pub fn create_root(&mut self, name: &str) -> Result<()> {
+        self.insert_root(name, Layer::empty)
+    }
+
+    fn insert_root(
+        &mut self,
+        name: &str,
+        build: impl FnOnce(&'static str) -> Result<Layer>,
+    ) -> Result<()> {
         let index = LAYERS
             .iter()
             .position(|&layer| layer == name)
             .context("unknown layer")?;
         ensure!(!self.has_root(name), "layer already exists");
-        let value = Value::Compound(Default::default());
-        let layer = Layer {
-            name: LAYERS[index],
-            bytes: history_bytes(fastnbt::to_bytes(&value)?),
-            value: Arc::new(value),
-        };
+        let layer = build(LAYERS[index])?;
         let at = self
             .layers()
             .filter(|n| LAYERS[..index].contains(n))

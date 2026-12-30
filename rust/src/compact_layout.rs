@@ -349,6 +349,10 @@ fn tag_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathBuf>
             });
             ensure!(!studio.read(cx).inspector.as_ref().unwrap().dirty());
             for (name, tool) in [
+                ("copy-root", Tool::Layer("region")),
+                ("cut-root", Tool::AskCutRoot),
+                ("paste-root", Tool::CutRoot),
+                ("restored", Tool::PasteRoot),
                 ("absent", Tool::Layer("poi")),
                 ("created", Tool::CreateRoot),
                 ("confirm", Tool::AskRemoveRoot),
@@ -358,7 +362,10 @@ fn tag_views(cx: &mut AsyncApp, handle: AnyWindowHandle, output: Option<PathBuf>
                 window.draw(cx).clear(cx);
                 let state = studio.read(cx);
                 ensure!(!state.error, "{}: {}", lang.code, state.status);
-                ensure!(state.inspector.as_ref().unwrap().dirty() == (name != "absent"));
+                ensure!(
+                    state.inspector.as_ref().unwrap().dirty()
+                        == matches!(name, "paste-root" | "created" | "confirm")
+                );
                 let frame = window.render_to_image()?;
                 if let Some(dir) = &output {
                     frame.save(dir.join(format!("{name}-{}.png", lang.code)))?;
