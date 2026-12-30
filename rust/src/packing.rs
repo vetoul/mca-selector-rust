@@ -36,13 +36,24 @@ impl Packing {
 
     fn address(self, words: &[i64], index: usize) -> Result<(usize, usize)> {
         ensure!(index < self.count(words), "Field index out of bounds");
-        Ok(if self.overlap {
-            let bit = self.bits * index;
-            (bit / 64, bit % 64)
+        let bit = self.start_bit(index);
+        Ok((bit / 64, bit % 64))
+    }
+
+    fn start_bit(self, index: usize) -> usize {
+        if self.overlap {
+            self.bits * index
         } else {
             let per_word = 64 / self.bits;
-            (index / per_word, index % per_word * self.bits)
-        })
+            index / per_word * 64 + index % per_word * self.bits
+        }
+    }
+
+    /// Words touched by a nonempty range of already validated fields.
+    /// The last field can straddle the end of its starting word.
+    pub(crate) fn word_range(self, indices: std::ops::Range<usize>) -> std::ops::Range<usize> {
+        let end = self.start_bit(indices.end - 1) + self.bits;
+        self.start_bit(indices.start) / 64..end.div_ceil(64)
     }
 
     /// Absolute bit positions in the original array, starting at the low

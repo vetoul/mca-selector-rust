@@ -49,16 +49,20 @@ impl Document {
                     })
                 });
             }
-            _ => {}
-        }
-        let mut edited = source.into_owned();
-        match &mut edited {
-            Value::ByteArray(items) => reorder(items, from, index)?,
-            Value::IntArray(items) => reorder(items, from, index)?,
-            Value::LongArray(items) => reorder(items, from, index)?,
+            Value::ByteArray(_) | Value::IntArray(_) | Value::LongArray(_) => {}
             _ => bail!(TagMoveError::Destination),
         }
-        self.commit_array(layer, path, edited)
+        let end = from
+            .max(index)
+            .checked_add(1)
+            .context("Index out of range")?;
+        let moved = from.min(index)..end;
+        self.patch_array(layer, path, std::iter::once(moved), |array| match array {
+            Value::ByteArray(items) => reorder(items, from, index),
+            Value::IntArray(items) => reorder(items, from, index),
+            Value::LongArray(items) => reorder(items, from, index),
+            _ => bail!(TagMoveError::Destination),
+        })
     }
 
     /// Move into a sibling container or the parent. Return the container's

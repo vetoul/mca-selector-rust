@@ -1109,19 +1109,39 @@ fn benchmark_packed_array_edits() -> Result<()> {
     Ok(())
 }
 
+// Construct typed arrays directly. Serializing the 4 MiB byte buffer through
+// nbt! creates millions of temporary Value::Byte entries during setup, which
+// obscures the peak memory cost of the edits and saved-copy checks.
+fn large_record(
+    words: Vec<i64>,
+    mut section: std::collections::HashMap<String, fastnbt::Value>,
+) -> fastnbt::Value {
+    use fastnbt::{ByteArray, LongArray, Value};
+    section.insert("data".into(), Value::LongArray(LongArray::new(words)));
+    Value::Compound(std::collections::HashMap::from([
+        (
+            "extra".into(),
+            Value::ByteArray(ByteArray::new(vec![19; 4 << 20])),
+        ),
+        (
+            "sections".into(),
+            Value::List(vec![Value::Compound(section)]),
+        ),
+    ]))
+}
+
 #[test]
 #[ignore = "compare scalar edits and insertions in a generated 5 MiB record"]
 fn benchmark_scalar_patch() -> Result<()> {
-    use fastnbt::{ByteArray, LongArray};
     use std::time::Instant;
     let temp = tempfile::tempdir()?;
     let src = temp.path().join("source");
     fs::create_dir_all(src.join("region"))?;
     let mut writer = Writer::create(&src.join("region/r.0.0.mca"))?;
-    let record = nbt!({
-        "extra": ByteArray::new(vec![19; 4 << 20]),
-        "sections":[{"n":1i64,"label":"hi","data":LongArray::new(vec![0; 1 << 17])}]
-    });
+    let record = large_record(
+        vec![0; 1 << 17],
+        std::collections::HashMap::from([("n".into(), nbt!(1i64)), ("label".into(), nbt!("hi"))]),
+    );
     writer.push(0, 900, &encode_as(&fastnbt::to_bytes(&record)?, 2)?)?;
     writer.finish()?;
     let world = World::open(&src)?;
@@ -1184,19 +1204,15 @@ fn benchmark_scalar_patch() -> Result<()> {
 }
 
 #[test]
-#[ignore = "compare one field edit with a full rebuild of a five MiB generated record"]
+#[ignore = "compare Set and Fill for one word of a five MiB generated record"]
 fn benchmark_large_array_patch() -> Result<()> {
-    use fastnbt::{ByteArray, LongArray};
     use mca_selector::tags::ArrayFill;
     use std::time::Instant;
     let temp = tempfile::tempdir()?;
     let src = temp.path().join("source");
     fs::create_dir_all(src.join("region"))?;
     let mut writer = Writer::create(&src.join("region/r.0.0.mca"))?;
-    let record = nbt!({
-        "extra": ByteArray::new(vec![19; 4 << 20]),
-        "sections":[{"data":LongArray::new(vec![0; 1 << 17])}]
-    });
+    let record = large_record(vec![0; 1 << 17], Default::default());
     writer.push(0, 900, &encode_as(&fastnbt::to_bytes(&record)?, 2)?)?;
     writer.finish()?;
     let world = World::open(&src)?;
@@ -1236,7 +1252,7 @@ fn benchmark_large_array_patch() -> Result<()> {
             }
         }
     }
-    for (label, mut samples) in ["rebuild", "fill"].into_iter().zip(times) {
+    for (label, mut samples) in ["set", "fill"].into_iter().zip(times) {
         samples.sort_unstable();
         println!(
             "{label} median {:?} (range {:?} to {:?})",
@@ -1251,7 +1267,7 @@ fn benchmark_large_array_patch() -> Result<()> {
 #[test]
 #[ignore = "compare numeric array moves in a five MiB generated record"]
 fn benchmark_array_moves() -> Result<()> {
-    use fastnbt::{ByteArray, LongArray};
+    use fastnbt::LongArray;
     use std::time::Instant;
     let temp = tempfile::tempdir()?;
     let src = temp.path().join("source");
@@ -1259,10 +1275,7 @@ fn benchmark_array_moves() -> Result<()> {
     let file = src.join("region/r.0.0.mca");
     let mut writer = Writer::create(&file)?;
     let words: Vec<i64> = (0..1 << 17).map(|n| (n % 251) - 111).collect();
-    let record = nbt!({
-        "extra": ByteArray::new(vec![19; 4 << 20]),
-        "sections":[{"data":LongArray::new(words.clone())}]
-    });
+    let record = large_record(words.clone(), Default::default());
     writer.push(0, 900, &encode_as(&fastnbt::to_bytes(&record)?, 2)?)?;
     writer.finish()?;
     let original = fs::read(&file)?;
@@ -1314,6 +1327,68 @@ fn benchmark_array_moves() -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[test]
+fn sparse_packed_edits_match_independent_bits_after_saving() -> Result<()> {
+    use mca_selector::tags::ArrayFill;
+    // Independent of Packing's address and masks. Store one array per
+    // width and layout, then check all payloads in one saved revision.
+    let mut raw = b"\x0a\0\x01R\x09\0\x01a\x0c\0\0\0\x80".to_vec();
+    let initial = [0x95d0_410f_1f85_b8d3u64; 13];
+    let mut expected = raw.clone();
+    let mut cases = Vec::new();
+    for overlap in [false, true] {
+        for width in 1..=64 {
+            let count = if overlap {
+                64 * initial.len() / width
+            } else {
+                (64 / width) * initial.len()
+            };
+            let ranges = [0..1, 2..5, count / 2..count / 2 + 1, count - 2..count];
+            let number = 0xa52f_36c0_17d4_8b5du64 >> (64 - width);
+            let mut changed = initial;
+            let mut bit = 0;
+            for field in 0..count {
+                if !overlap && bit % 64 + width > 64 {
+                    bit += 64 - bit % 64;
+                }
+                if ranges.iter().any(|r| r.contains(&field)) {
+                    for offset in 0..width {
+                        let target = bit + offset;
+                        let mask = 1 << (target % 64);
+                        let word = &mut changed[target / 64];
+                        *word = (*word & !mask) | (((number >> offset) & 1) << (target % 64));
+                    }
+                }
+                bit += width;
+            }
+            for (record, words) in [(&mut raw, initial), (&mut expected, changed)] {
+                record.extend_from_slice(&(words.len() as i32).to_be_bytes());
+                record.extend(words.into_iter().flat_map(u64::to_be_bytes));
+            }
+            cases.push((Packing::new(width, overlap)?, ranges, number));
+        }
+    }
+    raw.push(0);
+    expected.push(0);
+    check_raw_edit(&raw, &expected, |doc| {
+        let original = doc.clone();
+        for (i, (layout, ranges, value)) in cases.into_iter().enumerate() {
+            let path = ["a".into(), i.to_string()];
+            doc.fill_array("region", &path, &ranges, ArrayFill::Packed(layout, value))?;
+        }
+        assert!(!original.dirty());
+        assert_eq!(
+            *original.get("region", &[])?,
+            fastnbt::from_bytes::<fastnbt::Value>(&raw)?
+        );
+        assert_eq!(
+            *doc.get("region", &[])?,
+            fastnbt::from_bytes::<fastnbt::Value>(&expected)?
+        );
+        Ok(())
+    })
 }
 
 #[test]

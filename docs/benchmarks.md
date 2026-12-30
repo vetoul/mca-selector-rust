@@ -32,6 +32,21 @@ python scripts/verify_scale_benchmark.py OUTPUT_DIRECTORY
 
 The [import test](https://github.com/vetoul/mca-selector-rust/blob/c130ff15acc4ace7f9af5c282560d625e16c12e1/scripts/benchmark_positions.py) moved 1,024 generated chunks containing 8,192 entities and 1,024 gateways one region east and one north. It checked timestamps and typed NBT outside the timed interval. Six timed runs per program used all launch orders with a previous Rust build. Java used a 1 GiB heap limit. Each run used a fresh destination.
 
+## Editing numeric arrays
+
+Changing an array element used to decode the whole NBT record again. The editor now copies the decoded tree once, writes just the affected words and checks the entire array against the encoded bytes. In [ten alternating pairs](testing.md#desktop-workflows) on Windows, the updated Rust build took less time in every pair for each operation below. Both builds used the same test source with the desktop feature disabled.
+
+| In-memory operation | [Previous Rust](https://github.com/vetoul/mca-selector-rust/commit/2601077c8647c2a8a3f4195f026e003a13a5a8c2) | Updated Rust |
+| --- | ---: | ---: |
+| Set one long by path | 4.41 ms | 1.69 ms |
+| Fill one row in the array editor | 3.03 ms | 1.69 ms |
+| Drag row 17 to the end | 3.17 ms | 1.79 ms |
+| Swap two neighboring rows | 3.18 ms | 1.71 ms |
+| Edit 1,024 packed fields individually | 2.08 ms | 0.86 ms |
+| Edit the same fields in one batch | 2.95 µs | 1.70 µs |
+
+The first four rows use a 131,072-word array in a generated 5 MiB record. Each launch times 16 pairs after warmup. The packed tests use two ranges of 512 five-bit fields in a 256-word array and 12 pairs per launch. Timings exclude drawing, fixture setup and verification of the saved copies. Peak working set includes setup, editing and verification. The medians show no consistent memory change. Set and fill went from 58.51 to 58.22 MiB, moves from 50.48 to 50.60 MiB and packed edits from 6.68 to 6.70 MiB.
+
 ## Player locations and beds
 
 The [player benchmark](testing.md#filters-and-versioned-data) selects the union of player locations and personal spawn points on four generated 1.12.2 regions. Each run reads the same gzip files. Both Rust builds read the two positions together. The updated reader processes up to four groups of 32 files concurrently and reuses a gzip decoder within each group. Longer records still use the streaming decoder.

@@ -190,6 +190,12 @@ pub fn length(v: &Value) -> Option<usize> {
     match v {
         Value::Compound(c) => Some(c.len()),
         Value::List(l) => Some(l.len()),
+        _ => array_len(v),
+    }
+}
+
+fn array_len(v: &Value) -> Option<usize> {
+    match v {
         Value::IntArray(a) => Some(a.len()),
         Value::LongArray(a) => Some(a.len()),
         Value::ByteArray(a) => Some(a.len()),
@@ -643,16 +649,24 @@ impl Document {
         child(parent, key)
     }
     pub fn change(&mut self, layer: &str, path: &[String], mutation: Mutation<'_>) -> Result<()> {
-        if matches!(mutation, Mutation::Shift(_))
+        if matches!(mutation, Mutation::Shift(_) | Mutation::Set(_))
             && let Some((key, parent)) = path.split_last()
+            && let Some(len) = array_len(self.get(layer, parent)?.as_ref())
         {
-            let source = self.get(layer, parent)?;
-            if matches!(
-                source.as_ref(),
-                Value::ByteArray(_) | Value::IntArray(_) | Value::LongArray(_)
-            ) {
-                let edited = updated_array(&source, key, mutation)?;
-                return self.commit_array(layer, parent, edited);
+            let i = at(key, len)?;
+            match mutation {
+                Mutation::Set(text) => {
+                    return self.fill_array(
+                        layer,
+                        parent,
+                        std::slice::from_ref(&(i..i + 1)),
+                        ArrayFill::Raw(text),
+                    );
+                }
+                Mutation::Shift(by) => {
+                    return self.swap_array(layer, parent, i, shifted(i, by, len)?);
+                }
+                _ => unreachable!(),
             }
         }
         self.modify(layer, |root| update(root, path, mutation))
