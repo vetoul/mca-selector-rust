@@ -32,7 +32,7 @@ We used the following format references for pre-1.13 block entities. The editor 
 
 ## conic-worldmap
 
-[Broken-Deer's conic-worldmap](https://github.com/conic-apps/conic-worldmap) supplies the rendering core and mappings. Our [fork](https://github.com/vetoul/conic-worldmap/tree/b350e1e6de61978637a350002d97cbe55b99bbea) adds support for the editor’s map views and several world formats. For 1.17 chunks with missing biome data, it checks the section count and surface heights to locate shifted terrain.
+[Broken-Deer's conic-worldmap](https://github.com/conic-apps/conic-worldmap) supplies the rendering core and mappings. Our [fork](https://github.com/vetoul/conic-worldmap/tree/3ec1bd85fedd4f7a1469e601317ae8c54e28f8f8) adds support for the editor’s map views and several world formats. For 1.17 chunks, it uses the terrain bounds or saved surface heights to locate shifted terrain, including chunks without biome data.
 
 * The renderer streams terrain in file order, reads only the NBT fields it needs and reports errors per chunk. It [borrows NBT text and packed arrays](https://github.com/vetoul/conic-worldmap/commit/0ac241f4c21f252dcd974b00f281b357ebc0c1be), handles uniform sections and [skips transparent roofs and reuses biome colors](https://github.com/vetoul/conic-worldmap/commit/da9c7d2d68eb603f4c026ebb3b1703d22b8c58d0) when drawing the map.
 * The renderer [blends water while reading each column](https://github.com/vetoul/conic-worldmap/commit/33e5c04029191256f15506a84e1f8e86e608ec9d) and [shades each row in place](https://github.com/vetoul/conic-worldmap/commit/57adf1763e3be713579f112365867ca7717e1341). Each zoom level uses its own neighboring heights. The renderer combines slope and altitude before rounding the color adjustment.

@@ -207,8 +207,8 @@ impl Tiles {
         mode: OpenMode,
     ) -> Result<Self> {
         let prefix = cache_prefix(root, &layers.region)?;
-        // grid11 invalidates clipped 1.17 layers on worlds without biome grids.
-        let key = format!("{prefix}grid11:{display:?}");
+        // Rebuild tiles that skipped bounded 1.17 terrain without heightmaps.
+        let key = format!("{prefix}grid12:{display:?}");
         Ok(Self {
             store: Store::open(db, &layers.region, &prefix, mode)?,
             layers,

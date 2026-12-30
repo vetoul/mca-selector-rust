@@ -345,8 +345,17 @@ fn grid_origin(tags: &Tags, layers: usize, version: i64) -> Result<(i32, bool)> 
 
     let terrain = sections(tags)?;
     let heights = terrain.iter().map(|(y, _)| *y);
-    let fallback = match GridOrigin::for_sections(layers, i32::try_from(version)?, heights) {
-        GridOrigin::Fixed(y) => return Ok((y, false)),
+    let version = i32::try_from(version)?;
+    let fallback = match GridOrigin::for_sections(layers, version, heights) {
+        GridOrigin::Fixed(y) => {
+            // Exact endpoints can pin a custom origin without WORLD_SURFACE.
+            // A cut may remove either one, so preserve the origin on write.
+            let custom = GridOrigin::standard_base(layers, version) != Some(y);
+            if custom {
+                check_rows(tags, layers)?;
+            }
+            return Ok((y, custom));
+        }
         GridOrigin::FromSurface { fallback } => fallback,
     };
     // A sparse grid may fit the conventional range even if its origin
@@ -387,10 +396,18 @@ fn grid_origin(tags: &Tags, layers: usize, version: i64) -> Result<(i32, bool)> 
             .all(|(y, _)| (min..min + layers as i32).contains(y)),
         BiomeGridError::TerrainOutsideGrid
     );
-    if let Some(Value::List(rows)) = tags.get("PostProcessing") {
-        ensure!(rows.len() == layers, BiomeGridError::RowCount);
-    }
+    check_rows(tags, layers)?;
     Ok((min, true))
+}
+
+fn check_rows(tags: &Tags, layers: usize) -> Result<()> {
+    if let Some(rows) = tags.get("PostProcessing") {
+        ensure!(
+            matches!(rows, Value::List(rows) if rows.len() == layers),
+            BiomeGridError::RowCount
+        );
+    }
+    Ok(())
 }
 
 pub(crate) fn light_marker(tags: &Tags) -> bool {
@@ -418,6 +435,16 @@ pub(crate) fn processing_layers(tags: &Tags, version: i64) -> Result<Option<usiz
 }
 
 impl Span {
+    // sections() sorts terrain from top to bottom and excludes light markers.
+    fn keeps_bounds(self, terrain: &[(i32, States<'_>)]) -> bool {
+        self.layers.is_some_and(|layers| {
+            terrain.last().is_some_and(|(y, _)| *y == self.min)
+                && terrain
+                    .first()
+                    .is_some_and(|(y, _)| *y == self.min + layers as i32 - 1)
+        })
+    }
+
     pub fn biome_layers(self) -> Option<usize> {
         self.layers.filter(|_| self.has_grid)
     }
@@ -608,6 +635,11 @@ fn rebuild(tags: &mut Tags, span: Span, explicit: bool) -> Result<bool> {
             matches!(tags.get("Heightmaps"), None | Some(Value::Compound(_))),
             "invalid Heightmaps"
         );
+        // Unfinished terrain has no runtime heightmaps to carry the origin.
+        ensure!(
+            !span.inferred || span.keeps_bounds(&sections(tags)?),
+            BiomeGridError::LastSurface
+        );
         return Ok(false);
     }
     // Before 18w19a both numeric terrain and early palettes used one array.
@@ -705,7 +737,7 @@ fn rebuild(tags: &mut Tags, span: Span, explicit: bool) -> Result<bool> {
     }
     let maps = scan::<5, _>(&sections, enabled, |state| classify(state, column))?;
     ensure!(
-        !span.inferred || maps[0].iter().any(Option::is_some),
+        !span.inferred || maps[0].iter().any(Option::is_some) || span.keeps_bounds(&sections),
         BiomeGridError::LastSurface
     );
     let mut changed = false;
@@ -863,6 +895,80 @@ mod tests {
         let span = Span::read(&chunk)?;
         assert_eq!(span.min, 4);
         assert!(!span.inferred);
+        Ok(())
+    }
+
+    #[test]
+    fn bounded_custom_grid_survives_removing_either_endpoint() -> Result<()> {
+        for (low, high, width) in [(-8i8, 31i8, 10), (-4, 11, 9), (4, 19, 9)] {
+            let layers = (high - low + 1) as usize;
+            for keep in [low, high] {
+                let root = nbt!({"DataVersion":2730,"Level":{
+                    "Biomes":fastnbt::IntArray::new(vec![1;layers * 64]),
+                    "Sections":[
+                        {"Y":high,"Palette":[{"Name":"minecraft:stone"}]},
+                        {"Y":low,"Palette":[{"Name":"minecraft:stone"}]},
+                        {"Y":high + 1,"BlockLight":fastnbt::ByteArray::new(vec![0;2048])}
+                    ]
+                }});
+                let span = Span::read(&root)?;
+                assert_eq!(span.min, i32::from(low));
+                let Some(Value::Compound(mut tags)) = get(&root, "Level").cloned() else {
+                    unreachable!()
+                };
+                tags.insert(
+                    "Sections".into(),
+                    nbt!([
+                        {"Y":keep,"Palette":[{"Name":"minecraft:stone"}]}
+                    ]),
+                );
+                span.refresh(&mut tags)?;
+                let expected = pack(&[(keep - low + 1) as u16 * 16; 256], width, true);
+                assert_eq!(
+                    get(&tags["Heightmaps"], "WORLD_SURFACE"),
+                    Some(&Value::LongArray(expected))
+                );
+                assert_eq!(grid_origin(&tags, layers, 2730)?.0, i32::from(low));
+                assert!(!tags.contains_key("yPos"));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn bounded_grid_checks_row_counts_and_does_not_invent_live_maps() -> Result<()> {
+        let root = nbt!({"DataVersion":2730,"Level":{
+            "Status":"surface","Biomes":fastnbt::IntArray::new(vec![1;1024]),
+            "Sections":[
+                {"Y":-4i8,"Palette":[{"Name":"minecraft:stone"}]},
+                {"Y":11i8,"Palette":[{"Name":"minecraft:stone"}]}
+            ]
+        }});
+        let span = Span::read(&root)?;
+        let Some(Value::Compound(mut tags)) = get(&root, "Level").cloned() else {
+            unreachable!()
+        };
+        span.refresh(&mut tags)?;
+        assert!(!tags.contains_key("Heightmaps"));
+        tags.insert("PostProcessing".into(), Value::List(vec![nbt!([]); 15]));
+        assert_eq!(
+            grid_origin(&tags, 16, 2730)
+                .unwrap_err()
+                .downcast::<BiomeGridError>()?,
+            BiomeGridError::RowCount
+        );
+        tags.remove("PostProcessing");
+        let Some(Value::List(rows)) = tags.get_mut("Sections") else {
+            unreachable!()
+        };
+        rows.pop();
+        assert_eq!(
+            span.refresh(&mut tags)
+                .unwrap_err()
+                .downcast::<BiomeGridError>()?,
+            BiomeGridError::LastSurface
+        );
+        assert!(!tags.contains_key("Heightmaps"));
         Ok(())
     }
 

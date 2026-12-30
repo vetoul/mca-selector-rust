@@ -232,6 +232,68 @@ def shifted_grid(raw):
     return chunk
 
 
+def check_bounded_grid(src, raw, x, z, scope, rust):
+    """Both ends of a custom dimension are known, even without WORLD_SURFACE."""
+    original = nbt.File.parse(io.BytesIO(raw))["Level"]
+    for layers in (16, 40):
+        for biomes in (True, False):
+            root = src.parent / f"bounded-{layers}-{biomes}"
+            source = root / "input"
+            (source / REGION).parent.mkdir(parents=True)
+            chunk = shifted_grid(raw) if layers == 16 else nbt.File.parse(io.BytesIO(raw))
+            level = chunk["Level"]
+            top = layers - 9
+            assert max(s["Y"] for s in level["Sections"]) < top
+            level["Sections"].append(nbt.Compound({
+                "Y": nbt.Byte(top),
+                "Palette": nbt.List[nbt.Compound]([nbt.Compound({"Name": nbt.String("minecraft:stone")})]),
+                "BlockStates": nbt.LongArray(np.zeros(256, np.int64)),
+            }))
+            level.pop("Heightmaps")
+            if not biomes:
+                del level["Biomes"]
+            buf = io.BytesIO()
+            chunk.write(buf)
+            before = fixture(buf.getvalue(), x, z)
+            (source / REGION).write_bytes(before)
+            fixed = root / "repaired"
+            run(*rust, "-m", "change", "-w", source, "-o", fixed, "--fields", "FixHeightmaps=true")
+            (idx, stamp, record), = records(fixed / REGION)
+            assert idx == x + z * 32 and int.from_bytes(stamp, "big") == 1700000000
+            rebuilt = parse(record)
+            maps = rebuilt["Level"].pop("Heightmaps")
+            assert canonical(rebuilt) == canonical(chunk)
+            assert maps.keys() == original["Heightmaps"].keys()
+            bits = 9 if layers == 16 else 10
+            per = 64 // bits
+            expected = [0] * ((256 + per - 1) // per)
+            for i in range(256):
+                expected[i // per] |= (16 * layers) << (bits * (i % per))
+            for name, values in maps.items():
+                assert list(values) == expected, (layers, biomes, name)
+
+            for height in (-128, 16 * (top + 1) - 1):
+                direct = render(rust, f"direct-{height}", source, scope, layer=height)
+                restored = render(rust, f"fixed-{height}", fixed, scope, layer=height)
+                assert np.all(direct[..., 3] == 255) and np.array_equal(direct, restored)
+            # Clearing the upper bound must leave the remaining sparse
+            # terrain locatable at the original height, even on a second edit.
+            trimmed = root / "trimmed"
+            run(*rust, "-m", "change", "-w", source, "-o", trimmed, "--fields", f"DeleteSections={top}")
+            (_, _, payload), = records(trimmed / REGION)
+            result = parse(payload)["Level"]
+            old = shifted_grid(raw)["Level"] if layers == 16 else original
+            assert canonical(result["Heightmaps"]) == canonical(old["Heightmaps"])
+            assert "yPos" not in result and ("Biomes" in result) == biomes
+            if biomes:
+                assert np.array_equal(result["Biomes"], old["Biomes"])
+            repeat = root / "repeat"
+            run(*rust, "-m", "change", "-w", trimmed, "-o", repeat, "--fields", "FixHeightmaps=true")
+            assert list(records(trimmed / REGION)) == list(records(repeat / REGION))
+            assert (source / REGION).read_bytes() == before
+            print(f"Matched both boundaries and repaired all four maps across {layers} layers, biomes={biomes}")
+
+
 def check_shifted_grid(src, raw, x, z, scope, rust, expected):
     chunk = shifted_grid(raw)
     # Sampling from Y=0 would use the wrong biome at the surface.
@@ -329,6 +391,7 @@ def validate(src, raw, rust, java):
     assert (src / REGION).read_bytes() == original
     if len(data.get("Biomes", [])) == 2560:
         check_shifted_grid(src, raw, x, z, scope, rust, images[0])
+        check_bounded_grid(src, raw, x, z, scope, rust)
     if len(images) == 2:
         if len(data.get("Biomes", [])) == 2560:
             verify_tints(src, raw, x, z, scope, rust, java, images)
