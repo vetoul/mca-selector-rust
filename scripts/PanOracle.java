@@ -133,7 +133,9 @@ public final class PanOracle {
     public static void main(String[] args) {
         System.setProperty("logDir", Path.of(".").toAbsolutePath().toString());
         Thread.setDefaultUncaughtExceptionHandler((t, e) -> fail(e));
-        ConfigProvider.GLOBAL.setProcessThreads(12);
+        int threads = args.length > 1 ? Integer.parseInt(args[1]) : 12;
+        if (threads < 1 || threads > 128) throw new IllegalArgumentException("Invalid worker count");
+        ConfigProvider.GLOBAL.setProcessThreads(threads);
         ConfigProvider.GLOBAL.setWriteThreads(4);
         VersionHandler.init();
         Platform.startup(() -> {

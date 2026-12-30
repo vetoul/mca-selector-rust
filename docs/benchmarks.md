@@ -1436,6 +1436,24 @@ python scripts/benchmark_pan.py target/pan-world $tests.executable $jar --javafx
 
 The optional `--stops-csv` records all 13 stops on the first trip in microseconds. Stop 0 measures the wait for the first complete view of 24 regions. Stops 1–6 each reveal four new regions. The last six return over the same terrain. The harness checks the sum against the trip total, allowing for rounding. The timings exclude process startup and frame readback.
 
+### Time to the first complete view
+
+The full-detail map can now use eight readers when the processing pool has at least 16 threads and the tile budget is at least 64 MiB. A 32 MiB budget, an active overlay or a smaller pool keeps the previous limit. The idle connection pool still holds at most four readers per view.
+
+On Windows, the same 13 stops over 147,456 generated chunks gave these medians. The comparison ran all six launch orders with a fresh application cache each time. It used 16 processing threads per application, four Java writers and a 64 MiB Rust tile budget.
+
+| Version | First complete view | First trip | Repeat trip | Repeat p95 | Peak working set |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Java 2.9 | 1,390 ms | 2,463 ms | 706.86 ms | 802.62 ms | 727 MiB |
+| [Rust with four readers](https://github.com/vetoul/mca-selector-rust/commit/81fab0eccbaca8b36c186e570585d8d94088c75f) | 225 ms | 547 ms | 9.74 ms | 14.44 ms | 213 MiB |
+| Rust with eight readers | 180 ms | 485 ms | 9.13 ms | 11.77 ms | 224 MiB |
+
+The first complete view took 20% less time with eight readers. The first trip was faster in five of six rounds. The median process peak grew by 11 MiB. Both Rust versions produced the same frames and reused all visible tiles on repeat trips. Java and Rust use different sampling levels, as described above.
+
+With a 32 MiB budget, both builds kept the four-reader limit and had to reload offscreen tiles. Across three comparisons with 126 repeat trips per build, the median rose from 32.55 to 33.94 ms, while p95 fell from 43.04 to 42.38 ms. In a separate run with CPU affinity restricted to the same 16 logical processors, the medians were 34.73 and 35.08 ms. The new build had a slower tail in that run (79.56 ms p95 versus 46.73 ms).
+
+To repeat this comparison, add `--threads 16 --baseline PATH_TO_PREVIOUS_TEST_EXE` to the panning command above. The default is 12 threads. The baseline must be a separate copy of the earlier desktop test executable with per-stop timing enabled.
+
 ### Reusing SQLite connections while panning
 
 Each worker has exclusive use of a SQLite connection while it reads or renders a batch. The current overview holds up to four idle connections. [Full detail](#returning-to-full-detail) has its own four, which survive zoom changes. A world reload, display change or cache clear discards them. Final connections close on background workers to keep database checkpoints off the UI thread.

@@ -58,11 +58,16 @@ impl Plan {
             batch: if count > 2048 { 16 } else { stride.min(8) },
         })
     }
-    fn workers(self, workers: usize, overlay: bool) -> usize {
+    fn workers(self, workers: usize, overlay: bool, budget: Budget) -> usize {
         // Coarse tiles have tiny upload buffers and no high-resolution atlas.
         // Leave at least half of a large Rayon pool free for filters and edits.
         if self.stride >= 8 && !overlay {
             (workers / 2).clamp(1, 12)
+        } else if self.stride == 1 && workers >= 16 && !overlay && budget != Budget::MiB32 {
+            // Fill a cold viewport faster while leaving at least half the pool
+            // free. The extra readers are transient. Keep the smaller limit
+            // for low-memory profiles and overlays with per-tile values.
+            8
         } else if self.stride == 1 && workers >= 8 {
             // A view centered on a region corner needs all four neighbors.
             // Submit them together when half the pool can still run other jobs.
@@ -253,7 +258,7 @@ impl Studio {
             if self.scripts.map_session.is_some() {
                 1
             } else {
-                p.workers(rayon::current_num_threads(), self.map.active)
+                p.workers(rayon::current_num_threads(), self.map.active, budget)
             }
         });
         self.ready_tiles = if headers { visible.len() } else { 0 };
@@ -543,11 +548,24 @@ mod tests {
         for n in 1..=32 {
             for overlay in [false, true] {
                 assert_eq!(
-                    detail.workers(n, overlay),
+                    detail.workers(n, overlay, Budget::MiB32),
                     if n >= 8 { 4 } else { n.min(3) }
                 );
             }
-            assert_eq!(coarse.workers(n, true), n.min(3));
+            assert_eq!(coarse.workers(n, true, Budget::MiB32), n.min(3));
+        }
+    }
+
+    #[test]
+    fn extra_detail_readers_require_headroom_and_plain_terrain() {
+        for budget in [Budget::MiB64, Budget::MiB128, Budget::MiB256] {
+            let detail = Plan::new(24, 6., budget).unwrap();
+            for n in [8, 12, 15, 16, 24, 32, 128] {
+                assert_eq!(detail.workers(n, true, budget), 4);
+                let workers = detail.workers(n, false, budget);
+                assert_eq!(workers, if n >= 16 { 8 } else { 4 });
+                assert!(workers * 2 <= n);
+            }
         }
     }
 
@@ -560,9 +578,9 @@ mod tests {
                     assert!(p.pixels() * n <= budget.pixels());
                     assert!(p.stride <= 16 && p.stride.is_power_of_two());
                     assert!(p.batch <= 16);
-                    assert_eq!(p.workers(1, false), 1);
-                    assert!(p.workers(32, true) <= if p.stride == 1 { 4 } else { 3 });
-                    assert!(p.workers(32, false) <= 12);
+                    assert_eq!(p.workers(1, false, budget), 1);
+                    assert!(p.workers(32, true, budget) <= if p.stride == 1 { 4 } else { 3 });
+                    assert!(p.workers(32, false, budget) <= 12);
                     assert!(p.pixels() * p.batch <= super::PIXELS);
                 }
             }

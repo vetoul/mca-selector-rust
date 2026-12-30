@@ -42,9 +42,9 @@ def first_trip_stops(output, total_ms):
     return stops
 
 
-def measure(label, command, world, frames, budget, *, record_stops=False):
+def measure(label, command, world, frames, budget, *, threads=12, record_stops=False):
     with TemporaryDirectory(prefix="mca-pan-") as tmp:
-        env = dict(os.environ, LOCALAPPDATA=tmp, APPDATA=tmp, RAYON_NUM_THREADS="12",
+        env = dict(os.environ, LOCALAPPDATA=tmp, APPDATA=tmp, RAYON_NUM_THREADS=str(threads),
                    MCA_SELECTOR_TILE_MIB=str(budget), MCA_SELECTOR_BENCH_WORLD=str(world))
         args = list(command)
         if label == "java":
@@ -81,6 +81,7 @@ def main():
     parser.add_argument("rust", type=Path, help="Windows unit test executable for the desktop binary")
     parser.add_argument("jar", nargs="?", type=Path, help="Trusted Java 2.9 JAR")
     parser.add_argument("--javafx", help="Absolute JavaFX module path")
+    parser.add_argument("--threads", type=int, default=12, help="Processing threads per app (1–128, default 12)")
     parser.add_argument("--tile-mib", type=int, choices=(32, 64, 128, 256), default=64,
                         help="Rust map texture budget in MiB")
     parser.add_argument("--baseline", type=Path, help="Previous build of the same Rust test")
@@ -90,6 +91,8 @@ def main():
     options = parser.parse_args()
     if os.name != "nt":
         parser.error("Use Windows for GPUI and working set measurements")
+    if not 1 <= options.threads <= 128:
+        parser.error("Use 1–128 processing threads")
     world = options.world.resolve(strict=True)
     if not options.jar and not options.baseline:
         parser.error("Supply a Java JAR or --baseline for comparison")
@@ -98,6 +101,7 @@ def main():
     if len(list((world / "region").glob("r.*.mca"))) != 144:
         parser.error("Generate a new fixture with -m fixture --side 12 --terrain")
     before = fingerprint(world)
+    print(f"Using {options.threads} processing threads per app and a {options.tile_mib} MiB Rust pixel budget", flush=True)
     test = ["--exact", "desktop::preview_jump::pan_back_and_forth", "--ignored", "--nocapture"]
     frames = {}
     with TemporaryDirectory(prefix="mca-oracle-") as classes, ExitStack() as stack:
@@ -114,7 +118,8 @@ def main():
             src = Path(__file__).with_name("PanOracle.java")
             subprocess.run([jvm.with_name("javac.exe"), "-proc:none", "-encoding", "UTF-8", *modules,
                             "-cp", jar, "-d", classes, src], check=True, timeout=60)
-            commands["java"] = [jvm, *modules, "-cp", classes + os.pathsep + str(jar), "PanOracle", world]
+            commands["java"] = [jvm, *modules, "-cp", classes + os.pathsep + str(jar),
+                                "PanOracle", world, str(options.threads)]
         if options.baseline:
             commands["baseline"] = [options.baseline.resolve(strict=True), *test]
         orders = list(permutations(commands))
@@ -126,8 +131,10 @@ def main():
         initial = {label: [] for label in commands}
         for turn, order in enumerate(orders):
             for position, label in enumerate(order):
-                trips, peak, stops = measure(label, commands[label], world, frames, options.tile_mib,
-                                             record_stops=stop_writer is not None)
+                trips, peak, stops = measure(
+                    label, commands[label], world, frames, options.tile_mib,
+                    threads=options.threads, record_stops=stop_writer is not None,
+                )
                 if stop_writer is not None:
                     initial[label].append(stops[0])
                     for step, us in enumerate(stops):
