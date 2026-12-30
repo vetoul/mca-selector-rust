@@ -21,6 +21,7 @@ public final class PanOracle {
     private final TileMap map;
     private final Map<?, ?> tiles;
     private final long[] hashes = new long[13];
+    private final long[] firstTripMicros = new long[13];
     private int round, step;
     private long started, elapsed, candidate, candidateTime;
     private int attempts, retries;
@@ -84,6 +85,7 @@ public final class PanOracle {
         crc.update(bytes);
         long hash = crc.getValue();
         if (++attempts > 4) throw new AssertionError("Unstable frame " + round + "/" + step);
+        long duration;
         if (round == 0 && step <= 6) {
             if (attempts == 1 || candidate != hash) {
                 if (attempts > 1) retries++;
@@ -94,7 +96,7 @@ public final class PanOracle {
                 return;
             }
             hashes[step] = hash;
-            elapsed += candidateTime;
+            duration = candidateTime;
         } else {
             hashes[step] = hashes[Math.min(step, 12 - step)];
             if (hashes[step] != hash) {
@@ -103,8 +105,10 @@ public final class PanOracle {
                 map.draw();
                 return;
             }
-            elapsed += drawn - started;
+            duration = drawn - started;
         }
+        elapsed += duration;
+        if (round == 0) firstTripMicros[step] = duration / 1000;
         started = 0;
         if (++step == 13) {
             if (hashes[0] == hashes[1]) throw new AssertionError("Empty map");
@@ -112,6 +116,7 @@ public final class PanOracle {
             step = 0;
             elapsed = 0;
             if (++round == 8) {
+                System.out.println("First trip by stop (us) " + Arrays.toString(firstTripMicros));
                 System.out.println("Retried " + retries);
                 System.out.println("Frames " + Arrays.toString(hashes));
                 System.exit(0);

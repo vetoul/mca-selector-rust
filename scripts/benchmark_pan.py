@@ -5,6 +5,7 @@ second Rust build, Java 2.9 or both. Java requires a JDK and a trusted JAR.
 No original Minecraft saves are needed.
 """
 import argparse
+from contextlib import ExitStack
 import csv
 from hashlib import file_digest
 from itertools import permutations
@@ -28,7 +29,20 @@ def fingerprint(root):
     return {path.relative_to(root): digest(path) for path in root.rglob("*") if path.is_file()}
 
 
-def measure(label, command, world, frames, budget):
+def first_trip_stops(output, total_ms):
+    """Both renderers truncate each separate interval to whole microseconds."""
+    # The Rust test uses a micro sign. Windows consoles can decode it differently.
+    row = re.search(r"^First trip by stop \([^\r\n)]*\) \[([0-9, ]+)\]$", output, re.M)
+    if not row:
+        raise ValueError("Missing first trip timings. Use a test build with per-stop output.")
+    stops = [int(us) for us in row[1].split(",")]
+    # The printed trip total is rounded separately to the nearest microsecond.
+    if len(stops) != 13 or not 0 <= round(total_ms * 1000) - sum(stops) <= 13:
+        raise ValueError(f"Invalid timings for a {total_ms} ms trip: {stops}")
+    return stops
+
+
+def measure(label, command, world, frames, budget, *, record_stops=False):
     with TemporaryDirectory(prefix="mca-pan-") as tmp:
         env = dict(os.environ, LOCALAPPDATA=tmp, APPDATA=tmp, RAYON_NUM_THREADS="12",
                    MCA_SELECTOR_TILE_MIB=str(budget), MCA_SELECTOR_BENCH_WORLD=str(world))
@@ -37,14 +51,14 @@ def measure(label, command, world, frames, budget):
             args.insert(1, "-Duser.home=" + tmp)
         output, _, peak = measure_process(args, cwd=tmp, env=env, timeout=150, combined_text=True)
     signature = re.search(r"^Frames (\[.*\])$", output, re.M)
-    passes = re.findall(r"^pass (\d+) .*?ms=([\d.]+)$", output, re.M)
+    passes = re.findall(r"^(?:test .*? \.\.\. )?pass (\d+) .*?ms=([\d.]+)$", output, re.M)
     if not signature or [int(i) for i, _ in passes] != list(range(8)):
         raise RuntimeError(output)
     key = "java" if label == "java" else "rust"
     if frames.setdefault(key, signature[1]) != signature[1]:
         raise ValueError(f"Different {key} map frames across launches")
     if key == "rust":
-        loads = re.findall(r"^pass \d+ missing=(\d+) peak_pixels=(\d+)", output, re.M)
+        loads = re.findall(r"^(?:test .*? \.\.\. )?pass \d+ missing=(\d+) peak_pixels=(\d+)", output, re.M)
         if "1 passed" not in output or len(loads) != 8:
             raise ValueError(output)
         if any(int(pixels) * 4 > budget * 2**20 for _, pixels in loads):
@@ -56,7 +70,9 @@ def measure(label, command, world, frames, budget):
         if not retries:
             raise ValueError(output)
         print(retries[0], flush=True)
-    return [float(ms) for _, ms in passes], peak
+    trips = [float(ms) for _, ms in passes]
+    stops = first_trip_stops(output, trips[0]) if record_stops else []
+    return trips, peak, stops
 
 
 def main():
@@ -69,6 +85,8 @@ def main():
                         help="Rust map texture budget in MiB")
     parser.add_argument("--baseline", type=Path, help="Previous build of the same Rust test")
     parser.add_argument("--csv", type=Path, required=True, help="New file for per-trip measurements")
+    parser.add_argument("--stops-csv", type=Path,
+                        help="New file for each stop on the first trip, including the initial viewport")
     options = parser.parse_args()
     if os.name != "nt":
         parser.error("Use Windows for GPUI and working set measurements")
@@ -82,7 +100,12 @@ def main():
     before = fingerprint(world)
     test = ["--exact", "desktop::preview_jump::pan_back_and_forth", "--ignored", "--nocapture"]
     frames = {}
-    with TemporaryDirectory(prefix="mca-oracle-") as classes, options.csv.open("x", newline="") as file:
+    with TemporaryDirectory(prefix="mca-oracle-") as classes, ExitStack() as stack:
+        file = stack.enter_context(options.csv.open("x", newline=""))
+        stop_writer = None
+        if options.stops_csv:
+            stop_writer = csv.writer(stack.enter_context(options.stops_csv.open("x", newline="")))
+            stop_writer.writerow(["round", "position", "program", "stop", "region_x", "microseconds"])
         commands = {"rust": [options.rust.resolve(strict=True), *test]}
         if options.jar:
             jar = options.jar.resolve(strict=True)
@@ -100,9 +123,15 @@ def main():
         writer = csv.writer(file)
         writer.writerow(["round", "position", "program", "pass", "ms", "process_peak_mib"])
         results = {label: [] for label in commands}
+        initial = {label: [] for label in commands}
         for turn, order in enumerate(orders):
             for position, label in enumerate(order):
-                trips, peak = measure(label, commands[label], world, frames, options.tile_mib)
+                trips, peak, stops = measure(label, commands[label], world, frames, options.tile_mib,
+                                             record_stops=stop_writer is not None)
+                if stop_writer is not None:
+                    initial[label].append(stops[0])
+                    for step, us in enumerate(stops):
+                        stop_writer.writerow([turn, position, label, step, 3 - abs(step - 6), us])
                 for i, ms in enumerate(trips):
                     writer.writerow([turn, position, label, i, ms, round(peak, 3)])
                 file.flush()
@@ -115,6 +144,8 @@ def main():
         warm = sorted(ms for times, _ in runs for ms in times[1:])
         p95 = warm[ceil(0.95 * len(warm)) - 1]
         peak = median(mib for _, mib in runs)
+        if initial[name]:
+            print(f"{name} first complete view {median(initial[name]) / 1000:.3f} ms")
         print(f"{name} first {cold:.2f} ms, repeat {median(warm):.2f} ms, "
               f"repeat p95 {p95:.2f} ms, peak {peak:.2f} MiB")
 

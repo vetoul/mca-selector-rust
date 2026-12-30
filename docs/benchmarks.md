@@ -1431,8 +1431,10 @@ Use the generated world above, Python 3.11 or later with nbtlib and NumPy, and t
 ```powershell
 $tests = cargo test --release --locked --bin mca-selector --no-run --message-format=json |
     ConvertFrom-Json | Where-Object { $_.profile.test -and $_.executable }
-python scripts/benchmark_pan.py target/pan-world $tests.executable $jar --javafx $mods --csv target/panning.csv
+python scripts/benchmark_pan.py target/pan-world $tests.executable $jar --javafx $mods --csv target/panning.csv --stops-csv target/stops.csv
 ```
+
+The optional `--stops-csv` records all 13 stops on the first trip in microseconds. Stop 0 measures the wait for the first complete view of 24 regions. Stops 1–6 each reveal four new regions. The last six return over the same terrain. The harness checks the sum against the trip total, allowing for rounding. The timings exclude process startup and frame readback.
 
 ### Reusing SQLite connections while panning
 
