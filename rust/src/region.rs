@@ -93,6 +93,8 @@ struct WindowedFile {
     // Offset for the next OS read. BufReader accounts for unread bytes.
     #[cfg(windows)]
     offset: u64,
+    #[cfg(windows)]
+    seek_pending: bool,
 }
 
 impl Read for WindowedFile {
@@ -101,9 +103,17 @@ impl Read for WindowedFile {
         #[cfg(windows)]
         {
             use std::os::windows::fs::FileExt;
-            // Pass the offset to the read itself. Scattered chunks would
-            // otherwise require a separate file seek for nearly every fill.
-            let count = self.file.seek_read(&mut buf[..n], self.offset)?;
+            // A successful positioned read also advances the Windows file
+            // pointer. Sequential fills can then use the ordinary read path.
+            let count = if self.seek_pending {
+                let count = self.file.seek_read(&mut buf[..n], self.offset)?;
+                if count != 0 {
+                    self.seek_pending = false;
+                }
+                count
+            } else {
+                self.file.read(&mut buf[..n])?
+            };
             self.offset += count as u64;
             Ok(count)
         }
@@ -125,6 +135,7 @@ impl Seek for WindowedFile {
             self.offset = next
                 .filter(|&n| n <= i64::MAX as u64)
                 .ok_or(std::io::ErrorKind::InvalidInput)?;
+            self.seek_pending = true;
             Ok(self.offset)
         }
         #[cfg(not(windows))]
@@ -258,6 +269,8 @@ impl ScanFile {
             limit: capacity,
             #[cfg(windows)]
             offset: cursor,
+            #[cfg(windows)]
+            seek_pending: false,
         };
         let Header {
             mask, slots, order, ..
@@ -1387,11 +1400,17 @@ mod tests {
             file,
             limit: 7,
             offset: 0,
+            seek_pending: true,
         };
         let mut buf = [0; 17];
+        assert_eq!(source.read(&mut [])?, 0);
+        assert!(source.seek_pending);
         assert_eq!(source.read(&mut buf)?, 7);
         assert_eq!(buf[..7], data[..7]);
-        assert_eq!(source.seek(SeekFrom::Current(-4))?, 3);
+        assert!(!source.seek_pending);
+        assert_eq!(source.read(&mut buf)?, 7);
+        assert_eq!(buf[..7], data[7..14]);
+        assert_eq!(source.seek(SeekFrom::Current(-11))?, 3);
         for invalid in [SeekFrom::Current(-4), SeekFrom::Start(u64::MAX)] {
             assert_eq!(
                 source.seek(invalid).unwrap_err().kind(),
