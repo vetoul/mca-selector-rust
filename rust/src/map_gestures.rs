@@ -1,0 +1,194 @@
+//! Map navigation with the mouse wheel, touchpad and touchscreen.
+use super::*;
+
+enum Gesture {
+    Pan(f64, f64),
+    Zoom(f64),
+}
+
+impl Gesture {
+    fn scroll(event: &ScrollEvent) -> Self {
+        // Windows Direct Manipulation reports two-axis motion in logical
+        // pixels. A wheel sends lines, including X-only for Shift+wheel.
+        let delta = event.delta.pixel_delta(px(24.));
+        let x = f64::from(f32::from(delta.x));
+        let y = f64::from(f32::from(delta.y));
+        if event.source == ScrollSource::Touch
+            || (event.delta.precise() && !event.control && !event.platform)
+            || (y == 0. && !event.delta.precise())
+        {
+            Self::Pan(x, y)
+        } else {
+            Self::Zoom((y * 0.006).clamp(-1., 1.).exp())
+        }
+    }
+
+    fn apply(self, camera: &mut viewport::Camera, anchor: (f64, f64)) -> bool {
+        let before = *camera;
+        match self {
+            Self::Pan(x, y) if x.is_finite() && y.is_finite() => {
+                camera.x -= x / camera.scale;
+                camera.z -= y / camera.scale;
+                camera.constrain();
+            }
+            Self::Zoom(factor) if factor.is_finite() && factor > 0. && factor != 1. => {
+                camera.zoom(anchor, factor);
+            }
+            _ => return false,
+        }
+        *camera != before
+    }
+}
+
+impl Studio {
+    fn navigate_map(&mut self, position: Point<Pixels>, gesture: Gesture, cx: &mut Context<Self>) {
+        let p = viewport::local(position, self.bounds.get());
+        if !p.0.is_finite() || !p.1.is_finite() || !gesture.apply(&mut self.camera, p) {
+            return;
+        }
+        let cell = self.hit(p);
+        self.extend_pointer(cell);
+        self.hover = Some(cell);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    pub(super) fn scroll_map(
+        &mut self,
+        event: &ScrollEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.navigate_map(event.position, Gesture::scroll(event), cx);
+    }
+
+    pub(super) fn pinch_map(&mut self, event: &PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.navigate_map(
+            event.position,
+            Gesture::Zoom(1. + f64::from(event.delta)),
+            cx,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close(actual: f64, expected: f64) {
+        assert!((actual - expected).abs() < 1e-6, "{actual} != {expected}");
+    }
+
+    #[test]
+    fn horizontal_wheel_and_touch_motion_keep_the_scale() {
+        let mut camera = viewport::Camera::default();
+        let origin = (camera.width / 2., camera.height / 2.);
+        for (delta, source) in [
+            (ScrollDelta::Lines(point(-2., 0.)), ScrollSource::Pointer),
+            (
+                ScrollDelta::Pixels(point(px(-2.), px(15.))),
+                ScrollSource::Touch,
+            ),
+        ] {
+            let event = ScrollEvent {
+                delta,
+                source,
+                ..Default::default()
+            };
+            assert!(Gesture::scroll(&event).apply(&mut camera, origin));
+        }
+        close(camera.scale, 10.);
+        close(camera.x, 5.);
+        close(camera.z, -1.5);
+    }
+
+    #[test]
+    fn inert_gesture_phases_and_invalid_input_leave_the_camera_alone() {
+        let mut camera = viewport::Camera::default();
+        let before = camera;
+        for gesture in [
+            Gesture::Pan(0., 0.),
+            Gesture::Zoom(1.),
+            Gesture::Zoom(0.),
+            Gesture::Zoom(-1.),
+            Gesture::Zoom(f64::NAN),
+            Gesture::Pan(f64::INFINITY, 7.),
+        ] {
+            assert!(!gesture.apply(&mut camera, (75., 35.)));
+            assert!(camera == before);
+        }
+        assert!(Gesture::Pan(-1e15, 1e15).apply(&mut camera, (0., 0.)));
+        close(camera.x, 128_000_032.);
+        close(camera.z, -128_000_032.);
+    }
+
+    #[gpui::test]
+    fn pan_pinch_and_wheel_use_the_map_under_the_pointer(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("world");
+        mca_selector::fixture::generate(&path, 1, false).unwrap();
+        let (view, cx) = cx.add_window_view(|win, cx| {
+            let mut app = Studio::empty(None, win, cx);
+            app.world = Some(Arc::new(World::open(&path).unwrap()));
+            app.pending.insert((app.epoch, Region(0, 0)));
+            app.camera.x = 16.5;
+            app.camera.z = 16.5;
+            app.camera.scale = 12.;
+            app
+        });
+        let bounds = view.read_with(cx, |app, _| app.bounds.get());
+        let position = bounds.center() + point(px(30.), px(-18.));
+        let local = viewport::local(position, bounds);
+        let camera = |cx: &mut VisualTestContext| view.read_with(cx, |app, _| app.camera);
+        let scroll = |delta| ScrollEvent {
+            position,
+            delta,
+            ..Default::default()
+        };
+        let pan = scroll(ScrollDelta::Pixels(point(px(24.), px(-12.))));
+        cx.simulate_event(pan.clone());
+        let moved = camera(cx);
+        close(moved.scale, 12.);
+        close(moved.x, 14.5);
+        close(moved.z, 17.5);
+        let anchor = moved.at(local);
+        cx.simulate_event(PinchEvent {
+            position,
+            delta: 0.5,
+            phase: TouchPhase::Moved,
+            ..Default::default()
+        });
+        close(camera(cx).scale, 18.);
+        cx.simulate_event(scroll(ScrollDelta::Lines(point(0., 1.))));
+        close(camera(cx).scale, 18. * 0.144_f64.exp());
+        cx.simulate_event(ScrollEvent {
+            modifiers: Modifiers {
+                control: true,
+                ..Default::default()
+            },
+            ..pan
+        });
+        let zoomed = camera(cx);
+        close(zoomed.scale, 18. * 0.072_f64.exp());
+        close(zoomed.at(local).0, anchor.0);
+        close(zoomed.at(local).1, anchor.1);
+        view.read_with(cx, |app, _| {
+            assert_eq!(app.hover, Some(app.hit(local)));
+            assert_eq!(app.count, 0);
+            assert!(app.undo.is_empty());
+        });
+        // Pan while dragging a selection. Its anchor stays fixed in the world.
+        let center = bounds.center();
+        cx.simulate_mouse_down(center, MouseButton::Left, Default::default());
+        cx.simulate_event(ScrollEvent {
+            position: center,
+            delta: ScrollDelta::Pixels(point(px(-39.), px(0.))),
+            ..Default::default()
+        });
+        cx.simulate_mouse_up(center, MouseButton::Left, Default::default());
+        view.read_with(cx, |app, _| {
+            assert_eq!(app.count, 3);
+            assert_eq!(app.undo.len(), 1);
+        });
+    }
+}

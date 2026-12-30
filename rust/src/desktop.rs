@@ -53,6 +53,8 @@ mod inputs;
 mod keyboard_pan;
 #[path = "map_controls.rs"]
 mod map_controls;
+#[path = "map_gestures.rs"]
+mod map_gestures;
 #[path = "map_style.rs"]
 mod map_style;
 #[path = "markers.rs"]
@@ -1907,13 +1909,8 @@ impl Render for Studio {
                 .on_mouse_down(MouseButton::Right, cx.listener(Self::down))
                 .on_mouse_down(MouseButton::Middle, cx.listener(Self::down))
                 .on_mouse_move(cx.listener(Self::motion))
-                .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
-                    let p = viewport::local(e.position, this.bounds.get());
-                    let delta = f32::from(e.delta.pixel_delta(px(24.)).y) as f64;
-                    this.camera.zoom(p, (delta * 0.006).clamp(-1., 1.).exp());
-                    this.hover = Some(this.hit(p));
-                    cx.notify();
-                }))
+                .on_scroll(cx.listener(Self::scroll_map))
+                .on_pinch(cx.listener(Self::pinch_map))
                 .child(
                     canvas(
                         move |bounds, _, _| b.set(bounds),

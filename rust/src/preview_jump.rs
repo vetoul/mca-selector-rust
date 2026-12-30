@@ -27,6 +27,12 @@ fn pan_back_and_forth() -> Result<()> {
 
 #[test]
 #[ignore = "Requires a generated --side 12 --terrain world and a Windows GPU"]
+fn pan_and_pinch_on_the_map() -> Result<()> {
+    measure(Exercise::Gestures)
+}
+
+#[test]
+#[ignore = "Requires a generated --side 12 --terrain world and a Windows GPU"]
 fn change_activity_range() -> Result<()> {
     measure(Exercise::Range(Metric::InhabitedTime))
 }
@@ -92,6 +98,7 @@ enum Exercise {
     Search(Search),
     Zoom { check_frames: bool },
     Pan,
+    Gestures,
     Range(Metric),
     Height,
 }
@@ -164,6 +171,7 @@ fn measure(exercise: Exercise) -> Result<()> {
                         return filter_searches(cx, handle, world, &changes, search).await;
                     }
                     Exercise::Pan => return pan_views(cx, handle, world, &changes).await,
+                    Exercise::Gestures => return gesture_views(cx, handle, world, &changes).await,
                     Exercise::Range(metric) => return change_ranges(cx, handle, world, &changes, metric).await,
                     Exercise::Height => return height_views(cx, handle, world, &changes).await,
                     Exercise::Zoom { check_frames } => check_frames,
@@ -349,6 +357,94 @@ async fn pan_views(
     println!("First trip by stop (µs) {timings:?}");
     println!("Frames {hashes:?}");
     println!("Median {:.3} ms", steps[steps.len() / 2]);
+    Ok(())
+}
+
+// Dispatch through the map's hitbox on a real swap chain. The platform
+// delivers relative pinch factors. A pan and a pinch must both be reversible.
+async fn gesture_views(
+    cx: &mut AsyncApp,
+    handle: AnyWindowHandle,
+    world: Arc<World>,
+    changes: &async_channel::Receiver<()>,
+) -> Result<()> {
+    let position = cx.update_window(handle, |root, win, cx| {
+        let studio = root.downcast::<Studio>().unwrap();
+        studio.update(cx, |s, _| {
+            s.accept_index(world.clone());
+            s.camera.x = 0.;
+            s.camera.z = 0.;
+            s.camera.scale = 6.;
+        });
+        win.draw(cx).clear(cx);
+        studio.read(cx).bounds.get().center() + point(px(36.), px(-24.))
+    })?;
+    let pan = |sign: f32| {
+        ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(sign * 192.), px(sign * -96.))),
+            ..Default::default()
+        }
+        .to_platform_input()
+    };
+    let pinch = |delta| {
+        PinchEvent {
+            position,
+            delta,
+            phase: TouchPhase::Moved,
+            ..Default::default()
+        }
+        .to_platform_input()
+    };
+    let start = MouseMoveEvent {
+        position,
+        ..Default::default()
+    }
+    .to_platform_input();
+    let mut frames = Vec::new();
+    for (event, scale, x, z) in [
+        (start, 6., 0., 0.),
+        (pan(1.), 6., -32., 16.),
+        (pinch(1.), 12., -29., 14.),
+        (pinch(-0.5), 6., -32., 16.),
+        (pan(-1.), 6., 0., 0.),
+    ] {
+        let expected = cx.update_window(handle, |root, win, cx| {
+            win.dispatch_event(event, cx);
+            root.downcast::<Studio>()
+                .unwrap()
+                .update(cx, |s, _| s.visible.get(s.camera, &world).len())
+        })?;
+        wait_for_tiles(cx, handle, changes, expected).await?;
+        let hash = cx.update_window(handle, |root, win, cx| {
+            let image = win.render_to_image()?;
+            let studio = root.downcast::<Studio>().unwrap();
+            let s = studio.read(cx);
+            let c = s.camera;
+            ensure!(
+                (c.scale - scale).abs() < 1e-6 && (c.x - x).abs() < 1e-6 && (c.z - z).abs() < 1e-6,
+                "Expected ({x}, {z}) at {scale}, got ({}, {}) at {}",
+                c.x,
+                c.z,
+                c.scale
+            );
+            ensure!(
+                s.count == 0 && s.undo.is_empty(),
+                "Gesture changed the selection"
+            );
+            s.map_checksum(win, &image)
+        })??;
+        frames.push(hash);
+    }
+    ensure!(
+        frames[0] == frames[4] && frames[1] == frames[3],
+        "Return frames changed: {frames:?}"
+    );
+    ensure!(
+        frames[0] != frames[1] && frames[1] != frames[2],
+        "Expected visible motion: {frames:?}"
+    );
+    println!("Verified five pan and pinch frames {frames:?}");
     Ok(())
 }
 
