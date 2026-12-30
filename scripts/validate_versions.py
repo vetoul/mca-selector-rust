@@ -68,14 +68,15 @@ def repeat_terrain(chunk, count):
     return bytes(data)
 
 
-def render(cmd, name, src, scope, *, columns=1):
+def render(cmd, name, src, scope, *, columns=1, layer=None):
     from PIL import Image
 
     png = src.parent / (name + ".png")
     cache = src.parent / (name + "-cache")
     cache.mkdir()
     os.environ.update(APPDATA=str(cache), LOCALAPPDATA=str(cache))
-    run(*cmd, "-m", "image", "-s", scope, "-w", src, "--process-threads", "1", "-o", png)
+    flags = () if layer is None else ("--render-height", str(layer), "--render-layer-only")
+    run(*cmd, "-m", "image", "-s", scope, "-w", src, "--process-threads", "1", "-o", png, *flags)
     with Image.open(png) as image:
         assert image.size == (columns * 16, 16)
         pixels = np.asarray(image.convert("RGBA"))
@@ -120,9 +121,10 @@ def verify_tints(src, raw, x, z, scope, rust, java, images):
     print("117 custom-height pixels differ. All three biome controls match all 256 pixels.")
 
 
-def check_missing_biomes(root, raw, damaged, x, z, rust):
+def check_missing_biomes(src, raw, damaged, x, z, rust):
     # Keep WORLD_SURFACE as evidence of the original bottom. The missing
     # ocean floor must be rebuilt with the same origin and packing width.
+    root = src.parent
     source = root / "missing-biomes"
     (source / REGION).parent.mkdir(parents=True)
     chunk = nbt.File.parse(io.BytesIO(damaged))
@@ -135,6 +137,16 @@ def check_missing_biomes(root, raw, damaged, x, z, rust):
     level = expected["Level"]
     size = len(level.pop("Biomes"))
     assert "yPos" not in level and size == 64 * len(level["PostProcessing"])
+    # Bedrock at the bottom of each of these samples has no biome tint.
+    # Check the actual rendered layer, including Y=-128 on both shifted copies.
+    bottom = 16 * min(int(s["Y"]) for s in level["Sections"] if "Palette" in s)
+    scope = root / "floor.csv"
+    scope.write_text(f"0;0;{x};{z}\n", encoding="ascii")
+    control = render(rust, "floor-control", src, scope, layer=bottom)
+    floor = render(rust, "floor-no-grid", source, scope, layer=bottom)
+    assert np.all(control[..., 3] == 255) and np.array_equal(control, floor)
+    assert (source / REGION).read_bytes() == before
+    print(f"Matched 256 floor pixels at Y={bottom} without biome data")
     for force in (False, True):
         dest = root / ("created-grid" if force else "kept-absent")
         args = [*rust, "-m", "change", "-w", source, "-o", dest, "--fields", "Biome=desert,FixHeightmaps=true"]
@@ -176,7 +188,7 @@ def check_heightmaps(src, raw, x, z, rust, *, shifted=False):
     assert canonical(parse(payload)) == canonical(expected), "height repair changed unrelated tags"
     print("Verified pristine chunk record and restored a damaged heightmap")
     if expected["DataVersion"] in (2724, 2730):
-        check_missing_biomes(root, raw, buf.getvalue(), x, z, rust)
+        check_missing_biomes(src, raw, buf.getvalue(), x, z, rust)
     if not shifted and len(level.get("Biomes", [])) != 2560:
         return
     # One conflicting column must prevent guessing a grid offset, even

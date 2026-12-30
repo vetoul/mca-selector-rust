@@ -207,8 +207,8 @@ impl Tiles {
         mode: OpenMode,
     ) -> Result<Self> {
         let prefix = cache_prefix(root, &layers.region)?;
-        // grid9 includes heights outside 0–255 in wrapped 1.18 section palettes.
-        let key = format!("{prefix}grid10:{display:?}");
+        // grid11 invalidates clipped 1.17 layers on worlds without biome grids.
+        let key = format!("{prefix}grid11:{display:?}");
         Ok(Self {
             store: Store::open(db, &layers.region, &prefix, mode)?,
             layers,

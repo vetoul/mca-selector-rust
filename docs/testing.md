@@ -674,6 +674,8 @@ For sparse terrain without an explicit origin, the editor refuses to guess when 
 
 The height tests also omit `Biomes` and retain one `PostProcessing` row per section. At a dimension minimum of −64, the top of section 7 gives a relative surface height of 192. At a minimum of +64 it gives 64. The tests check the four live maps, move a populated row to the bottom section and reject a move above the build limit. Light-only rows outside the build limit do not count toward a new biome grid.
 
+The cross-version check in `scripts/validate_versions.py` exports the bedrock layer from each 1.17 sample twice, with the biome grid intact and with it removed. All 256 pixels must be opaque and match the control. The standard samples start at Y=0. Both the 640-block sample and its trimmed 256-block variant start at Y=−128. Separate caches prevent a previous image from masking a missing layer.
+
 ### Minestom vanilla Overworld
 
 Use the 12 files from [Minestom’s vanilla sample](https://github.com/Minestom/Minestom/tree/f3059ab8d8e52835b39e0dbc39aa0882a6aee9a0/src/test/resources/net/minestom/server/instance/anvil_vanilla_sample/dimensions/minecraft/overworld/region) ([Apache 2.0](https://github.com/Minestom/Minestom/blob/f3059ab8d8e52835b39e0dbc39aa0882a6aee9a0/LICENSE)). The scripts verify the input hashes before staging temporary copies. With Python 3.11+, nbtlib, NumPy, Pillow, JDK 21+ and JavaFX, run the following from the repository root.
