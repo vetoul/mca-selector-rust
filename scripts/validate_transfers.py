@@ -137,13 +137,14 @@ def validate_identities(root, name, cmd, dx):
 
 
 def validate_dimension_folders(root, exe):
-    """Open just the Nether region folder and a custom destination."""
+    """Compare direct folder imports with imports by ID into the same nested dimension."""
     save = root / "save"
     run(exe, "-m", "fixture", "--side", "1", "-o", save)
     src = save / "DIM-1"
     dst = save / "dimensions/test/sky/moon"
     before = [put(src, "region", terrain(*START), START),
               put(src, "entities", actors(*START, "minecraft:the_nether"), START),
+              put(dst.parent, "region", terrain(2, 2), (2, 2)),
               put(dst, "region", terrain(1, 1), (1, 1))]
     (dst / "entities").mkdir()
     for dx in (0, 2):
@@ -151,14 +152,21 @@ def validate_dimension_folders(root, exe):
         run(exe, "-m", "import", "-w", dst, "--source-world", src / "region",
             "--x-offset", str(dx), "-o", out)
         assert not (out / "level.dat").exists() and not (out / "DIM-1").exists()
+        full = root / f"save-{dx}"
+        run(exe, "-m", "import", "-w", save, "--dimension", "test:sky/moon",
+            "--source-world", save, "--source-dimension", "the_nether",
+            "--x-offset", str(dx), "-o", full)
         for file, contents in before:
             assert file.read_bytes() == contents, file
-        (slot, _, record), = records(out / "entities/r.0.0.mca")
+            if dst not in file.parents:
+                assert (full / file.relative_to(save)).read_bytes() == contents, file
         x, z = START[0] + dx, START[1]
-        assert slot == x + 32 * z
         expected = actors(x, z, "test:sky/moon")
-        assert canonical(parse(record)) == canonical(expected), ("dimension transfer", dx)
-    print("Rust preserved standalone copy scope and relocated dimension tags at offsets 0 and 2")
+        for copied in (out, full / dst.relative_to(save)):
+            (slot, _, record), = records(copied / "entities/r.0.0.mca")
+            assert slot == x + 32 * z
+            assert canonical(parse(record)) == canonical(expected), (copied, dx)
+    print("Rust verified standalone and whole-save imports into test:sky/moon at offsets 0 and 2")
 
 
 def main():

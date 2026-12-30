@@ -2,8 +2,9 @@ use anyhow::Result;
 use mca_selector::{
     fixture,
     operations::{Edit, apply},
-    selection::Selection,
-    world::World,
+    region::{LAYERS, Reader, Writer, encode},
+    selection::{Region, Selection},
+    world::{Overrides, World},
 };
 use std::fs;
 #[test]
@@ -42,6 +43,83 @@ fn dimension_edit_keeps_other_dimensions_and_metadata() -> Result<()> {
         fs::read(dst.join("level.dat"))?
     );
     assert!(apply(&moon, &selected, Edit::Delete, &path.join("nested")).is_err());
+    Ok(())
+}
+
+#[test]
+fn nested_dimensions_keep_independent_layers_across_region_boundaries() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let save = temp.path().join("save");
+    let sky = "dimensions/test/sky";
+    let moon = "dimensions/test/sky/moon";
+    let mut selected = Selection::default();
+    let mut originals = Vec::new();
+    for x in [-1, 0] {
+        selected.set(x, -1, true);
+        let (region, kept_slot) = Region::at(x, -2);
+        for layer in LAYERS {
+            let dir = save.join(moon).join(layer);
+            fs::create_dir_all(&dir)?;
+            let file = dir.join(region.name());
+            let mut writer = Writer::create(&file)?;
+            for z in [-2, -1] {
+                let raw = match layer {
+                    "region" => fixture::chunk(x, z, false)?,
+                    "entities" => encode(&fastnbt::to_bytes(&fastnbt::nbt!({
+                        "Position": [I; x, z], "Entities": []
+                    }))?)?,
+                    _ => encode(&fastnbt::to_bytes(&fastnbt::nbt!({"Sections": {}}))?)?,
+                };
+                writer.push(Region::at(x, z).1, 123, &raw)?;
+            }
+            writer.finish()?;
+            let other = save.join(sky).join(layer);
+            fs::create_dir_all(&other)?;
+            fs::copy(&file, other.join(region.name()))?;
+            originals.push((region, kept_slot, layer, fs::read(file)?));
+        }
+    }
+    // Backups inside layer folders are not additional dimensions.
+    for layer in LAYERS {
+        fs::create_dir_all(save.join(sky).join(layer).join("backup/region"))?;
+    }
+    let chosen = World::open_dimension(&save, Some("test:sky/moon"))?;
+    assert_eq!(chosen.count, 4);
+    assert_eq!(chosen.dimensions.len(), 2);
+    let dst = temp.path().join("edited");
+    apply(&chosen, &selected, Edit::Delete, &dst)?;
+    assert_eq!(World::open_dimension(&dst, Some("test:sky/moon"))?.count, 2);
+    assert_eq!(World::open_dimension(&dst, Some("test:sky"))?.count, 4);
+    for (region, kept_slot, layer, bytes) in originals {
+        for path in [save.join(moon), save.join(sky), dst.join(sky)] {
+            assert!(fs::read(path.join(layer).join(region.name()))? == bytes);
+        }
+        let kept = Reader::open(&dst.join(moon).join(layer), region)?;
+        assert_eq!(kept.mask.indices().collect::<Vec<_>>(), [kept_slot]);
+    }
+    Ok(())
+}
+
+#[test]
+fn split_inputs_cannot_take_layers_from_a_nested_dimension() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let save = temp.path();
+    let sky = save.join("dimensions/test/sky");
+    let moon = sky.join("moon");
+    for dir in [&sky, &moon] {
+        fs::create_dir_all(dir.join("region"))?;
+    }
+    let poi = moon.join("poi");
+    fs::create_dir(&poi)?;
+    let result = World::open_layers(
+        save,
+        Some("test:sky"),
+        Overrides {
+            poi: Some(&poi),
+            ..Default::default()
+        },
+    );
+    assert!(result.unwrap_err().to_string().contains("overlaps"));
     Ok(())
 }
 

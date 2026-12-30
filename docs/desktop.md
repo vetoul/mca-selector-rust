@@ -28,7 +28,7 @@ Both Windows executables accept `--mode open`. You can also launch the editor wi
 
 The CSV loads after the world opens. Press **Esc** to cancel the load and keep the map open. The optional query and radius fill in the filter controls. Review them and choose **Run filter** when ready. To restrict the filter to the CSV, turn on **Search inside selection** first.
 
-Open the whole save and choose **Switch dimension** to include the other dimensions and level metadata in a copy. Opening a dimension folder or its `region` directory directly limits the copy to that dimension. If the enclosing save has `level.dat`, the editor recognizes `DIM-1`, `DIM1`, numbered mod folders and `dimensions/<namespace>/<path>`. A detached folder with no identifying save defaults to the Overworld.
+Open the whole save and choose **Switch dimension** to include the other dimensions and level metadata in a copy. When `test:sky` and `test:sky/moon` both contain terrain, the picker lists them separately. Opening a dimension folder or its `region` directory directly limits the copy to that folder and its contents. If the enclosing save has `level.dat`, the editor recognizes `DIM-1`, `DIM1`, numbered mod folders and `dimensions/<namespace>/<path>`. A detached folder with no identifying save defaults to the Overworld.
 
 If a save has both layouts for the same dimension, look for **Old layout** and **New layout**. For example, the two Nether entries point to `DIM-1` and `dimensions/minecraft/the_nether`. Both use `minecraft:the_nether` for player filters and item data. Check the terrain path before editing.
 

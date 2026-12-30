@@ -199,18 +199,33 @@ fn collect_dimensions(
     check: &impl Fn() -> Result<()>,
 ) -> Result<()> {
     ensure!(prefix.len() < 512, "dimension path too long");
+    // A dimension can also be a prefix of another ID (sky and sky/moon).
+    // Only the dimension's storage layers are leaves. Never walk their
+    // potentially large Anvil inventories just to populate the picker.
+    let dimension = !prefix.is_empty() && dir.join("region").is_dir();
+    if dimension {
+        out.push((format!("{ns}:{prefix}"), dir.to_owned()));
+    }
     for item in fs::read_dir(dir)? {
         check()?;
         let item = item?;
-        if !item.file_type()?.is_dir() || item.path().is_symlink() {
+        if !item.file_type()?.is_dir() {
             continue;
         }
-        let name = format!("{prefix}{}", item.file_name().to_string_lossy());
-        if item.path().join("region").is_dir() {
-            out.push((format!("{ns}:{name}"), item.path()));
-        } else {
-            collect_dimensions(&item.path(), ns, &format!("{name}/"), out, check)?;
+        let name = item.file_name();
+        if dimension && crate::region::LAYERS.iter().any(|&layer| name == layer) {
+            continue;
         }
+        let path = item.path();
+        if path.is_symlink() {
+            continue;
+        }
+        let child = if prefix.is_empty() {
+            name.to_string_lossy()
+        } else {
+            format!("{prefix}/{}", name.to_string_lossy()).into()
+        };
+        collect_dimensions(&path, ns, &child, out, check)?;
     }
     Ok(())
 }

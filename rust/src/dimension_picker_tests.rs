@@ -160,7 +160,11 @@ fn compact_dimensions_in_every_language() -> Result<()> {
             fs::create_dir_all(path.join("DIM-42/region"))?;
             fs::write(path.join("DIM-42/region/r.0.0.mca"), [0; 8192])?;
             fs::write(path.join("region/r.0.0.mca"), b"corrupt")?;
-            for i in 0..40 {
+            // Opening an island must not require reading its parent's terrain.
+            let parent = path.join("dimensions/sky/archipelago/region");
+            fs::create_dir_all(&parent)?;
+            fs::write(parent.join("r.0.0.mca"), b"corrupt")?;
+            for i in 1..40 {
                 fs::create_dir_all(
                     path.join(format!("dimensions/sky/archipelago/island_{i:02}/region")),
                 )?;
@@ -181,6 +185,7 @@ fn compact_dimensions_in_every_language() -> Result<()> {
                         assert_eq!(title(&picker.source.entries()[3].0), tr("The Nether"));
                         assert_eq!(title(&picker.source.entries()[4].0), tr("The Nether"));
                         assert_eq!(title(&picker.source.entries()[1].0), "example:sky/islands");
+                        assert_eq!(title(&picker.source.entries()[5].0), "sky:archipelago");
                         assert_eq!(title(&picker.source.entries()[45].0), "DIM-42");
                     });
                     window.draw(cx).clear(cx);
