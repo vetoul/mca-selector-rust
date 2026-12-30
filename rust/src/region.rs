@@ -90,17 +90,44 @@ fn plan_windows(slots: &mut [Entry; 1024], order: &[u16], within: &Mask, max_gap
 struct WindowedFile {
     file: File,
     limit: usize,
+    // Offset for the next OS read. BufReader accounts for unread bytes.
+    #[cfg(windows)]
+    offset: u64,
 }
 
 impl Read for WindowedFile {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let n = buf.len().min(self.limit);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::FileExt;
+            // Pass the offset to the read itself. Scattered chunks would
+            // otherwise require a separate file seek for nearly every fill.
+            let count = self.file.seek_read(&mut buf[..n], self.offset)?;
+            self.offset += count as u64;
+            Ok(count)
+        }
+        #[cfg(not(windows))]
         self.file.read(&mut buf[..n])
     }
 }
 
 impl Seek for WindowedFile {
     fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        #[cfg(windows)]
+        {
+            use std::io::SeekFrom;
+            let next = match pos {
+                SeekFrom::Start(n) => Some(n),
+                SeekFrom::Current(delta) => self.offset.checked_add_signed(delta),
+                SeekFrom::End(_) => Some(self.file.seek(pos)?),
+            };
+            self.offset = next
+                .filter(|&n| n <= i64::MAX as u64)
+                .ok_or(std::io::ErrorKind::InvalidInput)?;
+            Ok(self.offset)
+        }
+        #[cfg(not(windows))]
         self.file.seek(pos)
     }
 }
@@ -225,9 +252,12 @@ impl ScanFile {
             file,
             header,
         } = self;
+        let cursor = (2 * SECTOR) as u64;
         let file = WindowedFile {
             file,
             limit: capacity,
+            #[cfg(windows)]
+            offset: cursor,
         };
         let Header {
             mask, slots, order, ..
@@ -239,7 +269,7 @@ impl ScanFile {
             slots,
             order,
             file: std::io::BufReader::with_capacity(capacity, file),
-            cursor: 8192,
+            cursor,
             decoder: Inflate::default(),
         }
     }
@@ -315,6 +345,8 @@ impl Reader {
         let mut order = Vec::with_capacity(1024);
         let mut mask = Mask::default();
         let mut allocated = 2u64;
+        let mut previous_end = 2;
+        let mut ordered = true;
         for (i, slot) in slots.iter_mut().enumerate() {
             let loc = be(&header[4 * i..]);
             if loc == 0 {
@@ -334,20 +366,25 @@ impl Reader {
                 missing_padding: 0,
                 timestamp: be(&header[SECTOR + 4 * i..]),
             };
+            ordered &= start >= previous_end;
+            previous_end = end;
             order.push(i as u16);
             mask.set(i, true);
             allocated += u64::from(count);
         }
-        // Keep the physical order we already need for overlap validation.
-        // Rewritten chunks often land far from their neighbors in slot order.
-        order.sort_unstable_by_key(|&i| slots[i as usize].sector);
-        ensure!(
-            order.windows(2).all(|p| {
-                let prev = slots[p[0] as usize];
-                prev.sector + u32::from(prev.sectors) <= slots[p[1] as usize].sector
-            }),
-            "overlapping chunk sectors"
-        );
+        // In slot order, each range starting after the preceding range
+        // proves disjointness. Rewritten files can be out of order, so
+        // sort those by sector and check all neighbors before reading.
+        if !ordered {
+            order.sort_unstable_by_key(|&i| slots[i as usize].sector);
+            ensure!(
+                order.windows(2).all(|p| {
+                    let prev = slots[p[0] as usize];
+                    prev.sector + u32::from(prev.sectors) <= slots[p[1] as usize].sector
+                }),
+                "overlapping chunk sectors"
+            );
+        }
         // Some third-party writers omit zero padding after the last
         // compressed stream. Accept only a complete length-prefixed record
         // and only when the last allocated sector actually begins in the file.
@@ -1334,6 +1371,78 @@ mod tests {
         assert_eq!(bytes[LIMIT - 1], 0);
         let (_, bytes) = reader.decode_view(1, &mut buf, &mut out)?;
         assert_eq!(bytes, cases[1].1);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn positioned_reads_track_short_fills_rewinds_and_failed_seeks() -> Result<()> {
+        use std::io::{BufReader, ErrorKind, SeekFrom};
+
+        let data: Vec<u8> = (0..97).collect();
+        let mut file = tempfile::tempfile()?;
+        file.write_all(&data)?;
+        // Deliberately leave the underlying handle at EOF.
+        let mut source = WindowedFile {
+            file,
+            limit: 7,
+            offset: 0,
+        };
+        let mut buf = [0; 17];
+        assert_eq!(source.read(&mut buf)?, 7);
+        assert_eq!(buf[..7], data[..7]);
+        assert_eq!(source.seek(SeekFrom::Current(-4))?, 3);
+        for invalid in [SeekFrom::Current(-4), SeekFrom::Start(u64::MAX)] {
+            assert_eq!(
+                source.seek(invalid).unwrap_err().kind(),
+                ErrorKind::InvalidInput
+            );
+            assert_eq!(source.stream_position()?, 3);
+        }
+        assert_eq!(source.seek(SeekFrom::End(-3))?, 94);
+        assert_eq!(source.read(&mut buf)?, 3);
+        assert_eq!(buf[..3], data[94..]);
+        assert_eq!(source.read(&mut buf)?, 0);
+
+        let mut reader = BufReader::with_capacity(13, source);
+        reader.rewind()?;
+        reader.read_exact(&mut buf[..2])?;
+        assert_eq!(reader.fill_buf()?, &data[2..7]);
+        for pos in [4, 53, 6, 80, 0] {
+            let delta = pos as i64 - reader.stream_position()? as i64;
+            reader.seek_relative(delta)?;
+            reader.read_exact(&mut buf)?;
+            assert_eq!(buf, data[pos..pos + buf.len()]);
+            assert_eq!(reader.stream_position()?, (pos + buf.len()) as u64);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn header_order_checks_every_sector_even_outside_the_selection() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let pos = Region(2, -7);
+        let path = dir.path().join(pos.name());
+        let mut data = vec![0u8; 16 * SECTOR];
+        // Variable lengths, empty slots, gaps and exactly adjacent records.
+        for (ranges, expected) in [
+            ([(2, 3), (6, 3), (9, 5), (14, 2)], [0, 9, 65, 1023]),
+            ([(9, 5), (5, 1), (14, 2), (2, 3)], [1023, 9, 0, 65]),
+        ] {
+            for (slot, (start, count)) in [0, 9, 65, 1023].into_iter().zip(ranges) {
+                let loc: u32 = start << 8 | count;
+                data[4 * slot..4 * slot + 4].copy_from_slice(&loc.to_be_bytes());
+            }
+            std::fs::write(&path, &data)?;
+            let reader = Reader::open_slot(dir.path(), pos, 1023)?;
+            assert_eq!(reader.order, expected);
+            drop(reader);
+            // Moving slot 65 back one sector introduces an overlap.
+            let loc: u32 = (ranges[2].0 - 1) << 8 | ranges[2].1;
+            data[65 * 4..66 * 4].copy_from_slice(&loc.to_be_bytes());
+            std::fs::write(&path, &data)?;
+            assert!(Reader::open_slot(dir.path(), pos, 1023).is_err());
+        }
         Ok(())
     }
 
