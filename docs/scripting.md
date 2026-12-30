@@ -45,7 +45,14 @@ def root = region.getCompoundOrDefault("Level", region);
 return root.getLong("InhabitedTime") >= 1200;
 ```
 
-In builds from `main` after v0.1.0, native filters and overlays that use only typed scalar and compound getters can skip allocating lists and arrays. The reader still checks the skipped data. Calls such as `size()`, `containsKey()` and `getList()` keep the full tree, as do edit scripts.
+In builds after v0.1.0, native filters and overlays can check a compound’s keys, count its entries and read typed scalar fields without allocating the contents of lists or arrays. The reader still validates skipped data. Generic `get()`, list and array getters, and edit scripts keep the full tree.
+
+For example, some older chunks store a placeholder long array under `Entities`. This filter distinguishes it from an empty entity list by checking the tag type.
+
+```groovy
+def level = region.getCompoundTag("Level");
+return level != null && level.contains("Entities", Tag.Type.LONG_ARRAY);
+```
 
 ## Editing across layers
 

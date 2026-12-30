@@ -1,6 +1,7 @@
 //! Extract the entry points in MCA Selector's script editor templates.
 //! Bodies are still compiled by Rhai. Unknown imports, callbacks and top-level
 //! statements must fail instead of silently changing a script's meaning.
+use super::ScriptFields;
 use anyhow::{Context, Result, bail, ensure};
 
 pub(super) struct Template<'a> {
@@ -157,15 +158,15 @@ pub(super) fn parse(text: &str, purpose: Option<Purpose>) -> Result<Template<'_>
 pub(super) struct NativeBody {
     pub text: String,
     pub layers: [bool; 3],
-    pub scalar_reads: bool,
-    pub nested_reads: bool,
+    pub fields: Option<ScriptFields>,
     pub validate_only: bool,
     pub reads_position: bool,
 }
 
-// A script with only typed scalar and compound getters cannot observe the
-// contents of lists or arrays. Other calls still need the complete tree.
-fn scalar_word(name: &str) -> bool {
+// Keep this allowlist conservative. The only NBT handles returned to
+// these scripts are compounds and scalar tags. Generic getters, dynamic
+// dispatch, and list or array access all require the complete tree.
+fn field_word(name: &str) -> bool {
     matches!(
         name,
         "x" | "z"
@@ -190,7 +191,14 @@ fn scalar_word(name: &str) -> bool {
             | "blockToSection"
             | "sectionToBlock"
             | "getZ"
+            | "asByte"
+            | "asShort"
+            | "asInt"
             | "asLong"
+            | "asFloat"
+            | "asDouble"
+            | "getValue"
+            | "containsNumber"
             | "asRelativeChunk"
             | "asChunkIndex"
             | "chunkToBlock"
@@ -210,7 +218,8 @@ fn scalar_word(name: &str) -> bool {
             | "shiftLeft"
             | "shiftRight"
             | "equals"
-    ) || super::access::scalar_getter(name)
+    ) || super::access::type_word(name)
+        || super::access::scalar_getter(name)
         || name.bytes().all(|b| b.is_ascii_digit() || b == b'_')
 }
 
@@ -221,8 +230,7 @@ pub(super) fn native_body(body: &str) -> Result<NativeBody> {
     let mut reads_position = false;
     // Leave nested block comments, escapes and interpolated strings to Rhai.
     let simple_tokens = !body.contains("/*") && !body.contains(['#', '\\', '`', '\'']);
-    let mut scalar_reads = simple_tokens;
-    let mut nested_reads = false;
+    let mut fields = simple_tokens.then(ScriptFields::default);
     let mut locals = std::collections::HashSet::new();
     let mut after_dot = false;
     fn word(input: &str) -> &str {
@@ -288,24 +296,26 @@ pub(super) fn native_body(body: &str) -> Result<NativeBody> {
         rest = &rest[name.len()..];
         let next = rest.trim_start();
         let after = word(next);
-        if scalar_reads {
-            // Groovy wrappers often bind the root and Level to local names.
-            // A variable named "size" must never authorize a size() call,
-            // even with whitespace or line comments around the dot.
+        if let Some(plan) = &mut fields {
+            // A variable named "getList" must never authorize a getList()
+            // call, even with whitespace or comments around the dot.
             if matches!(
                 name,
                 "getCompound" | "getCompoundTag" | "getCompoundOrDefault"
             ) {
-                nested_reads = true;
+                plan.nested = true;
+            } else if matches!(name, "containsKey" | "contains" | "size" | "isEmpty") {
+                plan.keys = true;
             } else if !member
                 && matches!(name, "let" | "var" | "def")
                 && !after.is_empty()
                 && next[after.len()..].trim_start().starts_with('=')
             {
                 locals.insert(after);
-            } else {
-                scalar_reads = scalar_word(name)
-                    || (!member && locals.contains(name) && !skip(rest)?.starts_with('('));
+            } else if !(field_word(name)
+                || (!member && locals.contains(name) && !skip(rest)?.starts_with('(')))
+            {
+                fields = None;
             }
         }
         let class = |s: &str| {
@@ -346,8 +356,7 @@ pub(super) fn native_body(body: &str) -> Result<NativeBody> {
         // Do not project terrain away if the token scan is ambiguous.
         validate_only: simple_tokens && !layers[0],
         layers,
-        scalar_reads,
-        nested_reads,
+        fields,
         reads_position,
     })
 }
@@ -389,22 +398,37 @@ mod tests {
             r#"region.getString("getList") == "region""#,
             "data.location().chunkToBlock().add(8).sub(32, 16).abs().getX() <= 64",
         ] {
-            assert!(native_body(body)?.scalar_reads, "{body}");
+            assert!(native_body(body)?.fields.is_some(), "{body}");
         }
         for body in [
             "let size = 1; region.size() == size",
             "def size = 1; region. // check\n size() == size",
-            "let size = 1; size // check\n (region) == size",
+            "let n = 1; size // check\n (region) == n",
             r#"let a = region.getCompound("Level"); a.containsKey("Sections")"#,
-            r#"region.get("key").getValue()"#,
+            r#"region.contains("sections", Tag.Type.LIST)"#,
             r#"region.containsKey("sections")"#,
-            r#"Fn("getList").call(region, "sections")"#,
-            r#"`${region.size()}`"#,
             "data.region().getData().size()",
             "let r = region; r.isEmpty()",
+        ] {
+            assert!(
+                native_body(body)?.fields.is_some_and(|plan| plan.keys),
+                "{body}"
+            );
+        }
+        for body in [
+            r#"let getList = 1; region.getList("sections").size() == getList"#,
+            "def getList = 1; region. // check\n getList(\"sections\").size() == getList",
+            "let getList = 1; getList // check\n (region, \"sections\").size() == getList",
+            r#"region.get("key").getValue()"#,
+            r#"region.getOrDefault("sections", region).isEmpty()"#,
+            r#"region.getByteArrayTag("b")?.size()"#,
+            r#"region.getLongArray("data")[0]"#,
+            r#"region.containsKey("data") && region.getList("data").isEmpty()"#,
+            r#"Fn("getList").call(region, "sections")"#,
+            r#"`${region.size()}`"#,
             r#"region.getListTag("sections")"#,
         ] {
-            assert!(!native_body(body)?.scalar_reads, "{body}");
+            assert!(native_body(body)?.fields.is_none(), "{body}");
         }
         Ok(())
     }
@@ -419,7 +443,7 @@ mod tests {
             r#"let r = region.getCompoundOrDefault("Level", region); r.getInt("xPos") == x"#,
         ] {
             let native = native_body(body)?;
-            assert!(native.scalar_reads && native.nested_reads, "{body}");
+            assert!(native.fields.is_some_and(|plan| plan.nested), "{body}");
         }
         Ok(())
     }

@@ -92,12 +92,16 @@ def coordinates(file):
     result = set()
     for line in file.read_text(encoding="utf-8").splitlines():
         rx, rz, *location = map(int, line.split(";"))
+        before = len(result)
         if location:
             x, z = location
-            assert (rx, rz) == (x // 32, z // 32)
+            if (rx, rz) != (x // 32, z // 32):
+                raise ValueError(f"Wrong region in {file.name}: {line}")
             result.add((x, z))
         else:
             result.update((rx * 32 + x, rz * 32 + z) for x in range(32) for z in range(32))
+        if len(result) - before != (1 if location else 1024):
+            raise ValueError(f"Duplicate or overlapping selection in {file.name}: {line}")
     return result
 
 

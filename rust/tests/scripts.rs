@@ -260,6 +260,9 @@ fn getters_and_custom_overlay_cover_three_layers() -> Result<()> {
     Ok(())
 }
 
+// Read the list directly to force the general decoder for comparison.
+const FULL_READ: &str = r#"let check = region.getList("sections").size(); "#;
+
 #[test]
 fn direct_scalar_scripts_agree_with_full_tree_reads() -> Result<()> {
     let tmp = tempfile::tempdir()?;
@@ -271,12 +274,12 @@ fn direct_scalar_scripts_agree_with_full_tree_reads() -> Result<()> {
         r#"region.getInt("old") + x + z < 42"#,
         r#"region.getInt("old") > 0 || region.getLong("bad") < 5"#,
     ] {
-        let full = format!("let n = region.size(); {expression}");
+        let full = format!("{FULL_READ}{expression}");
         assert_eq!(filter(&w, expression)?, filter(&w, &full)?, "{expression}");
     }
     for key in ["missing", "sections", "Heightmaps"] {
         let expr = format!(r#"region.getLong("{key}") == 0"#);
-        for script in [&expr, &format!("let n = region.size(); {expr}")] {
+        for script in [&expr, &format!("{FULL_READ}{expr}")] {
             let error = format!("{:#}", filter(&w, script).unwrap_err());
             assert!(
                 error.contains(&format!("Missing or incompatible scalar tag {key}")),
@@ -285,7 +288,7 @@ fn direct_scalar_scripts_agree_with_full_tree_reads() -> Result<()> {
         }
     }
     let expr = r#"region.getLong("InhabitedTime") + entities.getInt("DataVersion") - poi.getInt("DataVersion")"#;
-    for script in [expr, &format!("let n = region.size(); {expr}")] {
+    for script in [expr, &format!("{FULL_READ}{expr}")] {
         let overlay = Overlay::preset(Metric::Script).with_data(script)?;
         assert_eq!(overlay.read(&w.root, Region(0, 0))?[0], 245);
     }
@@ -309,12 +312,12 @@ fn nested_getters_match_full_reads_across_layers_and_missing_keys() -> Result<()
         r#"region.getCompoundTag("sections") == null && region.getCompoundTag("old") == null"#,
         r#"var p = poi.getCompound("Sections"); p.getCompound("2").getBoolean("Valid") && entities.getCompoundTag("Entities") == null"#,
     ] {
-        let full = format!("let n = region.size(); {expr}");
+        let full = format!("{FULL_READ}{expr}");
         assert!(filter(&world, &full)?, "{full}");
         assert!(filter(&world, expr)?, "{expr}");
     }
     for key in ["Level", "sections", "old"] {
-        for prefix in ["", "let n = region.size(); "] {
+        for prefix in ["", FULL_READ] {
             let expr = format!(r#"{prefix}region.getCompound("{key}").getInt("x") == 0"#);
             let error = format!("{:#}", filter(&world, &expr).unwrap_err());
             assert!(
@@ -323,13 +326,41 @@ fn nested_getters_match_full_reads_across_layers_and_missing_keys() -> Result<()
             );
         }
     }
-    for prefix in ["", "let n = region.size(); "] {
+    for prefix in ["", FULL_READ] {
         let expr = format!(
             r#"{prefix}poi.getCompound("Sections").getCompound("2").getInt("Valid") + region.getInt("old")"#
         );
         let overlay = Overlay::preset(Metric::Script).with_data(&expr)?;
         assert_eq!(overlay.read(&world.root, Region(0, 0))?[0], 43);
     }
+    Ok(())
+}
+
+#[test]
+fn compound_key_filters_and_overlays_keep_types_counts_and_sidecars() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let world = create(tmp.path())?;
+    for expr in [
+        r#"region.size() == 7 && !region.isEmpty() && region.containsKey("sections")"#,
+        r#"region.contains("Heightmaps", Tag.Type.COMPOUND) && region.contains("sections", 9)"#,
+        r#"region.containsNumber("old") && !region.containsNumber("sections") && !region.containsKey("missing")"#,
+        r#"def v = region.getLongTag("InhabitedTime"); v.getType() == Tag.Type.LONG && v.asInt() == 245"#,
+        r#"let h = region.getCompound("Heightmaps"); h.size() == 1 && h.contains("MOTION_BLOCKING", Tag.Type.LONG_ARRAY)"#,
+        r#"entities.contains("Entities", Tag.Type.LIST) && poi.getCompound("Sections").containsKey("2")"#,
+        r#"region.containsKey("sections") && region.getList("sections").getCompound(0).getByte("Y") == 3"#,
+        r#"region.getCompound("Heightmaps").getLongArray("MOTION_BLOCKING")[1] == 1"#,
+    ] {
+        assert!(filter(&world, expr)?, "{expr}");
+        let full = format!("{FULL_READ}{expr}");
+        assert!(filter(&world, &full)?, "{full}");
+    }
+    let overlay = Overlay::preset(Metric::Script).with_data(
+        r#"let h = region.getCompound("Heightmaps");
+           if h.contains("MOTION_BLOCKING", Tag.Type.LONG_ARRAY) {
+               region.size() + h.size() + entities.size() + poi.size()
+           } else { 0 }"#,
+    )?;
+    assert_eq!(overlay.read(&world.root, Region(0, 0))?[0], 12);
     Ok(())
 }
 
@@ -367,8 +398,15 @@ fn coordinate_scripts_reject_corrupt_nested_terrain() -> Result<()> {
     writer.finish()?;
     let original = fs::read(&path)?;
     let w = World::open(tmp.path())?;
-    let query = Query::parse("Script: data.location().getX() == 0")?;
-    assert!(query.run(&w, None).is_err());
+    for expr in [
+        "data.location().getX() == 0",
+        r#"region.containsKey("sections")"#,
+        r#"region.contains("sections", Tag.Type.LIST)"#,
+        "region.size() == 1",
+    ] {
+        let query = Query::parse(&format!("Script: {expr}"))?;
+        assert!(query.run(&w, None).is_err(), "{expr}");
+    }
     let overlay = Overlay::preset(Metric::Script).with_data("data.location().getX()")?;
     assert!(overlay.read(&w.root, Region(0, 0)).is_err());
     assert_eq!(fs::read(&path)?, original);

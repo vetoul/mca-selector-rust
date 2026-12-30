@@ -69,38 +69,62 @@ pub(crate) fn check_script_root(bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-// Retain the compounds a typed getter can reach, including empty ones.
-// Validate skipped lists and arrays without allocating their contents.
-pub(crate) fn script_scalars(bytes: &[u8], nested: bool) -> Result<Value> {
-    ensure!(bytes.len() <= LIMIT, "NBT exceeds 32 MiB");
-    let (mut input, _) = Walk::with_strings(bytes, ScriptStrings)?;
-    let root = input.scalar_fields(nested, 0)?;
-    ensure!(input.bytes.is_empty(), "trailing NBT data");
-    Ok(root)
+/// A script can inspect compound keys and value types without obtaining a
+/// handle to a list or array. Keep those names only if they are observable.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ScriptFields {
+    pub nested: bool,
+    pub keys: bool,
+}
+
+impl ScriptFields {
+    pub fn read(self, bytes: &[u8]) -> Result<Value> {
+        ensure!(bytes.len() <= LIMIT, "NBT exceeds 32 MiB");
+        let (mut input, _) = Walk::with_strings(bytes, ScriptStrings)?;
+        let root = input.script_fields(self, 0)?;
+        ensure!(input.bytes.is_empty(), "trailing NBT data");
+        Ok(root)
+    }
 }
 
 impl Walk<'_, ScriptStrings> {
-    fn scalar_fields(&mut self, nested: bool, depth: usize) -> Result<Value> {
+    fn script_fields(&mut self, plan: ScriptFields, depth: usize) -> Result<Value> {
         ensure!(depth <= super::MAX_DEPTH, "NBT nesting limit exceeded");
-        let mut fields = HashMap::new();
+        // Modern terrain usually has coordinates, version, status, times
+        // and light flags at the root. Avoid growing that map twice, but
+        // do not reserve space across many small nested compounds.
+        let mut fields = HashMap::with_capacity(if depth == 0 { 8 } else { 0 });
         let mut ignore = |_: &[u8], _: &str, _: usize| Ok(());
         loop {
             let tag = self.tag()?;
             if tag == Tag::End {
                 return Ok(Value::Compound(fields));
             }
-            let key = self.text(&mut ignore)?;
+            // Most keys can borrow the wire bytes until we keep the field.
+            let key = cesu8::from_java_cesu8(self.string()?)?;
             let value = match tag {
-                Tag::Compound if nested => self.scalar_fields(true, depth + 1)?,
+                Tag::Compound if plan.nested => self.script_fields(plan, depth + 1)?,
                 Tag::Compound | Tag::List | Tag::ByteArray | Tag::IntArray | Tag::LongArray => {
                     self.skip_values_at(tag, 1, depth + 1)?;
-                    // A duplicate name replaces the previous value in fastnbt.
-                    fields.remove(&key);
-                    continue;
+                    if !plan.keys {
+                        // A duplicate name replaces the previous value in fastnbt.
+                        fields.remove(key.as_ref());
+                        continue;
+                    }
+                    // Only the type is visible here. Any operation that can
+                    // read this payload requires a full decode instead.
+                    match tag {
+                        Tag::Compound => Value::Compound(HashMap::new()),
+                        Tag::List => Value::List(Vec::new()),
+                        Tag::ByteArray => Value::ByteArray(ByteArray::new(Vec::new())),
+                        Tag::IntArray => Value::IntArray(IntArray::new(Vec::new())),
+                        Tag::LongArray => Value::LongArray(LongArray::new(Vec::new())),
+                        _ => unreachable!(),
+                    }
                 }
                 _ => self.value(tag, depth + 1, &mut ignore)?,
             };
-            fields.insert(key, value);
+            fields.insert(key.into_owned(), value);
         }
     }
 }
@@ -242,7 +266,7 @@ mod tests {
         });
         let bytes = fastnbt::to_bytes(&root)?;
         check_script_root(&bytes)?;
-        let Value::Compound(fields) = script_scalars(&bytes, false)? else {
+        let Value::Compound(fields) = ScriptFields::default().read(&bytes)? else {
             unreachable!()
         };
         let Value::Compound(full) = root else {
@@ -253,16 +277,19 @@ mod tests {
             assert!(same_tags(&value, &full[&key]));
         }
         for end in 0..bytes.len() {
-            assert!(script_scalars(&bytes[..end], false).is_err(), "end {end}");
+            assert!(
+                ScriptFields::default().read(&bytes[..end]).is_err(),
+                "end {end}"
+            );
             assert!(check_script_root(&bytes[..end]).is_err(), "end {end}");
         }
         let bad = bytes.windows(5).position(|w| w == b"value").unwrap();
         let mut broken = bytes;
         broken[bad] = 0xff;
         assert!(check_script_root(&broken).is_err());
-        assert!(script_scalars(&broken, false).is_err());
+        assert!(ScriptFields::default().read(&broken).is_err());
         assert!(
-            crate::script::Input::Scalars { nested: false }
+            crate::script::Input::Fields(ScriptFields::default())
                 .read(&broken)
                 .is_err()
         );
@@ -296,13 +323,59 @@ mod tests {
             }
         });
         assert_eq!(*input.read(&bytes)?, expected);
+        let plan = ScriptFields {
+            nested: true,
+            keys: false,
+        };
         for end in 0..bytes.len() {
-            assert!(script_scalars(&bytes[..end], true).is_err(), "end {end}");
+            assert!(plan.read(&bytes[..end]).is_err(), "end {end}");
         }
         let bad = bytes.windows(5).position(|w| w == b"stone").unwrap();
         let mut broken = bytes;
         broken[bad] = 0xff;
         assert!(input.read(&broken).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn key_checks_keep_each_container_type_without_copying_payloads() -> Result<()> {
+        use crate::script::{Input, Program};
+        use fastnbt::nbt;
+        let root = nbt!({
+            "bytes": [B; 1i8, 2i8], "ints": [I; 300, 701], "longs": [L; -7i64],
+            "sections": [{"Y": -1i8, "text": "水"}], "Level": {"child": [1,2]}, "id": 1
+        });
+        let bytes = fastnbt::to_bytes(&root)?;
+        for nested in [false, true] {
+            let expr = if nested {
+                r#"region.getCompound("Level").contains("child", Tag.Type.LIST)"#
+            } else {
+                r#"region.contains("Level", Tag.Type.COMPOUND)"#
+            };
+            let program = Program::compile(expr)?;
+            let Input::Fields(plan) = program.terrain_input() else {
+                panic!("full read: {expr}")
+            };
+            assert!(plan.keys && plan.nested == nested);
+            let Value::Compound(map) = plan.read(&bytes)? else {
+                unreachable!()
+            };
+            assert_eq!(map.len(), 6);
+            assert!(matches!(&map["bytes"],Value::ByteArray(a) if a.is_empty()));
+            assert!(matches!(&map["ints"],Value::IntArray(a) if a.is_empty()));
+            assert!(matches!(&map["longs"],Value::LongArray(a) if a.is_empty()));
+            assert!(matches!(&map["sections"],Value::List(a) if a.is_empty()));
+            assert!(matches!(&map["Level"],Value::Compound(a) if a.len()==usize::from(nested)));
+            for end in 0..bytes.len() {
+                assert!(plan.read(&bytes[..end]).is_err(), "end {end}");
+            }
+        }
+        let full = Program::compile(
+            r#"region.containsKey("sections") && region.getList("sections").size() == 1"#,
+        )?
+        .terrain_input();
+        assert!(matches!(full, Input::Full));
+        assert_eq!(*full.read(&bytes)?, root);
         Ok(())
     }
 
@@ -315,21 +388,24 @@ mod tests {
             let Value::Compound(full) = fastnbt::from_bytes::<Value>(&bytes)? else {
                 unreachable!()
             };
-            let Value::Compound(map) = script_scalars(&bytes, false)? else {
+            let Value::Compound(map) = ScriptFields::default().read(&bytes)? else {
                 unreachable!()
             };
             assert_eq!(map.get("k").and_then(Value::as_i64), full["k"].as_i64());
-            assert_eq!(script_scalars(&bytes, true)?, Value::Compound(full));
+            for keys in [false, true] {
+                let plan = ScriptFields { nested: true, keys };
+                assert_eq!(plan.read(&bytes)?, Value::Compound(full.clone()));
+            }
         }
         // A reserved prefix in a string can safely fall back to the full decoder.
         let root = fastnbt::nbt!({"deep": [{"text": "__fastnbt_long_array"}]});
         let bytes = fastnbt::to_bytes(&root)?;
         assert!(check_script_root(&bytes).is_err());
-        assert!(script_scalars(&bytes, false).is_err());
+        assert!(ScriptFields::default().read(&bytes).is_err());
         let input = crate::script::Program::compile("x == 0")?.terrain_input();
         assert_eq!(*input.read(&bytes)?, root);
         assert_eq!(
-            *crate::script::Input::Scalars { nested: false }.read(&bytes)?,
+            *crate::script::Input::Fields(ScriptFields::default()).read(&bytes)?,
             root
         );
         Ok(())
@@ -358,6 +434,31 @@ mod tests {
                 &root,
                 &fastnbt::from_bytes(&encode(&decoded, &raw)?)?
             ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn full_script_reads_follow_fastnbt_on_unusual_records() -> Result<()> {
+        use crate::script::Input;
+        let root = fastnbt::nbt!({
+            "Level": {"sections": [{"Y": -4i8, "words": [L; 11i64, 12i64]}]},
+            "name": "water\0🌊", "B": [B; -1i8, 42i8], "I": [I; -1, 8],
+            "zero": -0.0f32, "nan": f64::from_bits(0x7ff8_0000_0000_1234)
+        });
+        let encoded = fastnbt::to_bytes(&root)?;
+        let mut trailing = encoded.clone();
+        trailing.push(1);
+        let duplicate = b"\x0a\0\0\x01\0\x01x\x08\x03\0\x01x\0\0\0\x08\0";
+        let marker = b"\x0a\0\0\x03\0\x13__fastnbt_int_array\0\0\0\x07\0";
+        for input in [&encoded[..], &trailing, duplicate, marker] {
+            match fastnbt::from_bytes::<Value>(input) {
+                Ok(expected) => assert!(same_tags(&expected, Input::Full.read(input)?.as_ref())),
+                Err(_) => assert!(Input::Full.read(input).is_err()),
+            }
+        }
+        for end in 0..encoded.len() {
+            assert!(Input::Full.read(&encoded[..end]).is_err(), "end {end}");
         }
         Ok(())
     }

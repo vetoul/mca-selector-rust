@@ -15,6 +15,7 @@ import tempfile
 
 from benchmark_import import digest, java_runtime
 from benchmark_process import measure_process
+from validate_layer_filters import coordinates
 
 
 FILTER = """import net.querz.mcaselector.io.mca.ChunkData
@@ -65,15 +66,40 @@ boolean filter(ChunkData data) {
 """
 
 
-def anvil_fixture(assets, terrain):
+ENTITY_FILTER = """import net.querz.mcaselector.io.mca.ChunkData
+import net.querz.nbt.*
+boolean filter(ChunkData data) {
+    def root = data.region().getData();
+    def level = root.getCompoundTag("Level");
+    return level != null && level.containsKey("Entities")
+        && level.contains("Entities", Tag.Type.LONG_ARRAY);
+}
+"""
+
+
+def anvil_fixture(assets, terrain, entity_tags):
     """Only copy the two pinned public test regions, never an arbitrary save."""
     from validate_rust_anvil import SAMPLES, stage_sample
 
     expected = set()
     for sample in SAMPLES:
-        _, coords = stage_sample(assets, terrain, *sample)
-        expected.update(coords)
-    return len(SAMPLES) * 1024, expected, ANVIL_FILTER
+        relative, coords = stage_sample(assets, terrain, *sample)
+        if entity_tags:
+            import nbtlib
+            from validate_anvil import parse, records
+
+            # Identify spawn placeholders by their actual type. An empty
+            # list would have the same length but is not a placeholder.
+            rx, rz = sample[:2]
+            for i, _, raw in records(terrain / relative):
+                level = parse(raw).get("Level")
+                if level is not None and isinstance(level.get("Entities"), nbtlib.LongArray):
+                    expected.add((rx * 32 + i % 32, rz * 32 + i // 32))
+        else:
+            expected.update(coords)
+    if entity_tags and len(expected) != 635:
+        raise ValueError("Unexpected entity tag types in the pinned samples")
+    return len(SAMPLES) * 1024, expected, ENTITY_FILTER if entity_tags else ANVIL_FILTER
 
 
 def snapshot(root):
@@ -84,21 +110,15 @@ def run(command, output, env, expected, measure_peak):
     # A parent-only peak would underreport memory when the CLI starts a JVM.
     _, elapsed, peak = measure_process([*command, "-o", output], cwd=output.parent, env=env,
                                        measure_peak=measure_peak, expected_file=output)
-    rows = output.read_text(encoding="utf-8").splitlines()
-    actual = set()
-    for row in rows:
-        rx, rz, x, z = map(int, row.split(";"))
-        if (x // 32, z // 32) != (rx, rz):
-            raise ValueError(f"Bad region for {row}")
-        actual.add((x, z))
-    if len(rows) != len(expected) or actual != expected:
-        raise ValueError(f"{output.name} has {len(rows)} rows and {len(actual ^ expected)} mismatches")
+    actual = coordinates(output)
+    if actual != expected:
+        raise ValueError(f"{output.name} has {len(actual)} chunks and {len(actual ^ expected)} mismatches")
     return elapsed, peak
 
 
 def fixture(args, root, terrain):
     if args.rust_anvil:
-        return anvil_fixture(args.rust_anvil, terrain)
+        return anvil_fixture(args.rust_anvil, terrain, args.entity_tags)
     subprocess.run([args.cli, "-m", "fixture", "--side", str(args.side), "--terrain", "-o", terrain],
                    cwd=root, check=True, timeout=180, capture_output=True)
     if args.packed:
@@ -171,8 +191,11 @@ def main():
     inputs.add_argument("--rust-anvil", type=Path, help="pinned rust-anvil assets directory")
     inputs.add_argument("--sections", action="store_true", help="filter generated chunks by 3D section coordinates")
     inputs.add_argument("--packed", action="store_true", help="read a packed block row in generated terrain")
+    parser.add_argument("--entity-tags", action="store_true", help="find long-array placeholders in --rust-anvil")
     parser.add_argument("--cycles", type=int, default=1)
     args = parser.parse_args()
+    if args.entity_tags and not args.rust_anvil:
+        parser.error("--entity-tags requires --rust-anvil")
     if args.side is not None and args.rust_anvil:
         parser.error("--side requires generated terrain")
     if args.side is None:

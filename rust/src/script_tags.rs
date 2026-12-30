@@ -157,12 +157,24 @@ const SCALARS: [(&str, Scalar); 8] = [
     ("String", Scalar::String),
 ];
 
+// These getters return a primitive value or a node of a known scalar
+// type. In particular, getListTag and the array getters are excluded.
 pub(super) fn scalar_getter(name: &str) -> bool {
+    if name == "getNumberTag" {
+        return true;
+    }
     let Some(suffix) = name.strip_prefix("get") else {
         return false;
     };
-    let suffix = suffix.strip_suffix("OrDefault").unwrap_or(suffix);
+    let suffix = suffix
+        .strip_suffix("OrDefault")
+        .or_else(|| suffix.strip_suffix("Tag"))
+        .unwrap_or(suffix);
     SCALARS.iter().any(|(s, _)| *s == suffix)
+}
+
+pub(super) fn type_word(name: &str) -> bool {
+    matches!(name, "Tag" | "Type" | "getType" | "id" | "isNumber") || TYPES.contains(&name)
 }
 
 fn numbers(engine: &mut Engine) {

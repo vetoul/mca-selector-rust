@@ -44,6 +44,21 @@ The [player benchmark](testing.md#filters-and-versioned-data) selects the union 
 
 Cells show median elapsed time including startup and median peak working set. At 8,192 players, concurrent reads cost about 0.8 MiB more than the previous Rust build and reduced elapsed time by 62%. Each row used the same four Windows logical processors, one writer and a 1 GiB Java heap limit. After one warmup, the three programs ran in all six launch orders. All outputs matched the expected coordinates and every source hash stayed unchanged. We left the Windows file cache intact.
 
+## Checking entity tag types
+
+The [entity filter](testing.md#images-and-scripts) distinguished 635 chunks where `Level.Entities` was a long array from chunks with lists or no such key. A script inspecting keys and types now skips the contents of lists and arrays after validating them. When a script opens a list or array, the editor’s decoder reads the whole tree and writes array elements directly to their final buffers.
+
+| Windows CLI filter | Matches | [Previous Rust](https://github.com/vetoul/mca-selector-rust/commit/dc58ac8af6125944111dd6b49f52b128aa629c86) | Updated Rust | Java 2.9 |
+| --- | ---: | ---: | ---: | ---: |
+| Entity tag type | 635 | 130.6 ms / 20.2 MiB | 64.9 ms / 15.0 MiB | 1,446.8 ms / 363.5 MiB |
+| Activity across two versions | 896 | 63.2 ms / 15.7 MiB | 62.0 ms / 15.6 MiB | 1,447.3 ms / 372.7 MiB |
+| Packed block row | 9,754 | 171.6 ms / 15.7 MiB | 165.5 ms / 15.5 MiB | 1,462.3 ms / 258.6 MiB |
+| Activity at the chunk root | 1,634 | 98.2 ms / 15.2 MiB | 97.2 ms / 15.3 MiB | 1,388.8 ms / 248.2 MiB |
+
+Each cell gives median time including process startup and median peak working set. The first two scripts read 2,048 chunks from temporary copies of two pinned rust-anvil samples. The last two read 16,384 generated chunks. The native engines, Java 2.9 and the trusted Groovy adapter shared the same four logical processors, one processing thread and one writer. After one warmup per program, the run order rotated for eight timed trials per program on the entity filter and four on each control. All 96 CSVs including warmups matched independently calculated coordinates. Every input hash stayed unchanged.
+
+The entity filter cut elapsed time by 50% and peak memory by 26% compared with the previous native build. The trusted adapter took 1,166.2 ms on this filter. Its separate JVM is excluded from memory comparisons. The smaller differences on the other scripts need more care. In 20 additional alternating pairs of the two native builds, the packed filter went from 169.6 to 163.0 ms and the root activity filter stayed within 1% at 96.9 and 96.1 ms.
+
 ## Filtering older and newer chunks with one script
 
 A [mixed-version activity filter](testing.md#images-and-scripts) read `InhabitedTime` from `Level` or from the chunk root on two pinned rust-anvil regions. Each program selected exactly the 896 coordinates expected by an independent NBT reader out of 2,048 chunks. All source hashes matched after every run.

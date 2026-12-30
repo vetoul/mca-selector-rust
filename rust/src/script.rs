@@ -1,6 +1,7 @@
 //! Native NBT expression host. Compile once, then use fresh variables per
 //! chunk and share the immutable syntax tree across Rayon workers.
 use crate::{
+    nbt_wire::ScriptFields,
     region::Reader,
     selection::{Mask, Region},
     tags,
@@ -268,27 +269,25 @@ pub(crate) const LAYERS: [&str; 3] = ["region", "entities", "poi"];
 pub(crate) enum Input {
     #[default]
     Full,
-    Scalars {
-        nested: bool,
-    },
+    Fields(ScriptFields),
     /// Retain the distinction between an occupied slot and a missing chunk.
     Present(Arc<Value>),
 }
 
 impl Input {
     pub(crate) fn read(&self, bytes: &[u8]) -> Result<Arc<Value>> {
-        if let Self::Present(marker) = self
-            && crate::nbt_wire::check_script_root(bytes).is_ok()
-        {
-            return Ok(Arc::clone(marker));
-        }
-        if let Self::Scalars { nested } = self
-            && let Ok(fields) = crate::nbt_wire::script_scalars(bytes, *nested)
-        {
-            return Ok(Arc::new(fields));
-        }
-        // Keep the original decoder's behavior on unusual or malformed input.
-        Ok(Arc::new(fastnbt::from_bytes(bytes)?))
+        let decoded = match self {
+            // The editor reads arrays directly into their final allocation.
+            // This also applies to queries sharing a tree between predicates.
+            Self::Full => crate::nbt_wire::editable(bytes).map(Arc::new),
+            Self::Fields(plan) => plan.read(bytes).map(Arc::new),
+            Self::Present(marker) => {
+                crate::nbt_wire::check_script_root(bytes).map(|()| Arc::clone(marker))
+            }
+        };
+        // Preserve fastnbt semantics for duplicate keys, reserved array
+        // markers, trailing bytes and records rejected by a stricter walk.
+        decoded.or_else(|_| Ok(Arc::new(fastnbt::from_bytes(bytes)?)))
     }
 }
 
@@ -306,8 +305,7 @@ pub(crate) struct Program {
     tag_types: bool,
     region: Option<AST>,
     layers: [bool; 3],
-    scalar_reads: bool,
-    nested_reads: bool,
+    fields: Option<ScriptFields>,
     validate_only: bool,
     uniform_vacant: bool,
     pub(crate) edit_selected: bool,
@@ -345,11 +343,10 @@ impl Program {
             source: text.to_owned(),
             ast,
             layers: native.layers,
-            scalar_reads: native.scalar_reads,
-            nested_reads: native.nested_reads,
+            fields: native.fields,
             validate_only: native.validate_only,
             edit_selected: false,
-            uniform_vacant: native.scalar_reads && !native.reads_position,
+            uniform_vacant: native.fields.is_some() && !native.reads_position,
             tag_types: template.body.contains("Tag"),
             region: template
                 .region
@@ -360,13 +357,7 @@ impl Program {
     }
 
     pub(crate) fn sidecar_input(&self) -> Input {
-        if self.scalar_reads {
-            Input::Scalars {
-                nested: self.nested_reads,
-            }
-        } else {
-            Input::Full
-        }
+        self.fields.map_or(Input::Full, Input::Fields)
     }
 
     pub(crate) fn terrain_input(&self) -> Input {
