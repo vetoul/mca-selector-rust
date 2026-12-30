@@ -1660,7 +1660,7 @@ impl Studio {
         if self.color_picker.is_some() {
             self.color_key(k, win, cx);
         } else if k.key == "escape"
-            && ((self.builder.is_some()
+            && (((self.builder.is_some() || self.inspector.is_some())
                 && cx.active_drag_cursor_style() == Some(CursorStyle::OpenHand)
                 && cx.stop_active_drag(win))
                 || self.height_picker.preview.take().is_some())

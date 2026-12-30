@@ -1,5 +1,6 @@
 // Exercise the unmodified Java 2.9 tree on the same in-memory drops as
-// numbered_drops_match_java_tree_and_survive_reopening in rust/tests/tags.rs.
+// numbered_drops_match_java_tree_and_survive_reopening in rust/tests/tags.rs
+// and list_insertions_match_java_and_reopen_in_saved_copies in rust/src/tag_drag_tests.rs.
 // The package gives this test access to the original editor's tree items.
 package net.querz.mcaselector.ui.component;
 
@@ -10,6 +11,7 @@ import java.util.concurrent.TimeUnit;
 import javafx.application.Platform;
 import javafx.scene.control.TreeItem;
 import net.querz.nbt.CompoundTag;
+import net.querz.nbt.ListTag;
 import net.querz.nbt.Tag;
 
 public class TagMoveOracle {
@@ -63,6 +65,35 @@ public class TagMoveOracle {
                 " occupied=" + occupied + " moved=" + expected);
     }
 
+    // The tree accepts a gap in the original list. Check both the tree and
+    // the saved tag against the final index expected by the Rust editor.
+    private static void verifyList(int from, int gap, int destination) {
+        var root = new CompoundTag();
+        var list = new ListTag();
+        var expected = new java.util.ArrayList<Integer>();
+        for (int i = 0; i < 64; i++) {
+            list.addInt(i);
+            expected.add(i);
+        }
+        root.put("rows", list);
+        var view = new NBTTreeView();
+        view.load(root);
+        var target = find(view.getRoot(), list);
+        var source = find(target, list.get(from));
+        target.moveHere(source, gap);
+        expected.add(destination, expected.remove(from));
+        if (list.size() != expected.size() || target.getChildren().size() != expected.size()) {
+            throw new AssertionError("list size changed");
+        }
+        for (int i = 0; i < list.size(); i++) {
+            if (list.getInt(i) != expected.get(i) ||
+                    target.getChildren().get(i).getValue().getRef() != list.get(i)) {
+                throw new AssertionError("unexpected list order at " + i);
+            }
+        }
+        output.println("list from=" + from + " gap=" + gap + " destination=" + destination);
+    }
+
     public static void main(String[] args) throws Exception {
         var done = new CompletableFuture<Void>();
         Platform.startup(() -> {
@@ -72,6 +103,11 @@ public class TagMoveOracle {
                         verify(name, occupied, true);
                         verify(name, occupied, false);
                     }
+                }
+                for (var move : new int[][]{
+                        {1, 52, 51}, {1, 53, 52}, {52, 1, 1}, {52, 2, 2},
+                        {0, 64, 63}, {63, 0, 0}, {0, 1, 0}, {1, 1, 1}}) {
+                    verifyList(move[0], move[1], move[2]);
                 }
                 Platform.runLater(() -> done.complete(null));
             } catch (Throwable error) {
@@ -83,6 +119,6 @@ public class TagMoveOracle {
         } finally {
             Platform.exit();
         }
-        output.println("Verified 40 Java NBT tree moves without overwrites");
+        output.println("Verified 40 Java NBT tree moves and 8 list insertions without overwrites");
     }
 }

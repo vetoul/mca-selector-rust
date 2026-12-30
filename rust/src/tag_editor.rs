@@ -16,6 +16,8 @@ mod picker;
 use array::Pick;
 use packed::{bit_count, packed_scope, packed_value, packing};
 
+#[path = "tag_drag.rs"]
+mod drag;
 #[path = "tag_scroll.rs"]
 mod scroll;
 pub(super) const SNBT_EXAMPLES: [(&str, &str); 5] = [
@@ -1046,49 +1048,18 @@ impl Studio {
                             .take(120)
                             .collect()
                     };
-                    let nested =
-                        !compound && matches!(value.as_ref(), Value::List(_) | Value::Compound(_));
+                    let nested = matches!(value.as_ref(), Value::List(_) | Value::Compound(_));
                     (tags::kind(&value).to_owned(), summary, nested)
                 };
             body = body.child(
-                row()
-                    .id(("tag", index))
-                    .h(px(36.))
+                state
+                    .draggable_row(index, &key, compound, nested, cx)
+                    .h(px(scroll::HEIGHT))
                     .flex_none()
                     .px_3()
                     .rounded_md()
-                    .cursor_pointer()
                     .bg(rgb(if selected { 0x20564e } else { PANEL }))
                     .hover(move |d| d.bg(rgb(if selected { 0x28665e } else { 0x223242 })))
-                    .when(state.packing.is_none() && !multiple, |d| {
-                        d.on_drag(
-                            DragTag {
-                                revision: state.history.revision.clone(),
-                                layer: state.layer,
-                                path: state.path.clone(),
-                                index,
-                                name: key.clone(),
-                                point: Point::default(),
-                            },
-                            |source, point, _, cx| {
-                                cx.new(|_| DragTag {
-                                    point,
-                                    ..source.clone()
-                                })
-                            },
-                        )
-                        .drag_over::<DragTag>(|style, _, _, _| style.bg(rgb(0x285d5b)))
-                        .on_drop(cx.listener(
-                            move |this, tag: &DragTag, win, cx| {
-                                let target = if compound {
-                                    DropTarget::Inside(index)
-                                } else {
-                                    DropTarget::Row(index)
-                                };
-                                this.drop_tag(tag, target, win, cx)
-                            },
-                        ))
-                    })
                     .on_click(cx.listener(move |this, event: &ClickEvent, win, cx| {
                         let mods = event.modifiers();
                         if array && (mods.shift || mods.control) {
@@ -1143,20 +1114,12 @@ impl Studio {
                             .truncate()
                             .font_family("Consolas")
                             .text_size(px(13.))
-                            .when(nested, |d| {
-                                // Leave the index and type available for reordering.
-                                d.rounded_sm()
-                                    .drag_over::<DragTag>(|style, _, _, _| {
-                                        style.bg(rgb(0x164342)).border_1().border_color(rgb(ACCENT))
-                                    })
-                                    .on_drop(cx.listener(move |this, tag: &DragTag, win, cx| {
-                                        cx.stop_propagation();
-                                        this.drop_tag(tag, DropTarget::Inside(index), win, cx);
-                                    }))
-                            })
                             .child(summary),
                     ),
             );
+        }
+        if !compound && !multiple && state.packing.is_none() && cx.has_active_drag() {
+            body = state.drop_gaps(body, count, cx);
         }
         let table = table.child(body).child(
             row()
@@ -1528,7 +1491,7 @@ mod tests {
         });
     }
 
-    fn editor_fixture<'a>(
+    pub(super) fn editor_fixture<'a>(
         cx: &'a mut TestAppContext,
         sample: &str,
     ) -> (

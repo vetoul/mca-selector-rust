@@ -5,8 +5,10 @@ use super::*;
 use std::cell::OnceCell;
 use std::ops::Range;
 
-const STRIDE: f32 = 40.;
-const GAP: f32 = 4.;
+pub(super) const HEIGHT: f32 = 36.;
+pub(super) const GAP: f32 = 4.;
+pub(super) const RAIL: f32 = 14.;
+pub(super) const STRIDE: f32 = HEIGHT + GAP;
 
 pub(super) struct Table {
     pub first: usize,
@@ -105,6 +107,23 @@ impl Table {
         next
     }
 
+    pub(super) fn edge(&self, pointer: Point<Pixels>) -> isize {
+        let area = self.bounds.get();
+        if !area.contains(&pointer) || pointer.x >= area.right() - px(RAIL) {
+            return 0;
+        }
+        let y = f32::from(pointer.y - area.top());
+        let bottom = self.capacity as f32 * STRIDE - GAP;
+        let band = (bottom / 2.).min(24.);
+        if y < band {
+            -1
+        } else if y > bottom - band {
+            1
+        } else {
+            0
+        }
+    }
+
     fn thumb(&self, count: usize) -> Option<Thumb> {
         let view = f32::from(self.bounds.get().size.height);
         let limit = count.saturating_sub(self.capacity) as f32 * STRIDE;
@@ -122,7 +141,7 @@ impl Table {
 }
 
 impl Editor {
-    #[cfg(all(windows, test))]
+    #[cfg(test)]
     pub(in crate::desktop) fn table_bounds(&self) -> Bounds<Pixels> {
         self.view.bounds.get()
     }
@@ -193,7 +212,7 @@ impl Editor {
             .flex()
             .flex_col()
             .gap(px(GAP))
-            .pr(px(14.))
+            .pr(px(RAIL))
             .on_scroll(cx.listener(Studio::wheel_tags))
             .child(
                 canvas(
@@ -215,7 +234,7 @@ impl Editor {
                         .top_0()
                         .right_0()
                         .h_full()
-                        .w(px(13.))
+                        .w(px(RAIL - 1.))
                         .cursor_pointer()
                         .hover(|s| s.bg(rgba(0xffffff0c)))
                         .on_mouse_down(MouseButton::Left, cx.listener(Studio::start_tag_scroll))
@@ -235,7 +254,7 @@ impl Editor {
 }
 
 impl Studio {
-    fn scroll_tags(
+    pub(super) fn scroll_tags(
         &mut self,
         cx: &mut Context<Self>,
         next: impl FnOnce(&mut Table, usize) -> Option<usize>,

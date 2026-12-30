@@ -395,6 +395,8 @@ Choose **SNBT** to write a different type, such as `1b`, `"minecraft:full"` or `
 
 Drag a row onto another row’s **Index** or **Type** to reorder a list or array. To move a tag inside a sibling compound or list, drop it on the sibling’s **Value**. Drop it on **Parent** to move it up one level. The editor selects the moved tag. **Ctrl+Z** undoes the move in one step.
 
+In builds after v0.1.0, drag to the top or bottom quarter of a list or array row, or into the gap between rows. A line shows where the tag will go. Hold near the top or bottom of the table to scroll through a long list. Drop in the center of a container’s **Value** to move inside it. Press **Esc** during a drag to cancel the move and keep the editor open.
+
 Lists accept a single tag type and discard names. Even an empty list can have a declared type. A list entry moved into a compound gets the first available name starting with `Unknown`, then `Unknown1`, and so on. If you drag a named tag into a compound where its name is taken, both tags are kept. For example, if `Items` and `Items1` exist, the moved tag becomes `Items2`. Press **Enter** to keep the suggested name or type a different one. Array values stay in their array. Editing, undoing or redoing during a drag cancels the drop.
 
 If a name or SNBT value is rejected, correct it in the same field. The failed edit leaves the chunk and its undo history unchanged. The status bar explains what to check in the selected language. Choose **Details** for the original diagnostic, including the parser message when available.
