@@ -373,6 +373,9 @@ impl Sections {
                             changed = true;
                         }
                     }
+                    if role != Role::Source {
+                        records.keep_empty_rows(name, true);
+                    }
                 }
             }
             if role != Role::Clear || changed {
@@ -457,6 +460,8 @@ impl Sections {
             crate::structure_slice::merge(s, d, edits)?;
             for &name in INDEXED {
                 if let Some(Value::List(rows)) = s.remove(name) {
+                    // Even an untyped incoming row replaces the old type.
+                    edits.destination.keep_empty_rows(name, false);
                     let Value::List(to) = d
                         .entry(name.into())
                         .or_insert_with(|| Value::List(vec![Value::List(vec![]); rows.len()]))

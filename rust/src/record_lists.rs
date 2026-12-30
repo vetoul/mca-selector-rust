@@ -16,9 +16,22 @@ pub(crate) struct SectionEdits {
 pub(crate) type PaletteOrder = Vec<Option<u16>>;
 
 #[derive(Default)]
+struct ListOrder {
+    // Original index -> output index. Removed records have no output path.
+    positions: Vec<Option<u32>>,
+    // Unlike an entity or section, a cleared row still occupies a slot.
+    keep_empty_rows: bool,
+}
+
+impl ListOrder {
+    fn cleared(&self, index: usize) -> bool {
+        self.keep_empty_rows && self.positions.get(index) == Some(&None)
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct Records {
-    // Original index -> output index. Missing records have no output path.
-    lists: HashMap<&'static str, Vec<Option<u32>>>,
+    lists: HashMap<&'static str, ListOrder>,
     poi: Option<HashMap<String, String>>,
     starts: Starts,
     poi_records: HashMap<String, Vec<Option<u32>>>,
@@ -91,7 +104,20 @@ impl Records {
     }
 
     pub fn list(&mut self, name: &'static str, size: usize) -> &mut [Option<u32>] {
-        self.lists.entry(name).or_insert_with(|| vec![None; size])
+        &mut self
+            .lists
+            .entry(name)
+            .or_insert_with(|| ListOrder {
+                positions: vec![None; size],
+                keep_empty_rows: false,
+            })
+            .positions
+    }
+
+    pub fn keep_empty_rows(&mut self, name: &'static str, keep: bool) {
+        if let Some(order) = self.lists.get_mut(name) {
+            order.keep_empty_rows = keep;
+        }
     }
 
     pub fn palette(&mut self, key: &'static str, section: usize, indices: PaletteOrder) {
@@ -112,16 +138,22 @@ impl Records {
     ) {
         let order = retained(items, keep);
         if let Some(previous) = self.lists.get_mut(key) {
-            for index in previous {
+            for index in &mut previous.positions {
                 *index = index.and_then(|i| order.get(i as usize).copied().flatten());
             }
         } else {
-            self.lists.insert(key, order);
+            self.lists.insert(
+                key,
+                ListOrder {
+                    positions: order,
+                    keep_empty_rows: false,
+                },
+            );
         }
     }
 
     pub fn clear(&mut self, key: &'static str) {
-        self.lists.insert(key, Vec::new());
+        self.lists.insert(key, ListOrder::default());
     }
 
     pub fn filter_poi(
@@ -151,7 +183,13 @@ impl Records {
             [Step::Key(name)] => std::str::from_utf8(name)
                 .ok()
                 .and_then(|key| self.lists.get(key))
-                .map(Vec::as_slice),
+                .map(|order| order.positions.as_slice()),
+            [Step::Key(name), Step::Index(index)] => {
+                return std::str::from_utf8(name)
+                    .ok()
+                    .and_then(|key| self.lists.get(key))
+                    .is_some_and(|order| order.cleared(*index));
+            }
             [
                 Step::Key(b"Sections"),
                 Step::Key(key),
@@ -204,10 +242,10 @@ impl Records {
             let order = std::str::from_utf8(name)
                 .ok()
                 .and_then(|key| self.lists.get(key));
-            if let Some(moves) = order
-                && !move_index(moves, index)
+            if let Some(order) = order
+                && !move_index(&order.positions, index)
             {
-                return false;
+                return rest.is_empty() && order.cleared(*index);
             }
             if let [Step::Key(b"Palette"), Step::Index(slot), ..]
             | [
@@ -256,8 +294,8 @@ impl SectionEdits {
             }
         }
         for (records, offset) in [(&mut self.destination, 0), (&mut self.source, split)] {
-            if let Some(indices) = records.lists.get_mut(name) {
-                for pos in indices.iter_mut().flatten() {
+            if let Some(order) = records.lists.get_mut(name) {
+                for pos in order.positions.iter_mut().flatten() {
                     let joined = offset + *pos as usize;
                     *pos = if sections {
                         *sorted.get(joined).context("missing merged section")? as u32
@@ -313,6 +351,80 @@ mod tests {
     }
     fn kinds(bytes: &[u8]) -> Result<Vec<u8>> {
         Ok(positions(bytes)?.into_iter().map(|i| bytes[i]).collect())
+    }
+
+    #[test]
+    fn cleared_rows_keep_their_list_types_in_both_layouts() -> Result<()> {
+        for name in [
+            "PostProcessing",
+            "ToBeTicked",
+            "LiquidsToBeTicked",
+            "Lights",
+        ] {
+            for wrapped in [true, false] {
+                // One empty row outside the range, one empty row inside it
+                // and a populated short list that becomes empty.
+                let mut level = nbt!({"yPos":-1i8});
+                let Value::Compound(tags) = &mut level else {
+                    unreachable!()
+                };
+                tags.insert(name.into(), nbt!([[], [], [12i16]]));
+                let chunk = if wrapped {
+                    nbt!({"Level":level})
+                } else {
+                    level
+                };
+                let input = typed(&chunk, &[Tag::Byte, Tag::Int])?;
+                for cut in [false, true] {
+                    let mut changed = chunk.clone();
+                    let slice = Sections::parse("0:1", 0)?;
+                    let mut records = Records::default();
+                    if cut {
+                        slice.cut(&mut changed, "region", &mut records)?;
+                    } else {
+                        assert!(slice.clear(&mut changed, "region", &mut records)?);
+                    }
+                    let output = records.encode(&changed, &input)?;
+                    assert_eq!(
+                        kinds(&output)?,
+                        [Tag::Byte as u8, Tag::Int as u8, Tag::Short as u8],
+                        "{name} {wrapped} {cut}"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn incoming_processing_rows_own_their_types_even_after_a_shift() -> Result<()> {
+        for incoming in [Some(Tag::Short), Some(Tag::End), None] {
+            let mut src = if incoming.is_some() {
+                nbt!({"PostProcessing":[[], [], []]})
+            } else {
+                nbt!({})
+            };
+            let source = match incoming {
+                Some(tag) => typed(&src, &[tag, Tag::Int, Tag::Byte])?,
+                None => fastnbt::to_bytes(&src)?,
+            };
+            let mut dst = nbt!({"PostProcessing":[[], [7i32], []]});
+            let base = typed(&dst, &[Tag::Double, Tag::String])?;
+            let mut edits = SectionEdits::default();
+            let slice = Sections::parse("0", 1)?;
+            let span = slice.extract(&mut src, "region", &mut edits.source)?;
+            slice.merge(&mut src, &mut dst, "region", span, &mut edits)?;
+            let out = edits.encode(&dst, &source, Some(&base))?;
+            assert_eq!(
+                kinds(&out)?,
+                [
+                    Tag::Double as u8,
+                    incoming.unwrap_or(Tag::Int) as u8,
+                    Tag::String as u8
+                ]
+            );
+        }
+        Ok(())
     }
 
     #[test]
