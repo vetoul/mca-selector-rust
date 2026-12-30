@@ -90,6 +90,8 @@ Use **Save CSV** (Ctrl+S) to keep a selection. The app warns before closing, swi
 
 Press once for each toggle, selection change or reload. Holding a key repeats zoom, height adjustments and arrow-key movement. Holding Ctrl+C and releasing Ctrl first keeps the selection intact. Release C and press it again to clear.
 
+Finish a map drag by releasing the button you started with. Other mouse buttons leave that drag alone. To discard a rectangle or brush stroke before committing it, press **Esc**. Switching away from the window also discards an unfinished selection.
+
 While choosing a dimension or a PNG resolution, use the arrow keys to move, **Enter** to confirm or **Esc** to go back. Map shortcuts resume when the chooser closes. **Ctrl+Q** still checks for unsaved work.
 
 Press **F1** on the welcome screen or map, or click **? F1** in the status bar. The panel shows the installed version, credits and common shortcuts. It reflects the **Java shortcuts** setting. **User guide** and **Credits** reveal the bundled files in Explorer. If the files are missing, the corresponding guide opens on GitHub in your default browser. Press **Esc** to close the panel.

@@ -122,8 +122,9 @@ mod tests {
         close(camera.z, -128_000_032.);
     }
 
-    #[gpui::test]
-    fn pan_pinch_and_wheel_use_the_map_under_the_pointer(cx: &mut TestAppContext) {
+    fn setup(
+        cx: &mut TestAppContext,
+    ) -> (tempfile::TempDir, Entity<Studio>, &mut VisualTestContext) {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("world");
         mca_selector::fixture::generate(&path, 1, false).unwrap();
@@ -136,6 +137,147 @@ mod tests {
             app.camera.scale = 12.;
             app
         });
+        (tmp, view, cx)
+    }
+
+    #[gpui::test]
+    fn only_the_starting_button_can_finish_a_selection(cx: &mut TestAppContext) {
+        use MouseButton::{Left, Middle, Right};
+        let (_tmp, view, cx) = setup(cx);
+        let a = view.read_with(cx, |s, _| s.bounds.get().center());
+        let b = a + point(px(24.), px(0.));
+        let c = b + point(px(24.), px(0.));
+        for (button, other, before, after) in [(Left, Middle, 0, 5), (Right, Left, 5, 0)] {
+            let mods = Modifiers {
+                shift: button == Right,
+                ..Default::default()
+            };
+            cx.simulate_mouse_down(a, button, mods);
+            cx.simulate_mouse_move(b, button, mods);
+            cx.simulate_mouse_down(b, other, mods);
+            cx.simulate_mouse_up(b, other, mods);
+            view.read_with(cx, |s, _| assert_eq!(s.count, before));
+            cx.simulate_mouse_move(c, button, mods);
+            cx.simulate_mouse_up(c, button, mods);
+            view.read_with(cx, |s, _| assert_eq!(s.count, after));
+        }
+        view.read_with(cx, |s, _| assert_eq!(s.undo.len(), 2));
+        cx.simulate_keystrokes("ctrl-z");
+        view.read_with(cx, |s, _| assert_eq!(s.count, 5));
+    }
+
+    #[gpui::test]
+    fn panning_cannot_start_a_selection_with_a_second_button(cx: &mut TestAppContext) {
+        use MouseButton::{Left, Middle};
+        let (_tmp, view, cx) = setup(cx);
+        let a = view.read_with(cx, |s, _| s.bounds.get().center());
+        let b = a + point(px(24.), px(0.));
+        cx.simulate_mouse_down(a, Middle, Default::default());
+        cx.simulate_mouse_down(a, Left, Default::default());
+        cx.simulate_mouse_up(a, Left, Default::default());
+        cx.simulate_mouse_move(b, Middle, Default::default());
+        cx.simulate_mouse_up(b, Middle, Default::default());
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.count, 0);
+            assert!(s.undo.is_empty());
+            close(s.camera.x, 14.5);
+        });
+    }
+
+    #[gpui::test]
+    fn placement_survives_an_unrelated_button_release(cx: &mut TestAppContext) {
+        use MouseButton::{Left, Right};
+        let (_tmp, view, cx) = setup(cx);
+        view.update(cx, |s, _| s.tools.offset = Some((0, 0)));
+        let a = view.read_with(cx, |s, _| s.bounds.get().center());
+        let b = a + point(px(24.), px(-12.));
+        cx.simulate_mouse_down(a, Left, Default::default());
+        cx.simulate_mouse_down(a, Right, Default::default());
+        cx.simulate_mouse_up(a, Right, Default::default());
+        cx.simulate_mouse_move(b, Left, Default::default());
+        cx.simulate_mouse_up(b, Left, Default::default());
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.tools.offset, Some((2, -1)));
+            assert!(s.undo.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn deactivation_discards_the_preview_before_a_late_release(cx: &mut TestAppContext) {
+        let (_tmp, view, cx) = setup(cx);
+        cx.update(|win, _| win.activate_window());
+        cx.run_until_parked();
+        let a = view.read_with(cx, |s, _| s.bounds.get().center());
+        cx.simulate_mouse_down(a, MouseButton::Left, Default::default());
+        view.read_with(cx, |s, _| assert!(s.drag.is_some()));
+        cx.deactivate_window();
+        cx.run_until_parked();
+        cx.simulate_mouse_up(a, MouseButton::Left, Default::default());
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.count, 0);
+            assert!(s.undo.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn drag_only_notifies_when_the_preview_changes(cx: &mut TestAppContext) {
+        let (_tmp, view, cx) = setup(cx);
+        let a = view.read_with(cx, |s, _| s.bounds.get().center());
+        let events = Rc::new(Cell::new(0));
+        let _watch = cx.update(|_, cx| {
+            let events = events.clone();
+            cx.observe(&view, move |_, _| events.set(events.get() + 1))
+        });
+        for shift in [false, true] {
+            let mods = Modifiers {
+                shift,
+                ..Default::default()
+            };
+            let left = MouseButton::Left;
+            cx.simulate_mouse_move(a, None, mods);
+            cx.simulate_mouse_down(a, left, mods);
+            events.set(0);
+            for dx in 1..=100 {
+                cx.simulate_mouse_move(a + point(px(dx as f32 / 25.), px(0.)), left, mods);
+            }
+            assert_eq!(events.get(), 0);
+            let b = a + point(px(12.), px(0.));
+            cx.simulate_mouse_move(b, left, mods);
+            assert_eq!(events.get(), 1);
+            // The button can be released outside the application. A move
+            // over the same cell with no button must clear the stale preview.
+            cx.simulate_mouse_move(b, None, mods);
+            assert_eq!(events.get(), 2);
+            cx.simulate_mouse_up(b, left, mods);
+            view.read_with(cx, |s, _| assert!(s.undo.is_empty()));
+        }
+    }
+
+    #[gpui::test]
+    fn escape_cancels_a_stroke_before_closing_an_open_panel(cx: &mut TestAppContext) {
+        let (_tmp, view, cx) = setup(cx);
+        cx.simulate_keystrokes("f1");
+        let a = view.read_with(cx, |s, _| s.bounds.get().center());
+        let mods = Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        cx.simulate_mouse_down(a, MouseButton::Left, mods);
+        view.read_with(cx, |s, _| {
+            assert!(s.stroke.is_some() && s.sidebar == Sidebar::Help)
+        });
+        cx.simulate_keystrokes("escape");
+        cx.simulate_mouse_up(a, MouseButton::Left, mods);
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.count, 0);
+            assert!(s.undo.is_empty());
+            assert!(s.sidebar == Sidebar::Help);
+        });
+    }
+
+    #[gpui::test]
+    fn pan_pinch_and_wheel_use_the_map_under_the_pointer(cx: &mut TestAppContext) {
+        let (_tmp, view, cx) = setup(cx);
         let bounds = view.read_with(cx, |app, _| app.bounds.get());
         let position = bounds.center() + point(px(30.), px(-18.));
         let local = viewport::local(position, bounds);

@@ -96,9 +96,18 @@ impl KeyboardPan {
 
 pub(super) fn watch_focus(focus: &FocusHandle, window: &mut Window, cx: &mut Context<Studio>) {
     // The key-up can go to another application, or to an input inside this one.
-    cx.observe_window_activation(window, |studio, win, _| {
+    cx.observe_window_activation(window, |studio, win, cx| {
         if !win.is_window_active() {
             studio.navigation = KeyboardPan::default();
+            if studio.map_button().is_some()
+                || studio.height_picker.preview.is_some()
+                || studio.scroll_drag.is_some()
+            {
+                studio.cancel_map_gesture();
+                studio.height_picker.preview = None;
+                studio.scroll_drag = None;
+                cx.notify();
+            }
         }
     })
     .detach();

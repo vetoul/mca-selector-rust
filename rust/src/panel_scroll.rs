@@ -144,6 +144,9 @@ impl Studio {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    if this.map_button().is_some() {
+                        return;
+                    }
                     let handle = this.panel_scroll(panel);
                     if let Some(thumb) = Thumb::read(handle) {
                         let y = f32::from(e.position.y - handle.bounds().top());

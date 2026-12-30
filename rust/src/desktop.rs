@@ -396,7 +396,7 @@ struct Studio {
     pointer: PointerMode,
     include_empty: bool,
     drag: Option<Rect>,
-    last: Option<(f64, f64)>,
+    pan_drag: Option<(MouseButton, (f64, f64))>,
     hover: Option<(i32, i32)>,
     filter: filter_panel::Filter,
     builder: Option<rule_builder::Builder>,
@@ -526,7 +526,7 @@ impl Studio {
             pointer: PointerMode::Select,
             include_empty: false,
             drag: None,
-            last: None,
+            pan_drag: None,
             hover: None,
             filter: Default::default(),
             builder: None,
@@ -607,11 +607,31 @@ impl Studio {
             self.undo.pop_front();
         }
     }
+    // Windows reports just one pressed button on movement, even when
+    // several are held. Keep the owner until its own release arrives.
+    fn map_button(&self) -> Option<MouseButton> {
+        if let Some((button, _)) = self.pan_drag {
+            return Some(button);
+        }
+        if self.grab.is_some() {
+            return Some(MouseButton::Left);
+        }
+        let add = self
+            .drag
+            .map(|r| r.add)
+            .or_else(|| self.stroke.as_ref().map(Stroke::adds_chunks))?;
+        Some(if add {
+            MouseButton::Left
+        } else {
+            MouseButton::Right
+        })
+    }
+
     fn cancel_map_gesture(&mut self) {
         self.drag = None;
         self.stroke = None;
         self.grab = None;
-        self.last = None;
+        self.pan_drag = None;
     }
     fn place_at(&mut self, offset: (i32, i32)) {
         // A folder or clipboard scan can finish between mouse-down and
@@ -1420,6 +1440,17 @@ impl Studio {
         }
     }
     fn down(&mut self, e: &MouseDownEvent, win: &mut Window, cx: &mut Context<Self>) {
+        if self.height_picker.preview.is_some() || self.scroll_drag.is_some() {
+            return;
+        }
+        if let Some(owner) = self.map_button() {
+            if owner != e.button {
+                return;
+            }
+            // Capture was lost and the matching up event never arrived.
+            self.cancel_map_gesture();
+            cx.notify();
+        }
         self.navigation = Default::default();
         self.focus.focus(win, cx);
         self.editing = None;
@@ -1438,7 +1469,7 @@ impl Studio {
             return;
         }
         if self.pointer == PointerMode::Pan || e.button == MouseButton::Middle {
-            self.last = Some(p);
+            self.pan_drag = Some((e.button, p));
         } else {
             let cell = self.hit(p);
             if let Some((dx, dz)) = self.tools.offset {
@@ -1447,6 +1478,7 @@ impl Studio {
                         i64::from(cell.0) - i64::from(dx),
                         i64::from(cell.1) - i64::from(dz),
                     ));
+                    cx.notify();
                 }
                 return;
             }
@@ -1464,11 +1496,9 @@ impl Studio {
                         world,
                     ));
                 }
-                self.drag = None;
                 cx.notify();
                 return;
             }
-            self.stroke = None;
             self.drag = Some(Rect {
                 start: cell,
                 end: cell,
@@ -1484,17 +1514,16 @@ impl Studio {
         }
         let p = viewport::local(e.position, self.bounds.get());
         let cell = self.hit(p);
-        if e.pressed_button.is_none() {
+        if e.pressed_button.is_none() && self.map_button().is_some() {
             self.cancel_map_gesture();
-        }
-        if let Some((a, b)) = self.last {
+        } else if let Some((button, (a, b))) = self.pan_drag {
             self.camera.x -= (p.0 - a) / self.camera.scale;
             self.camera.z -= (p.1 - b) / self.camera.scale;
-            self.last = Some(p);
+            self.pan_drag = Some((button, p));
         } else if !self.extend_pointer(cell) && self.hover == Some(cell) {
             return;
         }
-        self.hover = Some(if self.last.is_some() {
+        self.hover = Some(if self.pan_drag.is_some() {
             self.camera.chunk_at(p)
         } else {
             cell
@@ -1514,8 +1543,10 @@ impl Studio {
             }
             self.tools.offset = Some(next);
         } else if let (Some(stroke), Some(world)) = (&mut self.stroke, &self.world) {
-            stroke.extend(cell, world);
-        } else if let Some(d) = &mut self.drag {
+            return stroke.extend(cell, world);
+        } else if let Some(d) = &mut self.drag
+            && d.end != cell
+        {
             d.end = cell;
         } else {
             return false;
@@ -1528,8 +1559,13 @@ impl Studio {
             self.act(Action::Height(y - self.height), win, cx);
             return;
         }
-        self.scroll_drag = None;
-        self.last = None;
+        if e.button == MouseButton::Left && self.scroll_drag.take().is_some() {
+            cx.notify();
+        }
+        if self.map_button() != Some(e.button) {
+            return;
+        }
+        self.pan_drag = None;
         self.grab = None;
         let result = if let Some(stroke) = self.stroke.take() {
             if stroke.rejected() {
@@ -1593,6 +1629,8 @@ impl Studio {
                 || self.height_picker.preview.take().is_some())
         {
             cx.notify();
+        } else if k.key == "escape" && (self.drag.is_some() || self.stroke.is_some()) {
+            self.cancel_map_gesture();
         } else if self.png.is_some() || self.dimension_picker.is_some() {
             // Modified keys must neither confirm the chooser nor run a map
             // command behind it. The window-level quit command stays above.
@@ -2162,17 +2200,9 @@ impl Render for Studio {
             .on_mouse_up(MouseButton::Right, cx.listener(Self::up))
             // After a key press GPUI suppresses hover until the mouse moves.
             // A stationary release then follows the outside path even on the map.
-            .when(
-                self.drag.is_some()
-                    || self.stroke.is_some()
-                    || self.grab.is_some()
-                    || self.last.is_some(),
-                |root| {
-                    root.on_mouse_up_out(MouseButton::Left, cx.listener(Self::up))
-                        .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::up))
-                        .on_mouse_up_out(MouseButton::Right, cx.listener(Self::up))
-                },
-            )
+            .when_some(self.map_button(), |root, button| {
+                root.on_mouse_up_out(button, cx.listener(Self::up))
+            })
             .child(top)
             .child(row().flex_1().gap_0().min_h_0().child(side).child(map))
             .child(bottom)

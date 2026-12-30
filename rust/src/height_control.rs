@@ -82,6 +82,9 @@ impl Studio {
     }
 
     fn start_height(&mut self, e: &MouseDownEvent, win: &mut Window, cx: &mut Context<Self>) {
+        if self.map_button().is_some() {
+            return;
+        }
         self.editing = None;
         self.focus.focus(win, cx);
         self.height_picker.preview = Some(self.height_picker.at(e.position.x));

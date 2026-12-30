@@ -35,17 +35,26 @@ impl Stroke {
             scope,
             touched: Selection::default(),
         };
-        stroke.extend(cell, world);
+        stroke.paint_to(cell, world);
         stroke
     }
+    pub fn adds_chunks(&self) -> bool {
+        self.add
+    }
+
     pub fn rejected(&self) -> bool {
         self.scope == Scope::Rejected
     }
 
-    pub fn extend(&mut self, cell: (i32, i32), world: &World) {
-        if self.rejected() {
-            return;
+    pub fn extend(&mut self, cell: (i32, i32), world: &World) -> bool {
+        if self.rejected() || cell == self.last {
+            return false;
         }
+        self.paint_to(cell, world);
+        true
+    }
+
+    fn paint_to(&mut self, cell: (i32, i32), world: &World) {
         let shift = if self.whole { 5 } else { 0 };
         let start = (self.last.0 >> shift, self.last.1 >> shift);
         let target = (cell.0 >> shift, cell.1 >> shift);

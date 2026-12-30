@@ -445,6 +445,85 @@ async fn gesture_views(
         "Expected visible motion: {frames:?}"
     );
     println!("Verified five pan and pinch frames {frames:?}");
+    cx.update_window(handle, |root, win, cx| {
+        let studio = root.downcast::<Studio>().unwrap();
+        check_drag_frames(studio, win, cx, position)
+    })??;
+    Ok(())
+}
+
+fn check_drag_frames(
+    studio: Entity<Studio>,
+    win: &mut Window,
+    cx: &mut App,
+    position: Point<Pixels>,
+) -> Result<()> {
+    use MouseButton::{Left, Middle};
+    // Start at the center of a chunk. Keep the hover position identical
+    // when comparing the initial frame with the frame after undo.
+    let a = position + point(px(3.), px(3.));
+    let b = a + point(px(24.), px(12.));
+    let motion = |position, pressed_button| {
+        MouseMoveEvent {
+            position,
+            pressed_button,
+            ..Default::default()
+        }
+        .to_platform_input()
+    };
+    let press = |button| {
+        MouseDownEvent {
+            position: a,
+            button,
+            click_count: 1,
+            ..Default::default()
+        }
+        .to_platform_input()
+    };
+    let release = |position, button| {
+        MouseUpEvent {
+            position,
+            button,
+            click_count: 1,
+            ..Default::default()
+        }
+        .to_platform_input()
+    };
+    let mut frame = |event, count, history| -> Result<u32> {
+        win.dispatch_event(event, cx);
+        win.draw(cx).clear(cx);
+        let s = studio.read(cx);
+        ensure!(
+            s.count == count && s.undo.len() == history,
+            "Drag selected {} chunks with {} undo steps, expected {count} and {history}",
+            s.count,
+            s.undo.len()
+        );
+        s.map_checksum(win, &win.render_to_image()?)
+    };
+    let empty = frame(motion(a, None), 0, 0)?;
+    let start = frame(press(Left), 0, 0)?;
+    ensure!(start != empty, "Missing rectangle preview");
+    ensure!(frame(press(Middle), 0, 0)? == start);
+    ensure!(frame(release(a, Middle), 0, 0)? == start);
+    let extended = frame(motion(b, Some(Left)), 0, 0)?;
+    ensure!(
+        extended != start && extended != empty,
+        "Preview did not grow"
+    );
+    let selected = frame(release(b, Left), 15, 1)?;
+    frame(motion(a, None), 15, 1)?;
+    studio.update(cx, |s, cx| s.act(Action::Undo, win, cx));
+    win.draw(cx).clear(cx);
+    let s = studio.read(cx);
+    ensure!(s.count == 0 && s.undo.is_empty() && s.redo.len() == 1);
+    ensure!(
+        s.map_checksum(win, &win.render_to_image()?)? == empty,
+        "Undo did not restore the map"
+    );
+    println!(
+        "Verified selection frames empty={empty} start={start} extended={extended} selected={selected}"
+    );
     Ok(())
 }
 
